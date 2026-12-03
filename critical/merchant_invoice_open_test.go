@@ -31,7 +31,7 @@ func openPurchase(t *testing.T, a *authorityWorld, price billing.PriceID, quanti
 // billFor is the merchant's bill to alice for price.
 func billFor(t *testing.T, a *authorityWorld, key string, price billing.PriceID) *billing.Invoice {
 	t.Helper()
-	bill, err := a.alphaRemote.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price}}})
+	bill, err := a.alphaRemote.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price}}})
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoiceOriginMerchant, bill.Origin)
 	return bill
@@ -57,21 +57,20 @@ const pastBothLimits = 121 * 24 * time.Hour
 
 func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days", func(t *testing.T) {
-		// A payment is never recorded in the database's future.
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-pastBothLimits - 24*time.Hour) })
+		a, p := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "open-bill", 9_990_000, nil)
 		bill := billFor(t, a, "open-bill", price.ID)
-		advanceTo(a.world, a.clock.Now().Add(pastBothLimits))
+		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
-		open, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
+		open, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, open.Status)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/invoices/"+bill.ID.String()+"/pay", a.aliceToken,
 			billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}},
 			map[string]string{"Idempotency-Key": "late-bill"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		paid, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
+		paid, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, paid.Status)
 		require.NotNil(t, paid.Payment.PaymentID)
@@ -81,9 +80,9 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "canceled-bill", 9_990_000, nil)
 		bill := billFor(t, a, "canceled-bill", price.ID)
-		advanceTo(a.world, a.clock.Now().Add(pastBothLimits))
+		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
-		voided, err := a.alphaRemote.VoidInvoice(t.Context(), bill.ID)
+		voided, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
 		require.NotNil(t, voided.VoidedAt)
@@ -104,14 +103,14 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		session := strings.TrimPrefix(*waiting.Payment.NextAction.URL, stripemock.CheckoutURL)
 		_, err := p.core.CompleteCheckoutSession(t.Context(), session)
 		require.ErrorIs(t, err, stripemock.ErrNoWebhook)
-		voided, err := a.alphaRemote.VoidInvoice(t.Context(), bill.ID)
+		voided, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
 		object := p.core.CheckoutSessions()[0]
 		body := stripeNotice(t, "evt_void_bill_paid_late", "checkout.session.completed", object)
 		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, response)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {
 					return effect.Amount == 999
@@ -119,7 +118,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 			}
 			return false
 		}, 20*time.Second, 50*time.Millisecond)
-		retained, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
+		retained, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, retained.Status)
 		require.Nil(t, retained.Number)
@@ -144,9 +143,9 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), string(billing.CodeInvalidQuery), query)
 		}
-		_, err := a.alphaRemote.ListInvoices(t.Context(), billing.InvoiceListParams{Status: "expired"})
+		_, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alphaRemote, "ListInvoices", billing.InvoiceListParams{Status: "expired"})
 		requireCode(t, err, billing.CodeInvalidQuery)
-		_, err = a.alphaRemote.ListInvoices(t.Context(), billing.InvoiceListParams{Origin: "customer"})
+		_, err = invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alphaRemote, "ListInvoices", billing.InvoiceListParams{Origin: "customer"})
 		requireCode(t, err, billing.CodeInvalidQuery)
 
 		// The schema's own domains refuse a purchase state.
@@ -167,7 +166,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, stale, "an invoice keeps no purchase column")
 
-		current, err := a.alphaRemote.GetInvoice(t.Context(), bill.ID)
+		current, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, current.Status)
 		require.Equal(t, billing.InvoiceOriginMerchant, current.Origin)
@@ -179,7 +178,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		purchase := openPurchase(t, a, price.ID, 1)
 		bill := billFor(t, a, "kept-bill", price.ID)
 		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""))
-		advanceTo(a.world, purchase.ExpiresAt.Add(time.Minute))
+		a.clock.advanceTo(purchase.ExpiresAt.Add(time.Minute))
 		path := "/v1/me/checkout-sessions/" + purchase.ID.String()
 		status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -192,7 +191,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &mine))
 		require.Len(t, mine.Items, 1)
 		require.Equal(t, purchase.ID, mine.Items[0].ID)
-		staff, err := a.alphaRemote.GetCheckoutSession(t.Context(), purchase.ID)
+		staff, err := a.alphaRemote.Checkouts().Get(t.Context(), purchase.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, staff.Status)
 		require.Nil(t, staff.InvoiceID)

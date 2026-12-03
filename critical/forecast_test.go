@@ -29,9 +29,9 @@ import (
 // last4: OpenRails charges its renewals.
 func buyNMIEngine(t *testing.T, a *authorityWorld, p *nmiJournal, token, key, last4 string) *billing.Subscription {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 	require.NoError(t, err)
 	card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4})
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}
@@ -40,7 +40,7 @@ func buyNMIEngine(t *testing.T, a *authorityWorld, p *nmiJournal, token, key, la
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	require.Equal(t, "engine", string(sub.CollectionPolicy))
 	return sub
@@ -86,46 +86,22 @@ func merchantIntents(t *testing.T, a *authorityWorld) map[uuid.UUID]intentRow {
 func ledgerFootprint(t *testing.T, a *authorityWorld) string {
 	t.Helper()
 	var out []string
-	for _, table := range []string{"provider_intents", "eventlog_events", "operator_findings", "payments", "invoices", "subscription_changes"} {
+	for _, table := range []string{"provider_intents", "eventlog_events", "incidents", "payments", "invoices", "subscription_changes"} {
 		var n int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, table}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 		out = append(out, table+"="+strconv.FormatInt(n, 10))
 	}
-	var logged, versions int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+" WHERE merchant_id = $1 AND action <> 'parked'", a.alpha.MerchantID().UUID()).Scan(&logged))
+	var versions int64
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(row_version), 0) FROM "+pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&versions))
 	var controls string
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT writes || '/' || rebills_held || '/' || destructive_armed FROM "+pgx.Identifier{a.schema, "merchants"}.Sanitize()+" WHERE id = $1", a.alpha.MerchantID().UUID()).Scan(&controls))
-	return strings.Join(append(out, "operation_log="+strconv.FormatInt(logged, 10), "row_versions="+strconv.FormatInt(versions, 10), "controls="+controls), " ")
+	return strings.Join(append(out, "row_versions="+strconv.FormatInt(versions, 10), "controls="+controls), " ")
 }
 
 // providerWrites counts what NMI was asked to change: sales attempted, and
 // the schedule's deletes and updates.
 func providerWrites(p *nmiJournal, schedule string) int {
 	return len(p.core.Sales()) + p.core.ScheduleDeletes(schedule) + len(p.core.ScheduleUpdates(schedule))
-}
-
-// dunToEnd declines every one of the NMI schedule's dunning retries until its
-// dunning fails and the subscription ends.
-func dunToEnd(t *testing.T, n *nmiEnds, fleet *river.Client[pgx.Tx]) {
-	t.Helper()
-	for range 12 {
-		cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
-		require.NoError(t, err)
-		if cur.Status == billing.SubscriptionCanceled {
-			return
-		}
-		require.NotNil(t, cur.Dunning, "status %s", cur.Status)
-		require.NotNil(t, cur.Dunning.NextRetryAt)
-		n.a.clock.Advance(cur.Dunning.NextRetryAt.Sub(n.a.clock.Now()) + time.Minute)
-		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
-			next, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
-			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
-		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
-	}
-	t.Fatal("dunning never ended the schedule")
 }
 
 // unheld are the forecast's items that would happen but its messages, as
@@ -170,7 +146,7 @@ func TestForecast(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		n.declineRenewal(t, fleet, "202")
 		subscriptionState(t, a, n.sub.ID, "past_due")
-		dunToEnd(t, n, fleet)
+		n.dunToEnd(t, fleet)
 		armDestructive(t, a, false)
 		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", "pending"), "the ended schedule's delete is queued")
 
@@ -183,14 +159,14 @@ func TestForecast(t *testing.T) {
 		renewal := buyNMIEngine(t, a, p, a.aliceToken, "forecast-renewal", "1111")
 
 		p.core.SetDecline("1111", "222")
-		a.clock.Advance(wait.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(wait.CurrentPeriodEndsAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 		subscriptionState(t, a, wait.ID, "awaiting_method")
 		p.core.SetDecline("1111", "")
 
 		p.core.SetDecline("2222", "202")
-		a.clock.Advance(retry.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(retry.CurrentPeriodEndsAt.Add(time.Minute))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
 		declined := subscriptionState(t, a, retry.ID, "past_due")
@@ -209,10 +185,10 @@ func TestForecast(t *testing.T) {
 		}
 		at = at.Add(time.Hour)
 		require.True(t, at.Before(retry.CurrentPeriodEndsAt.Add(72*time.Hour)), "the retry's case is still open")
-		a.clock.Advance(at.Sub(a.clock.Now()))
+		a.clock.advanceTo(at)
 
 		before, writes := ledgerFootprint(t, a), providerWrites(p, n.schedule)
-		f, err := a.alpha.GetForecast(t.Context(), billing.ForecastParams{})
+		f, err := invoke[*billing.Forecast](t.Context(), a.alpha, "GetForecast", billing.ForecastParams{})
 		require.NoError(t, err)
 		var table strings.Builder
 		require.NoError(t, forecast.WriteTable(&table, *f))
@@ -220,7 +196,7 @@ func TestForecast(t *testing.T) {
 		require.Equal(t, before, ledgerFootprint(t, a), "a forecast writes nothing")
 		require.Equal(t, writes, providerWrites(p, n.schedule), "a forecast asks no provider for anything")
 
-		pending, err := a.alpha.ListPendingActions(t.Context(), billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
+		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
 		require.NoError(t, err)
 		require.Len(t, pending.Items, 1)
 		deleteID := pending.Items[0].ID
@@ -267,9 +243,9 @@ func TestForecast(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		settleOperations(t, fleet)
-		require.Eventually(t, func() bool { return !p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the queued delete is sent")
+		eventually(t, func() bool { return !p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the queued delete is sent")
 		subscriptionState(t, a, wait.ID, "canceled")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return approvedSales(p, "1111") == renewals+1 && approvedSales(p, "2222") == retries+1
 		}, 20*time.Second, 20*time.Millisecond, "each forecast charge is made once")
 
@@ -321,14 +297,14 @@ func newPendingWorld(t *testing.T) *pendingWorld {
 	w.fleet = startFleet(t, a.world)
 	vault := p.core.Schedule(*w.schedule.RailSubscriptionID).Vault
 	p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-	a.clock.Advance(w.schedule.CurrentPeriodEndsAt.Add(25 * time.Hour).Sub(a.clock.Now()))
+	a.clock.advanceTo(w.schedule.CurrentPeriodEndsAt.Add(25 * time.Hour))
 	require.NotEmpty(t, p.core.RunDue())
 	require.NoError(t, p.persist(t.Context()))
 	runRegistered(t, w.fleet, "openrails.billing_pass", 1)
 	declined := subscriptionState(t, a, w.schedule.ID, "past_due")
 	require.NotNil(t, declined.Dunning.NextRetryAt)
 	if declined.Dunning.NextRetryAt.After(a.clock.Now()) {
-		a.clock.Advance(declined.Dunning.NextRetryAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(declined.Dunning.NextRetryAt.Add(time.Minute))
 	}
 	runRegistered(t, w.fleet, "openrails.billing_pass", 1)
 	settleOperations(t, w.fleet)
@@ -361,13 +337,20 @@ func (w *pendingWorld) decide(t *testing.T, decision string, params billing.Pend
 	return status, out, raw
 }
 
-// pendingDecisionEntries counts the operations-history entries of one action of an intent.
-func pendingDecisionEntries(t *testing.T, a *authorityWorld, intent billing.ProviderIntentID, action string) int {
+// pendingDecision is what an intent records of a person's decision: who
+// approved it and why, and its reason (a denial's who and why).
+func pendingDecision(t *testing.T, a *authorityWorld, intent billing.ProviderIntentID) (approvedBy, approvalReason, reason string) {
 	t.Helper()
-	var n int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operation_log"}.Sanitize()+
-		" WHERE merchant_id = $1 AND operation_id = $2 AND action = $3", a.alpha.MerchantID().UUID(), intent.UUID(), action).Scan(&n))
-	return n
+	var by, why, last *string
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT approved_by, approval_reason, last_failure_reason FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), intent.UUID()).Scan(&by, &why, &last))
+	deref := func(s *string) string {
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+	return deref(by), deref(why), deref(last)
 }
 
 func TestPendingActions(t *testing.T) {
@@ -389,9 +372,14 @@ func TestPendingActions(t *testing.T) {
 		require.Len(t, out.Decided, 1)
 		require.NotNil(t, out.Decided[0].ApprovedBy)
 		require.Empty(t, out.Decided[0].Blockers, "approved, writes limited hold it no more")
-		require.Equal(t, 1, pendingDecisionEntries(t, w.a, alice.ID, "approved"), "the approval is in the operations history")
+		require.NotNil(t, out.Decided[0].ApprovalReason)
+		require.Equal(t, "reviewed: the customer renews", *out.Decided[0].ApprovalReason)
+		by, why, _ := pendingDecision(t, w.a, alice.ID)
+		require.Equal(t, *out.Decided[0].ApprovedBy, by)
+		require.True(t, strings.HasPrefix(by, "staff:"), by)
+		require.Equal(t, "reviewed: the customer renews", why, "the intent records who approved it and why")
 		wakeOperations(t, w.fleet)
-		require.Eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "under limited writes the approved renewal runs at once")
+		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "under limited writes the approved renewal runs at once")
 		subscriptionState(t, w.a, w.alice.ID, "active")
 		settleOperations(t, w.fleet)
 		require.Equal(t, bobs, approvedSales(w.p, "2222"), "bob's renewal, not approved, still waits")
@@ -401,6 +389,8 @@ func TestPendingActions(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Empty(t, out.Decided, "a decided action is not decided twice")
 		require.Len(t, out.Skipped, 1)
+		_, why, _ = pendingDecision(t, w.a, alice.ID)
+		require.Equal(t, "reviewed: the customer renews", why, "nor is its reason replaced")
 
 		filter := &billing.PendingActionFilter{Type: "manual_rebill"}
 		status, out, raw = w.decide(t, "deny", billing.PendingActionDecisionParams{Filter: filter, Reason: "legacy schedule", DryRun: true})
@@ -416,7 +406,9 @@ func TestPendingActions(t *testing.T) {
 		require.Len(t, out.Decided, 1)
 		require.Equal(t, recovery.ID, out.Decided[0].ID)
 		require.Equal(t, billing.ProviderIntentSuperseded, out.Decided[0].Status, "denied, it never runs")
-		require.Equal(t, 1, pendingDecisionEntries(t, w.a, recovery.ID, "canceled"))
+		by, why, reason := pendingDecision(t, w.a, recovery.ID)
+		require.Empty(t, by+why, "a denial is no approval")
+		require.True(t, strings.HasPrefix(reason, "canceled by ") && strings.HasSuffix(reason, ": legacy schedule"), "the denial names who and why: %s", reason)
 		setPosture(t, w.a, "full")
 		wakeOperations(t, w.fleet)
 		settleOperations(t, w.fleet)
@@ -476,7 +468,7 @@ func TestPendingActions(t *testing.T) {
 		setPosture(t, w.a, "limited")
 		w.a.clock.Advance(10 * time.Minute)
 		wakeOperations(t, w.fleet)
-		require.Eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "writes above readonly run the approved renewal")
+		eventually(t, func() bool { return approvedSales(w.p, "1111") == sales+1 }, 20*time.Second, 20*time.Millisecond, "writes above readonly run the approved renewal")
 		settleOperations(t, w.fleet)
 		require.Contains(t, w.waiting(t, w.a.aliceToken), w.bob.ID, "the unapproved one still waits under limited")
 	})

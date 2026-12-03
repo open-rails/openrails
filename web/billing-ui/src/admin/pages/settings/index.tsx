@@ -81,7 +81,6 @@ import {
   SettingDetail,
   SettingEditField,
 } from "./setting-fields"
-import { NotificationsTab } from "./notifications"
 import { CustodySettings } from "./custody"
 import { UsageBillingTab, useUsageBillingShown } from "./usage-billing"
 import { ControlsCard } from "./controls"
@@ -130,11 +129,6 @@ export function SettingsPage() {
             </TabsTrigger>
           )}
           {config && (
-            <TabsTrigger value="notifications" className={LINE_TAB}>
-              <AdminMessage id={"Notifications"} />
-            </TabsTrigger>
-          )}
-          {config && (
             <TabsTrigger value="psps" className={LINE_TAB}>
               <AdminMessage id={"PSPs"} />
             </TabsTrigger>
@@ -154,11 +148,6 @@ export function SettingsPage() {
       {config && (
         <TabsContent value="merchant">
           <MerchantSettingsTab />
-        </TabsContent>
-      )}
-      {config && (
-        <TabsContent value="notifications">
-          <NotificationsTab />
         </TabsContent>
       )}
       {config && (

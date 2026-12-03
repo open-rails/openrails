@@ -20,7 +20,6 @@ func CapabilitiesFor(rt *app.Runtime, on config.RouteGroups, providerRoutes rout
 		"stripe_billing_portal":          providerRoutes.StripePortal,
 		"solana_one_time_payments":       providerRoutes.Solana,
 		"solana_subscription_management": providerRoutes.SolanaSigning,
-		"customer_provisioning":          on.Programmatic && rt != nil && !rt.HostUserInfo,
 		"merchant_config_edits":          config && rt.MerchantConfigManageable(),
 	}}
 	for name, on := range extra {

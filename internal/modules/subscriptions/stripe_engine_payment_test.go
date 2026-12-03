@@ -20,7 +20,7 @@ import (
 
 func enginePayment(merchant, psp uuid.UUID) StripeEnginePaymentParams {
 	return StripeEnginePaymentParams{OneTime: true, MerchantID: merchant, PSPID: psp, CustomerID: uuid.New(), OperationID: uuid.New(),
-		Instrument: charge.FrozenInstrument{PSPID: psp, Custodian: models.CustodianPSP, RailCustomerRef: "cus_engine", RailMethodRef: "pm_engine"}, AmountMinor: 1000, Currency: "USD"}
+		Instrument: charge.FrozenInstrument{PSPID: psp, Custodian: models.CustodianStripe, CustodianID: uuid.New(), RailCustomerRef: "cus_engine", RailMethodRef: "pm_engine"}, AmountMinor: 1000, Currency: "USD"}
 }
 
 // A payment the posture gate refuses sent nothing, so it is not dispatched:

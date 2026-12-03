@@ -18,7 +18,7 @@ import { BillingError, isBillingError } from "./client/errors"
 import type {
   Invoice,
   CheckoutSession,
-  CollectionAttempt,
+  Collection,
   PaymentInput,
   PaymentMethod,
 } from "./client/types"
@@ -99,14 +99,14 @@ type ConfirmInput = Parameters<BillingClient["confirmInvoice"]>[1]
 
 interface CollectionCommands<T extends Payable> {
   read(client: BillingClient, id: string, signal?: AbortSignal): Promise<T>
-  attempt(client: BillingClient, id: string, key: string): Promise<CollectionAttempt>
+  collection(client: BillingClient, id: string, key: string): Promise<Collection>
   pay(client: BillingClient, id: string, input: CollectionInput): Promise<PaymentResult<T>>
   confirm(client: BillingClient, id: string, input?: ConfirmInput): Promise<PaymentResult<T>>
 }
 
 const invoiceCollection: CollectionCommands<Invoice> = {
   read: (client, id, signal) => client.getInvoice(id, signal),
-  attempt: (client, id, key) => client.getInvoiceCollectionAttempt(id, key),
+  collection: (client, id, key) => client.getInvoiceCollection(id, key),
   pay: async (client, id, input) => {
     const { invoice, error } = await client.payInvoice(id, input)
     return { payable: invoice, error }
@@ -119,7 +119,7 @@ const invoiceCollection: CollectionCommands<Invoice> = {
 
 const checkoutCollection: CollectionCommands<CheckoutSession> = {
   read: (client, id, signal) => client.getCheckoutSession(id, signal),
-  attempt: (client, id, key) => client.getCheckoutSessionCollectionAttempt(id, key),
+  collection: (client, id, key) => client.getCheckoutSessionCollection(id, key),
   pay: async (client, id, input) => {
     const { session, error } = await client.payCheckoutSession(id, input)
     return { payable: session, error }
@@ -163,7 +163,7 @@ const SOLANA_WAIT_MS = 20 * 60_000
 const UNANSWERED = new Set(["idempotency_key_in_use", "idempotency_key_reused", "payment_in_progress"])
 const unanswered = (cause: unknown) =>
   !isBillingError(cause) || cause.type === "local" || cause.status >= 500 || UNANSWERED.has(cause.code)
-// An attempt that ended without the payment: the next one takes a new key.
+// A collection that ended without the payment: the next one takes a new key.
 const ENDED = new Set(["failed", "expired", "canceled"])
 // An invoice whose payment OpenRails is still confirming is read again after
 // 10 s, then twice as long each time up to a minute: a lost card answer takes
@@ -513,15 +513,15 @@ function CollectionPayment<T extends Payable>({
   // was taken under the key or it cannot be read now, and the key stays for
   // the retry.
   const recover = async (): Promise<PaymentResult<T> | undefined> => {
-    let attempt: CollectionAttempt
+    let collection: Collection
     let current: T
     try {
-      attempt = await commands.attempt(client, payable.id, key)
+      collection = await commands.collection(client, payable.id, key)
       current = await commands.read(client, payable.id)
     } catch {
       return undefined
     }
-    if (!ENDED.has(attempt.state)) return { payable: current }
+    if (!ENDED.has(collection.status)) return { payable: current }
     const failure = current.payment.last_payment_error?.message ?? m.t("errors.generic")
     return { payable: current, error: new BillingError(402, { type: "card_error", code: "payment_failed", message: failure }) }
   }

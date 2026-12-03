@@ -299,6 +299,17 @@ func (c *Cache) Forget(id billing.MerchantID) {
 // forced one waits for a load begun after it was asked for. Each caller waits
 // within its own ctx.
 func (c *Cache) load(ctx context.Context, id billing.MerchantID, e *entry, force bool) (Set, error) {
+	if ctx.Value(loadOf{c, id}) != nil {
+		// A read by the load's own reconciliation (an incident it raises
+		// reading the merchant's settings) answers what is served, never
+		// waiting on itself.
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		if e.loaded {
+			return e.set, nil
+		}
+		return e.set, fmt.Errorf("%w: its first load is reading it", ErrUnavailable)
+	}
 	e.mu.Lock()
 	asked := e.begun
 	for {
@@ -338,6 +349,12 @@ func (c *Cache) load(ctx context.Context, id billing.MerchantID, e *entry, force
 	}
 }
 
+// loadOf marks the context of a load of one merchant.
+type loadOf struct {
+	cache *Cache
+	id    billing.MerchantID
+}
+
 // begin starts a load of the merchant; e.mu is held.
 func (c *Cache) begin(id billing.MerchantID, e *entry) (*loading, error) {
 	c.mu.Lock()
@@ -352,7 +369,7 @@ func (c *Cache) begin(id billing.MerchantID, e *entry) (*loading, error) {
 	e.loading = l
 	go func() {
 		defer c.reloads.Done()
-		ctx, cancel := context.WithTimeout(c.base, loadTimeout)
+		ctx, cancel := context.WithTimeout(context.WithValue(c.base, loadOf{c, id}, true), loadTimeout)
 		defer cancel()
 		l.set, l.err = c.loadNow(ctx, id, e)
 		e.mu.Lock()
@@ -540,6 +557,28 @@ func (c *Cache) StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]
 		return nil, err
 	}
 	return set.Merchant.Value.Currencies, nil
+}
+
+// MerchantNotifications is where the merchant document sends its customers'
+// notices; nil when it names nowhere.
+func (c *Cache) MerchantNotifications(ctx context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error) {
+	set, err := c.Get(ctx, id)
+	if err != nil || set.Merchant.Value.Notifications == nil {
+		return nil, err
+	}
+	n := *set.Merchant.Value.Notifications
+	return &n, nil
+}
+
+// MerchantEventNotices is where the merchant document tells its host of new
+// events; nil when it names nowhere.
+func (c *Cache) MerchantEventNotices(ctx context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error) {
+	set, err := c.Get(ctx, id)
+	if err != nil || set.Merchant.Value.EventNotices == nil {
+		return nil, err
+	}
+	n := *set.Merchant.Value.EventNotices
+	return &n, nil
 }
 
 func (c *Cache) MerchantSettings(ctx context.Context, id billing.MerchantID) (string, billing.MerchantSettings, error) {

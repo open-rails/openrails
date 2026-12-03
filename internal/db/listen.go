@@ -84,7 +84,7 @@ func (d *DB) listenOnce(ctx context.Context, l Listener) (listening bool, err er
 		return false, err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	listen := "LISTEN " + pgx.Identifier{l.Channel}.Sanitize()
+	listen := "LISTEN " + pgx.Identifier{l.Channel}.Sanitize() //openrails:session runs on a session dialed for the listener
 	if _, err := conn.Exec(ctx, listen); err != nil {
 		return false, err
 	}

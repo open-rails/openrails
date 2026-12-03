@@ -5,20 +5,20 @@ A checkout session freezes a purchase for one customer. It holds the lines, quan
 ## Purchase lifecycle
 
 1. The customer or merchant previews the lines. Preview reports prices, available payment options and line refusals. Creating a session freezes the accepted terms; it takes no lock and refuses only a unique line the customer already owns. Another open session or bill never refuses it. A customer can also create a session from their cart or submit a payment when creating it with an idempotency key.
-2. A payment request names the expected total and an idempotency key. When the charge is admitted, OpenRails records a collection attempt against exactly one checkout session or invoice. One live attempt can hold each document. Admission is where [ownership](#ownership) is enforced.
-3. The provider result, callback or verified wallet transfer resolves the attempt. For a successful checkout, one transaction creates the invoice from the frozen lines, records payment, and provisions the purchased access, subscription or credit lot. It records both `invoice.paid` and `checkout.session.completed`. A zero-total or balance-funded purchase uses the same invoice settlement.
-4. A decline retains the attempt receipt and returns the open session to its payment form. The receipt helps the customer or merchant recover the result of the original payment request. Use the original payment key on the collection-attempt read.
+2. A payment request names the expected total and an idempotency key. When the charge is admitted, OpenRails records a collection, the provider operation that pays exactly one checkout session or invoice. One live collection can hold each document. Admission is where [ownership](#ownership) is enforced.
+3. The provider result, callback or verified wallet transfer resolves the collection. For a successful checkout, one transaction creates the invoice from the frozen lines, records payment, and provisions the purchased access, subscription or credit lot. It records both `invoice.paid` and `checkout.session.completed`. A zero-total or balance-funded purchase uses the same invoice settlement.
+4. A decline retains the collection and returns the open session to its payment form. It lets the customer or merchant recover the result of the original payment request: read `…/collection` with the original payment key.
 
-The session status is `open`, `complete` or `expired`. Its payment state tracks whether the customer needs to choose a method, complete an action or wait for a provider. Confirm reads the provider or schedules its next verification. It shares the current attempt.
+The session status is `open`, `complete` or `expired`. Its payment state tracks whether the customer needs to choose a method, complete an action or wait for a provider. Confirm reads the provider or schedules its next verification of the current collection.
 
 ## Ownership
 
 A customer holds one live copy of a unique product, or of one product of its tier group (`ownership.Holders`, one indexed query). A live subscription owns it: a canceled one while paid through or while its provider may still bill. So does purchased access until it ends or is revoked, and a grant that never ends.
 
 - Creating or previewing a session or bill refuses an owned line, as a plain read.
-- Starting a payment (`lockPayable`, and the invoice CCBill and Solana starts) takes the customer row lock. It refuses an owned line, and a line another session or merchant bill of the customer is paying: an unsettled attempt started within `ownership.InProgress` (15 minutes). The refusal is `already_owned` naming the holder (`owned_by`, `hint`). An older attempt no longer blocks, so a stalled payment on one device holds another back for at most that window.
-- Settlement (`invoices.Paid`, `checkout.Settle`) reads ownership under the same lock. Lines still free are delivered. Each owned line is not delivered, and its amount is refunded in one refund on the payment (`intents.RefundOwnedLines`, the late-payment finding naming the lines). When every line is owned, nothing is delivered and the payment is refunded in full: a checkout closes `expired` holding it, and a bill closes `void`.
-- NMI and Stripe refunds are queued automatically, for any amount. CCBill and Solana refund nothing automatically: the finding names the amount to refund at the provider or from the merchant wallet. A CCBill FlexForm and a Solana subscription buy one line, so an owned purchase there is refunded in full. A CCBill sale that settles a checkout or bill still open lands beside what the customer holds instead (`invoices.Charge.ProviderBills`): CCBill bills its subscription either way, so it is recorded and the duplicate finding takes over.
+- Starting a payment (`lockPayable`, and the invoice CCBill and Solana starts) takes the customer row lock. It refuses an owned line, and a line another open session or merchant bill of the customer is paying: a live collection bound to it, by the application's clock, within `ownership.InProgress` (15 minutes). The refusal is `already_owned` naming the holder (`owned_by`, `hint`). An older collection no longer blocks, so a stalled payment on one device holds another back for at most that window.
+- Settlement (`invoices.Paid`, `checkout.Settle`) reads ownership under the same lock. Lines still free are delivered. Each owned line is not delivered, and its amount is refunded in one refund on the payment (`intents.RefundOwnedLines`, the late-payment incident naming the lines). When every line is owned, nothing is delivered and the payment is refunded in full: a checkout closes `expired` holding it, and a bill closes `void`.
+- NMI and Stripe refunds are queued automatically, for any amount. CCBill and Solana refund nothing automatically: the incident names the amount to refund at the provider or from the merchant wallet. A CCBill FlexForm and a Solana subscription buy one line, so an owned purchase there is refunded in full. A CCBill sale that settles a checkout or bill still open lands beside what the customer holds instead (`invoices.Charge.ProviderBills`): CCBill bills its subscription either way, so it is recorded and the duplicate incident takes over.
 
 ## Expiry and late money
 
@@ -26,7 +26,7 @@ The billing pass closes due sessions. A session with a processing payment stays 
 
 A verified late payment can complete an expired checkout if the customer still qualifies to buy its products. Lines the customer owns by then are refunded, as for any settlement. A payment that cannot complete the checkout is recorded for refund or operator action. Card rails queue the refund where supported. CCBill refunds and cancellation use the provider's console. Solana refunds use the merchant wallet. A second payment on a completed session is recorded against its invoice and handled as a duplicate.
 
-An expired session with no payment or attempt is eligible for removal 397 days after expiry. Sessions with payment activity carry the evidence for receipts and late provider results.
+A Stripe Checkout page or Solana Pay collection that expired with nothing paid is removed 90 days after it expired (a CCBill FlexForm link never expires, so its collection stays); an expired session with no payment and no collection is eligible for removal 397 days after expiry. Sessions with payment activity carry the evidence for receipts and late provider results.
 
 ## Interfaces and reporting
 
@@ -39,7 +39,7 @@ The API routes and permission pairs are listed in the [route reference](../api/r
 
 ## Review checks
 
-- Admission locks the customer before the session and verifies the frozen terms and ownership before opening the attempt; settlement reads ownership under the same lock.
+- Admission locks the customer before the session and verifies the frozen terms and ownership before opening the collection; settlement reads ownership under the same lock.
 - Payment evidence and the session's invoice, payment and fulfilment commit together. Replaying the same evidence returns the previous result.
 - The payment origin pins a checkout capability to its exact session. The customer and staff read paths use their respective merchant and customer scopes.
 - Reporting, expiry and retention use their indexed scope and timestamp filters.

@@ -13,7 +13,7 @@ import (
 // transaction: a crash leaves both or neither.
 func EmbeddedJob(ctx context.Context, pool *pgxpool.Pool, bill *openrails.Engine, merchant billing.MerchantID, customer billing.CustomerID, jobID string) error {
 	// guide:embedded-tx
-	local, err := bill.LocalMerchant(merchant)
+	shop, err := bill.Merchant(merchant)
 	if err != nil {
 		return err
 	}
@@ -22,7 +22,11 @@ func EmbeddedJob(ctx context.Context, pool *pgxpool.Pool, bill *openrails.Engine
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := local.StartRunningChargeTx(ctx, tx, billing.StartRunningChargeParams{
+	inTx, err := shop.WithTx(tx) // Charges().Start and Stop join tx; nothing else runs on it
+	if err != nil {
+		return err
+	}
+	if _, err := inTx.Charges().Start(ctx, billing.StartRunningChargeParams{
 		Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: 3_600_000,
 	}); err != nil {
 		return err

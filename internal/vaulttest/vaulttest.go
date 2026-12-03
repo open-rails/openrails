@@ -51,7 +51,7 @@ func New(t testing.TB) *Vault {
 	}
 	cfg := vaultapi.DefaultConfig()
 	cfg.Address = addr
-	client, err := vaultapi.NewClient(cfg)
+	client, err := vaultapi.NewClient(cfg) //openrails:connection test fixture
 	if err != nil {
 		t.Fatalf("vaulttest: client: %v", err)
 	}

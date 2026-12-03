@@ -2,96 +2,16 @@ package money
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
-
-// AccrueOwed records postpaid usage as owed: one owed_accrual balance
-// transaction, which the customer's next usage invoice bills on a line named
-// by its source. Idempotent on (customer, source, source_id).
-func (s *MoneyService) AccrueOwed(ctx context.Context, customer identity.CustomerID, currency, source, sourceID string, amount int64) (*models.MoneyTransaction, error) {
-	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("money service not initialized")
-	}
-	if amount <= 0 {
-		return nil, fmt.Errorf("amount must be positive")
-	}
-	// Owed/arrears requires a registered currency.
-	cur := normalizeCurrency(currency)
-	if err := RequireBillingCurrency(cur); err != nil {
-		return nil, err
-	}
-	key, kerr := NewIdempotencyKey(OpArrearsAccrual, source, sourceID)
-	if kerr != nil {
-		return nil, kerr
-	}
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	tenantID := tid.UUID()
-	customerID := customer.UUID()
-	now := s.now()
-
-	var trx *models.MoneyTransaction
-	// MerchantTx pins the context's merchant for the transaction, so this works
-	// off the request path too.
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-
-		// Take the per-customer spend lock (lockBalance's customers row FOR
-		// UPDATE) before the check-then-insert, so concurrent accruals at the
-		// same coordinates serialize: one posts, the other replays.
-		if err := ensureCustomer(ctx, q, tenantID, customerID); err != nil {
-			return err
-		}
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
-			ID: customerID, MerchantID: tenantID,
-		}); err != nil {
-			return err
-		}
-
-		// Idempotency: an owed accrual at this key means it ran.
-		existing, gerr := q.GetLatestBalanceTransactionAtKey(ctx, gen.GetLatestBalanceTransactionAtKeyParams{
-			MerchantID: tenantID, CustomerID: customerID, Currency: cur,
-			Type: string(balance.OwedAccrual), Operation: string(key.Operation()),
-			Source: key.Source(), SourceID: key.SourceID(),
-		})
-		if gerr == nil {
-			trx = moneyTransactionFrom(existing)
-			return nil
-		}
-		if !errors.Is(gerr, pgx.ErrNoRows) {
-			return gerr
-		}
-
-		if err := s.ensureSettingsRowTx(ctx, q, tenantID, customerID, cur, BillingModeArrears, now); err != nil {
-			return err
-		}
-
-		tr, _, err := s.balances(q, tenantID).Accrue(ctx, customerID, cur, amount, key.Coord(), balance.Billed{})
-		if err != nil {
-			return err
-		}
-		trx = moneyTransactionFrom(tr)
-		return s.WithDatabase(s.db.NewWithPgxTx(tx)).queueUsageBilling(ctx, q, customerID, cur)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return trx, nil
-}
 
 // ensureSettingsRowTx gives the customer's account in currency the given
 // billing mode when no settings write chose one. No-op when one did.
@@ -115,7 +35,7 @@ func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, 
 // GetOutstandingOwed returns the customer's arrears exposure in currency, read
 // O(1) from their balance row. The balance, not invoices, is the exposure
 // source: every invoice line already has an owed_accrual leg.
-func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer identity.CustomerID, currency string) (int64, error) {
+func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer billing.CustomerID, currency string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("money service not initialized")
 	}

@@ -154,7 +154,9 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
           </Card>
         ))}
       </div>
-      {invoice.usage && <UsageFacts usage={invoice.usage} />}
+      {invoice.usage && (
+        <UsageFacts usage={invoice.usage} method={invoice.collection_method} />
+      )}
       {invoice.renewal && (
         <Card>
           <CardHeader>
@@ -249,14 +251,11 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
                 : "The payment provider collects this bill. Payment activity appears in the history below."}
             </p>
           )}
-          {invoice.provider_bills.map((bill, index) => (
-            <p key={`${bill.psp_id}:${bill.kind}:${bill.reference}:${index}`}>
-              {bill.reference || bill.kind}
-              {bill.settled_at
-                ? ` · Settled via ${bill.settlement_source} · ${formatDate(bill.settled_at)}`
-                : " · Settlement not yet verified"}
+          {invoice.source && (
+            <p>
+              {invoice.source.kind} · {invoice.source.key}
             </p>
-          ))}
+          )}
           {failure && (
             <p>
               <AdminMessage id={"Last failure: "} />
@@ -308,7 +307,13 @@ export function InvoiceDetail({ invoice }: { invoice: Invoice }) {
   )
 }
 
-function UsageFacts({ usage }: { usage: InvoiceUsage }) {
+function UsageFacts({
+  usage,
+  method,
+}: {
+  usage: InvoiceUsage
+  method: string
+}) {
   return (
     <Card>
       <CardHeader>
@@ -328,7 +333,7 @@ function UsageFacts({ usage }: { usage: InvoiceUsage }) {
         </p>
         <p>
           <AdminMessage id={"Collection:"} />{" "}
-          {usage.collection_method === "send_invoice"
+          {method === "send_invoice"
             ? "Manual remittance"
             : "Saved payment method"}
         </p>

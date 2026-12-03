@@ -8,12 +8,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/paymentlog"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -34,6 +36,9 @@ type PruneParams struct {
 	ExpectedRows *int
 	// Actor is who asked for it; recorded on the run.
 	Actor string
+	// Clock dates the read and the soft deletes, the clock that stamps the
+	// rows' created_at; nil is the wall clock.
+	Clock clockwork.Clock
 }
 
 // PruneResult tallies one PSP's prune pass.
@@ -47,7 +52,6 @@ type PruneResult struct {
 	SubscriptionsSkipped   int // excess but it granted access
 	Payments               int
 	PaymentsSkipped        int // excess but with protected dependents
-	CollectionAttempts     int // dependents soft-deleted with their subscription
 	ProductAccess          int
 	SubscriptionIDs        []uuid.UUID
 	SkippedSubscriptionIDs []uuid.UUID
@@ -100,7 +104,7 @@ func (e *ErrPruneCountMismatch) Error() string {
 //   - Applying requires a typed expected row count that must match.
 //   - A subscription that granted access is skipped (removing it would
 //     orphan its access; convergence revokes instead), as is a payment with
-//     protected dependents (access, credit lot, refund, collection attempt).
+//     protected dependents (access, credit lot, refund, an operation naming it).
 //
 // Dry-run writes nothing. Must run merchant-scoped.
 func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, binding PSPBinding, params PruneParams) (PruneResult, error) {
@@ -111,6 +115,10 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 	mid := merchantID.UUID()
 
+	// A row a pull or webhook lands while this reads is not one the provider
+	// dropped: only rows older than the read are pruned.
+	clock := timeutil.FirstClock(params.Clock)
+	readFrom := clock.Now()
 	snap, err := fetcher.Fetch(ctx, FetchParams{Since: params.Since, Until: params.Until, PspID: binding.ID.String()})
 	if err != nil {
 		return res, fmt.Errorf("fetch snapshot: %w", err)
@@ -158,7 +166,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 				return res, &ErrPruneEmptyRemoteSet{Domain: "subscriptions", LocalRows: len(candidates), AccountID: binding.AccountID, Provider: provider}
 			}
 		} else if excessSubs, err = q.ListExcessSubscriptionsForPSP(ctx, gen.ListExcessSubscriptionsForPSPParams{
-			MerchantID: mid, PspID: binding.ID, PresentIds: presentSubs,
+			MerchantID: mid, PspID: binding.ID, PresentIds: presentSubs, ReadFrom: readFrom,
 		}); err != nil {
 			return res, fmt.Errorf("list excess subscriptions: %w", err)
 		}
@@ -183,7 +191,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 				return res, &ErrPruneEmptyRemoteSet{Domain: "payments", LocalRows: len(candidates), AccountID: binding.AccountID, Provider: provider}
 			}
 		} else if excessPays, err = q.ListExcessPaymentsForPSP(ctx, gen.ListExcessPaymentsForPSPParams{
-			MerchantID: mid, PspID: binding.ID, PresentTxns: presentTxns, Since: since, Until: until,
+			MerchantID: mid, PspID: binding.ID, PresentTxns: presentTxns, ReadFrom: readFrom, Since: since, Until: until,
 			CoversChargebacks: fetcher.Capabilities().Chargebacks,
 		}); err != nil {
 			return res, fmt.Errorf("list excess payments: %w", err)
@@ -267,17 +275,13 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 	res.RunID = runID
 
-	now := time.Now().UTC().Truncate(time.Microsecond)
+	now := clock.Now()
 	res.DeletedAt = now
 	for _, subID := range eligibleSubs {
 		// Soft-delete the dependent mirror rows then the subscription
 		// atomically, all at the run's one instant.
 		if err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			tq := gen.New(tx)
-			cs, e := tq.PruneSoftDeleteCollectionAttemptsBySubscription(ctx, gen.PruneSoftDeleteCollectionAttemptsBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
-			if e != nil {
-				return e
-			}
 			ent, e := tq.PruneSoftDeleteAccessBySubscription(ctx, gen.PruneSoftDeleteAccessBySubscriptionParams{MerchantID: mid, SubscriptionID: subID, Now: now})
 			if e != nil {
 				return e
@@ -290,7 +294,6 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 			}); e != nil {
 				return e
 			}
-			res.CollectionAttempts += int(cs)
 			res.ProductAccess += len(ent)
 			return nil
 		}); err != nil {
@@ -311,7 +314,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 
 	if _, err := q.FinishDestructiveRun(ctx, gen.FinishDestructiveRunParams{
-		MerchantID: mid, ID: runID, Status: "completed", Now: time.Now().UTC(), Affected: affectedJSON(res),
+		MerchantID: mid, ID: runID, Status: "completed", Now: time.Now().UTC(), Affected: affectedJSON(res), //openrails:clock audit timestamp
 	}); err != nil {
 		return res, fmt.Errorf("close destructive run %s: %w", runID, err)
 	}
@@ -320,10 +323,9 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 
 func affectedJSON(res PruneResult) []byte {
 	affected := map[string]any{
-		"subscriptions":       res.Subscriptions,
-		"payments":            res.Payments,
-		"collection_attempts": res.CollectionAttempts,
-		"product_access":      res.ProductAccess,
+		"subscriptions":  res.Subscriptions,
+		"payments":       res.Payments,
+		"product_access": res.ProductAccess,
 	}
 	if !res.DeletedAt.IsZero() {
 		affected["deleted_at"] = res.DeletedAt
@@ -335,7 +337,7 @@ func affectedJSON(res PruneResult) []byte {
 // finishRunFailed records the partial run and returns the original error.
 func finishRunFailed(ctx context.Context, q *gen.Queries, merchantID, runID uuid.UUID, res PruneResult, cause error) error {
 	if _, err := q.FinishDestructiveRun(ctx, gen.FinishDestructiveRunParams{
-		MerchantID: merchantID, ID: runID, Status: "failed", Now: time.Now().UTC(), Affected: affectedJSON(res),
+		MerchantID: merchantID, ID: runID, Status: "failed", Now: time.Now().UTC(), Affected: affectedJSON(res), //openrails:clock audit timestamp
 	}); err != nil {
 		return fmt.Errorf("%w (and could not mark run %s failed: %v)", cause, runID, err)
 	}

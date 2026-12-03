@@ -2,27 +2,20 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/netip"
 	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/billingauth"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
-	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	billingservice "github.com/open-rails/openrails/internal/service"
@@ -83,18 +76,11 @@ func signedInPerson(r *httprequest.Request) bool {
 
 // invoiceKey is the request's Idempotency-Key, "" after answering a refusal.
 func invoiceKey(r *httprequest.Request) string {
-	key := strings.TrimSpace(r.Request.Header.Get("Idempotency-Key"))
-	switch {
-	case key == "":
-		r.ErrorCode(billing.CodeIdempotencyKeyRequired, "")
-	case len(key) > 255:
-		r.APIError(api.Coded(billing.CodeInvalidParam, "Idempotency-Key is 1 to 255 bytes").WithParam("Idempotency-Key"))
-	case cardguard.ContainsPAN(key):
-		r.APIError(api.Coded(billing.CodeInvalidParam, "Idempotency-Key must not contain card data").WithParam("Idempotency-Key"))
-	default:
-		return key
+	key, err := billingservice.RequireIdempotencyKey(r.Header("Idempotency-Key"))
+	if err != nil {
+		writeRefusal(r, err, "invalid Idempotency-Key")
 	}
-	return ""
+	return key
 }
 
 func invoiceService(r *httprequest.Request) *billingservice.Service {
@@ -171,7 +157,7 @@ func PayMyInvoice(r *httprequest.Request) {
 	ctx := intents.WithInvoiceCaptchaSubjects(r.Request.Context(), middleware.SubjectKeysFromContext(r.Request.Context()))
 	answer, err := svc.PayInvoice(ctx, *actor, id, body, key)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	answerInvoice(r, answer)
@@ -212,7 +198,7 @@ func ConfirmMyInvoice(r *httprequest.Request) {
 	}
 	answer, err := svc.ConfirmInvoice(r.Request.Context(), *actor, id, body)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	answerInvoice(r, answer)
@@ -231,7 +217,7 @@ func ReportMyPayURLFailure(r *httprequest.Request) {
 		return
 	}
 	if err := svc.ReportPayURLFailure(r.Request.Context(), *actor, id); err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.NoContent()
@@ -250,7 +236,7 @@ func GetMyInvoice(r *httprequest.Request) {
 	}
 	invoice, err := svc.GetInvoice(r.Request.Context(), *actor, id)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	writeInvoice(r, invoice)
@@ -272,7 +258,7 @@ func ListMyInvoices(r *httprequest.Request) {
 	}
 	out, err := svc.ListInvoices(r.Request.Context(), *actor, params)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -291,7 +277,7 @@ func ListInvoices(r *httprequest.Request) {
 	}
 	out, err := svc.ListMerchantInvoices(r.Request.Context(), params)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	customers := make([]billing.CustomerID, len(out.Items))
@@ -315,48 +301,10 @@ func GetInvoice(r *httprequest.Request) {
 	}
 	invoice, err := svc.GetMerchantInvoice(r.Request.Context(), id)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	writeInvoice(r, invoice)
-}
-
-// writeInvoiceError answers an invoice refusal by its code.
-func writeInvoiceError(r *httprequest.Request, err error) {
-	var line *invoices.LineError
-	if errors.As(err, &line) {
-		out := api.Coded(line.Code(), line.Refusal.Message).WithParam(lineParam(line.Index))
-		out.Metadata = map[string]any{"code": line.Refusal.Code}
-		if line.Refusal.OwnedBy != nil {
-			out.Metadata["owned_by"] = *line.Refusal.OwnedBy
-		}
-		if line.Refusal.Hint != nil {
-			out.Metadata["hint"] = *line.Refusal.Hint
-		}
-		if len(line.Refusal.Missing) > 0 {
-			out.Metadata["missing"] = line.Refusal.Missing
-		}
-		r.APIError(out)
-		return
-	}
-	var blocked *payment.CardAttemptsBlockedError
-	var refused *paymentmethods.PaymentMethodError
-	switch {
-	case errors.As(err, &blocked):
-		writeCardAttemptsBlocked(r, blocked.RetryAfter)
-	case errors.As(err, &refused):
-		writePaymentMethodError(r, refused)
-	case errors.Is(err, pgx.ErrNoRows):
-		r.ErrorCode(billing.CodeResourceNotFound, "")
-	case errors.Is(err, payment.ErrPaymentMethodStale):
-		writePaymentMethodStale(r)
-	case errors.Is(err, billing.ErrIdempotencyKeyReused):
-		r.ErrorCode(billing.CodeIdempotencyKeyReused, "")
-	case errors.Is(err, payment.ErrCollectionAttemptValidation):
-		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()))
-	default:
-		writeRefusal(r, err, "invoice request failed")
-	}
 }
 
 func lineParam(i int) string { return "lines[" + strconv.Itoa(i) + "]" }
@@ -374,7 +322,7 @@ func PreviewMerchantInvoice(r *httprequest.Request) {
 	}
 	preview, err := svc.PreviewMerchantInvoice(r.Request.Context(), body)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SuccessJSON(preview)
@@ -393,7 +341,7 @@ func CreateMerchantInvoice(r *httprequest.Request) {
 	}
 	invoice, replayed, err := svc.CreateMerchantInvoice(r.Request.Context(), body, r.Header("Idempotency-Key"))
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	status := http.StatusCreated
@@ -414,7 +362,7 @@ func VoidMerchantInvoice(r *httprequest.Request) {
 	}
 	invoice, err := svc.VoidMerchantInvoice(r.Request.Context(), id)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	writeInvoice(r, invoice)
@@ -433,12 +381,12 @@ func payURLPayment(r *httprequest.Request, body billing.PayParams) bool {
 	if pm := body.Payment.PaymentMethodID; pm != nil {
 		offered := false
 		if c.SavedPaymentMethods {
-			methods, err := r.State.PaymentMethodService.ListByIDs(ctx, c.CustomerID.UUID(), []uuid.UUID{pm.UUID()})
+			methods, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ListByIDs(ctx, c.CustomerID.UUID(), []uuid.UUID{pm.UUID()})
 			if err != nil {
 				r.InternalError("failed to read the payment method", err)
 				return false
 			}
-			views, err := paymentMethodsView(r, identity.CustomerID(c.CustomerID.UUID()), methods, false)
+			views, err := paymentMethodsView(r, billing.CustomerID(c.CustomerID.UUID()), methods, false)
 			if err != nil {
 				r.InternalError("failed to read the payment method", err)
 				return false
@@ -489,7 +437,7 @@ func invoiceListQuery(r *httprequest.Request, merchant bool) (billing.InvoiceLis
 			Status: query.Status, Origin: query.Origin, Overdue: query.Overdue}
 	}
 	switch params.Status {
-	case "", billing.InvoiceOpen, billing.InvoicePaid, billing.InvoiceVoid, billing.InvoiceUncollectible:
+	case "", billing.InvoiceDraft, billing.InvoiceOpen, billing.InvoicePaid, billing.InvoiceVoid, billing.InvoiceUncollectible:
 	default:
 		r.APIError(api.Coded(billing.CodeInvalidQuery, "status is invalid").WithParam("status"))
 		return params, false
@@ -527,7 +475,7 @@ func usageInvoiceAction(r *httprequest.Request, act func(*billingservice.Service
 	}
 	invoice, err := act(svc, r.Request.Context(), id)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	writeInvoice(r, invoice)

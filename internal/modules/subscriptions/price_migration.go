@@ -40,6 +40,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -77,7 +78,8 @@ var (
 // when the merchant configures none.
 const DefaultPriceIncreaseNoticeDays = 30
 
-// Blocked reasons, stable.
+// Blocked reasons, stable: a blocked move's recorded decision
+// (subscription_changes_price_migration_blocked_check lists them).
 const (
 	migrationBlockedRailUserAction   = "rail_requires_user_action"
 	migrationBlockedMissingRailPrice = "target_price_missing_rail_config"
@@ -107,7 +109,7 @@ type MigrationPushes interface {
 type PriceMigrationService struct {
 	db            *db.DB
 	prices        *catalog.PriceService
-	subscriptions *SubscriptionService
+	subscriptions *SubscriptionRepo
 	config        *merchantconfig.Store
 	stripe        *StripeService
 	nmi           *NMIPlanPusher
@@ -116,7 +118,7 @@ type PriceMigrationService struct {
 	Log           *slog.Logger
 }
 
-func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionService, config *merchantconfig.Store, stripe *StripeService, nmi *NMIPlanPusher, clock clockwork.Clock) *PriceMigrationService {
+func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionRepo, config *merchantconfig.Store, stripe *StripeService, nmi *NMIPlanPusher, clock clockwork.Clock) *PriceMigrationService {
 	return &PriceMigrationService{db: d, prices: prices, subscriptions: subscriptions, config: config, stripe: stripe, nmi: nmi, clock: timeutil.FirstClock(clock), Log: d.Log}
 }
 
@@ -154,7 +156,7 @@ func (s *PriceMigrationService) resolve(ctx context.Context, p billing.CreatePri
 	plan := &migrationPlan{sources: map[uuid.UUID]*models.Price{}, effectiveAt: p.EffectiveAt.UTC(), effectiveGiven: !p.EffectiveAt.IsZero(),
 		acknowledge: p.AcknowledgeShortNotice, archive: p.ArchiveSource == nil || *p.ArchiveSource}
 	if !plan.effectiveGiven {
-		plan.effectiveAt = s.now().UTC()
+		plan.effectiveAt = s.now()
 	}
 	if p.ToPriceID.IsZero() {
 		if !preview || !byKey {
@@ -416,9 +418,8 @@ type Move struct {
 // Change is the move as the subscription's scheduled change.
 func (m *Move) Change() *models.ScheduledChange {
 	id := m.Migration.ID
-	return &models.ScheduledChange{MerchantID: m.Migration.MerchantID, SubscriptionID: m.SubscriptionID, FromPriceID: m.FromPriceID,
-		PriceID: m.Target.ID, PublicPriceID: m.Target.PublicID, EffectiveAt: m.EffectiveAt, Source: billing.ScheduledChangeMigration,
-		PriceMigrationID: &id, Status: models.ScheduledChangeScheduled, CreatedAt: m.Migration.CreatedAt}
+	return &models.ScheduledChange{FromPriceID: m.FromPriceID, PriceID: m.Target.ID, PublicPriceID: m.Target.PublicID, EffectiveAt: m.EffectiveAt,
+		Source: billing.ScheduledChangeMigration, PriceMigrationID: &id, CreatedAt: m.Migration.CreatedAt}
 }
 
 // MigrationMoves are the live migrations' moves of subs, by subscription; a
@@ -463,6 +464,18 @@ func MigrationMoves(ctx context.Context, d *db.DB, subs []*models.Subscription) 
 			Pushed: class == movePush && row.PushStatus == "succeeded", Blocked: blocked}
 	}
 	return out, nil
+}
+
+// recordBlocked records the migration's move of subscription, from price
+// from, as blocked for reason: its outcome, once, among the subscription's
+// changes.
+func recordBlocked(ctx context.Context, q *gen.Queries, merchantID, migration, subscription, from uuid.UUID, reason string, at time.Time) error {
+	by := history.FromContext(ctx)
+	if err := q.RecordBlockedMigrationMove(ctx, gen.RecordBlockedMigrationMoveParams{MerchantID: merchantID, SubscriptionID: subscription, OccurredAt: at.UTC(),
+		Reason: reason, FromPriceID: from, PriceMigrationID: migration, Origin: optional(by.Origin), Actor: optional(by.Actor), Executor: optional(by.Executor)}); err != nil {
+		return fmt.Errorf("price migration %s: record the blocked move of %s: %w", migration, subscription, err)
+	}
+	return nil
 }
 
 // migrationMove is the live migration's move of sub, or nil.
@@ -594,8 +607,9 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		if err != nil {
 			return err
 		}
+		now := s.now()
 		params := gen.CreatePriceMigrationParams{MerchantID: mid.UUID(), ToPriceID: plan.target.ID, UnitMrr: unit, EffectiveAt: plan.effectiveAt,
-			NoticeEndsAt: plan.noticeEnds(s.now().UTC(), days), AcknowledgedShortNotice: plan.acknowledge}
+			NoticeEndsAt: plan.noticeEnds(now, days), AcknowledgedShortNotice: plan.acknowledge, Now: now}
 		if plan.fromPrice != nil {
 			params.FromPriceID = &plan.fromPrice.ID
 		} else {
@@ -606,6 +620,13 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 			return fmt.Errorf("price migration: create: %w", err)
 		}
 		out.ID, out.Created = row.ID, true
+		// No push or renewal ever reaches a CCBill or Solana subscriber: its
+		// outcome is known now.
+		by := history.FromContext(ctx)
+		if _, err := q.RecordRailBlockedMigrationMoves(ctx, gen.RecordRailBlockedMigrationMovesParams{MerchantID: mid.UUID(), ID: row.ID, OccurredAt: now,
+			Origin: optional(by.Origin), Actor: optional(by.Actor), Executor: optional(by.Executor)}); err != nil {
+			return fmt.Errorf("price migration: record its rail-blocked moves: %w", err)
+		}
 		// The notices commit with the rule: no move applies untold.
 		_, err = s.db.InsertRiverJobTx(ctx, tx, PriceMigrationNoticesArgs{MerchantID: mid.UUID(), PriceMigrationID: row.ID}, nil)
 		return err
@@ -828,8 +849,8 @@ func (s *PriceMigrationService) List(ctx context.Context, p billing.PriceMigrati
 func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigration, fromID *string, toID string, productKey *string) (billing.PriceMigration, error) {
 	out := billing.PriceMigration{
 		ID: billing.PriceMigrationID(m.ID), FromPriceID: (*billing.PriceID)(fromID), PriceKey: m.FromPriceKey, ToPriceID: billing.PriceID(toID),
-		EffectiveAt: m.EffectiveAt.UTC(), NoticeEndsAt: utc(m.NoticeEndsAt), AcknowledgedShortNotice: m.AcknowledgedShortNotice,
-		CreatedAt: m.CreatedAt.UTC(), CanceledAt: utc(m.CanceledAt), Warnings: []string{},
+		EffectiveAt: m.EffectiveAt, NoticeEndsAt: m.NoticeEndsAt, AcknowledgedShortNotice: m.AcknowledgedShortNotice,
+		CreatedAt: m.CreatedAt, CanceledAt: m.CanceledAt, Warnings: []string{},
 	}
 	if m.FromPriceKey != nil {
 		out.ProductKey = productKey
@@ -872,14 +893,6 @@ func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigr
 	return out, nil
 }
 
-func utc(t *time.Time) *time.Time {
-	if t == nil {
-		return nil
-	}
-	v := t.UTC()
-	return &v
-}
-
 // Cancel stops the migration: moves not yet applied or pushed never happen,
 // and its pushes still waiting find it canceled. A renewal already accepted
 // at the target, and an NMI schedule already pushed, stay moved. A Stripe
@@ -894,7 +907,7 @@ func (s *PriceMigrationService) Cancel(ctx context.Context, id billing.PriceMigr
 	if _, err := s.Get(ctx, id); err != nil {
 		return nil, err
 	}
-	_, err = s.db.Gen(ctx).CancelPriceMigration(ctx, gen.CancelPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID(), Now: s.now().UTC()})
+	_, err = s.db.Gen(ctx).CancelPriceMigration(ctx, gen.CancelPriceMigrationParams{MerchantID: mid.UUID(), ID: id.UUID(), Now: s.now()})
 	stopped := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err

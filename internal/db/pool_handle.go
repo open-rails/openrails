@@ -51,6 +51,9 @@ type pooledDBTX struct {
 	pool      *pgxpool.Pool
 	schema    string
 	directory bool
+	// river is the DB's producer: a transaction Atomic begins on the pool
+	// queues its jobs through it.
+	river *runtimeBinding
 }
 
 // scoped is the merchant the context scopes statements on this pool to.
@@ -146,6 +149,8 @@ func (r *releasingRows) Next() bool {
 
 func (r *releasingRows) Close() { r.release() }
 
+func (r *releasingRows) Scan(dest ...any) error { return utcScanned(r.Rows.Scan(dest...), dest) }
+
 func (r *releasingRows) release() {
 	r.once.Do(func() {
 		r.Rows.Close()
@@ -160,7 +165,7 @@ type releasingRow struct {
 
 func (r releasingRow) Scan(dest ...any) error {
 	defer r.conn.Release()
-	return r.row.Scan(dest...)
+	return utcScanned(r.row.Scan(dest...), dest)
 }
 
 // releasingTx returns its connection when the transaction ends.
@@ -273,6 +278,8 @@ func (r *batchRows) Close() {
 	})
 }
 
+func (r *batchRows) Scan(dest ...any) error { return utcScanned(r.Rows.Scan(dest...), dest) }
+
 func (r *batchRows) Err() error {
 	if err := r.Rows.Err(); err != nil {
 		return err
@@ -288,7 +295,7 @@ type batchRow struct {
 
 func (r batchRow) Scan(dest ...any) error {
 	defer r.conn.Release()
-	err := r.row.Scan(dest...)
+	err := utcScanned(r.row.Scan(dest...), dest)
 	if closeErr := r.results.Close(); err == nil {
 		err = closeErr
 	}

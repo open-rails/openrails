@@ -102,7 +102,8 @@ type PSPPaymentConfig struct {
 	Key string `json:"key"`
 	// Rail is the gateway kind: nmi, ccbill, stripe or solana.
 	Rail Rail `json:"rail"`
-	// Custodian holds the card: "psp", or the third party whose page tokenizes it.
+	// Custodian is the vault that holds the cards it takes: its own (the
+	// PSP's rail, nmi or stripe), or the neutral vault whose page tokenizes it.
 	Custodian   string `json:"custodian"`
 	DisplayName string `json:"display_name"`
 	// Flow is how a browser drives this PSP: tokenize, card, elements, redirect

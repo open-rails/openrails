@@ -110,7 +110,7 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // Customer reads one customer's limits: what usage took of them from its
 // consumptions and the event store (Events, else the one bound to Q's
 // transaction; Loaded when already read), the rest from PostgreSQL.
-// ExceptLease leaves one lease's usage holds out of what it reads as held.
+// ExceptStream leaves one stream's usage holds out of what it reads as held.
 // Exact reads the store with Pending, the customer's usage awaiting
 // delivery under the caller's lock, instead of refusing while it waits.
 // Tiers are the customer's trust tiers in every currency, the default
@@ -127,7 +127,9 @@ type Customer struct {
 	CurrencyTiers map[string]string
 	Period        PeriodFunc
 	Now           time.Time
-	ExceptLease   *uuid.UUID
+	ExceptStream  *uuid.UUID
+	// Spend prices a rated-spend limit's usage (Holder.Spend).
+	Spend SpendFunc
 }
 
 // group is where a limit's line is chosen: the limits on one named meter
@@ -424,7 +426,7 @@ func (c Customer) standing(ctx context.Context, def Definition, members []Defini
 		line.Remaining = base
 		return line, nil
 	}
-	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun, Members: keysOf(members)}
+	claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: base, Overrun: def.Overrun, Members: keysOf(members), Rated: def.Restriction()}
 	h := c.holder()
 	s, err := h.standing(ctx, claim)
 	if err != nil {
@@ -446,7 +448,8 @@ func (c Customer) standing(ctx context.Context, def Definition, members []Defini
 }
 
 func (c Customer) holder() Holder {
-	return Holder{Q: c.Q, Events: c.Events, Loaded: c.Loaded, Exact: c.Exact, Pending: c.Pending, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptLease: c.ExceptLease}
+	return Holder{Q: c.Q, Events: c.Events, Loaded: c.Loaded, Exact: c.Exact, Pending: c.Pending, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now,
+		ExceptStream: c.ExceptStream, Spend: c.Spend}
 }
 
 // Applies reports whether def counts a request in currency of eventType
@@ -482,7 +485,7 @@ func (c Customer) CurrentWindows(ctx context.Context, defs []Definition) (map[st
 			if err != nil {
 				return nil, err
 			}
-			claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: def.Capacity, Overrun: def.Overrun, Members: keysOf(members[gk])}
+			claim := Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Capacity: def.Capacity, Overrun: def.Overrun, Members: keysOf(members[gk]), Rated: def.Restriction()}
 			if !w.Open {
 				claim.Window, claim.Opens = Opening(def.Reset, c.Now), true
 			}
@@ -571,7 +574,7 @@ func (c Customer) Windows(ctx context.Context, defs []Definition) (map[string]Cl
 			if g.held[def.Key] {
 				capacity = def.Capacity
 			}
-			out[def.Key] = Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Opens: opens, Capacity: capacity,
+			out[def.Key] = Claim{Key: def.Key, Unit: def.Unit, Reset: def.Reset, Window: w, Opens: opens, Capacity: capacity, Rated: def.Restriction(),
 				Overrun: def.Overrun, Ungranted: !granted, Stored: stored, Members: keysOf(group)}
 		}
 	}

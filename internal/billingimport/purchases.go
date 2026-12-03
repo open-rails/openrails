@@ -8,6 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
 
@@ -87,7 +88,11 @@ func (l *landing) purchases(ctx context.Context) error {
 			continue
 		}
 		seen[p.SourceID] = true
-		o := outcome{kind: recordPurchase, source: p.SourceID, psp: psp, providerRef: p.TransactionID, customer: p.Customer.UUID(), state: stateLanded}
+		ref := p.TransactionID
+		if l.psps.byID[psp].Rail == string(models.RailCCBill) {
+			ref = ccbill.TransactionID(ref)
+		}
+		o := outcome{kind: recordPurchase, source: p.SourceID, psp: psp, providerRef: ref, customer: p.Customer.UUID(), state: stateLanded}
 		if rec, ok := records[p.SourceID]; ok && rec.ObjectID != nil {
 			o.object = *rec.ObjectID
 			l.skipped(o)

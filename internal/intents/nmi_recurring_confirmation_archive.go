@@ -27,7 +27,7 @@ func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) erro
 	if err := p.Instrument.Validate(); err != nil {
 		return err
 	}
-	if p.Instrument.Custodian != models.CustodianPSP || p.Instrument.Mandate != nil || strings.TrimSpace(p.Instrument.RailCustomerRef) == "" {
+	if p.Instrument.Custodian != models.CustodianNMI || p.Instrument.Mandate != nil || strings.TrimSpace(p.Instrument.RailCustomerRef) == "" {
 		return errors.New("confirmation does not address a PSP-held card")
 	}
 	raw, err := json.Marshal(p.confirmationTerms)

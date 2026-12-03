@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,7 +19,11 @@ import (
 
 	"github.com/goccy/go-yaml"
 
+	"github.com/open-rails/helpers/notify"
+	"github.com/open-rails/helpers/notify/webhook"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
@@ -144,35 +151,113 @@ func ValidateCCBillWebhookToken(token string) error {
 	return nil
 }
 
+// documentRetired are the keys a merchant document no longer takes, or never
+// held, with what replaced them or where they belong.
+var documentRetired = func() map[string]string {
+	out := maps.Clone(RetiredMerchantKeys)
+	out["issuer"] = "belongs in the host's code (MerchantDeclaration.Issuer)"
+	return out
+}()
+
 // ParseMerchantDocument parses one merchant YAML document, which names its
-// merchant with a required slug. Unknown fields are refused, so a typo fails
-// loudly instead of declaring a merchant with no PSPs.
-func ParseMerchantDocument(raw []byte) (billing.MerchantDocument, error) {
-	var probe map[string]any
-	if yaml.Unmarshal(raw, &probe) == nil {
-		if _, ok := probe["issuer"]; ok {
-			return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: issuer is not a document's: each host sets MerchantDeclaration.Issuer in its own code")
+// merchant with a required slug. A stale or retired field is dropped and
+// named in ignored ("path: why") for the host to log. A field that nearly
+// spells a key at its level, or whose drop would empty a psp_routing rule's
+// match, refuses the document, so a typo fails loudly instead of declaring a
+// merchant with no PSPs.
+func ParseMerchantDocument(raw []byte) (_ billing.MerchantDocument, ignored []string, _ error) {
+	var tree map[string]any
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
+	// As declared, before this build strips or decodes it; the slug is the
+	// document's key.
+	declared := maps.Clone(tree)
+	delete(declared, "slug")
+	digest, err := DocumentDigest(declared)
+	if err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
+	if tree != nil {
+		w := configdocument.Walker{Tag: "yaml", Retired: documentRetired, Flat: DocumentKeys, Guarded: GuardedTypes}
+		fields := w.Strip(tree, reflect.TypeFor[billing.MerchantDocument]())
+		if err := configdocument.Refusal(fields); err != nil {
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+		}
+		for _, field := range fields {
+			ignored = append(ignored, field.Path+": "+field.Reason())
+		}
+		if len(fields) > 0 {
+			clean, err := yaml.Marshal(tree)
+			if err != nil {
+				return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+			}
+			raw = clean
 		}
 	}
 	var m billing.MerchantDocument
 	if err := yaml.UnmarshalWithOptions(raw, &m, yaml.DisallowUnknownField()); err != nil {
-		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	if strings.TrimSpace(m.Slug) == "" {
-		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: slug is required")
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: slug is required")
 	}
 	if err := billing.ValidateMerchantSlug(m.Slug); err != nil {
-		return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 	}
 	for _, key := range slices.Sorted(maps.Keys(m.PSPs)) {
 		p, err := NormalizePSPDeclaration(key, m.PSPs[key])
 		if err != nil {
-			return billing.MerchantDocument{}, fmt.Errorf("parse merchant document: %w", err)
+			return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
 		}
 		m.PSPs[key] = p
 	}
+	if err := ValidateNotifications(m.Notifications); err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
+	if err := ValidateEventNotices(m.EventNotices); err != nil {
+		return billing.MerchantDocument{}, nil, fmt.Errorf("parse merchant document: %w", err)
+	}
 	m.Slug = billing.NormalizeMerchantSlug(m.Slug)
-	return m, nil
+	m.SourceDigest = digest
+	return m, ignored, nil
+}
+
+// DocumentDigest is a SHA-256 of a decoded document's canonical JSON: its
+// mappings' keys sorted, so equal documents digest alike whatever their
+// order or which build reads them.
+func DocumentDigest(tree any) (string, error) {
+	raw, err := json.Marshal(canonical(tree))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// canonical turns every mapping into one keyed by strings, which JSON sorts.
+func canonical(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[k] = canonical(e)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[fmt.Sprint(k)] = canonical(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = canonical(e)
+		}
+		return out
+	}
+	return v
 }
 
 // ConfigurationFields names what m sets beyond its merchant's slug: what
@@ -195,11 +280,11 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 			out = append(out, name)
 		}
 	}
-	if len(m.AlertWebhooks) > 0 {
-		out = append(out, "alert_webhooks")
+	if m.Notifications != nil {
+		out = append(out, "notifications")
 	}
-	if strings.TrimSpace(m.Secrets.SCIMToken) != "" {
-		out = append(out, "secrets")
+	if m.EventNotices != nil {
+		out = append(out, "event_notices")
 	}
 	return out
 }
@@ -282,6 +367,47 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 		}
 	}
 	return out, refused
+}
+
+// ValidateNotifications checks a merchant's notice destination: an https
+// inbox URL (http on a loopback host), a producer name the inbox takes, a
+// signing secret Standard Webhooks takes and operators that are inbox user
+// IDs. Nil is none.
+func ValidateNotifications(n *billing.NotificationsConfig) error {
+	if n == nil {
+		return nil
+	}
+	if err := validateIssuer(n.URL); err != nil {
+		return fmt.Errorf("notifications.url: %w", err)
+	}
+	if !webhook.ValidProducerName(n.Producer) {
+		return fmt.Errorf("notifications.producer %q: 1-64 of a-z, 0-9, '-' and '_', starting with a letter", n.Producer)
+	}
+	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {
+		return fmt.Errorf("notifications.secrets.signing_secret: %w", err)
+	}
+	for _, op := range n.Operators {
+		if _, err := notify.CanonicalID(op); err != nil {
+			return fmt.Errorf("notifications.operators %q: an inbox user ID (a UUID)", op)
+		}
+	}
+	return nil
+}
+
+// ValidateEventNotices checks a merchant's event notice destination: an https
+// URL (http on a loopback host) and a signing secret Standard Webhooks takes.
+// Nil is none.
+func ValidateEventNotices(n *billing.EventNoticesConfig) error {
+	if n == nil {
+		return nil
+	}
+	if err := validateIssuer(n.URL); err != nil {
+		return fmt.Errorf("event_notices.url: %w", err)
+	}
+	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {
+		return fmt.Errorf("event_notices.secrets.signing_secret: %w", err)
+	}
+	return nil
 }
 
 // validateIssuer accepts an issuer identifier as tokens carry it (RFC 8414

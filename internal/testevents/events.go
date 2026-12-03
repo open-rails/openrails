@@ -57,12 +57,12 @@ func Hosts(ctx context.Context, c Reader, kind billing.HostEventType) (*billing.
 			case billing.HostEventBalanceLow, billing.HostEventBalanceDepleted:
 				event.Balance = new(billing.BalanceHostEvent)
 				payload = event.Balance
-			case billing.HostEventDestructiveHoldOpened, billing.HostEventDestructiveHoldCleared:
-				event.DestructiveHold = new(billing.DestructiveHoldEvent)
-				payload = event.DestructiveHold
 			case billing.HostEventPSPStale, billing.HostEventPSPRecovered:
 				event.PSP = new(billing.PSPHostEvent)
 				payload = event.PSP
+			case billing.HostEventIncidentOpened, billing.HostEventIncidentUpdated, billing.HostEventIncidentResolved:
+				event.Incident = new(billing.IncidentHostEvent)
+				payload = event.Incident
 			default:
 				return nil, fmt.Errorf("unknown test host event %q", event.Type)
 			}

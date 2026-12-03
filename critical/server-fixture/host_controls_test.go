@@ -3,14 +3,18 @@
 package serverfixture_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -105,6 +109,36 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		close(gate)
 		wg.Wait()
 		result = outcomes
+	case "host-user":
+		// A user with the email ID, verified only when Account says so.
+		u, e := srv.AuthKit().CreateUser(t.Context(), iam.NewUser{Email: cmd.ID, Username: strings.Split(cmd.ID, "@")[0], Password: "Fixture-account-pass-9", EmailVerified: cmd.Account == "verified"})
+		result, err = u.ID, e
+	case "host-concurrent-provisions":
+		var requests []billing.ProvisionMerchantParams
+		if err = json.Unmarshal(cmd.Body, &requests); err != nil {
+			break
+		}
+		outcomes := make([]answer, len(requests))
+		var wg sync.WaitGroup
+		gate := make(chan struct{})
+		// A claim stalled on the pool fails here, not at the test's deadline.
+		claims, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		for i, request := range requests {
+			wg.Add(1)
+			go func(i int, p billing.ProvisionMerchantParams) {
+				defer wg.Done()
+				<-gate
+				value, e := srv.ProvisionMerchant(claims, p)
+				outcomes[i] = answer{Result: value}
+				if e != nil {
+					outcomes[i].Error = e.Error()
+				}
+			}(i, request)
+		}
+		close(gate)
+		wg.Wait()
+		result = outcomes
 	case "host-provision":
 		var p billing.ProvisionMerchantParams
 		err = json.Unmarshal(cmd.Body, &p)
@@ -119,6 +153,9 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		if err == nil {
 			result, err = srv.ListMerchants(t.Context(), p)
 		}
+	case "host-merchants-for-subject":
+		// The hosted portal's merchants for the AuthKit user ID.
+		result, err = srv.ListMerchantsForSubject(t.Context(), cmd.ID)
 	case "host-find":
 		var id billing.MerchantID
 		var name string
@@ -139,7 +176,7 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		// `openrails merchant writes` does: a new merchant is readonly.
 		shop, merr := srv.Engine().Merchant(mid)
 		if err = merr; err == nil {
-			result, err = shop.UpdateMerchantControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWrites(cmd.ID)), Reason: "critical operator"})
+			result, err = shop.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWrites(cmd.ID)), Reason: "critical operator"})
 		}
 	case "host-delete":
 		result, err = srv.DeleteMerchant(t.Context(), mid)
@@ -161,6 +198,40 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		result, err = srv.AuthKit().Group(t.Context(), iam.GroupByID(mid.String()))
 	case "host-memberships":
 		result, err = srv.ListUserMerchants(t.Context(), cmd.ID)
+	case "server-list-psps":
+		var p billing.PSPListParams
+		if err = json.Unmarshal(cmd.Body, &p); err == nil {
+			result, err = srv.ListPSPs(t.Context(), mid, p)
+		}
+	case "server-create-psp":
+		var p billing.CreatePSPParams
+		if err = json.Unmarshal(cmd.Body, &p); err == nil {
+			result, err = srv.CreatePSP(t.Context(), mid, p)
+		}
+	case "server-update-psp":
+		var p billing.UpdatePSPParams
+		var id billing.PSPID
+		if id, err = billing.ParsePSPID(cmd.ID); err == nil {
+			if err = json.Unmarshal(cmd.Body, &p); err == nil {
+				result, err = srv.UpdatePSP(t.Context(), mid, id, p)
+			}
+		}
+	case "wallet-methods":
+		var in walletCall
+		if err = json.Unmarshal(cmd.Body, &in); err == nil {
+			result, err = srv.WalletPaymentMethods(t.Context(), mid, in.Customer, in.IDs)
+		}
+	case "wallet-remove":
+		var in walletCall
+		if err = json.Unmarshal(cmd.Body, &in); err == nil {
+			err = srv.RemoveWalletPaymentMethod(t.Context(), mid, in.Customer, in.ID, in.Invoker)
+			result = true
+		}
+	case "wallet-receipt":
+		var in walletCall
+		if err = json.Unmarshal(cmd.Body, &in); err == nil {
+			result, err = srv.WalletPaymentReceipt(t.Context(), mid, in.Invoice, in.Key)
+		}
 	case "advance":
 		var duration time.Duration
 		duration, err = time.ParseDuration(cmd.ID)
@@ -172,7 +243,22 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		return answer{Error: "unknown fixture command"}
 	}
 	if err != nil {
-		return answer{Error: err.Error()}
+		out := answer{Error: err.Error()}
+		var refusal *billing.StatusError
+		if errors.As(err, &refusal) {
+			out.Code, out.Status = refusal.Code, refusal.Status
+		}
+		return out
 	}
 	return answer{Result: result}
+}
+
+// walletCall is the arguments of a wallet command.
+type walletCall struct {
+	Customer billing.CustomerID
+	IDs      []billing.PaymentMethodID
+	ID       billing.PaymentMethodID
+	Invoker  *auth.Invoker
+	Invoice  billing.InvoiceID
+	Key      string
 }

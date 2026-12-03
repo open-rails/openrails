@@ -1,9 +1,7 @@
 package routes
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -27,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/scim"
 )
 
 // The route gate builds every gate from the mount's Authenticator, which only
@@ -151,11 +148,7 @@ func refuse(r *httprequest.Request, route Route, a any, st step, err error) {
 // refuseCode answers a refusal of OpenRails' own rules; a fault names the
 // provider's misbehavior for the log.
 func refuseCode(r *httprequest.Request, route Route, a any, code billing.ErrorCode, why string) {
-	err := error(billingauth.Refusal(code))
-	if why != "" {
-		err = errors.Join(err, fault(why))
-	}
-	refuse(r, route, a, stepAuthenticate, err)
+	refuse(r, route, a, stepAuthenticate, refusal(code, why))
 }
 
 // authenticate asks a who req is. A panic, or neither a Verified nor an
@@ -245,20 +238,38 @@ func subject(r *httprequest.Request, route Route, a any) (billingauth.Verified, 
 		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "a gated route ran without a Verified")
 		return nil, billingauth.Identity{}, false
 	}
+	c, err := identify(v)
+	if err != nil {
+		refuse(r, route, a, stepAuthenticate, err)
+		return nil, billingauth.Identity{}, false
+	}
+	return v, c, true
+}
+
+// identify is v's identity when it names a subject a gated tier can serve.
+func identify(v billingauth.Verified) (billingauth.Identity, error) {
 	c, err := identityOf(v)
 	switch {
 	case err != nil:
-		refuse(r, route, a, stepAuthenticate, err)
+		return c, err
 	case strings.TrimSpace(c.Subject) == "":
-		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names no subject")
+		return c, refusal(billing.CodeAuthenticationRequired, "the Verified's Identity names no subject")
 	case strings.TrimSpace(c.Invoker.ID) == "" || strings.TrimSpace(c.Invoker.Issuer) == "":
-		refuseCode(r, route, a, billing.CodeAuthenticationRequired, "the Verified's Identity names no invoker; a subject acting itself is its own invoker")
+		return c, refusal(billing.CodeAuthenticationRequired, "the Verified's Identity names no invoker; a subject acting itself is its own invoker")
 	case c.SubjectKind != billingauth.SubjectUser && c.SubjectKind != billingauth.SubjectApplication:
-		refuseCode(r, route, a, billing.CodePermissionRequired, "the Verified's Identity names a subject that is neither a user nor an application")
-	default:
-		return v, c, true
+		return c, refusal(billing.CodePermissionRequired, "the Verified's Identity names a subject that is neither a user nor an application")
 	}
-	return nil, billingauth.Identity{}, false
+	return c, nil
+}
+
+// refusal is a refusal of OpenRails' own rules; why names the provider's
+// misbehavior for the log.
+func refusal(code billing.ErrorCode, why string) error {
+	err := error(billingauth.Refusal(code))
+	if why != "" {
+		err = errors.Join(err, fault(why))
+	}
+	return err
 }
 
 // pin binds target as the merchant the request acts on, and names it on the
@@ -276,7 +287,7 @@ func pin(r *httprequest.Request, target billingauth.Target) {
 //     is not never falls through to the next binding;
 //   - the merchant that declares its issuer (MerchantDeclaration.Issuer);
 //   - the row an OpenRails credential of its own names (a pay URL's
-//     secret, a provisioning token, the in-process host).
+//     secret, the in-process host).
 //
 // A credential bound to no live merchant is merchant_unresolved.
 func (e *Env) boundMerchant(ctx context.Context, a any, v billingauth.Verified, c billingauth.Identity) (billingauth.Target, error) {
@@ -416,11 +427,7 @@ func needs(route Route, a billingauth.Authenticator) Pair {
 	}
 	known := asked(a, pair)
 	if known == (Pair{}) {
-		reason := fmt.Sprintf("Routes.Auth knows none of its permissions %q", pair.Names())
-		if route.When == FeatureCustomerProvisioning {
-			reason += "; the SCIM routes and provisioning tokens are mounted because RouteGroups.Programmatic is on and Deps.UserInfo is unset: declare them, or set Deps.UserInfo"
-		}
-		panic(MountError{Route: route.Key(), Reason: reason})
+		panic(MountError{Route: route.Key(), Reason: fmt.Sprintf("Routes.Auth knows none of its permissions %q", pair.Names())})
 	}
 	return known
 }
@@ -434,23 +441,30 @@ func holds(ctx context.Context, v billingauth.Verified, root billingauth.Scope, 
 	return can(ctx, v, root, string(pair.Root))
 }
 
-// permitted asks the Verified's Can for pair at mid.
-func (e *Env) permitted(r *httprequest.Request, route Route, a any, v billingauth.Verified, mid billing.MerchantID, pair Pair) bool {
-	root, err := rootScope(r.Request.Context(), a)
-	if err != nil {
-		refuse(r, route, a, stepCan, err)
-		return false
+// authorize is a staff, programmatic or access route's own rule for the
+// caller c at target, once its merchant is bound: an application for a
+// programmatic route, the Verified's Can for pair (none for the access
+// read), a person for a Person route.
+func authorize(ctx context.Context, route Route, a any, v billingauth.Verified, c billingauth.Identity, target billingauth.Target, pair Pair) (step, error) {
+	if route.Auth == AuthApplication && c.SubjectKind != billingauth.SubjectApplication {
+		return stepAuthenticate, billingauth.Refusal(billing.CodeApplicationRequired)
 	}
-	allowed, err := holds(r.Request.Context(), v, root, mid, pair)
-	switch {
-	case err != nil:
-		refuse(r, route, a, stepCan, err)
-		return false
-	case !allowed:
-		refuseCode(r, route, a, billing.CodePermissionRequired, "")
-		return false
+	if pair != (Pair{}) {
+		root, err := rootScope(ctx, a)
+		if err != nil {
+			return stepCan, err
+		}
+		switch allowed, err := holds(ctx, v, root, target.MerchantID, pair); {
+		case err != nil:
+			return stepCan, err
+		case !allowed:
+			return stepAuthenticate, billingauth.Refusal(billing.CodePermissionRequired)
+		}
 	}
-	return true
+	if route.Person && !inPerson(c) {
+		return stepAuthenticate, billingauth.Refusal(billing.CodePersonRequired)
+	}
+	return stepAuthenticate, nil
 }
 
 // customerGates gates a customer route: a person acting for itself as the
@@ -617,7 +631,7 @@ func (e *Env) staffGates(route Route) []router.Middleware {
 	if pair == (Pair{}) {
 		panic(MountError{Route: route.Key(), Reason: "an admin route declares no permission"})
 	}
-	return []router.Middleware{verify(route, a), e.staffCheck(route, a, pair)}
+	return []router.Middleware{verify(route, a), e.callerCheck(route, a, pair)}
 }
 
 // bindStaff binds the admitted staff member or application at target: the
@@ -627,15 +641,18 @@ func bindStaff(r *httprequest.Request, c billingauth.Identity, route Route, targ
 	r.Request = r.Request.WithContext(history.WithRequestID(ctx, httprequest.EnsureRequestID(r.Request)))
 }
 
-func (e *Env) staffCheck(route Route, a billingauth.Authenticator, pair Pair) router.Middleware {
+// callerCheck admits a staff, programmatic or access route's verified
+// caller: its merchant bound (pinned and named on the response, then held to
+// the expected merchant), then authorize.
+func (e *Env) callerCheck(route Route, a billingauth.Authenticator, pair Pair) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
 			v, c, target, ok := e.bound(r, route, a)
-			if !ok || !e.permitted(r, route, a, v, target.MerchantID, pair) {
+			if !ok {
 				return
 			}
-			if route.Person && !inPerson(c) {
-				refuseCode(r, route, a, billing.CodePersonRequired, "")
+			if st, err := authorize(r.Request.Context(), route, a, v, c, target, pair); err != nil {
+				refuse(r, route, a, st, err)
 				return
 			}
 			bindStaff(r, c, route, target)
@@ -685,6 +702,37 @@ func (e *Env) staffCan(r *httprequest.Request, routeKey string, items int64) err
 	return nil
 }
 
+// rootCan answers whether the request's admitted caller holds its route's
+// root: permission in the Authenticator's root scope (handlers.RootCan): the
+// deployment's incidents are a root's alone. The in-process host does.
+func (e *Env) rootCan(r *httprequest.Request) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	if !admitted {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	if staff.Identity.Issuer == billingauth.HostIssuer && staff.Identity.Subject == hostSubject {
+		return nil
+	}
+	route, ok := routeByKey(staff.Route)
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !ok || !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	name := asked(e.Auth, route.Needs()).Root
+	switch allowed, err := can(ctx, v, root, string(name)); {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, "the deployment's incidents need "+string(route.Needs().Root))
+	}
+	return nil
+}
+
 // routeByKey reads the catalog at request time: the catalog's declarations
 // refer to staffCan, so it cannot read the index statically.
 var routeByKey func(key string) (Route, bool)
@@ -698,7 +746,7 @@ func init() {
 
 // recheck is each gated handler's own check, wrapped directly around it: a
 // customer route runs only with the customer scope the gate bound, a staff,
-// programmatic, provisioning or access route only with the caller it
+// programmatic or access route only with the caller it
 // admitted for this route, at the merchant the request is pinned to. Whatever runs
 // between the gate and the handler, a missing verdict is a 401.
 func recheck(route Route, h router.Handler) router.Handler {
@@ -714,7 +762,7 @@ func recheck(route Route, h router.Handler) router.Handler {
 			}
 			h(r)
 		}
-	case AuthMerchant, AuthApplication, AuthProvisioning, AuthSignedIn:
+	case AuthMerchant, AuthApplication, AuthSignedIn:
 		return func(r *httprequest.Request) {
 			staff, ok := billingauth.StaffFromContext(r.Request.Context())
 			mid, pinned := merchant.FromContext(r.Request.Context())
@@ -752,167 +800,7 @@ func (e *Env) appGates(route Route) []router.Middleware {
 	if pair == (Pair{}) {
 		panic(MountError{Route: route.Key(), Reason: "a programmatic route declares no permission"})
 	}
-	return []router.Middleware{verify(route, a), e.appCheck(route, a, pair)}
-}
-
-func (e *Env) appCheck(route Route, a billingauth.Authenticator, pair Pair) router.Middleware {
-	return func(next router.Handler) router.Handler {
-		return func(r *httprequest.Request) {
-			v, c, target, ok := e.bound(r, route, a)
-			if !ok {
-				return
-			}
-			if c.SubjectKind != billingauth.SubjectApplication {
-				refuseCode(r, route, a, billing.CodeApplicationRequired, "")
-				return
-			}
-			if !e.permitted(r, route, a, v, target.MerchantID, pair) {
-				return
-			}
-			bindStaff(r, c, route, target)
-			next(r)
-		}
-	}
-}
-
-// ProvisioningIssuer is the issuer that names a merchant's provisioning token
-// as the actor of what it provisions, the token's id its subject.
-const ProvisioningIssuer = "openrails:provisioning-token"
-
-// provisioningGate admits a SCIM request by the merchant's provisioning
-// token, or else as a programmatic route: an application holding the route's
-// permission. The token is the deliberate exception to a permission: it opens
-// only these routes, is bound to its row's merchant, and acts as itself. A
-// refusal before the SCIM server runs is answered as a SCIM error.
-func (e *Env) provisioningGate(route Route) router.Middleware {
-	gates := e.appGates(route)
-	return func(next router.Handler) router.Handler {
-		return func(r *httprequest.Request) {
-			var refusals *scimRefusals
-			admitted := func(r *httprequest.Request) {
-				refusals.passed = true
-				next(r)
-			}
-			asApp := router.Handler(admitted)
-			for i := len(gates) - 1; i >= 0; i-- {
-				asApp = gates[i](asApp)
-			}
-			r.Through(func(h http.Handler) http.Handler {
-				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					refusals = &scimRefusals{ResponseWriter: w}
-					h.ServeHTTP(refusals, req)
-					refusals.flush()
-				})
-			}, func(r *httprequest.Request) {
-				v, id, ok := e.provisioner(r, route)
-				if !ok {
-					asApp(r)
-					return
-				}
-				target, err := e.boundMerchant(r.Request.Context(), nil, v, v.Identity())
-				if err != nil {
-					refuse(r, route, e.Auth, stepCan, err)
-					return
-				}
-				pin(r, target)
-				if !expectedMerchant(r, target.MerchantID) {
-					return
-				}
-				bindStaff(r, provisioningActor(id), route, target)
-				admitted(r)
-			})
-		}
-	}
-}
-
-// provisioningToken is a merchant's provisioning token as a Verified: bound
-// to the merchant of its row.
-type provisioningToken struct{ billingauth.MerchantBinding }
-
-// Identity names no subject, so no issuer binds the token to another
-// merchant: it is bound by its row alone.
-func (provisioningToken) Identity() billingauth.Identity { return billingauth.Identity{} }
-
-// provisioningActor is the admitted token, as the actor its writes and
-// erasures name: an application of its own issuer, invoking itself.
-func provisioningActor(id billing.ProvisioningTokenID) billingauth.Identity {
-	who := billingauth.Invoker{Issuer: ProvisioningIssuer, ID: id.String()}
-	return billingauth.Identity{
-		Issuer: who.Issuer, Subject: who.ID, SubjectKind: billingauth.SubjectApplication, Invoker: who,
-		Credential: billingauth.Credential{Kind: billingauth.CredentialAPIKey, ID: id.String()},
-	}
-}
-
-// provisioner is the provisioning token r presents, when it is one, and its
-// id.
-func (e *Env) provisioner(r *httprequest.Request, route Route) (provisioningToken, billing.ProvisioningTokenID, bool) {
-	token := scim.BearerToken(r.Request)
-	if token == "" || e.Runtime == nil || e.Runtime.DB == nil {
-		return provisioningToken{}, billing.ProvisioningTokenID{}, false
-	}
-	mid, id, err := scim.Tokens{DB: e.Runtime.DB}.Resolve(r.Request.Context(), token)
-	if err != nil {
-		if !errors.Is(err, scim.ErrUnauthorized) {
-			e.Log.ErrorContext(r.Request.Context(), "openrails: provisioning token lookup failed", logx.Err(err), "route", route.Key())
-		}
-		return provisioningToken{}, billing.ProvisioningTokenID{}, false
-	}
-	return provisioningToken{billingauth.BindsMerchant(billingauth.Target{MerchantID: mid})}, id, true
-}
-
-// scimRefusals answers a refusal written before the SCIM server ran as a
-// SCIM error, keeping its status and headers (a challenge among them).
-type scimRefusals struct {
-	http.ResponseWriter
-	passed bool
-	status int
-	body   bytes.Buffer
-}
-
-func (w *scimRefusals) WriteHeader(status int) {
-	if w.passed {
-		w.ResponseWriter.WriteHeader(status)
-		return
-	}
-	w.status = status
-}
-
-func (w *scimRefusals) Write(b []byte) (int, error) {
-	if w.passed {
-		return w.ResponseWriter.Write(b)
-	}
-	if w.status == 0 {
-		w.status = http.StatusOK
-	}
-	return w.body.Write(b)
-}
-
-func (w *scimRefusals) flush() {
-	if w.passed || w.status == 0 {
-		return
-	}
-	var refused struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(w.body.Bytes(), &refused)
-	detail := refused.Error.Message
-	if detail == "" {
-		detail = http.StatusText(w.status)
-	}
-	w.Header().Del("Content-Length")
-	scim.WriteRefusal(w.ResponseWriter, w.status, detail)
-}
-
-// scimMerchant is the merchant the SCIM gate admitted: a provisioning
-// token's or an application's.
-func (e *Env) scimMerchant(r *http.Request) (billing.MerchantID, error) {
-	staff, ok := billingauth.StaffFromContext(r.Context())
-	if !ok || staff.Identity.SubjectKind != billingauth.SubjectApplication || staff.Merchant.IsZero() {
-		return billing.MerchantID{}, scim.ErrUnauthorized
-	}
-	return staff.Merchant, nil
+	return []router.Middleware{verify(route, a), e.callerCheck(route, a, pair)}
 }
 
 // signedInGates gates the access read: any person or application, at the
@@ -923,14 +811,7 @@ func (e *Env) signedInGates(route Route) []router.Middleware {
 		panic(MountError{Route: route.Key(), Reason: "a staff route needs Routes.Auth"})
 	}
 	needs(route, a)
-	return []router.Middleware{verify(route, a), func(next router.Handler) router.Handler {
-		return func(r *httprequest.Request) {
-			if _, c, target, ok := e.bound(r, route, a); ok {
-				bindStaff(r, c, route, target)
-				next(r)
-			}
-		}
-	}}
+	return []router.Middleware{verify(route, a), e.callerCheck(route, a, Pair{})}
 }
 
 // adminAccess answers what the caller may use of each mounted staff group,

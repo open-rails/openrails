@@ -10,8 +10,9 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -25,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // addBillingWorkersToRegistry adds billing workers to an existing worker registry.
@@ -41,14 +43,11 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("arm merchants service: %w", err)
 	}
 
-	clock := r.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
-	}
+	clock := timeutil.FirstClock(r.Clock)
 	// One registry feeds every worker that runs intents; IntentRunner builds
 	// the same set, so per-type semantics never diverge.
-	if err := addWorker(workers, &riverjobs.OperatorAlertWorker{DB: r.DB, Alerts: r.AlertService}); err != nil {
-		return fmt.Errorf("add operator alert worker: %w", err)
+	if err := addWorker(workers, &riverjobs.IncidentNoticeWorker{DB: r.DB, Channels: r.NoticeChannels, ConsoleURL: r.ConsoleURL}); err != nil {
+		return fmt.Errorf("add incident notice worker: %w", err)
 	}
 	intentRegistry := r.buildIntentRegistry(clock)
 	if r.Verifier == nil {
@@ -108,6 +107,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.BalanceDeadlineWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
 		return fmt.Errorf("add balance deadline worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.UsageBalancesWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
+		return fmt.Errorf("add usage balances worker: %w", err)
+	}
 	// A customer's convergence, queued by each mutation that changed it.
 	if err := addWorker(workers, &riverjobs.CustomerConvergeWorker{
 		DB: r.DB, Config: r.Config, Clock: clock,
@@ -127,9 +129,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add payment protection worker: %w", err)
 	}
-	// Findings' alerts, once per episode after the digest window.
-	if err := addWorker(workers, &riverjobs.FindingAlertsWorker{DB: r.DB, Clock: clock}); err != nil {
-		return fmt.Errorf("add finding alerts worker: %w", err)
+	// The replica set's incidents, as its members' disagreement stands.
+	if err := addWorker(workers, &riverjobs.ReplicaSetWorker{DB: r.DB, Log: r.Log}); err != nil {
+		return fmt.Errorf("add replica set worker: %w", err)
 	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{
@@ -155,20 +157,19 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		NMIResolver:                  r.CollectionResolver,
 		PriceService:                 r.PriceService,
 		ProductService:               r.ProductService,
-		SubscriptionService:          r.SubscriptionService,
+		SubscriptionRepo:             r.SubscriptionRepo,
 		SubscriptionLifecycleService: r.SubscriptionLifecycleService,
 		PaymentService:               r.PaymentService,
 		MoneyService:                 r.MoneyService,
 		RailCustomerService:          r.RailCustomerService,
-		CollectionAttemptService:     r.CollectionAttemptService,
-		Objects:                      r.ProviderObjects,
+		CollectionService:            r.CollectionService,
 		Importer:                     r.PSPImporter,
 		Log:                          r.Log,
 	}); err != nil {
 		return fmt.Errorf("add subscription converge worker: %w", err)
 	}
 	// Catalog objects a Stripe event announced, read by id.
-	if err := addWorker(workers, &riverjobs.ProviderObjectObserveWorker{Objects: r.ProviderObjects, Log: r.Log}); err != nil {
+	if err := addWorker(workers, &riverjobs.ProviderObjectObserveWorker{Catalogs: r.ProviderCatalogs, Log: r.Log}); err != nil {
 		return fmt.Errorf("add provider object observe worker: %w", err)
 	}
 	// PSP imports: a read-only pull of a PSP, then its landing.
@@ -213,10 +214,22 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.MerchantUsagePurgeWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add merchant usage purge worker: %w", err)
 	}
+	// A merchant's settings change, followed into its work in flight; the
+	// change's history entry queued it.
+	if err := addWorker(workers, &riverjobs.SettingsFollowWorker{DB: r.DB, Money: r.MoneyService, Clock: clock, Reload: r.reloadMerchantConfig}); err != nil {
+		return fmt.Errorf("add settings follow worker: %w", err)
+	}
 	// Customer messages: each pending one's job, queued by the dispatcher or
 	// its periodic backstop, and the job that sends it.
 	if err := addWorker(workers, &riverjobs.CustomerMessageWorker{Messages: r.Messages}); err != nil {
 		return fmt.Errorf("add customer message worker: %w", err)
+	}
+	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{DB: r.DB, Channels: r.NoticeChannels}); err != nil {
+		return fmt.Errorf("add customer notice worker: %w", err)
+	}
+	// A merchant's host told that its event log moved, queued with the facts.
+	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
+		return fmt.Errorf("add event notice worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.ContactErasureWorker{DB: r.DB, Admissions: r.DestructiveAdmissions}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
@@ -237,18 +250,19 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.MerchantDueWorker{Dunning: dunning}); err != nil {
 		return fmt.Errorf("add merchant due worker: %w", err)
 	}
-	// The causes work waits on, rechecked where their truth lives.
-	truth := blocks.Truth{PSPHeld: r.pspHeld}
-	if r.DestructiveAdmissions != nil {
-		truth.EndLapsedTrips = r.DestructiveAdmissions.EndLapsed
+	// The open holds, rechecked where their truth lives.
+	truth := holds.Truth{PSPHeld: r.pspHeld, PlanOwnerUnheld: r.solanaPlanOwnerUnheld}
+	if err := addWorker(workers, &riverjobs.HoldRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add hold recheck worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.BlockRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
-		return fmt.Errorf("add block recheck worker: %w", err)
+	// The provider facts a fixed cause held, placed again.
+	if err := addWorker(workers, &riverjobs.OrphanPlaceWorker{DB: r.DB, Replay: r.WebhookDispatcher.Replay, PlaceTransactions: r.Verifier.PlaceTransactions, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add orphan place worker: %w", err)
 	}
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
-	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Clock: clock}
-	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Log: r.Log}
+	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Pages: r.CollectionService, Clock: clock}
+	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Tokens: r.CollectionResolver, Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	scans := []riverjobs.Scan{
 		// A day's usage posts once its day ends, before anything bills it.
@@ -258,7 +272,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},
 		{Kind: riverjobs.KindEarnedTierRefresh, Run: func(ctx context.Context) error {
-			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now().UTC())
+			return merchantconfig.RefreshDueTiers(ctx, r.DB, clock.Now())
 		}},
 		{Kind: riverjobs.KindDelinquency, Run: delinquency.Pass},
 		{Kind: riverjobs.KindCheckoutExpiry, Run: expiry.Pass, DueBy: expiry.DueBy},
@@ -274,7 +288,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	for i := range scans {
 		scans[i].Timeout = riverjobs.ScanBudget(scans[i].Kind)
 	}
-	if err := addWorker(workers, &riverjobs.BillingPassWorker{DB: r.DB, Leases: r.leaseDB, Scans: scans, Clock: clock, Log: r.Log}); err != nil {
+	if err := addWorker(workers, &riverjobs.BillingPassWorker{DB: r.DB, Scans: scans, Clock: clock, Log: r.Log}); err != nil {
 		return fmt.Errorf("add billing pass worker: %w", err)
 	}
 	r.riverCompositionMu.Lock()
@@ -336,7 +350,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		rebill,
 		// Invoice collection rides the intent ledger like every other money
 		// mover.
-		money.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Posture(), clock),
+		money.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Invoices, r.Posture(), clock),
 		money.NewSubscriptionCollectionHandler(r.DB, r.CollectionResolver, r.Config, clock),
 		// Write-through kinds live with their domain services, which every
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
@@ -411,7 +425,7 @@ func (r *Runtime) Posture() controls.View {
 
 // DunningWorker is the billing pass's due scan, as the fleet runs it.
 func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker {
-	w := &riverjobs.DunningWorker{DB: r.DB, Leases: r.leaseDB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
+	w := &riverjobs.DunningWorker{DB: r.DB, Config: r.Config, Clock: clock, NMIResolver: r.CollectionResolver, EngineCollections: r.MoneyService, Lifecycle: r.SubscriptionLifecycleService,
 		DeferDelete: r.DeferredDeletes, Log: r.Log}
 	if r.Verifier != nil {
 		w.Readers = &r.Verifier.Builder
@@ -422,10 +436,7 @@ func (r *Runtime) DunningWorker(clock clockwork.Clock) *riverjobs.DunningWorker 
 // IntentRunner returns a Runner for synchronous enqueue+execute from request
 // paths, over a fresh registry built like the workers'.
 func (r *Runtime) IntentRunner() *intents.Runner {
-	clock := r.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock()
-	}
+	clock := timeutil.FirstClock(r.Clock)
 	return r.intentRunner(r.buildIntentRegistry(clock), clock)
 }
 
@@ -439,7 +450,7 @@ func (r *Runtime) validateBillingWorkerRuntime() error {
 	if r.Config == nil {
 		return fmt.Errorf("billing worker runtime config is required")
 	}
-	if r.SubscriptionService == nil {
+	if r.SubscriptionRepo == nil {
 		return fmt.Errorf("billing worker runtime subscription service is required")
 	}
 	if r.CustomerSubscriptionService == nil {
@@ -484,7 +495,6 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 	refresh := &riverjobs.ProviderRefreshWorker{
 		StripeClients:  r.StripeClients,
 		DB:             r.DB,
-		Leases:         r.leaseDB,
 		Config:         r.Config,
 		Clock:          clock,
 		Merchants:      r.Merchants, // per-merchant store-armed pulls

@@ -50,7 +50,6 @@ export interface SubscriptionsState {
    */
   cancel: (
     subscriptionId: string,
-    reason: string,
     sendTransaction?: SendSolanaTransaction,
     revokeOnChain?: boolean
   ) => ActionResult
@@ -135,7 +134,6 @@ export function useSubscriptions(
   const cancel = useCallback(
     (
       id: string,
-      reason: string,
       sendTransaction?: SendSolanaTransaction,
       revokeOnChain = false
     ) =>
@@ -144,10 +142,7 @@ export function useSubscriptions(
         "cancel",
         async () => {
           if (revokeOnChain && !sendTransaction) throw walletRequired()
-          const sub = await client.cancelSubscription(id, {
-            reason,
-            revokeOnChain,
-          })
+          const sub = await client.cancelSubscription(id, { revokeOnChain })
           // The local cancellation has already succeeded, even if the optional
           // wallet step is declined or fails. Keep that state visible.
           patchRow(sub)
@@ -163,7 +158,7 @@ export function useSubscriptions(
             throw err
           }
           mark(id, "confirming")
-          return client.cancelSubscription(id, { reason, signature })
+          return client.cancelSubscription(id, { signature })
         },
         () => notify({ type: "subscription.canceled", subscriptionId: id })
       ),

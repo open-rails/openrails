@@ -73,7 +73,7 @@ func isSelfServicePaymentMethodDelete(in gen.BillingProviderIntent) bool {
 		return err == nil && p.CustomerID == actor
 	case TypeNMIPaymentMethodDelete:
 		p, err := decodeNMIVaultDeletePayload(in)
-		if err != nil || in.Rail != "nmi" || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !nativeMethodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+		if err != nil || in.Rail != "nmi" || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 			return false
 		}
 		customer, err := uuid.Parse(p.UserID)
@@ -106,7 +106,7 @@ func requestedPaymentMethodDelete(ctx context.Context, in gen.BillingProviderInt
 		return err == nil && action.Target == p.PaymentMethodID.String()
 	case TypeNMIPaymentMethodDelete:
 		p, err := decodeNMIVaultDeletePayload(in)
-		return err == nil && action.Target == p.PaymentMethodID.String() && in.Rail == "nmi" && in.PspID != nil && *in.PspID != uuid.Nil && in.CustodianID == nil && nativeMethodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID)
+		return err == nil && action.Target == p.PaymentMethodID.String() && in.Rail == "nmi" && in.PspID != nil && *in.PspID != uuid.Nil && in.CustodianID == nil && methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID)
 	}
 	return false
 }

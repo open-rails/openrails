@@ -323,13 +323,6 @@ export function SubscriptionDetailPage() {
             "—"
           )}
         </Fact>
-        {sub.cancel_feedback && (
-          <Fact label={adminText("Member's feedback")}>
-            <span className="text-sm [overflow-wrap:anywhere]">
-              {sub.cancel_feedback}
-            </span>
-          </Fact>
-        )}
       </div>
 
       <Card>

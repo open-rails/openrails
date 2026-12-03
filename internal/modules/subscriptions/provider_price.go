@@ -29,7 +29,7 @@ func AdoptProviderPrice(ctx context.Context, d *db.DB, sub *models.Subscription,
 	// The new price's immutable access choice is the one accepted with it.
 	sub.AccessDurationHoursSnapshot = price.AccessDurationHours
 	sub.ProviderAccessDefaultSnapshot = price.ProviderAccessDefault
-	if err := ProviderMovedPrice(ctx, d, sub.ID, price.ID, now); err != nil {
+	if err := ProviderMovedPrice(ctx, d, sub, price.ID, now); err != nil {
 		return fmt.Errorf("settle the scheduled change: %w", err)
 	}
 	// A switch a price migration's push planted is that migration's move.

@@ -135,7 +135,7 @@ func (h *CCBillCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 			return parkedBeforeEffect("ccbill provider writes blocked (readonly write posture)")
 		case errors.Is(err, providerposture.ErrDisarmed):
 			// Refused before the wire: nothing executed, nothing to verify.
-			return parkedBeforeEffect("ccbill cancel held by sandbox posture gate: " + err.Error())
+			return unprovenBeforeEffect(intent, "ccbill cancel held by sandbox posture gate: "+err.Error())
 		case errors.Is(err, ccbill.ErrDataLinkAuth):
 			// An explicit HTTP/authentication rejection did not execute the action.
 			if ccbillDenialExhausted(intent.Attempts) {
@@ -154,7 +154,7 @@ func (h *CCBillCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 // stopped releases the slot the canceled subscription held while CCBill could
 // still rebill it.
 func (h *CCBillCancelHandler) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) Outcome {
-	if err := releaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now().UTC()); err != nil {
+	if err := releaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
 		return Ambiguous("ccbill rebilling stopped, but local release failed: " + err.Error())
 	}
 	return Succeeded(evidence)

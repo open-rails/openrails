@@ -113,8 +113,6 @@ const fixedPriceTermsSchema = z.object({
       max: z.number().int().positive(),
     })
     .nullish(),
-  trial_unit_amount: amount.nullable(),
-  trial_duration_hours: z.number().nullable(),
   sell_via: z.array(z.string()).nullish(),
 })
 
@@ -248,6 +246,8 @@ export const subscriptionDunningSchema = z.object({
   /** Operating-mode hold; dates remain the planned schedule while paused. */
   paused: z.boolean(),
   pause_reason: z.string().nullish(),
+  /** The renewal invoice the case runs on: its schedule lives there. */
+  invoice_id: z.string().nullish(),
   attempts: z.number(),
   retries_left: z.number().nullish(),
   next_retry_at: time.nullish(),
@@ -339,7 +339,7 @@ export const paymentMethodSchema = z.object({
     })
     .nullish(),
   rail: z.string().nullish(),
-  /** The PSP holding the card; null for a card a custodian holds. */
+  /** The PSP whose own vault holds the card, the only one that charges it; null for a neutral vault's card. */
   psp_id: z.string().nullish(),
   card: cardSummarySchema.nullish(),
   billing_details: billingDetailsSchema.nullish(),
@@ -403,8 +403,9 @@ export type InvoiceLine = z.infer<typeof invoiceLineSchema>
  * A bill: a completed checkout's (`origin: checkout`), the merchant's
  * (`origin: merchant`), a subscription's renewal (`origin: subscription`) or
  * usage billed in arrears (`origin: usage`), with frozen lines and total, read
- * and paid by its own customer. `status` is the invoice's (`open | paid | void
- * | uncollectible`); `payment.status`
+ * and paid by its own customer. `status` is the invoice's (`draft | open |
+ * paid | void | uncollectible`; a usage invoice is a draft while its period
+ * runs); `payment.status`
  * its payment's (`requires_payment_method | requires_action | processing |
  * succeeded`).
  */
@@ -415,20 +416,11 @@ export const invoiceSchema = z.object({
   origin: z.string(),
   /** Only `engine` invoices accept generic payment commands. */
   collection_owner: z.string().nullish(),
+  /** `charge_automatically` (charged when due, then retried) or `send_invoice`. */
+  collection_method: z.string(),
   collection_psp_id: z.string().nullish(),
-  provider_bills: z
-    .array(
-      z.object({
-        psp_id: z.string(),
-        kind: z.string(),
-        reference: z.string(),
-        settlement_source: z.string().nullish(),
-        non_cash_amount: amount,
-        settled_at: time.nullish(),
-      })
-    )
-    .nullish()
-    .transform((bills) => bills ?? []),
+  /** The provider bill a provider-run invoice records; null otherwise. */
+  source: z.object({ kind: z.string(), key: z.string() }).nullish(),
   status: z.string(),
   number: z.number().int().nullish(),
   currency: z.string(),
@@ -540,22 +532,22 @@ export const checkoutSessionSchema = invoiceSchema.pick({
 /** A purchase whose invoice is issued when checkout completes. */
 export type CheckoutSession = z.infer<typeof checkoutSessionSchema>
 
-/** Receipt of the original payment request. */
-export const collectionAttemptSchema = z.object({
+/** The collection the original payment request made. */
+export const collectionSchema = z.object({
+  id: z.string(),
   invoice_id: z.string().nullish(),
   checkout_session_id: z.string().nullish(),
   customer_id: z.string(),
-  attempt_id: z.string(),
-  state: z.string(),
-  payment_id: z.string().optional(),
-  payment_method_id: z.string().optional(),
+  status: z.enum(["processing", "requires_action", "succeeded", "failed", "expired", "canceled"]),
+  payment_id: z.string().nullish(),
+  payment_method_id: z.string().nullish(),
   psp_id: z.string(),
   amount,
   currency: z.string(),
-}).refine((attempt) => Boolean(attempt.invoice_id) !== Boolean(attempt.checkout_session_id), {
-  message: "A collection attempt must identify one bill or checkout session.",
+}).refine((collection) => Boolean(collection.invoice_id) !== Boolean(collection.checkout_session_id), {
+  message: "A collection must identify one bill or checkout session.",
 })
-export type CollectionAttempt = z.infer<typeof collectionAttemptSchema>
+export type Collection = z.infer<typeof collectionSchema>
 
 /** Why a line cannot be bought: `already_owned`, `entitlement_required`, `unavailable`, ... */
 export const lineRefusalSchema = z.object({

@@ -99,7 +99,8 @@ func cliEventStore(ctx context.Context) (*eventstore.Store, error) {
 	cli.mu.Lock()
 	cli.closes = append(cli.closes, func() { _ = conn.Close() })
 	cli.mu.Unlock()
-	return eventstore.Open(ctx, conn, config.ClickHouseDatabase(&h.Server.Engine), eventstore.Options{Validate: true, Logger: slog.Default()})
+	return eventstore.Open(ctx, conn, config.ClickHouseDatabase(&h.Server.Engine), eventstore.Options{Validate: true, Logger: slog.Default(),
+		EventsKeptDays: config.EventsKeptDays(&h.Server.Engine)})
 }
 
 // cliDeps is the command's pool and Vault client.

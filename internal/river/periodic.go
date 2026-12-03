@@ -10,7 +10,7 @@ import (
 )
 
 // Periodic is one recurring pass, queued by its Args' InsertOpts. Its kind is
-// River's periodic id and the name of its lease.
+// River's periodic id.
 type Periodic struct {
 	Args  river.JobArgs
 	Every time.Duration
@@ -24,13 +24,12 @@ var Periodics = []Periodic{
 	// Every due scan, in turn: what is due by the pass is billed, retried,
 	// lapsed or expired by it.
 	{Args: BillingPassArgs{}, Every: BillingPassInterval, Hourly: true},
-	// Health findings and timed access lapses, for merchants with activity.
+	// Health incidents and timed access lapses, for merchants with activity.
 	{Args: MerchantHealthArgs{}, Every: MerchantHealthInterval},
-	// Findings whose episode's alert is due: each alerts once, after its
-	// digest window.
-	{Args: FindingAlertsArgs{}, Every: FindingAlertsInterval},
 	// The causes work waits on: one that cleared by itself releases it.
-	{Args: BlockRecheckArgs{}, Every: BlockRecheckInterval},
+	{Args: HoldRecheckArgs{}, Every: HoldRecheckInterval},
+	// The replica set's incidents, as its members' disagreement stands.
+	{Args: ReplicaSetArgs{}, Every: ReplicaSetInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.

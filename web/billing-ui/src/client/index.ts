@@ -1,8 +1,6 @@
 // Framework-free client for the OpenRails customer surface (`/billing/v1/me/*`)
 // and the deployment's public configuration.
 export {
-  CANCEL_REASON_MAX,
-  CANCEL_REASON_MIN,
   createBillingClient,
   isWalletAction,
   isWalletRejection,
@@ -63,7 +61,7 @@ export type {
   NextAction,
   Invoice,
   Attribution,
-  CollectionAttempt,
+  Collection,
   InvoiceLine,
   LineRefusal,
   PaymentInput,

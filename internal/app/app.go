@@ -11,11 +11,13 @@ import (
 	vaultapi "github.com/hashicorp/vault/api"
 
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/helpers/message"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
@@ -55,13 +57,15 @@ type BootstrapOptions struct {
 	PostgresSession   *pgxpool.Config
 	Redis             redis.UniversalClient
 	Clock             clockwork.Clock
-	// EmailSender delivers OpenRails' email; nil sends none.
-	EmailSender config.EmailSender
-	// MessageRenderer is Deps.MessageRenderer.
-	MessageRenderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
+	// Email sends OpenRails' messages (Deps.Email); nil sends none.
+	Email message.Sender
 	// UserInfo is the host's directory (Deps.UserInfo); nil keeps a copy.
-	UserInfo      userinfo.Lookup
-	Notifications *config.NotificationChannel
+	UserInfo userinfo.Lookup
+	// Notifications are the host's notice channels (Deps.Notifications).
+	Notifications config.NotificationChannels
+	// DeploymentNotifications is the deployment's incident channel
+	// (Deps.DeploymentNotifications).
+	DeploymentNotifications *config.NotificationChannel
 	// Migrations replaces this build's migration files (test seam: an older
 	// build's chain).
 	Migrations fs.FS
@@ -113,10 +117,10 @@ func BootstrapWithOptions(ctx context.Context, cfg *billing.Config, opts *Bootst
 		Vault:                opts.Vault,
 		Redis:                opts.Redis,
 		Clock:                opts.Clock,
-		EmailSender:          opts.EmailSender,
-		MessageRenderer:      opts.MessageRenderer,
+		Email:                opts.Email,
 		UserInfo:             opts.UserInfo,
 		Notifications:        opts.Notifications,
+		Deployment:           opts.DeploymentNotifications,
 		Migrations:           opts.Migrations,
 		ClickHouse:           opts.ClickHouse,
 	})

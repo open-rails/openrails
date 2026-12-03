@@ -4,7 +4,6 @@ package serverfixture_test
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -22,6 +21,7 @@ import (
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit"
@@ -32,6 +32,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/logx"
 	merchantctx "github.com/open-rails/openrails/internal/merchant"
@@ -46,10 +47,20 @@ type config struct {
 	// that every own account needs a second factor. StaffElsewhere is a
 	// hosted product whose staff sign in elsewhere: its AuthKit mounts
 	// sign-in alone and registers nobody.
-	Console, StaffMFA, StaffElsewhere          bool
+	Console, StaffMFA, StaffElsewhere bool
+	// MerchantCreation declares a hosted product's creation policy with
+	// FreeAllowance owned merchants and no payment-method check.
+	MerchantCreation bool
+	FreeAllowance    int
+	// PoolMaxConns caps the one pool OpenRails and AuthKit share; 0 is
+	// pgxpool's default.
+	PoolMaxConns                               int32
 	Schema, Ready, ControlKey, FXURL, RedisURL string
 	CheckoutOrigin, PaymentAssets              string
-	At                                         time.Time
+	// VaultMount holds merchant configuration in the Vault at VaultAddr
+	// (Config.Vault); NMIURL is a fake NMI gateway the parent runs.
+	VaultAddr, VaultToken, VaultMount, NMIURL string
+	At                                        time.Time
 }
 type merchant struct {
 	ID                                          billing.MerchantID
@@ -77,6 +88,9 @@ type command struct {
 type answer struct {
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Code and Status are a refusal's (*billing.StatusError).
+	Code   billing.ErrorCode `json:"code,omitempty"`
+	Status int               `json:"status,omitempty"`
 }
 type wire struct {
 	target *url.URL
@@ -100,7 +114,12 @@ func TestServerFixture(t *testing.T) {
 	require.NoError(t, err)
 	var cfg config
 	require.NoError(t, json.Unmarshal(data, &cfg))
-	pool, err := pgxpool.New(t.Context(), os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	poolConfig, err := pgxpool.ParseConfig(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+	require.NoError(t, err)
+	if cfg.PoolMaxConns > 0 {
+		poolConfig.MaxConns = cfg.PoolMaxConns
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), poolConfig)
 	require.NoError(t, err)
 	defer pool.Close()
 	var current atomic.Pointer[http.Handler]
@@ -140,7 +159,7 @@ func TestServerFixture(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signer, err := keys.SignerFromKey("standalone-fixture", key)
+	signer, err := keys.SignerFromKey("standalone-fixture", "", key)
 	require.NoError(t, err)
 	clock := clockwork.NewFakeClockAt(cfg.At)
 	var shared redis.UniversalClient
@@ -173,8 +192,18 @@ func TestServerFixture(t *testing.T) {
 	totpKey := make([]byte, 32)
 	_, err = rand.Read(totpKey)
 	require.NoError(t, err)
+	engineCfg := openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin}
+	var vault *vaultapi.Client
+	if cfg.VaultMount != "" {
+		vaultCfg := vaultapi.DefaultConfig()
+		vaultCfg.Address = cfg.VaultAddr
+		vault, err = vaultapi.NewClient(vaultCfg)
+		require.NoError(t, err)
+		vault.SetToken(cfg.VaultToken)
+		engineCfg.Vault = billing.VaultConfig{KVMount: cfg.VaultMount}
+	}
 	srv, err := server.New(t.Context(), server.Config{
-		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema, RiverSchema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin},
+		Engine: engineCfg,
 		// A hosted product's account policy: a host-owned consent scope and
 		// network terms; a test rig's lifted limits.
 		AuthKit: func(c *authkit.Config) {
@@ -190,8 +219,9 @@ func TestServerFixture(t *testing.T) {
 				c.HTTP = &authkit.HTTPConfig{Groups: []iam.RouteGroup{iam.RouteAuth, iam.RouteAccount, iam.RouteAuthorizationServer, iam.RouteSCIM}}
 			}
 		},
-		AdminConsole: server.AdminConsole{Disabled: !cfg.Console},
-	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Clock: clock, FXTransport: wire{fx, transport}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totpKey}}})
+		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
+		MerchantCreation: merchantCreation(cfg),
+	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
 	handler := srv.Handler()
@@ -241,7 +271,7 @@ func TestServerFixture(t *testing.T) {
 		client, err := remote.Merchant(created.MerchantID)
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
-		token, err := client.CreateCustomerToken(t.Context(), billing.CustomerTokenParams{CustomerID: customer, Email: slug + "@critical.invalid", EmailVerified: true})
+		token, err := client.Customers().CreateToken(t.Context(), billing.CustomerTokenParams{CustomerID: customer, Email: slug + "@critical.invalid", EmailVerified: true})
 		require.NoError(t, err)
 		directoryKey, err := ak.CreateAPIKey(t.Context(), iam.SystemIdentity(), group, iam.NewAPIKey{Name: "directory provisioner", Role: owner, ProvisionsFor: app.ID})
 		require.NoError(t, err)
@@ -384,7 +414,7 @@ func TestServerFixture(t *testing.T) {
 			case "customer-token":
 				id, err := billing.ParseCustomerID(cmd.ID)
 				require.NoError(t, err)
-				token, err := clients[cmd.Merchant].CreateCustomerToken(t.Context(), billing.CustomerTokenParams{CustomerID: id})
+				token, err := clients[cmd.Merchant].Customers().CreateToken(t.Context(), billing.CustomerTokenParams{CustomerID: id})
 				require.NoError(t, err)
 				result.Result = token
 			case "soft-delete":
@@ -400,7 +430,8 @@ func TestServerFixture(t *testing.T) {
 			case "create-product":
 				var p billing.CreateProductParams
 				require.NoError(t, json.Unmarshal(cmd.Body, &p))
-				value, err := clients[cmd.Merchant].CreateProduct(t.Context(), p)
+				var value *billing.Product
+				err := embedded.Send(t.Context(), clients[cmd.Merchant], "POST /v1/catalog/products", nil, "", p, &value)
 				result.Result = value
 				if err != nil {
 					result.Error = err.Error()
@@ -411,4 +442,11 @@ func TestServerFixture(t *testing.T) {
 			cmd.reply <- result
 		}
 	}
+}
+
+func merchantCreation(cfg config) *server.MerchantCreationConfig {
+	if !cfg.MerchantCreation {
+		return nil
+	}
+	return &server.MerchantCreationConfig{FreeAllowance: cfg.FreeAllowance}
 }

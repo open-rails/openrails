@@ -14,7 +14,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -30,7 +29,7 @@ import (
 // is stopped. Nothing is written while it runs, and a stop only records its
 // instant: a balance read deducts what it has accrued, and it reaches the
 // balance in the usage postings (running_charge_posting.go). Its start queues
-// its customer for the daily posting. The customer row is the money lock:
+// its customer for the posting at its period's end. The customer row is the money lock:
 // start, stop and every posting hold it.
 
 const (
@@ -104,7 +103,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, err.Error()).WithParam("currency")
 	}
 	txSvc := s.WithDatabase(txDB)
-	now := instant(txSvc.now())
+	now := txSvc.now()
 	startedAt, err := validateRunningChargeStart(in, now)
 	if err != nil {
 		return nil, false, err
@@ -114,13 +113,13 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 		return nil, false, err
 	}
 	q := txDB.Gen(ctx)
-	customer := identity.CustomerID(in.CustomerID)
+	customer := billing.CustomerID(in.CustomerID)
 	bal, err := txSvc.lockBalance(ctx, q, customer, customer.UUID().String(), string(in.Currency))
 	if err != nil {
 		return nil, false, err
 	}
 	// Read before the balance moves (postUsageTx).
-	zone, err := txSvc.AccountingZone(ctx)
+	_, periodEnd, err := txSvc.PricingPeriod(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), startedAt)
 	if err != nil {
 		return nil, false, err
 	}
@@ -175,7 +174,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	if err != nil {
 		return nil, false, err
 	}
-	if err := queueRunningCharge(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), dayAfter(zone, startedAt), now); err != nil {
+	if err := queueRunningCharge(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), periodEnd.Add(UsageInvoiceGrace), now); err != nil {
 		return nil, false, err
 	}
 	if err := txSvc.enrollUsageBilling(ctx, q, customer.UUID(), string(in.Currency)); err != nil {
@@ -188,9 +187,10 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	return charge, true, err
 }
 
-// queueRunningCharge queues the customer for the daily posting at due, once
-// the accounting-zone day the charge started in ends. An account queued no
-// later is left unwritten, so intakes holding it never wait on the start.
+// queueRunningCharge queues the customer for the posting at due, the grace
+// after the end of the pricing period the charge started in. An account
+// queued no later is left unwritten, so deliveries holding it never wait on
+// the start.
 func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, due, now time.Time) error {
 	queued, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
 	switch {
@@ -199,8 +199,8 @@ func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, custome
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: merchantID, Currency: currency, Now: now,
-		CustomerIds: []uuid.UUID{customer}, DueAts: []time.Time{due}})
+	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: merchantID, Now: now,
+		CustomerIds: []uuid.UUID{customer}, Currencies: []string{currency}, DueAts: []time.Time{due}})
 }
 
 // replayRunningChargeStart answers a repeated start with the charge as it
@@ -231,7 +231,7 @@ func replayRunningChargeStart(row gen.BillingRunningCharge, in billing.StartRunn
 	return charge, false, err
 }
 
-// StopRunningChargeInTx stops a charge at the host's instant, in a
+// StopRunningChargeInTx stops a charge at the host's instant (or now), in a
 // caller-owned transaction, and posts nothing: what it accrued since its last
 // posting stays in the balance until the next posting takes it. Stopping a
 // stopped charge at the same instant answers it.
@@ -253,26 +253,28 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 	if err != nil {
 		return nil, err
 	}
-	customer := identity.CustomerID(row.CustomerID)
-	if _, err := txSvc.lockBalance(ctx, q, customer, customer.UUID().String(), row.Currency); err != nil {
+	customer := billing.CustomerID(row.CustomerID)
+	if _, err := txSvc.lockAccount(ctx, q, customer, row.Currency); err != nil {
 		return nil, err
 	}
 	// State is read again under the customer lock.
 	if row, err = q.GetRunningChargeByReference(ctx, byReference); err != nil {
 		return nil, err
 	}
-	now := instant(txSvc.now())
+	now := txSvc.now()
 	if row.StoppedAt != nil {
 		if in.StoppedAt != nil && !row.StoppedAt.Equal(instant(*in.StoppedAt)) {
 			return nil, runningChargeTermsChanged(reference, "stopped_at", *row.StoppedAt, *in.StoppedAt)
 		}
 		return runningChargeFromRow(row, now)
 	}
-	stoppedAt := now
+	// A stop naming no instant stops now, or where another replica, its
+	// clock ahead, already posted it through.
+	stoppedAt := later(now, row.PostedThroughAt)
 	if in.StoppedAt != nil {
 		stoppedAt = instant(*in.StoppedAt)
 	}
-	if stoppedAt.After(now.Add(runningChargeClockSkew)) {
+	if in.StoppedAt != nil && stoppedAt.After(now.Add(runningChargeClockSkew)) {
 		return nil, runningChargeInvalid("stopped_at", "stopped_at is more than %d seconds ahead", int(runningChargeClockSkew/time.Second))
 	}
 	if stoppedAt.Before(row.StartedAt) {
@@ -326,7 +328,7 @@ func (s *MoneyService) GetRunningCharge(ctx context.Context, reference string) (
 		if err != nil {
 			return err
 		}
-		out, err = runningChargeFromRow(row, instant(s.now()))
+		out, err = runningChargeFromRow(row, s.now())
 		return err
 	})
 	return out, err
@@ -376,7 +378,7 @@ func (s *MoneyService) ListRunningCharges(ctx context.Context, params billing.Ru
 		return page, err
 	}
 	args.MerchantID = merchantID.UUID()
-	now := instant(s.now())
+	now := s.now()
 	var rows []gen.BillingRunningCharge
 	if err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		if !params.Depleted {
@@ -466,12 +468,12 @@ func runningChargeFromRow(row gen.BillingRunningCharge, now time.Time) (*billing
 	out := &billing.RunningCharge{
 		ID: billing.RunningChargeID(row.ID), Reference: row.Reference, CustomerID: billing.CustomerID(row.CustomerID),
 		Currency: catalog.Currency(row.Currency), RatePerHour: row.RatePerHour, State: billing.RunningChargeRunning,
-		StartedAt: row.StartedAt.UTC(), ChargedAmount: row.PostedAmount, PostedAmount: row.PostedAmount, AsOf: now,
+		StartedAt: row.StartedAt, ChargedAmount: row.PostedAmount, PostedAmount: row.PostedAmount, AsOf: now,
 		OverdraftAmount: row.OverdraftAmount, Resource: row.Resource,
-		CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(),
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.StoppedAt != nil {
-		stoppedAt := row.StoppedAt.UTC()
+		stoppedAt := *row.StoppedAt
 		out.State, out.StoppedAt, out.AsOf = billing.RunningChargeStopped, &stoppedAt, stoppedAt
 		total, err := balance.RunningChargeTotal(row.RatePerHour, row.StartedAt, stoppedAt)
 		out.ChargedAmount = total

@@ -30,27 +30,27 @@ func (q *Queries) GetPSPAppliedRefreshWatermark(ctx context.Context, arg GetPSPA
 	return watermark_at, err
 }
 
-const pSPHasUnresolvedFinancialFindings = `-- name: PSPHasUnresolvedFinancialFindings :one
-SELECT EXISTS(SELECT 1 FROM billing.operator_findings f
+const pSPHasUnresolvedFinancialProposals = `-- name: PSPHasUnresolvedFinancialProposals :one
+SELECT EXISTS(SELECT 1 FROM billing.incidents f
  WHERE f.merchant_id=$1::uuid AND f.psp_id=$2::uuid
-   AND (f.resolved_at IS NULL OR f.resolution = 'dismissed')
-   AND f.finding_type IN ('pull.charge.missing','pull.refund.missing','pull.reversal.unlinked',
-     'pull.dispute.chargeback','pull.subscription.missing','pull.subscription.duplicate','pull.subscription.drift',
-     'pull.subscription.facts')
+   AND (f.state = 'open' OR (f.state = 'dismissed' AND f.resolved_by IS NOT NULL))
+   AND f.type IN ('pull.charge.missing','pull.refund.missing','pull.reversal.unlinked',
+     'pull.dispute.chargeback','pull.subscription.missing','pull.subscription.duplicate','pull.subscription.drift')
    AND NOT COALESCE(f.evidence @> '{"quiet_foreign":true}', false))::boolean
 `
 
-type PSPHasUnresolvedFinancialFindingsParams struct {
+type PSPHasUnresolvedFinancialProposalsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 }
 
-// Ignore silences an operator notification; it does not settle a receipt. A
-// provider record resolved as foreign is settled: Foreign proved at resolution
-// that nothing of the merchant names it (ProposalSubjectIsLocal); a non-live
-// PSP's unmatched object is settled when raised (evidence.quiet_foreign).
-func (q *Queries) PSPHasUnresolvedFinancialFindings(ctx context.Context, arg PSPHasUnresolvedFinancialFindingsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, pSPHasUnresolvedFinancialFindings, arg.MerchantID, arg.PspID)
+// A person's dismissal silences a notice; it does not settle a receipt. A
+// provider record dismissed as foreign (by no one) is settled: Foreign proved
+// at dismissal that nothing of the merchant names it (ProposalSubjectIsLocal);
+// a non-live PSP's unmatched object is settled when raised
+// (evidence.quiet_foreign).
+func (q *Queries) PSPHasUnresolvedFinancialProposals(ctx context.Context, arg PSPHasUnresolvedFinancialProposalsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, pSPHasUnresolvedFinancialProposals, arg.MerchantID, arg.PspID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -63,7 +63,7 @@ SELECT COALESCE(min(at), $1::timestamptz)::timestamptz AS oldest_at FROM (
       AND status IN ('active','past_due','awaiting_method','unverified') AND deleted_at IS NULL
   UNION ALL
   SELECT COALESCE(i.period_starts_at, NULLIF(pi.payload->>'accepted_at','')::timestamptz, NULLIF(pi.result_evidence->>'submitted_at','')::timestamptz, pi.created_at)
-    FROM billing.provider_intents pi LEFT JOIN billing.invoices i ON i.merchant_id=pi.merchant_id AND i.id::text=COALESCE(pi.payload->>'order_id', pi.payload->>'invoice_id')
+    FROM billing.provider_intents pi LEFT JOIN billing.invoices i ON i.merchant_id=pi.merchant_id AND i.id=pi.invoice_id
     WHERE pi.merchant_id=$2::uuid AND pi.psp_id=$3::uuid
       AND pi.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable')
   UNION ALL

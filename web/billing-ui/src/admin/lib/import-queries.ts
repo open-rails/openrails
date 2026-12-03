@@ -9,7 +9,6 @@ import {
 
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 import type {
-  ParkedFilters,
   ProviderCatalogFilters,
   PSPImportFilters,
   PSPImportRecordFilters,
@@ -54,7 +53,6 @@ const keysOf = (root: () => readonly string[]) => ({
   import: (id: string) => [...root(), "psp-imports", id] as const,
   providerCatalog: () => [...root(), "provider-catalog"] as const,
   providerReads: () => [...root(), "provider-reads"] as const,
-  parked: () => [...root(), "parked"] as const,
   catalog: () => [...root(), "catalog"] as const,
   ops: () => [...root(), "ops"] as const,
   notifications: () => [...root(), "notifications"] as const,
@@ -125,6 +123,17 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load import records" },
       }),
+    // The plans an import's subscriptions name, from what it staged.
+    plans: (id: string, limit: number, cursor?: string) =>
+      queryOptions({
+        queryKey: [...importKeys.import(id), "plans", limit, cursor],
+        queryFn: ({ signal }) =>
+          api.listPSPImportPlans(id, { limit, cursor }, signal),
+        enabled: Boolean(id),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load plans" },
+      }),
+    // The PSP's prices, read from its provider on each load.
     providerCatalog: (
       filters: ProviderCatalogFilters,
       limit: number,
@@ -138,8 +147,8 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
         placeholderData: keepPreviousData,
         meta: { errorAction: "Load provider prices" },
       }),
-    // One observed price by its ref; the route has no ref filter and a PSP
-    // has few prices.
+    // One price by its ref, read from the provider; the route has no ref
+    // filter and a PSP has few prices.
     providerPrice: (psp: string, ref: string) =>
       queryOptions({
         queryKey: [...importKeys.providerCatalog(), "price", psp, ref],
@@ -148,7 +157,7 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
             await collectCursorPages(
               (cursor) =>
                 api.listProviderCatalog(
-                  { psp, kind: "price" },
+                  { psp },
                   { limit: 500, cursor },
                   signal
                 ),
@@ -157,14 +166,6 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           ).find((o) => o.ref === ref) ?? null,
         enabled: Boolean(psp && ref),
         meta: { errorAction: "Load provider price" },
-      }),
-    parked: (filters: ParkedFilters, limit: number, cursor?: string) =>
-      queryOptions({
-        queryKey: [...importKeys.parked(), filters, limit, cursor],
-        queryFn: ({ signal }) =>
-          api.listParkedSubscriptions(filters, { limit, cursor }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load parked subscriptions" },
       }),
     customers: (ids: string[]) =>
       queryOptions({
@@ -214,7 +215,7 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           queryClient.invalidateQueries({ queryKey: keys.imports() }),
       })
     },
-    // Mapping releases parks and resolves findings on the server.
+    // Mapping places what waited on the price on the server.
     mapPrice: (queryClient: QueryClient) => {
       const keys = pinnedKeys()
       return mutationOptions({
@@ -224,27 +225,11 @@ export function createImportQueries(client: AdminClient, api: AdminAPI) {
           Promise.all(
             [
               keys.providerCatalog(),
-              keys.parked(),
               keys.imports(),
               keys.catalog(),
               keys.ops(),
               keys.notifications(),
             ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
-          ),
-      })
-    },
-    // dismissPrice acknowledges an unmapped price's finding: not ours. It
-    // stays open while the price is unmapped, and alerts no more.
-    dismissPrice: (queryClient: QueryClient) => {
-      const keys = pinnedKeys()
-      return mutationOptions({
-        mutationFn: ({ finding }: { finding: string; notes: string }) =>
-          api.acknowledgeFindings([finding]),
-        onSuccess: () =>
-          Promise.all(
-            [keys.providerCatalog(), keys.ops(), keys.notifications()].map(
-              (queryKey) => queryClient.invalidateQueries({ queryKey })
-            )
           ),
       })
     },

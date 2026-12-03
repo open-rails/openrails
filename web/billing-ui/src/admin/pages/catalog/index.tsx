@@ -136,7 +136,7 @@ export function CatalogPage() {
   )
 }
 
-// MapFromLink is the Map dialog an unmapped price's finding links to.
+// MapFromLink is the Map dialog an unmapped price's incident links to.
 function MapFromLink({
   priceRef,
   pspId,
@@ -616,11 +616,6 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
               {text("access")} {formatHours(access)}
             </span>
           )}
-          {price.fixed?.trial_duration_hours ? (
-            <span>
-              {text("trial")} {formatHours(price.fixed?.trial_duration_hours)}
-            </span>
-          ) : null}
           {provider && <Badge variant="secondary">{provider.psp}</Badge>}
           {price.archived && <span>v{price.version}</span>}
         </>
@@ -655,14 +650,6 @@ function PriceNode({ price, product }: { price: Price; product: Product }) {
           {ownAccess && (
             <FieldLine name="access_duration">{formatHours(access)}</FieldLine>
           )}
-          {price.fixed?.trial_duration_hours ? (
-            <FieldLine name="trial">
-              {formatHours(price.fixed?.trial_duration_hours)}
-              {price.fixed?.trial_unit_amount && price.currency
-                ? ` · ${formatNativeAmount(price.fixed?.trial_unit_amount, price.currency)}`
-                : ""}
-            </FieldLine>
-          ) : null}
           {price.fixed?.quantity && (
             <FieldLine name="quantity">
               {price.fixed?.quantity.min}–{price.fixed?.quantity.max}
@@ -1142,8 +1129,6 @@ function PriceDialog({ product }: { product: Product }) {
             access_duration_hours: accessHours ?? null,
             billing_interval_hours: null,
             billing_interval_months: null,
-            trial_unit_amount: null,
-            trial_duration_hours: null,
             quantity: null,
             sell_via: [],
             ...billing,

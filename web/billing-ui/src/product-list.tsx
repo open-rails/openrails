@@ -61,10 +61,6 @@ const sameTerms = (a: FixedPrice, b: FixedPrice) =>
     (b.provider?.access_duration_default
       ? b.fixed.billing_interval_hours
       : b.fixed.access_duration_hours) &&
-  !a.fixed.trial_unit_amount &&
-  !b.fixed.trial_unit_amount &&
-  !a.fixed.trial_duration_hours &&
-  !b.fixed.trial_duration_hours &&
   !a.fixed.quantity &&
   !b.fixed.quantity
 

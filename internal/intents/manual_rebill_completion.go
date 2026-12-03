@@ -279,24 +279,26 @@ func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.Billin
 		if err := recordRebillAttempt(ctx, d, in, p, sub, attempts.Attempt{Answer: answer, TransactionID: refusal.ProviderReference}, h.now()); err != nil {
 			return err
 		}
-		failures := 0
-		if sub.RetryAttempts != nil {
-			failures = *sub.RetryAttempts
+		c, _, err := subscriptions.LockCase(ctx, d, sub)
+		if err != nil {
+			return err
 		}
+		failures := c.Declines
 		// A stale refusal is still forensic evidence, but cannot dunn a later
 		// period or overwrite a recovery observed while this attempt ran.
 		if (sub.Status == models.StatusPastDue || sub.Status == models.StatusAwaitingMethod) && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(p.Renewal.PeriodStart) && failures == p.FailureCount {
-			action := decline.ClassifyEvidence(answer).Action
+			verdict := decline.ClassifyEvidence(answer)
+			action := verdict.Action
 			certainty := ""
 			if action == decline.NonRecoverable {
 				certainty = collection.CertaintyNonRetryableDecline
 			}
 			blocked := ""
-			if verdict := destructive.New(d).Check(ctx, in.MerchantID); !verdict.Allowed {
-				blocked = verdict.Reason
+			if gate := destructive.New(d).Check(ctx, in.MerchantID); !gate.Allowed {
+				blocked = gate.Reason
 			}
 			reason := "rebill declined"
-			err = h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: models.Rail(p.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, DeclinedAt: refusal.decline().At})
+			err = h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: models.Rail(p.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, DeclinedAt: refusal.decline().At})
 			if err != nil {
 				return err
 			}
@@ -332,8 +334,14 @@ func recordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, p.Rail
 	a.Kind, a.Owner, a.At, a.Step = attempts.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), attempts.OwnerOf(sub.CollectionPolicy), at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
-	a.Cycle = &attempts.Cycle{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
+	a.Renewal = &attempts.Renewal{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
 	a.TokenType = payments.DefaultTokenType(p.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
+	// Each try names the renewal invoice its case runs on.
+	if c, ok, err := subscriptions.LockCase(ctx, d, sub); err != nil {
+		return err
+	} else if ok {
+		a.InvoiceID = &c.InvoiceID
+	}
 	return attempts.Record(ctx, d.Gen(ctx), a)
 }

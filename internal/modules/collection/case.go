@@ -1,0 +1,330 @@
+package collection
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/decline"
+)
+
+// Case is the dunning case of a bill OpenRails collects on a schedule: a
+// usage invoice, a merchant invoice charged automatically, or the renewal
+// invoice of a subscription's due that the engine charges or that OpenRails
+// duns over an NMI schedule. It is the
+// invoice's dunning columns (invoices.dunning_*, next_collection_attempt_at).
+// No case keeps a policy: every decision reads the merchant's current one,
+// so an open case follows a policy edit from its next scheduled step.
+type Case struct {
+	InvoiceID uuid.UUID
+	// Due is when the bill came due; a renewal's window runs from it.
+	Due time.Time
+	// PeriodStart and PeriodEnd are the bill's period: its cycle, and for a
+	// renewal its end is the next renewal, past which no case runs.
+	PeriodStart, PeriodEnd time.Time
+	Renewal                bool
+	// Method is how the bill is collected: charge_automatically (charged
+	// when due, then retried) or send_invoice (the customer pays it by the
+	// case's end; nothing is charged automatically).
+	Method string
+	// NextAttemptAt is the next scheduled charge, nil while none is.
+	NextAttemptAt *time.Time
+	// Declines counts declines charged against the retry budget; only
+	// Decline charges one. TransientDeclines counts try-again answers the
+	// quick ladder retried, which charge nothing.
+	Declines, TransientDeclines int
+	// DeclinedAt is the latest charged decline, which the next retry is
+	// spaced from.
+	DeclinedAt *time.Time
+	// AdvisedAt is the earliest retry network advice allowed, when advice
+	// set the next retry (or deferred it past the next renewal: Wait advice).
+	AdvisedAt *time.Time
+	// Wait says why no retry is scheduled; EndsAt is when the wait ends the
+	// case.
+	Wait   Wait
+	EndsAt *time.Time
+	// ResumedAt is a resumed case's window start: its first own attempt.
+	ResumedAt *time.Time
+}
+
+// The collection methods (invoices.collection_method).
+const (
+	MethodChargeAutomatically = "charge_automatically"
+	MethodSendInvoice         = "send_invoice"
+)
+
+// Wait is why a case schedules no retry.
+type Wait string
+
+const (
+	WaitNone Wait = ""
+	// WaitPaymentMethod: the declined card must be replaced by the customer.
+	WaitPaymentMethod Wait = "payment_method"
+	// WaitAdvice: network advice allows no retry before the next renewal.
+	WaitAdvice Wait = "advice"
+	// WaitHeld: a terminal outcome the merchant's controls hold.
+	WaitHeld Wait = "held"
+	// WaitProvider: NMI's own schedule charges next; OpenRails asks it then.
+	WaitProvider Wait = "provider"
+)
+
+// CaseOf is the case a bill carries; false when OpenRails does not collect
+// it on a schedule.
+func CaseOf(inv gen.BillingInvoice) (Case, bool) {
+	if inv.DunningDeclines == nil {
+		return Case{}, false
+	}
+	c := Case{InvoiceID: inv.ID, Renewal: inv.Origin == "subscription", Method: inv.CollectionMethod, NextAttemptAt: inv.NextCollectionAttemptAt,
+		Declines: int(*inv.DunningDeclines), DeclinedAt: inv.DunningDeclinedAt, AdvisedAt: inv.DunningAdvisedAt,
+		EndsAt: inv.DunningEndsAt, ResumedAt: inv.DunningResumedAt}
+	if inv.DunningTransientDeclines != nil {
+		c.TransientDeclines = int(*inv.DunningTransientDeclines)
+	}
+	if inv.DunningWait != nil {
+		c.Wait = Wait(*inv.DunningWait)
+	}
+	if inv.DueAt != nil {
+		c.Due = inv.DueAt.UTC()
+	}
+	if inv.PeriodStartsAt != nil && inv.PeriodEndsAt != nil {
+		c.PeriodStart, c.PeriodEnd = inv.PeriodStartsAt.UTC(), inv.PeriodEndsAt.UTC()
+	}
+	return c, true
+}
+
+// Save is the write that stores c on its bill.
+func (c Case) Save(merchantID uuid.UUID, now time.Time) gen.SaveDunningCaseParams {
+	method := c.Method
+	if method == "" {
+		method = MethodChargeAutomatically
+	}
+	p := gen.SaveDunningCaseParams{MerchantID: merchantID, ID: c.InvoiceID, CollectionMethod: method, NextAttemptAt: c.NextAttemptAt,
+		Declines: int32(min(c.Declines, 1<<30)), TransientDeclines: int32(min(c.TransientDeclines, 1<<30)), // #nosec G115 -- clamped
+		DeclinedAt: c.DeclinedAt, AdvisedAt: c.AdvisedAt, EndsAt: c.EndsAt, ResumedAt: c.ResumedAt, Now: now}
+	if c.Wait != WaitNone {
+		w := string(c.Wait)
+		p.Wait = &w
+	}
+	return p
+}
+
+// CycleHours is the bill's cycle: a renewal's period, a usage invoice's
+// statement period floored at the shortest cycle with retries (a threshold
+// invoice can cover minutes), and for a bill with no period (a merchant's
+// invoice) a month's. 0 is unknown (ErrUnknownCycle).
+func (c Case) CycleHours() int {
+	if !c.Renewal && c.PeriodStart.IsZero() && c.PeriodEnd.IsZero() {
+		return MonthlyCycleHours
+	}
+	hours := CycleHoursBetween(c.PeriodStart, c.PeriodEnd)
+	if c.Renewal || hours == 0 {
+		return hours
+	}
+	return max(hours, MinRetryCycleHours)
+}
+
+// Start is when the case's window runs from: a resumed case's first own
+// attempt (ResumedAt), else its due.
+func (c Case) Start() time.Time {
+	if c.ResumedAt != nil && c.ResumedAt.After(c.Due) {
+		return c.ResumedAt.UTC()
+	}
+	return c.Due
+}
+
+// Attempted reports a case that has charged at least once.
+func (c Case) Attempted() bool { return c.Declines+c.TransientDeclines > 0 }
+
+// End is when a renewal's case stops under policy: its wait's end when
+// advice deferred it, else the policy's window from Start, or the slack
+// past the last retry it will make when advice delayed one, never past the
+// next renewal for a resumed case.
+func (c Case) End(policy Policy) (time.Time, error) {
+	if c.Wait == WaitAdvice && c.EndsAt != nil {
+		return *c.EndsAt, nil
+	}
+	start := c.Start()
+	end, err := policy.CaseEnd(c.CycleHours(), start, c.PeriodEnd, c.Declines, c.NextAttemptAt)
+	if err != nil || !start.After(c.Due) || !end.After(c.PeriodEnd) {
+		return end, err
+	}
+	return c.PeriodEnd, nil
+}
+
+// Spent reports a case whose charged declines already spend policy's
+// budget for its cycle: a lowered policy ends it at its next scheduled
+// step, uncharged.
+func (c Case) Spent(policy Policy) (bool, error) {
+	most, err := policy.MaxFailures(c.CycleHours())
+	return err == nil && c.Declines >= most, err
+}
+
+// Close clears what the case scheduled; its counts stay as evidence.
+func (c *Case) Close() {
+	c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt, c.ResumedAt = nil, nil, WaitNone, nil, nil
+}
+
+// Answer is one failed charge as the dunning decision reads it.
+type Answer struct {
+	Decline decline.Result
+	// Action overrides Decline.Action when the caller reclassified it
+	// (a Stripe canceled authentication is fix-card).
+	Action decline.Action
+	// At is when the charge was declined.
+	At time.Time
+	// RetryAfter is the network's earliest next attempt after At.
+	RetryAfter time.Duration
+	// Customer is the customer's own attempt: it charges no decline.
+	Customer bool
+	// Terminal is an answer its caller already decided ends the case.
+	Terminal bool
+	// ProviderRetries: NMI's own schedule charges the next cycle, so a cycle
+	// with no retries waits for it instead of ending (WaitProvider until
+	// ProviderGraceEnds).
+	ProviderRetries   bool
+	ProviderGraceEnds time.Time
+}
+
+// Outcome is what one decision did to the case.
+type Outcome int
+
+const (
+	// Unchanged: a customer's own attempt that moved nothing.
+	Unchanged Outcome = iota
+	// Transient: a try-again answer, retried minutes on.
+	Transient
+	// Retry: a decline charged, the next retry scheduled.
+	Retry
+	// AwaitMethod: charging stops until the customer replaces the card.
+	AwaitMethod
+	// Deferred: advice allows no retry before the next renewal.
+	Deferred
+	// WaitsProvider: NMI's own next charge is the retry.
+	WaitsProvider
+	// Exhausted: the schedule is spent.
+	Exhausted
+	// NonRecoverable: the issuer withdrew the mandate.
+	NonRecoverable
+)
+
+// Decision is the case after one failed charge, and what happened to it.
+type Decision struct {
+	Outcome Outcome
+	// Action is the bucket the decline took.
+	Action decline.Action
+	Case   Case
+	// IssuerDeferred: the schedule ended on a retry network advice set.
+	IssuerDeferred bool
+}
+
+// Terminal reports a decision that ends the case.
+func (d Decision) Terminal() bool { return d.Outcome == Exhausted || d.Outcome == NonRecoverable }
+
+// Decline is the dunning decision on one failed charge of c under the
+// merchant's current policy: classify it into the three buckets, then for a
+// retryable decline take the quick transient ladder, charge it against the
+// retry budget, and schedule the next retry from the decline, never before
+// standing network advice and, for a renewal, never past the next renewal.
+// A fix-card decline waits for a card until the window's end (a usage
+// invoice waits without end). An unknown cycle fails closed
+// (ErrUnknownCycle): nothing is scheduled or ended on a guessed cadence.
+func Decline(policy Policy, c Case, a Answer) (Decision, error) {
+	action := a.Action
+	if action == "" {
+		action = a.Decline.Action
+	}
+	d, err := decide(policy, c, a, action)
+	d.Action = action
+	return d, err
+}
+
+func decide(policy Policy, c Case, a Answer, action decline.Action) (Decision, error) {
+	at := a.At.UTC()
+	switch action {
+	case decline.FixPaymentMethod:
+		c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt = nil, nil, WaitPaymentMethod, nil
+		if c.Renewal {
+			window, err := policy.Window(c.CycleHours())
+			if err != nil {
+				return Decision{}, err
+			}
+			end := c.Start().Add(window)
+			c.EndsAt = &end
+		}
+		return Decision{Outcome: AwaitMethod, Case: c}, nil
+	case decline.NonRecoverable:
+		c.Close()
+		return Decision{Outcome: NonRecoverable, Case: c}, nil
+	}
+	cycle := c.CycleHours()
+	most, err := policy.MaxFailures(cycle)
+	if err != nil {
+		return Decision{}, err
+	}
+	advice, deferred := c.AdvisedAt, c.Wait == WaitAdvice
+	// A try-again answer gets the quick ladder first; it charges nothing.
+	if !a.Terminal && !a.Customer && a.Decline.Transient {
+		if next, ok := policy.NextTransientAttempt(c.TransientDeclines, at); ok {
+			c.TransientDeclines++
+			switch {
+			case advice == nil || !advice.After(next):
+				c.NextAttemptAt = &next
+			case deferred:
+				c.NextAttemptAt = nil
+			default:
+				later := *advice
+				c.NextAttemptAt = &later
+			}
+			return Decision{Outcome: Transient, Case: c}, nil
+		}
+	}
+	terminal := a.Terminal
+	if !terminal && !a.Customer {
+		c.Declines++
+		c.DeclinedAt = &at
+		terminal = c.Declines >= most && !(most == 1 && a.ProviderRetries)
+	}
+	if terminal {
+		c.Close()
+		return Decision{Outcome: Exhausted, Case: c, IssuerDeferred: advice != nil && !a.Terminal}, nil
+	}
+	var next time.Time
+	ok := true
+	if a.Customer {
+		// The customer's own decline spends nothing; only its advice can
+		// move the scheduled retry later.
+		if c.NextAttemptAt == nil || a.RetryAfter <= 0 {
+			return Decision{Outcome: Unchanged, Case: c}, nil
+		}
+		next = *c.NextAttemptAt
+	} else if next, ok, err = policy.NextAttemptAt(cycle, c.Declines, at); err != nil {
+		return Decision{}, err
+	}
+	earliest := at.Add(a.RetryAfter)
+	if advice != nil && advice.After(earliest) {
+		earliest = *advice
+	}
+	if a.Customer && !earliest.After(next) {
+		return Decision{Outcome: Unchanged, Case: c}, nil
+	}
+	c.NextAttemptAt, c.AdvisedAt, c.Wait, c.EndsAt = nil, nil, WaitNone, nil
+	if ok && earliest.After(next) {
+		next, c.AdvisedAt = earliest, &earliest
+		if c.Renewal && !next.Before(c.PeriodEnd) {
+			end := c.PeriodEnd
+			c.Wait, c.EndsAt = WaitAdvice, &end
+			return Decision{Outcome: Deferred, Case: c}, nil
+		}
+	}
+	if !ok {
+		end := a.ProviderGraceEnds
+		if end.IsZero() {
+			end = c.PeriodEnd
+		}
+		c.Wait, c.EndsAt = WaitProvider, &end
+		return Decision{Outcome: WaitsProvider, Case: c}, nil
+	}
+	c.NextAttemptAt = &next
+	return Decision{Outcome: Retry, Case: c}, nil
+}

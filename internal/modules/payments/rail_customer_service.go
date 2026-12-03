@@ -2,6 +2,7 @@ package payments
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,12 +10,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
@@ -54,28 +54,45 @@ func (s *RailCustomerService) Upsert(ctx context.Context, userID, rail, customer
 	if err != nil {
 		return err
 	}
-	return LinkPSPCustomer(ctx, s.DB, customerRowID, pspID, customerID, time.Now().UTC())
+	return LinkPSPCustomer(ctx, s.DB, customerRowID, pspID, customerID, time.Now().UTC()) //openrails:clock audit timestamp
 }
 
-// LinkPSPCustomer links a PSP's remote customer to a customer and wakes the
-// subscriptions parked waiting for it, in one transaction (a savepoint within
-// the caller's).
+// LinkPSPCustomer links a PSP's remote customer to a customer, replacing the
+// one it mapped there, and releases the orphans waiting for it, in one
+// transaction (a savepoint within the caller's). Two links of one pair at
+// once both succeed: the insert waits out the other's and claims nothing. A
+// remote customer another customer holds is ErrPSPCustomerTaken.
 func LinkPSPCustomer(ctx context.Context, database *db.DB, customerID, pspID uuid.UUID, remoteRef string, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txdb := database.NewWithPgxTx(tx)
-		if err := txdb.Gen(ctx).UpsertPSPCustomer(ctx, gen.UpsertPSPCustomerParams{
-			MerchantID: mid.UUID(), CustomerID: customerID, PspID: pspID, RemoteCustomerRef: remoteRef, At: at,
-		}); err != nil {
+		q := database.NewWithPgxTx(tx).Gen(ctx)
+		claimed, err := q.ClaimPSPCustomer(ctx, gen.ClaimPSPCustomerParams{MerchantID: mid.UUID(), CustomerID: customerID, PspID: pspID, RemoteCustomerRef: remoteRef, At: at})
+		if err != nil {
 			return err
 		}
-		_, err := parking.Wake(ctx, txdb, pspID, billing.ParkCustomerUnlinked, remoteRef)
-		return err
+		if claimed == 0 {
+			// A statement of its own: it sees the link a concurrent insert
+			// committed while the claim waited.
+			_, err := q.RelinkPSPCustomer(ctx, gen.RelinkPSPCustomerParams{MerchantID: mid.UUID(), CustomerID: customerID, PspID: pspID, RemoteCustomerRef: remoteRef, At: at})
+			if err == nil {
+				_, err = q.GetPSPCustomerRef(ctx, gen.GetPSPCustomerRefParams{MerchantID: mid.UUID(), CustomerID: customerID, PspID: pspID})
+			}
+			if errors.Is(err, pgx.ErrNoRows) || db.IsUniqueViolation(err) {
+				return fmt.Errorf("link %s: %w", remoteRef, ErrPSPCustomerTaken)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return blocks.ReleaseOrphans(ctx, q, mid.UUID(), blocks.CustomerUnlinked(pspID, remoteRef))
 	})
 }
+
+// ErrPSPCustomerTaken is a remote customer another customer holds at the PSP.
+var ErrPSPCustomerTaken = errors.New("the PSP's customer object is linked to another customer")
 
 // ClaimPSPCustomer is LinkPSPCustomer insert-if-absent: it links nothing when
 // the customer already maps a customer object on the PSP or another customer
@@ -90,7 +107,7 @@ func ClaimPSPCustomer(ctx context.Context, database *db.DB, customerID, pspID uu
 	if err != nil || claimed == 0 {
 		return false, err
 	}
-	_, err = parking.Wake(ctx, database, pspID, billing.ParkCustomerUnlinked, remoteRef)
+	err = blocks.ReleaseOrphans(ctx, database.Gen(ctx), mid.UUID(), blocks.CustomerUnlinked(pspID, remoteRef))
 	return err == nil, err
 }
 

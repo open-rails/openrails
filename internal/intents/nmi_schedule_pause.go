@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/db"
@@ -95,15 +96,38 @@ func (h *NMISchedulePauseHandler) CheckRelevance(ctx context.Context, intent gen
 		}
 		return Relevance{}, err
 	}
+	return pauseRelevance(intent, p, sub), nil
+}
+
+// pauseRelevance is whether the pause (or resume) p still applies to sub.
+func pauseRelevance(intent gen.BillingProviderIntent, p NMISchedulePausePayload, sub *models.Subscription) Relevance {
 	switch {
 	case sub.RailSubscriptionID != p.RailSubscriptionID || sub.PspID != *intent.PspID:
-		return SupersededBy("the subscription is on another schedule"), nil
+		return SupersededBy("the subscription is on another schedule")
 	case p.Paused && sub.Status != models.StatusAwaitingMethod:
-		return SupersededBy(fmt.Sprintf("the subscription no longer waits for a card (status=%s)", sub.Status)), nil
+		return SupersededBy(fmt.Sprintf("the subscription no longer waits for a card (status=%s)", sub.Status))
 	case !p.Paused && sub.Status != models.StatusActive && sub.Status != models.StatusPastDue:
-		return SupersededBy(fmt.Sprintf("the subscription does not rebill (status=%s)", sub.Status)), nil
+		return SupersededBy(fmt.Sprintf("the subscription does not rebill (status=%s)", sub.Status))
 	}
-	return StillRelevant(), nil
+	return StillRelevant()
+}
+
+// stillWanted re-reads, under the subscription lock a card change takes,
+// whether the pause applies just before it is written: a change that
+// committed first holds it. It answers why it no longer applies.
+func (h *NMISchedulePauseHandler) stillWanted(ctx context.Context, intent gen.BillingProviderIntent, p NMISchedulePausePayload) (string, error) {
+	reason := ""
+	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		sub, err := subscriptions.NewSubscriptionRepo(h.DB.NewWithPgxTx(tx)).GetByIDForUpdate(ctx, *intent.SubscriptionID)
+		if err != nil {
+			return err
+		}
+		if rel := pauseRelevance(intent, p, sub); !rel.Applicable {
+			reason = rel.Reason
+		}
+		return nil
+	})
+	return reason, err
 }
 
 func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
@@ -121,10 +145,21 @@ func (h *NMISchedulePauseHandler) Execute(ctx context.Context, intent gen.Billin
 	if client.ReadOnly {
 		return parkedBeforeEffect("nmi client is read-only (readonly write posture)")
 	}
+	// An earlier pause or resume may still land: its flag is read after it.
+	if earlier, err := h.DB.Gen(ctx).SubscriptionSchedulePauseUnderway(ctx, gen.SubscriptionSchedulePauseUnderwayParams{MerchantID: intent.MerchantID, SubscriptionID: *intent.SubscriptionID, BeforeID: intent.ID}); err != nil {
+		return Retryable("read the schedule's earlier pauses: " + err.Error())
+	} else if earlier {
+		return Parked("an earlier pause or resume of the schedule is still running")
+	}
 	if outcome, settled, err := h.settled(ctx, client, p); err != nil {
 		return Retryable("nmi read before the update failed: " + err.Error())
 	} else if settled {
 		return outcome
+	}
+	if reason, err := h.stillWanted(ctx, intent, p); err != nil {
+		return Retryable("re-read the subscription before the update: " + err.Error())
+	} else if reason != "" {
+		return Parked(reason)
 	}
 	if err := client.SetRecurringSubscriptionPaused(ctx, p.RailSubscriptionID, p.Paused); err != nil {
 		if errors.Is(err, nmi.ErrProviderReadOnly) {

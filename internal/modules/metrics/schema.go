@@ -41,7 +41,7 @@ func Schema() SchemaDoc {
 			`grain "auto" is day up to 45 days, week up to 26 weeks, then month. ` +
 			`A funnel measure (attempts, purchases, rebills, payments) splits by its outcome or kind dimension; its rates are ratio measures over it. ` +
 			`Unknown keys/names are 400s with corrective errors. ` +
-			`Response: {columns, rows, grain, range, compare_rows?}; time series zero-fill every bucket.`,
+			`Response: {columns, rows, grain, range, compare_rows?, truncated}; time series zero-fill every bucket; truncated says rows past the limit were cut.`,
 	}
 	for i := range Measures {
 		m := &Measures[i]
@@ -156,12 +156,12 @@ func Schema() SchemaDoc {
 			},
 		},
 		{
-			Intent: "findings that need a person now, by group (the console's bell)",
+			Intent: "incidents that need a person now, by group",
 			Query: Query{
-				Measures: []string{"open_findings"},
-				By:       []string{"finding_group"},
+				Measures: []string{"open_incidents"},
+				By:       []string{"incident_group"},
 				Range:    &QueryRange{Last: "1d"},
-				Filters:  map[string][]string{"finding_status": {"requires_review"}},
+				Filters:  map[string][]string{"needs_person": {"true"}},
 			},
 		},
 		{

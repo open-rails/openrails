@@ -143,6 +143,20 @@ func (m *Mock) addSubscription(customer, method, price string, amount int64, sta
 	return id
 }
 
+// AddSubscriptionItem adds an item billing price to a subscription, over its
+// current period: it then bills several prices.
+func (m *Mock) AddSubscriptionItem(sub, price string, amount int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items := m.subs[sub]["items"].(Object)
+	data := items["data"].([]Object)
+	item := Object{"id": price, "unit_amount": amount, "currency": "usd"}
+	if stored, ok := m.prices[price]; ok {
+		item["object"], item["product"], item["recurring"] = "price", stored["product"], stored["recurring"]
+	}
+	items["data"] = append(data, Object{"id": m.id("si"), "price": item, "current_period_start": data[0]["current_period_start"], "current_period_end": data[0]["current_period_end"]})
+}
+
 // SetQuantity sets a subscription's seats: its item's quantity.
 func (m *Mock) SetQuantity(sub string, quantity int64) {
 	m.mu.Lock()
@@ -257,6 +271,20 @@ func (m *Mock) RenewSubscription(sub string, paid bool) Object {
 		s["status"] = "past_due"
 	}
 	return clone(m.invoiceLocked(sub, amount, paid))
+}
+
+// CollectRetry is Stripe's retry collecting the subscription's latest
+// invoice: paid, the subscription active again. It returns the invoice.
+func (m *Mock) CollectRetry(sub string) Object {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.subs[sub]
+	inv := s["latest_invoice"].(Object)
+	if inv["status"] != "paid" {
+		m.payInvoiceLocked(inv)
+	}
+	s["status"] = "active"
+	return clone(inv)
 }
 
 // ChargeInvoiceItem is Stripe invoicing a one-off item on price to the

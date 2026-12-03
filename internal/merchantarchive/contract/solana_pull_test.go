@@ -19,10 +19,10 @@ import (
 )
 
 // pullBook is what one renewing Solana pull leaves: its operation, the
-// attempt its execution recorded and the bill it settled.
+// collection of the bill it paid.
 type pullBook struct {
-	pull, attempt, bill                map[string]string
-	payload, evidence, state, snapshot map[string]any
+	pull              map[string]string
+	payload, evidence map[string]any
 }
 
 func solanaKey(n byte) string {
@@ -44,41 +44,32 @@ func jsonMap(t *testing.T, v any) map[string]any {
 
 func newPullBook(t *testing.T) *pullBook {
 	t.Helper()
-	ids := make([]uuid.UUID, 11)
+	ids := make([]uuid.UUID, 10)
 	for i := range ids {
 		ids[i] = uuid.MustParse(fmt.Sprintf("01a211d7-a76c-7291-9740-%012x", 0xdfd33f683500+i))
 	}
-	merchant, customer, sub, psp, row, price, product, operation, attempt, invoice, payment := ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7], ids[8], ids[9], ids[10]
+	merchant, customer, sub, psp, price, product, operation, invoice, payment := ids[0], ids[1], ids[2], ids[3], ids[5], ids[6], ids[7], ids[8], ids[9]
 	usd, _ := moneyutil.LookupCurrency("USD")
 	episode := time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC)
 	landed := episode.Add(time.Minute)
 	hours, signature := 168, solanago.SignatureFromBytes(bytes.Repeat([]byte{9}, 64)).String()
-	agreement := pull.Agreement{Fingerprint: 1730000000, Row: models.SolanaSubscription{ID: row, MerchantID: merchant, SubscriptionID: sub, PspID: psp,
+	agreement := pull.Agreement{Fingerprint: 1730000000, Row: models.SolanaSubscription{MerchantID: merchant, SubscriptionID: sub, PspID: psp,
 		SubscriberWallet: solanaKey(1), AuthorityPDA: solanaKey(2), SubscriptionPDA: solanaKey(3), PlanPDA: solanaKey(4), MerchantAddress: solanaKey(5), Treasury: solanaKey(6), Mint: solanaKey(7),
-		PlanCreatedAtFingerprint: 1730000000, NextPullAt: episode, Status: models.SolanaSubscriptionActive, CreatedAt: episode.Add(-168 * time.Hour), UpdatedAt: episode.Add(-168 * time.Hour)},
+		PlanCreatedAtFingerprint: 1730000000, NextPullAt: episode},
 		PriceID: price, ProductID: product, CustomerID: customer, Description: "Chain purchase", Amount: 10_000_000, Currency: usd.Code, NativeDecimals: usd.Decimals,
 		TokenAmount: 10_000_000, TokenDecimals: 6, PeriodHours: 168, AccessDurationHours: &hours, EpisodeAt: episode, PreviousPeriodEnd: &episode}
-	execution := observed.Execution{IntentID: operation, AttemptID: attempt, ClaimAttempt: 1, Signature: signature, SubmittedAt: landed, LastValidBlockHeight: 250}
-	bill := observed.Bill{Execution: &execution, PSPID: psp, CustomerID: customer, SubscriptionID: &sub, Owner: observed.OwnerEngine, Kind: "renewal",
-		SourceKind: solanasubs.PullType, SourceKey: operation.String(), ProviderReference: solanaKey(3), Currency: "USD", Total: 10_000_000,
-		PeriodStart: landed, PeriodEnd: landed.Add(168 * time.Hour), DueAt: episode,
-		Lines: []observed.Line{{PriceID: &price, ProductID: &product, Description: "Chain purchase", UnitAmount: 10_000_000, Amount: 10_000_000, BillingIntervalHours: &hours, AccessDurationHours: &hours}}}
+	execution := observed.Execution{IntentID: operation, ClaimAttempt: 1, Signature: signature, SubmittedAt: landed, LastValidBlockHeight: 250}
 	return &pullBook{
 		pull: map[string]string{"merchant_id": merchant.String(), "id": operation.String(), "rail": "solana", "intent_type": solanasubs.PullType, "subscription_id": sub.String(), "psp_id": psp.String(),
-			"idempotency_key": solanasubs.PullKey(row, episode), "status": "succeeded", "attempts": "1", "origin": "system"},
-		attempt: map[string]string{"merchant_id": merchant.String(), "id": attempt.String(), "rail": "solana", "status": "succeeded", "amount": "10000000", "currency": "USD",
-			"customer_id": customer.String(), "psp_id": psp.String(), "invoice_id": invoice.String(), "payment_id": payment.String(), "transaction_id": signature},
-		bill: map[string]string{"merchant_id": merchant.String(), "psp_id": psp.String(), "source_kind": solanasubs.PullType, "source_key": operation.String(), "invoice_id": invoice.String(),
-			"customer_id": customer.String(), "provider_reference": solanaKey(3), "settlement_source": "cash"},
-		payload: jsonMap(t, pull.Payload{Agreement: &agreement, PullEpisode: solanasubs.PullEpisode{SubscriptionPDA: solanaKey(3), RowID: row, NextPullAt: episode}}),
+			"idempotency_key": solanasubs.PullKey(sub, episode), "status": "succeeded", "attempts": "1", "origin": "system",
+			"customer_id": customer.String(), "invoice_id": invoice.String(), "amount": "10000000", "currency": "USD", "payment_id": payment.String(), "transaction_id": signature},
+		payload: jsonMap(t, pull.Payload{Agreement: &agreement, PullEpisode: solanasubs.PullEpisode{SubscriptionPDA: solanaKey(3), NextPullAt: episode}}),
 		evidence: jsonMap(t, map[string]any{"transaction_id": signature, "verified_existing": true, "execution": execution,
 			"solana_receipt": map[string]any{"signature": signature, "period_start": landed, "period_end": landed.Add(168 * time.Hour), "mint": solanaKey(7), "treasury": solanaKey(6)}}),
-		state:    jsonMap(t, map[string]any{"operation_id": operation.String(), "solana_execution": execution}),
-		snapshot: jsonMap(t, bill),
 	}
 }
 
-// check validates the book's three rows, naming the first refused.
+// check validates the book's operation.
 func (b *pullBook) check(t *testing.T) error {
 	t.Helper()
 	encode := func(m map[string]any) string {
@@ -88,21 +79,9 @@ func (b *pullBook) check(t *testing.T) error {
 		}
 		return string(raw)
 	}
-	tables := []struct {
-		name string
-		cols map[string]string
-	}{
-		{"provider_intents", maps.Clone(b.pull)}, {"collection_attempts", maps.Clone(b.attempt)}, {"provider_bills", maps.Clone(b.bill)},
-	}
-	tables[0].cols["payload"], tables[0].cols["result_evidence"] = encode(b.payload), encode(b.evidence)
-	tables[1].cols["rail_state"] = encode(b.state)
-	tables[2].cols["snapshot"] = encode(b.snapshot)
-	for _, table := range tables {
-		if err := ValidateValues(profile(t, table.name), row(t, table.name, table.cols)); err != nil {
-			return fmt.Errorf("%s: %w", table.name, err)
-		}
-	}
-	return nil
+	cols := maps.Clone(b.pull)
+	cols["payload"], cols["result_evidence"] = encode(b.payload), encode(b.evidence)
+	return ValidateValues(profile(t, "provider_intents"), row(t, "provider_intents", cols))
 }
 
 func nested(m map[string]any, path ...string) map[string]any {
@@ -113,10 +92,10 @@ func nested(m map[string]any, path ...string) map[string]any {
 }
 
 // A Solana pull that renewed a subscription moves with the book: the
-// agreement it froze, the execution its fence recorded and the receipt it
-// settled, on its operation, its attempt and its bill. Their addresses,
+// agreement it froze, the execution its fence recorded, the receipt it
+// settled and the bill it collected, on its one operation. Its addresses,
 // signatures and amounts keep their formats, the agreement its known fields,
-// and every record names the same signed transaction.
+// and everything names the same signed transaction.
 func TestSolanaPullRenewal(t *testing.T) {
 	if err := newPullBook(t).check(t); err != nil {
 		t.Fatalf("a renewing pull's records: %v", err)
@@ -150,15 +129,12 @@ func TestSolanaPullRenewal(t *testing.T) {
 		"a settled pull without its receipt":          func(b *pullBook) { delete(b.evidence, "solana_receipt") },
 		"a receipt into another treasury":             func(b *pullBook) { nested(b.evidence, "solana_receipt")["treasury"] = address },
 		"a settled pull without an agreement":         func(b *pullBook) { delete(b.payload, "agreement") },
-		"an attempt of another execution":             func(b *pullBook) { b.attempt["id"] = other },
-		"an attempt of another operation":             func(b *pullBook) { b.state["operation_id"] = other },
-		"an attempt of an unclaimed execution": func(b *pullBook) {
-			nested(b.state, "solana_execution")["claim_attempt"] = json.Number("0")
+		"an unclaimed execution": func(b *pullBook) {
+			nested(b.evidence, "execution")["claim_attempt"] = json.Number("0")
 		},
-		"an attempt that settled another transaction": func(b *pullBook) { b.attempt["transaction_id"] = "elsewhere" },
-		"a bill of another operation":                 func(b *pullBook) { b.bill["source_key"], b.snapshot["SourceKey"] = other, other },
-		"a provider's bill with an execution":         func(b *pullBook) { b.snapshot["Owner"] = observed.OwnerProvider },
-		"a bill execution with an unknown field":      func(b *pullBook) { nested(b.snapshot, "execution")["note"] = "x" },
+		"a collection that settled another transaction": func(b *pullBook) { b.pull["transaction_id"] = "elsewhere" },
+		"a collection still running":                    func(b *pullBook) { b.pull["status"] = "in_flight" },
+		"a collection with no terms":                    func(b *pullBook) { delete(b.pull, "amount") },
 	} {
 		b := newPullBook(t)
 		change(b)

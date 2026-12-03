@@ -13,8 +13,6 @@ const (
 	// rebills.
 	PremiumEndReasonExpired    PremiumEndReason = "expired"
 	PremiumEndReasonChargeback PremiumEndReason = "chargeback"
-	// PremiumEndReasonRefund: a refund that revoked access ended it.
-	PremiumEndReasonRefund PremiumEndReason = "refund"
 	// PremiumEndReasonAdmin: the merchant's staff canceled it in OpenRails.
 	PremiumEndReasonAdmin PremiumEndReason = "admin"
 	// PremiumEndReasonRail: the provider or a system action ended it (a

@@ -17,9 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
-	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/solana/settlement"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	submod "github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -30,17 +28,15 @@ type tierChangeTransactor interface {
 }
 
 // ConfirmTierChangeInput describes a finalized on-chain tier change to mirror.
-// The OLD on-chain identifiers are loaded from the stored solana_subscriptions
-// row; the NEW terms are the canonical server-resolved values from the new
+// The OLD on-chain identifiers are read from the old subscription and its
+// price's plan; the NEW terms are the canonical server-resolved values from the new
 // price's plan config (never client-supplied).
 type ConfirmTierChangeInput struct {
 	Signature string // the wallet's atomic tier-change tx signature
 
 	// Reference is the address the pending change was prepared with: the
-	// transaction must carry it. Required. CollectionAttemptID, when set, also
-	// claims the transaction for that purchase.
-	CollectionAttemptID uuid.UUID
-	Reference           string
+	// transaction must carry it. Required.
+	Reference string
 
 	// OldSubscriptionID is the lifecycle subscription being changed FROM (the
 	// caller has already authorized ownership).
@@ -102,10 +98,7 @@ var ErrTierChangeConflict = errors.New("recurring: the landed plan change no lon
 
 // ReplayTierChange accepts only the exact operation previously committed.
 func ReplayTierChange(sub *models.Subscription, priceID uuid.UUID, signature string) (*ConfirmTierChangeResult, error) {
-	receipt, err := sub.SolanaTierChangeReceipt()
-	if err != nil {
-		return nil, fmt.Errorf("read tier-change receipt: %w", err)
-	}
+	receipt := sub.TierChangeReceipt
 	if receipt == nil {
 		return nil, nil
 	}
@@ -143,7 +136,7 @@ func NewConfirmTierChangeService(logger *slog.Logger, chain solanaint.ChainReade
 		memberships: memberships,
 		transactor:  transactor,
 		tokens:      tokens,
-		now:         time.Now,
+		now:         time.Now, //openrails:clock default when no clock is supplied
 		Log:         logger,
 	}
 }
@@ -189,7 +182,7 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		return nil, fmt.Errorf("recurring: tier-change transaction manager is required")
 	}
 
-	// The old row is canceled and carries its identity onto the new row.
+	// The old subscription is canceled and carries its wallet onto the new.
 	oldRow, err := s.store.GetBySubscriptionID(ctx, in.OldSubscriptionID)
 	if err != nil {
 		return nil, fmt.Errorf("recurring: load old solana subscription: %w", err)
@@ -220,7 +213,7 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 	// Mirror in one DB transaction: a failure leaves no partial state for the
 	// idempotency guard to mistake for a completed switch.
 
-	now := s.now().UTC()
+	now := s.now()
 	if landedAt := payment.landedAt(); landedAt != nil {
 		now = *landedAt
 	}
@@ -314,12 +307,6 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		case locked.Status != models.StatusActive:
 			return fmt.Errorf("%w: it is %s", ErrTierChangeConflict, locked.Status)
 		}
-		if in.CollectionAttemptID != uuid.Nil {
-			if err := settlement.ClaimInvoice(ctx, txDB, in.CollectionAttemptID, in.Signature); err != nil {
-				return err
-			}
-		}
-
 		// Release the old row's live tier-group slot before inserting the new
 		// membership. Both operations share this transaction, so any later error
 		// restores the old membership and its access automatically.
@@ -332,28 +319,14 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 		if cancelErr != nil {
 			return fmt.Errorf("recurring: mirror old-membership cancel: %w", cancelErr)
 		}
-		if oldRow.ID != uuid.Nil {
-			if err := s.store.SetStatusTx(ctx, txDB, oldRow.ID, models.SolanaSubscriptionCanceled); err != nil {
-				return fmt.Errorf("recurring: mark old solana subscription canceled: %w", err)
-			}
-		}
-
 		newSub, createNotifications, err := s.lifecycle.CreateMembershipTx(ctx, txDB, createParams)
 		if err != nil {
 			return fmt.Errorf("recurring: create new membership: %w", err)
 		}
 
-		// Subscriber + merchant + authority are unchanged. The new plan and
-		// subscription PDAs identify the newly mirrored on-chain membership.
-		newRow, buildErr := s.buildNewRow(ctx, oldRow, newSub.ID, in, newPDA, newPeriodEnd)
-		if buildErr != nil {
-			return buildErr
-		}
-		if in.IsUpgrade {
-			newRow.LastSignature = &in.Signature
-			newRow.LastPulledPeriodStartsAt = &newPeriodStart
-		}
-		if err := s.store.UpsertTx(ctx, txDB, newRow); err != nil {
+		// The subscriber is unchanged; the new subscription's program account
+		// (newPDA) is on the new price's plan.
+		if err := solanasubs.Enroll(ctx, txDB, newSub.ID, oldRow.SubscriberWallet, in.NewPlanCreatedAt, now); err != nil {
 			return fmt.Errorf("recurring: persist new solana subscription: %w", err)
 		}
 		receipt := &models.SolanaTierChangeReceipt{
@@ -456,34 +429,4 @@ func (s *ConfirmTierChangeService) newMint(ctx context.Context, oldRow *models.S
 		return resolved
 	}
 	return oldRow.Mint
-}
-
-// buildNewRow assembles the NEW solana_subscriptions row: the new plan, its
-// owner and the treasury it pays.
-func (s *ConfirmTierChangeService) buildNewRow(ctx context.Context, oldRow *models.SolanaSubscription, newSubID uuid.UUID, in ConfirmTierChangeInput, newPDA string, nextPullAt time.Time) (*models.SolanaSubscription, error) {
-	mintStr := s.newMint(ctx, oldRow, in.NewMintSymbol)
-
-	owner, err := parseKey("new plan owner", in.NewPlanOwner)
-	if err != nil {
-		return nil, err
-	}
-	newPlanPDA, _, err := subscriptions.DerivePlanPDA(owner, in.NewPlanID)
-	if err != nil {
-		return nil, err
-	}
-
-	return &models.SolanaSubscription{
-		SubscriptionID:           newSubID,
-		MerchantID:               oldRow.MerchantID,
-		SubscriberWallet:         oldRow.SubscriberWallet,
-		AuthorityPDA:             oldRow.AuthorityPDA,
-		SubscriptionPDA:          newPDA,
-		PlanPDA:                  newPlanPDA.String(),
-		MerchantAddress:          in.NewPlanOwner,
-		Treasury:                 in.NewTreasury,
-		Mint:                     mintStr,
-		PlanCreatedAtFingerprint: in.NewPlanCreatedAt,
-		NextPullAt:               nextPullAt,
-		Status:                   models.SolanaSubscriptionActive,
-	}, nil
 }

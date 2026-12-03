@@ -12,7 +12,6 @@ package main
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -37,9 +36,11 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/testevents"
@@ -98,7 +99,7 @@ func run(addr, assets, dsn string, lifetime time.Duration) error {
 	if err != nil {
 		return err
 	}
-	signer, err := keys.SignerFromKey("paymentpage", private)
+	signer, err := keys.SignerFromKey("paymentpage", "", private)
 	if err != nil {
 		return err
 	}
@@ -128,7 +129,7 @@ func run(addr, assets, dsn string, lifetime time.Duration) error {
 		},
 	}, server.Deps{Engine: openrails.Deps{Postgres: pool, Clock: h.clock, CheckoutAssets: os.DirFS(assets),
 		ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: h.nmi.URL(), StripeAPIURL: h.stripe.URL()}},
-		Auth: authkit.Deps{KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totp}}})
+		Auth: authkit.Deps{KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totp}}})
 	if err != nil {
 		return err
 	}
@@ -206,12 +207,7 @@ func (h *harness) newInvoice(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := "item-" + uuid.NewString()[:8]
-	product, err := h.shop.CreateProduct(ctx, billing.CreateProductParams{Key: key, DisplayName: "Course " + key[5:]})
-	if err != nil {
-		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	price, err := h.shop.CreatePrice(ctx, billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_500_000}})
+	price, err := h.coursePrice(ctx, key)
 	if err != nil {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -228,12 +224,42 @@ func (h *harness) newInvoice(w http.ResponseWriter, r *http.Request) {
 	if in.CancelURL != "" {
 		payURL.CancelURL = &in.CancelURL
 	}
-	invoice, err := h.shop.CreateInvoice(ctx, uuid.Must(uuid.NewV7()).String(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: payURL})
+	invoice, err := h.shop.Invoices().Create(ctx, uuid.Must(uuid.NewV7()).String(), billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price}}, PayURL: payURL})
 	if err != nil {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
 	reply(w, http.StatusCreated, map[string]string{"invoice_id": invoice.ID.String(), "customer_id": customer.String(), "url": *invoice.PayURL})
+}
+
+// coursePrice applies a one-product catalog selling key at 12.50 USD: the
+// price's id.
+func (h *harness) coursePrice(ctx context.Context, key string) (billing.PriceID, error) {
+	doc := &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: map[string]catalog.ApplyProduct{key: {
+		DisplayName: catalog.Value("Course " + key[5:]),
+		Prices: map[string]catalog.ApplyPrice{key: {Kind: catalog.PriceFixed, Currency: catalog.Value(catalog.Currency("USD")),
+			ApplyFixedPrice: &catalog.ApplyFixedPrice{UnitAmount: catalog.Value(int64(12_500_000))}}},
+	}}}
+	if _, err := h.shop.Catalog().Apply(ctx, doc); err != nil {
+		return "", err
+	}
+	for product, err := range h.shop.Uncached().Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{key}}) {
+		if err != nil {
+			return "", err
+		}
+		for _, price := range product.Prices {
+			return price.ID, nil
+		}
+	}
+	return "", fmt.Errorf("product %s has no price", key)
+}
+
+// events reads the merchant's events for testevents, over their route.
+type events struct{ shop *openrails.Client }
+
+func (e events) ListEvents(ctx context.Context, p billing.EventListParams) (*billing.EventPage, error) {
+	var out billing.EventPage
+	return &out, engine.Send(ctx, e.shop, "GET /v1/app/events", nil, "", p, &out)
 }
 
 // embed is a merchant's page framing a pay URL (src), as billing-ui's
@@ -344,7 +370,7 @@ func (h *harness) advance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *harness) hostEvents(w http.ResponseWriter, r *http.Request) {
-	page, err := testevents.Hosts(r.Context(), h.shop, billing.HostEventType(strings.TrimSpace(r.URL.Query().Get("type"))))
+	page, err := testevents.Hosts(r.Context(), events{h.shop}, billing.HostEventType(strings.TrimSpace(r.URL.Query().Get("type"))))
 	if err != nil {
 		reply(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

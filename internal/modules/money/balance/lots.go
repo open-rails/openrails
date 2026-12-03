@@ -184,7 +184,7 @@ func (b *Book) Lot(ctx context.Context, id uuid.UUID) (gen.BillingCreditLot, err
 // at the posting's source under its own source_id, apart from the posting's
 // draws, which may draw the lot it makes. sourceID is the posting's own id,
 // the lot's once-only key: a replay finds the lot already given.
-func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string) (gen.BillingCreditLot, error) {
+func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, sourceID string, invoice *uuid.UUID) (gen.BillingCreditLot, error) {
 	coord.SourceID += "/given_back"
 	if err := coord.Validate(); err != nil {
 		return gen.BillingCreditLot{}, err
@@ -212,7 +212,7 @@ func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string
 		return lot, fmt.Errorf("balance: record the usage given back: %w", err)
 	}
 	id := lot.ID
-	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Lot: &id, Amount: amount, Coord: coord}); err != nil {
+	if _, _, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Lot: &id, Amount: amount, Coord: coord, Invoice: invoice}); err != nil {
 		return lot, err
 	}
 	return lot, nil
@@ -241,6 +241,10 @@ func (b *Book) SpendInto(ctx context.Context, customer uuid.UUID, currency strin
 		return false, fmt.Errorf("balance: spend amount must be positive, got %d", amount)
 	}
 	if err := b.LockCustomer(ctx, customer); err != nil {
+		return false, err
+	}
+	// A spend committed at this key replays, whatever lots it drew.
+	if prior, err := b.atKey(ctx, customer, currency, Spend, coord); err != nil || len(prior) > 0 {
 		return false, err
 	}
 	lots, err := b.q.LockSpendableCreditLots(ctx, gen.LockSpendableCreditLotsParams{
@@ -300,13 +304,13 @@ func (b *Book) SettleRunningCharges(ctx context.Context, customer uuid.UUID, cur
 // settleUsage posts the customer's usage that occurred before cut and its
 // running charges through through (none when zero), drawing the lots live
 // just before cut; a cut not before now posts all the usage. The usage
-// poster bound to the transaction posts them in one receipt.
+// poster bound to the transaction posts them into the period's usage invoice.
 func (b *Book) settleUsage(ctx context.Context, customer uuid.UUID, currency string, cut, through time.Time) (bool, error) {
 	if !cut.Before(b.now()) {
 		cut = time.Time{}
 	}
 	if usage := db.UsageLedgerOf(b.q); usage != nil {
-		return usage.PostUsage(ctx, b.q, b.merchant, customer, currency, cut, through, b.now(), "credit")
+		return usage.PostUsage(ctx, b.q, b.merchant, customer, currency, cut, through, b.now(), false)
 	}
 	_, err := b.q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -327,7 +331,7 @@ func (b *Book) ExpireLapsed(ctx context.Context, customer uuid.UUID, currency st
 
 // ExpireLapsedBy is ExpireLapsed for the lots that lapsed by an instant. Each
 // lot first funds the customer's usage and what its running charges accrued
-// until it lapsed; then the usage since posts from the lots left.
+// until it lapsed; the usage since waits for its period's end.
 func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency string, by time.Time) (int64, error) {
 	if err := b.LockCustomer(ctx, customer); err != nil {
 		return 0, err
@@ -359,9 +363,6 @@ func (b *Book) ExpireLapsedBy(ctx context.Context, customer uuid.UUID, currency 
 		}
 		expired += current.UnitsRemaining
 	}
-	if _, err := b.settleUsage(ctx, customer, currency, time.Time{}, time.Time{}); err != nil {
-		return expired, fmt.Errorf("balance: post usage after the expiries: %w", err)
-	}
 	return expired, nil
 }
 
@@ -378,6 +379,10 @@ func (b *Book) AdjustDown(ctx context.Context, customer uuid.UUID, currency stri
 	now := b.now()
 	if _, err := b.SettleRunningCharges(ctx, customer, currency, now); err != nil {
 		return nil, err
+	}
+	// A withdrawal committed at this key replays, whatever lots it drew.
+	if prior, err := b.atKey(ctx, customer, currency, Refund, coord); err != nil || len(prior) > 0 {
+		return prior, err
 	}
 	live, err := b.q.LockSpendableCreditLots(ctx, gen.LockSpendableCreditLotsParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency, AsOf: now})
 	if err != nil || len(live) == 0 {
@@ -406,4 +411,14 @@ func (b *Book) AdjustDown(ctx context.Context, customer uuid.UUID, currency stri
 		}
 	}
 	return out, nil
+}
+
+// atKey lists the customer's movements of typ at coord, one per lot drawn.
+func (b *Book) atKey(ctx context.Context, customer uuid.UUID, currency string, typ Type, coord Coord) ([]gen.BillingBalanceTransaction, error) {
+	rows, err := b.q.ListBalanceTransactionsAtKey(ctx, gen.ListBalanceTransactionsAtKeyParams{MerchantID: b.merchant, CustomerID: customer, Currency: currency,
+		Type: string(typ), Operation: string(coord.Operation), Source: coord.Source, SourceID: coord.SourceID})
+	if err != nil {
+		return nil, fmt.Errorf("balance: read movements at %s/%s/%s: %w", coord.Operation, coord.Source, coord.SourceID, err)
+	}
+	return rows, nil
 }

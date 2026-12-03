@@ -25,53 +25,61 @@ const (
 	EventLog = 90 * Day
 	// SubscriptionChanges keeps a subscription's change log 25 months.
 	SubscriptionChanges = 761 * Day
-	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) and an
-	// operation log entry 25 months.
+	// ProviderWrites keeps a finished outbox intent (OutboxIntentTypes) 25
+	// months.
 	ProviderWrites = 761 * Day
-	// PaymentAttempts keeps payment attempts, rebill cycles and NMI history
-	// months 25 months.
+	// PaymentAttempts keeps payment attempts, and so the renewals they make,
+	// and NMI history months 25 months.
 	PaymentAttempts = 761 * Day
-	// ExpiredCollectionAttempts keeps a collection attempt that expired without
-	// reaching a provider 90 days past its expiry.
-	ExpiredCollectionAttempts = 90 * Day
+	// AbandonedCollections keeps a Stripe page or Solana wallet collection
+	// (AbandonedCollectionTypes) that expired with nothing paid 90 days past
+	// its expiry.
+	AbandonedCollections = 90 * Day
 	// AbandonedCheckouts keeps an expired checkout session with no payment and
-	// no collection attempt 397 days past its expiry: the checkout funnel
+	// no collection 397 days past its expiry: the checkout funnel
 	// compares a month with the same month a year before.
 	AbandonedCheckouts = 397 * Day
 	// MetricCounters keeps a daily webhook-health count 13 months: a month is
 	// compared with a year before.
 	MetricCounters = 397 * Day
-	// OrphanState keeps the deployment-global lease of a periodic kind no
-	// fleet has scheduled for 30 days.
-	OrphanState = 30 * Day
 	// LimitWindows keeps a first-use window's start a day past its end:
 	// nothing reads a window once it is over (late usage counts toward no
 	// window that ended), and the day covers clock skew between OpenRails and
 	// the event store and the syncs in flight at the end. Its counter (the
 	// event store's limit_usage) expires as long after the end.
 	LimitWindows = Day
-	// Leases keeps a gate's lease 61 days past its last sync, so its late
+	// UsageStreams keeps a usage stream 61 days past its last sync, so its late
 	// reports and replays still resolve.
-	Leases = 61 * Day
+	UsageStreams = 61 * Day
 	// LimitResets keeps a staff reset's window start 61 days: a retry with its
 	// source_id replays it.
 	LimitResets = 61 * Day
-	// UsageTotals keeps a pricing period's running totals a day past its late
-	// usage window: no usage enters the period after the window, and the day
-	// covers the syncs in flight at its close.
-	UsageTotals = UsageIngestWindow + Day
+	// UsageReadWindow is how long after its start a pricing period's usage
+	// is read: past its longest length, the ingest window and a margin for
+	// deliveries and postings that run late, no usage reaches it.
+	UsageReadWindow = MaxPricingPeriod + UsageIngestWindow + UsageLateMargin
+	// UsageTotals keeps a period's posted positions UsageTotalsMargin past
+	// its read window: a read on a clock behind the cleanup's never finds
+	// the store's total of a period without what posted of it.
+	UsageTotals = UsageReadWindow + UsageTotalsMargin
+	// UsageTotalsMargin is how far a reader's clock may trail the cleanup's.
+	UsageTotalsMargin = 2 * Day
+	// MaxPricingPeriod is the longest a pricing period runs: a month, two when
+	// a usage-billed customer's anchor moves mid-period, and never more
+	// however often it moves (the bill date is clamped to it).
+	MaxPricingPeriod = 62 * Day
+	// UsageLateMargin is how late a delivery or a posting of usage may run
+	// and still be read.
+	UsageLateMargin = 14 * Day
 	// Carts keeps a cart 30 days past its last change.
 	Carts = 30 * Day
-	// ResolvedFindings keeps a resolved reconciliation finding 12 months past
-	// its resolution and its last sighting.
-	ResolvedFindings = 366 * Day
-	// ReleasedParks keeps a released park 90 days past its release.
-	ReleasedParks = 90 * Day
-	// ListedRebills keeps a rebill a CCBill read listed 90 days, past the
-	// 30 days a callback rebill is checked against it.
-	ListedRebills = 90 * Day
-	// CustomerMessages keeps delivery records for two years for processor case review.
-	CustomerMessages = 731 * Day
+	// ResolvedIncidents keeps a resolved incident 12 months past its
+	// resolution and its last sighting.
+	ResolvedIncidents = 366 * Day
+	// KeptFacts keeps a provider event's or charge's body an orphan item
+	// holds for its cause 540 days past its last sighting, the longest card
+	// network dispute window; placing it drops it at once.
+	KeptFacts = 540 * Day
 )
 
 // Days is a period as the whole days the sweep statements take.
@@ -86,25 +94,29 @@ func Days(period time.Duration) int32 {
 	return int32(days)
 }
 
+// AbandonedCollectionTypes are the waiting collections that, expired with
+// nothing paid, can no longer take money: a Stripe Checkout Session closes
+// with its page, and a Solana reference stops being watched. A CCBill
+// FlexForm link never expires, so its collection is kept for a sale on it.
+// provider_intents_abandoned_idx and DeleteAbandonedCollectionsBefore list the
+// same types.
+var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
+
 // OutboxIntentTypes are the provider intents that only carried an instruction
 // to a provider: once finished, nothing reads them back, and they are deleted
 // after ProviderWrites. Every other intent type is the record of money moved
 // or refused, a membership enrolled, a card erased or a checkout origin
-// registered, and is permanent. The partial index
-// provider_intents_updated_at_idx and the cleanup query
-// DeleteFinishedOutboxIntentsBefore list the same types; nothing checks them.
+// registered, and is permanent. The cleanup queries name exactly these types
+// and the partial index provider_intents_updated_at_idx covers them
+// (TestOutboxIntentTypesAreOneList); a handler runs each
+// (TestOutboxIntentTypesHaveHandlers in internal/app).
 var OutboxIntentTypes = []string{
 	"nmi_delete_subscription",
 	"stripe_cancel_subscription",
 	"stripe_resume_subscription",
 	"ccbill_cancel_subscription",
-	"nmi_payment_method_update",
 	"nmi_payment_source_update",
 	"nmi_schedule_pause",
 	"nmi_card_vault",
-	"network_token",
-	"stripe_archive_price",
-	"stripe_archive_product",
-	"solana_sunset_plan",
 	"account_updater",
 }

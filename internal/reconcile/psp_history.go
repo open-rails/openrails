@@ -55,7 +55,7 @@ func (v *Verifier) ReadHistory(ctx context.Context, mid billing.MerchantID, psp 
 	v.init()
 	var wait time.Duration
 	err := v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		now := v.Clock.Now().UTC()
+		now := v.Clock.Now()
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		switch {
 		case arming == PSPArmingUnavailable:

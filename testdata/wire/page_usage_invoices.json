@@ -7,7 +7,7 @@
       "status": "open",
       "collection_owner": "",
       "collection_psp_id": null,
-      "provider_bills": null,
+      "source": null,
       "number": null,
       "currency": "USD",
       "total": "9223372036854775807",

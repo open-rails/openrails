@@ -10,11 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/pgidentity"
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 )
 
@@ -23,41 +23,55 @@ import (
 // JobListTx and JobRetryTx wake jobs already queued in a caller's transaction.
 type RiverJobInserter interface {
 	InsertTx(context.Context, pgx.Tx, river.JobArgs, *river.InsertOpts) (*rivertype.JobInsertResult, error)
+	InsertManyTx(context.Context, pgx.Tx, []river.InsertManyParams) ([]*rivertype.JobInsertResult, error)
 	JobRetryTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
 	JobListTx(context.Context, pgx.Tx, *river.JobListParams) (*river.JobListResult, error)
+	JobDeleteTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
 }
 
 // runtimeBinding is what the runtime composer binds after the handle exists,
 // shared by every handle derived from it: the River producer and the
 // merchant configuration.
 type runtimeBinding struct {
-	mu            sync.RWMutex
-	inserter      RiverJobInserter
-	config        MerchantConfig
-	now           func() time.Time
-	notifications *config.NotificationChannel
-	events        *eventstore.Store
-	usage         UsageLedger
+	mu       sync.RWMutex
+	inserter RiverJobInserter
+	config   MerchantConfig
+	now      func() time.Time
+	notices  NoticeChannels
+	events   *eventstore.Store
+	usage    UsageLedger
 }
 
-// SetNotifications binds the optional inbox channel before serving. Every
-// transaction-scoped DB inherits the binding without opening another pool.
-func (d *DB) SetNotifications(channel *config.NotificationChannel) {
+// NoticeChannels says whether a merchant's customer notices go anywhere: a
+// fact that changes a notice queues its delivery only then.
+type NoticeChannels interface {
+	Has(ctx context.Context, merchant billing.MerchantID) (bool, error)
+}
+
+// SetNoticeChannels binds the merchants' notice channels before serving.
+// Every transaction-scoped DB inherits the binding.
+func (d *DB) SetNoticeChannels(channels NoticeChannels) {
 	if d.river == nil {
 		d.river = &runtimeBinding{}
 	}
 	d.river.mu.Lock()
 	defer d.river.mu.Unlock()
-	d.river.notifications = channel
+	d.river.notices = channels
 }
 
-func (d *DB) Notifications() *config.NotificationChannel {
-	if d == nil || d.river == nil {
+// NoticeChannelsOf is the notice channels bound to the DB whose transaction q
+// runs in; nil outside one, or when none is bound.
+func NoticeChannelsOf(q *gen.Queries) NoticeChannels {
+	if q == nil {
 		return nil
 	}
-	d.river.mu.RLock()
-	defer d.river.mu.RUnlock()
-	return d.river.notifications
+	tx, ok := q.DBTX().(schemaTx)
+	if !ok || tx.river == nil {
+		return nil
+	}
+	tx.river.mu.RLock()
+	defer tx.river.mu.RUnlock()
+	return tx.river.notices
 }
 
 // SetBusinessClock makes the owning runtime's clock available to ledger writers.
@@ -94,6 +108,12 @@ type MerchantConfig interface {
 	// StoredCurrencies are the units the merchant's document declares in its
 	// file or Vault now, read past any cache: what another replica wrote.
 	StoredCurrencies(ctx context.Context, id billing.MerchantID) ([]billing.MerchantCurrency, error)
+	// MerchantNotifications is where the merchant document sends its
+	// customers' notices; nil when it names nowhere.
+	MerchantNotifications(ctx context.Context, id billing.MerchantID) (*billing.NotificationsConfig, error)
+	// MerchantEventNotices is where the merchant document tells its host of
+	// new events; nil when it names nowhere.
+	MerchantEventNotices(ctx context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error)
 }
 
 // SetMerchantConfig binds the merchant configuration every handle derived
@@ -164,6 +184,28 @@ func (d *DB) ValidateRiverJobBinding(ctx context.Context, pool *pgxpool.Pool, sc
 	if exists == nil || !*exists {
 		return fmt.Errorf("%w from schema %q", ErrRiverTablesMissing, schema)
 	}
+	return nil
+}
+
+// BindInsertOnlyRiver binds an insert-only River client in schema unless a
+// producer is bound: a one-off process's jobs wait there for the fleet.
+func (d *DB) BindInsertOnlyRiver(ctx context.Context, schema string) error {
+	if d.river != nil {
+		d.river.mu.RLock()
+		bound := d.river.inserter != nil
+		d.river.mu.RUnlock()
+		if bound {
+			return nil
+		}
+	}
+	producer, err := river.NewClient(riverpgxv5.New(d.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: d.Log})
+	if err != nil {
+		return fmt.Errorf("River producer: %w", err)
+	}
+	if err := d.ValidateRiverJobBinding(ctx, d.Pool(), schema); err != nil {
+		return fmt.Errorf("River producer: %w", err)
+	}
+	d.SetRiverJobInserter(producer)
 	return nil
 }
 
@@ -263,6 +305,30 @@ func InsertRiverJobWith(ctx context.Context, q *gen.Queries, args river.JobArgs,
 		return nil, err
 	}
 	return inserter.InsertTx(ctx, tx, args, opts)
+}
+
+// DeleteRiverJobWith deletes a job that is not running in the transaction q
+// runs in: work already done another way.
+func DeleteRiverJobWith(ctx context.Context, q *gen.Queries, id int64) error {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return err
+	}
+	_, err = inserter.JobDeleteTx(ctx, tx, id)
+	return err
+}
+
+// InsertManyRiverJobsWith enqueues params in one batch in the transaction q
+// runs in; it is ErrNoRiverProducer as InsertRiverJobWith is.
+func InsertManyRiverJobsWith(ctx context.Context, q *gen.Queries, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	if len(params) == 0 {
+		return nil, nil
+	}
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	return inserter.InsertManyTx(ctx, tx, params)
 }
 
 // ListRiverJobsWith lists River's jobs in the transaction q runs in; it is

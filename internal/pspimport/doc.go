@@ -3,8 +3,8 @@
 // it with the identity facts the provider holds, links it to a customer by
 // the merchant's rules and mappings, and lands the linked ones through
 // billingimport on the provider prices mapping their plans. Objects no rule
-// links, and subscriptions whose plan no one mapped, stay staged and listed;
-// nothing is guessed.
+// links, subscriptions whose plan no one mapped, and a Stripe subscription
+// billing several prices stay staged and listed; nothing is guessed.
 //
 // Safety: the pull only lists, reports and gets on a read-only client and
 // never writes to the provider; a landed subscription stays provider-run.
@@ -45,8 +45,10 @@
 // plans as last observed, never written. An object is deleted only on the
 // provider's missing answer or a complete list lacking it; the latest
 // observation wins. A retired object's provider price is not for sale but
-// still resolves for its subscribers. While a PSP's latest import is pulling
-// or stages a subscription, the import owns it (parks are import_owned).
+// still resolves for its subscribers. Until a PSP's latest import is applied,
+// fails or is deleted, the subscriptions it staged and did not land are its
+// review queue's; then they are orphans of their causes (blocks.Keep), and
+// mapping a plan returns the records blocked on it to the queue.
 // CCBill has no catalog: a member lands on a hand-picked price or the one
 // recurring provider price matching its latest rebill's amount and cadence
 // (within a tenth, at least two days); otherwise it stays blocked.

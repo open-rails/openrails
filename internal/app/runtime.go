@@ -11,8 +11,11 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
+	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/replicaset"
 
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/captcha"
@@ -26,8 +29,10 @@ import (
 	redis "github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
@@ -39,7 +44,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -85,7 +89,7 @@ type Runtime struct {
 	// postureWait is what StartProviderPosture's last pass left unknown; Ready
 	// counts a waiting PSP only while the registry holds no verdict for it.
 	postureWait atomic.Pointer[postureWait]
-	// NMIClients is the single PSP-scoped NMI client factory (#1055).
+	// NMIClients is the single PSP-scoped NMI client factory.
 	NMIClients *railresolve.NMIFactory
 
 	StripeClients *stripeapi.Factory
@@ -93,8 +97,8 @@ type Runtime struct {
 	// EventStore is the ClickHouse event store (Deps.ClickHouse); nil turns
 	// usage, limits and admissions off (RequireEventStore).
 	EventStore *eventstore.Store
-	// leaseDB is the small pool lease renewals use: idempotency claims, the
-	// billing pass and merchant pulls.
+	// leaseDB is the small pool claim renewals use: idempotency and webhook
+	// claims.
 	leaseDB     *db.DB
 	RedisClient redis.UniversalClient
 	Config      *billing.Config
@@ -105,8 +109,8 @@ type Runtime struct {
 	// declared are the merchants Config declares (DeclareMerchants).
 	declared atomic.Pointer[declaredMerchants]
 
-	// TrustedProxies is the boot-configured proxy-aware client-IP resolver
-	// (#746), built once from billing.Config.TrustedProxies. A nil/empty
+	// TrustedProxies is the boot-configured proxy-aware client-IP resolver,
+	// built once from billing.Config.TrustedProxies. A nil/empty
 	// resolver trusts nothing (raw socket peer only). Every consumer that
 	// needs "the request's real client IP" — rate-limit subject keys, abuse
 	// tracking, webhook IPAddress recording, the CCBill IP allowlist —
@@ -115,43 +119,43 @@ type Runtime struct {
 	TrustedProxies *iputil.TrustedProxies
 
 	Clock clockwork.Clock
-	// Contacts is who customers are: the host's directory when HostUserInfo
-	// is set (embedded Deps.UserInfo), else the kept copy SCIM and verified
-	// token claims fill.
-	Contacts     identity.Directory
-	HostUserInfo bool
-	// RiverProducer inserts jobs: the bound fleet, OpenRails' own or the
-	// host's, else the insert-only client New binds in the same schema.
+	// riverTime is River's clock beside a host's test clock; nil, River's own.
+	riverTime rivertype.TimeGenerator
+	// Contacts is who customers are: the host's directory (embedded
+	// Deps.UserInfo) with the kept copy behind it, else the kept copy that
+	// imports and verified token claims fill.
+	Contacts identity.Directory
+	// RiverProducer inserts jobs: OpenRails' own client once bound, else the
+	// insert-only client New binds in the same schema.
 	RiverProducer  *river.Client[pgx.Tx]
 	insertProducer *river.Client[pgx.Tx]
 	RiverClient    *river.Client[pgx.Tx]
 
-	SubscriptionService      *subscriptions.SubscriptionService
+	SubscriptionRepo         *subscriptions.SubscriptionRepo
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	NotificationService      *subscriptions.NotificationService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
 	PaymentService           *payments.PaymentService
 	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their
 	// renewal.
 	PriceMigrationService *subscriptions.PriceMigrationService
 	// PaymentSourceUpdateIntents routes NMI payment-method swaps through the
-	// durable nmi_payment_source_update intent (#674 write-through). Set by the
+	// durable nmi_payment_source_update intent (write-through). Set by the
 	// composition root alongside the other write-through producers.
 	PaymentSourceUpdateIntents *intents.PaymentSourceUpdateThrough
 
 	CustomerSubscriptionService *subscriptions.CustomerSubscriptionService
 	AdminSubscriptionService    *subscriptions.AdminSubscriptionService
-	// EmailSender delivers all of OpenRails' email; nil sends none.
-	EmailSender config.EmailSender
 	// Messages sends customers their billing messages.
 	Messages *messages.Service
+	// NoticeChannels are where each merchant's customer notices go.
+	NoticeChannels *notificationinbox.Channels
 
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
 	MoneyService         *money.MoneyService
-	// MetricsService is the #733 merchant analytics query engine.
+	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
 	// Disputes records disputes and fraud warnings and evaluates the card
 	// networks' monitoring programs.
@@ -163,11 +167,15 @@ type Runtime struct {
 	checkoutOrigin atomic.Pointer[string]
 	// paymentDomains are the (PSP, host) registrations known queued.
 	paymentDomains sync.Map
-	// AlertService delivers immediate merchant notifications and manages webhooks.
-	AlertService *alerting.Service
+	// consoleURL prefixes the links incident notices carry; unset, a link
+	// is a path the console resolves.
+	consoleURL atomic.Pointer[string]
 	// WebhookHealth records inbound-webhook liveness per (merchant, rail) at the
-	// ingest verify seam (#786). Nil-safe: recording never fails a webhook.
+	// ingest verify seam. Nil-safe: recording never fails a webhook.
 	WebhookHealth *webhookhealth.Recorder
+	// BasisTheoryWebhooks verifies Basis Theory deliveries against each money
+	// class's published key, fetched over the Basis Theory wire.
+	BasisTheoryWebhooks *basistheory.WebhookVerifiers
 
 	MoneyCharger        *money.ScopedCharger
 	RailCustomerService *payments.RailCustomerService
@@ -186,11 +194,11 @@ type Runtime struct {
 	configMu      sync.Mutex
 	configReady   bool
 	configServing bool
-	// CollectionResolver is the ONE #725/#788 store-armed per-merchant
+	// CollectionResolver is the ONE store-armed per-merchant
 	// credential resolver (invoice collection adapters + NMI clients for rebills,
 	// cancels, refunds and admin actions).
 	CollectionResolver *money.MerchantCollectionAdapterBuilder
-	// RailConfigs is the ONE Layer-C rail resolution seam (#788): every
+	// RailConfigs is the ONE rail resolution seam: every
 	// decision-time rail credential/armed-state read resolves the ctx
 	// merchant's psps row + scoped secrets through it.
 	RailConfigs railresolve.Source
@@ -198,13 +206,13 @@ type Runtime struct {
 	SolanaPayService         *solanamodule.SolanaPayService
 	SolanaPayPoller          *solanamodule.SolanaPayPoller
 	SolanaTransactionService *solanamodule.SolanaTransactionService
-	// SolanaRPCResolver is the #728/#788 store-armed per-merchant RPC builder
+	// SolanaRPCResolver is the store-armed per-merchant RPC builder
 	// for the process-wide Solana services (poller, crank, intent verify legs,
 	// request-plane chain reads): merchant rail-account settings are the ONLY
 	// credential plane.
 	SolanaRPCResolver *solanamodule.MerchantRPCBuilder
-	// SolanaMintDecimals reads SPL mint decimals from the chain and caches them
-	// (#817). The chain is the source of truth for decimals — merchants do not
+	// SolanaMintDecimals reads SPL mint decimals from the chain and caches them.
+	// The chain is the source of truth for decimals — merchants do not
 	// declare them — so every micros->base-units conversion sources its shift
 	// here. Armed over SolanaRPCResolver's merchant-scoped chain reader.
 	SolanaMintDecimals  *solanamodule.MintDecimals
@@ -215,22 +223,22 @@ type Runtime struct {
 	FXRates *fx.Rates
 	// SolanaCrankers are the deployment's listed crankers; nil with none.
 	SolanaCrankers *recurring.Crankers
-	// SolanaCranker drives recurring Solana pulls (#256). Injected by the
+	// SolanaCranker drives recurring Solana pulls. Injected by the
 	// composition root once the merchant secret store is available; nil -> the
 	// cranker worker log-and-skips.
 	SolanaCranker *recurring.CrankService
-	// SolanaPlanService publishes on-chain recurring plans (#254). Injected by
+	// SolanaPlanService publishes on-chain recurring plans. Injected by
 	// the composition root alongside the cranker; nil -> recurring is not
 	// configured.
 	SolanaPlanService *recurring.PlanService
 	// SolanaPrepareCancelService builds the unsigned on-chain cancel transaction a
-	// subscriber signs to trustlessly revoke a recurring Solana subscription
-	// (#266). Injected alongside the other recurring services; nil -> the handler
+	// subscriber signs to trustlessly revoke a recurring Solana subscription.
+	// Injected alongside the other recurring services; nil -> the handler
 	// returns 503 (recurring not configured).
 	SolanaPrepareCancelService *recurring.PrepareCancelService
 	// SolanaPrepareTierChangeService builds the SINGLE ATOMIC co-signed tier-change
 	// transaction (cancel-old + subscribe-new [+ prorated transfer for an upgrade])
-	// a subscriber signs to change tier on an existing Solana subscription (#272).
+	// a subscriber signs to change tier on an existing Solana subscription.
 	// Injected alongside the other recurring services; nil -> the prepare handler
 	// returns 503 (recurring not configured).
 	SolanaPrepareTierChangeService *recurring.PrepareTierChangeService
@@ -239,16 +247,16 @@ type Runtime struct {
 	WebhookDispatcher            *webhooks.WebhookDispatcher
 	DeduplicationService         *webhooks.DeduplicationService
 
-	PurchaseService          *payment.PurchaseService
-	CollectionAttemptService *payment.CollectionAttemptService
-	// Invoices are purchases (#1168).
+	PurchaseService   *payment.PurchaseService
+	CollectionService *payment.CollectionService
+	// Invoices are purchases.
 	Invoices  *invoices.Service
 	Checkouts *checkout.Service
-	// Idempotency claims request keys (#1099).
+	// Idempotency claims request keys.
 	Idempotency *idempotency.Store
 
 	// CardAbuseGuard escalates repeated card-charge failures to a captcha, and
-	// to a captcha for everyone while the ledger reports an attack (#371). Nil
+	// to a captcha for everyone while the ledger reports an attack. Nil
 	// without a captcha (safe no-op).
 	CardAbuseGuard *abuse.CardAbuseGuard
 	// AbuseState is the process's one store of rate-limit windows, admin
@@ -264,17 +272,15 @@ type Runtime struct {
 	// unshareNMIPacing detaches AbuseState from NMI's pacing at Close.
 	unshareNMIPacing func()
 
-	riverCompositionMu     sync.Mutex
-	riverCompositionSealed bool
-	riverClosed            atomic.Bool
-	riverContributions     []riverhelpers.Contribution
+	riverCompositionMu sync.Mutex
+	riverClosed        atomic.Bool
+	// replica is this process in the database's replica set (JoinReplicaSet).
+	replica *replicaset.Member
 	// riverWorkers are the workers the composition registered.
 	riverWorkers           []any
 	riverCompositionFailed bool
 	riverStarted           bool
 	workerConsumerRunning  atomic.Bool
-	externalRiverClient    bool
-	riverSchema            string // Config.Database.RiverSchema's, or the bound host client's
 	// DeferredDeletes is the SYSTEM-origin deferred NMI-delete scheduler: it
 	// enqueues a durable nmi_delete_subscription intent, which its own River
 	// job runs. The dunning worker threads it into its per-run lifecycle so terminal
@@ -285,7 +291,7 @@ type Runtime struct {
 	// Verifier reads unverified subscriptions from their provider as soon as
 	// they become unverified; started with the billing workers.
 	Verifier *reconcile.Verifier
-	// changes are the watchers of committed merchant changes (#1232).
+	// changes are the watchers of committed merchant changes.
 	changes merchantChanges
 }
 
@@ -389,10 +395,10 @@ func (r *Runtime) Close(ctx context.Context) error {
 		return nil
 	}
 	r.riverClosed.Store(true)
-	r.riverCompositionSealed = true
 	r.riverCompositionMu.Unlock()
 
 	r.background.stop()
+	r.leaveReplicaSet()
 	var errs []error
 	if r.Vault != nil {
 		defer r.Vault.Close()
@@ -415,8 +421,7 @@ func (r *Runtime) Close(ctx context.Context) error {
 		r.SolanaPayPoller.Stop()
 	}
 
-	// Only stop River client if we created it (not external)
-	if r.RiverClient != nil && r.riverStarted && !r.externalRiverClient {
+	if r.RiverClient != nil && r.riverStarted {
 		r.workerConsumerRunning.Store(false)
 		r.Log.InfoContext(ctx, "Stopping River background workers...")
 		if err := r.RiverClient.Stop(ctx); err != nil {
@@ -451,27 +456,15 @@ func (r *Runtime) Close(ctx context.Context) error {
 	return fmt.Errorf("failed to close some resources: %v", errs)
 }
 
-// AddRiverContribution attaches optional component jobs before RiverJobs seals
-// the component set. The shared River composer performs registration and binding together.
-func (r *Runtime) AddRiverContribution(jobs riverhelpers.Contribution) error {
-	if r == nil {
-		return fmt.Errorf("runtime is nil")
-	}
-	r.riverCompositionMu.Lock()
-	defer r.riverCompositionMu.Unlock()
-	if err := r.riverConfigurableLocked(); err != nil {
-		return err
-	}
-	r.riverContributions = append(r.riverContributions, jobs)
-	return nil
-}
+// InitRiver binds OpenRails' own River client, without starting it, in its
+// River schema, which runtime construction migrated; it runs no DDL. A
+// process that only serves HTTP queues through the insert-only producer New
+// bound; StartWorkers starts the client.
+func (r *Runtime) InitRiver(ctx context.Context) error { return r.InitRiverWith(ctx, nil) }
 
-// InitRiver binds OpenRails' own River client, without starting it, in the
-// runtime's River schema, which runtime construction migrated; it runs no
-// DDL. The client is composed from the same contributions a host fleet takes.
-// A process that only serves HTTP binds its producers this way; StartWorkers
-// starts it.
-func (r *Runtime) InitRiver(ctx context.Context) error {
+// InitRiverWith is InitRiver with adjust applied to the client's config
+// first; OpenRails fills only what adjust left unset. Tests tune it here.
+func (r *Runtime) InitRiverWith(ctx context.Context, adjust func(*river.Config)) error {
 	r.riverCompositionMu.Lock()
 	switch {
 	case r.riverClosed.Load():
@@ -480,15 +473,9 @@ func (r *Runtime) InitRiver(ctx context.Context) error {
 	case r.riverCompositionFailed:
 		r.riverCompositionMu.Unlock()
 		return fmt.Errorf("River composition failed; recreate the client")
-	case r.externalRiverClient:
-		r.riverCompositionMu.Unlock()
-		return errHostFleet
 	case r.RiverClient != nil:
 		r.riverCompositionMu.Unlock()
 		return nil
-	case r.riverCompositionSealed:
-		r.riverCompositionMu.Unlock()
-		return errHostFleet
 	}
 	r.riverCompositionMu.Unlock()
 	if r.DB == nil || r.DB.Pool() == nil {
@@ -496,23 +483,18 @@ func (r *Runtime) InitRiver(ctx context.Context) error {
 	}
 	// Behind a transaction pooler River works through the pool and listens
 	// on a direct session.
-	_, err := riverhelpers.NewWithSession(ctx, r.DB.Pool(), r.DB.SessionConfig(), &river.Config{
-		Schema: r.riverSchemaOrDefault(),
-		Logger: logx.River(r.Log),
-	}, r.riverJobs(false))
+	cfg := &river.Config{Logger: logx.River(r.Log), Test: river.TestConfig{Time: r.riverTime}}
+	if adjust != nil {
+		adjust(cfg)
+	}
+	cfg.Schema = r.riverSchema()
+	_, err := riverhelpers.NewWithSession(ctx, r.DB.Pool(), r.DB.SessionConfig(), cfg, r.riverJobs())
 	return err
 }
 
-var errHostFleet = fmt.Errorf("RiverJobs is composed into a host fleet; pass it to Start with WithRiverClient")
-
-// RunWorkers runs StartWorkers until ctx is done: on the host fleet bound to
-// RiverJobs, else on OpenRails' own River.
+// RunWorkers runs StartWorkers until ctx is done.
 func (r *Runtime) RunWorkers(ctx context.Context) error {
-	var fleet *river.Client[pgx.Tx]
-	if r != nil && r.externalRiverClient {
-		fleet = r.RiverClient
-	}
-	stop, err := r.StartWorkers(ctx, fleet)
+	stop, err := r.StartWorkers(ctx)
 	if err != nil {
 		return err
 	}
@@ -521,30 +503,17 @@ func (r *Runtime) RunWorkers(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// StartWorkers starts OpenRails' work and returns once it runs: the River
-// fleet and the non-River loops (the Solana Pay poller). With fleet nil it binds and starts OpenRails' own River client.
-// Otherwise fleet is the host's client, composed with RiverJobs; the host
-// starts and stops it. ctx bounds the workers' lifetime; stop joins the loops
-// so the host can then stop its fleet and close pools.
-func (r *Runtime) StartWorkers(ctx context.Context, fleet *river.Client[pgx.Tx]) (stop func(), err error) {
+// StartWorkers starts OpenRails' work and returns once it runs: its own
+// River client and the non-River loops (the Solana Pay poller, payment
+// protection's wake). ctx bounds the workers' lifetime; stop joins the loops.
+func (r *Runtime) StartWorkers(ctx context.Context) (stop func(), err error) {
 	if r == nil {
 		return nil, fmt.Errorf("runtime is nil")
 	}
 	if r.riverClosed.Load() {
 		return nil, fmt.Errorf("runtime is closed")
 	}
-	if fleet != nil {
-		r.riverCompositionMu.Lock()
-		bound := r.externalRiverClient && r.RiverClient == fleet
-		failed := r.riverCompositionFailed
-		r.riverCompositionMu.Unlock()
-		switch {
-		case failed:
-			return nil, fmt.Errorf("River composition failed; recreate the client")
-		case !bound:
-			return nil, fmt.Errorf("WithRiverClient takes the fleet riverhelpers.New built with RiverJobs")
-		}
-	} else if err := r.InitRiver(ctx); err != nil {
+	if err := r.InitRiver(ctx); err != nil {
 		return nil, err
 	}
 	loopCtx, stopLoops := context.WithCancel(ctx)
@@ -565,9 +534,6 @@ func (r *Runtime) StartWorkers(ctx context.Context, fleet *river.Client[pgx.Tx])
 				<-done
 			}
 		}
-	}
-	if fleet != nil {
-		return joinLoops, nil
 	}
 	if r.RiverClient == nil {
 		joinLoops()
@@ -595,26 +561,11 @@ func cancelOnly(ctx context.Context) context.Context {
 	return run
 }
 
-// SetRiverSchema records the schema the bound River client keeps its tables
-// in, so out-of-client reads (job health, periodic leases) use the same one.
-func (r *Runtime) SetRiverSchema(schema string) {
-	if r == nil {
-		return
-	}
-	r.riverSchema = strings.TrimSpace(schema)
-}
+// riverSchema is the schema OpenRails' River queue keeps its tables in.
+func (r *Runtime) riverSchema() string { return config.RiverSchemaName(r.Config) }
 
-// riverSchemaOrDefault is the schema for every direct read of River's tables:
-// the bound client's schema, else the one OpenRails' own River uses.
-func (r *Runtime) riverSchemaOrDefault() string {
-	if r.riverSchema != "" {
-		return r.riverSchema
-	}
-	return config.RiverSchemaName(r.Config)
-}
-
-// RiverBound reports whether a River fleet is bound: OpenRails' own
-// (InitRiver) or the host's (RiverJobs).
+// RiverBound reports whether OpenRails' own River client is bound
+// (InitRiver).
 func (r *Runtime) RiverBound() bool {
 	if r == nil {
 		return false
@@ -624,8 +575,7 @@ func (r *Runtime) RiverBound() bool {
 	return r.RiverClient != nil
 }
 
-// Fleet is the bound River client, OpenRails' own or the host's; nil before
-// one binds.
+// Fleet is OpenRails' own River client; nil before InitRiver binds it.
 func (r *Runtime) Fleet() *river.Client[pgx.Tx] {
 	if r == nil {
 		return nil
@@ -635,12 +585,13 @@ func (r *Runtime) Fleet() *river.Client[pgx.Tx] {
 	return r.RiverClient
 }
 
-// BindRiverProducer binds an insert-only River client in the runtime's River
-// schema, so jobs queued before Start wait there for whichever fleet runs
-// them. Runtime construction created River's tables there.
+// BindRiverProducer binds an insert-only River client in OpenRails' River
+// schema, so jobs queued before Start, or by a process that runs no workers,
+// wait there for the replicas that do. Runtime construction created River's
+// tables there.
 func (r *Runtime) BindRiverProducer(ctx context.Context) error {
-	schema := r.riverSchemaOrDefault()
-	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: logx.River(r.Log)})
+	schema := r.riverSchema()
+	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: logx.River(r.Log), Test: river.TestConfig{Time: r.riverTime}})
 	if err != nil {
 		return fmt.Errorf("River producer: %w", err)
 	}
@@ -661,20 +612,20 @@ func (r *Runtime) SetSolanaCranker(cranker *recurring.CrankService) {
 	r.SolanaCranker = cranker
 }
 
-// SetSolanaPlanService injects the plan-publish service (#254) built once the
+// SetSolanaPlanService injects the plan-publish service built once the
 // merchant secret store is available (composition root).
 func (r *Runtime) SetSolanaPlanService(plan *recurring.PlanService) {
 	r.SolanaPlanService = plan
 }
 
-// SetSolanaPrepareCancelService injects the on-chain cancel-tx builder (#266),
+// SetSolanaPrepareCancelService injects the on-chain cancel-tx builder,
 // built once the merchant secret store + RPC are available (composition root).
 func (r *Runtime) SetSolanaPrepareCancelService(svc *recurring.PrepareCancelService) {
 	r.SolanaPrepareCancelService = svc
 }
 
 // SetSolanaPrepareTierChangeService injects the atomic co-signed tier-change tx
-// builder (#272), built once the merchant secret store + RPC are available
+// builder, built once the merchant secret store + RPC are available
 // (composition root). It uses the SAME per-merchant signer + RPC + network as the
 // cranker so the cranker slot it co-signs is the merchant's own key.
 func (r *Runtime) SetSolanaPrepareTierChangeService(svc *recurring.PrepareTierChangeService) {
@@ -690,3 +641,18 @@ func (r *Runtime) CheckoutOrigin() string {
 	return ""
 }
 func (r *Runtime) SetCheckoutOrigin(origin string) { r.checkoutOrigin.Store(&origin) }
+
+// SetConsoleURL prefixes the links incident notices carry with the console's
+// URL. Set it before the workers start.
+func (r *Runtime) SetConsoleURL(url string) {
+	url = strings.TrimRight(url, "/")
+	r.consoleURL.Store(&url)
+}
+
+// ConsoleURL is the console's URL incident notices link to; empty is a path.
+func (r *Runtime) ConsoleURL() string {
+	if u := r.consoleURL.Load(); u != nil {
+		return *u
+	}
+	return ""
+}

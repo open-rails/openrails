@@ -10,7 +10,6 @@ import (
 // products grant them, and the products staff grant free.
 var entitlementsRoutes = []Route{
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}/access-tenure", Group: Admin, Auth: AuthMerchant, Name: "GetAccessTenure", Level: LevelRead,
-		Args: []any{billing.CustomerID{}},
 		Doc: "GetAccessTenure returns the customer's elapsed access to the requested entitlement keys: the union " +
 			"of their windows, past ones included, of the products granting each key now. params.At must not be " +
 			"in the future; zero uses OpenRails' clock.",
@@ -24,7 +23,6 @@ var entitlementsRoutes = []Route{
 			"params.Entitlements names one key and the page is its holders.",
 		Query: billing.EntitlementListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerEntitlement]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query"), Handler: h(handlers.ListEntitlements)},
 	{Method: POST, Path: "/v1/app/entitlements/check", Group: App, Auth: AuthApplication, Permission: needEntitlements, Name: "CheckEntitlements", Level: LevelRead,
-		Client: HandWritten,
 		Doc: "CheckEntitlements is the programmatic content gate: which of params.Entitlements params.CustomerID " +
 			"holds, and the keys they hold under each of params.Prefixes, at params.At (zero: now); every " +
 			"requested key and prefix is in the answer. One call checks at most billing.MaxEntitlementChecks keys " +
@@ -48,7 +46,6 @@ var entitlementsRoutes = []Route{
 			"grant again under a new key.",
 		Request: billing.CreateProductAccessBatchParams{}, Responses: []Reply{{201, billing.CreateProductAccessBatchResult{}}}, Errors: codes("authentication_required", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.CreateProductAccess)},
 	{Method: POST, Path: "/v1/admin/product-access/{id}/revoke", Group: Admin, Auth: AuthMerchant, Name: "RevokeProductAccess", Level: LevelUpdate,
-		Args: []any{billing.ProductAccessID{}},
 		Doc: "RevokeProductAccess takes back a product a customer holds, with params.Reason; a window not yet " +
 			"started is removed. Revoking again changes nothing. A window of a subscription that still bills is " +
 			"refused (resource_conflict): cancel the subscription with its access revoked instead.",

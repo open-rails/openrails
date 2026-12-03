@@ -4,8 +4,8 @@ package critical_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,20 +16,20 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
+	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
-// billingPass is the hourly pass as River queues it: one attempt.
+// billingPass is the hourly pass as River queues it: one attempt, one while
+// one is unfinished.
 type billingPass struct{}
 
 func (billingPass) Kind() string { return "openrails.billing_pass" }
 
-func (billingPass) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: openrails.QueueBilling, MaxAttempts: 1}
-}
+func (billingPass) InsertOpts() river.InsertOpts { return riverjobs.BillingPassArgs{}.InsertOpts() }
 
 // quietFleet is a started fleet with no periodic pass: each pass is the
 // test's, at the hour it says.
@@ -37,20 +37,23 @@ func quietFleet(t *testing.T, w *world) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, w, 2)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, w.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, w.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }
 
-// runPass runs one billing pass and reports whether it failed.
+// runPass runs one billing pass and the merchants' due work it queued, and
+// reports whether the pass failed.
 func runPass(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 	t.Helper()
 	failed := runOnce(t, fleet, billingPass{})
-	// River runs accepted operations on wall time; business time is the test's.
+	dueWorkDone(t, fleet)
+	// The accepted operations run now, not at River's next scheduler tick or
+	// retry; each worker checks its eligibility at the business clock.
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
 	for _, op := range jobs.Jobs {
-		if jobWaits(op) {
+		if jobWaits(fleet, op) {
 			_, err = fleet.JobRetry(t.Context(), op.ID)
 			require.NoError(t, err)
 		}
@@ -69,40 +72,23 @@ func runOnce(t *testing.T, fleet *river.Client[pgx.Tx], args river.JobArgs) bool
 	return finished[0].Kind == river.EventKindJobFailed
 }
 
-// passExits runs one billing pass and requires it to exit: another run holds
-// the pass's lease.
-func passExits(t *testing.T, fleet *river.Client[pgx.Tx]) {
+// dueWorkDone waits until no merchant's due work is queued, running or
+// waiting for the run before it.
+func dueWorkDone(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	finished := finishJobs(t, fleet, func() []int64 {
-		job, err := fleet.Insert(t.Context(), billingPass{}, nil)
+	eventually(t, func() bool {
+		list, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.merchant_due").
+			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(100))
 		require.NoError(t, err)
-		return []int64{job.Job.ID}
-	})
-	require.Equal(t, river.EventKindJobCompleted, finished[0].Kind)
-	require.False(t, passRan(t, fleet, finished[0]), "it exits without its report")
+		return len(list.Jobs) == 0
+	}, time.Minute, 20*time.Millisecond, "the merchants' due work the pass queued runs")
 }
 
-// leasedPasses exit while another run of their kind holds its lease: one
-// that ran records its report, one that exited none.
-var leasedPasses = map[string]bool{"openrails.billing_pass": true}
-
-// finishPass queues rounds of jobs with insert until one of a round ran, and
-// returns that round's finishes. A fleet's own pass, such as the one it runs
-// on start, can hold the lease while a round starts; that round exits and is
-// queued again. Any other kind's first round is its answer.
+// finishPass queues one round of jobs of kind with insert and returns their
+// finishes. A pass queued while one is unfinished is that one.
 func finishPass(t *testing.T, fleet *river.Client[pgx.Tx], kind string, insert func() []int64) []*river.Event {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		finished := finishJobs(t, fleet, insert)
-		if !leasedPasses[kind] || slices.ContainsFunc(finished, func(e *river.Event) bool { return passRan(t, fleet, e) }) {
-			return finished
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("every %s exited: another run kept its lease", kind)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	return finishJobs(t, fleet, insert)
 }
 
 // finishJobs queues one round of jobs with insert and returns their finishes.
@@ -129,17 +115,6 @@ func finishJobs(t *testing.T, fleet *river.Client[pgx.Tx], insert func() []int64
 		}
 	}
 	return finished
-}
-
-// passRan reports whether a finished leased pass ran rather than exited.
-func passRan(t *testing.T, fleet *river.Client[pgx.Tx], event *river.Event) bool {
-	t.Helper()
-	if event.Kind == river.EventKindJobFailed {
-		return true
-	}
-	job, err := fleet.JobGet(t.Context(), event.Job.ID)
-	require.NoError(t, err)
-	return job.Output() != nil
 }
 
 // openInvoices counts the invoices still open in storage.
@@ -208,18 +183,16 @@ func reported(t *testing.T, w *world, job int64) bool {
 // nextHour is the top of the UTC hour after at: the next pass.
 func nextHour(at time.Time) time.Time { return at.UTC().Truncate(time.Hour).Add(time.Hour) }
 
-func advanceTo(w *world, at time.Time) { w.clock.Advance(at.Sub(w.clock.Now())) }
-
 func entitled(t *testing.T, client *openrails.Client, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
-	access, err := client.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
+	access, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return access.Entitlements[entitlement]
 }
 
 func lotExpired(t *testing.T, client *openrails.Client, id billing.CreditGrantID) int64 {
 	t.Helper()
-	g, err := client.GetCreditGrant(t.Context(), id)
+	g, err := invoke[*billing.CreditGrant](t.Context(), client, "GetCreditGrant", id)
 	require.NoError(t, err)
 	return g.ExpiredAmount
 }
@@ -240,7 +213,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := sub.CustomerID
 		windows := func(source string) []billing.ProductAccessGrant {
-			page, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+			page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
 			require.NoError(t, err)
 			var out []billing.ProductAccessGrant
 			for _, w := range page.Items {
@@ -264,11 +237,11 @@ func TestBillingPass(t *testing.T) {
 
 		// Canceling it with its access revoked ends access and billing at once:
 		// a later pass neither charges it nor grants its grace again.
-		_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
+		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
 		require.NoError(t, err)
 		require.False(t, entitled(t, a.alpha, customer, "membership:paid"))
 		charges := len(p.effects(t))
-		advanceTo(a.world, due)
+		a.clock.advanceTo(due)
 		runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 2)
 		require.Len(t, p.effects(t), charges, "a canceled subscription is not charged")
 		for _, w := range windows("grace") {
@@ -283,7 +256,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := sub.CustomerID
 		fleet := quietFleet(t, a.world)
-		windows, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
 		require.NoError(t, err)
 		var grace *billing.ProductAccessGrant
 		for i := range windows.Items {
@@ -292,17 +265,17 @@ func TestBillingPass(t *testing.T) {
 			}
 		}
 		require.NotNil(t, grace, "the paid period carries its renewal grace")
-		require.Equal(t, due, grace.StartsAt)
+		sameInstant(t, due, grace.StartsAt)
 		require.NotNil(t, grace.EndsAt)
 		renewing := nextHour(due)
 		require.False(t, grace.EndsAt.Before(due.Add(2*time.Hour)), "grace reaches two passes past the due instant")
 		require.True(t, grace.EndsAt.After(renewing), "grace %s outlasts the renewing pass %s", grace.EndsAt, renewing)
 		t.Logf("due %s, grace ends %s, renewing pass %s", due.Format(time.RFC3339), grace.EndsAt.Format(time.RFC3339), renewing.Format(time.RFC3339))
 		for _, at := range []time.Time{due, due.Add(time.Minute), renewing.Add(-time.Second)} {
-			advanceTo(a.world, at)
+			a.clock.advanceTo(at)
 			require.True(t, entitled(t, a.alpha, customer, "membership:paid"), "access at %s, before the pass", at)
 		}
-		advanceTo(a.world, renewing)
+		a.clock.advanceTo(renewing)
 		require.False(t, runPass(t, fleet))
 		renewalSettled(t, a, p, sub, due)
 		require.True(t, entitled(t, a.alpha, customer, "membership:paid"))
@@ -315,14 +288,14 @@ func TestBillingPass(t *testing.T) {
 		// NMI skipped the period: a day on the due pass unverifies the
 		// renewal, the verifier reads the skip and OpenRails collects it.
 		missed := due.Add(24*time.Hour + 20*time.Minute)
-		advanceTo(a.world, missed)
+		a.clock.advanceTo(missed)
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
-		advanceTo(a.world, nextHour(missed))
+		a.clock.advanceTo(nextHour(missed))
 		require.False(t, runPass(t, fleet), "the due pass asks NMI about the overdue renewal")
-		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond,
 			"the verifier hands the skipped period to collection")
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"), "access holds while the retry waits")
-		advanceTo(a.world, nextHour(a.clock.Now()))
+		a.clock.advanceTo(nextHour(a.clock.Now()))
 		require.False(t, runPass(t, fleet), "the next pass queues the retry")
 		nmiRenewalReadback(t, a, p, sub)
 		require.Equal(t, missed.Format(time.DateOnly), a.clock.Now().Format(time.DateOnly), "collected the day it was found")
@@ -332,19 +305,19 @@ func TestBillingPass(t *testing.T) {
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		midnight := nextHour(w.clock.Now()).Truncate(24 * time.Hour).Add(24 * time.Hour)
-		lots, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
+		lots, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
-			out := syncLease(t, w.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining
 		}
-		advanceTo(w, midnight.Add(-time.Second))
+		w.clock.advanceTo(midnight.Add(-time.Second))
 		require.Zero(t, lotExpired(t, w.alpha, lots[0].ID))
 		require.EqualValues(t, 1000, remaining(), "the lot is spendable before it lapses")
 		// Until its expiry posts, the lapsed lot is in the balance: the 00:00
 		// pass books it.
-		advanceTo(w, midnight)
+		w.clock.advanceTo(midnight)
 		require.EqualValues(t, 1000, remaining())
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID), "the 00:00 pass books the lapse")
@@ -363,17 +336,17 @@ func TestBillingPass(t *testing.T) {
 		invoice := oneUsageInvoice(t, a, customer)
 		require.NotNil(t, invoice.Usage)
 		graceEnds := invoice.Usage.DueAt.Add(24 * time.Hour)
-		advanceTo(a.world, graceEnds.Add(-time.Minute))
+		a.clock.advanceTo(graceEnds.Add(-time.Minute))
 		require.False(t, runPass(t, fleet))
 		require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "inside its grace")
-		advanceTo(a.world, nextHour(graceEnds))
+		a.clock.advanceTo(nextHour(graceEnds))
 		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "delinquent once its grace ends, read from the invoice")
 		require.Empty(t, eventsOf(t, a.alpha, "delinquency.entered"))
 		require.False(t, runPass(t, fleet))
 		entered := eventsOf(t, a.alpha, "delinquency.entered")
 		require.Len(t, entered, 1, "the pass after its grace end tells it")
 		require.True(t, entered[0].OccurredAt.Equal(graceEnds), "dated at the grace end: %s", entered[0].OccurredAt)
-		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease(), Views: []billing.ViewParams{computeView(customer)}})
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
 		require.NotNil(t, out.LimitSets[0].Refusal, "a gate refuses a delinquent customer's requests")
 		require.Equal(t, billing.DenyDelinquentUnpaidInvoice, out.LimitSets[0].Refusal.DenyCode)
 		require.Equal(t, graceEnds.Format(time.DateOnly), nextHour(graceEnds).Add(-time.Second).Format(time.DateOnly), "the same day as its grace end")
@@ -384,13 +357,13 @@ func TestBillingPass(t *testing.T) {
 		_, price := publicSale(t, a, "tidied-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
 		expires := invoice.ExpiresAt
-		advanceTo(a.world, expires.Add(time.Minute))
+		a.clock.advanceTo(expires.Add(time.Minute))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+invoice.ID.String()+"/pay", a.aliceToken, billing.PayParams{ExpectedTotal: 9_990_000, Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "past-expiry"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`, "past its expiry an invoice is not payable, pass or no pass")
-		advanceTo(a.world, nextHour(expires))
+		a.clock.advanceTo(nextHour(expires))
 		require.False(t, runPass(t, fleet))
-		expired, err := a.alphaRemote.GetCheckoutSession(t.Context(), invoice.ID)
+		expired, err := a.alphaRemote.Checkouts().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Empty(t, p.effects(t))
@@ -406,105 +379,94 @@ func TestBillingPass(t *testing.T) {
 		for i := range 201 {
 			expires = openPurchase(t, a, price.ID, i+1).ExpiresAt
 		}
-		advanceTo(a.world, nextHour(expires))
+		a.clock.advanceTo(nextHour(expires))
 		require.False(t, runPass(t, fleet))
 		require.Zero(t, openCheckoutSessions(t, a.world), "one pass expires the whole backlog")
 		require.Empty(t, p.effects(t))
 	})
-	t.Run("OR-J04-S38/a-pass-that-starts-while-one-runs-exits", func(t *testing.T) {
+	t.Run("OR-J04-S38/a-pass-queued-while-one-runs-is-that-one", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "overlapped-invoice", 9_990_000, nil)
 		invoice := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(invoice.ExpiresAt))
+		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
 		// The first pass reaches the invoice and waits on it.
-		conn, err := a.pool.Acquire(t.Context())
-		require.NoError(t, err)
-		defer conn.Release()
-		tx, err := conn.Begin(t.Context())
-		require.NoError(t, err)
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{a.schema, "checkout_sessions"}.Sanitize()+" WHERE id = $1 FOR UPDATE", invoice.ID.UUID())
-		require.NoError(t, err)
-		var holder int32
-		require.NoError(t, tx.QueryRow(t.Context(), "SELECT pg_backend_pid()").Scan(&holder))
-		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
-		defer unsubscribe()
-		first, err := fleet.Insert(t.Context(), billingPass{}, nil)
-		require.NoError(t, err)
-		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond)
-		passExits(t, fleet)
-		require.Equal(t, 1, openCheckoutSessions(t, a.world), "it ran no scan")
-		require.NoError(t, tx.Rollback(t.Context()))
-		deadline := time.NewTimer(60 * time.Second)
-		defer deadline.Stop()
-		for done := false; !done; {
-			select {
-			case event := <-events:
-				if event != nil && event.Job.ID == first.Job.ID {
-					require.Equal(t, river.EventKindJobCompleted, event.Kind)
-					done = true
-				}
-			case <-deadline.C:
-				t.Fatal("the first pass did not finish")
-			}
-		}
-		require.Zero(t, openCheckoutSessions(t, a.world), "the first pass takes what is due")
-	})
-	t.Run("OR-J04-S80/two-passes-started-together-one-scans-the-other-exits-and-neither-holds-a-session", func(t *testing.T) {
-		a, _ := newPaymentWorld(t, withTaggedSessions)
-		fleet := quietFleet(t, a.world)
-		_, price := publicSale(t, a, "raced-invoice", 9_990_000, nil)
-		invoice := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(invoice.ExpiresAt))
 		holder, unlock := holdCheckoutSession(t, a.world, invoice.ID)
 		defer unlock()
 		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
 		defer unsubscribe()
-		passes, err := fleet.InsertMany(t.Context(), []river.InsertManyParams{{Args: billingPass{}}, {Args: billingPass{}}})
+		first, err := fleet.Insert(t.Context(), billingPass{}, nil)
 		require.NoError(t, err)
-		ids := map[int64]bool{passes[0].Job.ID: true, passes[1].Job.ID: true}
-		exited := awaitAnyJob(t, events, ids)
-		require.Equal(t, river.EventKindJobCompleted, exited.Kind)
-		require.False(t, reported(t, a.world, exited.Job.ID), "the pass that found the other running exits without a report")
-		require.Eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "the other scans")
-		require.Equal(t, 1, blockedBy(t, a.world, holder), "and only it")
+		eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond)
+		second, err := fleet.Insert(t.Context(), billingPass{}, nil)
+		require.NoError(t, err)
+		require.True(t, second.UniqueSkippedAsDuplicate, "a pass queued while one runs is not queued")
+		require.Equal(t, first.Job.ID, second.Job.ID)
 		require.Equal(t, 1, openCheckoutSessions(t, a.world))
-		require.Equal(t, 1, liveLeases(t, a.world, "openrails.billing_pass.run"))
-		require.Zero(t, heldSessions(t, a.world), "the running pass holds a lease row, not a session")
 		unlock()
-		delete(ids, exited.Job.ID)
-		ran := awaitAnyJob(t, events, ids)
+		done := awaitAnyJob(t, events, map[int64]bool{first.Job.ID: true})
+		require.Equal(t, river.EventKindJobCompleted, done.Kind)
+		require.Zero(t, openCheckoutSessions(t, a.world), "the running pass takes what is due")
+	})
+	t.Run("OR-J04-S80/two-passes-queued-together-are-one-that-holds-no-session", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, withTaggedSessions)
+		fleet := quietFleet(t, a.world)
+		_, price := publicSale(t, a, "raced-invoice", 9_990_000, nil)
+		invoice := openPurchase(t, a, price.ID, 1)
+		a.clock.advanceTo(nextHour(invoice.ExpiresAt))
+		holder, unlock := holdCheckoutSession(t, a.world, invoice.ID)
+		defer unlock()
+		events, unsubscribe := fleet.Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
+		defer unsubscribe()
+		var passes [2]*rivertype.JobInsertResult
+		var errs [2]error
+		var queued sync.WaitGroup
+		for i := range passes {
+			queued.Go(func() { passes[i], errs[i] = fleet.Insert(t.Context(), billingPass{}, nil) })
+		}
+		queued.Wait()
+		require.NoError(t, errors.Join(errs[:]...))
+		require.Equal(t, passes[0].Job.ID, passes[1].Job.ID, "one pass")
+		eventually(t, func() bool { return blockedBy(t, a.world, holder) > 0 }, 30*time.Second, 20*time.Millisecond, "it scans")
+		require.Equal(t, 1, blockedBy(t, a.world, holder))
+		require.Zero(t, heldSessions(t, a.world), "the running pass holds no session")
+		unlock()
+		ran := awaitAnyJob(t, events, map[int64]bool{passes[0].Job.ID: true})
 		require.Equal(t, river.EventKindJobCompleted, ran.Kind)
 		require.True(t, reported(t, a.world, ran.Job.ID))
-		require.Zero(t, openCheckoutSessions(t, a.world), "the running pass takes what is due")
-		require.Zero(t, liveLeases(t, a.world, "openrails.billing_pass.run"), "and frees its lease")
+		require.Zero(t, openCheckoutSessions(t, a.world), "the pass takes what is due")
 	})
-	t.Run("OR-J04-S81/a-dead-passs-lease-lapses-and-the-next-pass-runs", func(t *testing.T) {
+	t.Run("OR-J04-S81/a-pass-whose-process-died-is-rescued-at-its-timeout-and-the-next-pass-runs", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "after-a-crash", 9_990_000, nil)
 		purchase := openPurchase(t, a, price.ID, 1)
-		advanceTo(a.world, nextHour(purchase.ExpiresAt))
-		// A pass whose process dies stops renewing its lease and never frees it.
-		alive, die := context.WithCancel(t.Context())
-		dead, err := worldDB(t, a.world).TryPassLease(alive, "openrails.billing_pass", 5*time.Second)
+		a.clock.advanceTo(nextHour(purchase.ExpiresAt))
+		// A pass whose process was killed stays running in River.
+		dead, err := fleet.Insert(t.Context(), billingPass{}, &river.InsertOpts{ScheduledAt: riverNow(fleet).Add(time.Hour)})
 		require.NoError(t, err)
-		require.NotNil(t, dead)
-		die()
-		passExits(t, fleet)
-		require.Equal(t, 1, openCheckoutSessions(t, a.world), "and runs no scan")
-		require.Eventually(t, func() bool { return liveLeases(t, a.world, "openrails.billing_pass.run") == 0 }, 20*time.Second, 100*time.Millisecond, "the dead pass's lease lapses")
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema + "_river", "river_job"}.Sanitize()+
+			" SET state = 'running', attempt = 1, attempted_at = now() - make_interval(secs => $2), attempted_by = ARRAY['killed'] WHERE id = $1",
+			dead.Job.ID, (riverjobs.BillingPassTimeout() + time.Hour).Seconds())
+		require.NoError(t, err)
+		queued, err := fleet.Insert(t.Context(), billingPass{}, nil)
+		require.NoError(t, err)
+		require.True(t, queued.UniqueSkippedAsDuplicate, "while it runs no other pass is queued")
+		require.Equal(t, 1, openCheckoutSessions(t, a.world))
+		eventually(t, func() bool {
+			job, err := fleet.JobGet(t.Context(), dead.Job.ID)
+			require.NoError(t, err)
+			return job.State == rivertype.JobStateDiscarded
+		}, 2*time.Minute, 200*time.Millisecond, "River's leader rescues the dead pass past its timeout: one attempt, discarded")
 		require.False(t, runPass(t, fleet))
 		require.Zero(t, openCheckoutSessions(t, a.world), "the next pass takes what is due")
-		require.Zero(t, liveLeases(t, a.world, "openrails.billing_pass.run"))
 	})
 	t.Run("OR-J04-S47/the-next-pass-takes-what-a-failed-or-missed-pass-left-due", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		customer := billing.CustomerID(uuid.New())
 		lapse := due.Add(-30 * time.Minute)
-		lots, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
+		lots, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		_, price := publicSale(t, a, "expires-before-the-renewal", 9_990_000, nil)
 		require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), sub.CustomerID)
@@ -514,17 +476,17 @@ func TestBillingPass(t *testing.T) {
 		// The pass at the hour fails partway: credit expiry cannot post.
 		restore := storageFault(t, a.world, a.schema, "balance_transactions", "NEW.type = 'expire'")
 		first := nextHour(due)
-		advanceTo(a.world, first)
+		a.clock.advanceTo(first)
 		require.True(t, runPass(t, fleet), "a scan that fails fails the pass")
 		renewalSettled(t, a, p, sub, due)
 		require.Zero(t, lotExpired(t, a.alpha, lots[0].ID))
-		tidied, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
+		tidied, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, tidied.Events, 1, "the scans after the failed one still run")
 		require.Equal(t, invoice.ID.String(), tidied.Events[0].Subject.ID)
 		restore()
 		// The next hour's pass never runs; the one after takes what is due.
-		advanceTo(a.world, first.Add(2*time.Hour))
+		a.clock.advanceTo(first.Add(2 * time.Hour))
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, lotExpired(t, a.alpha, lots[0].ID))
 		renewalSettled(t, a, p, sub, due)
@@ -533,7 +495,7 @@ func TestBillingPass(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().Add(time.Hour)
-		lots, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
+		lots, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		var progress func(context.Context) error
 		for _, probe := range w.engine.Probes() {
@@ -542,12 +504,12 @@ func TestBillingPass(t *testing.T) {
 			}
 		}
 		fleet := quietFleet(t, w)
-		require.Eventually(t, func() bool { return progress(t.Context()) == nil }, 20*time.Second, 50*time.Millisecond, "a fresh leader")
+		eventually(t, func() bool { return progress(t.Context()) == nil }, 20*time.Second, 50*time.Millisecond, "a fresh leader")
 		restore := storageFault(t, w, w.schema, "balance_transactions", "NEW.type = 'expire'")
-		advanceTo(w, nextHour(lapse))
+		w.clock.advanceTo(nextHour(lapse))
 		require.True(t, runPass(t, fleet))
 		require.NoError(t, progress(t.Context()), "an hour late is not a day overdue")
-		advanceTo(w, nextHour(lapse.Truncate(24*time.Hour).Add(48*time.Hour)))
+		w.clock.advanceTo(nextHour(lapse.Truncate(24 * time.Hour).Add(48 * time.Hour)))
 		require.True(t, runPass(t, fleet))
 		err = progress(t.Context())
 		require.Error(t, err)
@@ -572,11 +534,11 @@ func TestBillingPass(t *testing.T) {
 			require.NoError(t, err)
 		}
 		sends := s.wire.sends()
-		advanceTo(s.world, due.Add(30*time.Minute))
+		s.clock.advanceTo(due.Add(30 * time.Minute))
 		require.False(t, runPass(t, fleet))
 		require.Empty(t, operationJobs(t, fleet), "a wake less than an hour late is not taken as lost")
 		require.Equal(t, sends, s.wire.sends())
-		advanceTo(s.world, due.Add(90*time.Minute))
+		s.clock.advanceTo(due.Add(90 * time.Minute))
 		landedAt := s.clock.Now()
 		require.False(t, runPass(t, fleet))
 		s.renewed(t, sub, landedAt.Add(168*time.Hour))

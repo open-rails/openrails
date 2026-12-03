@@ -37,3 +37,12 @@ func ParseFirstUTC(value string, layouts ...string) (time.Time, error) {
 
 	return time.Time{}, fmt.Errorf("unable to parse time %q", value)
 }
+
+// Instant is t in UTC, nil when zero.
+func Instant(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = t.UTC()
+	return &t
+}

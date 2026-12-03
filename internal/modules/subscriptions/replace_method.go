@@ -11,55 +11,74 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
 // ReplaceMethod decides a new card on a locked membership: one awaiting a
 // card resumes dunning, and a delinquent one retries at the next due pass
-// instead of waiting out the old card's schedule or its network advice.
-func ReplaceMethod(sub *models.Subscription, now time.Time) error {
-	held := sub.TerminalHeld()
-	forgetAdvice(sub)
-	if _, err := Transition(sub, lifecycle.MethodReplaced{}, now); err != nil {
-		return fmt.Errorf("replace method on %s: %w", sub.ID, err)
-	}
-	if sub.Status == models.StatusPastDue {
-		if held {
-			sub.GraceEndsAt = nil
-		}
-		sub.NextRetryAt = &now
-		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.MethodReplaced{}))
-	}
-	return nil
-}
-
-// forgetAdvice drops the network advice the card sub no longer charges drew,
-// and the end at the next renewal a deferral by it set: the case ends as its
-// policy has it.
-func forgetAdvice(sub *models.Subscription) {
-	if sub.AdviceDeferred() {
-		sub.GraceEndsAt = nil
-	}
-	sub.RetryAdvisedAt = nil
-}
-
-// ForgetAdvice is forgetAdvice for a card chosen without resuming dunning: a
-// case the advice deferred takes the policy's retry after its last decline.
-func ForgetAdvice(ctx context.Context, d *db.DB, sub *models.Subscription) error {
-	deferred := sub.AdviceDeferred()
-	forgetAdvice(sub)
-	if !deferred || sub.LastRetryAt == nil || sub.RetryAttempts == nil {
-		return nil
-	}
-	policy, err := CasePolicy(ctx, d, sub)
+// instead of waiting out the old card's schedule, its network advice or a
+// held outcome, on its case invoice.
+func ReplaceMethod(ctx context.Context, d *db.DB, sub *models.Subscription, now time.Time) error {
+	c, ok, err := LockCase(ctx, d, sub)
 	if err != nil {
 		return err
 	}
-	next, ok, err := policy.NextAttemptAt(caseCycleHours(sub, sub.Price), *sub.RetryAttempts, *sub.LastRetryAt)
-	if err != nil || !ok {
-		next = *sub.LastRetryAt
+	if _, err := Transition(sub, lifecycle.MethodReplaced{}, now); err != nil {
+		return fmt.Errorf("replace method on %s: %w", sub.ID, err)
 	}
-	sub.NextRetryAt = &next
-	return nil
+	if !ok {
+		return nil
+	}
+	forgetAdvice(&c)
+	if sub.Status == models.StatusPastDue {
+		// A card to charge: a send_invoice renewal is charged from now on.
+		c.Method, c.Wait, c.EndsAt, c.NextAttemptAt = collection.MethodChargeAutomatically, collection.WaitNone, nil, &now
+		// The new card is charged once more whatever the old one spent (a
+		// held or spent case): that charge is the last the policy allows.
+		policy, err := DunningPolicy(ctx, d)
+		if err != nil {
+			return err
+		}
+		if most, err := policy.MaxFailures(c.CycleHours()); err == nil && c.Declines >= most {
+			c.Declines = most - 1
+		}
+		sub.RecordHistoryDecision(lifecycle.Name(lifecycle.MethodReplaced{}))
+	}
+	return SaveCase(ctx, d, sub.MerchantID, c, now)
+}
+
+// forgetAdvice drops the network advice the card no longer charged drew,
+// and the end at the next renewal a deferral by it set: the case ends as
+// its policy has it.
+func forgetAdvice(c *collection.Case) {
+	if c.Wait == collection.WaitAdvice {
+		c.Wait, c.EndsAt = collection.WaitNone, nil
+	}
+	c.AdvisedAt = nil
+}
+
+// ForgetAdvice is forgetAdvice for a card chosen without resuming dunning: a
+// case the advice deferred takes the current policy's retry after its last
+// charged decline.
+func ForgetAdvice(ctx context.Context, d *db.DB, sub *models.Subscription) error {
+	c, ok, err := LockCase(ctx, d, sub)
+	if err != nil || !ok {
+		return err
+	}
+	deferred := c.Wait == collection.WaitAdvice
+	forgetAdvice(&c)
+	if deferred && c.DeclinedAt != nil && c.Declines > 0 {
+		policy, err := DunningPolicy(ctx, d)
+		if err != nil {
+			return err
+		}
+		next, ok, err := policy.NextAttemptAt(c.CycleHours(), c.Declines, *c.DeclinedAt)
+		if err != nil || !ok {
+			next = *c.DeclinedAt
+		}
+		c.NextAttemptAt = &next
+	}
+	return SaveCase(ctx, d, sub.MerchantID, c, sub.UpdatedAt)
 }
 
 // WakeForReplacedMethod applies ReplaceMethod to every delinquent membership
@@ -78,16 +97,16 @@ func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMet
 		if err != nil {
 			return err
 		}
-		waiting := sub.Status == models.StatusAwaitingMethod || (sub.Status == models.StatusPastDue && (sub.NextRetryAt == nil || sub.NextRetryAt.After(now) || sub.RetryAdvisedAt != nil))
 		collects := sub.CollectionPolicy == models.CollectionPolicyEngine || sub.CollectionPolicy == models.CollectionPolicyNMISchedule
 		charged, err := PaymentMethodOf(ctx, d.Gen(ctx), sub)
 		if err != nil {
 			return err
 		}
-		if !collects || charged == nil || *charged != paymentMethodID || !waiting {
+		// The query selected a wait or a retry not yet due on the old card.
+		if !collects || charged == nil || *charged != paymentMethodID {
 			continue
 		}
-		if err := ReplaceMethod(sub, now); err != nil {
+		if err := ReplaceMethod(ctx, d, sub, now); err != nil {
 			return err
 		}
 		if err := repo.UpdateAt(ctx, sub, now); err != nil {
@@ -105,19 +124,17 @@ func WakeForReplacedMethod(ctx context.Context, d *db.DB, merchantID, paymentMet
 	}
 	// Active subscriptions can also have an update-method notice (for example
 	// an account updater requested a replacement before the next renewal).
-	if d.Notifications() != nil {
-		ids, err := d.Gen(ctx).ListLiveSubscriptionsOnMethod(ctx, gen.ListLiveSubscriptionsOnMethodParams{MerchantID: merchantID, PaymentMethodID: paymentMethodID})
+	ids, err = d.Gen(ctx).ListLiveSubscriptionsOnMethod(ctx, gen.ListLiveSubscriptionsOnMethodParams{MerchantID: merchantID, PaymentMethodID: paymentMethodID})
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		sub, err := repo.GetByID(ctx, id)
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			sub, err := repo.GetByID(ctx, id)
-			if err != nil {
-				return err
-			}
-			if err := WithdrawMethodNotice(ctx, d, sub); err != nil {
-				return err
-			}
+		if err := ResolveMethodNotice(ctx, d, sub, now); err != nil {
+			return err
 		}
 	}
 	return nil

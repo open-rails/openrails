@@ -81,6 +81,36 @@ func (r *Request) Budget(d time.Duration) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(r.Request.Context(), d)
 }
 
+// BodyWithIdleTimeout lets active uploads outlive the listener's whole-request
+// read timeout while keeping that timeout for a peer that stops sending.
+func (r *Request) BodyWithIdleTimeout() io.Reader {
+	server, ok := r.Request.Context().Value(http.ServerContextKey).(*http.Server)
+	if !ok || server.ReadTimeout <= 0 {
+		return r.Request.Body
+	}
+	b := bodyIdleReader{body: r.Request.Body, conn: http.NewResponseController(r.w), timeout: server.ReadTimeout}
+	if err := b.extend(); err != nil {
+		r.Log.DebugContext(r.Request.Context(), "body read: connection read deadline could not be extended", logx.Err(err), "request_id", r.RequestID())
+		return r.Request.Body
+	}
+	return b
+}
+
+type bodyIdleReader struct {
+	body    io.Reader
+	conn    *http.ResponseController
+	timeout time.Duration
+}
+
+func (b bodyIdleReader) extend() error {
+	return b.conn.SetReadDeadline(time.Now().Add(b.timeout))
+}
+
+func (b bodyIdleReader) Read(p []byte) (int, error) {
+	_ = b.extend() // it succeeded on this connection before
+	return b.body.Read(p)
+}
+
 // logRefusal records a response the handler itself chose. A 4xx is the
 // contract answering as designed and logs at info; only a 5xx is an error an
 // operator must act on.
@@ -157,6 +187,14 @@ func (r *Request) ErrorCode(code billing.ErrorCode, message string) {
 	r.APIError(api.Coded(code, message))
 }
 
+// QuietErrorCode is ErrorCode without the refusal's log line, for a route
+// polled so often that its handler logs only a change (readiness).
+func (r *Request) QuietErrorCode(code billing.ErrorCode, message string) {
+	err := api.Coded(code, message)
+	err.WithRequestID(r.RequestID())
+	r.writeAPIError(err)
+}
+
 // AbortAPIError is APIError that also stops the middleware chain.
 func (r *Request) AbortAPIError(err *api.APIError) {
 	err.WithRequestID(r.RequestID())
@@ -186,6 +224,9 @@ func (r *Request) APIError(err *api.APIError) {
 func (r *Request) writeAPIError(err *api.APIError) {
 	if violation := err.Violation(); violation != "" {
 		r.Log.ErrorContext(r.Request.Context(), violation, "request_id", r.RequestID())
+	}
+	if err.RetryAfter > 0 {
+		r.SetHeader("Retry-After", strconv.FormatInt(int64((err.RetryAfter+time.Second-1)/time.Second), 10))
 	}
 	r.writeJSON(err.HTTPStatus, err.ToResponse())
 }
@@ -610,7 +651,7 @@ func validateBinding(data any) error {
 		return nil
 	}
 	rv := reflect.ValueOf(data)
-	for rv.Kind() == reflect.Ptr {
+	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			return nil
 		}
@@ -629,7 +670,7 @@ func validateBinding(data any) error {
 // encoding.TextUnmarshaler fields (uuid.UUID etc.).
 func decodeTaggedValues(dst any, tag string, get func(string) string) error {
 	v := reflect.ValueOf(dst)
-	if v.Kind() != reflect.Ptr || v.IsNil() {
+	if v.Kind() != reflect.Pointer || v.IsNil() {
 		return errors.New("bind target must be a non-nil pointer")
 	}
 	v = v.Elem()
@@ -661,12 +702,12 @@ func decodeStructValues(v reflect.Value, tag string, get func(string) string) er
 		// (nested filter structs, embedded structs).
 		ft := field.Type
 		elem := ft
-		if ft.Kind() == reflect.Ptr {
+		if ft.Kind() == reflect.Pointer {
 			elem = ft.Elem()
 		}
 		if elem.Kind() == reflect.Struct && elem != timeType && !reflect.PointerTo(elem).Implements(textUnmarshalerType) {
 			target := fv
-			if ft.Kind() == reflect.Ptr {
+			if ft.Kind() == reflect.Pointer {
 				if fv.IsNil() {
 					fv.Set(reflect.New(elem))
 				}
@@ -742,7 +783,7 @@ func setField(fv reflect.Value, raw string, tag reflect.StructTag) error {
 			return err
 		}
 		fv.SetFloat(f)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if fv.IsNil() {
 			fv.Set(reflect.New(fv.Type().Elem()))
 		}

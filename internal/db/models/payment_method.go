@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -19,9 +20,8 @@ type PaymentMethod struct {
 	CustomerID uuid.UUID `json:"customer_id,omitempty"`
 	Rail       Rail      `json:"rail"` // Rail: nmi, ccbill, solana
 
-	// PspID is the PSP holding a PSP-held card (Custodian == CustodianPSP),
-	// nil for a card a third-party custodian holds: routing picks the PSP for
-	// each of its charges.
+	// PspID is the PSP whose own vault holds the card, the only PSP that may
+	// charge it; nil for a neutral vault's card (custodians.Custodian).
 	PspID *uuid.UUID `json:"psp_id"`
 
 	// Rail handles: a customer-scope ref and an instrument-scope ref. For NMI
@@ -30,22 +30,19 @@ type PaymentMethod struct {
 	RailCustomerRef string `json:"-"` // NMI customer_vault_id (per card); "" for Stripe, see psp_customers
 	RailMethodRef   string `json:"-"` // instrument-scope handle (NMI billing_id — legacy imports only; Stripe pm_, Spreedly/HyperSwitch token)
 
-	// Custodian is who holds this instrument, orthogonal to who charges it
-	// (Rail + PspID); see the Custodian* constants. CCBill and Solana store no
-	// instrument: no payment_methods row, not a custodian value.
-	Custodian   string     `json:"-"`
-	CustodianID *uuid.UUID `json:"-"`
+	// CustodianID is the vault holding the card and Custodian its kind (the
+	// Custodian* constants). CCBill and Solana store no instrument: no
+	// payment_methods row.
+	Custodian   string    `json:"-"`
+	CustodianID uuid.UUID `json:"-"`
 
-	// Custodian-held instrument fields: Fingerprint is the custodian's stable
-	// PAN fingerprint; ChargeVia routes pan_proxy|network_token; a non-empty
-	// ParkReason parks the instrument (a custody problem, never a cancel).
-	Fingerprint        string     `json:"-"`
-	NetworkTokenID     string     `json:"-"`
-	NetworkTokenStatus string     `json:"-"`
-	NetworkTokenPAR    string     `json:"-"`
-	ChargeVia          string     `json:"-"`
-	ParkReason         string     `json:"-"`
-	ParkedAt           *time.Time `json:"-"`
+	// Neutral-vault fields: Fingerprint is the vault's stable PAN
+	// fingerprint; ChargeVia routes pan_proxy|network_token.
+	Fingerprint        string `json:"-"`
+	NetworkTokenID     string `json:"-"`
+	NetworkTokenStatus string `json:"-"`
+	NetworkTokenPAR    string `json:"-"`
+	ChargeVia          string `json:"-"`
 
 	// Status is active, closed, replaced or removed; only active is charged
 	// and the others are final.
@@ -59,8 +56,8 @@ type PaymentMethod struct {
 	// ContactCardholderAt is when the issuer last asked for the cardholder.
 	ContactCardholderAt *time.Time `json:"-"`
 
-	Card     Card           `json:"card"`
-	Metadata map[string]any `json:"metadata,omitempty"`
+	Card           Card                    `json:"card"`
+	BillingDetails *billing.BillingDetails `json:"billing_details,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -69,14 +66,13 @@ type PaymentMethod struct {
 	Subscriptions []*Subscription `json:"subscriptions,omitempty"`
 }
 
-// Chargeable reports whether the method can be charged now: active, with no
-// holder-side hold.
+// Chargeable reports whether the method can be charged now: active.
 func (pm *PaymentMethod) Chargeable() bool {
-	return pm.Status == "active" && pm.ParkReason == ""
+	return pm.Status == "active"
 }
 
-// HoldingPSP is the PSP holding a PSP-held card; uuid.Nil for a card a
-// third-party custodian holds.
+// HoldingPSP is the PSP whose own vault holds the card; uuid.Nil for a
+// neutral vault's card.
 func (pm *PaymentMethod) HoldingPSP() uuid.UUID {
 	if pm.PspID == nil {
 		return uuid.Nil
@@ -84,24 +80,8 @@ func (pm *PaymentMethod) HoldingPSP() uuid.UUID {
 	return *pm.PspID
 }
 
-// HeldBy reports whether psp holds the card. A card a third-party custodian
-// holds is held by no PSP: any PSP of its rail that reaches its custodian can
-// charge it.
-func (pm *PaymentMethod) HeldBy(psp uuid.UUID) bool {
-	return pm.PspID != nil && *pm.PspID == psp
-}
-
-// ChargeableOn reports whether a charge through psp can use the card: the PSP
-// that holds a PSP-held card, or any PSP for a custodian-held one.
-func (pm *PaymentMethod) ChargeableOn(psp uuid.UUID) bool {
-	return pm.CustodianHeld() || pm.HeldBy(psp)
-}
-
-// CustodianHeld reports whether a third-party custodian holds the card; an
-// unstated custodian is the PSP.
-func (pm *PaymentMethod) CustodianHeld() bool {
-	return pm.Custodian != "" && pm.Custodian != CustodianPSP
-}
+// InPSPVault reports a card in a PSP's own vault, chargeable by that PSP alone.
+func (pm *PaymentMethod) InPSPVault() bool { return pm.PspID != nil }
 
 // Card is a stored card's display facts. A zero field is one the provider did
 // not report.
@@ -244,13 +224,14 @@ func (c Card) Columns() (brand, last4 *string, month, year *int16) {
 	return brand, last4, month, year
 }
 
-// Custodian values (payment_methods.custodian). Custody (who holds the card)
-// is orthogonal to the processor (Rail + PspID); the DB CHECK pins the same
-// set, so adding a custodian is a migration.
+// Custodian kinds (custodians.kind, payment_methods.custodian); the DB CHECK
+// pins the same set.
 const (
-	// CustodianPSP: the instrument lives at the processor itself — a Stripe
-	// pm_ on a Stripe Customer, an NMI customer_vault_id in the gateway.
-	CustodianPSP = "psp"
+	// CustodianNMI and CustodianStripe: a PSP's own vault, an NMI
+	// customer_vault_id in its gateway or a Stripe pm_ on its account's
+	// customer; only that PSP charges the card.
+	CustodianNMI    = "nmi"
+	CustodianStripe = "stripe"
 	// CustodianBasisTheory: the PAN lives in the Basis Theory vault and is
 	// proxied to the processor at charge time.
 	CustodianBasisTheory = "basis_theory"
@@ -260,20 +241,126 @@ const (
 	CustodianPlatform = "platform"
 )
 
-// Custodians lists the declared custody values in stable order.
+// Custodians lists the custodian kinds in stable order.
 func Custodians() []string {
-	return []string{CustodianPSP, CustodianBasisTheory, CustodianHyperSwitch, CustodianPlatform}
+	return []string{CustodianNMI, CustodianStripe, CustodianBasisTheory, CustodianHyperSwitch, CustodianPlatform}
 }
 
-// BasisTheoryCustody identifies the two ownership arrangements served by the
-// same vendor protocol. The actual kind and custodian ID remain distinct.
-func BasisTheoryCustody(kind string) bool {
-	return kind == CustodianBasisTheory || kind == CustodianPlatform
-}
+// PSPVault reports a PSP's own vault kind: its cards are charged by the PSP
+// it is bound to alone.
+func PSPVault(kind string) bool { return kind == CustodianNMI || kind == CustodianStripe }
 
 // PaymentMethodCharge is a payment method's last-charge health, derived from
 // payments at query time, never stored.
 type PaymentMethodCharge struct {
 	LastChargedAt time.Time
 	Status        string // completed | failed: the latest charge attempt's outcome
+}
+
+// BillingDetailsColumn is payment_methods.billing_details for d: its
+// non-empty fields, trimmed; NULL when none.
+func BillingDetailsColumn(d *billing.BillingDetails) ([]byte, error) {
+	d = NormalizeBillingDetails(d)
+	if d == nil {
+		return nil, nil
+	}
+	put := func(m map[string]any, key string, v *string) {
+		if v != nil {
+			m[key] = *v
+		}
+	}
+	out := map[string]any{}
+	put(out, "name", d.Name)
+	put(out, "email", d.Email)
+	put(out, "phone", d.Phone)
+	if a := d.Address; a != nil {
+		address := map[string]any{}
+		put(address, "line1", a.Line1)
+		put(address, "line2", a.Line2)
+		put(address, "city", a.City)
+		put(address, "state", a.State)
+		put(address, "postal_code", a.PostalCode)
+		put(address, "country", a.Country)
+		out["address"] = address
+	}
+	return json.Marshal(out)
+}
+
+// BillingDetailsFromColumn reads payment_methods.billing_details.
+func BillingDetailsFromColumn(raw []byte) (*billing.BillingDetails, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var d billing.BillingDetails
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return nil, fmt.Errorf("models: decode payment_methods.billing_details: %w", err)
+	}
+	return NormalizeBillingDetails(&d), nil
+}
+
+// NormalizeBillingDetails trims d's fields and drops the empty ones; nil when
+// none is left.
+func NormalizeBillingDetails(d *billing.BillingDetails) *billing.BillingDetails {
+	if d == nil {
+		return nil
+	}
+	out := &billing.BillingDetails{Name: trimmed(d.Name), Email: trimmed(d.Email), Phone: trimmed(d.Phone)}
+	if a := d.Address; a != nil {
+		addr := &billing.BillingAddress{Line1: trimmed(a.Line1), Line2: trimmed(a.Line2), City: trimmed(a.City),
+			State: trimmed(a.State), PostalCode: trimmed(a.PostalCode), Country: trimmed(a.Country)}
+		if *addr != (billing.BillingAddress{}) {
+			out.Address = addr
+		}
+	}
+	if *out == (billing.BillingDetails{}) {
+		return nil
+	}
+	return out
+}
+
+// MergeBillingDetails applies a customer's edit to a card's billing details:
+// a field given replaces, an empty one clears, an absent one stays.
+func MergeBillingDetails(cur, edit *billing.BillingDetails) *billing.BillingDetails {
+	out := billing.BillingDetails{}
+	if cur != nil {
+		out = *cur
+		if cur.Address != nil {
+			addr := *cur.Address
+			out.Address = &addr
+		}
+	}
+	if edit == nil {
+		return NormalizeBillingDetails(&out)
+	}
+	set := func(dst **string, v *string) {
+		if v != nil {
+			value := *v
+			*dst = &value
+		}
+	}
+	set(&out.Name, edit.Name)
+	set(&out.Email, edit.Email)
+	set(&out.Phone, edit.Phone)
+	if a := edit.Address; a != nil {
+		if out.Address == nil {
+			out.Address = &billing.BillingAddress{}
+		}
+		set(&out.Address.Line1, a.Line1)
+		set(&out.Address.Line2, a.Line2)
+		set(&out.Address.City, a.City)
+		set(&out.Address.State, a.State)
+		set(&out.Address.PostalCode, a.PostalCode)
+		set(&out.Address.Country, a.Country)
+	}
+	return NormalizeBillingDetails(&out)
+}
+
+func trimmed(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	if v := strings.TrimSpace(*s); v != "" {
+		return &v
+	}
+	return nil
 }

@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -40,15 +40,20 @@ const TypeAccountUpdater = "account_updater"
 // would be a second billed request, so the intent expires instead.
 const accountUpdaterWindow = 24 * time.Hour
 
-// Operator findings the account updater raises.
+// accountUpdaterSendMargin keeps a send clear of the window's end: the call
+// and its retries take time.
+const accountUpdaterSendMargin = 10 * time.Minute
+
+// The card.updater incidents the account updater raises.
 const (
-	// FindingAccountUpdaterUnauthorized: the vault refused the merchant's
-	// key. Its ahead-of-renewal checks wait until the vault answers again or
-	// the finding is resolved.
-	FindingAccountUpdaterUnauthorized = "card.account_updater.unauthorized"
-	// FindingAccountUpdateUnapplied: an answer could not be applied to the
-	// card; the card is left as it was and checked again next cycle.
-	FindingAccountUpdateUnapplied = "card.account_updater.unapplied"
+	// UpdaterRefused prefixes the subject of a vault that refused the
+	// merchant's key, one per vault. Its ahead-of-renewal checks wait until
+	// the vault answers again or the incident is resolved.
+	UpdaterRefused = "refused:"
+	// UpdateUnapplied is the subject of answers that could not be applied to
+	// their card, an item each; the card is left as it was and checked again
+	// next cycle.
+	UpdateUnapplied = "unapplied"
 )
 
 // StoredCardRefreshWorker refreshes one stored card from a holder that must be
@@ -150,7 +155,7 @@ func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.Billin
 	row, err := w.Intents.Store.Enqueue(ctx, intents.EnqueueParams{
 		MerchantID:  method.MerchantID,
 		Provider:    method.Custodian,
-		CustodianID: *method.CustodianID,
+		CustodianID: method.CustodianID,
 		IntentType:  TypeAccountUpdater,
 		Payload:     accountUpdaterPayload{PaymentMethodID: method.ID, RailMethodRef: ref},
 		// One request per card, handle, last check and day: a retried job, a
@@ -258,6 +263,14 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	if err != nil {
 		return intents.Terminal(err.Error())
 	}
+	// The vault holds the request's key 24 hours from its first send, which
+	// is no earlier than the request (its expiry is the request plus that
+	// window): past it the key is a new, billed request, so dispatch expires
+	// the operation unsent. This keeps a send out of the window's last
+	// minutes; the card's next request asks again.
+	if in.ExpiresAt != nil && !workerNow(h.Clock).Before(in.ExpiresAt.Add(-accountUpdaterSendMargin)) {
+		return intents.Terminal("the vault's idempotency window for this request has closed; nothing was sent")
+	}
 	m, ok, err := h.method(ctx, p)
 	if err != nil {
 		return intents.Retryable("load card: " + err.Error())
@@ -287,10 +300,8 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	case err != nil:
 		return intents.Retryable(err.Error())
 	}
-	if _, err := findings.CloseWith(ctx, h.DB.Gen(ctx), m.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
-		return q.ResolveStoredCardVaultHold(ctx, gen.ResolveStoredCardVaultHoldParams{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: m.CustodianID.String()})
-	}); err != nil {
-		h.Log.WarnContext(ctx, "account updater: could not resolve the vault's refused-key finding", logx.Err(err))
+	if _, err := incidents.Resolve(ctx, h.DB.Gen(ctx), m.MerchantID, incidents.CardUpdater, nil, UpdaterRefused+m.CustodianID.String()); err != nil {
+		h.Log.WarnContext(ctx, "account updater: could not resolve the vault's refused-key incident", logx.Err(err))
 	}
 	change, err := h.apply(ctx, in, m, update)
 	if err != nil {
@@ -333,13 +344,13 @@ func (h *AccountUpdaterHandler) stamp(ctx context.Context, m gen.BillingPaymentM
 	return err
 }
 
-// holdVault raises the vault's one refused-key finding; no card is marked
-// checked, and the pass holds the vault's checks while the finding is open.
+// holdVault raises the vault's one refused-key incident; no card is marked
+// checked, and the pass holds the vault's checks while the incident is open.
 func (h *AccountUpdaterHandler) holdVault(ctx context.Context, m gen.BillingPaymentMethod, cause error) intents.Outcome {
 	evidence, _ := json.Marshal(map[string]any{"custodian_id": m.CustodianID, "custodian": m.Custodian, "error": cause.Error()})
-	action := "the card vault refused the merchant's key for the Account Updater; fix the key or its account-updater:real-time:invoke permission, then resolve this finding"
-	if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdaterUnauthorized,
-		SubjectKey: m.CustodianID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+	action := "the card vault refused the merchant's key for the Account Updater; fix the key or its account-updater:real-time:invoke permission, then resolve this incident"
+	if err := incidents.RaiseOn(ctx, h.DB, incidents.Incident{Merchant: m.MerchantID, Type: incidents.CardUpdater, Subject: UpdaterRefused + m.CustodianID.String(),
+		Severity: incidents.High, Action: action, Evidence: evidence}); err != nil {
 		return intents.Retryable("record refused vault key: " + err.Error())
 	}
 	h.Log.ErrorContext(ctx, "account updater: the vault refused the merchant's key; its checks are held", logx.Err(cause), "custodian_id", m.CustodianID)
@@ -356,14 +367,14 @@ func (h *AccountUpdaterHandler) unapplied(ctx context.Context, m gen.BillingPaym
 		if _, err := q.StampAccountUpdaterChecked(ctx, gen.StampAccountUpdaterCheckedParams{MerchantID: m.MerchantID, ID: m.ID, CheckedAt: workerNow(h.Clock)}); err != nil {
 			return err
 		}
-		_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: m.MerchantID, FindingType: FindingAccountUpdateUnapplied,
-			SubjectKey: m.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+		_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: m.MerchantID, Type: incidents.CardUpdater, Subject: UpdateUnapplied,
+			Action: action, Evidence: evidence}, incidents.Item{Key: m.ID.String(), Body: evidence})
 		return err
 	})
 	if err != nil {
 		return intents.Retryable("record unapplied account update: " + err.Error())
 	}
-	h.Log.ErrorContext(ctx, "account updater: answer could not be applied; operator finding raised", logx.Err(cause), "payment_method_id", m.ID)
+	h.Log.ErrorContext(ctx, "account updater: answer could not be applied; an incident is raised", logx.Err(cause), "payment_method_id", m.ID)
 	return intents.Terminal("unapplied: " + cause.Error())
 }
 
@@ -399,14 +410,18 @@ const (
 // checked for it. It reads only billing.stored_card_checks: a subscription's
 // period, status or card change marks its card, and a look either plans the
 // card's next check, queues it, or drops it until its renewals change again.
-// A vault armed later is first asked about a card ahead of its next renewal.
+// A change of a vault's card settings marks every card it holds that a live
+// subscription renews on (SettingsFollowWorker). A vault that provisions
+// network tokens gives each renewing card it looks at that has none its token.
 type StoredCardRefreshDueWorker struct {
 	DB        *db.DB
 	Clock     clockwork.Clock
 	Merchants func() *merchants.Service
 	// Posture holds a merchant's checks while its provider writes are held.
 	Posture intents.ModeView
-	Log     *slog.Logger
+	// Tokens provisions a renewing card's network token.
+	Tokens paymentmethods.NetworkTokens
+	Log    *slog.Logger
 }
 
 // Pass looks at the due checks. Each round reads a page of marked cards and a
@@ -552,8 +567,9 @@ func (w StoredCardRefreshDueWorker) lookAt(ctx context.Context, due []dueCheck, 
 
 // vaultPlan is what one pass knows about a vault.
 type vaultPlan struct {
-	armed  bool
-	window time.Duration
+	// armed: its account updater; networkTokens: it provisions them.
+	armed, networkTokens bool
+	window               time.Duration
 	// retryAt postpones the vault's checks: unreadable configuration, held
 	// writes or a refused key.
 	retryAt *time.Time
@@ -574,10 +590,10 @@ func (w StoredCardRefreshDueWorker) vault(ctx context.Context, mid, custodianID 
 	case err != nil:
 		logger.WarnContext(ctx, "stored card refresh pass: vault configuration unreadable; retrying later", logx.Err(err))
 		return later(storedCardVaultRetry)
-	case !custody.AccountUpdater:
+	case !custody.AccountUpdater && !custody.NetworkTokens:
 		return vaultPlan{}
 	}
-	held, err := w.DB.Gen(ctx).StoredCardVaultHeld(ctx, gen.StoredCardVaultHeldParams{MerchantID: mid, FindingType: FindingAccountUpdaterUnauthorized, SubjectKey: custodianID.String()})
+	held, err := w.DB.Gen(ctx).IncidentOpen(ctx, gen.IncidentOpenParams{MerchantID: &mid, Type: incidents.CardUpdater, Subject: UpdaterRefused + custodianID.String()})
 	if err != nil || held {
 		return later(storedCardReplan)
 	}
@@ -585,7 +601,7 @@ func (w StoredCardRefreshDueWorker) vault(ctx context.Context, mid, custodianID 
 	if days <= 0 {
 		days = custodians.DefaultAccountUpdaterLookaheadDays
 	}
-	return vaultPlan{armed: true, window: time.Duration(days) * 24 * time.Hour}
+	return vaultPlan{armed: custody.AccountUpdater, networkTokens: custody.NetworkTokens, window: time.Duration(days) * 24 * time.Hour}
 }
 
 func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid.UUID, ids []uuid.UUID, now time.Time) (int, error) {
@@ -608,16 +624,16 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		if err != nil {
 			return queued, err
 		}
-		if m.Status != paymentmethods.StatusActive || !paymentmethods.AsksForUpdates(m) {
+		if m.Status != paymentmethods.StatusActive {
 			if err := drop(id); err != nil {
 				return queued, err
 			}
 			continue
 		}
-		v, seen := vaults[*m.CustodianID]
+		v, seen := vaults[m.CustodianID]
 		if !seen {
-			v = w.vault(ctx, mid, *m.CustodianID, now)
-			vaults[*m.CustodianID] = v
+			v = w.vault(ctx, mid, m.CustodianID, now)
+			vaults[m.CustodianID] = v
 		}
 		if v.retryAt != nil {
 			if err := plan(id, *v.retryAt); err != nil {
@@ -629,7 +645,10 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		if err != nil {
 			return queued, err
 		}
-		if !v.armed || len(renewals) == 0 {
+		if len(renewals) > 0 && v.networkTokens && m.NetworkTokenID == nil {
+			w.provisionNetworkToken(ctx, m, now)
+		}
+		if !v.armed || !paymentmethods.AsksForUpdates(m) || len(renewals) == 0 {
 			// Unarmed or paying nothing: the next renewal change marks it again.
 			if err := drop(id); err != nil {
 				return queued, err
@@ -662,6 +681,26 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		}
 	}
 	return queued, nil
+}
+
+// provisionNetworkToken gives a renewing card its network token when its
+// vault provisions them; never load-bearing, so a failure only warns and the
+// card's next look asks again.
+func (w StoredCardRefreshDueWorker) provisionNetworkToken(ctx context.Context, m gen.BillingPaymentMethod, now time.Time) {
+	if w.Tokens == nil {
+		return
+	}
+	card, ok, err := w.Tokens.NetworkToken(ctx, m, "network-token:"+m.ID.String()+":"+models.DerefStr(m.RailMethodRef))
+	if err == nil && ok {
+		err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := paymentmethods.ApplyCardLifecycle(ctx, gen.New(tx), paymentmethods.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
+				Source: paymentmethods.SourceNetworkToken, Card: card, At: now})
+			return err
+		})
+	}
+	if err != nil {
+		w.Log.WarnContext(ctx, "stored card refresh pass: network token not provisioned; the card is charged as before", logx.Err(err), "payment_method_id", m.ID)
+	}
 }
 
 // jitter spreads a pass's requests over storedCardJitter, the same offset for

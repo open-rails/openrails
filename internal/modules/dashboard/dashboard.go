@@ -113,7 +113,7 @@ func valErr(fes ...metrics.FieldError) *metrics.ValidationError {
 // compiler) and returns ALL errors at once, widget-indexed, so one round trip
 // fixes everything.
 func ValidateWidgets(widgets []Widget, zone *time.Location) *metrics.ValidationError {
-	return validateWidgetsAt(widgets, time.Now().UTC(), zone)
+	return validateWidgetsAt(widgets, time.Now().UTC(), zone) //openrails:clock standalone default; services pass the time
 }
 
 func validateWidgetsAt(widgets []Widget, now time.Time, zone *time.Location) *metrics.ValidationError {

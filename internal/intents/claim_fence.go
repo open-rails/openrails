@@ -2,13 +2,17 @@ package intents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -16,14 +20,14 @@ import (
 // and returns to verification.
 var ErrClaimLost = errors.New("the executor's claim lapsed or passed to another executor before the provider call")
 
-// claim is the fencing token of one executor run: every claim of a row bumps
-// attempts, so a later executor's claim never matches an earlier one. lost is
-// set when the run's heartbeat finds the claim gone.
+// claim is one run's hold on a row: every claim of a row increments its
+// token, so a later claim never matches an earlier one. lost is set when the
+// run's heartbeat finds the claim gone.
 type claim struct {
-	id       uuid.UUID
-	status   string
-	attempts int32
-	lost     atomic.Bool
+	id     uuid.UUID
+	status string
+	token  int32
+	lost   atomic.Bool
 }
 
 func (c *claim) lose() { c.lost.Store(true) }
@@ -31,7 +35,7 @@ func (c *claim) lose() { c.lost.Store(true) }
 type claimKey struct{}
 
 func withClaim(ctx context.Context, in gen.BillingProviderIntent) (context.Context, *claim) {
-	c := &claim{id: in.ID, status: in.Status, attempts: in.Attempts}
+	c := &claim{id: in.ID, status: in.Status, token: in.ClaimToken}
 	return context.WithValue(ctx, claimKey{}, c), c
 }
 
@@ -40,13 +44,27 @@ func withClaim(ctx context.Context, in gen.BillingProviderIntent) (context.Conte
 // executor can claim the row until the call has returned or timed out.
 const ProviderCallHold = 30 * time.Second
 
+// LeaseLeft is how long id's lease still holds on the database's clock; zero
+// when it holds none.
+func (s *Store) LeaseLeft(ctx context.Context, id uuid.UUID) (time.Duration, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return 0, err
+	}
+	seconds, err := s.db.Gen(ctx).ProviderIntentLeaseLeft(ctx, gen.ProviderIntentLeaseLeftParams{MerchantID: mid.UUID(), ID: id})
+	if err != nil {
+		return 0, err
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
 // RequireClaim re-reads the row on its own connection immediately before a
 // provider charge: the run must hold an executor claim (verification never
 // charges), its heartbeat must not have lost it, and the row must still carry
 // it with a lease past now + ProviderCallHold, so the lease cannot lapse
 // while the call is in flight. The provider has no remote fence; this is the
 // bound on a stalled executor.
-func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID, now time.Time) error {
+func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID) error {
 	c, ok := ctx.Value(claimKey{}).(*claim)
 	if !ok || c.id != id || c.status != StatusInFlight || c.lost.Load() {
 		return ErrClaimLost
@@ -61,7 +79,7 @@ func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID, now time.Time) e
 		return err
 	}
 	held, err := s.db.Gen(ctx).ProviderIntentClaimHeld(ctx, gen.ProviderIntentClaimHeldParams{
-		MerchantID: mid.UUID(), ID: id, Status: c.status, Attempts: c.attempts, HeldUntil: now.UTC().Add(ProviderCallHold),
+		MerchantID: mid.UUID(), ID: id, Status: c.status, ClaimToken: c.token, HoldSeconds: ProviderCallHold.Seconds(),
 	})
 	if err != nil {
 		return err
@@ -70,4 +88,53 @@ func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID, now time.Time) e
 		return ErrClaimLost
 	}
 	return nil
+}
+
+// ErrClaimFenced: the claim that reached an outcome no longer holds its
+// operation. The outcome is kept beside the row (fenced_outcomes), never
+// applied in place of the live claim's.
+var ErrClaimFenced = errors.New("the claim that reached this outcome no longer holds the operation; its answer is kept, not applied")
+
+// FencedOutcome is the operation.unsettled subject of a lapsed claim's answer that reports a provider
+// effect after its operation finished another way: nothing reads it again.
+const FencedOutcome = incidents.OperationFenced
+
+// fenced keeps the outcome (status, reason, evidence) of in's claim when the
+// row no longer carries its token, and answers ErrClaimFenced; when the claim
+// still holds, the transition's own predicate refused it, and it answers
+// refused.
+func (s *Store) fenced(ctx context.Context, in gen.BillingProviderIntent, status, reason string, evidence map[string]any, refused error) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	entry := map[string]any{"claim_token": in.ClaimToken, "attempt": in.Attempts, "status": status}
+	if reason != "" {
+		entry["reason"] = reason
+	}
+	if len(evidence) > 0 {
+		entry["evidence"] = evidence
+	}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	q := s.db.Gen(ctx)
+	current, err := q.RecordProviderIntentFencedOutcome(ctx, gen.RecordProviderIntentFencedOutcomeParams{MerchantID: mid.UUID(), ID: in.ID, ClaimToken: in.ClaimToken, Outcome: raw})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return refused
+	}
+	if err != nil {
+		return err
+	}
+	effect := status == StatusSucceeded || status == StatusUnknownNeedsVerify && len(evidence) > 0
+	if !effect || !OperationTerminal(current) || current == StatusSucceeded {
+		return ErrClaimFenced
+	}
+	action := fmt.Sprintf("Operation %s (%s) finished %s, but an executor that had lost its claim on it then got the provider's answer: %s. Compare the provider's records with the operation and settle the difference by hand.", in.ID, in.IntentType, current, status)
+	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: in.PspID, Type: incidents.OperationUnsettled, Subject: FencedOutcome,
+		Action: action, Evidence: raw}, incidents.Item{Key: in.ID.String(), Body: raw}); err != nil {
+		return fmt.Errorf("record a lapsed claim's answer: %w", err)
+	}
+	return ErrClaimFenced
 }

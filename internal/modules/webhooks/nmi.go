@@ -13,14 +13,16 @@ import (
 	"unicode"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 
@@ -36,6 +38,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -48,7 +51,7 @@ type NMIWebhookService struct {
 	ProductService               *catalog.ProductService
 	Data                         NMIWebhookEvent
 	Rail                         string
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	DeduplicationService         *DeduplicationService
@@ -105,12 +108,7 @@ func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *NMIWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now()
-}
+func (s *NMIWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 func (s *NMIWebhookService) normalizedRail() (string, error) {
 	rail := strings.TrimSpace(strings.ToLower(s.Rail))
@@ -452,7 +450,7 @@ func (s *NMIWebhookService) nmiChargebackMatchFromPayment(ctx context.Context, p
 		match.CardLast4 = *payment.CardLast4
 	}
 	if payment.SubscriptionID != nil {
-		sub, err := s.SubscriptionService.GetByID(ctx, *payment.SubscriptionID)
+		sub, err := s.SubscriptionRepo.GetByID(ctx, *payment.SubscriptionID)
 		if err != nil {
 			return nil, fmt.Errorf("load payment subscription: %w", err)
 		}
@@ -609,12 +607,14 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 		return nil, meta, nil
 	}
 	r := rows[0]
-	// One customer's charge only: their unreversed charge nearest the day
-	// unless another ties with it, or their one candidate when none is left
-	// to reverse.
-	otherCustomer := r.CustomerCandidates != r.Candidates
-	tied := r.Unreversed && len(rows) > 1 && rows[1].Unreversed && rows[1].DayDistance == r.DayDistance
-	if otherCustomer || tied || (!r.Unreversed && r.Candidates != 1) {
+	// A sole candidate matches. Among one customer's several identical
+	// charges, nearness is no evidence of which one the cardholder disputed:
+	// the unreversed charge matches only when it is the one candidate inside
+	// the chargeback's own day, or when every candidate is one subscription's
+	// charge, whose chargeback ends that subscription whichever it is.
+	matched := r.Candidates == 1 ||
+		(r.CustomerCandidates == r.Candidates && r.Unreversed && (r.OneSubscription || (r.SameDay == 1 && r.DayDistance == 0)))
+	if !matched {
 		meta["reconciliation_status"] = "ambiguous"
 		meta["candidate_count"] = r.Candidates
 		return nil, meta, nil
@@ -737,7 +737,7 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			}
 			cbMetadata["psp_id"] = billing.PSPID(psp).String()
 			// An unmatched chargeback is durable operator work, never a log line.
-			if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+			if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider:       rail,
 				Operation:      "chargeback_unmatched",
 				IdempotencyKey: unmatchedChargebackKey(cb.ID.Trimmed(), psp),
@@ -914,14 +914,14 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			cbMetadata["termination_status"] = "failed"
 			cbMetadata["termination_error"] = "subscription lifecycle service unavailable"
 			rememberTerminationError(errors.New("subscription lifecycle service unavailable"))
-		} else if s.SubscriptionService == nil {
+		} else if s.SubscriptionRepo == nil {
 			effects.reconcileErrors++
 			cbMetadata["termination_status"] = "failed"
 			cbMetadata["termination_error"] = "subscription service unavailable"
 			rememberTerminationError(errors.New("subscription service unavailable"))
 		} else {
 
-			subscription, subErr := s.SubscriptionService.GetByID(ctx, subscriptionID)
+			subscription, subErr := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
 			if subErr != nil {
 				effects.reconcileErrors++
 				cbMetadata["termination_status"] = "failed"
@@ -936,7 +936,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 				if reasonDisplay == "" {
 					reasonDisplay = strings.TrimSpace(cb.Reason)
 				}
-				feedback := fmt.Sprintf(
+				reason := fmt.Sprintf(
 					"CHARGEBACK: %s (Code: %s, Dispute: %s)",
 					reasonDisplay,
 					reasonCodeDisplay,
@@ -949,7 +949,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 					Rail:           &proc,
 					SubscriptionID: &subscriptionID,
 					CancelType:     models.CancelTypeChargeback,
-					Reason:         &feedback,
+					Reason:         &reason,
 				}
 				if subProcID != "" {
 					params.RailSubscriptionID = &subProcID
@@ -988,7 +988,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			// A batch and an operator's attach of one chargeback are one loss.
 			key = "nmi:chargeback_reversal:" + cb.ID.Trimmed() + ":" + psp.String()
 		}
-		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 			Action:            action,
 			Provider:          rail,
 			Operation:         "chargeback_reversal",
@@ -1052,7 +1052,7 @@ func (s *NMIWebhookService) handleRefundSuccess(ctx context.Context) error {
 	// Try to find subscription - refund may be for a subscription payment
 	var subscription *models.Subscription
 	if nmiSubID != "" {
-		subscription, err = s.SubscriptionService.GetByPSPSubscriptionID(ctx, s.Rail, nmiSubID)
+		subscription, err = s.SubscriptionRepo.GetByPSPSubscriptionID(ctx, s.Rail, nmiSubID)
 		if err != nil && !db.IsNotFound(err) {
 			return fmt.Errorf("resolve subscription for NMI refund: %w", err)
 		} else if db.IsNotFound(err) {
@@ -1150,7 +1150,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransacti
 		return amount, nil
 	}
 	txnID := body.TransactionID.Trimmed()
-	if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+	if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 		Provider:      s.Rail,
 		Operation:     "refund_amount_parse_failed",
 		Action:        fmt.Sprintf("The amount of NMI refund transaction %s could not be read: %v. If NMI's records show it in the charge's currency, read the PSP's transactions again over a window that holds the refund (Read now in the console's Data › Provider imports, or `POST /v1/merchant/provider-reads` with `psp`, `from` and `to`): the read records the refund from NMI's own records. If it is in another currency than the charge, no command books it; escalate it to engineering.", txnID, err),
@@ -1237,13 +1237,17 @@ func (s *NMIWebhookService) handleVoidSuccess(ctx context.Context) error {
 				}
 			}
 		} else {
-			// The void may race the sale webhook: a retryable error (NMI
-			// redelivers on non-2xx) applies it once the sale lands.
+			// The void may race the sale webhook: it applies once the sale is
+			// recorded.
 			if body, perr := s.parseTransactionEventBody(); perr == nil && quietUnknownObject(ctx, s.Log, s.DB, nmiBookID(body.MerchantDefinedFields), txnID) {
 				return nil
 			}
-			s.Log.WarnContext(ctx, "Unable to resolve original payment for NMI void", "transaction_id", txnID)
-			return fmt.Errorf("unable to resolve original payment for NMI void transaction %q", txnID)
+			psp, err := db.RequirePSPID(ctx)
+			if err != nil {
+				return err
+			}
+			// Kept as its ids and amounts, never its billing details.
+			return keepEvent(ctx, s.DB, blocks.ChargeUnknown(psp, txnID), s.Rail, string(s.Data.EventType), s.Data.EventID, body, s.now())
 		}
 	}
 

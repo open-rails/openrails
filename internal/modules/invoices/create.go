@@ -16,12 +16,14 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -43,6 +45,10 @@ type CreateInput struct {
 	ExpectedTotal  *int64
 	IdempotencyKey string
 	RequestDigest  []byte
+	// CollectionMethod is a merchant invoice's: send_invoice (the default)
+	// or charge_automatically, its customer's default card charged at once
+	// and its declines retried on the dunning policy.
+	CollectionMethod billing.InvoiceCollectionMethod
 	// Attach runs in the invoice's transaction once the invoice exists, before a
 	// zero total completes it: the payment page is written with it.
 	Attach func(ctx context.Context, q *gen.Queries, invoice uuid.UUID) error
@@ -112,8 +118,14 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		if in.IdempotencyKey != "" {
 			key = &in.IdempotencyKey
 		}
+		// A merchant's bill waits for the customer to pay it unless the
+		// merchant has it charged; a checkout's is paid in session.
+		method, err := collectionMethod(in, quote)
+		if err != nil {
+			return err
+		}
 		params := gen.CreateInvoiceParams{MerchantID: mid.UUID(), ID: id, CustomerID: in.CustomerID, Origin: string(in.Origin),
-			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now}
+			Currency: quote.Currency, Total: quote.Total, IdempotencyKey: key, RequestDigest: in.RequestDigest, Now: now, CollectionMethod: string(method)}
 		if err := q.CreateInvoice(ctx, params); err != nil {
 			return err
 		}
@@ -179,6 +191,33 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 		return nil, err
 	}
 	return s.Get(ctx, id)
+}
+
+// collectionMethod is how the new invoice is collected. A merchant invoice
+// charged automatically is charged to a saved card without the customer
+// present: in a card currency, in whole minor units, and with no recurring
+// line, whose subscription starts with the customer present.
+func collectionMethod(in CreateInput, quote *Quote) (billing.InvoiceCollectionMethod, error) {
+	switch {
+	case in.Origin == billing.InvoiceOriginCheckout:
+		return billing.CollectChargeAutomatically, nil
+	case in.CollectionMethod == "" || in.CollectionMethod == billing.CollectSendInvoice:
+		return billing.CollectSendInvoice, nil
+	case in.CollectionMethod != billing.CollectChargeAutomatically || in.Origin != billing.InvoiceOriginMerchant:
+		return "", apperr.Invalidf("collection_method must be send_invoice or charge_automatically").WithParam("collection_method")
+	}
+	if InMerchantUnit(quote.Currency) || moneyutil.RequireFiatCurrency(quote.Currency) != nil {
+		return "", apperr.Invalidf("an invoice charged automatically is in a card currency").WithParam("collection_method")
+	}
+	if _, err := moneyutil.NativeToRailMinorExact(quote.Currency, quote.Total); err != nil {
+		return "", apperr.Invalidf("an invoice charged automatically totals whole minor units").WithParam("collection_method")
+	}
+	for _, l := range quote.Lines {
+		if l.Price != nil && l.Price.IsRecurring() {
+			return "", apperr.Invalidf("an invoice charged automatically sells no recurring price: a subscription starts with the customer present").WithParam("collection_method")
+		}
+	}
+	return billing.CollectChargeAutomatically, nil
 }
 
 // Get reads an invoice of the context's merchant.
@@ -292,20 +331,9 @@ func (s *Service) attachLines(ctx context.Context, q *gen.Queries, merchantID uu
 	for _, l := range lines {
 		byInvoice[l.InvoiceID] = append(byInvoice[l.InvoiceID], l)
 	}
-	bills, err := q.ListProviderBillsForInvoices(ctx, gen.ListProviderBillsForInvoicesParams{MerchantID: merchantID, InvoiceIds: ids})
-	if err != nil {
-		return nil, err
-	}
-	billsByInvoice := map[uuid.UUID][]billing.InvoiceProviderBill{}
-	for _, bill := range bills {
-		billsByInvoice[bill.InvoiceID] = append(billsByInvoice[bill.InvoiceID], billing.InvoiceProviderBill{
-			PSPID: billing.PSPID(bill.PspID), Kind: bill.SourceKind, Reference: bill.ProviderReference,
-			SettlementSource: bill.SettlementSource, NonCashAmount: bill.NonCashAmount, SettledAt: bill.SettledAt,
-		})
-	}
 	out := make([]*Invoice, len(rows))
 	for i, r := range rows {
-		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs, ProviderBills: billsByInvoice[r.ID]}
+		out[i] = &Invoice{BillingInvoice: r, Lines: byInvoice[r.ID], PriceReferences: refs}
 	}
 	return out, nil
 }
@@ -359,10 +387,13 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 			return errors.Join(err, ErrNotVoidable)
 		}
 		if invoice.AwaitsCustomer() {
-			awaiting = invoice.AttemptID
+			awaiting = invoice.OperationID
 		}
-		if invoice.AttemptID != nil {
-			if _, err := q.SetCollectionAttemptStatus(ctx, gen.SetCollectionAttemptStatusParams{MerchantID: invoice.MerchantID, ID: *invoice.AttemptID, Status: "canceled", Now: now}); err != nil {
+		// A page or wallet waiting on the customer closes with the bill; a
+		// challenged card payment is closed by its verifier (Abandon).
+		if invoice.OperationID != nil {
+			reason := "the invoice was voided"
+			if _, err := q.CloseCollection(ctx, gen.CloseCollectionParams{MerchantID: invoice.MerchantID, ID: *invoice.OperationID, Status: models.OperationExpired, Reason: &reason, Now: now}); err != nil {
 				return err
 			}
 		}
@@ -371,7 +402,7 @@ func (s *Service) VoidMerchantInvoice(ctx context.Context, id uuid.UUID) (*Invoi
 		if err := s.event(ctx, q, &invoice.BillingInvoice, "invoice.voided", now, billing.InvoiceHostEvent{}); err != nil {
 			return err
 		}
-		return notificationinbox.WithdrawInvoice(ctx, d, before)
+		return notificationinbox.ResolveInvoice(ctx, d, before)
 	})
 	if err != nil {
 		return nil, err
@@ -396,7 +427,7 @@ func invoiceEvent(ctx context.Context, q *gen.Queries, invoice *gen.BillingInvoi
 }
 
 // ExpiryMerchants lists merchants after the cursor with an open checkout
-// session, or an invoice's collection attempt waiting on its customer, past
+// session, or an invoice's collection waiting on its customer, past
 // its expiry.
 func ExpiryMerchants(ctx context.Context, database *db.DB, now time.Time, after uuid.UUID, limit int32) ([]uuid.UUID, error) {
 	return database.GenDirectory().ListCheckoutExpiryMerchants(ctx, gen.ListCheckoutExpiryMerchantsParams{Now: now, AfterMerchantID: after, MerchantLimit: limit})

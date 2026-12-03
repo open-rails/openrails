@@ -5,19 +5,16 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	billingidentity "github.com/open-rails/openrails/internal/billingidentity"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/modules/money"
 )
 
-// serviceCustomer converts a typed wire customer id to the engine's customer
-// identity; the zero id is nil (absent).
-func serviceCustomer(id billing.CustomerID) *billingidentity.CustomerID {
+// serviceCustomer is id, or nil when it is zero (absent).
+func serviceCustomer(id billing.CustomerID) *billing.CustomerID {
 	if id.IsZero() {
 		return nil
 	}
-	customer := billingidentity.CustomerID(id)
-	return &customer
+	return &id
 }
 
 // customerIDParam reads a plain-UUID customer id from a path or query value;

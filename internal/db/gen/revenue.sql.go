@@ -76,26 +76,6 @@ func (q *Queries) EndSubscriptionLines(ctx context.Context, arg EndSubscriptionL
 	return err
 }
 
-const getInvoiceNonCashSettlement = `-- name: GetInvoiceNonCashSettlement :one
-SELECT COALESCE((SELECT b.non_cash_amount FROM billing.provider_bills b
-    WHERE b.merchant_id = $1::uuid AND b.invoice_id = $2::uuid AND b.settled_at IS NOT NULL
-    ORDER BY b.settled_at, b.created_at LIMIT 1), 0)::bigint AS non_cash_amount
-`
-
-type GetInvoiceNonCashSettlementParams struct {
-	MerchantID uuid.UUID
-	InvoiceID  uuid.UUID
-}
-
-// What the first settled provider bill of an invoice says was settled without
-// gateway money; 0 for an invoice no provider bill settled.
-func (q *Queries) GetInvoiceNonCashSettlement(ctx context.Context, arg GetInvoiceNonCashSettlementParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getInvoiceNonCashSettlement, arg.MerchantID, arg.InvoiceID)
-	var non_cash_amount int64
-	err := row.Scan(&non_cash_amount)
-	return non_cash_amount, err
-}
-
 const getPurchaseAccessByPayment = `-- name: GetPurchaseAccessByPayment :one
 SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note, provisional FROM billing.product_access
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid

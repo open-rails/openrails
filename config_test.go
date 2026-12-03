@@ -5,23 +5,24 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 	"testing/fstest"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/google/uuid"
 	vaultapi "github.com/hashicorp/vault/api"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/message"
+	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
-	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/mirror"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 const (
@@ -34,19 +35,9 @@ func TestConfigValuesAreTheEngines(t *testing.T) {
 	for public, engine := range map[string]string{
 		string(billing.EnvironmentLive): config.EnvironmentLive, string(billing.EnvironmentTest): config.EnvironmentTest, string(billing.EnvironmentSandbox): config.EnvironmentSandbox,
 		string(billing.EnvironmentMainnet): config.EnvironmentMainnet, string(billing.EnvironmentDevnet): config.EnvironmentDevnet, string(billing.EnvironmentTestnet): config.EnvironmentTestnet,
-		QueueBilling: riverjobs.QueueBilling, QueuePSPImport: riverjobs.QueuePSPImport,
 	} {
 		if public != engine {
 			t.Errorf("%q is %q in the engine", public, engine)
-		}
-	}
-}
-
-// Every read the route catalog caches has a remote policy, the widest.
-func TestCatalogReadsHavePolicies(t *testing.T) {
-	for _, r := range httproutes.Catalog() {
-		if _, ok := readPolicies[overHTTP][r.Cache]; r.Cache != "" && !ok {
-			t.Errorf("%s %s caches %q, which has no policy", r.Method, r.Path, r.Cache)
 		}
 	}
 }
@@ -59,30 +50,24 @@ type stub struct {
 
 type clickHouseStub struct{ driver.Conn }
 
-type emailCapture struct{ sent *Email }
+type emailCapture struct{}
 
-func (c emailCapture) Send(_ context.Context, m Email) error { *c.sent = m; return nil }
-func (emailCapture) CheckHealth(context.Context) error       { return nil }
+func (emailCapture) Send(context.Context, message.Message) error { return nil }
+func (emailCapture) CheckHealth(context.Context) error           { return nil }
 
 // Every Deps field reaches the engine, and the host's hooks see every field
 // the engine hands them.
 func TestEngineDepsCopiesEveryField(t *testing.T) {
 	redisClient := redis.NewClient(&redis.Options{})
 	defer redisClient.Close()
-	var sent Email
-	var recipient NotificationRecipient
+	merchant := billing.MerchantID(uuid.New())
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, MerchantGroups: stub{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
-		Email: emailCapture{&sent}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
-		MessageRenderer: func(context.Context, billing.MessageData) (billing.MessageContent, bool, error) {
-			return billing.MessageContent{}, false, nil
-		},
-		Notifications: &NotificationChannel{Sink: stub{}, Recipient: func(_ context.Context, r NotificationRecipient) (string, bool, error) {
-			recipient = r
-			return "account", true, nil
-		}},
-		CheckoutAssets:  fstest.MapFS{"index.html": {}},
-		StripeTransport: http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
+		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
+		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
+		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator-1"}},
+		CheckoutAssets:          fstest.MapFS{"index.html": {}},
+		StripeTransport:         http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
 		Clock: clockwork.NewFakeClock(),
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",
 			CCBillDataLinkURL: "http://127.0.0.1:4", CCBillWebhookSources: []string{"127.0.0.1/32"}},
@@ -96,23 +81,13 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 			t.Errorf("engineDeps leaves %s zero", field)
 		}
 	}
-	var m config.Email
-	mirror.Fill(&m)
-	if err := out.EmailSender.Send(t.Context(), m); err != nil {
-		t.Fatal(err)
+	if c := out.Notifications.Channel(merchant); c == nil || c.Publisher == nil || !c.Addresses("https://accounts.example") {
+		t.Errorf("the host's channel reaches the engine as %+v", c)
 	}
-	for _, field := range mirror.Zero(sent, rootPkg) {
-		t.Errorf("the host's EmailSender gets %s zero", field)
+	if c := out.DeploymentNotifications; c == nil || c.Publisher == nil || !slices.Equal(c.Operators, []string{"operator-1"}) {
+		t.Errorf("the deployment's channel reaches the engine as %+v", c)
 	}
-	var r config.NotificationRecipient
-	mirror.Fill(&r)
-	if _, _, err := out.Notifications.Recipient(t.Context(), r); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range mirror.Zero(recipient, rootPkg) {
-		t.Errorf("the host's Recipient gets %s zero", field)
-	}
-	if none := engineDeps(Deps{}); none.EmailSender != nil || none.Notifications != nil {
+	if none := engineDeps(Deps{}); none.Email != nil || none.Notifications != nil || none.DeploymentNotifications != nil {
 		t.Error("an unset hook must stay nil")
 	}
 }

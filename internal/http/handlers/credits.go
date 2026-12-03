@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/open-rails/openrails/billing"
@@ -53,31 +52,6 @@ func billingService(r *httprequest.Request) (*billingservice.Service, bool) {
 	return svc, true
 }
 
-// writeMoneyError answers a credit, admission or usage refusal with its
-// registered code.
-func writeMoneyError(r *httprequest.Request, err error, internalMessage string) {
-	setRetryAfter(r, err)
-	if out := moneyRefusal(err); out != nil {
-		r.APIError(out)
-		return
-	}
-	writeRefusal(r, err, internalMessage)
-}
-
-// moneyRefusal is the answer to a money refusal, nil for an unclassified
-// error.
-func moneyRefusal(err error) *api.APIError {
-	switch {
-	case errors.Is(err, billingservice.ErrIdempotencyKeyReused):
-		return api.Coded(billing.CodeIdempotencyKeyReused, err.Error())
-	case errors.Is(err, billing.ErrInsufficientCredits):
-		return api.Coded(billing.CodeInsufficientCredits, err.Error())
-	case errors.Is(err, billingservice.ErrCreditGrantNotFound):
-		return api.Coded(billing.CodeCreditGrantNotFound, err.Error())
-	}
-	return refusalOf(err)
-}
-
 // CreateCreditGrants grants prepaid credit across customers, all or none.
 // It answers 201, or 200 when every grant replayed one already made.
 func CreateCreditGrants(r *httprequest.Request) {
@@ -85,21 +59,13 @@ func CreateCreditGrants(r *httprequest.Request) {
 	if !r.BindJSON(&params) {
 		return
 	}
-	if !batchItems(r, len(params.Items), billing.MaxBatchItems) {
-		return
-	}
-	for _, item := range params.Items {
-		if !item.CustomerID.IsZero() && !requireServiceCustomerScope(r, item.CustomerID) {
-			return
-		}
-	}
 	svc, ok := billingService(r)
 	if !ok {
 		return
 	}
 	grants, err := svc.CreateCreditGrants(r.Request.Context(), params.Items)
 	if err != nil {
-		writeMoneyError(r, err, "credit grant failed")
+		writeRefusal(r, err, "credit grant failed")
 		return
 	}
 	status := http.StatusOK
@@ -138,7 +104,7 @@ func ListCreditGrants(r *httprequest.Request) {
 	}
 	page, err := svc.ListCreditGrants(r.Request.Context(), params)
 	if err != nil {
-		writeMoneyError(r, err, "credit grant list failed")
+		writeRefusal(r, err, "credit grant list failed")
 		return
 	}
 	r.SuccessJSON(page)
@@ -165,7 +131,7 @@ func GetCreditGrant(r *httprequest.Request) {
 	}
 	grant, err := svc.GetCreditGrant(r.Request.Context(), id)
 	if err != nil {
-		writeMoneyError(r, err, "credit grant read failed")
+		writeRefusal(r, err, "credit grant read failed")
 		return
 	}
 	r.SuccessJSON(grant)
@@ -200,7 +166,7 @@ func listBalanceTransactions(r *httprequest.Request, customer billing.CustomerID
 	}
 	page, err := svc.ListBalanceTransactions(r.Request.Context(), customer, params)
 	if err != nil {
-		writeMoneyError(r, err, "balance transaction list failed")
+		writeRefusal(r, err, "balance transaction list failed")
 		return
 	}
 	r.SuccessJSON(page)
@@ -226,7 +192,7 @@ func getBalance(r *httprequest.Request, customer billing.CustomerID) {
 	}
 	balance, err := svc.GetBalance(r.Request.Context(), customer, string(q.Currency))
 	if err != nil {
-		writeMoneyError(r, err, "balance read failed")
+		writeRefusal(r, err, "balance read failed")
 		return
 	}
 	r.SuccessJSON(balance)

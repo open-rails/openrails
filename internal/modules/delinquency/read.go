@@ -150,7 +150,7 @@ func loadInvoices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, key
 	}
 	a := account{Key: key}
 	for _, r := range rows {
-		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt.UTC(), Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt.UTC()})
+		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt, Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt})
 	}
 	return a, nil
 }
@@ -192,7 +192,7 @@ func loadAllWithTier(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, 
 			out = append(out, &account{Key: key})
 		}
 		a := out[len(out)-1]
-		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt.UTC(), Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt.UTC()})
+		a.open = append(a.open, Invoice{ID: r.ID, DueAt: r.DueAt, Due: r.Due, Open: r.Status == string(billing.InvoiceOpen), CreatedAt: r.CreatedAt})
 	}
 	return withPolicies(ctx, q, merchantID, s, out, tierOf)
 }

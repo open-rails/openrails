@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -40,9 +41,9 @@ type breakerMember struct {
 // OpenRails renews, with a kept NMI card: n active customers.
 func engineMembers(t *testing.T, a *authorityWorld, journal *nmiJournal, n int) []breakerMember {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "breaker-membership", DisplayName: "Membership"})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "breaker-membership", DisplayName: "Membership"})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "breaker-day", Currency: "USD", Kind: "fixed",
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "breaker-day", Currency: "USD", Kind: "fixed",
 		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 	require.NoError(t, err)
 	members := make([]breakerMember, n)
@@ -85,7 +86,7 @@ func breakerCall(ctx context.Context, a *authorityWorld, method, path, credentia
 
 // cancelOwn is m's own cancel of its membership.
 func cancelOwn(ctx context.Context, a *authorityWorld, m breakerMember) (int, string, []byte, error) {
-	return breakerCall(ctx, a, http.MethodPost, "/v1/me/subscriptions/"+m.sub.String()+"/cancel", m.token, map[string]any{"reason": "The price went up"})
+	return breakerCall(ctx, a, http.MethodPost, "/v1/me/subscriptions/"+m.sub.String()+"/cancel", m.token, map[string]any{})
 }
 
 // requireTripped asserts the breaker's refusal: 429 rate_limit_exceeded, and
@@ -99,73 +100,90 @@ func requireTripped(t *testing.T, status int, retryAfter string, raw []byte) {
 
 func statusOf(t *testing.T, client *openrails.Client, id billing.SubscriptionID) billing.SubscriptionStatus {
 	t.Helper()
-	sub, err := client.GetSubscription(t.Context(), id)
+	sub, err := client.Subscriptions().Get(t.Context(), id)
 	require.NoError(t, err)
 	return sub.Status
 }
 
-// trips are the breaker findings at client's merchant: one per tripped
-// scope, the cause its held work waits on.
-func trips(t *testing.T, client *openrails.Client) []billing.Finding {
+// trips are the breaker incidents open at client's merchant: one per tripped
+// class, what its held work waits on.
+func trips(t *testing.T, client *openrails.Client) []billing.Incident {
 	t.Helper()
-	page, err := client.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.breaker"})
+	return incidentsOf(t, client, incidents.HoldBreaker, "", "")
+}
+
+// deploymentTrips are the deployment's open breaker incidents, which client
+// reads with root.
+func deploymentTrips(t *testing.T, client *openrails.Client) []billing.Incident {
+	t.Helper()
+	page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), client, "ListIncidents", billing.IncidentListParams{Scope: billing.IncidentScopeDeployment,
+		Type: incidents.HoldBreaker, PageRequest: billing.PageRequest{Limit: 100}})
 	require.NoError(t, err)
 	return page.Items
 }
 
-// tripCause is the cause a trip holds work on.
-func tripCause(hold billing.DestructiveHold) string {
-	switch hold.Scope {
-	case "deployment":
-		return "breaker:deployment"
-	case "erasure":
-		return "breaker:erasure:" + hold.MerchantID.UUID().String()
-	}
-	return "breaker:merchant:" + hold.MerchantID.UUID().String()
+// onlyTrip is the one breaker trip open at client's merchant.
+func onlyTrip(t *testing.T, client *openrails.Client) billing.Incident {
+	t.Helper()
+	found := trips(t, client)
+	require.Len(t, found, 1)
+	return found[0]
 }
 
-// onlyTrip is the one trip recorded at client's merchant.
-func onlyTrip(t *testing.T, client *openrails.Client) billing.DestructiveHold {
+// onlyDeploymentTrip is the deployment's one open breaker trip.
+func onlyDeploymentTrip(t *testing.T, client *openrails.Client) billing.Incident {
 	t.Helper()
-	holds, err := client.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+	found := deploymentTrips(t, client)
+	require.Len(t, found, 1)
+	return found[0]
+}
+
+// trippedAt is when the trip opened, on the breaker's clock.
+func trippedAt(t *testing.T, trip billing.Incident) time.Time {
+	t.Helper()
+	raw, ok := trip.Evidence["tripped_at"].(string)
+	require.True(t, ok, "the trip records when it tripped: %v", trip.Evidence)
+	at, err := time.Parse(time.RFC3339Nano, raw)
 	require.NoError(t, err)
-	require.Len(t, holds.Items, 1)
-	return holds.Items[0]
+	return at
 }
 
-func listHold(t *testing.T, client *openrails.Client, id billing.DestructiveHoldID) billing.DestructiveHold {
+// requireTrip asserts the quota trip's evidence states.
+func requireTrip(t *testing.T, trip billing.Incident, scope, window string, observed, limit int64) {
 	t.Helper()
-	holds, err := client.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{id}})
+	require.Equal(t, incidents.HoldBreaker, trip.Type)
+	require.Equal(t, scope, trip.Evidence["scope"])
+	require.Equal(t, window, trip.Evidence["window"])
+	require.EqualValues(t, observed, trip.Evidence["observed"])
+	require.EqualValues(t, limit, trip.Evidence["limit"])
+}
+
+// resolveHoldPath is the route that resolves a hold's incident.
+func resolveHoldPath(id billing.IncidentID) string {
+	return "/v1/merchant/incidents/" + id.String() + "/resolve"
+}
+
+// incidentEvents counts client's host events of eventType about incident.
+func incidentEvents(t *testing.T, client *openrails.Client, eventType billing.HostEventType, incident billing.IncidentID) int {
+	t.Helper()
+	events, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(eventType)}, Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, holds.Items, 1)
-	return holds.Items[0]
-}
-
-// tripFinding is hold's finding.
-func tripFinding(t *testing.T, client *openrails.Client, hold billing.DestructiveHold) billing.Finding {
-	t.Helper()
-	for _, f := range trips(t, client) {
-		if f.CauseKey == tripCause(hold) {
-			return f
+	n := 0
+	for _, e := range events.Events {
+		if strings.Contains(string(e.Data), incident.String()) {
+			n++
 		}
 	}
-	t.Fatalf("no finding of trip %s", hold.ID)
-	return billing.Finding{}
+	return n
 }
 
-func holdEvents(t *testing.T, client *openrails.Client, eventType billing.HostEventType) int {
-	t.Helper()
-	events, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{string(eventType)}, Limit: 100})
-	require.NoError(t, err)
-	return len(events.Events)
-}
-
-// holdAlerts counts the operator alerts queued for hold.
-func holdAlerts(t *testing.T, w *world, hold billing.DestructiveHoldID) int {
+// incidentNotices counts the notice jobs queued that tell of incident while
+// open: one per episode, and one more each time it grows graver.
+func incidentNotices(t *testing.T, w *world, incident billing.IncidentID) int {
 	t.Helper()
 	var n int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
-		" WHERE kind = 'openrails.operator_alert' AND args->'hold'->>'id' = $1", hold.UUID().String()).Scan(&n))
+		" WHERE kind = $1 AND args->>'incident_id' = $2 AND args->>'state' = 'open'", incidents.NoticeKind, incident.UUID().String()).Scan(&n))
 	return n
 }
 
@@ -177,13 +195,13 @@ func withGamma(w *world) {
 // accessGrants are n product-access windows at client's merchant.
 func accessGrants(t *testing.T, client *openrails.Client, n int, key string) []billing.ProductAccessGrant {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
 	require.NoError(t, err)
 	items := make([]billing.CreateProductAccessParams, n)
 	for i := range items {
 		items[i] = billing.CreateProductAccessParams{CustomerID: billing.CustomerID(uuid.New()), ProductID: product.ID}
 	}
-	grants, err := client.CreateProductAccess(t.Context(), "breaker-"+key, items)
+	grants, err := client.Access().Grant(t.Context(), "breaker-"+key, items)
 	require.NoError(t, err)
 	require.Len(t, grants, n)
 	return grants
@@ -191,14 +209,14 @@ func accessGrants(t *testing.T, client *openrails.Client, n int, key string) []b
 
 func accessOf(t *testing.T, client *openrails.Client, id billing.ProductAccessID) billing.ProductAccessGrant {
 	t.Helper()
-	page, err := client.ListProductAccess(t.Context(), billing.ProductAccessListParams{IDs: []billing.ProductAccessID{id}})
+	page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), client, "ListProductAccess", billing.ProductAccessListParams{IDs: []billing.ProductAccessID{id}})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	return page.Items[0]
 }
 
 func revokeAccess(ctx context.Context, client *openrails.Client, grant billing.ProductAccessGrant) error {
-	return client.RevokeProductAccess(ctx, grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
+	return client.Access().Revoke(ctx, grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"})
 }
 
 // configManager is a person holding alpha's configuration authority alone.
@@ -232,27 +250,22 @@ func TestDestructiveBreaker(t *testing.T) {
 			requireTripped(t, status, retry, raw)
 		}
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, members[3].sub), "a refused cancel changes nothing")
-		hold := onlyTrip(t, a.alpha)
-		require.Equal(t, "merchant", hold.Scope)
-		require.Equal(t, "cancel_subscription", hold.Action)
-		require.Equal(t, "hour", hold.Window)
-		require.EqualValues(t, 3, hold.Observed)
-		require.EqualValues(t, 1, hold.Requested)
-		require.EqualValues(t, 3, hold.Ceiling)
-		require.Nil(t, hold.ClearedAt)
-		trigger, target, clearedBy := holdEvidence(t, a, hold)
+		trip := onlyTrip(t, a.alpha)
+		requireTrip(t, trip, "merchant", "hour", 3, 3)
+		require.Equal(t, "actions", trip.Subject)
+		require.Equal(t, "cancel_subscription", trip.Evidence["kind"])
+		require.EqualValues(t, 1, trip.Evidence["requested"])
+		require.NotNil(t, trip.ExpiresAt)
+		require.True(t, trippedAt(t, trip).Add(24*time.Hour).Equal(*trip.ExpiresAt), "it ends a day after the trip")
+		trigger, target, resolvedBy := holdEvidence(t, a.alpha, trip)
 		require.Equal(t, members[3].user.ID, trigger.ID, "the trip names the customer whose cancel opened it")
 		require.Equal(t, members[3].sub.UUID().String(), target)
-		require.Nil(t, clearedBy)
-		found := trips(t, a.alpha)
-		require.Len(t, found, 1, "one finding per trip, however many refusals")
-		require.Equal(t, "critical", found[0].Severity)
-		require.Equal(t, billing.FindingStatus("requires_review"), found[0].Status)
-		require.Equal(t, 1, holdEvents(t, a.alpha, billing.HostEventDestructiveHoldOpened))
-		require.Equal(t, 1, holdAlerts(t, a.world, hold.ID), "staff hear of the trip once")
-		holds, err := a.beta.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Empty(t, holds.Items, "another merchant's breaker is its own")
+		require.Nil(t, resolvedBy)
+		require.Equal(t, "critical", trip.Severity)
+		require.True(t, trip.NeedsPerson)
+		require.Equal(t, 1, incidentEvents(t, a.alpha, billing.HostEventIncidentOpened, trip.ID))
+		require.Equal(t, 1, incidentNotices(t, a.world, trip.ID), "staff are told of the trip once")
+		require.Empty(t, trips(t, a.beta), "another merchant's breaker is its own")
 	})
 
 	t.Run("OR-J34-S46/a-burst-spread-over-merchants-trips-the-deployment-and-refuses-every-merchant", func(t *testing.T) {
@@ -275,32 +288,31 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NoError(t, revokeAccess(t.Context(), gamma, gammas[0]))
 
 		// Gamma's second is the deployment's seventh: refused, and the
-		// deployment trips where it opened.
+		// deployment trips: the deployment's incident, no merchant's.
 		requireCode(t, revokeAccess(t.Context(), gamma, gammas[1]), billing.CodeRateLimitExceeded)
-		hold := onlyTrip(t, gamma)
-		require.Equal(t, "deployment", hold.Scope)
-		require.Equal(t, gamma.MerchantID(), hold.MerchantID)
-		require.Equal(t, "hour", hold.Window)
-		require.EqualValues(t, 6, hold.Observed)
-		require.EqualValues(t, 6, hold.Ceiling, "twice the largest merchant's quota")
-		require.Len(t, trips(t, gamma), 1)
+		trip := onlyDeploymentTrip(t, gamma)
+		requireTrip(t, trip, "deployment", "hour", 6, 6)
+		require.True(t, trip.Deployment)
+		for _, client := range []*openrails.Client{w.alpha, w.beta, gamma} {
+			require.Empty(t, trips(t, client), "no merchant's incident")
+		}
 
 		// Beta, under its own quota, is refused too, and opens no trip of
-		// its own: it lists the deployment's.
+		// its own: the deployment's holds it.
 		requireCode(t, revokeAccess(t.Context(), w.beta, betas[2]), billing.CodeRateLimitExceeded)
 		require.Nil(t, accessOf(t, w.beta, betas[2].ID).RevokedAt)
-		require.Equal(t, hold.ID, onlyTrip(t, w.beta).ID)
+		require.Equal(t, trip.ID, onlyDeploymentTrip(t, w.beta).ID)
 		require.Empty(t, trips(t, w.beta))
 	})
 
-	t.Run("OR-J34-S47/while-tripped-new-actions-are-refused-and-queued-provider-writes-wait", func(t *testing.T) {
+	t.Run("OR-J34-S47/while-tripped-new-actions-are-refused-and-queued-provider-writes-wait-on-the-trip", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		bob := customerOf(a.bob)
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, func(book *billing.DeclaredBilling) {
 			nmiMember(t, p, book, book.Subscriptions[0].Price, bob, "bob-nmi-membership")
 		})
 		schedule := *sub.RailSubscriptionID
-		bobs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: bob})
+		bobs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: bob})
 		require.NoError(t, err)
 		require.Len(t, bobs.Items, 1)
 		// A one-off purchase of hers is staff's to refund.
@@ -309,42 +321,44 @@ func TestDestructiveBreaker(t *testing.T) {
 		require.NotNil(t, sale.Payment.PaymentID)
 		// Alice's own cancel queues NMI's delete for the safety margin before
 		// her period ends.
-		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop renewing"})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
 
 		// Days on, staff trip the merchant's breaker minutes before it is due.
-		advanceTo(a.world, deleteAt.Add(-10*time.Minute))
+		a.clock.advanceTo(deleteAt.Add(-10 * time.Minute))
 		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(2) })
 		grants := destructiveAccesses(t, a, 3, "tripping-access")
 		for _, g := range grants[:2] {
 			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
 		}
 		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
-		hold := onlyTrip(t, a.alpha)
-		require.Equal(t, "merchant", hold.Scope)
+		trip := onlyTrip(t, a.alpha)
+		require.Equal(t, "merchant", trip.Evidence["scope"])
 
 		// While tripped a customer's own cancel is refused, and so is a staff
 		// refund, before anything reaches NMI.
-		code, retry, raw, err := breakerCall(t.Context(), a, http.MethodPost, "/v1/me/subscriptions/"+bobs.Items[0].ID.String()+"/cancel", a.bobToken, map[string]any{"reason": "Stop renewing"})
+		code, retry, raw, err := breakerCall(t.Context(), a, http.MethodPost, "/v1/me/subscriptions/"+bobs.Items[0].ID.String()+"/cancel", a.bobToken, map[string]any{})
 		require.NoError(t, err)
 		requireTripped(t, code, retry, raw)
 		require.Equal(t, billing.SubscriptionActive, statusOf(t, a.alpha, bobs.Items[0].ID))
-		_, err = a.alphaRemote.RefundPayment(t.Context(), "tripped-refund", *sale.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
+		_, err = a.alphaRemote.Payments().Refund(t.Context(), "tripped-refund", *sale.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Customer asked"})
 		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status)
 		p.money(t, 3, 2500)
 
-		// Alice's delete comes due while tripped: it waits on the trip.
+		// Alice's delete comes due while tripped: it waits on the trip's
+		// incident.
 		fleet := quietFleet(t, a.world)
-		advanceTo(a.world, deleteAt.Add(time.Minute))
-		require.Eventually(t, func() bool {
+		a.clock.advanceTo(deleteAt.Add(time.Minute))
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			held := nmiDeletes(t, a.world)
-			return allBlocked(t, a.world, "nmi_delete_subscription", 1, tripCause(hold)) && strings.Contains(*held[0].Reason, "quota")
+			return heldOn(t, a.world, "nmi_delete_subscription", 1) == trip.ID && strings.Contains(*held[0].Reason, trip.ID.String())
 		}, 20*time.Second, 100*time.Millisecond, "the trip holds the queued delete")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
+		require.Equal(t, json.Number("1"), incidentByID(t, a.alpha, trip.ID).Evidence["operations"], "the trip counts what it holds")
 
 		// The hour rolls back under quota, but the trip holds its day: nothing
 		// tries the delete again.
@@ -352,20 +366,71 @@ func TestDestructiveBreaker(t *testing.T) {
 		a.clock.Advance(time.Hour)
 		wakeJobs(t, fleet, "openrails.provider_operation")
 		settleOperations(t, fleet)
-		require.Equal(t, parked, nmiDeletes(t, a.world), "the trip still holds the delete, untried")
+		same(t, parked, nmiDeletes(t, a.world), "the trip still holds the delete, untried")
 		require.True(t, p.core.ScheduleLive(schedule))
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
 
-		// A day after the trip the recheck of its cause ends it, and the
-		// delete runs once.
-		advanceTo(a.world, hold.OpenedAt.Add(24*time.Hour))
-		runRegistered(t, fleet, "openrails.block_recheck", 1)
-		require.Eventually(t, func() bool {
+		// A day after the trip the recheck ends it, and the delete runs once.
+		a.clock.advanceTo(*trip.ExpiresAt)
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
+		eventually(t, func() bool {
 			return !p.core.ScheduleLive(schedule)
 		}, 20*time.Second, 100*time.Millisecond, "the held delete runs once the trip ends")
 		require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
-		require.NotNil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).State)
 		p.money(t, 3, 2500)
+	})
+
+	t.Run("OR-J34-S58/a-held-write-whose-window-ends-while-tripped-expires-and-never-runs", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
+		schedule := *sub.RailSubscriptionID
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		deleteAt := sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin)
+		// Its window ends half an hour after it is due.
+		window := deleteAt.Add(30 * time.Minute)
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" SET expires_at = $2 WHERE merchant_id = $1 AND intent_type = 'nmi_delete_subscription'",
+			a.alpha.MerchantID().UUID(), window)
+		require.NoError(t, err)
+
+		// Staff trip the breaker before it is due; it comes due and waits on
+		// the trip.
+		a.clock.advanceTo(deleteAt.Add(-10 * time.Minute))
+		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(2) })
+		grants := destructiveAccesses(t, a, 3, "expiring-access")
+		for _, g := range grants[:2] {
+			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
+		}
+		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
+		trip := onlyTrip(t, a.alpha)
+		fleet := quietFleet(t, a.world)
+		a.clock.advanceTo(deleteAt.Add(time.Minute))
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return heldOn(t, a.world, "nmi_delete_subscription", 1) == trip.ID
+		}, 20*time.Second, 100*time.Millisecond, "the trip holds the delete")
+		settleOperations(t, fleet)
+
+		// Its window ends while the trip holds: it expires, waiting on nothing.
+		a.clock.advanceTo(window.Add(time.Minute))
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			ops := opsOf(t, a.world, "nmi_delete_subscription")
+			return len(ops) == 1 && ops[0].Status == "expired" && ops[0].BlockedBy == nil
+		}, 20*time.Second, 100*time.Millisecond, "the held delete expires at its window")
+		settleOperations(t, fleet)
+		require.Equal(t, json.Number("0"), incidentByID(t, a.alpha, trip.ID).Evidence["operations"], "the trip holds it no more")
+
+		// The trip ends: nothing runs.
+		a.clock.advanceTo(*trip.ExpiresAt)
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, trip.ID).State)
+		wakeJobs(t, fleet, "openrails.provider_operation")
+		settleOperations(t, fleet)
+		require.True(t, p.core.ScheduleLive(schedule), "an expired write is dropped, never run")
+		require.Zero(t, p.core.ScheduleDeletes(schedule))
+		require.Equal(t, "expired", opsOf(t, a.world, "nmi_delete_subscription")[0].Status)
 	})
 
 	t.Run("OR-J34-S48/a-trip-holds-a-day-whatever-its-windows-and-a-reset-releases-it-at-once", func(t *testing.T) {
@@ -375,85 +440,81 @@ func TestDestructiveBreaker(t *testing.T) {
 			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
 		}
 		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
-		hold := onlyTrip(t, a.alpha)
-		finding := tripFinding(t, a.alpha, hold)
-		release := hold.OpenedAt.Add(24 * time.Hour)
-		require.NotNil(t, hold.EndsAt)
-		require.True(t, release.Equal(*hold.EndsAt), "it is listed with its release, a day after the trip: %s", hold.EndsAt)
+		trip := onlyTrip(t, a.alpha)
+		release := trippedAt(t, trip).Add(24 * time.Hour)
+		require.NotNil(t, trip.ExpiresAt)
+		require.True(t, release.Equal(*trip.ExpiresAt), "it is listed with its expiry, a day after the trip: %s", trip.ExpiresAt)
 
 		// Its hour rolls back under quota, then its day all but a minute: it
 		// still holds, and refuses the revoke.
-		for _, at := range []time.Time{hold.OpenedAt.Add(61 * time.Minute), release.Add(-time.Minute)} {
-			advanceTo(a.world, at)
+		for _, at := range []time.Time{trippedAt(t, trip).Add(61 * time.Minute), release.Add(-time.Minute)} {
+			a.clock.advanceTo(at)
 			requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
 			require.Nil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
-			require.Nil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
+			require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).State)
 		}
 
 		// A day after the trip the next action is admitted, and the trip ends
-		// at its release with no person.
-		advanceTo(a.world, release)
+		// at its expiry with no person.
+		a.clock.advanceTo(release)
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]))
 		require.NotNil(t, destructiveAccess(t, a, grants[2].ID).RevokedAt)
-		ended := listHold(t, a.alpha, hold.ID)
-		require.NotNil(t, ended.ClearedAt)
-		require.True(t, release.Equal(*ended.ClearedAt), "it ended at its release: %s", ended.ClearedAt)
-		require.Nil(t, ended.EndsAt)
-		_, _, clearedBy := holdEvidence(t, a, hold)
-		require.Nil(t, clearedBy, "no person ended it")
-		resolved, err := a.alpha.GetFinding(t.Context(), finding.ID)
-		require.NoError(t, err)
-		require.NotNil(t, resolved.ResolvedAt)
-		require.Equal(t, billing.FindingStatus("auto_fixed"), resolved.Status)
-		require.Equal(t, "enforced", *resolved.Resolution, "OpenRails ended it")
-		require.Equal(t, 1, holdEvents(t, a.alpha, billing.HostEventDestructiveHoldCleared))
+		ended := incidentByID(t, a.alpha, trip.ID)
+		require.Equal(t, billing.IncidentResolved, ended.State)
+		require.True(t, release.Equal(*ended.ResolvedAt), "it ended at its expiry: %s", ended.ResolvedAt)
+		require.Nil(t, ended.ResolvedBy, "OpenRails ended it")
+		require.Equal(t, 1, incidentEvents(t, a.alpha, billing.HostEventIncidentResolved, trip.ID))
 		requireTypedHostFacts(t, eventLog(t, a.alpha))
 
 		// An ended trip has nothing to reset.
-		clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
-		status, raw := a.request(t, "POST", clear, a.aliceToken, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+		status, raw := a.request(t, "POST", resolveHoldPath(trip.ID), a.aliceToken, billing.ResolveIncidentParams{Reason: "reviewed"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"resource_conflict"`)
 
 		// The hour holds the one admitted: one more fits, and the next trips
-		// again. A person's reset releases that trip at once.
+		// again, a new episode of the trip's incident. A person's reset
+		// releases it at once.
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[3]))
 		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[4]), billing.CodeRateLimitExceeded)
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 2)
-		again := holds.Items[1]
-		require.Nil(t, again.ClearedAt)
+		again := onlyTrip(t, a.alpha)
+		require.Equal(t, trip.ID, again.ID)
+		require.EqualValues(t, 2, again.Episode)
 		_, managerToken := configManager(t, a)
-		status, raw = a.request(t, "POST", "/v1/merchant/destructive-holds/"+again.ID.String()+"/clear", managerToken, billing.ClearDestructiveHoldParams{Reason: "reviewed the revocations"})
+		status, raw = a.request(t, "POST", resolveHoldPath(again.ID), managerToken, billing.ResolveIncidentParams{Reason: "reviewed the revocations"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, grants[4]))
 		require.NotNil(t, destructiveAccess(t, a, grants[4].ID).RevokedAt)
 	})
 
-	t.Run("OR-J34-S57/a-persons-reset-closes-the-trips-finding-as-theirs", func(t *testing.T) {
+	t.Run("OR-J34-S57/a-persons-reset-resolves-the-trips-incident-as-theirs", func(t *testing.T) {
 		a := newAuthorityWorld(t, merchantHourly(2))
-		grants := destructiveAccesses(t, a, 3, "reset-finding")
+		grants := destructiveAccesses(t, a, 3, "reset-incident")
 		for _, g := range grants[:2] {
 			require.NoError(t, revokeAccess(t.Context(), a.alphaRemote, g))
 		}
 		requireCode(t, revokeAccess(t.Context(), a.alphaRemote, grants[2]), billing.CodeRateLimitExceeded)
-		hold := onlyTrip(t, a.alpha)
-		finding := tripFinding(t, a.alpha, hold)
-		_, managerToken := configManager(t, a)
-		status, raw := a.request(t, "POST", "/v1/merchant/destructive-holds/"+hold.ID.String()+"/clear", managerToken, billing.ClearDestructiveHoldParams{Reason: "reviewed the revocations"})
+		trip := onlyTrip(t, a.alpha)
+		manager, managerToken := configManager(t, a)
+
+		// Dismissing a hold is refused: it is resolved, saying why.
+		status, raw := a.request(t, "POST", "/v1/merchant/incidents/"+trip.ID.String()+"/dismiss", managerToken, billing.DismissIncidentParams{Reason: "not ours"})
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_not_actionable"`)
+		status, raw = a.request(t, "POST", resolveHoldPath(trip.ID), managerToken, billing.ResolveIncidentParams{})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"invalid_param"`)
+
+		status, raw = a.request(t, "POST", resolveHoldPath(trip.ID), managerToken, billing.ResolveIncidentParams{Reason: "reviewed the revocations"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		reset, err := a.alpha.GetFinding(t.Context(), finding.ID)
-		require.NoError(t, err)
-		require.NotNil(t, reset.ResolvedAt)
-		require.Equal(t, billing.FindingStatus("fixed"), reset.Status, "a person fixed it; OpenRails repaired nothing")
-		require.Equal(t, "admin_fixed", *reset.Resolution)
-		require.NotNil(t, reset.ResolvedBy)
-		require.Equal(t, "reviewed the revocations", *reset.Notes)
+		reset := incidentByID(t, a.alpha, trip.ID)
+		require.Equal(t, billing.IncidentResolved, reset.State)
+		require.NotNil(t, reset.ResolvedBy, "a person resolved it")
+		require.Contains(t, *reset.ResolvedBy, manager.ID)
+		require.Equal(t, "reviewed the revocations", *reset.Reason)
 	})
 
 	t.Run("OR-J34-S49/only-the-right-person-resets-a-trip-and-a-reset-restarts-its-windows", func(t *testing.T) {
-		reason := billing.ClearDestructiveHoldParams{Reason: "reviewed the revocations"}
+		reason := billing.ResolveIncidentParams{Reason: "reviewed the revocations"}
 		t.Run("merchant", func(t *testing.T) {
 			a := newAuthorityWorld(t, merchantHourly(2))
 			grants := destructiveAccesses(t, a, 5, "reset-access")
@@ -467,45 +528,42 @@ func TestDestructiveBreaker(t *testing.T) {
 			}
 			status, raw := revoke(grants[2])
 			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
-			hold := onlyTrip(t, a.alpha)
-			require.Equal(t, "merchant", hold.Scope)
-			trigger, _, _ := holdEvidence(t, a, hold)
+			trip := onlyTrip(t, a.alpha)
+			require.Equal(t, "merchant", trip.Evidence["scope"])
+			trigger, _, _ := holdEvidence(t, a.alpha, trip)
 			require.Equal(t, a.alice.ID, trigger.ID)
-			clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
+			resolve := resolveHoldPath(trip.ID)
 
 			// Not by the person who tripped it, an application, or an
-			// application naming a manager as its invoker.
+			// application naming a manager as its invoker: it takes a person.
 			manager, managerToken := configManager(t, a)
 			for _, c := range []struct {
 				who, credential string
 				headers         []map[string]string
+				code            billing.ErrorCode
 			}{
-				{"the triggering person", a.aliceToken, nil},
-				{"an application", a.alphaKey.Secret, nil},
-				{"an application acting for a manager", a.alphaKey.Secret, []map[string]string{{"X-Actor-ID": manager.ID, "X-Invoker-ID": manager.ID}}},
+				{"the triggering person", a.aliceToken, nil, billing.CodePermissionRequired},
+				{"an application", a.alphaKey.Secret, nil, billing.CodePersonRequired},
+				{"an application acting for a manager", a.alphaKey.Secret, []map[string]string{{"X-Actor-ID": manager.ID, "X-Invoker-ID": manager.ID}}, billing.CodePersonRequired},
 			} {
-				status, raw := a.request(t, "POST", clear, c.credential, reason, c.headers...)
+				status, raw := a.request(t, "POST", resolve, c.credential, reason, c.headers...)
 				require.Equal(t, http.StatusForbidden, status, "%s: %s", c.who, raw)
-				require.Contains(t, string(raw), `"code":"permission_required"`, c.who)
+				require.Contains(t, string(raw), `"code":"`+string(c.code)+`"`, c.who)
 			}
 			// Nor by the host naming the person who tripped it.
 			self, err := a.alpha.ActingFor(trigger)
 			require.NoError(t, err)
-			_, err = self.ClearDestructiveHold(t.Context(), hold.ID, reason)
+			_, err = invoke[*billing.IncidentResolution](t.Context(), self, "ResolveIncident", trip.ID, reason)
 			requireCode(t, err, billing.CodePermissionRequired)
-			require.Nil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
+			require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).State)
 
 			// The merchant's configuration manager resets it.
-			finding := tripFinding(t, a.alpha, hold)
-			status, raw = a.request(t, "POST", clear, managerToken, reason)
+			status, raw = a.request(t, "POST", resolve, managerToken, reason)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			_, _, clearedBy := holdEvidence(t, a, hold)
-			require.NotNil(t, clearedBy)
-			require.Equal(t, manager.ID, clearedBy.ID)
-			resolved, err := a.alpha.GetFinding(t.Context(), finding.ID)
-			require.NoError(t, err)
-			require.NotNil(t, resolved.ResolvedAt)
-			require.Equal(t, 1, holdEvents(t, a.alpha, billing.HostEventDestructiveHoldCleared))
+			_, _, resolvedBy := holdEvidence(t, a.alpha, trip)
+			require.NotNil(t, resolvedBy)
+			require.Contains(t, *resolvedBy, manager.ID)
+			require.Equal(t, 1, incidentEvents(t, a.alpha, billing.HostEventIncidentResolved, trip.ID))
 
 			// The reset restarts the merchant's windows: two more fit the same
 			// hour, and the next trips it again.
@@ -516,9 +574,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			}
 			status, raw = revoke(grants[4])
 			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
-			holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-			require.NoError(t, err)
-			require.Len(t, holds.Items, 2)
+			require.EqualValues(t, 2, onlyTrip(t, a.alpha).Episode)
 		})
 		t.Run("deployment", func(t *testing.T) {
 			var operator iam.Role
@@ -538,27 +594,27 @@ func TestDestructiveBreaker(t *testing.T) {
 			// Alpha's first is the deployment's fifth: refused, and the
 			// deployment trips.
 			requireCode(t, revokeAccess(t.Context(), a.alpha, alphas[0]), billing.CodeRateLimitExceeded)
-			hold := onlyTrip(t, a.alpha)
-			require.Equal(t, "deployment", hold.Scope)
-			clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
+			trip := onlyDeploymentTrip(t, a.alpha)
+			require.Equal(t, "deployment", trip.Evidence["scope"])
+			resolve := resolveHoldPath(trip.ID)
 
-			// Merchant authority alone resets no deployment trip.
+			// Merchant authority alone does not reach the deployment's
+			// incident.
 			_, managerToken := configManager(t, a)
 			for _, token := range []string{managerToken, a.aliceToken} {
-				status, raw := a.request(t, "POST", clear, token, reason)
-				require.Equal(t, http.StatusForbidden, status, string(raw))
-				require.Contains(t, string(raw), `"code":"permission_required"`)
+				status, raw := a.request(t, "POST", resolve, token, reason)
+				require.Equal(t, http.StatusNotFound, status, string(raw))
 			}
-			require.Nil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
+			require.Equal(t, billing.IncidentOpen, onlyDeploymentTrip(t, a.alpha).State)
 
-			// A root operator holding the unlock does.
+			// A root operator holding the unlock resets it.
 			user := authtest.NewUser(t, a.auth)
 			authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), operator)
-			status, raw := a.request(t, "POST", clear, signIn(t, a.auth, user).AccessToken, reason)
+			status, raw := a.request(t, "POST", resolve, signIn(t, a.auth, user).AccessToken, reason)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			_, _, clearedBy := holdEvidence(t, a, hold)
-			require.NotNil(t, clearedBy)
-			require.Equal(t, user.ID, clearedBy.ID)
+			_, _, resolvedBy := holdEvidence(t, a.alpha, trip)
+			require.NotNil(t, resolvedBy)
+			require.Contains(t, *resolvedBy, user.ID)
 
 			// The reset restarts the deployment's windows: alpha's two fit
 			// beside beta's and gamma's four of the same hour.
@@ -590,18 +646,13 @@ func TestDestructiveBreaker(t *testing.T) {
 		a.clock.Advance(time.Hour + time.Minute)
 		cancel(members[4])
 		require.Empty(t, trips(t, a.alpha), "a day under its customers' quota trips nothing")
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Empty(t, holds.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldBreaker, "", billing.IncidentResolved))
 
 		// The day's quota is exactly what its customers allow.
 		status, retry, raw, err := cancelOwn(t.Context(), a, members[5])
 		require.NoError(t, err)
 		requireTripped(t, status, retry, raw)
-		hold := onlyTrip(t, a.alpha)
-		require.Equal(t, "day", hold.Window)
-		require.EqualValues(t, 5, hold.Observed)
-		require.EqualValues(t, 5, hold.Ceiling)
+		requireTrip(t, onlyTrip(t, a.alpha), "merchant", "day", 5, 5)
 	})
 
 	t.Run("OR-J34-S51/concurrent-cancels-at-the-edge-admit-exactly-what-fits", func(t *testing.T) {
@@ -639,13 +690,10 @@ func TestDestructiveBreaker(t *testing.T) {
 			}
 		}
 		require.Equal(t, 3, canceled, "exactly the admitted cancels took effect")
-		hold := onlyTrip(t, a.alpha)
-		require.EqualValues(t, 3, hold.Observed)
-		require.EqualValues(t, 3, hold.Ceiling)
-		require.Len(t, trips(t, a.alpha), 1)
+		requireTrip(t, onlyTrip(t, a.alpha), "merchant", "hour", 3, 3)
 	})
 
-	t.Run("OR-J34-S52/every-merchant-lists-the-deployments-open-trip-and-when-it-ends", func(t *testing.T) {
+	t.Run("OR-J34-S52/the-deployments-trip-is-the-deployments-incident-and-root-resets-it-from-any-merchant", func(t *testing.T) {
 		// Two an hour per merchant, four for the deployment.
 		w := newWorld(t, withGamma, func(w *world) {
 			w.limits = func(l *destructive.Limits) { l.Merchant.Hour, l.Deployment.Hour = flat(2), flat(4) }
@@ -659,41 +707,37 @@ func TestDestructiveBreaker(t *testing.T) {
 		for _, g := range accessGrants(t, gamma, 2, "gamma-access") {
 			require.NoError(t, revokeAccess(t.Context(), gamma, g))
 		}
-		// Alpha's first is the deployment's fifth: the deployment trips at
-		// alpha.
+		// Alpha's first is the deployment's fifth: the deployment trips.
 		requireCode(t, revokeAccess(t.Context(), w.alpha, alphas[0]), billing.CodeRateLimitExceeded)
-		hold := onlyTrip(t, w.alpha)
-		require.Equal(t, "deployment", hold.Scope)
+		trip := onlyDeploymentTrip(t, w.alpha)
+		require.Equal(t, "deployment", trip.Evidence["scope"])
 
-		// Every merchant lists it, and reads it by id, with when it ends: a
-		// day after the trip, and still then once its hour rolled back.
+		// Root reads it from every merchant with when it ends: a day after the
+		// trip, and still then once its hour rolled back. No merchant lists it
+		// as its own.
 		for _, advance := range []time.Duration{0, 90 * time.Minute} {
 			w.clock.Advance(advance)
 			for _, client := range []*openrails.Client{w.alpha, w.beta, gamma} {
-				for _, listed := range []billing.DestructiveHold{onlyTrip(t, client), listHold(t, client, hold.ID)} {
-					require.Equal(t, hold.ID, listed.ID)
-					require.Equal(t, w.alpha.MerchantID(), listed.MerchantID, "where it opened")
-					require.Nil(t, listed.ClearedAt)
-					require.NotNil(t, listed.EndsAt)
-					require.True(t, hold.OpenedAt.Add(24*time.Hour).Equal(*listed.EndsAt), "%s", listed.EndsAt)
+				for _, listed := range []billing.Incident{onlyDeploymentTrip(t, client), incidentByID(t, client, trip.ID)} {
+					require.Equal(t, trip.ID, listed.ID)
+					require.True(t, listed.Deployment)
+					require.Equal(t, billing.IncidentOpen, listed.State)
+					require.NotNil(t, listed.ExpiresAt)
+					require.True(t, trippedAt(t, trip).Add(24*time.Hour).Equal(*listed.ExpiresAt), "%s", listed.ExpiresAt)
 				}
+				require.Empty(t, trips(t, client))
 			}
 		}
-		require.Empty(t, trips(t, w.beta), "the finding stays where it opened")
 
-		// A reviewer at beta resets it while it holds; alpha keeps it, cleared,
-		// and the deployment's windows restarted, alpha's refused revoke fits.
+		// A reviewer at beta resets it while it holds; the deployment's windows
+		// restarted, alpha's refused revoke fits.
 		reviewer, err := w.beta.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		cleared, err := reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the deployment's revocations"})
+		resolved, err := invoke[*billing.IncidentResolution](t.Context(), reviewer, "ResolveIncident", trip.ID, billing.ResolveIncidentParams{Reason: "reviewed the deployment's revocations"})
 		require.NoError(t, err)
-		require.Equal(t, hold.ID, cleared.ID)
-		require.NotNil(t, cleared.ClearedAt)
-		require.Nil(t, cleared.EndsAt)
-		require.NotNil(t, listHold(t, w.alpha, hold.ID).ClearedAt)
-		holds, err := w.beta.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Empty(t, holds.Items, "an ended deployment trip is listed where it opened")
+		require.Equal(t, trip.ID, resolved.Incident.ID)
+		require.Equal(t, billing.IncidentResolved, resolved.Incident.State)
+		require.Empty(t, deploymentTrips(t, w.alpha))
 		require.NoError(t, revokeAccess(t.Context(), w.alpha, alphas[0]))
 	})
 
@@ -723,25 +767,24 @@ func TestDestructiveBreaker(t *testing.T) {
 		// Alice's: she approved it.
 		runVaultDiscards(t, a)
 		require.Len(t, p.core.Vaults(), 1)
-		hold := onlyTrip(t, a.alpha)
-		require.Equal(t, "merchant", hold.Scope)
-		trigger, _, _ := holdEvidence(t, a, hold)
+		trip := onlyTrip(t, a.alpha)
+		require.Equal(t, "decline_cleanup", trip.Subject)
+		trigger, _, _ := holdEvidence(t, a.alpha, trip)
 		require.Equal(t, a.alice.ID, trigger.ID)
 
 		// She cannot reset it; the merchant's configuration manager can, and
 		// the reset releases the held cleanup.
-		clear := "/v1/merchant/destructive-holds/" + hold.ID.String() + "/clear"
-		reason := billing.ClearDestructiveHoldParams{Reason: "reviewed the approved cleanups"}
-		status, raw = a.request(t, http.MethodPost, clear, a.aliceToken, reason)
+		reason := billing.ResolveIncidentParams{Reason: "reviewed the approved cleanups"}
+		status, raw = a.request(t, http.MethodPost, resolveHoldPath(trip.ID), a.aliceToken, reason)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-		require.Nil(t, listHold(t, a.alpha, hold.ID).ClearedAt)
+		require.Equal(t, billing.IncidentOpen, incidentByID(t, a.alpha, trip.ID).State)
 		manager, managerToken := configManager(t, a)
-		status, raw = a.request(t, http.MethodPost, clear, managerToken, reason)
+		status, raw = a.request(t, http.MethodPost, resolveHoldPath(trip.ID), managerToken, reason)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		_, _, clearedBy := holdEvidence(t, a, hold)
-		require.NotNil(t, clearedBy)
-		require.Equal(t, manager.ID, clearedBy.ID)
+		_, _, resolvedBy := holdEvidence(t, a.alpha, trip)
+		require.NotNil(t, resolvedBy)
+		require.Contains(t, *resolvedBy, manager.ID)
 		a.clock.Advance(intents.ParkRetryInterval)
 		runVaultDiscards(t, a)
 		require.Empty(t, p.core.Vaults())

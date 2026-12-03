@@ -7,8 +7,12 @@
 -- a superseded or expired one revives with attempts reset; anything else is
 -- untouched. Frozen operations (tier changes, collections, manual rebills,
 -- sales, initial membership) are never refreshed or revived: a same-key race
--- must not replace a frozen commercial decision. lease_expires_at, when set,
--- is the producer's hold on the first attempt it runs inline. created_at is
+-- must not replace a frozen commercial decision. An approval approves the
+-- terms it saw: a revive, or a refresh that changes the origin, PSP or
+-- payload, clears it; a person's cancel (canceled_*) is kept.
+-- lease_expires_at, when set, is the producer's hold on the first attempt it
+-- runs inline, hold_seconds on the database's clock: every lease is on it, so
+-- replicas' clocks never decide whose claim is live. created_at is
 -- the insert's own instant, not its transaction's start: an operation inserted
 -- under a row lock is later than every one committed before it took the lock.
 -- name: EnqueueProviderIntent :one
@@ -24,55 +28,55 @@ INSERT INTO billing.provider_intents (
     sqlc.arg(next_attempt_at)::timestamptz, sqlc.arg(origin),
     sqlc.narg(origin_reason), sqlc.narg(actor), sqlc.narg(subject), sqlc.narg(credential), sqlc.narg(expires_at),
     sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid, sqlc.narg(destructive_action_id)::uuid,
-    sqlc.narg(lease_expires_at)::timestamptz, clock_timestamp()
+    clock_timestamp() + make_interval(secs => sqlc.narg(hold_seconds)::float8), clock_timestamp()
 )
 ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
     status = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN 'pending'
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN 'pending'
         ELSE billing.provider_intents.status
     END,
     next_attempt_at = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.next_attempt_at
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.next_attempt_at
         ELSE billing.provider_intents.next_attempt_at
     END,
     payload = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.payload
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.payload
         ELSE billing.provider_intents.payload
     END,
     psp_id = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.psp_id
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.psp_id
         ELSE billing.provider_intents.psp_id
     END,
     origin = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin
         ELSE billing.provider_intents.origin
     END,
     origin_reason = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin_reason
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.origin_reason
         ELSE billing.provider_intents.origin_reason
     END,
     destructive_action_id = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.destructive_action_id
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.destructive_action_id
         ELSE billing.provider_intents.destructive_action_id
     END,
     actor = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.actor
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.actor
         ELSE billing.provider_intents.actor
     END,
     subject = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.subject
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.subject
         ELSE billing.provider_intents.subject
     END,
     credential = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.credential
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.credential
         ELSE billing.provider_intents.credential
     END,
     expires_at = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.expires_at
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN EXCLUDED.expires_at
         ELSE billing.provider_intents.expires_at
     END,
     lease_expires_at = CASE
-        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'order_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN COALESCE(EXCLUDED.lease_expires_at, billing.provider_intents.lease_expires_at)
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0)) THEN COALESCE(EXCLUDED.lease_expires_at, billing.provider_intents.lease_expires_at)
         ELSE billing.provider_intents.lease_expires_at
     END,
     attempts = CASE
@@ -88,6 +92,18 @@ ON CONFLICT (merchant_id, idempotency_key) DO UPDATE SET
         WHEN billing.provider_intents.status IN ('superseded', 'expired') THEN NULL
         ELSE billing.provider_intents.last_failure_reason
     END,
+    approved_at = CASE
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        ELSE billing.provider_intents.approved_at
+    END,
+    approved_by = CASE
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        ELSE billing.provider_intents.approved_by
+    END,
+    approval_reason = CASE
+        WHEN billing.provider_intents.intent_type NOT IN ('nmi_upgrade', 'stripe_tier_change', 'invoice_collection', 'manual_rebill', 'nmi_sale', 'initial_membership', 'subscription_collection') AND (billing.provider_intents.status IN ('superseded', 'expired') OR (billing.provider_intents.status = 'pending' AND billing.provider_intents.attempts = 0 AND (EXCLUDED.origin, EXCLUDED.psp_id, EXCLUDED.payload) IS DISTINCT FROM (billing.provider_intents.origin, billing.provider_intents.psp_id, billing.provider_intents.payload))) THEN NULL
+        ELSE billing.provider_intents.approval_reason
+    END,
     updated_at = now()
 RETURNING *;
 
@@ -95,43 +111,44 @@ RETURNING *;
 -- just enqueued it and takes only its first attempt; 'due' is its scheduled
 -- wake, once the next attempt and any producer hold are due, so a second wake
 -- never retries early; 'now' is an explicit retry by the operation's owner or
--- an operator, whatever its backoff. All honor the relevance window and live
--- leases; anything not claimable is left to the scheduled executor. A wake
--- never claims an operation blocked on a cause: its release does; an
--- explicit retry clears the block and the gates decide again.
+-- an operator, whatever its backoff. All honor the relevance window, however
+-- often the operation was tried before; anything not claimable is left to the
+-- scheduled executor, which expires it past its window. An in_flight row is
+-- never claimed again: a lapsed claim is recovered to unknown_needs_verify and
+-- read back first. A wake never claims an operation blocked on a cause: its
+-- release does; an explicit retry clears the block and the gates decide again.
 -- name: ClaimProviderIntentByID :one
 UPDATE billing.provider_intents pi
 SET status = 'in_flight',
-    lease_expires_at = sqlc.arg(lease_expires_at)::timestamptz,
+    lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
     attempts = pi.attempts + 1,
+    claim_token = pi.claim_token + 1,
     blocked_by = NULL,
     updated_at = now()
 WHERE pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.id = sqlc.arg(id)
-  AND (
-        pi.status IN ('pending', 'failed_retryable')
-        OR (pi.status = 'in_flight' AND pi.lease_expires_at IS NOT NULL AND pi.lease_expires_at <= sqlc.arg(now)::timestamptz)
-      )
-  AND (pi.intent_type = 'subscription_collection' OR pi.status = 'in_flight' OR (pi.status = 'pending' AND pi.attempts > 0) OR pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
+  AND pi.status IN ('pending', 'failed_retryable')
+  AND (pi.expires_at IS NULL OR pi.expires_at > sqlc.arg(now)::timestamptz)
   AND CASE sqlc.arg(claim)::text
         WHEN 'first' THEN pi.status = 'pending' AND pi.attempts = 0
-        WHEN 'due' THEN pi.status = 'in_flight'
-             OR (pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
-                 AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= sqlc.arg(now)::timestamptz))
+        WHEN 'due' THEN pi.next_attempt_at <= sqlc.arg(now)::timestamptz AND pi.blocked_by IS NULL
+             AND (pi.lease_expires_at IS NULL OR pi.lease_expires_at <= now())
         WHEN 'now' THEN true
         ELSE false
       END
 RETURNING pi.*;
 
--- Claims ONE unknown operation for operator resolution. Like the verifier
--- claim, status and attempts are unchanged; the lease excludes a concurrent
--- verifier or resolver.
+-- Claims ONE unknown operation for its verifier or an operator's
+-- resolution. Status and attempts are unchanged; the lease excludes a
+-- concurrent verifier or resolver, and the new claim token fences out an
+-- earlier one.
 -- name: ClaimUnknownProviderIntentByID :one
 UPDATE billing.provider_intents
-SET lease_expires_at = sqlc.arg(lease_expires_at)::timestamptz,
+SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
+    claim_token = claim_token + 1,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
   AND status = 'unknown_needs_verify'
-  AND (lease_expires_at IS NULL OR lease_expires_at <= sqlc.arg(now)::timestamptz)
+  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
 RETURNING *;
 
 -- Releases a resolver lease after rejected evidence, leaving the operation
@@ -141,24 +158,27 @@ UPDATE billing.provider_intents
 SET lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status = 'unknown_needs_verify'
+  AND claim_token = sqlc.arg(claim_token)::int
   AND lease_expires_at IS NOT NULL
 RETURNING next_attempt_at;
 
 -- Renews a live claim while its handler runs: the executor beats every lease/4,
 -- so lease_expires_at measures silence from a dead executor, not provider
 -- latency. A lapsed lease is never renewed (another executor may hold the row);
--- only the claim's own (status, attempts) fencing token renews. 0 rows = lost.
+-- only the claim's own token renews. 0 rows = lost.
 -- name: RenewProviderIntentClaim :execrows
 UPDATE billing.provider_intents
-SET lease_expires_at = sqlc.arg(lease_expires_at)::timestamptz,
+SET lease_expires_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::float8),
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)
   AND status = sqlc.arg(status)::text
-  AND attempts = sqlc.arg(attempts)::int
+  AND claim_token = sqlc.arg(claim_token)::int
   AND lease_expires_at IS NOT NULL
-  AND lease_expires_at > sqlc.arg(now)::timestamptz;
+  AND lease_expires_at > now();
 
--- Outcome transitions; each releases the lease.
+-- Outcome transitions; each releases the lease. Only the claim whose token
+-- the row still carries writes one: a lapsed claim's answer is kept beside
+-- the row instead (RecordProviderIntentFencedOutcome).
 -- name: MarkProviderIntentSucceeded :execrows
 UPDATE billing.provider_intents
 SET status = 'succeeded',
@@ -178,7 +198,8 @@ SET status = 'succeeded',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
-  AND intent_type NOT IN ('order_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
+  AND claim_token = sqlc.arg(claim_token)::int
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
 
 -- name: MarkProviderIntentFailedRetryable :execrows
 UPDATE billing.provider_intents
@@ -188,7 +209,8 @@ SET status = 'failed_retryable',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
-  AND NOT (intent_type IN ('order_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
+  AND claim_token = sqlc.arg(claim_token)::int
+  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at'
            AND NOT (intent_type = 'subscription_collection' AND coalesce(result_evidence, '{}'::jsonb) ? 'resend_armed'))
   AND NOT (intent_type = 'nmi_sale' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (intent_type = 'initial_membership' AND rail <> 'stripe' AND coalesce(result_evidence, '{}'::jsonb) ? 'initial_submitted');
@@ -204,7 +226,8 @@ SET status = 'unknown_needs_verify',
     last_failure_reason = sqlc.arg(reason),
     lease_expires_at = NULL,
     updated_at = now()
-WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify');
+WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int;
 
 -- name: MarkProviderIntentFailedTerminal :execrows
 UPDATE billing.provider_intents
@@ -224,7 +247,8 @@ SET status = 'failed_terminal',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
-  AND intent_type NOT IN ('order_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
+  AND claim_token = sqlc.arg(claim_token)::int
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
 
 -- Park: the attempt was deliberately NOT made (mode gate, kill switch,
 -- unconfigured client). The intent goes back to pending with the reason
@@ -243,14 +267,15 @@ SET status = 'pending',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status = 'in_flight'
-  AND NOT (intent_type IN ('order_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND claim_token = sqlc.arg(claim_token)::int
+  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
   -- A stale no-send result must not undo another executor's payment fence.
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
 
--- Block: a cause someone else fixes holds the operation (blocks.Cause). It
--- waits pending with the cause named and no next attempt of its own until the
--- cause's release. From in_flight with no attempt made it is a park (the
+-- Block: a holding incident holds the operation (internal/holds). It waits
+-- pending with the incident named and no next attempt of its own until the
+-- incident closes. From in_flight with no attempt made it is a park (the
 -- claim's attempt undone, the sent mark cleared); attempted, a failure whose
 -- cause outlasts a retry (its attempt counts); from unknown_needs_verify, a
 -- readback that proved nothing was sent. A submitted payment never blocks:
@@ -258,7 +283,7 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.a
 -- name: BlockProviderIntent :execrows
 UPDATE billing.provider_intents
 SET status = 'pending',
-    blocked_by = sqlc.arg(cause)::text,
+    blocked_by = sqlc.arg(incident_id)::uuid,
     sent_attempt = NULL,
     result_evidence = CASE WHEN sqlc.narg(recovery_evidence)::jsonb IS NULL THEN result_evidence
       ELSE COALESCE(result_evidence, '{}'::jsonb) || sqlc.narg(recovery_evidence)::jsonb END,
@@ -267,7 +292,8 @@ SET status = 'pending',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
-  AND NOT (intent_type IN ('order_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
+  AND claim_token = sqlc.arg(claim_token)::int
+  AND NOT (intent_type IN ('invoice_collection','subscription_collection') AND coalesce(result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
 
@@ -279,8 +305,20 @@ SET status = 'superseded',
     lease_expires_at = NULL,
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
+  AND claim_token = sqlc.arg(claim_token)::int
   AND NOT (intent_type='initial_membership' AND coalesce(result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND intent_type <> 'subscription_collection';
+
+-- Keeps the answer of a claim the row no longer carries beside the row's own
+-- outcome, never in place of it. No row: the claim still holds.
+-- name: RecordProviderIntentFencedOutcome :one
+UPDATE billing.provider_intents
+SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_object('fenced_outcomes',
+        COALESCE(result_evidence->'fenced_outcomes', '[]'::jsonb) || jsonb_build_array(sqlc.arg(outcome)::jsonb)),
+    updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
+  AND claim_token <> sqlc.arg(claim_token)::int
+RETURNING status;
 
 -- An operator's cancel: a page of the merchant's live intents its filter
 -- names, after the id cursor. The filters combine; a null one is any.
@@ -300,9 +338,13 @@ LIMIT sqlc.arg(row_limit)::int;
 -- their provider: pending or failed_retryable, no submission fence, never a
 -- collection.
 -- name: CancelProviderIntents :many
+-- canceled_* is the person's cancel, which a revive keeps.
 UPDATE billing.provider_intents
 SET status = 'superseded',
     last_failure_reason = sqlc.arg(reason)::text,
+    canceled_at = now(),
+    canceled_by = sqlc.arg(canceled_by)::text,
+    cancel_reason = sqlc.arg(cancel_reason)::text,
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
@@ -360,7 +402,7 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(
   AND (sqlc.narg(intent_type)::text IS NULL OR intent_type = sqlc.narg(intent_type)::text)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR subscription_id = sqlc.narg(subscription_id)::uuid)
 ORDER BY created_at DESC, id
-LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
+LIMIT sqlc.arg(page_limit)::bigint OFFSET sqlc.arg(page_offset)::bigint;
 
 -- name: MarkProviderIntentSent :execrows
 -- The breaker admits the in-flight intent's current attempt to the provider
@@ -388,7 +430,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(s
 -- invoice-before-operation order.
 SELECT * FROM billing.provider_intents
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND intent_type IN ('order_collection', 'manual_rebill', 'subscription_collection')
+  AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
 FOR UPDATE;
 
 -- name: CompleteProviderIntentCollection :execrows
@@ -401,7 +443,7 @@ SET status = sqlc.arg(status)::text,
     lease_expires_at = NULL,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
-  AND intent_type IN ('order_collection', 'manual_rebill', 'subscription_collection')
+  AND intent_type IN ('invoice_collection', 'manual_rebill', 'subscription_collection')
   AND status IN ('in_flight', 'unknown_needs_verify');
 
 -- name: RetainProviderIntentQualifiedEvidence :execrows
@@ -416,7 +458,7 @@ WHERE id = sqlc.arg(id)::uuid
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND intent_type = sqlc.arg(intent_type)::text
   AND payload = sqlc.arg(payload)::jsonb
-  AND ((sqlc.arg(evidence_key)::text = 'qualified_receipt' AND intent_type IN ('order_collection','manual_rebill','nmi_upgrade','nmi_sale','initial_membership', 'subscription_collection')
+  AND ((sqlc.arg(evidence_key)::text = 'qualified_receipt' AND intent_type IN ('invoice_collection','manual_rebill','nmi_upgrade','nmi_sale','initial_membership', 'subscription_collection')
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ?| ARRAY['rebill_decline','stripe_recurring_decline','qualified_collection_nonexecution','qualified_initial_refusal']))
        OR (sqlc.arg(evidence_key)::text = 'qualified_enrollment' AND intent_type IN ('nmi_upgrade','initial_membership')
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'))
@@ -428,10 +470,12 @@ WHERE id = sqlc.arg(id)::uuid
            AND COALESCE(result_evidence->>'submitted_at','') <> ''
            AND sqlc.arg(receipt)::jsonb->>'failure_code'='canceled'
            AND NOT (COALESCE(result_evidence,'{}'::jsonb) ?| ARRAY['qualified_receipt','rebill_decline','qualified_collection_nonexecution']))
-       OR (sqlc.arg(evidence_key)::text = 'qualified_collection_nonexecution' AND intent_type IN ('order_collection','subscription_collection')
+       OR (sqlc.arg(evidence_key)::text = 'qualified_collection_nonexecution' AND intent_type IN ('invoice_collection','subscription_collection')
            AND COALESCE(result_evidence->>'submitted_at', '') = sqlc.arg(receipt)::jsonb->>'submitted_at'
            AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_receipt')))
   AND status IN ('in_flight', 'unknown_needs_verify')
+  -- A proof of nonexecution seals only while the claim that made it holds.
+  AND (sqlc.narg(claim_token)::int IS NULL OR claim_token = sqlc.narg(claim_token)::int)
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? sqlc.arg(evidence_key)::text)
        OR result_evidence->sqlc.arg(evidence_key)::text = sqlc.arg(receipt)::jsonb);
 
@@ -557,8 +601,9 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid
   AND (status='failed_retryable' OR (status='pending' AND attempts=0));
 
 -- A pending quote remains owned after a charge decline: provider preparation
--- may already have changed its recurring amount. Applied/canceled historical
--- changes do not lock future price changes. Call under the subscription lock.
+-- may already have changed its recurring amount. A quote of a pending change
+-- owns it while it is pending; applied or canceled changes do not lock later
+-- ones. Call under the subscription lock.
 -- name: ListRebillTermOwners :many
 SELECT i.*
 FROM billing.provider_intents i
@@ -569,13 +614,7 @@ WHERE i.merchant_id=sqlc.arg(merchant_id)::uuid
   AND i.intent_type='manual_rebill'
   AND (
     i.status IN ('pending','in_flight','unknown_needs_verify','failed_retryable')
-    OR EXISTS (
-      SELECT 1 FROM billing.scheduled_changes c
-      WHERE c.merchant_id=i.merchant_id AND c.subscription_id=i.subscription_id
-        AND c.merchant_id=sqlc.arg(merchant_id)::uuid
-        AND c.status='scheduled'
-        AND c.id::text=i.payload->'renewal'->>'scheduled_change_id'
-    )
+    OR (i.payload->'renewal'->>'scheduled_change_at')::timestamptz = s.pending_at
   );
 
 -- The subscription/domain lock precedes the operation lock, as at admission.
@@ -655,43 +694,9 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='subscription_coll
   AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(page_size)::int;
 
--- name: ListPaidEngineAgreementsAtBoundary :many
--- Select by obligation identity and boundary, not mutable catalog/account
--- filters: an ambiguous or mismatched retained owner must fail qualification.
--- Each source is its own index read, so a renewal never scans past sales.
-WITH paid_first_period AS (
-    SELECT o.merchant_id, o.id, o.origin, o.checkout_session_id
-    FROM billing.invoice_lines l
-    JOIN billing.invoices o ON o.merchant_id = l.merchant_id AND o.id = l.invoice_id
-    WHERE l.merchant_id=sqlc.arg(merchant_id)::uuid AND l.subscription_id=sqlc.arg(subscription_id)::uuid
-      AND o.status='paid'
-      AND (o.completed_at + make_interval(hours => l.billing_interval_hours)=sqlc.arg(period_end)::timestamptz
-        OR ((o.completed_at AT TIME ZONE 'UTC') + make_interval(months => l.billing_interval_months)) AT TIME ZONE 'UTC'=sqlc.arg(period_end)::timestamptz)
-)
-SELECT * FROM billing.provider_intents
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id IN (
-    SELECT i.id FROM billing.provider_intents i
-    WHERE i.merchant_id=sqlc.arg(merchant_id)::uuid AND i.status='succeeded' AND i.intent_type='initial_membership'
-      AND i.payload->'terms'->>'subscription_id'=sqlc.arg(subscription_id)::uuid::text
-      AND (i.payload->'terms'->>'period_end')::timestamptz=sqlc.arg(period_end)::timestamptz
-      -- A seat increase changes the agreement's seats, not its price.
-      AND NOT i.payload->'terms' ? 'adds'
-    UNION ALL
-    SELECT i.id FROM billing.provider_intents i
-    WHERE i.merchant_id=sqlc.arg(merchant_id)::uuid AND i.status='succeeded' AND i.intent_type='subscription_collection'
-      AND i.subscription_id=sqlc.arg(subscription_id)::uuid
-      AND (i.payload->'renewal'->>'period_end')::timestamptz=sqlc.arg(period_end)::timestamptz
-    UNION ALL
-    -- The first period can come from a card sale on an issued invoice or on
-    -- the session that produced a paid checkout invoice.
-    SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'order_id' = o.id::text
-    WHERE o.origin <> 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'order_id'
-    UNION ALL
-    SELECT i.id FROM paid_first_period o
-    JOIN billing.provider_intents i ON i.merchant_id = o.merchant_id AND i.payload->>'checkout_session_id' = o.checkout_session_id::text
-    WHERE o.origin = 'checkout' AND i.status='succeeded' AND i.intent_type='nmi_sale' AND i.payload ? 'checkout_session_id')
-ORDER BY id LIMIT 2;
+-- Past its relevance window a pending or retrying operation expires, however
+-- often a park, a block or a failure put it back; the submission marks below
+-- keep one that may have reached its provider.
 -- name: ExpireProviderIntentByID :execrows
 UPDATE billing.provider_intents pi
 SET status = 'expired',
@@ -699,27 +704,21 @@ SET status = 'expired',
     blocked_by = NULL,
     lease_expires_at = NULL,
     updated_at = now()
-WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uuid AND (pi.status = 'failed_retryable' OR (pi.status = 'pending' AND pi.attempts = 0))
-  AND NOT (pi.intent_type IN ('order_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
+WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uuid AND pi.status IN ('pending', 'failed_retryable')
+  AND NOT (pi.intent_type IN ('invoice_collection','subscription_collection') AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'submitted_at')
   AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND pi.expires_at IS NOT NULL
-  AND pi.expires_at <= sqlc.arg(now)::timestamptz
-  AND NOT (
-        pi.intent_type = ANY (sqlc.arg(breaker_held_types)::text[])
-        AND EXISTS (
-            SELECT 1 FROM billing.destructive_holds h
-            WHERE h.cleared_at IS NULL AND h.scope_key = ANY (sqlc.arg(trip_keys)::text[])
-        )
-      )
-  AND pi.intent_type <> 'subscription_collection';
+  AND pi.expires_at <= sqlc.arg(now)::timestamptz;
 
+-- A lapsed claim's token retires with it: its executor writes nothing more.
 -- name: RecoverAbandonedProviderIntentByID :execrows
 UPDATE billing.provider_intents
 SET status = 'unknown_needs_verify', lease_expires_at = NULL, next_attempt_at = sqlc.arg(now)::timestamptz,
+    claim_token = claim_token + 1,
     last_failure_reason = 'executor lease expired; verify before retry', updated_at = now()
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= sqlc.arg(now)::timestamptz);
+  AND status = 'in_flight' AND (lease_expires_at IS NULL OR lease_expires_at <= now());
 
 -- A qualified provider notification may advance a readback, never a write or
 -- another executor's live lease. Admission and retry authorization are untouched.
@@ -783,13 +782,69 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND (sqlc.arg(key)::text <> 'initial_submitted'
        OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'));
 
+-- The references among refs that name an unresolved operation of the
+-- merchant: its own id (a sale, an enrollment, an upgrade) or a renewal's
+-- obligation order reference. Its completion books the charge, never a read.
+-- name: ListUnresolvedOperationOrders :many
+SELECT r.ref::uuid AS ref FROM unnest(sqlc.arg(refs)::uuid[]) AS r(ref)
+WHERE EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = r.ref
+      AND i.status IN ('pending', 'in_flight', 'requires_action', 'unknown_needs_verify', 'failed_retryable'))
+   OR EXISTS (
+    SELECT 1 FROM billing.provider_intents i
+    WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND i.intent_type IN ('subscription_collection', 'manual_rebill')
+      AND i.status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+      AND i.payload->>'order_reference' = r.ref::text);
+
+-- A price migration push of the subscription ordered before before_id that
+-- may be writing its NMI schedule now: claimed, or lapsed and not yet read
+-- back. Call under the subscription lock.
+-- name: SubscriptionSchedulePushInFlight :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND intent_type = 'price_migration_push' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND id < sqlc.arg(before_id)::uuid
+)::boolean;
+
+-- An NMI delete of the subscription's schedule rail_subscription_id that may
+-- have reached NMI: claimed, or lapsed and not yet read back. A resume
+-- waits for it. Call under the subscription lock.
+-- name: SubscriptionNMIDeleteUnderway :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND intent_type = 'nmi_delete_subscription' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND payload->>'rail_subscription_id' = sqlc.arg(rail_subscription_id)::text
+)::boolean;
+
+-- A pause or resume of the subscription's NMI schedule ordered before
+-- before_id that may be writing its flag now: claimed, or lapsed and not yet
+-- read back. A later one waits for it.
+-- name: SubscriptionSchedulePauseUnderway :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND intent_type = 'nmi_schedule_pause' AND status IN ('in_flight', 'unknown_needs_verify')
+      AND id < sqlc.arg(before_id)::uuid
+)::boolean;
+
 -- name: ProviderIntentClaimHeld :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-      AND status = sqlc.arg(status)::text AND attempts = sqlc.arg(attempts)::int
-      AND lease_expires_at > sqlc.arg(held_until)::timestamptz
+      AND status = sqlc.arg(status)::text AND claim_token = sqlc.arg(claim_token)::int
+      AND lease_expires_at > now() + make_interval(secs => sqlc.arg(hold_seconds)::float8)
 );
+
+-- name: ProviderIntentLeaseLeft :one
+-- How long the operation's lease still holds on the database's clock; zero
+-- when it holds none.
+SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM lease_expires_at - now()), 0), 0)::float8 AS seconds
+FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- The current claim clears a prior proven-unsent marker before any new wire
 -- call. A crash after this fence is uncertain and must verify before retrying.
@@ -799,7 +854,7 @@ SET result_evidence=coalesce(result_evidence,'{}'::jsonb)-'destructive_before_ef
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid
  AND destructive_action_id=sqlc.arg(destructive_action_id)::uuid
  AND status='in_flight' AND attempts=sqlc.arg(attempts)::int
- AND lease_expires_at>sqlc.arg(now)::timestamptz;
+ AND lease_expires_at>now();
 
 -- The subscription row is locked by cancellation and the pull's pre-submit
 -- fence. A signed transaction remains an unresolved charge until reconciled.
@@ -815,12 +870,11 @@ SELECT EXISTS (
     AND (COALESCE(i.result_evidence->>'needs_qualification', 'false') = 'true'
       OR NOT COALESCE(i.result_evidence->>'transaction_id' = i.result_evidence->>'reverted_transaction_id', false))
     AND NOT EXISTS (
-      SELECT 1 FROM billing.provider_bills b
-      JOIN billing.invoices o ON o.merchant_id=b.merchant_id AND o.id=b.invoice_id
+      SELECT 1 FROM billing.invoices o
       JOIN billing.payments p ON p.merchant_id=o.merchant_id AND p.invoice_id=o.id
-      WHERE b.merchant_id=i.merchant_id AND b.psp_id=i.psp_id
-        AND b.source_kind='solana_pull' AND b.source_key=i.id::text
-        AND b.settled_at IS NOT NULL AND o.collection_owner='engine'
+      WHERE o.merchant_id=i.merchant_id AND o.psp_id=i.psp_id
+        AND o.source_kind='solana_pull' AND o.source_key=i.id::text
+        AND o.collection_owner='engine'
         AND p.psp_id=i.psp_id AND p.subscription_id=i.subscription_id
         AND p.transaction_id=i.result_evidence->>'transaction_id'
         AND p.channel = 'rail' AND p.amount > 0 AND p.deleted_at IS NULL
@@ -834,7 +888,7 @@ SET result_evidence = COALESCE(result_evidence, '{}'::jsonb) || jsonb_build_obje
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type = 'solana_pull' AND status = 'in_flight'
-  AND attempts = sqlc.arg(attempts)::int AND lease_expires_at > sqlc.arg(now)::timestamptz;
+  AND attempts = sqlc.arg(attempts)::int AND lease_expires_at > now();
 
 -- A pull with nothing signed, or whose signed transaction reverted, freezes
 -- what it pulls under the subscription lock and its current claim, before
@@ -844,7 +898,7 @@ UPDATE billing.provider_intents
 SET payload = jsonb_set(payload, '{agreement}', sqlc.arg(agreement)::jsonb), updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
   AND intent_type='solana_pull' AND status='in_flight' AND attempts=sqlc.arg(attempts)::int
-  AND lease_expires_at > sqlc.arg(now)::timestamptz
+  AND lease_expires_at > now()
   AND (NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'transaction_id')
        OR result_evidence->>'transaction_id' = result_evidence->>'reverted_transaction_id');
 

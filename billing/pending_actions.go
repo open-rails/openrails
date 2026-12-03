@@ -31,20 +31,22 @@ const (
 // waiting, held for a read before any send, or running (in flight). Its
 // Blockers are the controls that hold it. A person approves a waiting system
 // operation (Approvable), which then runs as their request once writes are
-// above readonly, or denies one that never reached its provider (Deniable).
+// above readonly and names who, when and why (ApprovedBy, ApprovedAt,
+// ApprovalReason), or denies one that never reached its provider (Deniable).
 type PendingAction struct {
 	ProviderIntent
-	Category      ForecastCategory       `json:"category"`
-	CustomerID    *CustomerID            `json:"customer_id"`
-	Amount        *int64                 `json:"amount,string"`
-	Currency      *catalog.Currency      `json:"currency"`
-	NextAttemptAt time.Time              `json:"next_attempt_at"`
-	ExpiresAt     *time.Time             `json:"expires_at"`
-	Blockers      []PendingActionBlocker `json:"blockers"`
-	ApprovedBy    *string                `json:"approved_by"`
-	ApprovedAt    *time.Time             `json:"approved_at"`
-	Approvable    bool                   `json:"approvable"`
-	Deniable      bool                   `json:"deniable"`
+	Category       ForecastCategory       `json:"category"`
+	CustomerID     *CustomerID            `json:"customer_id"`
+	Amount         *int64                 `json:"amount,string"`
+	Currency       *catalog.Currency      `json:"currency"`
+	NextAttemptAt  time.Time              `json:"next_attempt_at"`
+	ExpiresAt      *time.Time             `json:"expires_at"`
+	Blockers       []PendingActionBlocker `json:"blockers"`
+	ApprovedBy     *string                `json:"approved_by"`
+	ApprovedAt     *time.Time             `json:"approved_at"`
+	ApprovalReason *string                `json:"approval_reason"`
+	Approvable     bool                   `json:"approvable"`
+	Deniable       bool                   `json:"deniable"`
 }
 
 // PendingActionFilter narrows the merchant's pending actions: every field
@@ -76,7 +78,7 @@ type PendingActionDecisionParams struct {
 	IDs       []ProviderIntentID   `json:"ids"`
 	Filter    *PendingActionFilter `json:"filter"`
 	Expect    *int                 `json:"expect"`
-	Proposals []FindingID          `json:"proposals"`
+	Proposals []IncidentID         `json:"proposals"`
 	Reason    string               `json:"reason"`
 	DryRun    bool                 `json:"dry_run"`
 }

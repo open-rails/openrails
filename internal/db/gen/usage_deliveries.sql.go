@@ -24,14 +24,14 @@ func (q *Queries) CountMerchantUsageDeliveries(ctx context.Context, merchantID u
 }
 
 const createUsageDelivery = `-- name: CreateUsageDelivery :one
-INSERT INTO billing.usage_deliveries (merchant_id, lease_id, customer_ids, events)
+INSERT INTO billing.usage_deliveries (merchant_id, stream_id, customer_ids, events)
 VALUES ($1, $2, $3, $4)
 RETURNING id
 `
 
 type CreateUsageDeliveryParams struct {
 	MerchantID  uuid.UUID
-	LeaseID     uuid.UUID
+	StreamID    uuid.UUID
 	CustomerIds []uuid.UUID
 	Events      []byte
 }
@@ -39,7 +39,7 @@ type CreateUsageDeliveryParams struct {
 func (q *Queries) CreateUsageDelivery(ctx context.Context, arg CreateUsageDeliveryParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, createUsageDelivery,
 		arg.MerchantID,
-		arg.LeaseID,
+		arg.StreamID,
 		arg.CustomerIds,
 		arg.Events,
 	)
@@ -63,7 +63,7 @@ func (q *Queries) DeleteUsageDelivery(ctx context.Context, arg DeleteUsageDelive
 }
 
 const hasPendingUsageDeliveries = `-- name: HasPendingUsageDeliveries :one
-SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE merchant_id = $1)
+SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE merchant_id = $1 AND parked_at IS NULL)
 `
 
 func (q *Queries) HasPendingUsageDeliveries(ctx context.Context, merchantID uuid.UUID) (bool, error) {
@@ -75,7 +75,7 @@ func (q *Queries) HasPendingUsageDeliveries(ctx context.Context, merchantID uuid
 
 const listDueUsageDeliveries = `-- name: ListDueUsageDeliveries :many
 SELECT merchant_id, id, created_at FROM billing.usage_deliveries
-WHERE created_at < $1::timestamptz
+WHERE created_at < $1::timestamptz AND parked_at IS NULL
   AND ($2::timestamptz IS NULL OR (created_at, merchant_id, id) >
        ($2::timestamptz, $3::uuid, $4::uuid))
 ORDER BY created_at, merchant_id, id
@@ -122,21 +122,21 @@ func (q *Queries) ListDueUsageDeliveries(ctx context.Context, arg ListDueUsageDe
 	return items, nil
 }
 
-const listLeaseUsageDeliveries = `-- name: ListLeaseUsageDeliveries :many
+const listStreamUsageDeliveries = `-- name: ListStreamUsageDeliveries :many
 SELECT id FROM billing.usage_deliveries
-WHERE merchant_id = $1 AND lease_id = $2
+WHERE merchant_id = $1 AND stream_id = $2 AND parked_at IS NULL
 ORDER BY id
 LIMIT $3::int
 `
 
-type ListLeaseUsageDeliveriesParams struct {
+type ListStreamUsageDeliveriesParams struct {
 	MerchantID uuid.UUID
-	LeaseID    uuid.UUID
+	StreamID   uuid.UUID
 	RowLimit   int32
 }
 
-func (q *Queries) ListLeaseUsageDeliveries(ctx context.Context, arg ListLeaseUsageDeliveriesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listLeaseUsageDeliveries, arg.MerchantID, arg.LeaseID, arg.RowLimit)
+func (q *Queries) ListStreamUsageDeliveries(ctx context.Context, arg ListStreamUsageDeliveriesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listStreamUsageDeliveries, arg.MerchantID, arg.StreamID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +148,39 @@ func (q *Queries) ListLeaseUsageDeliveries(ctx context.Context, arg ListLeaseUsa
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUsageAwaitingDelivery = `-- name: ListUsageAwaitingDelivery :many
+SELECT events FROM billing.usage_deliveries
+WHERE merchant_id = $1::uuid AND customer_ids && $2::uuid[] AND parked_at IS NULL
+`
+
+type ListUsageAwaitingDeliveryParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+// The envelopes awaiting delivery (not parked) that carry any of these
+// customers' usage: balance and spend reads count it until the store takes
+// it.
+func (q *Queries) ListUsageAwaitingDelivery(ctx context.Context, arg ListUsageAwaitingDeliveryParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listUsageAwaitingDelivery, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items [][]byte
+	for rows.Next() {
+		var events []byte
+		if err := rows.Scan(&events); err != nil {
+			return nil, err
+		}
+		items = append(items, events)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -192,7 +225,7 @@ func (q *Queries) LockCustomerUsageDeliveries(ctx context.Context, arg LockCusto
 }
 
 const lockUsageDelivery = `-- name: LockUsageDelivery :one
-SELECT merchant_id, id, lease_id, customer_ids, events, created_at FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UPDATE
+SELECT merchant_id, id, stream_id, customer_ids, events, created_at, ambiguous_since, parked_at FROM billing.usage_deliveries WHERE merchant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type LockUsageDeliveryParams struct {
@@ -206,10 +239,12 @@ func (q *Queries) LockUsageDelivery(ctx context.Context, arg LockUsageDeliveryPa
 	err := row.Scan(
 		&i.MerchantID,
 		&i.ID,
-		&i.LeaseID,
+		&i.StreamID,
 		&i.CustomerIds,
 		&i.Events,
 		&i.CreatedAt,
+		&i.AmbiguousSince,
+		&i.ParkedAt,
 	)
 	return i, err
 }
@@ -228,11 +263,43 @@ func (q *Queries) LockUsageDeliveryCustomer(ctx context.Context, arg LockUsageDe
 	return err
 }
 
+const markUsageDeliveryAmbiguous = `-- name: MarkUsageDeliveryAmbiguous :exec
+UPDATE billing.usage_deliveries SET ambiguous_since = now()
+WHERE merchant_id = $1::uuid AND id = $2::uuid AND ambiguous_since IS NULL AND parked_at IS NULL
+`
+
+type MarkUsageDeliveryAmbiguousParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// An attempt that may reach ClickHouse marks the envelope before it sends,
+// in a transaction of its own, so a crash mid-insert still leaves the mark.
+func (q *Queries) MarkUsageDeliveryAmbiguous(ctx context.Context, arg MarkUsageDeliveryAmbiguousParams) error {
+	_, err := q.db.Exec(ctx, markUsageDeliveryAmbiguous, arg.MerchantID, arg.ID)
+	return err
+}
+
+const parkUsageDelivery = `-- name: ParkUsageDelivery :exec
+UPDATE billing.usage_deliveries SET parked_at = now() WHERE merchant_id = $1::uuid AND id = $2::uuid AND parked_at IS NULL
+`
+
+type ParkUsageDeliveryParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// An envelope past the resend horizon is parked: never inserted or resent.
+func (q *Queries) ParkUsageDelivery(ctx context.Context, arg ParkUsageDeliveryParams) error {
+	_, err := q.db.Exec(ctx, parkUsageDelivery, arg.MerchantID, arg.ID)
+	return err
+}
+
 const pendingUsageDeliveryCustomers = `-- name: PendingUsageDeliveryCustomers :many
 SELECT DISTINCT ids.customer_id::uuid AS customer_id
 FROM billing.usage_deliveries d
 CROSS JOIN LATERAL unnest(d.customer_ids) AS ids(customer_id)
-WHERE d.merchant_id = $1 AND d.customer_ids && $2::uuid[]
+WHERE d.merchant_id = $1 AND d.customer_ids && $2::uuid[] AND d.parked_at IS NULL
   AND ids.customer_id = ANY($2::uuid[])
 `
 
@@ -301,7 +368,7 @@ func (q *Queries) UpdateUsageDeliveryEvents(ctx context.Context, arg UpdateUsage
 }
 
 const usageDeliveriesDueBefore = `-- name: UsageDeliveriesDueBefore :one
-SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE created_at < $1::timestamptz)
+SELECT EXISTS (SELECT 1 FROM billing.usage_deliveries WHERE created_at < $1::timestamptz AND parked_at IS NULL)
 `
 
 func (q *Queries) UsageDeliveriesDueBefore(ctx context.Context, before time.Time) (bool, error) {

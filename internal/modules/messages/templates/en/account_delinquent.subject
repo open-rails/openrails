@@ -1,1 +1,0 @@
-Your account{{with .Merchant.Name}} with {{.}}{{end}} is overdue

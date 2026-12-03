@@ -12,7 +12,7 @@ import (
 )
 
 // RegisterUnboundMerchant registers a merchant (a billing bucket) from config,
-// idempotently (#480). It carries ONLY billing/rail state and NO auth. Embedded
+// idempotently. It carries ONLY billing/rail state and NO auth. Embedded
 // boot calls it after migrations. Returns the canonical merchant id. An empty
 // slug is a no-op.
 func RegisterUnboundMerchant(ctx context.Context, qx gen.DBTX, opts RegisterUnboundMerchantOptions) (billing.MerchantID, error) {
@@ -20,7 +20,7 @@ func RegisterUnboundMerchant(ctx context.Context, qx gen.DBTX, opts RegisterUnbo
 	if slug == "" {
 		return billing.MerchantID{}, nil
 	}
-	// #567: a merchant slug must be a legal AuthKit permission-group instance
+	// A merchant slug must be a legal AuthKit permission-group instance
 	// slug. Embedded never creates the group, so validate here too.
 	if err := billing.ValidateMerchantSlug(slug); err != nil {
 		return billing.MerchantID{}, err

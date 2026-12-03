@@ -1,20 +1,22 @@
 // Package custodians is the registry of custodian kinds. A custodian holds a
-// card; a rail charges it. The axes are orthogonal: payment_methods.rail says
-// who charges, payment_methods.custodian who holds (psp, basis_theory,
-// hyperswitch, platform; never empty, enforced by a CHECK). psp_id is set
-// exactly when custodian = 'psp' (payment_methods_psp_custody_check); a
-// custodian-held card belongs to no PSP and each charge routes to the one live
-// PSP of its rail that reaches the custodian (charge.RoutePSP, else
-// ErrNoRoute). CCBill and Solana produce no payment_methods row: no row means
-// no stored instrument. charge_via (pan_proxy, network_token) is how the
-// credential is presented; payments.token_type records what went out.
+// card; a PSP charges it. Every card names one (payment_methods.custodian_id,
+// and custodian its kind). A PSP's own vault (nmi, stripe) is a custodian
+// bound to its PSP (custodians.psp_id): the card names that PSP too and only
+// it charges the card. A neutral vault (basis_theory, hyperswitch, platform)
+// is bound to none: any PSP of the merchant on a rail it reaches, in its
+// money class, may charge its cards (charge.MayCharge), and a
+// charge no obligation binds routes to the one live PSP naming it
+// (charge.RoutePSP, else ErrNoRoute). Custodian answers what each kind means
+// to the money paths. CCBill and Solana produce no payment_methods row: no
+// row means no stored instrument. charge_via (pan_proxy, network_token) is
+// how the credential is presented; payments.token_type records what went out.
 //
 // Everything a kind needs, its secret slots, settings, the rails that can
 // charge its instruments and how a browser tokenizes against it, is a
 // Descriptor here, so a new vendor is a descriptor plus its seams, never a
 // branch in the validator, reconciler, browser projection or webhook router.
-// Adding a kind also takes a migration and a models.Custodians constant, so an
-// unknown custodian cannot reach a money path.
+// Adding a kind also takes a schema change and a models.Custodians constant,
+// so an unknown custodian cannot reach a money path.
 //
 // A merchant declares custodians.<key> {kind, account_id, ...} once and PSPs
 // reference it with custodian: <key>. Only rails the descriptor names may

@@ -79,7 +79,7 @@ func openCLIControlPlane(ctx context.Context) (_ *commandControlPlane, err error
 		if err != nil {
 			return nil, err
 		}
-		deps.Email = controlplane.AuthKitSender{Sender: sender}
+		deps.Email = sender
 	}
 	ak, err := authkit.New(ctx, akCfg, deps)
 	if err != nil {

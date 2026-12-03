@@ -7,7 +7,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
 
-// A PSP's card_entry setting: where a new card is typed (#1129).
+// A PSP's card_entry setting: where a new card is typed.
 const (
 	// CardEntryBrowser: the gateway's own fields take the card and OpenRails
 	// receives a token. The default.

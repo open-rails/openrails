@@ -22,9 +22,28 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
+// FutureSkew is how far a payment's time may lead the business clock: a
+// provider's clock a little ahead is no error, one further is a misread.
+const FutureSkew = 5 * time.Minute
+
+// OccurredAt is when a payment's money moved: at, in UTC at the stored
+// precision, or now when at is zero. A time more than five minutes after now
+// is refused: no money moved in the future.
+func OccurredAt(at, now time.Time) (time.Time, error) {
+	if at.IsZero() {
+		return now, nil
+	}
+	at = at.UTC().Truncate(time.Microsecond)
+	if at.After(now.Add(FutureSkew)) {
+		return time.Time{}, fmt.Errorf("a payment dated %s is after now, %s: no money moved in the future", at.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	}
+	return at, nil
+}
+
 // paymentInsertParams maps a model onto the insert parameter set shared by
-// CreatePayment and CreatePaymentIfNotExists (identical column lists).
-func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
+// CreatePayment and CreatePaymentIfNotExists (identical column lists), dated
+// against now.
+func paymentInsertParams(p *models.Payment, now time.Time) (gen.CreatePaymentParams, error) {
 	// The one place both inserts build their params, so every payment row
 	// carries the canonical currency whatever rail produced it.
 	currency := moneyutil.NormalizeCurrency(p.Currency)
@@ -65,6 +84,16 @@ func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
 	if hasInvoice == hasCheckout {
 		return gen.CreatePaymentParams{}, fmt.Errorf("payment requires one invoice or checkout session")
 	}
+	occurredAt, err := OccurredAt(p.OccurredAt, now)
+	if err != nil {
+		return gen.CreatePaymentParams{}, err
+	}
+	// Stamped by the engine clock, never the database's: a prune compares it
+	// with the instant its read began.
+	createdAt := p.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
 	return gen.CreatePaymentParams{
 		ID:                p.ID,
 		Channel:           string(channel),
@@ -77,8 +106,8 @@ func paymentInsertParams(p *models.Payment) (gen.CreatePaymentParams, error) {
 		SubscriptionID:    p.SubscriptionID,
 		RefundedPaymentID: p.RefundedPaymentID,
 		Metadata:          meta,
-		OccurredAt:        p.OccurredAt,
-		CreatedAt:         p.CreatedAt,
+		OccurredAt:        occurredAt,
+		CreatedAt:         createdAt,
 		CardBrand:         p.CardBrand,
 		CardLast4:         p.CardLast4,
 		CustomerID:        p.CustomerID,
@@ -107,7 +136,7 @@ func (s *PaymentService) insert(ctx context.Context, payment *models.Payment) er
 	if err := db.EnsureCustomerRow(ctx, s.db.Qx(ctx), uuid.Nil, payment.CustomerID); err != nil {
 		return err
 	}
-	params, err := paymentInsertParams(payment)
+	params, err := paymentInsertParams(payment, s.now())
 	if err != nil {
 		return err
 	}
@@ -146,18 +175,14 @@ func (s *PaymentService) queueSaleMonitor(ctx context.Context, p gen.CreatePayme
 	if p.PspID == nil || p.ReversalKind != nil || p.Amount <= 0 {
 		return nil
 	}
-	settled := p.OccurredAt
-	if settled.IsZero() {
-		settled = s.now()
-	}
-	return disputejob.QueueMonitorIfFlagged(ctx, s.db, p.MerchantID, *p.PspID, settled)
+	return disputejob.QueueMonitorIfFlagged(ctx, s.db, p.MerchantID, *p.PspID, p.OccurredAt)
 }
 
 func (s *PaymentService) CreateIfNotExists(ctx context.Context, payment *models.Payment) (bool, error) {
 	if err := db.EnsureCustomerRow(ctx, s.db.Qx(ctx), uuid.Nil, payment.CustomerID); err != nil {
 		return false, err
 	}
-	params, err := paymentInsertParams(payment)
+	params, err := paymentInsertParams(payment, s.now())
 	if err != nil {
 		return false, err
 	}

@@ -53,7 +53,7 @@ func List(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, p billing.L
 	}
 	items := make([]billing.LogEntry, 0, len(rows))
 	for _, r := range rows {
-		item := billing.LogEntry{ID: billing.LogEntryID(r.ID), OccurredAt: r.OccurredAt.UTC(), Actor: billing.LogActor(r.Actor), Source: billing.LogSource(r.Source),
+		item := billing.LogEntry{ID: billing.LogEntryID(r.ID), OccurredAt: r.OccurredAt, Actor: billing.LogActor(r.Actor), Source: billing.LogSource(r.Source),
 			ObjectType: billing.LogObjectType(r.ObjectType), ObjectID: r.ObjectID, Action: billing.LogAction(r.Action), Changes: r.Changes,
 			Reason: r.Reason, RequestID: r.RequestID}
 		if r.OperationID != nil {

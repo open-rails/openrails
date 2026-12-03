@@ -6,6 +6,10 @@ package middleware
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"math"
@@ -299,9 +303,10 @@ func RateLimitHTTP(logger *slog.Logger, limits billing.RateLimitsConfig, captcha
 		ChallengeStore: challengeStore,
 		Verifier:       captcha.NewVerifier(captchaCfg, nil),
 	}
+	addresses := &addressSubjects{state: state}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			subjects := rateLimitSubjectsHTTP(r, resolver)
+			subjects := rateLimitSubjectsHTTP(r, resolver, addresses)
 			decision := EvaluateRateLimit(logger, w, r, subjects, deps)
 			applyRateLimitDecisionHTTP(w, r, next, decision, captchaCfg)
 		})
@@ -321,7 +326,7 @@ func applyRateLimitDecisionHTTP(w http.ResponseWriter, r *http.Request, next htt
 		writeJSONResponse(w, apiErr.HTTPStatus, apiErr.ToResponse())
 	case RateLimitCaptchaRequired:
 		w.Header().Set("X-Captcha-Required", "true")
-		apiErr := api.NewAPIError(http.StatusForbidden, api.ErrorTypeInvalidRequest, billing.CodeCaptchaRequired, "Captcha verification required").
+		apiErr := api.NewAPIError(http.StatusForbidden, billing.ErrorTypeInvalidRequest, billing.CodeCaptchaRequired, "Captcha verification required").
 			WithMetadata(map[string]any{
 				"provider": config.CaptchaProvider(captchaCfg),
 				"site_key": strings.TrimSpace(captchaSiteKey(captchaCfg)),
@@ -334,7 +339,7 @@ func applyRateLimitDecisionHTTP(w http.ResponseWriter, r *http.Request, next htt
 		if msg == "" {
 			msg = "Captcha verification failed"
 		}
-		apiErr := api.NewAPIError(http.StatusForbidden, api.ErrorTypeInvalidRequest, billing.CodeCaptchaInvalid, msg)
+		apiErr := api.NewAPIError(http.StatusForbidden, billing.ErrorTypeInvalidRequest, billing.CodeCaptchaInvalid, msg)
 		writeJSONResponse(w, apiErr.HTTPStatus, apiErr.ToResponse())
 	case RateLimitTooMany:
 		apiErr := api.Coded(billing.CodeRateLimitExceeded, "Rate limit exceeded")
@@ -361,17 +366,55 @@ func writeJSONResponse(w http.ResponseWriter, status int, body any) {
 func captchaSiteKey(cfg billing.CaptchaAccount) string { return cfg.SiteKey }
 
 // rateLimitSubjectsHTTP derives the ip: subject from the resolver's client IP
-// (nil resolver: the socket peer), keyed by iputil.Subscriber.
-func rateLimitSubjectsHTTP(r *http.Request, resolver *iputil.TrustedProxies) []RateLimitSubject {
+// (nil resolver: the socket peer), keyed by addresses.
+func rateLimitSubjectsHTTP(r *http.Request, resolver *iputil.TrustedProxies, addresses *addressSubjects) []RateLimitSubject {
 	if r == nil {
 		return nil
 	}
 	subjects := make([]RateLimitSubject, 0, 2)
 	resolved := resolver.ClientIP(r)
 	if clientIP := strings.TrimSpace(resolved); clientIP != "" {
-		subjects = append(subjects, RateLimitSubject{Scope: RateLimitScopeIP, Value: clientIP, Key: RateLimitScopeIP + ":" + iputil.Subscriber(clientIP)})
+		subjects = append(subjects, RateLimitSubject{Scope: RateLimitScopeIP, Value: clientIP, Key: addresses.key(r.Context(), clientIP)})
 	}
 	return subjects
+}
+
+// addressKeyTTL is the life of the fleet's address key, from its creation:
+// then a new key replaces it and every ip: subject changes at once, so a
+// captcha challenge or burst block on an address ends with it (the card
+// testing ledger keys the address itself). A stored subject names no one
+// once its key is gone.
+const addressKeyTTL = 7 * 24 * time.Hour
+
+// addressSubjects keys a client's ip: subject: HMAC-SHA256 of its
+// iputil.Subscriber block under that key, kept in the abuse state, so
+// neither the limiter's state nor an operation that stores the subjects
+// (order_captcha_subjects) holds an address. Each process reads the key at
+// most once a minute, apart from the request asking.
+type addressSubjects struct {
+	state *abusestate.Store
+	mu    sync.Mutex
+	mac   []byte
+	read  time.Time
+}
+
+func (a *addressSubjects) key(ctx context.Context, ip string) string {
+	a.mu.Lock()
+	key, read := a.mac, a.read
+	a.mu.Unlock()
+	if now := time.Now(); key == nil || now.Sub(read) > time.Minute {
+		fresh := make([]byte, 32)
+		_, _ = rand.Read(fresh)
+		kctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		key = a.state.Keep(kctx, "ratelimit_address_key", fresh, addressKeyTTL)
+		cancel()
+		a.mu.Lock()
+		a.mac, a.read = key, now
+		a.mu.Unlock()
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(iputil.Subscriber(ip)))
+	return RateLimitScopeIP + ":" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
 }
 
 // SubjectKeys returns the non-empty Key of each subject.
@@ -587,13 +630,13 @@ const (
 	PayURLPaysPerMinute  = 10
 )
 
-// PayURLRateLimit limits the requests under one pay URL,
-// keyed by its invoice (key; "" passes), whatever address presents it.
+// PayURLRateLimit limits the requests under one pay URL, keyed by the
+// document it pays (key; "" passes), whatever address presents it.
 func PayURLRateLimit(rt *app.Runtime, bucket string, perMinute int, key func(*request.Request) string) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *request.Request) {
-			invoice := key(r)
-			if rt == nil || rt.Config == nil || unlimited(rt.Config.RateLimits) || invoice == "" || limitSubject(r, rt, "cks:"+invoice, bucket, perMinute) {
+			document := key(r)
+			if rt == nil || rt.Config == nil || unlimited(rt.Config.RateLimits) || document == "" || limitSubject(r, rt, "cks:"+document, bucket, perMinute) {
 				next(r)
 			}
 		}

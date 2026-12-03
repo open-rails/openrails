@@ -37,8 +37,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
 	authkitgin "github.com/open-rails/authkit/adapters/gin"
-	"github.com/open-rails/authkit/adapters/smtp"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/helpers/message/email"
+	"github.com/open-rails/helpers/smtp"
 	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/open-rails/openrails"
@@ -52,7 +53,7 @@ type settings struct {
 	OpenRailsURL string             // the server, and its resource identifier (public_url)
 	Merchant     billing.MerchantID // the merchant the server trusts this app's issuer for
 	ClientSecret string             // the backend client's secret
-	SMTP         smtp.Server        // AuthKit's mail: the codes that prove each user's email
+	SMTP         smtp.Config        // AuthKit's mail: the codes that prove each user's email
 }
 
 // The OAuth clients this app registers in its AuthKit for OpenRails.
@@ -73,7 +74,11 @@ var backendPermissions = []string{
 // prove their email, and a token asked for with the email scope carries it:
 // OpenRails is told only a proven address, and sends receipts to it.
 func newAuth(ctx context.Context, db *pgxpool.Pool, s settings) (*authkit.Client, error) {
-	email, err := smtp.New(smtp.Config{Server: s.SMTP, AppName: "OnlyDemo"})
+	transport, err := smtp.New(s.SMTP)
+	if err != nil {
+		return nil, err
+	}
+	mail, err := email.New(email.Config{Transport: transport, AppName: "OnlyDemo"})
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +113,7 @@ func newAuth(ctx context.Context, db *pgxpool.Pool, s settings) (*authkit.Client
 			}},
 		},
 		// guide:end
-	}, authkit.Deps{Postgres: db, Email: email})
+	}, authkit.Deps{Postgres: db, Email: mail})
 }
 
 // newBilling is the remote handle: the same *openrails.Client as embedded,
@@ -177,7 +182,7 @@ func run(ctx context.Context) error {
 		PublicURL:    cmp.Or(os.Getenv("PUBLIC_URL"), "http://localhost:8080"),
 		OpenRailsURL: cmp.Or(os.Getenv("OPENRAILS_URL"), "http://localhost:3053"),
 		ClientSecret: os.Getenv("OPENRAILS_CLIENT_SECRET"),
-		SMTP: smtp.Server{
+		SMTP: smtp.Config{
 			Host: cmp.Or(os.Getenv("EMAIL_SMTP_HOST"), "localhost"),
 			Port: cmp.Or(atoi(os.Getenv("EMAIL_SMTP_PORT")), 1025),
 			From: "OnlyDemo <hello@onlydemo.example>",
@@ -209,8 +214,10 @@ func run(ctx context.Context) error {
 	defer func() { _ = ak.Close(context.WithoutCancel(ctx)) }()
 
 	if os.Getenv("EXAMPLE_CHECK_ONLY") != "" {
-		_, err := bill.ListMeters(ctx, billing.PageRequest{Limit: 1}) // reaches the server as the app's merchant
-		return err
+		for _, err := range bill.Uncached().Catalog().ListProducts(ctx, billing.ProductListParams{PageRequest: billing.PageRequest{Limit: 1}}) {
+			return err // reaches the server as the app's merchant
+		}
+		return nil
 	}
 	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
 	server := &http.Server{Addr: addr, Handler: r, ReadHeaderTimeout: 5 * time.Second}

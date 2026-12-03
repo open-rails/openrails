@@ -390,7 +390,7 @@ const pSPHeldBilling = `-- name: PSPHeldBilling :one
 SELECT
     (SELECT count(*) FROM billing.payment_methods m
      WHERE m.merchant_id = $1::uuid AND m.psp_id = $2::uuid
-       AND m.custodian = 'psp' AND m.status IN ('active', 'requires_action'))::bigint AS vaulted_methods,
+       AND m.status IN ('active', 'requires_action'))::bigint AS vaulted_methods,
     (SELECT count(*) FROM billing.subscriptions s
      WHERE s.merchant_id = $1::uuid AND s.psp_id = $2::uuid
        AND s.collection_policy <> 'engine' AND s.status <> 'canceled' AND s.deleted_at IS NULL)::bigint AS provider_subscriptions,

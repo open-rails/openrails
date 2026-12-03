@@ -4,24 +4,19 @@ import { type CursorEnvelope, type PageRequest } from "./client"
 import type {
   DunningPlan,
   AdminAccess,
-  AlertWebhook,
   Application,
   CatalogApplicationReceipt,
   Connection,
-  CreateAlertWebhookParams,
   CreatePSPParams,
   Custodian,
   SetCustodianParams,
   CreatePriceParams,
   Customer,
   CustomerSettingsResult,
-  DestructiveHold,
-  Finding,
-  FindingResolution,
-  FindingResults,
-  FindingSubject,
-  FindingSummary,
   Forecast,
+  Incident,
+  IncidentItem,
+  IncidentResolution,
   ListPage,
   MerchantConfigurationState,
   MerchantControls,
@@ -37,13 +32,13 @@ import type {
   Price,
   PriceKeyMovement,
   Product,
+  ProposalChange,
   PublicConfig,
   Renewal,
   RefundPaymentParams,
   SharedCard,
   SubscriptionChangeOption,
   SubscriptionHistory,
-  UpdateAlertWebhookParams,
   UpdateCustomerParams,
   UpdateMerchantConfigurationParams,
   UpdateMerchantControlsParams,
@@ -73,9 +68,23 @@ export interface ProductGrant {
   note?: string
 }
 
-// FindingOutcome is what a person does with a finding: approve its
-// recommendation, resolve it, or dismiss one record of it.
-export type FindingOutcome = "approve" | "resolve" | "dismiss"
+// IncidentFilter narrows the incidents: the open ones unless state names
+// another; a snoozed one only with include_snoozed. ids alone reads those
+// incidents, open or closed, in one page.
+export interface IncidentFilter {
+  ids?: string
+  state?: Incident["state"]
+  type?: string
+  include_snoozed?: boolean
+}
+
+// ResolveIncident resolves an incident, or one item of it; approve first runs
+// the recommendation.
+export interface ResolveIncident {
+  reason?: string
+  item?: string
+  approve?: boolean
+}
 
 // --- Customers ---
 
@@ -151,7 +160,7 @@ export const ATTEMPT_FILTERS = [
   "payment_id",
   "invoice_id",
   "subscription_id",
-  "cycle_id",
+  "renewal_due_at",
   "transaction_id",
   "since",
   "until",
@@ -176,7 +185,7 @@ export const CYCLE_FILTERS = [
 // ProposalFilter narrows the proposals: ids alone names up to 100.
 export interface ProposalFilter {
   ids?: string
-  kind?: NonNullable<Finding["change"]>["kind"]
+  kind?: ProposalChange["kind"]
   psp_id?: string
 }
 
@@ -609,13 +618,16 @@ export function createEndpoints(client: AdminClient) {
     })
 
   // JSON is valid YAML too. Keep the reviewed document byte-for-byte unchanged
-  // instead of parsing/re-encoding money in the browser. The server deduplicates
-  // batches by their canonical content.
-  const applyCatalog = (document: string) =>
+  // instead of parsing/re-encoding money in the browser. A retry reuses the
+  // key: it answers the first apply's receipt.
+  const applyCatalog = (document: string, idempotencyKey: string) =>
     api<CatalogApplicationReceipt>("/catalog/apply", {
       method: "POST",
       rawBody: document,
-      headers: { "Content-Type": "application/yaml" },
+      headers: {
+        "Content-Type": "application/yaml",
+        "Idempotency-Key": idempotencyKey,
+      },
     })
 
   // getCatalogDocument reads the catalog as the document applyCatalog
@@ -625,87 +637,52 @@ export function createEndpoints(client: AdminClient) {
 
   // --- Ops ---
 
-  // listFindings reads the findings queue, one finding per cause: the open
-  // issues unless a class, type or status is named; type is one finding type
-  // or a prefix ending in ".*" (pull.*).
-  const listFindings = (
-    filters: {
-      status?: string
-      severity?: string
-      type?: string
-      class?: "issue" | "info" | "proposal"
-      include_snoozed?: boolean
-    },
-    limit: number,
-    signal?: AbortSignal,
-    cursor?: string
-  ) =>
-    api<ListPage<Finding>>("/merchant/findings", {
-      query: { ...filters, limit, cursor },
-      signal,
-    })
-
-  const getFinding = (id: string) => api<Finding>(`/merchant/findings/${id}`)
-
-  // listFindingSubjects pages the records a finding's cause affects.
-  const listFindingSubjects = (
-    id: string,
-    limit: number,
-    cursor?: string,
+  // listIncidents pages the incidents, most severe first, then oldest.
+  const listIncidents = (
+    filter: IncidentFilter,
+    page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<FindingSubject>>(`/merchant/findings/${id}/subjects`, {
-      query: { limit, cursor },
+    api<ListPage<Incident>>("/merchant/incidents", {
+      query: { ...filter, ...page },
       signal,
     })
 
-  // getFindingSummary is what the bell counts.
-  const getFindingSummary = (signal?: AbortSignal) =>
-    api<FindingSummary>("/merchant/findings/summary", { signal })
-
-  const acknowledgeFindings = (ids: string[]) =>
-    api<FindingResults>("/merchant/findings/acknowledge", {
-      method: "POST",
-      body: { ids },
-    })
-
-  // snoozeFindings hides findings until until; null wakes them.
-  const snoozeFindings = (ids: string[], until: string | null) =>
-    api<FindingResults>("/merchant/findings/snooze", {
-      method: "POST",
-      body: { ids, until },
-    })
-
-  // resolveFinding approves the recommendation of a finding or of one record
-  // of it (subjectKey), resolves the finding, or dismisses one record.
-  const resolveFinding = (
+  // listIncidentItems pages the records an incident is about: the open ones.
+  const listIncidentItems = (
     id: string,
-    outcome: FindingOutcome,
-    notes: string,
-    subjectKey?: string
+    page: PageRequest,
+    signal?: AbortSignal
   ) =>
-    api<FindingResolution>(`/merchant/findings/${id}/resolve`, {
+    api<ListPage<IncidentItem>>(
+      `/merchant/incidents/${encodeURIComponent(id)}/items`,
+      { query: { ...page }, signal }
+    )
+
+  const acknowledgeIncident = (id: string) =>
+    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/acknowledge`, {
       method: "POST",
-      body: {
-        outcome,
-        notes,
-        ...(subjectKey ? { subject_key: subjectKey } : {}),
-      },
     })
 
-  // listDestructiveHolds reads the holds the destructive-action limit opened.
-  const listDestructiveHolds = (cursor?: string, signal?: AbortSignal) =>
-    api<ListPage<DestructiveHold>>("/merchant/destructive-holds", {
-      query: { limit: 100, cursor },
-      signal,
+  // snoozeIncident hides an incident until until; null wakes it.
+  const snoozeIncident = (id: string, until: string | null) =>
+    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/snooze`, {
+      method: "POST",
+      body: { until },
     })
 
-  // clearDestructiveHold lifts a hold. The server requires a different person
-  // from the one the hold stopped, holding the unlock permission.
-  const clearDestructiveHold = (id: string, reason: string) =>
-    api<DestructiveHold>(
-      `/merchant/destructive-holds/${encodeURIComponent(id)}/clear`,
-      { method: "POST", body: { reason } }
+  // dismissIncident accepts an incident with why, or dismisses one item of
+  // it, never raised again.
+  const dismissIncident = (id: string, reason: string, item?: string) =>
+    api<Incident>(`/merchant/incidents/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+      body: { reason, ...(item ? { item } : {}) },
+    })
+
+  const resolveIncident = (id: string, body: ResolveIncident) =>
+    api<IncidentResolution>(
+      `/merchant/incidents/${encodeURIComponent(id)}/resolve`,
+      { method: "POST", body }
     )
 
   // --- Forecast and pending actions ---
@@ -744,7 +721,7 @@ export function createEndpoints(client: AdminClient) {
     page: PageRequest,
     signal?: AbortSignal
   ) =>
-    api<ListPage<Finding>>("/merchant/pending-actions/proposals", {
+    api<ListPage<Incident>>("/merchant/pending-actions/proposals", {
       query: { ...filter, ...page },
       signal,
     })
@@ -843,23 +820,6 @@ export function createEndpoints(client: AdminClient) {
       body: params,
     })
 
-  // --- Alerting: webhooks (#736) ---
-
-  const listWebhooks = (signal?: AbortSignal) =>
-    api<ListPage<AlertWebhook>>("/merchant/alert-webhooks", { signal })
-
-  const createWebhook = (body: CreateAlertWebhookParams) =>
-    api<AlertWebhook>("/merchant/alert-webhooks", { method: "POST", body })
-
-  // Omitted fields keep their values; the URL is write-only.
-  const updateWebhook = (id: string, body: UpdateAlertWebhookParams) =>
-    api<AlertWebhook>(`/merchant/alert-webhooks/${id}`, {
-      method: "PATCH",
-      body,
-    })
-
-  const deleteWebhook = (id: string) =>
-    api<void>(`/merchant/alert-webhooks/${id}`, { method: "DELETE" })
   return {
     listCustomers,
     listSharedCards,
@@ -904,15 +864,12 @@ export function createEndpoints(client: AdminClient) {
     cancelPriceMigration,
     applyCatalog,
     getCatalogDocument,
-    listFindings,
-    getFinding,
-    listFindingSubjects,
-    getFindingSummary,
-    acknowledgeFindings,
-    snoozeFindings,
-    resolveFinding,
-    listDestructiveHolds,
-    clearDestructiveHold,
+    listIncidents,
+    listIncidentItems,
+    acknowledgeIncident,
+    snoozeIncident,
+    dismissIncident,
+    resolveIncident,
     getForecast,
     listPendingActions,
     decidePendingActions,
@@ -933,9 +890,5 @@ export function createEndpoints(client: AdminClient) {
     getConfig,
     getAdminAccess,
     updateCustomer,
-    listWebhooks,
-    createWebhook,
-    updateWebhook,
-    deleteWebhook,
   }
 }

@@ -44,7 +44,7 @@ const (
 	CodeInternalError          ErrorCode = "internal_error"
 	CodeServiceUnavailable     ErrorCode = "service_unavailable"
 	// CodeProviderWritesDisabled: the merchant's write posture holds its
-	// provider writes; the message names why.
+	// provider writes.
 	CodeProviderWritesDisabled ErrorCode = "provider_writes_disabled"
 	CodeIdempotencyKeyReused   ErrorCode = "idempotency_key_reused"
 	CodeIdempotencyKeyInUse    ErrorCode = "idempotency_key_in_use"
@@ -114,13 +114,13 @@ const (
 // that serves the merchant's active trust rules; it is refused alone.
 const CodeTrustTierPending ErrorCode = "trust_tier_pending"
 
-// Lease codes.
+// Usage stream codes.
 const (
-	// CodeLeaseNotFound: the lease id is a UUIDv7 older than the replay
-	// horizon and no lease of the merchant has it: it was forgotten, and its
-	// items cannot be settled again safely.
-	CodeLeaseNotFound ErrorCode = "lease_not_found"
-	// CodeUsageOutOfOrder: a usage item skips a number the lease has not
+	// CodeUsageStreamNotFound: the stream id is a UUIDv7 older than the
+	// replay horizon and no usage stream of the merchant has it: it was
+	// forgotten, and its items cannot be settled again safely.
+	CodeUsageStreamNotFound ErrorCode = "usage_stream_not_found"
+	// CodeUsageOutOfOrder: a usage item skips a number its stream has not
 	// settled.
 	CodeUsageOutOfOrder ErrorCode = "usage_out_of_order"
 )
@@ -147,7 +147,8 @@ const (
 	// buckets than it answers; param is interval.
 	CodeTooManyBuckets ErrorCode = "too_many_buckets"
 	// CodeUsageEventsExpired: a read by invoker reaches before the raw
-	// usage events kept (90 days); param is the window's start.
+	// usage events kept (Config.ClickHouse.EventsKeptDays); param is the
+	// window's start.
 	CodeUsageEventsExpired ErrorCode = "usage_events_expired"
 	// CodeInvalidCursor: the list cursor is not one this list issued.
 	CodeInvalidCursor        ErrorCode = "invalid_cursor"
@@ -212,15 +213,13 @@ const (
 	CodeRefundFailed                   ErrorCode = "refund_failed"
 )
 
-// Pay URL and collection attempt codes.
+// Pay URL codes.
 const (
-	CodePayURLNotFound           ErrorCode = "pay_url_not_found"
-	CodePayURLExpired            ErrorCode = "pay_url_expired"
-	CodePayURLUnavailable        ErrorCode = "pay_url_unavailable"
-	CodePayURLAttemptsExhausted  ErrorCode = "pay_url_attempts_exhausted"
-	CodeEmbedOriginsRequired     ErrorCode = "embed_origins_required"
-	CodeCollectionAttemptClosed  ErrorCode = "collection_attempt_closed"
-	CodeCollectionAttemptExpired ErrorCode = "collection_attempt_expired"
+	CodePayURLNotFound          ErrorCode = "pay_url_not_found"
+	CodePayURLExpired           ErrorCode = "pay_url_expired"
+	CodePayURLUnavailable       ErrorCode = "pay_url_unavailable"
+	CodePayURLAttemptsExhausted ErrorCode = "pay_url_attempts_exhausted"
+	CodeEmbedOriginsRequired    ErrorCode = "embed_origins_required"
 )
 
 // Subscription codes.
@@ -255,7 +254,6 @@ const (
 	CodePriceKeyCadenceConflict  ErrorCode = "price_key_cadence_conflict"
 	CodePriceNotSellable         ErrorCode = "price_not_sellable"
 	CodeProviderPriceUnreadable  ErrorCode = "provider_price_unreadable"
-	CodeTrialUnsupportedOnRail   ErrorCode = "trial_unsupported_on_rail"
 	CodeProductTierGroupConflict ErrorCode = "product_tier_group_conflict"
 	CodeProductTierGroupInUse    ErrorCode = "product_tier_group_in_use"
 	CodeCatalogRevisionConflict  ErrorCode = "catalog_revision_conflict"
@@ -266,10 +264,10 @@ const (
 	CodePurchaseReviewResolved   ErrorCode = "purchase_review_resolved"
 )
 
-// Finding, merchant configuration and PSP codes.
+// Incident, merchant configuration and PSP codes.
 const (
-	CodeFindingNotActionable     ErrorCode = "finding_not_actionable"
-	CodeFindingActionFailed      ErrorCode = "finding_action_failed"
+	CodeIncidentNotActionable    ErrorCode = "incident_not_actionable"
+	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
 	CodePSPNotFound              ErrorCode = "psp_not_found"
 	CodePSPExists                ErrorCode = "psp_exists"
 	CodePSPKeyTaken              ErrorCode = "psp_key_taken"
@@ -285,9 +283,6 @@ const (
 	CodeWebhookAccountMismatch   ErrorCode = "webhook_account_mismatch"
 	CodeMetricsQueryInvalid      ErrorCode = "metrics_query_invalid"
 	CodeDashboardInvalid         ErrorCode = "dashboard_invalid"
-	CodeMessageTemplateInvalid   ErrorCode = "message_template_invalid"
-	CodeAlertEmailRequired       ErrorCode = "alert_email_required"
-	CodeMessageSendFailed        ErrorCode = "message_send_failed"
 )
 
 // Billing import and archive codes.
@@ -324,7 +319,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeRateLimitExceeded, 429, limit, "Too many requests; Retry-After says when to try again."},
 	{CodeInternalError, 500, fault, "OpenRails failed; request_id identifies the failure in its logs."},
 	{CodeServiceUnavailable, 503, fault, "A dependency is temporarily unavailable; retry."},
-	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment; the message names why (the merchant's write posture)."},
+	{CodeProviderWritesDisabled, 503, fault, "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture."},
 	{CodeIdempotencyKeyReused, 422, invalid, "The idempotency key already committed with different terms."},
 	{CodeIdempotencyKeyInUse, 409, invalid, "The request first sent with this Idempotency-Key is still running; retry once it finishes."},
 	{CodeInsufficientCredits, 402, card, "The customer's credit balance does not cover the operation."},
@@ -335,7 +330,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeUnknownField, 400, invalid, "The JSON body names a field the route does not accept; param is the field."},
 	{CodeInvalidQuery, 400, invalid, "A query parameter is malformed or out of range; param is the parameter."},
 	{CodeTooManyBuckets, 400, invalid, "The window at the interval holds more buckets than a series answers (a usage series: 1,000); shorten the window or widen the interval. param is interval."},
-	{CodeUsageEventsExpired, 400, invalid, "Usage by invoker reads raw usage events, kept 90 days; the window starts before them. History by event type and meter reaches back further. param is the window's start."},
+	{CodeUsageEventsExpired, 400, invalid, "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start."},
 	{CodeInvalidCursor, 400, invalid, "The cursor is not one this list issued."},
 	{CodeEventCursorExpired, 410, invalid, "The event cursor is no longer retained; resynchronize current state."},
 	{CodeInvalidRequestBody, 400, invalid, "The request body could not be read or is not one JSON value."},
@@ -407,8 +402,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePayURLUnavailable, 400, invalid, "This deployment serves no checkout origin, or the invoice cannot take a pay URL."},
 	{CodePayURLAttemptsExhausted, 409, invalid, "The pay URL took its most card attempts; the merchant creates a new invoice."},
 	{CodeEmbedOriginsRequired, 400, invalid, "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins."},
-	{CodeCollectionAttemptClosed, 409, invalid, "The collection attempt already completed or was canceled."},
-	{CodeCollectionAttemptExpired, 410, invalid, "The collection attempt expired before it was paid."},
 
 	// Invoices.
 	{CodeAlreadyOwned, 409, invalid, "The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume."},
@@ -481,8 +474,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePriceKeyNotFound, 404, invalid, "No price holds this key."},
 	{CodePriceKeyCadenceConflict, 409, invalid, "The product's default price key is held by a price on another cadence."},
 	{CodePriceNotSellable, 400, invalid, "None of the price's methods can sell it."},
-	{CodeProviderPriceUnreadable, 502, fault, "The provider did not answer for the provider price's terms; retry."},
-	{CodeTrialUnsupportedOnRail, 400, invalid, "This rail cannot run a trial first phase."},
+	{CodeProviderPriceUnreadable, 502, fault, "The provider did not answer for its prices or a price's terms; retry."},
 	{CodeProductTierGroupConflict, 409, invalid, "A customer holds live subscriptions to more than one product of the tier group."},
 	{CodeProductTierGroupInUse, 409, invalid, "The tier group cannot change while a subscription has a plan change in flight."},
 	{CodeRevisionMismatch, 409, invalid, "The object changed since the revision the edit expected; metadata.revision is the current one."},
@@ -497,14 +489,14 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
 	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},
 	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
-	{CodeLeaseNotFound, 404, invalid, "No lease of the merchant has this id, which is older than the replay horizon; start a new lease."},
-	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number the lease has not settled; send the items in order."},
+	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
+	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number its stream has not settled; send the items in order."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
-	// Findings.
-	{CodeFindingNotActionable, 422, invalid, "The finding carries no recommendation to approve; ignore it or fix it out of band."},
-	{CodeFindingActionFailed, 502, fault, "Running the finding's recommendation failed; the finding stays open with the error in its notes."},
-	{CodeFindingRequiresMerchantConfig, 409, invalid, "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config."},
+	// Incidents.
+	{CodeIncidentNotActionable, 422, invalid, "The incident carries no recommendation to approve, holds kept provider facts that only fixing their cause places (dismiss one with why), or holds work that its cause clearing releases."},
+	{CodeIncidentActionFailed, 502, fault, "Running the incident's recommendation failed; the incident stays open with the error as its reason."},
+	{CodeIncidentIsProposal, 409, invalid, "The incident is a pull.* proposal: it is approved or dismissed as a proposal."},
 	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},
 	{CodeProviderWritesHeld, 409, invalid, "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."},
 	{CodeExpectedCountMismatch, 409, invalid, "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."},
@@ -527,9 +519,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeWebhookAccountMismatch, 400, invalid, "The webhook's account does not match its payload."},
 	{CodeMetricsQueryInvalid, 400, invalid, "The metrics query is invalid; metadata.errors lists why."},
 	{CodeDashboardInvalid, 400, invalid, "The dashboard is invalid; metadata.errors lists why."},
-	{CodeMessageTemplateInvalid, 400, invalid, "The message template does not render against its event type's sample data; the message says why."},
-	{CodeAlertEmailRequired, 409, invalid, "The merchant has no alert_email to send a test message to."},
-	{CodeMessageSendFailed, 502, fault, "The email sender did not accept the message."},
 
 	// Billing import and archive.
 	{CodeAsOfRequired, 400, invalid, "The import needs as_of, its RFC 3339 evidence horizon."},

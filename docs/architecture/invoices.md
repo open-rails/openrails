@@ -6,12 +6,13 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 - **Invoice** (`in_`, `invoices`) holds the customer, currency, total and collection state. The engine charges invoices with `collection_owner = engine`.
 - **Invoice line** (`invoice_lines`) freezes the price, product, quantity, amounts, ownership rule and cadence. Later catalog edits leave existing lines as sold.
-- **Collection attempt** (`cat_`, `collection_attempts`) records one payment attempt against an invoice or checkout session. Each document can have one active attempt. A new try can use a different provider or method after the previous attempt ends.
-- **Payment** records money received. A collection attempt records what happened when OpenRails tried to take that payment, including a decline, challenge or unresolved answer.
+- **Collection** (`pin_`, a `provider_intents` row naming the invoice or checkout session) is one operation that pays a document: a card sale, a renewal or usage charge, a hosted page or a wallet payment. Each document has at most one live collection. A new try can use a different provider or method after the previous one ends.
+- **Payment attempt** (`att_`, `payment_attempts`) is one answer a PSP gave; a collection can have several.
+- **Payment** records money received. The collection records what happened when OpenRails tried to take it, including a decline, challenge or unresolved answer.
 
 ## How it works
 
-**Issue.** `CreateInvoice` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Card collection begins when the customer pays it. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
+**Issue.** `Invoices.Create` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Its `collection_method` says how it is collected: `send_invoice` (the default) waits for the customer to pay it; `charge_automatically` charges their default card at once and retries a decline on the merchant's dunning policy ([dunning](dunning.md)). One charged automatically is in a card currency, in whole minor units, and sells no recurring price. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
 
 **Collect.** The customer pays the bill in person on the merchant's site or through an invoice pay link. The payment carries the amount the customer saw and its own idempotency key. After a lost response the application can read the attempt by that key. A challenge asks the customer to authenticate or use a provider's page or wallet before confirming. OpenRails uses provider evidence to finish the attempt. An open bill holds nothing: its payment's start and its settlement follow the [ownership](checkout.md#ownership) rules, and money that lands after the customer owns every line closes the bill `void` holding it for refund.
 
@@ -27,25 +28,21 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 | Caller | Routes |
 |---|---|
-| Customer | `GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/collection-attempt`, `POST …/pay`, `POST …/confirm` |
-| Merchant application | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `GET /v1/app/invoices/{id}/collection-attempt`, `POST …/void` |
+| Customer | `GET /v1/me/invoices`, `GET /v1/me/invoices/{id}`, `GET …/collection`, `POST …/pay`, `POST …/confirm` |
+| Merchant application | `POST /v1/app/invoices/preview`, `POST /v1/app/invoices`, `GET /v1/app/invoices/{id}/collection`, `POST …/void` |
 | Staff | `GET /v1/admin/invoices`, `GET /v1/admin/invoices/{id}`, `POST /v1/admin/payments` |
 | Wallet | `GET/POST /v1/invoices/{id}/solana-pay` |
 
-- Go methods include `PreviewInvoice`, `CreateInvoice`, `VoidInvoice`, `GetInvoiceCollectionAttempt`, `ListInvoices`, `GetInvoice` and `RecordExternalPayment`.
+- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/app/invoices/preview`, `POST /v1/app/invoices/{id}/void`, `GET /v1/app/invoices/{id}/collection`, `GET /v1/admin/invoices` and `POST /v1/admin/payments`.
 - See the [integration guide](../client.md#invoices-and-checkout) and [provider intents](../standalone.md#provider-intents).
 
 ## Guarantees
 
 ### 1. Exactly-once provider calls
-A card sale is a `provider_intents` row (`nmi_sale`, `NMISaleIdempotencyKey`)
-committed with its collection attempt before any provider call. `fenceSale` sets the
-`sale_submitted` fence (`RecordProgressIfAbsent`) so one execution submits; after
-it only a read-back runs (`Verify`, or `recoverStripeSale` on Stripe), which never
-resends. A replayed key must match its stored document, attempt, customer and request. OpenRails asks Stripe to open its hosted Checkout Session after the attempt commits. The customer pays on CCBill's page or signs a Solana payment in their wallet.
+A card sale is the invoice's collection: a `provider_intents` row (`nmi_sale`, `NMISaleIdempotencyKey`) bound to the invoice and committed before any provider call. `fenceSale` sets the `sale_submitted` fence (`RecordProgressIfAbsent`) so one execution submits; after it only a read-back runs (`Verify`, or `recoverStripeSale` on Stripe), which never resends. A replayed key must match its stored document, customer and request. A hosted page or wallet is a collection that waits on the customer (`requires_action`): OpenRails asks Stripe to open its Checkout Session after the collection commits, the customer pays on CCBill's page, or signs a Solana payment in their wallet.
 
 Checks:
-- `payInvoice` enqueues the intent and `CreateCollectionAttempt` in one `MerchantTx`; the live-attempt constraint serializes admission for the document.
+- `payCard` enqueues the sale bound to the invoice in one `MerchantTx`; the live-collection index (`provider_intents_invoice_live_key`) serializes admission for the document.
 - `Verify` returns `Retryable` for an unsubmitted sale and never calls `RunSale`.
 - OR-J10-S01 (one debit per key), OR-J10-S03 (key reused for another request), OR-J10-S07 (a merchant invoice's key is unique per merchant, whichever customer), OR-J29-S02 (death after acceptance).
 
@@ -53,12 +50,12 @@ Checks:
 `ConfirmInvoice` reads the provider, never trusting the browser. A lost sale answer
 is settled by reads (`collect`, `absentSale`). NMI's definitive decline under
 its order ends it unpaid. An empty order search keeps its payment `processing` with a
-high `life.sale.unresolved` finding until 24 hours after `submitted_at`, then
+high `operation.unsettled` incident until 24 hours after `submitted_at`, then
 releases it unpaid. A retained payment receipt prevents release. An operator may
 release an empty order earlier with
 `intents resolve --not-executed`, an actor and a reason. Both releases reopen
-the invoice with a processing failure, resolve the unresolved finding and raise
-`life.sale.released_unconfirmed`: search absence is not proof that no money moved.
+the invoice with a processing failure, clear the unsettled item and raise one
+released unconfirmed: search absence is not proof that no money moved.
 Failed searches and orders containing unqualified transactions stay processing.
 A released checkout becomes eligible for expiry. A terminal released intent stops
 verification and cannot accept a receipt resolution; later money is refunded
@@ -79,14 +76,14 @@ Checks:
 
 An approved new-card sale whose card cannot be read still pays the invoice and
 grants access. The intent retains its receipt and retries storage without charging
-again; `life.sale.card_not_saved` identifies the customer, invoice and any opened
+again; a `card.missing` incident identifies the customer, invoice and any opened
 subscription until storage recovers. The subscription waits for its method. Late
 storage also records the accepted card-on-file agreement for a reusable card,
 including a one-time purchase, once. Gateway refusals retain `request_refused` and
 `gateway_refused` evidence and use the response code for `last_payment_error`;
 they do not count as card declines. A saved NMI card refused 300 "Invalid Customer
 Vault Id" whose vault NMI then answers missing is kept, not parked: a key for
-another gateway account answers the same. `life.sale.vault_missing`, under the
+another gateway account answers the same. A `card.missing` incident, under the
 card's PSP, asks the operator to check the PSP credentials, then the customer for a
 new card; a successful sale on the card closes it (OR-J09-S79).
 
@@ -98,6 +95,7 @@ currency differs from the invoice. NMI sales, Stripe sales and Stripe Checkout g
 Checkout payment of such a total is refused `payment_option_unavailable` before anything is sent;
 a purchase with payment supplied on creation rejects it before starting a charge. An
 off-channel payment must equal the total (`payment_exceeds_due`).
+A Stripe Checkout session turns Adaptive Pricing off (`adaptive_pricing[enabled]=false`), whatever the account's dashboard says: the customer pays the invoice's currency, never a local one the ledger would have to convert.
 
 Checks:
 - OR-J09-S01 pins 29,970,000 micros as 2997 `usd` cents at Stripe; OR-J09-S06
@@ -105,6 +103,7 @@ Checks:
 - OR-J08-S01: cart and preview return literal line totals.
 - OR-J09-S77: a card payment of a sub-cent total is refused before any charge.
 - OR-J09-S78: Stripe Checkout of a sub-cent total is refused before any session.
+- OR-J08-S102: a Stripe Checkout session asks the bill's currency and amount, with Adaptive Pricing off.
 
 ### 4. Access control and tenant isolation
 `/v1/me` routes act on the authenticated customer. Paying needs an interactive customer credential or a pay URL tied to that exact invoice and checkout origin. The application routes require `merchant:invoices:manage` or `root:invoices:manage`. Staff invoice reads use customer-support permissions. Invoice queries use the merchant scope.
@@ -118,15 +117,15 @@ Checks:
 ### 5. Contracts match the code
 Every route is declared once in the route catalog; admin and app routes carry the
 `Name` of their `Client` method. The in-process `Client` calls the same handlers
-through the in-process transport, so both clients answer alike. Invoices, lines and collection attempts are in `api/go.txt`, `api/openapi.json` and `api/schema.txt`.
+through the in-process transport, so both clients answer alike. Invoices, lines and collections are in `api/go.txt`, `api/openapi.json` and `api/schema.txt`.
 
 Checks:
-- `go run ./scripts/contracts` passes with no removed or changed line.
+- `go -C tools run ./contracts` passes with no removed or changed line.
 - Each `Name` in `internal/http/routes/invoices.go` is a `Client` method that calls
   that route.
 
 ### 6. Data lifecycle
-Invoice lines stay with their invoice. Retained collection attempts support retries and provider reconciliation. A live collection attempt blocks the merchant archive. Checkout abandonment and retention follow the [checkout session lifecycle](checkout.md#expiry-and-late-money).
+Invoice lines stay with their invoice. Retained collections support retries and provider reconciliation. A live collection blocks the merchant archive. Checkout abandonment and retention follow the [checkout session lifecycle](checkout.md#expiry-and-late-money).
 
 ### 7. Work scales with activity
 The request can start payment directly. Settlement follows provider evidence through intents, callbacks or confirmation. The billing pass looks up due [checkout sessions](checkout.md) separately from issued bills.
@@ -139,10 +138,10 @@ Checks:
 - `payURLPayment` checks the hosted link's decline limit before payment.
 
 ### 9. Destructive-action safeguards
-`VoidInvoice` closes an issued bill without moving money. `RecordExternalPayment` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
+`POST /v1/app/invoices/{id}/void` closes an issued bill without moving money. `POST /v1/admin/payments` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
 
 Checks:
-- The `RecordExternalPayment` route declares `Limit: middleware.AdminOperationOffChannel`.
+- The `POST /v1/admin/payments` route declares `Limit: middleware.AdminOperationOffChannel`.
 - `RecordRemittance` replays a repeated `transaction_id` and refuses changed terms.
 
 ## Tests

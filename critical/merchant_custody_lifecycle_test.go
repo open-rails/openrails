@@ -3,7 +3,14 @@
 package critical_test
 
 import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -42,9 +49,15 @@ type merchantBT struct {
 	// idempotency key; replies replay a repeated key.
 	updaterCalls []string
 	replies      map[string][]byte
-	// throttle answers every Account Updater call 429; throttled counts them.
-	throttle  bool
-	throttled int
+	// throttle answers every Account Updater call 429; throttled counts them
+	// and throttledKeys are their idempotency keys.
+	throttle      bool
+	throttled     int
+	throttledKeys []string
+	// provisioned are the tokens a network token was asked for, in order.
+	provisioned []string
+	// webhookKey signs webhook deliveries; its public half is the CDN's key.
+	webhookKey *rsa.PrivateKey
 }
 
 // btReissue is the network's answer for a token. A number mints a token of
@@ -57,8 +70,18 @@ type btReissue struct {
 const merchantBTTenant = "00000000-0000-4000-8000-000000000031"
 const merchantBTApplication = "00000000-0000-4000-8000-000000000032"
 
+// btWebhookKey is the process's stand-in for Basis Theory's webhook key.
+var btWebhookKey = sync.OnceValue(func() *rsa.PrivateKey {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	return key
+})
+
 func newMerchantBT(t *testing.T) *merchantBT {
-	b := &merchantBT{intents: map[string]basistheory.TokenIntent{}, tokens: map[string]basistheory.CardToken{}, numbers: map[string]string{}, reissues: map[string]btReissue{}, replies: map[string][]byte{}}
+	key := btWebhookKey()
+	b := &merchantBT{intents: map[string]basistheory.TokenIntent{}, tokens: map[string]basistheory.CardToken{}, numbers: map[string]string{}, reissues: map[string]btReissue{}, replies: map[string][]byte{}, webhookKey: key}
 	b.server = httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(b.server.Close)
 	return b
@@ -94,6 +117,12 @@ func (b *merchantBT) updaterAsked() []string {
 	return append([]string(nil), b.updaterCalls...)
 }
 
+func (b *merchantBT) networkTokensAsked() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.provisioned...)
+}
+
 func (b *merchantBT) setThrottle(on bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -104,6 +133,19 @@ func (b *merchantBT) throttledCalls() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.throttled
+}
+
+// throttledAt counts the throttled calls under idempotency key.
+func (b *merchantBT) throttledAt(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, k := range b.throttledKeys {
+		if k == key {
+			n++
+		}
+	}
+	return n
 }
 
 // accountUpdate is the real-time Account Updater: a reissue mints a token in
@@ -120,6 +162,7 @@ func (b *merchantBT) accountUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.throttle {
 		b.throttled++
+		b.throttledKeys = append(b.throttledKeys, key)
 		w.WriteHeader(429)
 		_, _ = w.Write([]byte(`{"title":"Too Many Requests"}`))
 		return
@@ -156,7 +199,25 @@ func (b *merchantBT) accountUpdate(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(reply)
 }
 
+// sign is a delivery's BT-SIGNATURE: RSA-PSS SHA-256 over the body.
+func (b *merchantBT) sign(t *testing.T, body []byte) string {
+	t.Helper()
+	digest := sha256.Sum256(body)
+	sig, err := rsa.SignPSS(rand.Reader, b.webhookKey, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256})
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(sig)
+}
+
 func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/keys/webhooks.v1") {
+		der, err := x509.MarshalPKIXPublicKey(&b.webhookKey.PublicKey)
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		_, _ = w.Write(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+		return
+	}
 	if r.Header.Get("BT-API-KEY") != "private-merchant" {
 		http.Error(w, "not authorized", 401)
 		return
@@ -239,6 +300,20 @@ func (b *merchantBT) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/account-updater/real-time":
 		b.accountUpdate(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/network-tokens":
+		var body struct {
+			TokenID string `json:"token_id"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || r.Header.Get("BT-IDEMPOTENCY-KEY") == "" {
+			w.WriteHeader(400)
+			return
+		}
+		if _, ok := b.tokens[body.TokenID]; !ok {
+			w.WriteHeader(404)
+			return
+		}
+		b.provisioned = append(b.provisioned, body.TokenID)
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "nt-" + body.TokenID, "tenant_id": merchantBTTenant, "status": "active", "par": "PAR" + body.TokenID, "token_id": body.TokenID})
 	case r.URL.Path == "/applications/key":
 		_ = json.NewEncoder(w).Encode(map[string]string{"tenant_id": merchantBTTenant})
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/token-intents/"):
@@ -327,15 +402,15 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 				_, err := a.deps.Vault.Logical().WriteWithContext(t.Context(), a.cfg.Vault.KVMount+"/data/openrails/platform_vault/"+merchantBTTenant, map[string]any{"data": map[string]any{"api_key": "private-merchant", "collection_applications": map[string]any{a.alpha.MerchantID().UUID().String(): map[string]string{"id": merchantBTApplication, "public_api_key": "public-merchant"}}}})
 				require.NoError(t, err)
 			} else {
-				_, err := a.alphaRemote.SetCustodian(t.Context(), "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant, Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
+				_, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant, Settings: map[string]any{"public_api_key": "public-merchant"}, Credentials: map[string]string{"api_key": "private-merchant"}})
 				require.NoError(t, err)
 			}
-			_, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
+			_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
 			require.NoError(t, err)
-			psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+			psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 			require.NoError(t, err)
 			require.Len(t, psps.Items, 1)
-			_, err = a.alphaRemote.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psps.Items[0].ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
 			require.NoError(t, err)
 			collected := vendor.collect(merchantBTTenant)
 			input := billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: collected, BillingDetails: billedTo("US", "10001")}
@@ -359,15 +434,17 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			vendor.mu.Unlock()
 			require.Equal(t, 1, conversions)
 			status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.bobToken, input)
-			require.NotEqual(t, 201, status, string(raw))
+			require.Equal(t, http.StatusConflict, status, string(raw))
+			require.Equal(t, billing.CodeResourceConflict, wireErrorCode(t, raw), "another customer's collection is not theirs to save")
 			bad := input
 			bad.Token = vendor.collect("foreign-vault")
 			status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, bad)
-			require.GreaterOrEqual(t, status, 400, string(raw))
+			require.Equal(t, http.StatusBadRequest, status, string(raw))
+			require.Equal(t, billing.CodeInvalidParam, wireErrorCode(t, raw), "a collection from another vault is refused")
 			journal.money(t, 0, 0)
-			product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "merchant-bt-membership", DisplayName: "Merchant vault membership", Entitlements: []string{"vault:member"}})
+			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "merchant-bt-membership", DisplayName: "Merchant vault membership", Entitlements: []string{"vault:member"}})
 			require.NoError(t, err)
-			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 23_000_000, BillingIntervalHours: ptr(24)}})
 			require.NoError(t, err)
 			buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(23_000_000)), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}}
 			vendor.mu.Lock()
@@ -389,24 +466,24 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			var settled *billing.CheckoutSession
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				var err error
-				settled, err = a.alpha.GetCheckoutSession(t.Context(), pending.ID)
+				settled, err = a.alpha.Checkouts().Get(t.Context(), pending.ID)
 				return err == nil && settled.Status == billing.CheckoutSessionComplete
 			}, 15*time.Second, 20*time.Millisecond, "lost proxy response is recovered through exact gateway evidence")
 			require.NotNil(t, settled.InvoiceID)
-			invoice, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+			invoice, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
 			require.NoError(t, err)
 			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			journal.money(t, 1, 2300)
-			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: method.CustomerID})
+			subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: method.CustomerID})
 			require.NoError(t, err)
 			require.Len(t, subs.Items, 1)
 			sub := subs.Items[0]
 			require.Equal(t, "engine", string(sub.CollectionPolicy))
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			due := *sub.CurrentPeriodEndsAt
-			_, err = a.alpha.UpdatePSP(t.Context(), psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
+			_, err = invoke[*billing.PSP](t.Context(), a.alpha, "UpdatePSP", psps.Items[0].ID, billing.UpdatePSPParams{Custodian: ptr("")})
 			require.NoError(t, err, "changing new-card custody must preserve existing mandates")
 			status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
@@ -417,10 +494,10 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool {
-				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			eventually(t, func() bool {
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 			}, 15*time.Second, 20*time.Millisecond, "the engine renews with this merchant's own vault and original mandate")
 			journal.money(t, 2, 4600)
@@ -428,10 +505,10 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			journal.money(t, 2, 4600)
 			status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 			require.Equal(t, http.StatusConflict, status, string(raw))
-			require.Error(t, a.alphaRemote.DeletePaymentMethod(t.Context(), method.CustomerID, method.ID), "merchant removal preserves the same active obligation guard")
-			status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]string{"reason": "Finished"})
+			require.Error(t, invokeErr(t.Context(), a.alphaRemote, "DeletePaymentMethod", method.CustomerID, method.ID), "merchant removal preserves the same active obligation guard")
+			status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 			require.Equal(t, 200, status, string(raw))
-			require.NoError(t, a.alpha.DeletePaymentMethod(t.Context(), method.CustomerID, method.ID), "a trusted embedded host removes an unused card without impersonating its customer")
+			require.NoError(t, invokeErr(t.Context(), a.alpha, "DeletePaymentMethod", method.CustomerID, method.ID), "a trusted embedded host removes an unused card without impersonating its customer")
 			status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 			require.Equal(t, http.StatusNoContent, status, string(raw))
 			vendor.mu.Lock()
@@ -441,7 +518,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			require.Equal(t, 1, deletions)
 			require.Zero(t, remaining)
 			journal.money(t, 2, 4600)
-			payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: method.CustomerID})
+			payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: method.CustomerID})
 			require.NoError(t, err)
 			require.Len(t, payments.Items, 2, "removal retains both financial receipts")
 		})

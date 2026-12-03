@@ -94,6 +94,20 @@ FROM billing.limit_windows
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND limit_key = sqlc.arg(limit_key)::text AND window_starts_at = sqlc.arg(window_starts_at)::timestamptz;
 
+-- A session limit shortened: its sessions, and the units they counted, end
+-- by the new length.
+-- name: ShortenLimitSessions :exec
+WITH ended AS (
+    UPDATE billing.limit_windows SET window_ends_at = window_starts_at + make_interval(secs => sqlc.arg(window_seconds)::double precision)
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND limit_key = sqlc.arg(limit_key)::text AND source_id IS NULL
+      AND window_ends_at > window_starts_at + make_interval(secs => sqlc.arg(window_seconds)::double precision)
+    RETURNING customer_id, window_starts_at
+)
+UPDATE billing.consumptions c SET window_ends_at = c.window_starts_at + make_interval(secs => sqlc.arg(window_seconds)::double precision)
+FROM ended e
+WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.limit_key = sqlc.arg(limit_key)::text
+  AND c.customer_id = e.customer_id AND c.window_starts_at = e.window_starts_at;
+
 -- The start of a first-use window usage opens.
 -- name: EnsureLimitWindow :exec
 INSERT INTO billing.limit_windows (merchant_id, customer_id, limit_key, window_starts_at, window_ends_at, created_at)

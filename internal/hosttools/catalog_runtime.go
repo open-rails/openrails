@@ -74,7 +74,7 @@ func catalogRuntime(ctx context.Context, logger *slog.Logger, opts CatalogApplyO
 	// first cranker only when the merchant's write posture is full; otherwise
 	// it can resolve the crankers but never sign. It never builds a
 	// subscription lifecycle, poller or workers.
-	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(cfg), opened.SolanaTransit, app.CrankerPins{DB: database}, controls.View{DB: database})
+	crankers, err := recurring.BuildCrankers(config.SolanaCrankers(cfg), opened.SolanaTransit, controls.View{DB: database})
 	if err != nil {
 		return fail(err)
 	}

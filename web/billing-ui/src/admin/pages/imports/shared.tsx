@@ -53,7 +53,7 @@ export const RECORD_STATES: Record<RecordState, [string, string]> = {
   read: ["read", "A read of its provider settled it."],
   unresolved: [
     "unresolved",
-    "A read could not settle it: an import.subscription.unreadable finding says why.",
+    "A read could not settle it: an import.review incident says why.",
   ],
 }
 
@@ -111,7 +111,7 @@ export function ProgressText({ imp }: { imp: PSPImport }) {
   const p = importProgress(imp)
   switch (p.phase) {
     case "reading":
-      return <>{text("Reading catalog and roster")}</>
+      return <>{text("Reading roster")}</>
     case "history":
       return (
         <>

@@ -21,7 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -65,10 +65,11 @@ func (s *nmiUpgradeStep) refuseUnexecuted(code, reason string) {
 
 const duplicateProrationRefusal = "the payment provider refused the charge as a duplicate of an identical charge just made on this card; nothing was charged, try again in a few minutes"
 
-// ProrationUnresolvedFinding is a submitted tier-change charge whose outcome
-// the provider's reads cannot settle. It names the operator resolve path and
-// closes when the operation completes either way.
-const ProrationUnresolvedFinding = "life.tier_change.proration_unresolved"
+// ProrationUnresolved is the operation.unsettled subject of submitted
+// tier-change charges whose outcome the provider's reads cannot settle. Its
+// action names the operator resolve path; it clears when the operation
+// completes either way.
+const ProrationUnresolved = incidents.OperationProration
 
 // nmiScheduleUpdate is the in-place change of the existing NMI schedule's
 // amount. It is a set-to-value operation verified by readback, so retries are
@@ -91,9 +92,10 @@ func (p nmiUpgradeProgress) refused() *nmiUpgradeStep {
 	return nil
 }
 
-// ProviderUpdateStuckFinding is raised when a paid tier change cannot move the
-// NMI schedule to the new amount; it closes once the update converges.
-const ProviderUpdateStuckFinding = "life.tier_change.provider_update_stuck"
+// ProviderUpdateStuck is the operation.unsettled subject of paid tier changes
+// that cannot move the NMI schedule to the new amount; it clears once the
+// update converges.
+const ProviderUpdateStuck = incidents.OperationProviderUpdate
 
 // nmiUpdateStuckAttempts is how many failed schedule updates raise the finding.
 const nmiUpdateStuckAttempts = 3
@@ -136,7 +138,7 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 	if err != nil {
 		return h.terminal(ctx, in, intents.Terminal(err.Error()))
 	}
-	database := h.Purchases.SubscriptionService.Database()
+	database := h.Purchases.SubscriptionRepo.Database()
 	store := intents.NewStore(database)
 	current, err := store.Get(ctx, in.ID)
 	if err != nil {
@@ -185,14 +187,21 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 		if client.ReadOnly {
 			return intents.Parked("NMI writes are disabled")
 		}
-		sub, err := h.Purchases.SubscriptionService.GetByID(ctx, p.OldSubscriptionID)
+		sub, err := h.Purchases.SubscriptionRepo.GetByID(ctx, p.OldSubscriptionID)
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
 		if sub.Status != models.StatusActive || sub.PriceID != p.OldPriceID || sub.PspID != *in.PspID || sub.RailSubscriptionID != p.OldProviderSubscriptionID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PeriodEnd) {
 			return h.terminal(ctx, in, intents.Terminal("subscription changed before the tier change was charged"))
 		}
-		progress.Proration = &nmiUpgradeStep{SubmittedAt: h.Purchases.now().UTC()}
+		// The schedule must be one this upgrade can move before its
+		// proration is charged: a paid proration it cannot apply strands.
+		if refusal, err := h.scheduleMovable(ctx, client, p); err != nil {
+			return intents.Retryable("read the schedule before charging the proration: " + err.Error())
+		} else if refusal != "" {
+			return h.terminal(ctx, in, intents.Terminal(refusal+"; nothing was charged"))
+		}
+		progress.Proration = &nmiUpgradeStep{SubmittedAt: h.Purchases.now()}
 		claimed, err := store.RecordProgressIfAbsent(ctx, in.ID, "proration", progress.Proration)
 		if err != nil {
 			return intents.Ambiguous("persist proration submission: " + err.Error())
@@ -311,6 +320,23 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 	return outcome
 }
 
+// scheduleMovable reads the schedule the upgrade moves and answers why it
+// could not move it: gone, billing another vault, or past another boundary.
+func (h *NMIUpgradeIntentHandler) scheduleMovable(ctx context.Context, client *nmi.NMIClient, p subscriptions.NMIUpgradePayload) (string, error) {
+	remote, found, err := client.GetSubscription(ctx, p.OldProviderSubscriptionID)
+	switch {
+	case err != nil:
+		return "", err
+	case !found || remote.ID != p.OldProviderSubscriptionID:
+		return fmt.Sprintf("schedule %s is not live at NMI", p.OldProviderSubscriptionID), nil
+	case remote.CustomerVaultID != "" && remote.CustomerVaultID != p.Instrument.RailCustomerRef:
+		return fmt.Sprintf("schedule %s bills another vault", p.OldProviderSubscriptionID), nil
+	case !nmiScheduleBoundaryMatches(remote.NextBillingDate, p.PeriodEnd):
+		return "provider schedule billing boundary changed before the upgrade", nil
+	}
+	return "", nil
+}
+
 // pushScheduleAmount moves the existing NMI schedule to the accepted recurring
 // amount (Direct Post recurring=update_subscription; NMI has no working v5
 // update route) and verifies it by readback; the next billing date must not
@@ -353,7 +379,7 @@ func (h *NMIUpgradeIntentHandler) pushScheduleAmount(ctx context.Context, client
 	if blocked, _ := intents.GateExecution(ctx, h.Purchases.Posture, in.MerchantID, intents.ActingOrigin(in)); !send || blocked || client.ReadOnly {
 		return errNMIScheduleWriteRequired
 	}
-	sub, err := h.Purchases.SubscriptionService.GetByID(ctx, p.OldSubscriptionID)
+	sub, err := h.Purchases.SubscriptionRepo.GetByID(ctx, p.OldSubscriptionID)
 	if err != nil {
 		return err
 	}
@@ -363,7 +389,7 @@ func (h *NMIUpgradeIntentHandler) pushScheduleAmount(ctx context.Context, client
 	if !nmiScheduleBoundaryMatches(remote.NextBillingDate, p.PeriodEnd) {
 		return errors.New("provider schedule billing boundary changed before the accepted update")
 	}
-	if err := intents.NewStore(h.Purchases.SubscriptionService.Database()).RequireClaim(ctx, in.ID, h.Purchases.now()); err != nil {
+	if err := intents.NewStore(h.Purchases.SubscriptionRepo.Database()).RequireClaim(ctx, in.ID); err != nil {
 		return err
 	}
 	if planID != "" {
@@ -469,7 +495,7 @@ func (h *NMIUpgradeIntentHandler) absentProration(ctx context.Context, in gen.Bi
 		return intents.Ambiguous("tier change proration receipt does not qualify")
 	}
 	// A failed clear must retry before the refusal is persisted.
-	if err := h.closeFinding(ctx, in.MerchantID, ProrationUnresolvedFinding, in.ID.String()); err != nil {
+	if err := h.clearItem(ctx, in.MerchantID, ProrationUnresolved, in.ID.String()); err != nil {
 		return intents.Ambiguous("clear unresolved proration finding: " + err.Error())
 	}
 	if err := save("proration", step); err != nil {
@@ -478,10 +504,10 @@ func (h *NMIUpgradeIntentHandler) absentProration(ctx context.Context, in gen.Bi
 	return h.terminal(ctx, in, intents.TerminalWithEvidence(step.Refusal, evidence()))
 }
 
-func (h *NMIUpgradeIntentHandler) closeFinding(ctx context.Context, merchantID uuid.UUID, findingType, subject string) error {
+func (h *NMIUpgradeIntentHandler) clearItem(ctx context.Context, merchantID uuid.UUID, subject, key string) error {
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, err := findings.Clear(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), merchantID, findingType, subject)
+	_, err := incidents.ClearSubject(wctx, h.Purchases.SubscriptionRepo.Database().Gen(wctx), merchantID, incidents.OperationUnsettled, subject, key)
 	return err
 }
 
@@ -490,8 +516,8 @@ func (h *NMIUpgradeIntentHandler) raiseProrationUnresolved(ctx context.Context, 
 	action := fmt.Sprintf("A tier change charge (order %s) cannot be settled from NMI: %s. Nothing further is charged while this stands. Confirm at NMI, then run `openrails intents resolve --intent %s --step proration --receipt <transaction id>` if it was charged. An empty provider lookup cannot establish non-execution.", in.ID, reason, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, err := findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProrationUnresolvedFinding,
-		SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw})
+	_, err := incidents.Raise(wctx, h.Purchases.SubscriptionRepo.Database().Gen(wctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled,
+		Subject: ProrationUnresolved, Action: action, Evidence: raw}, incidents.Item{Key: in.ID.String(), Body: raw})
 	return err
 }
 
@@ -501,8 +527,8 @@ func (h *NMIUpgradeIntentHandler) raiseUpdateStuck(ctx context.Context, in gen.B
 	action := "A tier change could not move the NMI schedule to its new amount; NMI still bills the previous amount. If the schedule is on a named NMI plan, link the target price to an NMI plan of the same amount and cycle; the operation keeps retrying and completes once NMI accepts the change."
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	_, err := findings.Raise(wctx, h.Purchases.SubscriptionService.Database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: ProviderUpdateStuckFinding,
-		SubjectKey: p.OldSubscriptionID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw})
+	_, err := incidents.Raise(wctx, h.Purchases.SubscriptionRepo.Database().Gen(wctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled,
+		Subject: ProviderUpdateStuck, Action: action, Evidence: raw}, incidents.Item{Key: p.OldSubscriptionID.String(), Body: raw})
 	return err
 }
 
@@ -543,7 +569,7 @@ func (h *NMIUpgradeIntentHandler) Resolve(ctx context.Context, in gen.BillingPro
 	if owner != in.MerchantID || account != *in.PspID {
 		return intents.Outcome{}, intents.RejectResolution("provider reader names another account")
 	}
-	store := intents.NewStore(h.Purchases.SubscriptionService.Database())
+	store := intents.NewStore(h.Purchases.SubscriptionRepo.Database())
 	if resolution.NotExecuted {
 		return intents.Outcome{}, intents.RejectResolution("NMI Query absence cannot prove that a submitted proration was not executed; recover an exact provider outcome")
 	}
@@ -567,7 +593,7 @@ func (h *NMIUpgradeIntentHandler) Resolve(ctx context.Context, in gen.BillingPro
 // proration is already recorded. A downgrade schedules the price for the renewal NMI
 // already bills at the new amount.
 func (h *NMIUpgradeIntentHandler) finalize(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, outcome intents.Outcome) error {
-	database := h.Purchases.SubscriptionService.Database()
+	database := h.Purchases.SubscriptionRepo.Database()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := database.NewWithPgxTx(tx)
 		sub, err := subscriptions.NewSubscriptionRepo(txDB).GetByIDForUpdate(ctx, p.OldSubscriptionID)
@@ -593,8 +619,8 @@ func (h *NMIUpgradeIntentHandler) finalize(ctx context.Context, in gen.BillingPr
 		if err := observed.SeedScheduleCadence(ctx, txDB, result.Invoice.ID, sub.ID, p.PeriodEnd, p.CalendarAnchor, p.RecurringIntervalHours, p.RecurringIntervalMonths, p.RecurringAmount, h.Purchases.now()); err != nil {
 			return err
 		}
-		for finding, subject := range map[string]string{ProviderUpdateStuckFinding: p.OldSubscriptionID.String(), ProrationUnresolvedFinding: in.ID.String()} {
-			if _, err := findings.Clear(ctx, txDB.Gen(ctx), in.MerchantID, finding, subject); err != nil {
+		for subject, key := range map[string]string{ProviderUpdateStuck: p.OldSubscriptionID.String(), ProrationUnresolved: in.ID.String()} {
+			if _, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, subject, key); err != nil {
 				return err
 			}
 		}
@@ -621,7 +647,7 @@ func (h *NMIUpgradeIntentHandler) recordPaidProration(ctx context.Context, in ge
 	if p.PaymentMethodID != uuid.Nil {
 		payment.PaymentMethodID = &p.PaymentMethodID
 	}
-	database := h.Purchases.SubscriptionService.Database()
+	database := h.Purchases.SubscriptionRepo.Database()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := database.NewWithPgxTx(tx)
 		if _, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, p.OldSubscriptionID); err != nil {
@@ -720,7 +746,7 @@ func (r upgradeReceiptResolver) ResolveNMIClient(context.Context, uuid.UUID, *uu
 }
 
 func (h *NMIUpgradeIntentHandler) terminal(ctx context.Context, in gen.BillingProviderIntent, outcome intents.Outcome) intents.Outcome {
-	return commitTierRefusal(ctx, h.Purchases.SubscriptionService.Database(), in, outcome, h.Purchases.now())
+	return commitTierRefusal(ctx, h.Purchases.SubscriptionRepo.Database(), in, outcome, h.Purchases.now())
 }
 
 // recordProration records a refused proration charge; an approved one is
@@ -730,7 +756,7 @@ func (h *NMIUpgradeIntentHandler) recordProration(ctx context.Context, in gen.Bi
 	if err != nil {
 		return err
 	}
-	database := h.Purchases.SubscriptionService.Database()
+	database := h.Purchases.SubscriptionRepo.Database()
 	return recordProrationAttempt(ctx, database, in, p, customer, a, h.Purchases.now())
 }
 

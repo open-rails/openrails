@@ -2,23 +2,20 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -28,6 +25,9 @@ import (
 // provider, and the only provider write publishes the Solana plan a recurring
 // price of ours sells on, before local mutation. An object whose revision changed is skipped and reported in the receipt.
 func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
+	if err := document.Validate(); err != nil {
+		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
+	}
 	return s.applyCatalog(ctx, document, "")
 }
 
@@ -74,19 +74,14 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	if err != nil {
 		return nil, err
 	}
-	if digest, err = s.treasuryDigest(ctx, digest); err != nil {
-		return nil, err
-	}
+	id := fmt.Sprintf("sha256:%x", digest)
 	for attempt := 1; ; attempt++ {
-		prepared, err := s.prepareCatalogApplication(ctx, params, digest)
+		prepared, err := s.prepareCatalogApplication(ctx, params)
 		if err != nil {
 			return nil, err
 		}
-		if prepared.replay != nil {
-			return prepared.replay, nil
-		}
 		receipt, err := catalogCommandOnce(ctx, s, "catalog/application", params, origin, applicationAdmissionPlan(prepared), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
-			return s.commitCatalogApplication(ctx, digest, params, prepared)
+			return s.commitCatalogApplication(ctx, id, params, prepared)
 		})
 		if !errors.Is(err, errCatalogSnapshotMoved) {
 			return receipt, err
@@ -97,51 +92,25 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 	}
 }
 
-// treasuryDigest folds in the merchant's declared Solana PSPs: a plan pays the
-// treasury its PSP names, so the same document under another treasury is
-// another application, which binds its recurring prices to new plans.
-func (s *Service) treasuryDigest(ctx context.Context, digest [32]byte) ([32]byte, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return digest, err
-	}
-	accounts, err := merchants.Of(s.catalogDatabase()).PSPScopes(ctx, mid)
-	if err != nil {
-		return digest, err
-	}
-	var ids []string
-	for _, a := range accounts {
-		if a.Rail == string(models.RailSolana) && a.Declared {
-			ids = append(ids, a.ID.String())
-		}
-	}
-	if len(ids) == 0 {
-		return digest, nil
-	}
-	slices.Sort(ids)
-	return sha256.Sum256(append(digest[:], strings.Join(ids, ",")...)), nil
-}
-
 // A concurrent catalog edit invalidates prepared provider references. Retry
-// from a fresh snapshot without changing the batch identity.
+// from a fresh snapshot.
 var errCatalogSnapshotMoved = errors.New("catalog changed after preparation")
 
 const maxCatalogSnapshotAttempts = 3
 
 // commitCatalogApplication applies the declarations approved from the same
-// locked snapshot and records a completed receipt when nothing was skipped.
-func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte, document catalogwire.Application, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
+// locked snapshot.
+func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
 		scoped.catalogApplying = true
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
 		}
-		tx := scoped.catalogDatabase()
-		q := tx.Gen(ctx)
-		revision, replay, err := scoped.catalogApplicationGate(ctx, digest)
-		if err != nil || replay != nil {
-			return replay, err
+		q := scoped.catalogDatabase().Gen(ctx)
+		revision, err := q.GetCatalogRevision(ctx, mid.UUID())
+		if err != nil {
+			return nil, err
 		}
 		// Prepared links and accounts describe the snapshot at that revision.
 		if revision != prepared.revision {
@@ -155,15 +124,13 @@ func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte,
 		if err := scoped.checkCatalogUnits(ctx, document); err != nil {
 			return nil, err
 		}
-		// Scope is resolved only for a new operation. A committed replay does not
-		// depend on today's rows or provider state.
 		if err := q.SetCatalogBatchMerchant(ctx, mid.String()); err != nil {
 			return nil, err
 		}
 		scoped.localCatalogOnly = true
 		scoped.catalogPreparedLinks = prepared.links
 		scoped.catalogPreparedProviders = prepared.providers
-		receipt := &billing.CatalogApplicationReceipt{ApplicationID: fmt.Sprintf("sha256:%x", digest), BaseRevision: revision,
+		receipt := &billing.CatalogApplicationReceipt{ApplicationID: id, BaseRevision: revision,
 			EntitlementChanges: []billing.EntitlementChange{}, Changes: []billing.CatalogChange{}, Conflicts: plan.conflicts, Warnings: prepared.warnings}
 		scoped.catalogApplicationID = receipt.ApplicationID
 		scoped.catalogKeyChanges = &receipt.EntitlementChanges
@@ -209,16 +176,9 @@ func (s *Service) commitCatalogApplication(ctx context.Context, digest [32]byte,
 				receipt.PricesChanged++
 			}
 		}
-		changed := len(changes) > 0
-		recorded := changed && len(plan.conflicts) == 0 && len(prepared.warnings) == 0
 		receipt.AppliedRevision = revision
-		if changed {
+		if len(changes) > 0 {
 			if receipt.AppliedRevision, err = q.AdvanceCatalogRevision(ctx, mid.UUID()); err != nil {
-				return nil, err
-			}
-		}
-		if recorded {
-			if err := scoped.recordCatalogReceipt(ctx, receipt, plan.document.SchemaVersion, digest); err != nil {
 				return nil, err
 			}
 		}
@@ -237,7 +197,7 @@ func (s *Service) applyCatalogProducts(ctx context.Context, params catalogwire.A
 	// makes the stable pagination snapshot safe while the eventual apply mutates it.
 	existing := map[string]*billing.Product{}
 	for cursor := ""; ; {
-		page, err := s.ListProducts(ctx, billing.ProductListParams{PageRequest: billing.PageRequest{Limit: billing.MaxPageLimit, Cursor: cursor}})
+		page, err := s.listProducts(ctx, billing.ProductListParams{PageRequest: billing.PageRequest{Limit: billing.MaxPageLimit, Cursor: cursor}})
 		if err != nil {
 			return err
 		}
@@ -557,7 +517,7 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 					return nil, req, apperr.Invalidf("archived deposit key %q is ambiguous; select a price id or include customer_amount in complete terms", key)
 				}
 			}
-			if !decl.Currency.Set || !decl.UnitAmount.Set || !decl.AccessDurationHours.Set || !decl.BillingIntervalHours.Set || !decl.TrialUnitAmount.Set || !decl.TrialDurationHours.Set {
+			if !decl.Currency.Set || !decl.UnitAmount.Set || !decl.AccessDurationHours.Set || !decl.BillingIntervalHours.Set {
 				return nil, req, apperr.Invalidf("archived price key %q is ambiguous; select a price id or complete terms", key)
 			}
 		}
@@ -571,8 +531,6 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		req.AccessDurationHours = current.AccessDurationHours
 		req.BillingIntervalHours = current.BillingIntervalHours
 		req.BillingIntervalMonths = current.BillingIntervalMonths
-		req.TrialUnitAmount = current.TrialUnitAmount
-		req.TrialDurationHours = current.TrialDurationHours
 		req.Archived = current.Archived
 		req.SellVia = current.SellVia
 	}
@@ -637,18 +595,6 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 		if !decl.AccessDurationHours.Set && (current == nil || current.AccessDurationHours == nil || reflect.DeepEqual(current.AccessDurationHours, current.BillingIntervalHours)) {
 			hours := *req.BillingIntervalHours
 			req.AccessDurationHours = &hours
-		}
-	}
-	if decl.TrialUnitAmount.Set {
-		req.TrialUnitAmount = nil
-		if !decl.TrialUnitAmount.Null {
-			req.TrialUnitAmount = &decl.TrialUnitAmount.Value
-		}
-	}
-	if decl.TrialDurationHours.Set {
-		req.TrialDurationHours = nil
-		if !decl.TrialDurationHours.Null {
-			req.TrialDurationHours = &decl.TrialDurationHours.Value
 		}
 	}
 	if decl.Archived.Set {

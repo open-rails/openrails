@@ -15,7 +15,7 @@ const methods = {
     "getCheckoutSession",
     "getInvoice",
     "payCheckoutSession",
-    "getCheckoutSessionCollectionAttempt",
+    "getCheckoutSessionCollection",
     "reportCheckoutPayURLFailure",
     "getEntitlements",
     "setLowBalanceLine",
@@ -43,6 +43,7 @@ const methods = {
   "OR-UI-04": ["getAccount", "setCartLine"],
   "OR-UI-05": ["createCheckoutSession", "getCheckoutSession"],
   "OR-UI-07": ["addPaymentMethod", "listPaymentMethods", "removePaymentMethod"],
+  "OR-UI-08": ["listSubscriptions", "cancelSubscription", "getSubscription"],
 }
 const observed = new Set()
 const seen = new Set(),

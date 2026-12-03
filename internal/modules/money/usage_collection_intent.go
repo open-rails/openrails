@@ -23,7 +23,6 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/billingfact"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -31,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -79,26 +79,31 @@ const (
 // expired would create a second Stripe invoice.
 const stripeReplayWindow = 23 * time.Hour
 
-// InvoiceCollectionHandler executes and reconciles order_collection intents.
+// InvoiceCollectionHandler executes and reconciles invoice_collection
+// intents: the scheduled card collection of a usage invoice or of a merchant
+// invoice charged automatically.
 type InvoiceCollectionHandler struct {
 	DB       *db.DB
 	Charger  *ScopedCharger
 	Verifier *MerchantCollectionAdapterBuilder
+	// Invoices settles a paid merchant invoice: its payment, number and
+	// fulfilment.
+	Invoices *invoices.Service
 	Config   intents.ModeView
 	Clock    clockwork.Clock
 	Policy   intents.BackoffPolicy
 	Log      *slog.Logger
 }
 
-func NewInvoiceCollectionHandler(database *db.DB, charger *ScopedCharger, verifier *MerchantCollectionAdapterBuilder, cfg intents.ModeView, clock clockwork.Clock) *InvoiceCollectionHandler {
-	return &InvoiceCollectionHandler{DB: database, Charger: charger, Verifier: verifier, Config: cfg, Clock: timeutil.FirstClock(clock), Policy: intents.DefaultBackoff, Log: database.Log}
+func NewInvoiceCollectionHandler(database *db.DB, charger *ScopedCharger, verifier *MerchantCollectionAdapterBuilder, bills *invoices.Service, cfg intents.ModeView, clock clockwork.Clock) *InvoiceCollectionHandler {
+	return &InvoiceCollectionHandler{DB: database, Charger: charger, Verifier: verifier, Invoices: bills, Config: cfg, Clock: timeutil.FirstClock(clock), Policy: intents.DefaultBackoff, Log: database.Log}
 }
 
 func (h *InvoiceCollectionHandler) Type() string { return TypeInvoiceCollection }
 func (h *InvoiceCollectionHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
-func (h *InvoiceCollectionHandler) now() time.Time { return h.Clock.Now().UTC() }
+func (h *InvoiceCollectionHandler) now() time.Time { return h.Clock.Now() }
 
 // PrunePolicy keeps the frozen payload: a client retry key replays against
 // the operation's identity (invoice, customer, payment method) after success.
@@ -205,7 +210,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 	invoiceID := p.InvoiceID
 	return ChargeRequest{
 		MerchantID:          intent.MerchantID,
-		Customer:            identity.CustomerID(p.CustomerID),
+		Customer:            billing.CustomerID(p.CustomerID),
 		Invoker:             p.CustomerID.String(),
 		InvoiceID:           &invoiceID,
 		PaymentMethodID:     p.PaymentMethodID,
@@ -236,6 +241,12 @@ func (h *InvoiceCollectionHandler) classify(ctx context.Context, intent gen.Bill
 	}
 	if res.Declined {
 		answer := decline.Evidence{Rail: rail, Code: derefStr(res.FailureCode), Text: derefStr(res.FailureMessage), Advice: res.Advice, NetworkAdvice: res.NetworkAdvice, IssuerCode: res.IssuerCode}
+		if rail == string(models.RailNMI) && answer.IssuerCode == "" && h.Verifier != nil {
+			// Direct Post names no issuer code: NMI's 200 can hide a try-again
+			// or a never-retry. Renewals read it the same way.
+			issuer := intents.ReadNMIIssuerAnswer(ctx, h.Log, intent, h.Verifier, res.TransactionID, p.Initiator == charge.InitiatorCustomer)
+			answer.IssuerCode, answer.IssuerText, answer.CardBIN = issuer.IssuerCode, issuer.IssuerText, issuer.CardBIN
+		}
 		return h.finalizeRefusal(ctx, intent, p, answer, res.TransactionID)
 	}
 	if strings.TrimSpace(res.TransactionID) == "" {
@@ -499,6 +510,29 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if strings.TrimSpace(transactionID) == "" {
 			return errors.New("collection receipt names no provider transaction")
 		}
+		invoice, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: intent.MerchantID, ID: p.InvoiceID})
+		if err != nil {
+			return err
+		}
+		if invoice.Origin == string(billing.InvoiceOriginMerchant) {
+			// Settled as any paid merchant invoice is: its payment, number
+			// and fulfilment, the collection settled with it.
+			if h.Invoices == nil {
+				return errors.New("merchant invoice settlement is not wired")
+			}
+			if chargedAmount != p.Amount {
+				return fmt.Errorf("merchant invoice %s was charged %d, not its total %d", p.InvoiceID, chargedAmount, p.Amount)
+			}
+			if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
+				return err
+			}
+			if _, err := h.Invoices.Paid(ctx, h.DB.NewWithPgxTx(tx), p.InvoiceID, invoices.Charge{PaymentID: p.PaymentID, OperationID: intent.ID,
+				PSPID: p.Instrument.PSPID, Rail: rail, TransactionID: transactionID, Amount: p.Amount, Currency: normalizeCurrency(p.Currency),
+				PaymentMethodID: p.PaymentMethodID, PurchasedAt: now, TokenType: payments.DefaultTokenType(rail, p.Instrument.Custodian), Cites: p.Instrument.Mandate}); err != nil {
+				return fmt.Errorf("settle merchant invoice %s; confirmed charge %s needs repair: %w", p.InvoiceID, transactionID, err)
+			}
+			return complete()
+		}
 		// An approved storing charge establishes the card's agreements only from
 		// retained provider custody and in the settlement transaction.
 		storing := p.Initiator == charge.InitiatorCustomer && p.Instrument.Mandate == nil
@@ -528,7 +562,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			return err
 		}
 		if excess := chargedAmount - p.Amount; excess > 0 {
-			customer := identity.CustomerIDFromString(p.CustomerID.String())
+			customer := billing.CustomerID(p.CustomerID)
 			key := "invoice-rounding:" + intent.ID.String()
 			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
 			// Change the card paid beyond the invoice is credit bought at face.
@@ -551,6 +585,9 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			}
 		}
 		attempt := intent.ID
+		if _, err := q.SettleCollection(ctx, gen.SettleCollectionParams{MerchantID: intent.MerchantID, ID: intent.ID, PaymentID: p.PaymentID, TransactionID: &transactionID, Now: now}); err != nil {
+			return err
+		}
 		paid, err := usage.Pay(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, p.Amount, &p.PaymentID, &attempt, now)
 		if err != nil {
 			// The invoice changed under its own live collection (only raw
@@ -563,7 +600,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 				return err
 			}
 		}
-		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, true, nil, now); err != nil {
+		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, nil, now); err != nil {
 			return err
 		}
 		return complete()
@@ -590,8 +627,9 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		}
 	}
 	now := h.now()
-	var action collection.Action
+	var action collection.Decision
 	var invoice *gen.BillingInvoice
+	classified := decline.ClassifyEvidence(answer)
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
@@ -617,18 +655,22 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		if err != nil {
 			return err
 		}
-		action, err = collection.FailureAction(policy, usageCycleHours(row), answer, int(derefInt32(row.CollectionFailureCount)), row.CollectionFailedAt, now)
+		// One engine with renewals: the transient ladder, network advice and
+		// retries spaced from the decline, under the current policy.
+		c, _ := collection.CaseOf(row)
+		action, err = collection.Decline(policy, c, collection.Answer{Decline: classified, At: now, RetryAfter: classified.RetryAfter,
+			Customer: p.Initiator == charge.InitiatorCustomer})
 		if err != nil {
 			return err
 		}
 		if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Answer: answer, TransactionID: transactionID}, now); err != nil {
 			return err
 		}
-		failure := action.Decline.Reason.Failure()
-		if err := usage.DeclineCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, failure, action.Terminal, action.NextAttemptAt, now); err != nil {
+		failure := classified.Reason.Failure()
+		if err := usage.DeclineCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, failure, action.Terminal(), action.Case, now); err != nil {
 			return err
 		}
-		// The collection attempt names its outcome: a replay records it once.
+		// The collection names its outcome: a replay records it once.
 		if err := queueCollectionOutcome(ctx, h.DB.NewWithPgxTx(tx), uuidutil.ChildV7(intent.ID, "collection_outcome"), row, action, failureCode, now); err != nil {
 			return err
 		}
@@ -643,7 +685,7 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		return intents.AmbiguousWithEvidence("collection refused, but local record failed: "+err.Error(), evidence)
 	}
 	if invoice != nil {
-		logCollectionDecline(ctx, h.Log, p.InvoiceID, rail, &failureCode, action)
+		logCollectionDecline(ctx, h.Log, p.InvoiceID, rail, &failureCode, classified, action)
 	}
 	return intents.TerminalWithEvidence("collection refused: "+failureCode, evidence)
 }
@@ -684,7 +726,7 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 		} else if !owned {
 			return complete()
 		}
-		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, false, &now, now); err != nil {
+		if err := usage.EndCollection(ctx, h.DB.NewWithPgxTx(tx), intent.MerchantID, p.InvoiceID, intent.ID, &now, now); err != nil {
 			return err
 		}
 		return complete()
@@ -697,59 +739,47 @@ func (h *InvoiceCollectionHandler) finalizeNotExecuted(ctx context.Context, inte
 	return intents.TerminalWithEvidence(reason, evidence)
 }
 
-// usageCycleHours is the invoice's own billing cycle for the dunning schedule:
-// its period, floored at the shortest retriable cycle. A threshold invoice can
-// cover minutes, or one instant when the day's usage posts as it is billed,
-// and must not be written off on its first decline. 0 = no period, which the
-// schedule refuses (ErrUnknownCycle).
-func usageCycleHours(invoice gen.BillingInvoice) int {
-	if invoice.PeriodStartsAt == nil || invoice.PeriodEndsAt == nil || !invoice.PeriodEndsAt.After(*invoice.PeriodStartsAt) {
-		return 0
-	}
-	return max(collection.CycleHoursBetween(*invoice.PeriodStartsAt, *invoice.PeriodEndsAt), collection.MinRetryCycleHours)
-}
-
 // logCollectionDecline names the bucket and its consequence on every
 // refusal. Nothing here cancels anything.
-func logCollectionDecline(ctx context.Context, logger *slog.Logger, invoiceID uuid.UUID, rail string, failureCode *string, action collection.Action) {
-	decline.AlertUnmapped(ctx, logger, action.Decline)
-	entry := logger.With("invoice_id", invoiceID, "rail", rail, "failure_code", derefStr(failureCode), "decline_outcome", action.Decline.Action.String(), "decline_coverage", string(action.Decline.Coverage))
-	switch {
-	case action.AwaitingPaymentMethod():
+func logCollectionDecline(ctx context.Context, logger *slog.Logger, invoiceID uuid.UUID, rail string, failureCode *string, classified decline.Result, action collection.Decision) {
+	decline.AlertUnmapped(ctx, logger, classified)
+	entry := logger.With("invoice_id", invoiceID, "rail", rail, "failure_code", derefStr(failureCode), "decline_outcome", classified.Action.String(), "decline_coverage", string(classified.Coverage))
+	switch action.Outcome {
+	case collection.AwaitMethod:
 		entry.WarnContext(ctx, "invoice collection: the customer's card needs fixing; charging stops, the invoice stays open")
-	case action.Terminal && !action.ScheduleExhausted():
+	case collection.NonRecoverable:
 		entry.ErrorContext(ctx, "invoice collection: non-recoverable decline; the invoice is uncollectible")
-	case action.Terminal:
+	case collection.Exhausted:
 		entry.ErrorContext(ctx, "invoice collection: the retry schedule is exhausted; the invoice is uncollectible")
 	default:
-		entry.WarnContext(ctx, "invoice collection: retryable decline; it retries on the invoice's own billing cycle", "next_attempt_at", action.NextAttemptAt)
+		entry.WarnContext(ctx, "invoice collection: retryable decline; it retries on the invoice's own cycle", "next_attempt_at", action.Case.NextAttemptAt)
 	}
 }
 
 // queueCollectionOutcome records the customer's notice, id, in the same
 // domain transaction; no external message is sent here.
-func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, invoice gen.BillingInvoice, action collection.Action, failureCode string, now time.Time) error {
-	amountDue := usage.Due(invoice)
+func queueCollectionOutcome(ctx context.Context, database *db.DB, id uuid.UUID, invoice gen.BillingInvoice, action collection.Decision, failureCode string, now time.Time) error {
+	amountDue := collectible(invoice)
 	data := billing.NotificationData{
 		InvoiceID: billing.InvoiceID(invoice.ID), Currency: catalog.Currency(invoice.Currency), AmountDue: &amountDue,
-		FailureCode: failureCode, DeclineOutcome: action.Decline.Action.String(),
+		FailureCode: failureCode, DeclineOutcome: action.Action.String(),
 		RetryStatus: billing.NotificationRetryUnknown, RecoveryAction: billing.NotificationRecoveryContactSupport,
 	}
 	eventType := models.NotificationPaymentMethodFailed
 	switch {
-	case action.AwaitingPaymentMethod():
+	case action.Outcome == collection.AwaitMethod:
 		eventType = models.NotificationPaymentMethodUpdateRequired
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryPaymentMethodRequired, billing.NotificationRecoveryUpdatePaymentMethod
-	case action.Terminal:
+	case action.Terminal():
 		eventType = models.NotificationInvoiceCollectionStopped
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryStopped, billing.NotificationRecoveryUpdatePaymentMethod
 		reason := "non_recoverable"
-		if action.ScheduleExhausted() {
+		if action.Outcome == collection.Exhausted {
 			reason = "schedule_exhausted"
 		}
 		data.Reason = reason
-	case action.NextAttemptAt != nil:
-		next := action.NextAttemptAt.UTC()
+	case action.Case.NextAttemptAt != nil:
+		next := action.Case.NextAttemptAt.UTC()
 		data.NextAttemptAt = &next
 		data.RetryStatus, data.RecoveryAction = billing.NotificationRetryScheduled, billing.NotificationRecoveryUpdatePaymentMethod
 	}
@@ -809,8 +839,9 @@ func collectionOwned(ctx context.Context, q *gen.Queries, in gen.BillingProvider
 
 // collectionLive reports whether operation is the invoice's live collection.
 func collectionLive(invoice gen.BillingInvoice, operation uuid.UUID) bool {
-	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.Origin == string(billing.InvoiceOriginUsage) &&
-		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.AttemptID != nil && *invoice.AttemptID == operation
+	return invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) &&
+		(invoice.Origin == string(billing.InvoiceOriginUsage) || invoice.Origin == string(billing.InvoiceOriginMerchant)) &&
+		invoice.PaymentStatus == string(billing.PaymentIntentProcessing) && invoice.OperationID != nil && *invoice.OperationID == operation
 }
 
 func derefInt32(v *int32) int32 {

@@ -6,17 +6,21 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// InvoiceStatus is where a bill stands, as Stripe's Invoice: open (it is owed;
-// its payment may be in progress), paid (paid and fulfilled), void (withdrawn
-// by the merchant, or a renewal its subscription's end left unowed) or
+// InvoiceStatus is where a bill stands, as Stripe's Invoice: draft (a usage
+// invoice still taking its period's usage), open (it is owed; its payment may
+// be in progress), paid (paid and fulfilled), void (withdrawn by the
+// merchant, or a renewal its subscription's end left unowed) or
 // uncollectible (a usage invoice the merchant wrote off; collecting it
 // reopens it). An invoice never expires.
 type InvoiceStatus string
 
 const (
-	InvoiceOpen InvoiceStatus = "open"
-	InvoicePaid InvoiceStatus = "paid"
-	InvoiceVoid InvoiceStatus = "void"
+	// InvoiceDraft is a usage invoice whose period runs: its lines grow as
+	// usage posts, and it is issued, open or paid, at the period's end.
+	InvoiceDraft InvoiceStatus = "draft"
+	InvoiceOpen  InvoiceStatus = "open"
+	InvoicePaid  InvoiceStatus = "paid"
+	InvoiceVoid  InvoiceStatus = "void"
 	// InvoiceUncollectible is a usage invoice written off.
 	InvoiceUncollectible InvoiceStatus = "uncollectible"
 )
@@ -34,10 +38,12 @@ const (
 	// retries are its attempts; a failed one leaves it open for the customer
 	// to pay.
 	InvoiceOriginSubscription InvoiceOrigin = "subscription"
-	// InvoiceOriginUsage is owed usage billed in arrears: one per customer,
-	// currency and period (or, past the customer's threshold, the period so
-	// far), one line per accrual source, due after the customer's net terms.
-	// A funded balance and remittances may pay part of it.
+	// InvoiceOriginUsage is usage and running charges billed in arrears: one
+	// per customer, currency and period (or, past the customer's threshold,
+	// the period so far), a draft until the period ends, with a line per
+	// meter cell and price version and per running charge, due after the
+	// customer's net terms. The balance its postings drew pays it first;
+	// what they left owed is collected or remitted.
 	InvoiceOriginUsage InvoiceOrigin = "usage"
 )
 
@@ -51,6 +57,12 @@ type CreateInvoiceParams struct {
 	// PayURL asks for the invoice's pay URL (Invoice.PayURL), where the
 	// customer pays. The deployment must serve a checkout origin.
 	PayURL *InvoicePayURLParams `json:"pay_url,omitempty"`
+	// CollectionMethod is how the invoice is collected: send_invoice (the
+	// default) waits for the customer to pay it; charge_automatically charges
+	// their default card at once, then retries a decline on the merchant's
+	// dunning policy. An invoice charged automatically is in a card currency,
+	// in whole minor units, and sells no recurring price.
+	CollectionMethod InvoiceCollectionMethod `json:"collection_method,omitempty"`
 }
 
 // InvoiceCollectionOwner names the authority allowed to collect an invoice.
@@ -70,9 +82,9 @@ const (
 //
 // Provider-run bills are invoices too: an NMI schedule's renewal
 // (CollectionOwner InvoiceCollectionNMISchedule) or a Stripe or CCBill bill
-// (InvoiceCollectionProvider), with CollectionPSPID when known and
-// ProviderBills holding the provider's document references and verified
-// settlement facts. Such an invoice takes no saved-card collection from
+// (InvoiceCollectionProvider), with CollectionPSPID when known and Source
+// naming the provider bill it records. Such an invoice takes no saved-card
+// collection from
 // OpenRails; the server refuses pay, confirm, remittance and retries on it.
 // The provider's confirmed amount, currency, service dates and terms are
 // frozen: catalog edits never reprice them. A renewal, an enrollment and an
@@ -98,11 +110,17 @@ type Invoice struct {
 	// CollectionOwner is frozen when the bill is accepted. Only engine
 	// invoices accept generic pay, confirm and remittance commands.
 	CollectionOwner InvoiceCollectionOwner `json:"collection_owner"`
+	// CollectionMethod is how the invoice is collected: charge_automatically
+	// (charged when due, then retried on the dunning policy, or paid by its
+	// provider) or send_invoice (the customer pays it by its due date). It is
+	// how the invoice is paid, not its content: an open usage invoice follows
+	// its customer's current invoice profile.
+	CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
 	// CollectionPSPID is the account responsible for collection, when known.
 	CollectionPSPID *PSPID `json:"collection_psp_id"`
-	// ProviderBills are verified provider document references and settlement
-	// facts. They never authorize local collection.
-	ProviderBills []InvoiceProviderBill `json:"provider_bills"`
+	// Source is the provider bill the invoice records, null on one OpenRails
+	// issued. It never authorizes local collection.
+	Source *InvoiceSource `json:"source"`
 	// Number is the invoice number: taken when the invoice completes, unique per merchant, not consecutive.
 	Number   *int64           `json:"number"`
 	Currency catalog.Currency `json:"currency"`
@@ -138,16 +156,14 @@ type Invoice struct {
 	CreatedAt       time.Time  `json:"created_at"`
 }
 
-// InvoiceProviderBill is a verified provider document attached to an invoice.
-// SettlementSource distinguishes gateway cash, credit, out_of_band or mixed
-// settlement. A null source/settled_at means settlement is not yet verified.
-type InvoiceProviderBill struct {
-	PSPID            PSPID      `json:"psp_id"`
-	Kind             string     `json:"kind"`
-	Reference        string     `json:"reference"`
-	SettlementSource *string    `json:"settlement_source"`
-	NonCashAmount    int64      `json:"non_cash_amount,string"`
-	SettledAt        *time.Time `json:"settled_at"`
+// InvoiceSource is the provider bill an invoice records: its kind
+// (provider_cycle, provider_pre_schedule, provider_unpriced_renewal,
+// stripe_invoice, solana_pull, ...) and its key, unique at the invoice's
+// CollectionPSPID. What a complete one's payments did not capture was
+// settled without cash.
+type InvoiceSource struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
 }
 
 // InvoiceRenewal is the period of a subscription a renewal invoice bills. It is
@@ -159,24 +175,26 @@ type InvoiceRenewal struct {
 	DueAt          time.Time      `json:"due_at"`
 }
 
-// InvoiceUsage is what a usage invoice bills and how it is collected: the
-// period of its charges, when it is due, how much of its total is paid
-// (a funded balance and remittances pay part of it), and the document fields
-// of the customer's invoice profile when it was billed.
+// InvoiceUsage is what a usage invoice bills and how it is collected: its
+// period, when it is due (a draft's: its period's end), how much of its total
+// is paid (the balance its postings drew, funding, payments and remittances)
+// and the document fields of the customer's invoice profile when it was
+// issued.
 type InvoiceUsage struct {
 	PeriodStartsAt time.Time `json:"period_starts_at"`
 	PeriodEndsAt   time.Time `json:"period_ends_at"`
 	DueAt          time.Time `json:"due_at"`
 	AmountPaid     int64     `json:"amount_paid,string"`
 	AmountDue      int64     `json:"amount_due,string"`
-	// CollectionMethod is charge_automatically (the currency's collection
-	// card is charged) or send_invoice (the customer remits).
-	CollectionMethod        InvoiceCollectionMethod `json:"collection_method"`
-	NextCollectionAttemptAt *time.Time              `json:"next_collection_attempt_at"`
-	PONumber                *string                 `json:"po_number"`
-	Memo                    *string                 `json:"memo"`
-	Tax                     map[string]any          `json:"tax"`
-	BillingContacts         []InvoiceContact        `json:"billing_contacts"`
+	// CollectionMethod is the invoice's (Invoice.CollectionMethod).
+	CollectionMethod InvoiceCollectionMethod `json:"collection_method"`
+	// NextCollectionAttemptAt is when the customer's collection card is
+	// charged next; null when none is scheduled.
+	NextCollectionAttemptAt *time.Time       `json:"next_collection_attempt_at"`
+	PONumber                *string          `json:"po_number"`
+	Memo                    *string          `json:"memo"`
+	Tax                     map[string]any   `json:"tax"`
+	BillingContacts         []InvoiceContact `json:"billing_contacts"`
 	// Delinquent: the invoice is overdue and its customer's grace has run out,
 	// so their new usage in its currency is refused.
 	Delinquent bool `json:"delinquent"`
@@ -185,8 +203,10 @@ type InvoiceUsage struct {
 // InvoiceLine is one line of an invoice, and what paying it produced.
 type InvoiceLine struct {
 	ID InvoiceLineID `json:"id"`
-	// PriceID, ProductID and Ownership are what a purchased line sold; null
-	// on a usage line, whose Source names its accrual source instead.
+	// PriceID, ProductID and Ownership are what a purchased line sold. A
+	// usage line has no product and names its kind in Source (metered:<meter>,
+	// running_charge, chargeback); a metered one's PriceID is the price
+	// version that priced it.
 	PriceID     *PriceID   `json:"price_id"`
 	ProductID   *ProductID `json:"product_id"`
 	Source      *string    `json:"source"`
@@ -203,6 +223,25 @@ type InvoiceLine struct {
 	AccessDurationHours   *int             `json:"access_duration_hours"`
 	SubscriptionID        *SubscriptionID  `json:"subscription_id"`
 	ProductAccessID       *ProductAccessID `json:"product_access_id"`
+	// Usage is what a usage line bills; null on any other line.
+	Usage *InvoiceLineUsage `json:"usage"`
+}
+
+// InvoiceLineUsage is what a usage invoice's line bills over
+// [PeriodStartsAt, PeriodEndsAt): a meter cell's quantity in that pricing
+// period under the line's price version (MeterKey, Cell, Quantity), of which
+// a merchant's unit could not take Forgiven (the invoice's total excludes it;
+// negative where a fall took forgiveness back), or a running charge over
+// that span (RunningChargeID). A metered line is negative where a volume
+// tier's price fell below what earlier invoices billed of the period.
+type InvoiceLineUsage struct {
+	MeterKey        *string          `json:"meter_key"`
+	Cell            *string          `json:"cell"`
+	Quantity        *int64           `json:"quantity"`
+	Forgiven        int64            `json:"forgiven,string"`
+	RunningChargeID *RunningChargeID `json:"running_charge_id"`
+	PeriodStartsAt  time.Time        `json:"period_starts_at"`
+	PeriodEndsAt    time.Time        `json:"period_ends_at"`
 }
 
 // InvoiceListParams selects invoices, newest first; every filter is optional.

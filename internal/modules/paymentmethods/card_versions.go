@@ -11,7 +11,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/mandates"
@@ -59,11 +59,14 @@ const (
 	// CardContactCardholder: the issuer asks for the cardholder. The card
 	// keeps billing; the customer is prompted.
 	CardContactCardholder CardChange = "contact_cardholder"
+	// CardGone: its vault no longer holds the card. Final (removed); its
+	// mandates end.
+	CardGone CardChange = "gone"
 )
 
 // NeedsCustomer reports a change only the customer can resolve.
 func (c CardChange) NeedsCustomer() bool {
-	return c == CardBrandChanged || c == CardClosed || c == CardContactCardholder
+	return c == CardBrandChanged || c == CardClosed || c == CardContactCardholder || c == CardGone
 }
 
 // CardAdvice is an issuer's report about a card that carries no new card.
@@ -75,6 +78,9 @@ const (
 	// Mastercard's updater means a closed account by it (ABU CONTACT), so it
 	// is normalized to closed on a Mastercard card.
 	AdviceContactCardholder CardAdvice = "contact_cardholder"
+	// AdviceGone is a vault's word that it no longer holds the card (its
+	// token deleted or expired): nothing can charge it again.
+	AdviceGone CardAdvice = "gone"
 )
 
 // Card is a stored card as its holder reports it. An empty field was not
@@ -169,7 +175,8 @@ func ReissueKey(m gen.BillingPaymentMethod) string {
 // read where the request is made.
 func AsksForUpdates(m gen.BillingPaymentMethod) bool {
 	network := CardNetwork(models.DerefStr(m.CardBrand))
-	return models.BasisTheoryCustody(m.Custodian) && m.CustodianID != nil && models.DerefStr(m.RailMethodRef) != "" &&
+	custodian, ok := custodians.Of(m.Custodian)
+	return ok && custodian.AsksForUpdates() && models.DerefStr(m.RailMethodRef) != "" &&
 		(network == "visa" || network == "mastercard")
 }
 
@@ -205,6 +212,12 @@ type AccountUpdaters interface {
 	AccountUpdater(ctx context.Context, method gen.BillingPaymentMethod) (AccountUpdater, bool, error)
 }
 
+// NetworkTokens provisions a stored card's network token at its vault, under
+// the idempotency key key; ok is false when the vault provisions none.
+type NetworkTokens interface {
+	NetworkToken(ctx context.Context, method gen.BillingPaymentMethod, key string) (card Card, ok bool, err error)
+}
+
 // AccountUpdater asks a holder for one stored card's current card. A repeated
 // key returns the first answer.
 type AccountUpdater interface {
@@ -230,7 +243,9 @@ func (u AccountUpdate) Empty() bool { return u.Advice == "" && u.Card == (Card{}
 //   - another brand updates the card and holds its mandates for reconsent;
 //   - a closed account closes the method and ends its mandates; a closed card
 //     parks the subscriptions it pays and never cancels them;
-//   - a contact-cardholder advice flags the method and keeps it billing.
+//   - a contact-cardholder advice flags the method and keeps it billing;
+//   - a vault that no longer holds the card removes it and ends its
+//     mandates, cancelling nothing.
 //
 // A card change also stamps card_changed_at and its source. A method whose
 // status is final takes no further events.
@@ -258,6 +273,8 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		} else if m.ContactCardholderAt != nil {
 			return out, nil
 		}
+	case AdviceGone:
+		out.Change = CardGone
 	case "":
 		next, out.Change, out.Reissued = observe(m, ev.Card)
 		if out.Change == "" {
@@ -272,6 +289,11 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		if _, err := mandates.EndForPaymentMethod(ctx, q, ev.MerchantID, m.ID, mandates.EndClosed, at); err != nil {
 			return out, err
 		}
+	case CardGone:
+		next.Status = StatusRemoved
+		if _, err := mandates.EndForPaymentMethod(ctx, q, ev.MerchantID, m.ID, mandates.EndPaymentMethodRemoved, at); err != nil {
+			return out, err
+		}
 	case CardContactCardholder:
 		next.ContactCardholderAt = &at
 	case CardBrandChanged:
@@ -284,24 +306,14 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		next.CardChangedAt, next.CardChangeSource = &at, &source
 		if out.Reissued || out.Change == CardBrandChanged {
 			next.ContactCardholderAt = nil
-			// The issuer's newest word about the card lifts a hold an older
-			// one placed; a deletion in flight stays fenced.
-			if !strings.HasPrefix(models.DerefStr(m.ParkReason), "delete:") {
-				next.ParkReason, next.ParkedAt = nil, nil
-			}
 		}
-	}
-	// Log the change on the subscriptions the card pays before closing it
-	// releases its default.
-	if err := subscriptionlog.CardVersion(ctx, q, m.MerchantID, m.CustomerID, m.ID, string(out.Change), string(ev.Source), subscriptionlog.By(ctx, string(out.Change))); err != nil {
-		return out, err
 	}
 	n, err := q.SetPaymentMethodCard(ctx, gen.SetPaymentMethodCardParams{
 		MerchantID: ev.MerchantID, ID: m.ID,
 		RailCustomerRef: next.RailCustomerRef, RailMethodRef: next.RailMethodRef,
 		CardBrand: next.CardBrand, CardLast4: next.CardLast4, CardExpMonth: next.CardExpMonth, CardExpYear: next.CardExpYear,
 		Fingerprint: next.Fingerprint, NetworkTokenID: next.NetworkTokenID, NetworkTokenStatus: next.NetworkTokenStatus, NetworkTokenPar: next.NetworkTokenPar,
-		Status: next.Status, ContactCardholderAt: next.ContactCardholderAt, ParkReason: next.ParkReason, ParkedAt: next.ParkedAt,
+		Status: next.Status, ContactCardholderAt: next.ContactCardholderAt,
 		CardChangedAt: next.CardChangedAt, CardChangeSource: next.CardChangeSource, UpdatedAt: at,
 	})
 	if err != nil {
@@ -407,42 +419,7 @@ func CardNetwork(brand string) string {
 	return ""
 }
 
-// Chargeable reports whether a method can be charged now: active, with no
-// holder-side hold.
+// Chargeable reports whether a method can be charged now: active.
 func Chargeable(m gen.BillingPaymentMethod) bool {
-	return m.Status == StatusActive && m.ParkReason == nil
-}
-
-// MergeBillingDetails applies a customer's billing details to a card's stored
-// ones: a field given replaces, an empty one clears, an absent one stays.
-func MergeBillingDetails(metadata map[string]any, d *billing.BillingDetails) map[string]any {
-	out := map[string]any{}
-	for k, v := range metadata {
-		out[k] = v
-	}
-	if d == nil {
-		return out
-	}
-	set := func(key string, value *string) {
-		if value == nil {
-			return
-		}
-		if v := strings.TrimSpace(*value); v != "" {
-			out[key] = v
-		} else {
-			delete(out, key)
-		}
-	}
-	set("name_on_card", d.Name)
-	set("billing_email", d.Email)
-	set("billing_phone", d.Phone)
-	if a := d.Address; a != nil {
-		set("billing_address1", a.Line1)
-		set("billing_address2", a.Line2)
-		set("billing_city", a.City)
-		set("billing_state", a.State)
-		set("postal_code", a.PostalCode)
-		set("billing_country", a.Country)
-	}
-	return out
+	return m.Status == StatusActive
 }

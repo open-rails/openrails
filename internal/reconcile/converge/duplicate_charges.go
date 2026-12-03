@@ -142,7 +142,7 @@ func duplicateChargeFindings(d chargedPeriod) []ConvergeFinding {
 				pay, d.bill, subID, d.productKey, moneyutil.FormatAmount(extra, d.currency), moneyutil.FormatAmount(d.total, d.currency))
 		}
 		out = append(out, ConvergeFinding{
-			Type: findingDuplicateCharge, Shape: ShapeExcess, Class: ClassAdmin, Severity: "critical",
+			Kind: KindDuplicateCharge, Shape: ShapeExcess, Class: ClassAdmin, Severity: "critical",
 			SubjectKey: DuplicateChargeSubject(c.ID), Provider: "self", PSPID: &psp, Evidence: ev, RecommendedAction: action,
 		})
 	}

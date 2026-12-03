@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -287,7 +288,10 @@ type DesiredWebhookEndpoint struct {
 	PublishedEndpointID      string
 	RequirePublishedIdentity bool
 
-	URL           string
+	URL string
+	// AcceptURLs are other callbacks an existing endpoint may keep (another
+	// replica's); only an endpoint at none of them, or URL, is moved to URL.
+	AcceptURLs    []string
 	EnabledEvents []string
 	// HaveSecret reports whether the caller holds the signing secret of the
 	// current-version managed endpoint. False is never a reason to remove that
@@ -301,6 +305,15 @@ type DesiredWebhookEndpoint struct {
 	// RetireOverlap overrides WebhookRolloverOverlap when reporting when a
 	// superseded endpoint becomes retireable (tests).
 	RetireOverlap time.Duration
+}
+
+// accepted are the callbacks an existing endpoint keeps: URL and AcceptURLs.
+func (d DesiredWebhookEndpoint) accepted() []string {
+	out := []string{strings.TrimSpace(d.URL)}
+	for _, u := range d.AcceptURLs {
+		out = append(out, strings.TrimSpace(u))
+	}
+	return out
 }
 
 // ErrWebhookCreateForbidden is returned when reconcile would have to create a
@@ -344,7 +357,7 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 	}
 	now := desired.Now
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock default when Now is unset
 	}
 	now = now.UTC()
 
@@ -356,7 +369,7 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 	if current == nil && len(managed) == 0 && desired.ForbidCreate && desired.HaveSecret {
 		// A caller that cannot create one manages the endpoint the operator
 		// registered at its URL, as declaring its secret asks.
-		if current, err = s.adoptRegisteredEndpoint(ctx, all, desired.URL); err != nil {
+		if current, err = s.adoptRegisteredEndpoint(ctx, all, desired.accepted()); err != nil {
 			return WebhookReconcileResult{}, err
 		}
 	}
@@ -436,10 +449,10 @@ func (s *StripeCatalogService) ReconcileWebhookEndpoint(ctx context.Context, des
 
 // adoptRegisteredEndpoint marks the unmanaged endpoint at url, at the pinned
 // api_version, as OpenRails-managed. None there is nil.
-func (s *StripeCatalogService) adoptRegisteredEndpoint(ctx context.Context, all []StripeWebhookEndpoint, url string) (*StripeWebhookEndpoint, error) {
+func (s *StripeCatalogService) adoptRegisteredEndpoint(ctx context.Context, all []StripeWebhookEndpoint, urls []string) (*StripeWebhookEndpoint, error) {
 	for i := range all {
 		ep := &all[i]
-		if ep.managed() || strings.TrimSpace(ep.URL) != strings.TrimSpace(url) || ep.APIVersion != stripeapi.APIVersion {
+		if ep.managed() || !slices.Contains(urls, strings.TrimSpace(ep.URL)) || ep.APIVersion != stripeapi.APIVersion {
 			continue
 		}
 		if err := s.UpdateWebhookEndpoint(ctx, ep.ID, UpdateWebhookEndpointParams{Metadata: map[string]string{StripeMetadataOpenRailsManaged: "true"}}); err != nil {
@@ -459,7 +472,7 @@ func (s *StripeCatalogService) adoptRegisteredEndpoint(ctx context.Context, all 
 func (s *StripeCatalogService) patchInPlace(ctx context.Context, existing *StripeWebhookEndpoint, desired DesiredWebhookEndpoint) (WebhookReconcileResult, error) {
 	params := UpdateWebhookEndpointParams{}
 	changed := false
-	if strings.TrimSpace(existing.URL) != strings.TrimSpace(desired.URL) {
+	if !slices.Contains(desired.accepted(), strings.TrimSpace(existing.URL)) {
 		u := desired.URL
 		params.URL = &u
 		changed = true
@@ -560,7 +573,7 @@ type RetireSupersededResult struct {
 func (s *StripeCatalogService) RetireSupersededWebhookEndpoints(ctx context.Context, p RetireSupersededParams) (RetireSupersededResult, error) {
 	now := p.Now
 	if now.IsZero() {
-		now = time.Now()
+		now = time.Now() //openrails:clock default when Now is unset
 	}
 	now = now.UTC()
 	overlap := p.Overlap

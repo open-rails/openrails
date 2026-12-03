@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// PSP routing policy shape (or#288). ONE validator serves both declaration
+// PSP routing policy shape. ONE validator serves both declaration
 // paths — the mode-1 manifest and the mode-2 config API — so a policy that
 // boots cannot be a policy the API would have refused.
 

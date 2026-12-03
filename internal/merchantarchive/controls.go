@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
@@ -23,8 +24,8 @@ const exportReason = "billing export"
 // finished, and in the snapshot, or still in flight, and refused by the
 // preflight. undo puts back the writes it found unless the controls changed
 // since; a failed export calls it, a complete one leaves the source readonly.
-func fenceExport(ctx context.Context, database *db.DB, id billing.MerchantID) (undo func(), err error) {
-	at := time.Now().UTC().Truncate(time.Microsecond)
+func fenceExport(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID) (undo func(), err error) {
+	at := clock.Now()
 	readonly := controls.ReadOnly
 	var previous controls.Mode
 	var fenced bool
@@ -62,7 +63,7 @@ func fenceExport(ctx context.Context, database *db.DB, id billing.MerchantID) (u
 			if err != nil || current.ChangedBy != archiveBy || current.Reason != exportReason || !current.ChangedAt.Equal(at) {
 				return err
 			}
-			_, _, err = controls.Set(ctx, q, id.UUID(), controls.Change{Writes: &previous}, archiveBy, "billing export failed", time.Now())
+			_, _, err = controls.Set(ctx, q, id.UUID(), controls.Change{Writes: &previous}, archiveBy, "billing export failed", clock.Now())
 			return err
 		})
 		if err != nil {

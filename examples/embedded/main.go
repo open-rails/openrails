@@ -53,7 +53,7 @@ func newAuth(ctx context.Context, db *pgxpool.Pool, rbac *authkit.Roles) (*authk
 		Roles:     rbac,
 		HTTP:      &authkit.HTTPConfig{DirectPeerIP: true}, // the API at /auth/v1
 		TwoFactor: iam.TwoFactorDisabled,
-	}, authkit.Deps{Postgres: db, Email: logsender.Email{}}) // the same pool OpenRails uses
+	}, authkit.Deps{Postgres: db, Email: logsender.Sender{}}) // the same pool OpenRails uses
 }
 
 // newBilling builds the billing engine and the handle of your merchant: the
@@ -66,9 +66,12 @@ func newBilling(ctx context.Context, db *pgxpool.Pool, ak *authkit.Client) (*ope
 	if err != nil {
 		return nil, nil, err
 	}
-	merchant, err := openrails.ParseMerchantDocument(raw)
+	merchant, ignored, err := openrails.ParseMerchantDocument(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, err // a field that looks like a typo refuses the file
+	}
+	for _, field := range ignored {
+		log.Printf("merchant.yaml: ignoring a field OpenRails does not read: %s", field)
 	}
 
 	cfg := openrails.Config{

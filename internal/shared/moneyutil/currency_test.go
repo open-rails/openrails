@@ -20,3 +20,28 @@ func TestFormatUnits(t *testing.T) {
 		}
 	}
 }
+
+// TestZeroDecimalRailMinor pins JPY and KRW: a whole yen or won is the rail's
+// minor unit, 10^4 native units, and nothing smaller reaches a rail.
+func TestZeroDecimalRailMinor(t *testing.T) {
+	for _, code := range []string{"JPY", "KRW"} {
+		if minor, err := NativeToRailMinorExact(code, 10_000_000); err != nil || minor != 1000 {
+			t.Errorf("NativeToRailMinorExact(%s, 10_000_000) = %d, %v; want 1000", code, minor, err)
+		}
+		if minor, err := NativeToRailMinorExact(code, 10_000_001); err == nil {
+			t.Errorf("NativeToRailMinorExact(%s, 10_000_001) = %d; want refused", code, minor)
+		}
+		if native, err := RailMinorToNative(code, 1000); err != nil || native != 10_000_000 {
+			t.Errorf("RailMinorToNative(%s, 1000) = %d, %v; want 10_000_000", code, native, err)
+		}
+		if minor, err := DecimalToRailMinor(code, "1000.00"); err != nil || minor != 1000 {
+			t.Errorf("DecimalToRailMinor(%s, 1000.00) = %d, %v; want 1000", code, minor, err)
+		}
+		if minor, err := DecimalToRailMinor(code, "1000.5"); err == nil {
+			t.Errorf("DecimalToRailMinor(%s, 1000.5) = %d; want refused", code, minor)
+		}
+	}
+	if minor, err := NativeToRailMinorExact("USD", 9_990_000); err != nil || minor != 999 {
+		t.Errorf("NativeToRailMinorExact(USD, 9_990_000) = %d, %v; want 999", minor, err)
+	}
+}

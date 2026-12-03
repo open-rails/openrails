@@ -54,3 +54,6 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- name: LockMerchantManifestBootstrap :exec
 SELECT pg_advisory_lock(sqlc.arg(lock_key)::bigint);
+
+-- name: TryLockMerchantCreator :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('openrails.merchant_creation:' || sqlc.arg(owner_user_id)::text, 0));

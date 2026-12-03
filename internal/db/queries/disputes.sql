@@ -49,13 +49,22 @@ SELECT EXISTS (
       AND kind <> 'fraud_warning' AND (status = 'open' OR (kind = 'chargeback' AND reversal_payment_id IS NULL))
 )::boolean;
 
--- name: PSPHasOpenThresholdFinding :one
--- Whether a dispute threshold finding of the PSP is open for the month a sale
+-- name: PaymentUnbookedDisputeAmount :one
+-- What the charge's disputes that still decide it (open, or lost) claim and
+-- no booked reversal of theirs returned yet; an amount a case does not state
+-- is the whole charge. A fraud warning is no dispute.
+SELECT COALESCE(SUM(COALESCE(amount, sqlc.arg(charge_amount)::bigint)), 0)::bigint
+FROM billing.disputes
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
+  AND kind <> 'fraud_warning' AND status IN ('open', 'lost') AND reversal_payment_id IS NULL;
+
+-- name: PSPHasOpenThresholdIncident :one
+-- Whether a dispute threshold incident of the PSP is open for the month a sale
 -- settled in: its sales re-evaluate it. An ended month's is settled already.
 SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
-      AND resolved_at IS NULL AND cause_key LIKE '%:' || sqlc.arg(month)::text
+    SELECT 1 FROM billing.incidents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes.review' AND psp_id = sqlc.arg(psp_id)::uuid
+      AND left(subject, 10) = 'threshold:' AND state = 'open' AND subject LIKE '%:' || sqlc.arg(month)::text
 )::boolean;
 
 -- name: GetAbsorbingPrevention :one
@@ -95,12 +104,13 @@ SELECT EXISTS (
       AND responded_at IS NULL AND (kind = 'chargeback' OR response IN ('pending', 'refunded', 'nothing_to_refund'))
 )::boolean;
 
--- name: ListOpenThresholdFindings :many
--- The PSP's open dispute threshold findings: a past month's is finalized.
-SELECT cause_key FROM billing.operator_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = 'life.disputes.threshold' AND psp_id = sqlc.arg(psp_id)::uuid
-  AND resolved_at IS NULL
-ORDER BY cause_key;
+-- name: ListOpenThresholdIncidents :many
+-- The PSP's open dispute threshold incidents' subjects, past "threshold:": a
+-- past month's is finalized.
+SELECT substr(subject, 11)::text AS subject FROM billing.incidents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'disputes.review' AND psp_id = sqlc.arg(psp_id)::uuid
+  AND left(subject, 10) = 'threshold:' AND state = 'open'
+ORDER BY subject;
 
 -- name: UpdateDispute :one
 -- What a later report of a case says; the recorder decides each transition.
@@ -236,9 +246,10 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- name: ListLiveSubscriptionsOnCard :many
 -- The customer's live subscriptions that charge one card.
 SELECT s.id, s.collection_policy FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(customer_id)::uuid AND s.deleted_at IS NULL
   AND s.status IN ('active', 'past_due', 'awaiting_method', 'unverified')
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = sqlc.arg(payment_method_id)::uuid
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = sqlc.arg(payment_method_id)::uuid
 ORDER BY s.id;
 
 -- name: ListCustomerCardsByRailCustomerRef :many

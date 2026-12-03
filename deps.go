@@ -1,7 +1,6 @@
 package openrails
 
 import (
-	"context"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -11,13 +10,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/userinfo"
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/message"
+	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 )
 
 // Deps is everything an embedded engine reaches outside its own process:
@@ -56,15 +57,13 @@ type Deps struct {
 	// cards, spend windows and usage history answer event_store_required.
 	ClickHouse driver.Conn
 
-	// Email delivers OpenRails' email: customers' billing messages
+	// Email sends OpenRails' messages: customers' billing messages
 	// (receipts, payment problems, cancellations, price changes) and the
-	// merchant's alerts. Nil sends none.
-	Email EmailSender
-	// MessageRenderer renders customer messages in the host's code. For each
-	// message it returns true for, its content is sent instead of the
-	// merchant's templates; an error is retried. Nil renders every message
-	// from the templates.
-	MessageRenderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
+	// merchant's alerts, each a message.Message to an email address. A
+	// direct sender (helpers/message/email) or a host's own, such as User
+	// Intelligence's outbox. OpenRails keeps no record of what it sent. Nil
+	// sends none.
+	Email message.Sender
 
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
 	// once by New; OpenRails never changes the default.
@@ -75,14 +74,22 @@ type Deps struct {
 	// one, and never copied. Its Email is an address the person proved: a
 	// PSP import links a provider's cards and subscriptions to whoever holds
 	// it, so an unverified address is answered empty, as AuthKit does. Nil
-	// keeps the copy SCIM pushes fill instead (RouteGroups.Programmatic);
-	// without either, customers get no email.
+	// reads only the copy OpenRails keeps: what imports declared and
+	// customers' verified token claims. A host without a directory implements
+	// userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
-	// Notifications publishes selected customer notices to the host's inbox
-	// (User Intelligence) in the billing transaction; Notifications builds
-	// the usual one. Nil publishes none; billing events are still recorded.
-	Notifications *NotificationChannel
+	// Notifications are the host's inbox channels: where each merchant's
+	// customer notices go, in process, and its incidents' to its Operators.
+	// A notice is delivered by a job after the change that made it commits;
+	// Notifications builds one merchant's channel. A merchant without one
+	// sends its notices where its document's notifications names, if
+	// anywhere.
+	Notifications NotificationChannels
+
+	// DeploymentNotifications is where the deployment's own incidents (no
+	// merchant's) are told. Nil tells no one.
+	DeploymentNotifications *DeploymentNotifications
 
 	// CheckoutAssets is the built payment page (web/pay) rooted at
 	// index.html, served on Config.CheckoutOrigin. Nil serves no page:
@@ -92,7 +99,8 @@ type Deps struct {
 	// Test seams, refused beside a live PSP. StripeTransport and
 	// NMITransport replace the provider wires; FXTransport replaces the FX
 	// source's, which each process reads its rates from into memory; Clock
-	// drives renewal dates, retries, entitlement windows and FX rate freshness;
+	// drives renewal dates, retries, entitlement windows, FX rate freshness
+	// and the River jobs scheduled on it, and reads in UTC at microseconds;
 	// ProviderEndpoints sends the provider clients to loopback fakes.
 	StripeTransport http.RoundTripper
 	// BasisTheoryTransport substitutes the Basis Theory wire; test custody only.
@@ -121,49 +129,53 @@ type ProviderEndpoints struct {
 	CCBillWebhookSources []string
 }
 
-// EmailSender is Deps.Email: it delivers OpenRails' rendered email (the
-// customers' billing messages and the merchant's alerts) and reports whether
-// it can.
-type EmailSender interface {
-	Send(context.Context, Email) error
-	CheckHealth(context.Context) error
+// NotificationChannels are where merchants' customer notices go in process
+// (Deps.Notifications).
+type NotificationChannels interface {
+	// Channel is merchant's channel; nil when the host takes none of its
+	// notices.
+	Channel(merchant billing.MerchantID) *NotificationChannel
 }
 
-// Email is one rendered message an EmailSender delivers.
-type Email struct {
-	// From is empty for the deployment's own mail; the sender then uses its
-	// own address. A field left empty is the sender's.
-	From    EmailAddress
-	To      string
-	Subject string
-	Text    string
-	HTML    string
-}
-
-// EmailAddress is a mailbox and its display name.
-type EmailAddress struct {
-	Name    string
-	Address string
-}
-
-// NotificationChannel connects billing to the host's inbox (Deps.Notifications).
-// Sink is the inbox's producer for OpenRails: in process, or a queue in the
-// billing database (notify/river); it never delivers over the network inside
-// the billing transaction. Recipient maps a customer to its inbox user ID and
-// returns false for one outside the inbox's namespace; an error leaves the
-// billing transaction retryable.
+// NotificationChannel is one merchant's notices into the host's inbox.
+// Publisher is the inbox's producer for that merchant (such as
+// inbox.Inbox.Publisher); OpenRails calls it from the notice's job, in no
+// transaction, with each change's sequence. A customer's ID is its inbox user
+// ID when it is one of the host's own users or comes from one of Issuers,
+// compared exactly; any other customer receives none. Identity is never
+// matched by email or name. Operators are the inbox user IDs told of the
+// merchant's incidents; none tells no one.
 type NotificationChannel struct {
-	Sink      notify.Publisher
-	Recipient func(context.Context, NotificationRecipient) (accountID string, deliver bool, err error)
+	Merchant  billing.MerchantID
+	Publisher notify.Publisher
+	Issuers   []string
+	Operators []string
 }
 
-// NotificationRecipient is the billing customer's scoped identity: a source
-// identity, not proof that the account may receive a notice. The host maps
-// the exact issuer and customer UUID.
-type NotificationRecipient struct {
-	MerchantID billing.MerchantID
-	CustomerID billing.CustomerID
-	Issuer     string
+// DeploymentNotifications are the deployment's incident notices into the
+// host's inbox: Publisher is its producer, Operators the inbox user IDs told.
+type DeploymentNotifications struct {
+	Publisher notify.Publisher
+	Operators []string
+}
+
+// Channel is c when it is merchant's.
+func (c *NotificationChannel) Channel(merchant billing.MerchantID) *NotificationChannel {
+	if c == nil || c.Merchant.IsZero() || c.Merchant != merchant || c.Publisher == nil {
+		return nil
+	}
+	return c
+}
+
+// hostNotices are the host's channels as the engine reads them.
+type hostNotices struct{ NotificationChannels }
+
+func (h hostNotices) Channel(merchant billing.MerchantID) *config.NotificationChannel {
+	c := h.NotificationChannels.Channel(merchant)
+	if c == nil || c.Publisher == nil {
+		return nil
+	}
+	return notificationinbox.HostChannel(c.Publisher, c.Issuers, c.Operators)
 }
 
 // engineDeps is deps as the engine reads them.
@@ -183,28 +195,16 @@ func engineDeps(deps Deps) engine.Deps {
 			FXTransport:          deps.FXTransport,
 			Clock:                deps.Clock,
 			ProviderEndpoints:    config.ProviderEndpoints(deps.ProviderEndpoints),
-			MessageRenderer:      deps.MessageRenderer,
+			Email:                deps.Email,
 		},
 		MerchantGroups: deps.MerchantGroups,
 		CheckoutAssets: deps.CheckoutAssets,
 	}
-	if deps.Email != nil {
-		out.EmailSender = hostEmail{deps.Email}
+	if deps.Notifications != nil {
+		out.Notifications = hostNotices{deps.Notifications}
 	}
-	if n := deps.Notifications; n != nil {
-		out.Notifications = &config.NotificationChannel{Sink: n.Sink}
-		if n.Recipient != nil {
-			out.Notifications.Recipient = func(ctx context.Context, r config.NotificationRecipient) (string, bool, error) {
-				return n.Recipient(ctx, NotificationRecipient(r))
-			}
-		}
+	if d := deps.DeploymentNotifications; d != nil && d.Publisher != nil {
+		out.DeploymentNotifications = notificationinbox.HostChannel(d.Publisher, nil, d.Operators)
 	}
 	return out
-}
-
-// hostEmail is the host's EmailSender as the engine's.
-type hostEmail struct{ EmailSender }
-
-func (s hostEmail) Send(ctx context.Context, m config.Email) error {
-	return s.EmailSender.Send(ctx, Email{From: EmailAddress(m.From), To: m.To, Subject: m.Subject, Text: m.Text, HTML: m.HTML})
 }

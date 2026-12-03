@@ -2,6 +2,7 @@ package destructive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -14,41 +15,30 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
-// Erasures (EraseContact) keep a budget and holds of their own: the
-// merchant's erasure scope (erasureKey), which counts and holds only erasures
-// and is sized to its directory. No other command counts toward it or is held
-// by it, and erasures count toward and are held by nothing else. An erasure is
-// never refused: behind an earlier one, under a hold or over the budget it
-// waits reserved, and the first over the budget opens the scope's hold. The
-// queue drains within the budget (StartErasures) while the scope is unheld.
-
-// ScopeErasure is a merchant's erasure scope.
-const ScopeErasure Scope = "erasure"
+// Erasures (EraseContact) keep a budget and a hold of their own: the
+// merchant's hold.erasures incident, which holds only erasures. No other
+// command counts toward the budget or is held by it, and erasures count
+// toward and are held by nothing else. An erasure is never refused: behind an
+// earlier one, under the hold or over the budget it waits reserved, and the
+// first over the budget opens the hold, which only a person resolves. The
+// queue drains within the budget (StartErasures) while it is unheld.
 
 // StuckErasure is how long a started erasure may run before the drain runs it
 // again: an erasure is safe to repeat.
 const StuckErasure = 5 * time.Minute
 
-// The erasure budget rises above its configured floors with the merchant's
-// directory: one an hour per erasureHourShare provisioned contacts, one a day
-// per erasureDayShare.
-const (
-	erasureHourShare = 50
-	erasureDayShare  = 10
-)
-
-func erasureKey(mid uuid.UUID) string { return "erasure:" + mid.String() }
-
 // erasureTransaction runs f under the merchant's erasure lock alone: erasures
 // share no budget with any other command or merchant.
 func (a *Admissions) erasureTransaction(ctx context.Context, mid uuid.UUID, f func(context.Context, *gen.Queries, pgx.Tx) error) error {
-	if a == nil || a.db == nil || a.project == nil {
-		return errors.New("destructive admission and incident projector must be configured")
+	if a == nil || a.db == nil {
+		return errors.New("destructive admission must be configured")
 	}
 	return a.db.DataPool().CommittedMerchantTx(ctx, billing.MerchantID(mid), func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
+		q := a.db.NewWithPgxTx(tx).Gen(ctx)
 		if err := q.LockErasureAdmissions(ctx, mid); err != nil {
 			return err
 		}
@@ -88,7 +78,7 @@ func (a *Admissions) AdmitErasure(ctx context.Context, c Command) (Action, error
 		if err != nil {
 			return err
 		}
-		now := a.clock.Now().UTC()
+		now := a.clock.Now()
 		row, err := q.CreateDestructiveAction(ctx, gen.CreateDestructiveActionParams{MerchantID: c.MerchantID, ID: id, Kind: string(c.Kind), Target: c.Target, ActionKey: c.Key, RequestDigest: c.Digest, Origin: c.originName(), ActorIssuer: c.Actor.Issuer, ActorID: c.Actor.ID, ActorKey: c.Actor.key(), Credential: optional(c.Actor.Credential), Units: c.Units, AdmittedAt: now})
 		if err != nil {
 			return err
@@ -96,7 +86,7 @@ func (a *Admissions) AdmitErasure(ctx context.Context, c Command) (Action, error
 		out = actionOf(row)
 		start := c.originName() == "host"
 		if !start {
-			if start, err = a.erasureMayStart(ctx, q, tx, row, now); err != nil {
+			if start, err = a.erasureMayStart(ctx, q, row, now); err != nil {
 				return err
 			}
 		}
@@ -117,11 +107,10 @@ func (a *Admissions) AdmitErasure(ctx context.Context, c Command) (Action, error
 }
 
 // erasureMayStart reports whether erasure row may start now: nothing waits
-// before it, its scope is unheld and its budget has room. Over the budget it
-// opens the scope's hold, row its trigger.
-func (a *Admissions) erasureMayStart(ctx context.Context, q *gen.Queries, tx pgx.Tx, row gen.BillingDestructiveAction, now time.Time) (bool, error) {
-	key := erasureKey(row.MerchantID)
-	if held, err := openHold(ctx, q, key); err != nil || held {
+// before it, the merchant's erasures are unheld and their budget has room.
+// Over the budget it opens their hold, row its trigger.
+func (a *Admissions) erasureMayStart(ctx context.Context, q *gen.Queries, row gen.BillingDestructiveAction, now time.Time) (bool, error) {
+	if held, err := erasureHold(ctx, q, row.MerchantID); err != nil || held != nil {
 		return false, err
 	}
 	queued, err := q.ErasureQueuedBefore(ctx, gen.ErasureQueuedBeforeParams{MerchantID: row.MerchantID, AdmissionSequence: row.AdmissionSequence})
@@ -132,64 +121,46 @@ func (a *Admissions) erasureMayStart(ctx context.Context, q *gen.Queries, tx pgx
 	if err != nil || budget.room > 0 {
 		return budget.room > 0, err
 	}
-	id, err := uuid.NewV7()
+	evidence, err := json.Marshal(map[string]any{"window": budget.window, "observed": budget.count, "requested": row.Units, "limit": budget.limit,
+		"opened_at": now.UTC(), "target": row.Target, "trigger": triggerOf(Actor{Issuer: row.ActorIssuer, ID: row.ActorID})})
 	if err != nil {
 		return false, err
 	}
-	h, err := q.CreateDestructiveHold(ctx, gen.CreateDestructiveHoldParams{MerchantID: row.MerchantID, ID: id, Scope: string(ScopeErasure), ScopeKey: key, ActorIssuer: row.ActorIssuer, ActorID: row.ActorID, Credential: row.Credential, ActionKind: row.Kind, Target: row.Target, WindowName: budget.window, Observed: budget.count, Requested: row.Units, Ceiling: budget.limit, OpenedAt: now})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: row.MerchantID, Type: incidents.HoldErasures, Evidence: evidence,
+		Action: "Review the waiting contact erasures: nothing of them runs until a person other than the one whose erasure opened this hold, holding merchant:config:manage and merchant:customer:manage, resolves it."})
 	if err != nil {
-		return false, err
-	}
-	if err := a.project(ctx, tx, holdOf(h)); err != nil {
-		return false, fmt.Errorf("project erasure hold: %w", err)
+		return false, fmt.Errorf("open the erasure hold: %w", err)
 	}
 	return false, nil
 }
 
-func openHold(ctx context.Context, q *gen.Queries, key string) (bool, error) {
-	_, err := q.FindOpenDestructiveHold(ctx, []string{key})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+// erasureHold is the merchant's open erasure hold, nil when there is none.
+func erasureHold(ctx context.Context, q *gen.Queries, mid uuid.UUID) (*HeldError, error) {
+	open, err := holds.Open(ctx, q, holds.Work{Merchant: mid, Erasure: true})
+	if err != nil || len(open) == 0 {
+		return nil, err
 	}
-	return err == nil, err
+	return &HeldError{Trip: tripOf(open[0])}, nil
 }
 
 // erasureBudget is what the merchant's erasure scope has left: the tighter of
-// its hour and day, each the configured floor or the directory's share,
-// whichever is larger.
+// its hour and day limits.
 type erasureBudget struct {
 	room, count, limit int64
 	window             string
 }
 
 func (a *Admissions) erasureBudget(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) (erasureBudget, error) {
-	after, err := q.DestructiveScopeClearEpoch(ctx, erasureKey(mid))
+	reset, err := q.HoldResetAt(ctx, gen.HoldResetAtParams{Type: incidents.HoldErasures, MerchantID: &mid})
 	if err != nil {
 		return erasureBudget{}, err
 	}
-	n, err := q.CountErasureUnits(ctx, gen.CountErasureUnitsParams{MerchantID: mid, HourSince: now.Add(-time.Hour), DaySince: now.Add(-24 * time.Hour), ClearAfter: after})
+	n, err := q.CountErasureUnits(ctx, gen.CountErasureUnitsParams{MerchantID: mid, HourSince: now.Add(-time.Hour), DaySince: now.Add(-24 * time.Hour), ResetAt: reset})
 	if err != nil {
 		return erasureBudget{}, err
 	}
 	p := a.limitsNow()
 	hourLimit, dayLimit := p.ErasurePerHour, p.ErasurePerDay
-	// Within its floors a scope reads no directory. Past one it counts only
-	// the provisioned contacts that would lift the exceeded window by one,
-	// an index-only read (customers_contact_provisioned_idx) that stops there.
-	var required int64
-	if n.Hourly >= hourLimit {
-		required = n.Hourly*erasureHourShare + 1
-	}
-	if n.Daily >= dayLimit {
-		required = max(required, n.Daily*erasureDayShare+1)
-	}
-	if required > 0 {
-		contacts, err := q.ProvisionedContactsAtLeast(ctx, gen.ProvisionedContactsAtLeastParams{MerchantID: mid, Required: required})
-		if err != nil {
-			return erasureBudget{}, err
-		}
-		hourLimit, dayLimit = max(hourLimit, ceil(contacts, erasureHourShare)), max(dayLimit, ceil(contacts, erasureDayShare))
-	}
 	if hourLimit-n.Hourly <= dayLimit-n.Daily {
 		return erasureBudget{room: max(hourLimit-n.Hourly, 0), count: n.Hourly, limit: hourLimit, window: "hour"}, nil
 	}
@@ -204,17 +175,17 @@ func (a *Admissions) StartErasures(ctx context.Context, mid uuid.UUID, limit int
 		return nil, false, errors.New("start 1 to 1000 erasures")
 	}
 	err = a.erasureTransaction(ctx, mid, func(ctx context.Context, q *gen.Queries, tx pgx.Tx) error {
-		now := a.clock.Now().UTC()
+		now := a.clock.Now()
 		rows, err := q.ListErasureQueue(ctx, gen.ListErasureQueueParams{MerchantID: mid, StuckBefore: now.Add(-StuckErasure), RowLimit: limit + 1})
 		if err != nil {
 			return err
 		}
 		var room int64
-		held, err := openHold(ctx, q, erasureKey(mid))
+		held, err := erasureHold(ctx, q, mid)
 		if err != nil {
 			return err
 		}
-		if !held {
+		if held == nil {
 			budget, err := a.erasureBudget(ctx, q, mid, now)
 			if err != nil {
 				return err
@@ -250,7 +221,7 @@ func (a *Admissions) StartErasures(ctx context.Context, mid uuid.UUID, limit int
 const DrainErasuresKind = "openrails.contact_erasures"
 
 // DrainErasuresArgs is the due work that drains a merchant's erasure queue:
-// queued when an erasure waits and when its scope's hold is cleared
+// queued when an erasure waits and when a person resolves its hold
 // (QueueDrain), and for each started erasure when it would be stuck.
 type DrainErasuresArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`

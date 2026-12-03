@@ -1,7 +1,6 @@
 package observed
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -51,37 +50,32 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if err := verifyExecution(ctx, q, mid.UUID(), bill); err != nil {
 		return result, err
 	}
-	if err := q.LockProviderBillIdentity(ctx, gen.LockProviderBillIdentityParams{MerchantID: mid.String(), PspID: bill.PSPID.String(), SourceKind: bill.SourceKind, SourceKey: bill.SourceKey}); err != nil {
-		return result, err
-	}
-	snapshot, err := snapshotOf(bill)
-	if err != nil {
-		return result, err
-	}
-	identity := gen.GetProviderBillParams{MerchantID: mid.UUID(), PspID: bill.PSPID, SourceKind: bill.SourceKind, SourceKey: bill.SourceKey}
-	accepted, err := q.GetProviderBill(ctx, identity)
-	switch {
-	case err == nil:
-		if !sameJSON(accepted.Snapshot, snapshot) || accepted.CustomerID != bill.CustomerID || (bill.ExistingInvoiceID != nil && *bill.ExistingInvoiceID != accepted.InvoiceID) {
+	if bill.ExistingInvoiceID != nil {
+		if result.Invoice, _, err = admit(ctx, q, mid.UUID(), bill, now); err != nil {
+			return result, err
+		}
+	} else {
+		if err := q.LockProviderBillIdentity(ctx, gen.LockProviderBillIdentityParams{MerchantID: mid.String(), PspID: bill.PSPID.String(), SourceKind: bill.SourceKind, SourceKey: bill.SourceKey}); err != nil {
+			return result, err
+		}
+		result.Invoice, err = q.GetInvoiceBySource(ctx, gen.GetInvoiceBySourceParams{MerchantID: mid.UUID(), PspID: bill.PSPID, SourceKind: bill.SourceKind, SourceKey: bill.SourceKey})
+		switch {
+		case err == nil:
+			if err := sameBill(ctx, q, result.Invoice, bill); err != nil {
+				return result, err
+			}
+		case errors.Is(err, pgx.ErrNoRows):
+			if result.Invoice, result.Created, err = admit(ctx, q, mid.UUID(), bill, now); err != nil {
+				return result, err
+			}
+		default:
+			return result, err
+		}
+		if result.Invoice.Total != bill.Total {
 			return result, ErrConflict
 		}
-		result.Invoice, err = q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid.UUID(), ID: accepted.InvoiceID})
-		if err != nil {
-			return result, err
-		}
-	case errors.Is(err, pgx.ErrNoRows):
-		result.Invoice, result.Created, err = admit(ctx, q, mid.UUID(), bill, now)
-		if err != nil {
-			return result, err
-		}
-		err = q.CreateProviderBill(ctx, gen.CreateProviderBillParams{MerchantID: mid.UUID(), PspID: bill.PSPID, SourceKind: bill.SourceKind, SourceKey: bill.SourceKey, InvoiceID: result.Invoice.ID, CustomerID: bill.CustomerID, Snapshot: snapshot, ProviderReference: bill.ProviderReference, Now: now})
-		if err != nil {
-			return result, err
-		}
-	default:
-		return result, err
 	}
-	if result.Invoice.CustomerID != bill.CustomerID || result.Invoice.Currency != bill.Currency || result.Invoice.Total != bill.Total || result.Invoice.CollectionOwner != bill.Owner || result.Invoice.PspID == nil || *result.Invoice.PspID != bill.PSPID {
+	if result.Invoice.CustomerID != bill.CustomerID || result.Invoice.Currency != bill.Currency || result.Invoice.CollectionOwner != bill.Owner || result.Invoice.PspID == nil || *result.Invoice.PspID != bill.PSPID {
 		return result, ErrConflict
 	}
 	if bill.Payment != nil {
@@ -122,31 +116,15 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if err != nil {
 		return result, err
 	}
-	noncash := bill.NonCashAmount
-	if accepted.SettledAt != nil {
-		noncash = accepted.NonCashAmount
-		if bill.Settled {
-			if bill.NonCashAmount != accepted.NonCashAmount {
-				evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
-					"accepted_non_cash_amount": strconv.FormatInt(accepted.NonCashAmount, 10), "observed_non_cash_amount": strconv.FormatInt(bill.NonCashAmount, 10)})
-				action := "Review changed provider settlement evidence; the original settlement and every verified cash movement were retained."
-				if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.bill.settlement_conflict", Source: pullSource(), SubjectKey: "order:" + result.Invoice.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
-					return result, err
-				}
-			}
-			// A later receipt cannot rewrite how this obligation was first
-			// settled, nor roll back new verified cash merely because its
-			// provider now reports different non-cash evidence.
-			bill.NonCashAmount, bill.SettlementSource = accepted.NonCashAmount, models.DerefStr(accepted.SettlementSource)
-		}
-	}
-	// A subscription's overpaid bill is converge's (consistency.duplicate
-	// .provider_charge): one finding per cause.
-	if bill.SubscriptionID == nil && (captured > bill.Total || noncash > bill.Total-captured) {
+	// A subscription's overpaid bill is converge's (billing.duplicate
+	// "charge"): one incident per cause.
+	if bill.SubscriptionID == nil && captured > result.Invoice.Total {
 		evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
-			"billed_amount": strconv.FormatInt(bill.Total, 10), "captured_amount": strconv.FormatInt(captured, 10), "non_cash_amount": strconv.FormatInt(noncash, 10)})
+			"billed_amount": strconv.FormatInt(result.Invoice.Total, 10), "captured_amount": strconv.FormatInt(captured, 10)})
 		action := "Review the distinct captured payments and refund any excess; do not collect this invoice again."
-		if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.bill.overpaid", Source: pullSource(), SubjectKey: "order:" + result.Invoice.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+		key := "order:" + result.Invoice.ID.String()
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.ChargeUnexpected, Subject: Overpaid + key,
+			Action: action, Evidence: evidence}, incidents.Item{Key: key, Body: evidence}); err != nil {
 			return result, err
 		}
 	}
@@ -162,12 +140,13 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			canceled = sub.EndedAt
 		}
 		before := canceled != nil && !result.Payment.OccurredAt.After(*canceled)
-		// An engine charge after cancellation is its collection's
-		// (life.charge_after_cancel); this names the provider's.
+		// An engine charge after cancellation is its collection's; this
+		// names the provider's.
 		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {
 			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String()})
 			action := "Review this confirmed charge after cancellation and refund it if appropriate; billing and access remain canceled."
-			if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.charge.after_cancel", Source: pullSource(), SubjectKey: "payment:" + result.Payment.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel, Source: string(billing.ProposalSourcePull),
+				Subject: "payment:" + result.Payment.ID.String(), Action: action, Evidence: evidence}); err != nil {
 				return result, err
 			}
 		}
@@ -175,15 +154,15 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if !bill.Settled {
 		return result, nil
 	}
-	if captured < bill.Total && bill.NonCashAmount < bill.Total-captured {
-		return result, errors.New("settled provider bill lacks verified cash or non-cash settlement")
-	}
-	if _, err := q.SetProviderBillSettled(ctx, gen.SetProviderBillSettledParams{MerchantID: mid.UUID(), PspID: bill.PSPID, SourceKind: bill.SourceKind, SourceKey: bill.SourceKey, SettlementSource: bill.SettlementSource, NonCashAmount: bill.NonCashAmount, Now: now}); err != nil {
-		return result, err
+	// A provider that settled without cash proved it; cash is its payments.
+	cash := bill.SettlementSource == "cash"
+	if cash && captured < bill.Total {
+		return result, errors.New("settled provider bill lacks verified cash")
 	}
 	// A late receipt retains a closed invoice's disposition. It never revives an
-	// expired/canceled purchase or a voided subscription obligation.
-	if result.Invoice.Status != "open" && result.Invoice.Status != "processing" {
+	// expired/canceled purchase or a voided subscription obligation; an
+	// invoice another bill still owes part of completes with that bill.
+	if result.Invoice.Status != "open" && result.Invoice.Status != "processing" || cash && captured < result.Invoice.Total {
 		return result, nil
 	}
 	var paymentID *uuid.UUID
@@ -209,7 +188,7 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		if err := invoiceevent.Enqueue(ctx, q, &result.Invoice, "invoice.paid", now, billing.InvoiceHostEvent{Number: &number, SettlementSource: bill.SettlementSource}); err != nil {
 			return result, err
 		}
-		if err := notificationinbox.WithdrawInvoice(ctx, d, before); err != nil {
+		if err := notificationinbox.ResolveInvoice(ctx, d, before); err != nil {
 			return result, err
 		}
 		if err := servicelog.Record(ctx, q, mid.UUID(), result.Invoice.ID, nil); err != nil {
@@ -220,14 +199,12 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	return result, err
 }
 
-// pullSource names a provider read as a pull.* finding's raiser.
-func pullSource() *string {
-	s := string(billing.ProposalSourcePull)
-	return &s
-}
+// Overpaid prefixes the charge.unexpected subject of a provider-run bill
+// charged more than its total.
+const Overpaid = "overpaid:"
 
 func validate(b Bill) error {
-	if b.PSPID == uuid.Nil || b.CustomerID == uuid.Nil || strings.TrimSpace(b.SourceKind) == "" || len(b.SourceKind) > 128 || strings.TrimSpace(b.SourceKey) == "" || len(b.SourceKey) > 512 || len(b.ProviderReference) > 512 || b.Total < 0 || b.NonCashAmount < 0 {
+	if b.PSPID == uuid.Nil || b.CustomerID == uuid.Nil || len(b.SourceKind) > 128 || len(b.SourceKey) > 512 || len(b.ProviderReference) > 512 || b.Total < 0 {
 		return errors.New("provider bill identity or amount is invalid")
 	}
 	if b.Owner != OwnerEngine && b.Owner != OwnerProvider && b.Owner != OwnerNMISchedule {
@@ -284,16 +261,15 @@ func validate(b Bill) error {
 	}
 	if b.Settled {
 		switch b.SettlementSource {
-		case "cash":
-			if b.NonCashAmount != 0 {
-				return errors.New("cash settlement contains non-cash amount")
-			}
-		case "credit", "out_of_band", "mixed":
+		case "cash", "credit", "out_of_band", "mixed":
 		default:
 			return errors.New("verified settlement source is required")
 		}
-	} else if b.SettlementSource != "" || b.NonCashAmount != 0 {
+	} else if b.SettlementSource != "" {
 		return errors.New("unsettled bill contains settlement facts")
+	}
+	if b.ExistingInvoiceID == nil && (strings.TrimSpace(b.SourceKind) == "" || strings.TrimSpace(b.SourceKey) == "") {
+		return errors.New("provider bill identity is invalid")
 	}
 	if p := b.Payment; p != nil {
 		if p.CustomerID != b.CustomerID || p.PspID != nil && *p.PspID != b.PSPID || p.Currency != b.Currency || p.Amount <= 0 || !p.IsCharge() || p.Status != "" || p.Channel == models.ChannelManual || p.TransactionID == "" || !sameID(p.SubscriptionID, b.SubscriptionID) {
@@ -303,24 +279,6 @@ func validate(b Bill) error {
 	return nil
 }
 
-func snapshotOf(b Bill) ([]byte, error) {
-	b.ExistingInvoiceID, b.Payment = nil, nil
-	b.Settled, b.SettlementSource, b.NonCashAmount = false, "", 0
-	b.PeriodStart, b.PeriodEnd, b.DueAt = b.PeriodStart.UTC(), b.PeriodEnd.UTC(), b.DueAt.UTC()
-	return json.Marshal(b)
-}
-func sameJSON(a, b []byte) bool {
-	var x, y any
-	da, db := json.NewDecoder(bytes.NewReader(a)), json.NewDecoder(bytes.NewReader(b))
-	da.UseNumber()
-	db.UseNumber()
-	if da.Decode(&x) != nil || db.Decode(&y) != nil {
-		return false
-	}
-	ca, _ := json.Marshal(x)
-	cb, _ := json.Marshal(y)
-	return bytes.Equal(ca, cb)
-}
 func sameID(a, b *uuid.UUID) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 func samePayment(a, b *models.Payment) bool {
 	return sameID(a.InvoiceID, b.InvoiceID) && sameID(a.SubscriptionID, b.SubscriptionID) && sameID(a.PspID, b.PspID) && a.CustomerID == b.CustomerID && a.Amount == b.Amount && a.Currency == b.Currency && a.Rail == b.Rail && a.TransactionID == b.TransactionID && a.IsCharge()

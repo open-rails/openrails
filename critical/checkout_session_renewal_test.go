@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -17,14 +16,12 @@ import (
 
 func TestCheckoutSessionRenewal(t *testing.T) {
 	t.Run("OR-J14-S73/a-renewal-reuses-checkout-attribution-without-creating-a-session", func(t *testing.T) {
-		a, provider := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(-30 * 24 * time.Hour)
-		})
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{
+		a, provider := newPaymentWorld(t)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 			Key: "renewal-checkout", DisplayName: "Membership with a checkout",
 		})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
 			ProductID: product.ID, Key: "daily", Currency: "USD", Kind: "fixed",
 			FixedPriceTerms: &billing.FixedPriceTerms{
 				UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24),
@@ -50,7 +47,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionComplete, checkout.Status)
 		require.NotNil(t, checkout.InvoiceID)
 
-		initial, err := a.alpha.GetInvoice(t.Context(), *checkout.InvoiceID)
+		initial, err := a.alpha.Invoices().Get(t.Context(), *checkout.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, initial.Status)
 		require.Len(t, initial.Lines, 1)
@@ -63,7 +60,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &purchases))
 		require.Len(t, purchases.Items, 1)
 		require.Equal(t, initial.ID, purchases.Items[0].ID)
-		sub, err := a.alpha.GetSubscription(t.Context(), *initial.Lines[0].SubscriptionID)
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), *initial.Lines[0].SubscriptionID)
 		require.NoError(t, err)
 		require.NotNil(t, sub.CurrentPeriodEndsAt)
 
@@ -73,7 +70,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.EqualValues(t, 3_000, lastCharge(t, provider, 2), "the same three seats renew at the purchased unit price")
 
-		renewals, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{
+		renewals, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{
 			SubscriptionID: sub.ID, Origin: billing.InvoiceOriginSubscription,
 		})
 		require.NoError(t, err)
@@ -85,7 +82,7 @@ func TestCheckoutSessionRenewal(t *testing.T) {
 		require.Equal(t, &checkout.ID, renewal.CheckoutSessionID)
 		require.NotNil(t, renewal.Renewal)
 
-		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 1)
 		require.Equal(t, checkout.ID, sessions.Items[0].ID)

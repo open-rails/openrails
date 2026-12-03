@@ -82,11 +82,11 @@ func (q *Queries) CopyCheckoutInvoiceLines(ctx context.Context, arg CopyCheckout
 const createCheckoutInvoice = `-- name: CreateCheckoutInvoice :execrows
 INSERT INTO billing.invoices (
     merchant_id, id, customer_id, origin, status, payment_status, currency, total,
-    checkout_session_id, created_at, updated_at
+    checkout_session_id, created_at, updated_at, collection_method
 )
 SELECT merchant_id, $1::uuid, customer_id, 'checkout',
     'open', 'requires_payment_method', currency, total, id,
-    $2::timestamptz, $2::timestamptz
+    $2::timestamptz, $2::timestamptz, 'charge_automatically'
 FROM billing.checkout_sessions
 WHERE merchant_id = $3::uuid AND id = $4::uuid
   AND status IN ('open', 'expired') AND invoice_id IS NULL
@@ -134,7 +134,7 @@ VALUES (
     $19::text, $20::text, $21::text
 )
 ON CONFLICT DO NOTHING
-RETURNING merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate
 `
 
 type CreateCheckoutSessionParams struct {
@@ -199,7 +199,7 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -220,7 +220,6 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 		&i.OpenedAt,
 		&i.SubmittedAt,
 		&i.BillingCountry,
-		&i.CardCountry,
 		&i.IpCountry,
 		&i.Language,
 		&i.AttributionSource,
@@ -297,10 +296,10 @@ WHERE (c.merchant_id, c.id) IN (
     SELECT pending.merchant_id, pending.id
     FROM billing.checkout_sessions pending
     WHERE pending.merchant_id = $1::uuid AND pending.status = 'expired'
-      AND pending.payment_id IS NULL AND pending.attempt_id IS NULL
+      AND pending.payment_id IS NULL AND pending.operation_id IS NULL
       AND pending.expired_at < $2::timestamptz
       AND NOT EXISTS (
-          SELECT 1 FROM billing.collection_attempts ca
+          SELECT 1 FROM billing.provider_intents ca
           WHERE ca.merchant_id = pending.merchant_id AND ca.checkout_session_id = pending.id
       )
     ORDER BY pending.expired_at
@@ -387,7 +386,7 @@ func (q *Queries) ExpireOwnedCheckoutSession(ctx context.Context, arg ExpireOwne
 }
 
 const getCheckoutSession = `-- name: GetCheckoutSession :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -411,7 +410,7 @@ func (q *Queries) GetCheckoutSession(ctx context.Context, arg GetCheckoutSession
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -432,7 +431,6 @@ func (q *Queries) GetCheckoutSession(ctx context.Context, arg GetCheckoutSession
 		&i.OpenedAt,
 		&i.SubmittedAt,
 		&i.BillingCountry,
-		&i.CardCountry,
 		&i.IpCountry,
 		&i.Language,
 		&i.AttributionSource,
@@ -447,7 +445,7 @@ func (q *Queries) GetCheckoutSession(ctx context.Context, arg GetCheckoutSession
 }
 
 const getCheckoutSessionByKey = `-- name: GetCheckoutSessionByKey :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND idempotency_key = $2::text
 `
 
@@ -471,7 +469,7 @@ func (q *Queries) GetCheckoutSessionByKey(ctx context.Context, arg GetCheckoutSe
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -492,7 +490,6 @@ func (q *Queries) GetCheckoutSessionByKey(ctx context.Context, arg GetCheckoutSe
 		&i.OpenedAt,
 		&i.SubmittedAt,
 		&i.BillingCountry,
-		&i.CardCountry,
 		&i.IpCountry,
 		&i.Language,
 		&i.AttributionSource,
@@ -535,7 +532,7 @@ func (q *Queries) GetCheckoutSessionMerchant(ctx context.Context, id uuid.UUID) 
 }
 
 const getOpenCheckoutSessionByLines = `-- name: GetOpenCheckoutSessionByLines :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND lines_digest = $3::bytea AND status = 'open'
 `
@@ -561,7 +558,7 @@ func (q *Queries) GetOpenCheckoutSessionByLines(ctx context.Context, arg GetOpen
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -582,7 +579,6 @@ func (q *Queries) GetOpenCheckoutSessionByLines(ctx context.Context, arg GetOpen
 		&i.OpenedAt,
 		&i.SubmittedAt,
 		&i.BillingCountry,
-		&i.CardCountry,
 		&i.IpCountry,
 		&i.Language,
 		&i.AttributionSource,
@@ -694,7 +690,7 @@ func (q *Queries) ListCheckoutSessionLinesByIDs(ctx context.Context, arg ListChe
 }
 
 const listCheckoutSessions = `-- name: ListCheckoutSessions :many
-SELECT s.merchant_id, s.id, s.customer_id, s.origin, s.status, s.currency, s.total, s.idempotency_key, s.request_digest, s.lines_digest, s.invoice_id, s.attempt_id, s.payment_id, s.payment_method_id, s.psp_id, s.payment_status, s.last_payment_error, s.expires_at, s.completed_at, s.expired_at, s.created_at, s.updated_at, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at, s.billing_country, s.card_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign, s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate
+SELECT s.merchant_id, s.id, s.customer_id, s.origin, s.status, s.currency, s.total, s.idempotency_key, s.request_digest, s.lines_digest, s.invoice_id, s.operation_id, s.payment_id, s.payment_method_id, s.psp_id, s.payment_status, s.last_payment_error, s.expires_at, s.completed_at, s.expired_at, s.created_at, s.updated_at, s.pay_url_secret_hash, s.success_url, s.cancel_url, s.saved_payment_methods, s.embedded, s.customer_type, s.purchase_number, s.opened_at, s.submitted_at, s.billing_country, s.ip_country, s.language, s.attribution_source, s.attribution_medium, s.attribution_campaign, s.attribution_term, s.attribution_content, s.attribution_referrer, s.attribution_affiliate
 FROM billing.checkout_sessions s
 WHERE s.merchant_id = $1::uuid
   AND ($2::uuid IS NULL OR s.customer_id = $2::uuid)
@@ -749,7 +745,7 @@ func (q *Queries) ListCheckoutSessions(ctx context.Context, arg ListCheckoutSess
 			&i.RequestDigest,
 			&i.LinesDigest,
 			&i.InvoiceID,
-			&i.AttemptID,
+			&i.OperationID,
 			&i.PaymentID,
 			&i.PaymentMethodID,
 			&i.PspID,
@@ -770,7 +766,6 @@ func (q *Queries) ListCheckoutSessions(ctx context.Context, arg ListCheckoutSess
 			&i.OpenedAt,
 			&i.SubmittedAt,
 			&i.BillingCountry,
-			&i.CardCountry,
 			&i.IpCountry,
 			&i.Language,
 			&i.AttributionSource,
@@ -826,7 +821,7 @@ func (q *Queries) ListDueCheckoutSessions(ctx context.Context, arg ListDueChecko
 }
 
 const lockCheckoutSession = `-- name: LockCheckoutSession :one
-SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, attempt_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
+SELECT merchant_id, id, customer_id, origin, status, currency, total, idempotency_key, request_digest, lines_digest, invoice_id, operation_id, payment_id, payment_method_id, psp_id, payment_status, last_payment_error, expires_at, completed_at, expired_at, created_at, updated_at, pay_url_secret_hash, success_url, cancel_url, saved_payment_methods, embedded, customer_type, purchase_number, opened_at, submitted_at, billing_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign, attribution_term, attribution_content, attribution_referrer, attribution_affiliate FROM billing.checkout_sessions
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -851,7 +846,7 @@ func (q *Queries) LockCheckoutSession(ctx context.Context, arg LockCheckoutSessi
 		&i.RequestDigest,
 		&i.LinesDigest,
 		&i.InvoiceID,
-		&i.AttemptID,
+		&i.OperationID,
 		&i.PaymentID,
 		&i.PaymentMethodID,
 		&i.PspID,
@@ -872,7 +867,6 @@ func (q *Queries) LockCheckoutSession(ctx context.Context, arg LockCheckoutSessi
 		&i.OpenedAt,
 		&i.SubmittedAt,
 		&i.BillingCountry,
-		&i.CardCountry,
 		&i.IpCountry,
 		&i.Language,
 		&i.AttributionSource,
@@ -920,10 +914,10 @@ func (q *Queries) MarkCheckoutSessionOpened(ctx context.Context, arg MarkCheckou
 const markCheckoutSessionSubmitted = `-- name: MarkCheckoutSessionSubmitted :exec
 WITH evidence AS (
     SELECT COALESCE($7::text, (
-        SELECT upper(pm.metadata->>'billing_country')
+        SELECT upper(pm.billing_details->'address'->>'country')
         FROM billing.payment_methods pm
         WHERE pm.merchant_id = $4::uuid AND pm.id = $8::uuid
-          AND pm.customer_id = $6::uuid AND upper(pm.metadata->>'billing_country') ~ '^[A-Z]{2}$'
+          AND pm.customer_id = $6::uuid AND upper(pm.billing_details->'address'->>'country') ~ '^[A-Z]{2}$'
     )) AS country
 )
 UPDATE billing.checkout_sessions c
@@ -997,7 +991,7 @@ UPDATE billing.checkout_sessions
 SET payment_status = 'requires_payment_method', last_payment_error = $1::jsonb,
     updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND status = 'open' AND attempt_id = $5::uuid
+  AND status = 'open' AND operation_id = $5::uuid
 `
 
 type SetCheckoutPaymentFailedParams struct {
@@ -1005,7 +999,7 @@ type SetCheckoutPaymentFailedParams struct {
 	Now              time.Time
 	MerchantID       uuid.UUID
 	ID               uuid.UUID
-	AttemptID        uuid.UUID
+	OperationID      uuid.UUID
 }
 
 func (q *Queries) SetCheckoutPaymentFailed(ctx context.Context, arg SetCheckoutPaymentFailedParams) (int64, error) {
@@ -1014,7 +1008,7 @@ func (q *Queries) SetCheckoutPaymentFailed(ctx context.Context, arg SetCheckoutP
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
-		arg.AttemptID,
+		arg.OperationID,
 	)
 	if err != nil {
 		return 0, err
@@ -1026,7 +1020,7 @@ const setCheckoutPaymentPending = `-- name: SetCheckoutPaymentPending :execrows
 UPDATE billing.checkout_sessions
 SET payment_status = $1::text, updated_at = $2::timestamptz
 WHERE merchant_id = $3::uuid AND id = $4::uuid
-  AND status = 'open' AND attempt_id = $5::uuid
+  AND status = 'open' AND operation_id = $5::uuid
   AND $1::text IN ('requires_action', 'processing')
 `
 
@@ -1035,7 +1029,7 @@ type SetCheckoutPaymentPendingParams struct {
 	Now           time.Time
 	MerchantID    uuid.UUID
 	ID            uuid.UUID
-	AttemptID     uuid.UUID
+	OperationID   uuid.UUID
 }
 
 func (q *Queries) SetCheckoutPaymentPending(ctx context.Context, arg SetCheckoutPaymentPendingParams) (int64, error) {
@@ -1044,7 +1038,7 @@ func (q *Queries) SetCheckoutPaymentPending(ctx context.Context, arg SetCheckout
 		arg.Now,
 		arg.MerchantID,
 		arg.ID,
-		arg.AttemptID,
+		arg.OperationID,
 	)
 	if err != nil {
 		return 0, err
@@ -1052,52 +1046,17 @@ func (q *Queries) SetCheckoutPaymentPending(ctx context.Context, arg SetCheckout
 	return result.RowsAffected(), nil
 }
 
-const settleCheckoutCollectionAttempt = `-- name: SettleCheckoutCollectionAttempt :execrows
-UPDATE billing.collection_attempts
-SET status = 'succeeded', payment_id = $1::uuid,
-    transaction_id = $2::text, updated_at = $3::timestamptz
-WHERE merchant_id = $4::uuid AND id = $5::uuid
-  AND checkout_session_id = $6::uuid
-  AND status <> 'succeeded' AND deleted_at IS NULL
-`
-
-type SettleCheckoutCollectionAttemptParams struct {
-	PaymentID         uuid.UUID
-	TransactionID     string
-	Now               time.Time
-	MerchantID        uuid.UUID
-	ID                uuid.UUID
-	CheckoutSessionID uuid.UUID
-}
-
-// Once the provider proves that money moved, retain that receipt even for an
-// expired or declined attempt. Another sale never replaces its first receipt.
-func (q *Queries) SettleCheckoutCollectionAttempt(ctx context.Context, arg SettleCheckoutCollectionAttemptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, settleCheckoutCollectionAttempt,
-		arg.PaymentID,
-		arg.TransactionID,
-		arg.Now,
-		arg.MerchantID,
-		arg.ID,
-		arg.CheckoutSessionID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const startCheckoutCollectionAttempt = `-- name: StartCheckoutCollectionAttempt :execrows
+const startCheckoutCollection = `-- name: StartCheckoutCollection :execrows
 UPDATE billing.checkout_sessions
-SET payment_status = 'processing', attempt_id = $1::uuid,
+SET payment_status = 'processing', operation_id = $1::uuid,
     payment_method_id = $2::uuid, psp_id = $3::uuid,
     last_payment_error = NULL, updated_at = $4::timestamptz
 WHERE merchant_id = $5::uuid AND id = $6::uuid AND status = 'open'
   AND payment_status <> 'processing' AND expires_at > $4::timestamptz
 `
 
-type StartCheckoutCollectionAttemptParams struct {
-	AttemptID       uuid.UUID
+type StartCheckoutCollectionParams struct {
+	OperationID     uuid.UUID
 	PaymentMethodID *uuid.UUID
 	PspID           uuid.UUID
 	Now             time.Time
@@ -1105,9 +1064,9 @@ type StartCheckoutCollectionAttemptParams struct {
 	ID              uuid.UUID
 }
 
-func (q *Queries) StartCheckoutCollectionAttempt(ctx context.Context, arg StartCheckoutCollectionAttemptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, startCheckoutCollectionAttempt,
-		arg.AttemptID,
+func (q *Queries) StartCheckoutCollection(ctx context.Context, arg StartCheckoutCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startCheckoutCollection,
+		arg.OperationID,
 		arg.PaymentMethodID,
 		arg.PspID,
 		arg.Now,

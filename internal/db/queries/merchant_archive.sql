@@ -28,13 +28,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: SetCatalogRevision :exec
 UPDATE billing.merchants SET catalog_revision = sqlc.arg(revision)::bigint WHERE id = sqlc.arg(merchant_id)::uuid;
 
--- name: CatalogApplicationsAfterRevisionExist :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.catalog_applications
-    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND applied_revision > sqlc.arg(revision)::bigint
-);
-
-
 -- name: HighestRestoredInvoiceNumber :one
 SELECT coalesce(max(number), 0)::bigint FROM billing.invoices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND number IS NOT NULL;

@@ -1,0 +1,653 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"math"
+	"strings"
+
+	"github.com/ccoveille/go-safecast/v2"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
+)
+
+// GetPayment reads one payment with its refunds.
+func (s *Service) GetPayment(ctx context.Context, id billing.PaymentID) (*billing.Payment, error) {
+	if id.IsZero() {
+		return nil, api.Coded(billing.CodeInvalidParam, "invalid payment id").WithParam("id")
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	payment, refunds, err := s.rt.PaymentService.GetByIDWithDetails(ctx, id.UUID())
+	if err != nil {
+		return nil, api.Coded(billing.CodeResourceNotFound, "payment not found")
+	}
+	if refunds == nil {
+		refunds = []*models.Payment{}
+	}
+	out := PaymentView(payment, refunds)
+	return &out, nil
+}
+
+// RefundPayment refunds a charge through its rail under idempotencyKey: the
+// refund, settled once its provider confirmed it, else pending while its
+// durable intent finishes it.
+func (s *Service) RefundPayment(ctx context.Context, idempotencyKey string, id billing.PaymentID, req billing.RefundPaymentParams) (*billing.Payment, bool, error) {
+	if id.IsZero() {
+		return nil, false, api.Coded(billing.CodeInvalidParam, "invalid payment ID")
+	}
+	if err := validateRefund(req); err != nil {
+		return nil, false, err
+	}
+	key, err := RequireIdempotencyKey(idempotencyKey)
+	if err != nil {
+		return nil, false, err
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	refund, settled, err := s.ExecuteRefund(ctx, id.UUID(), req, key)
+	if err != nil {
+		s.Log.WarnContext(ctx, "admin refund request failed", logx.Err(err), "payment_id", id.UUID())
+		return nil, false, err
+	}
+	if err := s.rt.PaymentService.AttachRelations(ctx, refund); err != nil {
+		return nil, false, fmt.Errorf("read refund price: %w", err)
+	}
+	out := PaymentView(refund, nil)
+	return &out, settled, nil
+}
+
+// validateRefund requires an exact native amount or the full remaining
+// refundable amount, not both.
+func validateRefund(req billing.RefundPaymentParams) error {
+	switch {
+	case req.Full && req.Amount != 0:
+		return api.Coded(billing.CodeInvalidParam, "amount and full are mutually exclusive").WithParam("amount")
+	case !req.Full && req.Amount <= 0:
+		return api.Coded(billing.CodeInvalidParam, "amount must be a positive native amount, or full must be true").WithParam("amount")
+	case req.RefundReason != "" && !req.RefundReason.Valid():
+		return api.Coded(billing.CodeInvalidParam, "refund_reason is not a refund reason").WithParam("refund_reason")
+	}
+	return nil
+}
+
+func adminRefundLockKey(paymentID string) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("admin_refund:" + paymentID))
+	// Mask to 63 bits so the FNV hash is always a non-negative int64. Advisory-lock
+	// keys are opaque, so dropping the top bit is harmless and avoids any overflow.
+	key, _ := safecast.Convert[int64](h.Sum64() & math.MaxInt64)
+	return key
+}
+
+// ExecuteRefund refunds a charge under idempotencyKey through the
+// destructive-action admission, the reservation and the provider intent:
+// the refund, settled once its provider confirmed it, else pending while
+// its durable intent finishes it.
+func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string) (*models.Payment, bool, error) {
+	if s.rt.DB == nil {
+		// The provider-side mutation rides the intent ledger, which lives in
+		// the database; without one there is nothing durable to execute.
+		return nil, false, errors.New("refund ledger unavailable: runtime has no database")
+	}
+	command, err := s.RefundCommand(ctx, paymentID, req, idempotencyKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if s.rt.DestructiveAdmissions == nil {
+		return nil, false, errors.New("destructive refund admission is not wired")
+	}
+	if prior, found, err := s.preparedRefundReplay(ctx, paymentID, idempotencyKey); err != nil {
+		return nil, false, err
+	} else if found {
+		return s.issuePreparedRefund(ctx, prior)
+	}
+	ctx, action, err := destructive.AdmitCommand(ctx, s.rt.DestructiveAdmissions, command)
+	if errors.Is(err, destructive.ErrConflict) {
+		return nil, false, s.admittedKeyReused(ctx, paymentID, idempotencyKey, command, err)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var prepared *adminRefundPrepared
+	callbackCompleted := false
+	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := gen.New(tx).LockAdminRefund(ctx, adminRefundLockKey(paymentID.String())); err != nil {
+			return fmt.Errorf("lock refund: %w", err)
+		}
+		txDB := db.NewWithPgxTx(s.Log, tx)
+		paymentService := payments.NewPaymentService(txDB, s.rt.Clock)
+		result, err := s.prepareRefund(ctx, txDB, paymentService, paymentID, req, idempotencyKey)
+		if err != nil {
+			return err
+		}
+		prepared = result
+		callbackCompleted = true
+		return nil
+	})
+	if err != nil {
+		outcome := destructive.OutcomeNoEffect
+		if callbackCompleted && !errors.Is(err, pgx.ErrTxCommitRollback) {
+			outcome = destructive.OutcomeUncertain
+		}
+		writeCtx, cancel := intents.LedgerWriteContext(ctx)
+		defer cancel()
+		return nil, false, errors.Join(err, s.rt.DestructiveAdmissions.Finish(writeCtx, action.MerchantID, action.ID, outcome, ""))
+	}
+	return s.issuePreparedRefund(ctx, prepared)
+}
+
+// checkAdminRefundRail refuses a new refund whose rail cannot execute it,
+// before anything is reserved. Provider credentials are resolved outside the
+// reservation transaction: custody loads commit independently. A replay of an
+// accepted key skips the check and reports the recorded refund.
+func (s *Service) checkRefundRail(ctx context.Context, paymentID uuid.UUID, idempotencyKey string) error {
+	paymentService := payments.NewPaymentService(s.rt.DB, s.rt.Clock)
+	if _, err := paymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, idempotencyKey); err == nil {
+		return nil
+	} else if !db.IsNotFound(err) {
+		return fmt.Errorf("load existing refund request: %w", err)
+	}
+	payment, err := paymentService.GetByID(ctx, paymentID)
+	if err != nil {
+		return api.Coded(billing.CodePaymentNotFound, "")
+	}
+
+	switch {
+	case payment.Rail == models.RailCCBill:
+		return api.Coded(billing.CodeRefundUnsupported, ccbill.ErrRefundUnsupported.Error())
+	case payment.Rail == models.RailStripe:
+		if _, _, err := subscriptions.RequireStripeSecretKey(ctx, s.rt.RailConfigs); err != nil {
+			return api.Coded(billing.CodeRefundRailUnavailable, "stripe refunds are unavailable: rail is not configured")
+		}
+	case rails.IsNMI(payment.Rail):
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		client, ok, err := s.rt.CollectionResolver.ResolveNMIClient(ctx, mid.UUID(), payment.PspID)
+		if err != nil || !ok || client == nil {
+			s.Log.WarnContext(ctx, "nmi refund rail unavailable", logx.Err(err), "payment_id", paymentID)
+			return api.Coded(billing.CodeRefundRailUnavailable, "nmi refunds are unavailable: the payment's rail account is not armed")
+		}
+		// A credential set already known to fail its environment check refuses
+		// here; an unverified one is verified by the dispatch gate itself.
+		if !client.Live() && !client.LoopbackFixture {
+			if status, known := providerposture.Process().Lookup(client.PostureKey()); known && !status.Armed() {
+				return api.Coded(billing.CodeRefundRailUnavailable, "nmi refunds are unavailable: the account's "+client.Environment+" environment is not verified ("+status.Verdict.String()+")")
+			}
+		}
+	default:
+		return api.Coded(billing.CodeRefundUnsupported, fmt.Sprintf("refunds not supported for rail: %s", payment.Rail))
+	}
+	return nil
+}
+
+type adminRefundPrepared struct {
+	reservationID uuid.UUID
+	intentID      uuid.UUID
+}
+
+// refundAmountCents converts a refund amount at the payment's currency scale to
+// the provider minor amount, exactly: a sub-minor remainder or an unregistered
+// currency is an error, never rounded or guessed.
+func refundAmountCents(currency string, amountNative int64) (moneyutil.Cents, error) {
+	cents, err := moneyutil.NativeToRailMinorExact(currency, amountNative)
+	if err != nil {
+		return 0, fmt.Errorf("refund amount must be a whole number of minor units: %w", err)
+	}
+	return cents, nil
+}
+
+func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService *payments.PaymentService, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string) (*adminRefundPrepared, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	payment, err := paymentService.GetByID(ctx, paymentID)
+	if err != nil {
+		return nil, api.Coded(billing.CodePaymentNotFound, "")
+	}
+	if existing, err := paymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, idempotencyKey); err == nil {
+		if !adminRefundMatchesRequest(existing, req) {
+			return nil, refundKeyReused(existing)
+		}
+		intent, err := txDB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{
+			MerchantID: mid.UUID(), IdempotencyKey: intents.RefundIdempotencyKey(paymentID, idempotencyKey),
+		})
+		if err == nil && (intent.PaymentID == nil || *intent.PaymentID != paymentID) {
+			err = pgx.ErrNoRows
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load refund intent: %w", err)
+		}
+		return &adminRefundPrepared{reservationID: existing.ID, intentID: intent.ID}, nil
+	} else if !db.IsNotFound(err) {
+		return nil, fmt.Errorf("load existing refund request: %w", err)
+	}
+	if req.Full {
+		refunded, err := paymentService.GetRefundTotalByPaymentID(ctx, paymentID)
+		if err != nil {
+			return nil, fmt.Errorf("load refunded total: %w", err)
+		}
+		if req.Amount = payment.Amount - refunded; req.Amount <= 0 {
+			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment has no remaining refundable amount")
+		}
+	}
+	if err := paymentService.ValidateRefund(ctx, payment, req.Amount); err != nil {
+		return nil, api.Coded(billing.CodePaymentNotRefundable, err.Error())
+	}
+	amountCents, err := refundAmountCents(payment.Currency, req.Amount)
+	if err != nil {
+		return nil, api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("amount")
+	}
+
+	if payment.Rail == models.RailCCBill {
+		return nil, api.Coded(billing.CodeRefundUnsupported, ccbill.ErrRefundUnsupported.Error())
+	}
+	var stripeRefundTargetID string
+	if payment.Rail == models.RailStripe {
+		refundTargetID, err := subscriptions.ResolveStripeRefundTarget(payment)
+		if err != nil {
+			return nil, api.Coded(billing.CodePaymentNotRefundable, "payment cannot be refunded: "+err.Error())
+		}
+		stripeRefundTargetID = refundTargetID
+	}
+
+	reservationMetadata := adminRefundMetadata(idempotencyKey, req, "pending", "")
+	reservation, err := paymentService.ReserveRefund(ctx, paymentID, adminRefundReservationTransactionID(paymentID, idempotencyKey), req.Amount, adminRefundReason(req), reservationMetadata)
+	if err != nil {
+		return nil, fmt.Errorf("reserve refund: %w", err)
+	}
+	if payment.PspID == nil {
+		return nil, api.Coded(billing.CodeRefundUnsupported, "payment carries no PSP; it cannot be refunded on a rail")
+	}
+	providerTarget := payment.TransactionID
+	if payment.Rail == models.RailStripe {
+		providerTarget = stripeRefundTargetID
+	}
+	intentType, provider, intentKey, err := intents.RefundIntentFor(payment, idempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	intent, err := intents.NewStore(txDB).Enqueue(ctx, intents.EnqueueParams{
+		MerchantID: mid.UUID(), Provider: provider, IntentType: intentType,
+		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
+		Payload: intents.RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID,
+			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), RevokeAccess: req.RevokeAccess,
+			ProviderTarget: providerTarget},
+		IdempotencyKey: intentKey, NextAttemptAt: s.rt.Clock.Now(),
+		Origin: intents.OriginAdmin, OriginReason: "admin refund request", Inline: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("enqueue refund intent: %w", err)
+	}
+	return &adminRefundPrepared{reservationID: reservation.ID, intentID: intent.ID}, nil
+}
+
+// refundKeyReused refuses a key sent before with other terms, naming the
+// refund it made and what that did: a declined refund moved no money.
+func refundKeyReused(refund *models.Payment) *api.APIError {
+	state := billing.RefundKeyRefunded
+	if refund.Status == payments.PaymentStatusFailedValue {
+		state = billing.RefundKeyNoEffect
+	}
+	return api.Coded(billing.CodeIdempotencyKeyReused, "idempotency key was already used for another refund").
+		WithMetadata(map[string]any{"refund_id": billing.PaymentID(refund.ID), "state": state})
+}
+
+// admittedKeyReused answers conflict, a key whose admission names other
+// terms. Read after the admission, a refund booked under the key answers as
+// refundKeyReused; with none, the key moved no money once its admission
+// ended with no effect, and until then its first try may still book one.
+func (s *Service) admittedKeyReused(ctx context.Context, paymentID uuid.UUID, idempotencyKey string, command destructive.Command, conflict error) error {
+	action, err := s.rt.DestructiveAdmissions.GetActionByKey(ctx, command.MerchantID, command.Key)
+	switch {
+	case db.IsNotFound(err):
+		return conflict
+	case err != nil:
+		return fmt.Errorf("read refund admission: %w", err)
+	}
+	refund, err := s.rt.PaymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, idempotencyKey)
+	switch {
+	case err == nil:
+		return refundKeyReused(refund)
+	case !db.IsNotFound(err):
+		return fmt.Errorf("load existing refund request: %w", err)
+	}
+	state := billing.RefundKeyInProgress
+	if action.State == destructive.StateNoEffect {
+		state = billing.RefundKeyNoEffect
+	}
+	return api.Coded(billing.CodeIdempotencyKeyReused, "idempotency key was already used for another refund").
+		WithMetadata(map[string]any{"state": state})
+}
+
+func adminRefundMatchesRequest(existing *models.Payment, req billing.RefundPaymentParams) bool {
+	if existing == nil {
+		return false
+	}
+	full, _ := existing.Metadata["admin_refund_full"].(bool)
+	if full != req.Full {
+		return false
+	}
+	amount := existing.Amount
+	if amount < 0 {
+		amount = -amount
+	}
+	if !req.Full && amount != req.Amount {
+		return false
+	}
+	revoke, _ := existing.Metadata["admin_refund_revoke_access"].(bool)
+	// A refund booked before reasons were recorded is unknown: a replay that
+	// names no reason is the same request.
+	sameReason := existing.RefundReason != nil && (*existing.RefundReason == string(adminRefundReason(req)) ||
+		req.RefundReason == "" && *existing.RefundReason == string(billing.RefundUnknown))
+	return revoke == req.RevokeAccess && sameReason && strings.TrimSpace(adminRefundMetadataString(existing.Metadata, "admin_refund_reason")) == strings.TrimSpace(req.Reason)
+}
+
+// adminRefundReason is a staff refund's reason: requested_by_customer unless
+// the request names another.
+func adminRefundReason(req billing.RefundPaymentParams) billing.RefundReason {
+	if req.RefundReason == "" {
+		return billing.RefundRequestedByCustomer
+	}
+	return req.RefundReason
+}
+
+func adminRefundMetadataString(metadata map[string]any, key string) string {
+	if metadata == nil {
+		return ""
+	}
+	value, ok := metadata[key]
+	if !ok || value == nil {
+		return ""
+	}
+	str, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return str
+}
+
+// The reservation and intent are already committed. Request cancellation cannot
+// discard the work; the scheduled executor can finish the same operation.
+func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefundPrepared) (*models.Payment, bool, error) {
+	intent, err := s.rt.IntentRunner().ExecuteFirstByID(ctx, prepared.intentID)
+	if err != nil {
+		return nil, false, fmt.Errorf("execute refund intent: %w", err)
+	}
+	paymentService := s.rt.PaymentService
+	// Finalization and access revocation commit together, before the intent's
+	// success transition. Recover that outcome even if its lease expired there.
+	refund, err := paymentService.GetByID(ctx, prepared.reservationID)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := paymentService.AttachRelations(ctx, refund); err != nil {
+		return nil, false, err
+	}
+	if payments.PaymentStatusSucceeded(refund.Status) {
+		return refund, true, nil
+	}
+	switch intent.Status {
+	case intents.StatusSucceeded:
+		return nil, false, errors.New("successful refund intent has an incomplete reservation")
+	case intents.StatusFailedTerminal:
+		message := "refund failed"
+		if intent.LastFailureReason != nil && *intent.LastFailureReason != "" {
+			message = "refund failed: " + *intent.LastFailureReason
+		}
+		return nil, false, api.Coded(billing.CodeRefundFailed, message)
+	default:
+		// Parked (mode/kill switch — deliberately not an error), ambiguous
+		// (verifier resolving) or retryable: the durable intent finishes the
+		// job and its finalize completes the reservation. Report 202 with the
+		// pending reservation.
+		s.Log.WarnContext(ctx, "admin refund queued on the provider intent ledger (not completed inline)", "intent_id", intent.ID, "intent_status", intent.Status, "reason", func() string {
+			if intent.LastFailureReason != nil {
+				return *intent.LastFailureReason
+			}
+			return ""
+		}())
+		return refund, false, nil
+	}
+}
+
+func adminRefundReservationTransactionID(paymentID uuid.UUID, idempotencyKey string) string {
+	return "admin_refund_reservation:" + paymentID.String() + ":" + adminRefundHash(idempotencyKey)
+}
+
+func adminRefundHash(value string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
+	return hex.EncodeToString(sum[:16])
+}
+
+func adminRefundMetadata(idempotencyKey string, req billing.RefundPaymentParams, status string, refundTransactionID string) map[string]any {
+	metadata := map[string]any{
+		"admin_refund_idempotency_key": strings.TrimSpace(idempotencyKey),
+		"admin_refund_status":          status,
+		"admin_refund_amount":          req.Amount,
+		"admin_refund_revoke_access":   req.RevokeAccess,
+	}
+	if req.Full {
+		metadata["admin_refund_full"] = true
+	}
+	if reason := strings.TrimSpace(req.Reason); reason != "" {
+		metadata["admin_refund_reason"] = reason
+	}
+	if refundTransactionID != "" {
+		metadata["provider_refund_id"] = refundTransactionID
+	}
+	return metadata
+}
+
+// RefundCommand is the destructive-action command a refund admits.
+func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req billing.RefundPaymentParams, key string) (destructive.Command, error) {
+	if err := validateRefund(req); err != nil {
+		return destructive.Command{}, err
+	}
+	if err := s.checkRefundRail(ctx, paymentID, key); err != nil {
+		return destructive.Command{}, err
+	}
+	svc := s.rt.PaymentService
+	prior, err := svc.GetRefundByAdminIdempotencyKey(ctx, paymentID, key)
+	if err == nil {
+		if !adminRefundMatchesRequest(prior, req) {
+			return destructive.Command{}, refundKeyReused(prior)
+		}
+	} else {
+		if !db.IsNotFound(err) {
+			return destructive.Command{}, err
+		}
+		payment, err := svc.GetByID(ctx, paymentID)
+		if err != nil {
+			return destructive.Command{}, err
+		}
+		amount := req.Amount
+		if req.Full {
+			refunded, err := svc.GetRefundTotalByPaymentID(ctx, paymentID)
+			if err != nil {
+				return destructive.Command{}, err
+			}
+			amount = payment.Amount - refunded
+		}
+		if err := svc.ValidateRefund(ctx, payment, amount); err != nil {
+			return destructive.Command{}, api.Coded(billing.CodePaymentNotRefundable, err.Error())
+		}
+		if _, err := refundAmountCents(payment.Currency, amount); err != nil {
+			return destructive.Command{}, api.Coded(billing.CodeInvalidParam, err.Error())
+		}
+		if payment.PspID == nil {
+			return destructive.Command{}, api.Coded(billing.CodeRefundUnsupported, "payment carries no PSP")
+		}
+	}
+	return destructive.CommandFromContextExplicit(ctx, destructive.Refund, paymentID.String(), "refund:"+paymentID.String()+":"+key, req)
+}
+
+// RefundReplayed reports a refund already reserved under key, whose
+// admission and provider operation a replay reuses.
+func (s *Service) RefundReplayed(ctx context.Context, paymentID uuid.UUID, key string) (bool, error) {
+	_, found, err := s.preparedRefundReplay(ctx, paymentID, key)
+	return found, err
+}
+
+// An existing reservation owns its accepted admission and provider operation,
+// including a terminal decline. Replaying it must not allocate a new receipt.
+func (s *Service) preparedRefundReplay(ctx context.Context, paymentID uuid.UUID, key string) (*adminRefundPrepared, bool, error) {
+	reservation, err := s.rt.PaymentService.GetRefundByAdminIdempotencyKey(ctx, paymentID, key)
+	if db.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	operation, err := s.rt.DB.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: intents.RefundIdempotencyKey(paymentID, key)})
+	if err != nil {
+		return nil, false, err
+	}
+	if operation.PaymentID == nil || *operation.PaymentID != paymentID || operation.DestructiveActionID == nil {
+		return nil, false, errors.New("refund replay has no original destructive admission")
+	}
+	return &adminRefundPrepared{reservationID: reservation.ID, intentID: operation.ID}, true, nil
+}
+
+// PaymentView is a payment on the wire; refunds, when not nil, are the
+// reversals of a charge and set its refunded amount: their net, so a won
+// dispute gives back what its chargeback took.
+func PaymentView(p *models.Payment, refunds []*models.Payment) billing.Payment {
+	var amountRefunded int64
+	out := make([]billing.Payment, 0, len(refunds))
+	for _, r := range refunds {
+		if r.Status == payments.PaymentStatusSucceededValue {
+			amountRefunded -= r.Amount
+		}
+		out = append(out, PaymentRefunded(r, 0))
+	}
+	payment := PaymentRefunded(p, max(amountRefunded, 0))
+	if refunds != nil {
+		payment.Refunds = out
+	}
+	return payment
+}
+
+// PaymentRefunded is a payment on the wire, given the completed refunds against
+// it. A charge reads succeeded, or refunded in full or in part; a reversal
+// its own status.
+func PaymentRefunded(p *models.Payment, amountRefunded int64) billing.Payment {
+	out := billing.Payment{
+		ID:             billing.PaymentID(p.ID),
+		Kind:           paymentKind(p),
+		Status:         billing.PaymentSucceeded,
+		Amount:         p.Amount,
+		AmountRefunded: amountRefunded,
+		Currency:       catalog.Currency(p.Currency),
+		CustomerID:     billing.CustomerID(p.CustomerID),
+		Channel:        billing.ChannelRail,
+		TransactionID:  p.TransactionID,
+		CreatedAt:      p.OccurredAt.UTC(),
+	}
+	if !p.IsCharge() {
+		out.Status = reversalStatus(p.Status)
+	}
+	if p.SubscriptionID != nil {
+		id := billing.SubscriptionID(*p.SubscriptionID)
+		out.SubscriptionID = &id
+	}
+	if p.InvoiceID != nil {
+		id := billing.InvoiceID(*p.InvoiceID)
+		out.InvoiceID = &id
+	}
+	if p.CheckoutSessionID != nil {
+		id := billing.CheckoutSessionID(*p.CheckoutSessionID)
+		out.CheckoutSessionID = &id
+	}
+	if p.Channel == models.ChannelManual {
+		out.Channel = billing.ChannelManual
+	} else {
+		out.Rail = new(billing.Rail(p.Rail))
+	}
+	if p.PspID != nil {
+		psp := billing.PSPID(*p.PspID)
+		out.PSPID = &psp
+	}
+	card := models.Card{}
+	if p.CardBrand != nil {
+		card.Brand = *p.CardBrand
+	}
+	if p.CardLast4 != nil {
+		card.Last4 = *p.CardLast4
+	}
+	out.Card = card.Details()
+	if p.RefundReason != nil {
+		reason := billing.RefundReason(*p.RefundReason)
+		out.RefundReason = &reason
+	}
+	if p.RefundedPaymentID != nil {
+		original := billing.PaymentID(*p.RefundedPaymentID)
+		out.RefundedPaymentID = &original
+		if reason := adminRefundMetadataString(p.Metadata, "admin_refund_reason"); reason != "" {
+			out.Reason = &reason
+		}
+	} else if adminRefundMetadataString(p.Metadata, "changed_by") == "staff" {
+		if reason := adminRefundMetadataString(p.Metadata, "reason"); reason != "" {
+			out.Reason = &reason
+		}
+	}
+	if out.Kind == billing.PaymentCharge && amountRefunded > 0 {
+		out.Status = billing.PaymentPartiallyRefunded
+		if amountRefunded >= p.Amount {
+			out.Status = billing.PaymentRefunded
+		}
+	}
+	return out
+}
+
+func paymentKind(p *models.Payment) billing.PaymentKind {
+	if p.ReversalKind != nil {
+		return billing.PaymentKind(*p.ReversalKind)
+	}
+	return billing.PaymentCharge
+}
+
+// reversalStatus is a refund, chargeback or won dispute's status.
+func reversalStatus(status string) billing.PaymentStatus {
+	switch status {
+	case payments.PaymentStatusSucceededValue:
+		return billing.PaymentSucceeded
+	case payments.PaymentStatusFailedValue:
+		return billing.PaymentFailed
+	}
+	return billing.PaymentPending
+}

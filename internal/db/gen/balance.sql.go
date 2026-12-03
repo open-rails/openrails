@@ -95,7 +95,7 @@ func (q *Queries) DrawCreditLot(ctx context.Context, arg DrawCreditLotParams) (i
 }
 
 const getBalanceTransactionAtKey = `-- name: GetBalanceTransactionAtKey :one
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND operation = $4::text
   AND source = $5::text AND source_id = $6::text
@@ -142,7 +142,6 @@ func (q *Queries) GetBalanceTransactionAtKey(ctx context.Context, arg GetBalance
 		&i.SourceID,
 		&i.Invoker,
 		&i.Resource,
-		&i.PeriodStartsAt,
 		&i.OccurredAt,
 		&i.CreatedAt,
 	)
@@ -150,7 +149,7 @@ func (q *Queries) GetBalanceTransactionAtKey(ctx context.Context, arg GetBalance
 }
 
 const getLatestBalanceTransactionAtKey = `-- name: GetLatestBalanceTransactionAtKey :one
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text AND type = $4::text
   AND operation = $5::text AND source = $6::text AND source_id = $7::text
@@ -198,7 +197,6 @@ func (q *Queries) GetLatestBalanceTransactionAtKey(ctx context.Context, arg GetL
 		&i.SourceID,
 		&i.Invoker,
 		&i.Resource,
-		&i.PeriodStartsAt,
 		&i.OccurredAt,
 		&i.CreatedAt,
 	)
@@ -228,36 +226,35 @@ const insertBalanceTransaction = `-- name: InsertBalanceTransaction :one
 
 INSERT INTO billing.balance_transactions (
     merchant_id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id,
-    operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at
+    operation, source, source_id, invoker, resource, occurred_at, created_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::text,
     $5::uuid, $6::bigint, $7::bigint, $8::uuid, $9::uuid,
     $10::text, $11::text, $12::text, $13::text, $14::text,
-    $15::timestamptz, $16::timestamptz,
+    $15::timestamptz,
     GREATEST(clock_timestamp(), (SELECT max(x.created_at) + interval '1 microsecond' FROM billing.balance_transactions x
         WHERE x.merchant_id = $1::uuid AND x.customer_id = $2::uuid AND x.currency = $3::text))
 )
 ON CONFLICT DO NOTHING
-RETURNING merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at
+RETURNING merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at
 `
 
 type InsertBalanceTransactionParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	Currency       string
-	Type           string
-	LotID          *uuid.UUID
-	Amount         int64
-	Owed           int64
-	InvoiceID      *uuid.UUID
-	PaymentID      *uuid.UUID
-	Operation      string
-	Source         string
-	SourceID       string
-	Invoker        *string
-	Resource       *string
-	PeriodStartsAt *time.Time
-	OccurredAt     time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	Type       string
+	LotID      *uuid.UUID
+	Amount     int64
+	Owed       int64
+	InvoiceID  *uuid.UUID
+	PaymentID  *uuid.UUID
+	Operation  string
+	Source     string
+	SourceID   string
+	Invoker    *string
+	Resource   *string
+	OccurredAt time.Time
 }
 
 // Customers' balances: money_accounts' balance and owed (one row per
@@ -284,7 +281,6 @@ func (q *Queries) InsertBalanceTransaction(ctx context.Context, arg InsertBalanc
 		arg.SourceID,
 		arg.Invoker,
 		arg.Resource,
-		arg.PeriodStartsAt,
 		arg.OccurredAt,
 	)
 	var i BillingBalanceTransaction
@@ -304,7 +300,6 @@ func (q *Queries) InsertBalanceTransaction(ctx context.Context, arg InsertBalanc
 		&i.SourceID,
 		&i.Invoker,
 		&i.Resource,
-		&i.PeriodStartsAt,
 		&i.OccurredAt,
 		&i.CreatedAt,
 	)
@@ -338,7 +333,7 @@ SELECT COALESCE(b.customer_id, x.customer_id)::uuid AS customer_id, COALESCE(b.c
        COALESCE(b.balance, 0)::bigint AS stored_amount, COALESCE(x.amount, 0)::bigint AS logged_amount,
        COALESCE(b.owed, 0)::bigint AS stored_owed, COALESCE(x.owed, 0)::bigint AS logged_owed,
        (b.customer_id IS NOT NULL)::boolean AS kept
-FROM (SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts WHERE merchant_id = $1::uuid) b
+FROM (SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts WHERE merchant_id = $1::uuid) b
 FULL JOIN (SELECT customer_id, currency, sum(amount) AS amount, sum(owed) AS owed FROM billing.balance_transactions
     WHERE merchant_id = $1::uuid GROUP BY customer_id, currency) x
   ON x.customer_id = b.customer_id AND x.currency = b.currency
@@ -386,8 +381,74 @@ func (q *Queries) ListBalanceDrifts(ctx context.Context, merchantID uuid.UUID) (
 	return items, nil
 }
 
+const listBalanceTransactionsAtKey = `-- name: ListBalanceTransactionsAtKey :many
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND currency = $3::text AND type = $4::text
+  AND operation = $5::text AND source = $6::text AND source_id = $7::text
+ORDER BY created_at, id
+`
+
+type ListBalanceTransactionsAtKeyParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	Type       string
+	Operation  string
+	Source     string
+	SourceID   string
+}
+
+// An operation's movements of a type at its key, whatever lots they drew: a
+// replay finds them before it chooses lots.
+func (q *Queries) ListBalanceTransactionsAtKey(ctx context.Context, arg ListBalanceTransactionsAtKeyParams) ([]BillingBalanceTransaction, error) {
+	rows, err := q.db.Query(ctx, listBalanceTransactionsAtKey,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Type,
+		arg.Operation,
+		arg.Source,
+		arg.SourceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingBalanceTransaction
+	for rows.Next() {
+		var i BillingBalanceTransaction
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Currency,
+			&i.Type,
+			&i.LotID,
+			&i.Amount,
+			&i.Owed,
+			&i.InvoiceID,
+			&i.PaymentID,
+			&i.Operation,
+			&i.Source,
+			&i.SourceID,
+			&i.Invoker,
+			&i.Resource,
+			&i.OccurredAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBalanceTransactionsAtSource = `-- name: ListBalanceTransactionsAtSource :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND source = $3::text
 ORDER BY created_at, id
 `
@@ -425,7 +486,6 @@ func (q *Queries) ListBalanceTransactionsAtSource(ctx context.Context, arg ListB
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
-			&i.PeriodStartsAt,
 			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {
@@ -440,7 +500,7 @@ func (q *Queries) ListBalanceTransactionsAtSource(ctx context.Context, arg ListB
 }
 
 const listBalanceTransactionsByCustomer = `-- name: ListBalanceTransactionsByCustomer :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND currency = $3::text
   AND ($4::timestamptz IS NULL
@@ -491,7 +551,6 @@ func (q *Queries) ListBalanceTransactionsByCustomer(ctx context.Context, arg Lis
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
-			&i.PeriodStartsAt,
 			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {
@@ -506,7 +565,7 @@ func (q *Queries) ListBalanceTransactionsByCustomer(ctx context.Context, arg Lis
 }
 
 const listBalanceTransactionsByIDs = `-- name: ListBalanceTransactionsByIDs :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
   AND customer_id = $3::uuid
 ORDER BY created_at DESC, id DESC
@@ -544,7 +603,6 @@ func (q *Queries) ListBalanceTransactionsByIDs(ctx context.Context, arg ListBala
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
-			&i.PeriodStartsAt,
 			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {
@@ -641,7 +699,7 @@ func (q *Queries) ListLotUnitScales(ctx context.Context, arg ListLotUnitScalesPa
 }
 
 const listPaymentBalanceTransactions = `-- name: ListPaymentBalanceTransactions :many
-SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, period_starts_at, occurred_at, created_at FROM billing.balance_transactions
+SELECT merchant_id, id, customer_id, currency, type, lot_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.balance_transactions
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
 ORDER BY created_at, id
 `
@@ -678,7 +736,6 @@ func (q *Queries) ListPaymentBalanceTransactions(ctx context.Context, arg ListPa
 			&i.SourceID,
 			&i.Invoker,
 			&i.Resource,
-			&i.PeriodStartsAt,
 			&i.OccurredAt,
 			&i.CreatedAt,
 		); err != nil {

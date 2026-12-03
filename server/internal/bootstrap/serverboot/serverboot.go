@@ -1,12 +1,14 @@
 // Package serverboot converges the standalone server's boot merchant manifest
-// (#723) onto an engine built by openrails.New.
+// onto an engine built by openrails.New.
 package serverboot
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
@@ -17,8 +19,8 @@ import (
 	"github.com/open-rails/openrails/server/internal/controlplane"
 )
 
-// ReconcileBootMerchantManifest implements the standalone rows of the #723
-// boot matrix, shared by cmd/openrails run-server and run-worker (#847): every
+// ReconcileBootMerchantManifest implements the standalone rows of the boot
+// matrix, shared by cmd/openrails run-server and run-worker: every
 // boot ensures missing identities and reloads host-owned snapshot credentials.
 // Existing metadata and archive decisions survive restart. The conventional
 // path is optional; an explicitly supplied path must exist.
@@ -37,20 +39,23 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		return err
 	}
 	pass := &bootPass{rt: rt}
-	slugs, err := reconcileBootMerchantManifest(ctx, cfg, application, cp, path, pass.refuse)
+	docs, err := reconcileBootMerchantManifest(ctx, cfg, application, cp, path, pass.refuse)
 	if err != nil {
 		return err
 	}
 	pass.settle()
+	pass.declare(ctx, docs)
 	notManifest := pass.notManifest
 	if len(pass.unprovisioned) > 0 {
 		rt.Go("merchant manifest", func(ctx context.Context) {
 			err := retry.Forever(ctx, func(ctx context.Context) error {
 				next := &bootPass{rt: rt, previous: pass.refused}
-				if _, err := reconcileBootMerchantManifest(ctx, cfg, application, cp, path, next.refuse); err != nil {
+				docs, err := reconcileBootMerchantManifest(ctx, cfg, application, cp, path, next.refuse)
+				if err != nil {
 					return err
 				}
 				next.settle()
+				next.declare(ctx, docs)
 				pass = next
 				if len(next.unprovisioned) > 0 {
 					return fmt.Errorf("merchants %s are not provisioned", strings.Join(next.unprovisioned, ", "))
@@ -70,7 +75,7 @@ func ReconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		return nil
 	}
 	var declared []billing.MerchantID
-	for _, slug := range slugs {
+	for _, slug := range slices.Sorted(maps.Keys(docs)) {
 		if notManifest[slug] {
 			continue // another's merchant holds the name
 		}
@@ -113,6 +118,18 @@ func (p *bootPass) refuse(subject string, err error) {
 	p.rt.Refuse(subject, err)
 }
 
+// declare reports the documents the manifest serves to the replica set: not
+// those of a name another's merchant holds.
+func (p *bootPass) declare(ctx context.Context, docs map[string]billing.MerchantDocument) {
+	served := make(map[string]billing.MerchantDocument, len(docs))
+	for slug, doc := range docs {
+		if !p.notManifest[slug] {
+			served[slug] = doc
+		}
+	}
+	p.rt.DeclareToReplicaSet(ctx, served)
+}
+
 // settle clears what the previous pass refused and this one served.
 func (p *bootPass) settle() {
 	for subject := range p.previous {
@@ -123,9 +140,9 @@ func (p *bootPass) settle() {
 }
 
 // reconcileBootMerchantManifest applies the boot manifest, returning the
-// slugs it declares. refuse, when set, takes what a serving process serves
+// documents it declares by slug. refuse, when set, takes what a serving process serves
 // without (bootstrap.ReconcileOptions.Refuse).
-func reconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, application *app.App, cp *controlplane.ControlPlane, path string, refuse func(string, error)) ([]string, error) {
+func reconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, application *app.App, cp *controlplane.ControlPlane, path string, refuse func(string, error)) (map[string]billing.MerchantDocument, error) {
 	explicit := strings.TrimSpace(path) != ""
 	if !explicit {
 		path = bootstrap.DefaultMerchantConfigManifestPath
@@ -156,9 +173,9 @@ func reconcileBootMerchantManifest(ctx context.Context, cfg *billing.Config, app
 		return nil, fmt.Errorf("merchant manifest %s: %w", path, err)
 	}
 	application.Log.InfoContext(ctx, "merchant startup: manifest applied", "file", path)
-	slugs := make([]string, 0, len(manifest.Merchants))
-	for slug := range manifest.Merchants {
-		slugs = append(slugs, slug)
+	docs := make(map[string]billing.MerchantDocument, len(manifest.Merchants))
+	for slug, merchant := range manifest.Merchants {
+		docs[slug] = merchant.MerchantDocument
 	}
-	return slugs, nil
+	return docs, nil
 }

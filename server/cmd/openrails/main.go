@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-rails/authkit"
+	"github.com/redis/go-redis/v9"
 	"github.com/spf13/cobra"
 
 	"github.com/open-rails/openrails/internal/buildinfo"
@@ -32,6 +33,12 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+}
+
+type redisLogger struct{ log *slog.Logger }
+
+func (l redisLogger) Printf(ctx context.Context, format string, v ...interface{}) {
+	l.log.WarnContext(ctx, fmt.Sprintf(format, v...))
 }
 
 func newRootCmd() *cobra.Command {
@@ -56,9 +63,11 @@ func newRootCmd() *cobra.Command {
 				return err
 			}
 			slog.SetDefault(slog.New(handler))
+			redis.SetLogger(redisLogger{slog.Default()})
 			if cfg.EnvFile != "" {
 				slog.Info("config: loaded environment overrides", "path", cfg.EnvFile)
 			}
+			cfg.WarnIgnored(slog.Default())
 
 			cmd.SetContext(hostconfig.NewContext(cmd.Context(), cfg))
 			return nil
@@ -69,7 +78,7 @@ func newRootCmd() *cobra.Command {
 	rootCmd.SetVersionTemplate(build.String() + "\n")
 
 	rootCmd.PersistentFlags().
-		StringP("config", "c", "config.yaml", "Path to config file")
+		StringP("config", "c", "", "Path to config file (default: OPENRAILS_CONFIG, else config.yaml)")
 
 	serverCmd := &cobra.Command{
 		Use:   "run-server",
@@ -103,7 +112,7 @@ func newRootCmd() *cobra.Command {
 
 	migratePgCmd := &cobra.Command{
 		Use:   "pg",
-		Short: "Apply OpenRails, AuthKit and River migrations",
+		Short: "Apply OpenRails, AuthKit and River migrations, and the event store's with clickhouse",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return applyStandaloneMigrations(cmd.Context(), hostconfig.FromContext(cmd.Context()))
 		},
@@ -123,7 +132,7 @@ func newRootCmd() *cobra.Command {
 	migrateCmd.AddCommand(migrateUpCmd, migratePgCmd, newMigrateStatusCmd())
 	// Drop cobra's auto-generated `completion` subcommand.
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
-	rootCmd.AddCommand(serverCmd, workerCmd, migrateCmd, newPushAuthBootstrapCmd(), newSetupLinkCmd(), newPushMerchantConfigCmd(), newDumpMerchantConfigCmd(), newMerchantConfigurationCmd(false), newMerchantConfigurationCmd(true), newCatalogCmd(), newPruneCmd(), newProposalsCmd(), newIntentsCmd(), newDisputesCmd(), newIntentsLogCmd(), newBalanceAuditCmd(), newBillingCmd(), newSolanaPayCmd(), newBookCmd(), newMerchantCmd(), newMerchantsCmd(), newWorkersCmd(), newProviderRefreshCmd(), newAdminLockoutsCmd(), newDestructiveHoldsCmd(), newUsageCmd())
+	rootCmd.AddCommand(serverCmd, workerCmd, migrateCmd, newPushAuthBootstrapCmd(), newSetupLinkCmd(), newPushMerchantConfigCmd(), newDumpMerchantConfigCmd(), newMerchantConfigurationCmd(false), newMerchantConfigurationCmd(true), newCatalogCmd(), newPruneCmd(), newProposalsCmd(), newIntentsCmd(), newDisputesCmd(), newBalanceAuditCmd(), newBillingCmd(), newBookCmd(), newMerchantCmd(), newMerchantsCmd(), newWorkersCmd(), newProviderRefreshCmd(), newAdminLockoutsCmd(), newHoldsCmd(), newUsageCmd())
 	rootCmd.AddCommand(versionCmd)
 	return rootCmd
 }
@@ -139,9 +148,9 @@ func runServer(cmd *cobra.Command, args []string) error {
 	}
 	slog.Default().Info(buildinfo.Get().String())
 
-	// The boot waits for the database as long as it takes (a failover, a slow
-	// start); only a stop signal ends the wait. Meanwhile the process is not
-	// listening, which is what "not ready" means to a probe.
+	// The boot waits through a failover or slow database start; refused
+	// credentials or a missing database fail it. Meanwhile the process is
+	// not listening, which is what "not ready" means to a probe.
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	srv, graph, cp, closeDeps, err := openServer(ctx)
@@ -248,7 +257,8 @@ func applyStandaloneMigrations(ctx context.Context, host *hostconfig.Config) err
 		if conn != nil {
 			defer conn.Close()
 			chdb := config.ClickHouseDatabase(&host.Server.Engine)
-			if err := eventstore.Migrate(ctx, conn, chdb, eventstore.Options{Logger: slog.Default(), Serialize: migrate.ClickHouseLock(database.Pool().Config(), chdb)}); err != nil {
+			if err := eventstore.Migrate(ctx, conn, chdb, eventstore.Options{Logger: slog.Default(), EventsKeptDays: config.EventsKeptDays(&host.Server.Engine),
+				Serialize: migrate.ClickHouseLock(database.Pool().Config(), chdb)}); err != nil {
 				return err
 			}
 		}

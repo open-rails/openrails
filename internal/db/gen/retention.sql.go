@@ -28,37 +28,35 @@ func (q *Queries) DeclareRetentionSweep(ctx context.Context, tableName string) e
 	return err
 }
 
-const deleteAbandonedCollectionAttemptsBefore = `-- name: DeleteAbandonedCollectionAttemptsBefore :execrows
-DELETE FROM billing.collection_attempts
+const deleteAbandonedCollectionsBefore = `-- name: DeleteAbandonedCollectionsBefore :execrows
+DELETE FROM billing.provider_intents
 WHERE merchant_id = $1::uuid
-  AND deleted_at IS NULL
   AND id IN (
-    SELECT ca.id FROM billing.collection_attempts ca
+    SELECT ca.id FROM billing.provider_intents ca
     WHERE ca.merchant_id = $1::uuid
-      AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-      AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
+      AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+      AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
       AND ca.expires_at < $2::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-      AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+      AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
     ORDER BY ca.expires_at
     LIMIT $3::int
 )
 `
 
-type DeleteAbandonedCollectionAttemptsBeforeParams struct {
+type DeleteAbandonedCollectionsBeforeParams struct {
 	MerchantID uuid.UUID
 	Cutoff     time.Time
 	RowLimit   int32
 }
 
-// An attempt that expired without reaching a provider: no payment,
-// subscription or provider transaction, and no provider intent, Solana Pay
-// reference or receipt names it. Its checkout session, if one still exists,
-// goes with it. A soft-deleted attempt belongs to a destructive run that can
-// still be undone, and is left to it.
-func (q *Queries) DeleteAbandonedCollectionAttemptsBefore(ctx context.Context, arg DeleteAbandonedCollectionAttemptsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteAbandonedCollectionAttemptsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+// A Stripe Checkout page or Solana Pay collection that expired with nothing
+// paid: no payment or provider transaction, and no longer watched. Money a
+// transfer brought it uncredited is its incident item's. Its invoice or
+// checkout session stays and forgets it. A
+// CCBill FlexForm link never expires: a sale on it can come any time, so its
+// collection is kept for it.
+func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg DeleteAbandonedCollectionsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAbandonedCollectionsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -67,15 +65,11 @@ func (q *Queries) DeleteAbandonedCollectionAttemptsBefore(ctx context.Context, a
 
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.print, t.lapse_at, t.lease_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.print, e.lapse_at, e.lease_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = $1::uuid AND e.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
-      AND e.period_ends_at < $2::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.usage_totals u
-          WHERE u.merchant_id = e.merchant_id AND u.customer_id = e.customer_id AND u.currency = e.currency
-            AND u.period_starts_at = e.period_starts_at AND u.lease_id <> '00000000-0000-0000-0000-000000000000'::uuid)
-    ORDER BY e.period_ends_at
+    WHERE e.merchant_id = $1::uuid AND e.period_starts_at < $2::timestamptz
+    ORDER BY e.period_starts_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
@@ -87,8 +81,8 @@ type DeleteClosedUsageTotalsParams struct {
 	RowLimit   int32
 }
 
-// A period's running totals once its late usage window closed: its posted
-// rows, unless a row of it is still unposted (its posting waits).
+// A period's posted positions two days after it is last read
+// (retention.UsageTotals after its start).
 func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedUsageTotalsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteClosedUsageTotals, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -131,7 +125,7 @@ WHERE merchant_id = $1::uuid
     SELECT pi.id FROM billing.provider_intents pi
     WHERE pi.merchant_id = $1::uuid
       AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
       AND pi.updated_at < $2::timestamptz
     ORDER BY pi.updated_at
     LIMIT $3::int
@@ -146,37 +140,9 @@ type DeleteFinishedOutboxIntentsBeforeParams struct {
 
 // Finished intents that only carried an instruction to a provider. An intent
 // that moved or refused money, enrolled a membership or erased a card is the
-// record of that: it is not one of these types and is never deleted here. An
-// operation log entry of a deleted intent keeps its row and its operation id.
+// record of that: it is not one of these types and is never deleted here.
 func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg DeleteFinishedOutboxIntentsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteFinishedOutboxIntentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteLeasesBefore = `-- name: DeleteLeasesBefore :execrows
-DELETE FROM billing.leases l
-WHERE (l.merchant_id, l.id) IN (
-    SELECT e.merchant_id, e.id
-    FROM billing.leases e
-    WHERE e.merchant_id = $1::uuid AND e.last_sync_at < $2::timestamptz
-    ORDER BY e.last_sync_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteLeasesBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A lease goes with its holds.
-func (q *Queries) DeleteLeasesBefore(ctx context.Context, arg DeleteLeasesBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteLeasesBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -238,132 +204,55 @@ func (q *Queries) DeleteLimitWindowsBefore(ctx context.Context, arg DeleteLimitW
 	return result.RowsAffected(), nil
 }
 
-const deleteOperationLogPastRetention = `-- name: DeleteOperationLogPastRetention :execrows
-DELETE FROM billing.operation_log
-WHERE merchant_id = $1::uuid
+const deleteResolvedDeploymentIncidentsBefore = `-- name: DeleteResolvedDeploymentIncidentsBefore :execrows
+DELETE FROM billing.incidents
+WHERE merchant_id IS NULL
   AND id IN (
-    SELECT ol.id FROM billing.operation_log ol
-    WHERE ol.merchant_id = $1::uuid
-      AND ol.occurred_at < now() - make_interval(days => $2::int)
-    ORDER BY ol.occurred_at
-    LIMIT $3::int
-)
-`
-
-type DeleteOperationLogPastRetentionParams struct {
-	MerchantID    uuid.UUID
-	RetentionDays int32
-	RowLimit      int32
-}
-
-// Counted on the database clock, the one billing.guard_operation_log_delete reads.
-func (q *Queries) DeleteOperationLogPastRetention(ctx context.Context, arg DeleteOperationLogPastRetentionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOperationLogPastRetention, arg.MerchantID, arg.RetentionDays, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteOrphanRunLeases = `-- name: DeleteOrphanRunLeases :execrows
-DELETE FROM billing.run_leases
-WHERE key IN (
-    SELECT l.key FROM billing.run_leases l
-    WHERE l.expires_at < now() - make_interval(days => $1::int)
-    ORDER BY l.key
+    SELECT rf.id FROM billing.incidents rf
+    WHERE rf.merchant_id IS NULL AND rf.state = 'resolved'
+      AND GREATEST(rf.resolved_at, rf.last_seen_at) < $1::timestamptz
+    ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
     LIMIT $2::int
 )
 `
 
-type DeleteOrphanRunLeasesParams struct {
-	RetentionDays int32
-	RowLimit      int32
+type DeleteResolvedDeploymentIncidentsBeforeParams struct {
+	Cutoff   time.Time
+	RowLimit int32
 }
 
-// A lease nothing has claimed for the period: a periodic kind since removed,
-// a merchant gone. A lease that expired is free either way, so deleting one
-// never races a claim.
-func (q *Queries) DeleteOrphanRunLeases(ctx context.Context, arg DeleteOrphanRunLeasesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOrphanRunLeases, arg.RetentionDays, arg.RowLimit)
+// DeleteResolvedIncidentsBefore for the deployment's incidents.
+func (q *Queries) DeleteResolvedDeploymentIncidentsBefore(ctx context.Context, arg DeleteResolvedDeploymentIncidentsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteResolvedDeploymentIncidentsBefore, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
 }
 
-const deleteProviderListedRebillsBefore = `-- name: DeleteProviderListedRebillsBefore :execrows
-DELETE FROM billing.provider_listed_rebills
-WHERE ctid IN (
-    SELECT e.ctid FROM billing.provider_listed_rebills e
-    WHERE e.merchant_id = $1::uuid AND e.listed_at < $2::timestamptz
-    ORDER BY e.listed_at
-    LIMIT $3::int
-)
-`
-
-type DeleteProviderListedRebillsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-func (q *Queries) DeleteProviderListedRebillsBefore(ctx context.Context, arg DeleteProviderListedRebillsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteProviderListedRebillsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteReleasedParksBefore = `-- name: DeleteReleasedParksBefore :execrows
-DELETE FROM billing.parked_provider_subscriptions
+const deleteResolvedIncidentsBefore = `-- name: DeleteResolvedIncidentsBefore :execrows
+DELETE FROM billing.incidents
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT pk.id FROM billing.parked_provider_subscriptions pk
-    WHERE pk.merchant_id = $1::uuid
-      AND pk.released_at < $2::timestamptz
-    ORDER BY pk.released_at
-    LIMIT $3::int
-)
-`
-
-type DeleteReleasedParksBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A finding still being seen is kept however long ago it was resolved: an
-// ignored drift that persists must not come back as new.
-func (q *Queries) DeleteReleasedParksBefore(ctx context.Context, arg DeleteReleasedParksBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteReleasedParksBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteResolvedFindingsBefore = `-- name: DeleteResolvedFindingsBefore :execrows
-DELETE FROM billing.operator_findings
-WHERE merchant_id = $1::uuid
-  AND id IN (
-    SELECT rf.id FROM billing.operator_findings rf
+    SELECT rf.id FROM billing.incidents rf
     WHERE rf.merchant_id = $1::uuid
-      AND rf.resolved_at IS NOT NULL
+      AND rf.state = 'resolved'
       AND GREATEST(rf.resolved_at, rf.last_seen_at) < $2::timestamptz
     ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
     LIMIT $3::int
 )
 `
 
-type DeleteResolvedFindingsBeforeParams struct {
+type DeleteResolvedIncidentsBeforeParams struct {
 	MerchantID uuid.UUID
 	Cutoff     time.Time
 	RowLimit   int32
 }
 
-func (q *Queries) DeleteResolvedFindingsBefore(ctx context.Context, arg DeleteResolvedFindingsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteResolvedFindingsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+// An incident still being seen is kept however long ago it was resolved: a
+// dismissed proposal that persists must not come back as new.
+func (q *Queries) DeleteResolvedIncidentsBefore(ctx context.Context, arg DeleteResolvedIncidentsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteResolvedIncidentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -376,7 +265,7 @@ WHERE merchant_id = $1::uuid
   AND id IN (
     SELECT sc.id FROM billing.subscription_changes sc
     WHERE sc.merchant_id = $1::uuid
-      AND sc.occurred_at < now() - make_interval(days => $2::int)
+      AND sc.occurred_at < ((now() AT TIME ZONE 'UTC') - make_interval(days => $2::int)) AT TIME ZONE 'UTC' AND sc.kind NOT IN ('terms', 'pending_change')
     ORDER BY sc.occurred_at
     LIMIT $3::int
 )
@@ -390,6 +279,33 @@ type DeleteSubscriptionChangesPastRetentionParams struct {
 
 func (q *Queries) DeleteSubscriptionChangesPastRetention(ctx context.Context, arg DeleteSubscriptionChangesPastRetentionParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSubscriptionChangesPastRetention, arg.MerchantID, arg.RetentionDays, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteUsageStreamsBefore = `-- name: DeleteUsageStreamsBefore :execrows
+DELETE FROM billing.usage_streams s
+WHERE (s.merchant_id, s.id) IN (
+    SELECT e.merchant_id, e.id
+    FROM billing.usage_streams e
+    WHERE e.merchant_id = $1::uuid AND e.last_sync_at < $2::timestamptz
+    ORDER BY e.last_sync_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteUsageStreamsBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// A usage stream goes with its holds.
+func (q *Queries) DeleteUsageStreamsBefore(ctx context.Context, arg DeleteUsageStreamsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUsageStreamsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -420,6 +336,54 @@ func (q *Queries) DeleteWebhookHealthDaysBefore(ctx context.Context, arg DeleteW
 	return result.RowsAffected(), nil
 }
 
+const listExpiredKeptFacts = `-- name: ListExpiredKeptFacts :many
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, created_at, updated_at FROM billing.incident_items
+WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
+  AND last_seen_at < $2::timestamptz
+ORDER BY last_seen_at
+LIMIT $3::int
+`
+
+type ListExpiredKeptFactsParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// The merchant's orphan items holding a kept body last seen before the
+// cutoff, oldest first, a batch.
+func (q *Queries) ListExpiredKeptFacts(ctx context.Context, arg ListExpiredKeptFactsParams) ([]BillingIncidentItem, error) {
+	rows, err := q.db.Query(ctx, listExpiredKeptFacts, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingIncidentItem
+	for rows.Next() {
+		var i BillingIncidentItem
+		if err := rows.Scan(
+			&i.IncidentID,
+			&i.MerchantID,
+			&i.Type,
+			&i.Key,
+			&i.Body,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRetentionWorkMerchants = `-- name: ListRetentionWorkMerchants :many
 
 SELECT q.mid AS merchant_id
@@ -436,36 +400,28 @@ FROM (
         AND pa.attempted_at < $4::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT rc.merchant_id AS mid
-       FROM billing.rebill_cycles rc
-      WHERE ($1::uuid IS NULL OR rc.merchant_id > $1::uuid)
-        AND rc.due_at < $4::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT sc.merchant_id AS mid
        FROM billing.subscription_changes sc
       WHERE ($1::uuid IS NULL OR sc.merchant_id > $1::uuid)
-        AND sc.occurred_at < $5::timestamptz
+        AND sc.occurred_at < $5::timestamptz AND sc.kind NOT IN ('terms', 'pending_change')
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT ca.merchant_id AS mid
-       FROM billing.collection_attempts ca
+       FROM billing.provider_intents ca
       WHERE ($1::uuid IS NULL OR ca.merchant_id > $1::uuid)
-        AND ca.status = 'expired' AND ca.deleted_at IS NULL AND ca.checkout_session_id IS NULL
-        AND ca.payment_id IS NULL AND ca.subscription_id IS NULL AND ca.transaction_id IS NULL
+        AND ca.status = 'expired' AND ca.intent_type IN ('stripe_checkout', 'solana_pay')
+        AND ca.payment_id IS NULL AND ca.transaction_id IS NULL
         AND ca.expires_at < $6::timestamptz
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_references r WHERE r.merchant_id = ca.merchant_id AND r.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.solana_pay_receipts rc WHERE rc.merchant_id = ca.merchant_id AND rc.collection_attempt_id = ca.id)
-        AND NOT EXISTS (SELECT 1 FROM billing.provider_intents pi WHERE pi.merchant_id = ca.merchant_id AND pi.payload ? 'order_attempt_id' AND pi.payload->>'order_attempt_id' = ca.id::text)
+        AND NOT COALESCE(ca.rail_state ? 'watch_ends_at', false)
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT c.merchant_id AS mid
        FROM billing.checkout_sessions c
       WHERE ($1::uuid IS NULL OR c.merchant_id > $1::uuid)
-        AND c.status = 'expired' AND c.payment_id IS NULL AND c.attempt_id IS NULL
+        AND c.status = 'expired' AND c.payment_id IS NULL AND c.operation_id IS NULL
         AND c.expired_at < $7::timestamptz
         AND NOT EXISTS (
-            SELECT 1 FROM billing.collection_attempts ca
+            SELECT 1 FROM billing.provider_intents ca
             WHERE ca.merchant_id = c.merchant_id AND ca.checkout_session_id = c.id
         )
       ORDER BY 1 LIMIT $3::int)
@@ -477,9 +433,9 @@ FROM (
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT rf.merchant_id AS mid
-       FROM billing.operator_findings rf
+       FROM billing.incidents rf
       WHERE ($1::uuid IS NULL OR rf.merchant_id > $1::uuid)
-        AND rf.resolved_at IS NOT NULL
+        AND rf.state = 'resolved' AND rf.merchant_id IS NOT NULL
         AND GREATEST(rf.resolved_at, rf.last_seen_at) < $9::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
@@ -487,20 +443,14 @@ FROM (
        FROM billing.provider_intents pi
       WHERE ($1::uuid IS NULL OR pi.merchant_id > $1::uuid)
         AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater')
+        AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
         AND pi.updated_at < $10::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT ol.merchant_id AS mid
-       FROM billing.operation_log ol
-      WHERE ($1::uuid IS NULL OR ol.merchant_id > $1::uuid)
-        AND ol.occurred_at < $10::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
-    (SELECT DISTINCT pk.merchant_id AS mid
-       FROM billing.parked_provider_subscriptions pk
-      WHERE ($1::uuid IS NULL OR pk.merchant_id > $1::uuid)
-        AND pk.released_at < $11::timestamptz
+    (SELECT DISTINCT kr.merchant_id AS mid
+       FROM billing.incident_items kr
+      WHERE ($1::uuid IS NULL OR kr.merchant_id > $1::uuid)
+        AND (kr.body ? 'event' OR kr.body ? 'transaction') AND kr.last_seen_at < $11::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT lw.merchant_id AS mid
@@ -515,10 +465,10 @@ FROM (
         AND cs.window_ends_at < $12::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT le.merchant_id AS mid
-       FROM billing.leases le
-      WHERE ($1::uuid IS NULL OR le.merchant_id > $1::uuid)
-        AND le.last_sync_at < $13::timestamptz
+    (SELECT DISTINCT us.merchant_id AS mid
+       FROM billing.usage_streams us
+      WHERE ($1::uuid IS NULL OR us.merchant_id > $1::uuid)
+        AND us.last_sync_at < $13::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT la.merchant_id AS mid
@@ -527,17 +477,10 @@ FROM (
         AND la.source_id IS NOT NULL AND la.window_starts_at < $13::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT lr.merchant_id AS mid
-       FROM billing.provider_listed_rebills lr
-      WHERE ($1::uuid IS NULL OR lr.merchant_id > $1::uuid)
-        AND lr.listed_at < $14::timestamptz
-      ORDER BY 1 LIMIT $3::int)
-    UNION
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
-        AND ut.lease_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $15::timestamptz
+        AND ut.period_starts_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid
@@ -545,21 +488,20 @@ LIMIT $3::int
 `
 
 type ListRetentionWorkMerchantsParams struct {
-	After                    *uuid.UUID
-	WebhookCutoff            time.Time
-	MerchantLimit            int32
-	AttemptCutoff            time.Time
-	SubscriptionChangeCutoff time.Time
-	CollectionAttemptCutoff  time.Time
-	AbandonedCheckoutCutoff  time.Time
-	CounterCutoff            time.Time
-	FindingCutoff            time.Time
-	ProviderWriteCutoff      time.Time
-	ParkCutoff               time.Time
-	LimitWindowCutoff        time.Time
-	ReplayCutoff             time.Time
-	ListedRebillCutoff       time.Time
-	UsageTotalsCutoff        time.Time
+	After                     *uuid.UUID
+	WebhookCutoff             time.Time
+	MerchantLimit             int32
+	AttemptCutoff             time.Time
+	SubscriptionChangeCutoff  time.Time
+	AbandonedCollectionCutoff time.Time
+	AbandonedCheckoutCutoff   time.Time
+	CounterCutoff             time.Time
+	IncidentCutoff            time.Time
+	ProviderWriteCutoff       time.Time
+	KeptCutoff                time.Time
+	LimitWindowCutoff         time.Time
+	ReplayCutoff              time.Time
+	UsageTotalsCutoff         time.Time
 }
 
 // Retention sweep: due-work discovery.
@@ -573,15 +515,14 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.MerchantLimit,
 		arg.AttemptCutoff,
 		arg.SubscriptionChangeCutoff,
-		arg.CollectionAttemptCutoff,
+		arg.AbandonedCollectionCutoff,
 		arg.AbandonedCheckoutCutoff,
 		arg.CounterCutoff,
-		arg.FindingCutoff,
+		arg.IncidentCutoff,
 		arg.ProviderWriteCutoff,
-		arg.ParkCutoff,
+		arg.KeptCutoff,
 		arg.LimitWindowCutoff,
 		arg.ReplayCutoff,
-		arg.ListedRebillCutoff,
 		arg.UsageTotalsCutoff,
 	)
 	if err != nil {

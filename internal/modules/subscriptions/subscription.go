@@ -3,22 +3,16 @@ package subscriptions
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
-	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 type GetSubscriptionsFilters struct {
@@ -51,36 +45,6 @@ type GetSubscriptionsFilters struct {
 	IDs []uuid.UUID
 }
 
-type SubscriptionService struct {
-	db                       *db.DB
-	subscriptionRepo         *SubscriptionRepo
-	notificationRepo         *NotificationService
-	clock                    clockwork.Clock
-	PriceService             *catalog.PriceService
-	ProductService           *catalog.ProductService
-	PaymentMethodService     *paymentmethods.PaymentMethodService
-	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
-	Log                      *slog.Logger
-}
-
-var ErrActiveSubscriptionExists = errors.New("active or pending subscription already exists for this product")
-
-// now returns the service clock's time, or time.Now() without one.
-func (s *SubscriptionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now()
-}
-
-func (s *SubscriptionService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
-func (s *SubscriptionService) Clock() clockwork.Clock {
-	return s.clock
-}
-
 const (
 	RailCCBill = "ccbill"
 	RailStripe = "stripe"
@@ -101,121 +65,10 @@ const (
 	StatusMessagePending = "pending"
 )
 
-func (s *SubscriptionService) GetCustomerSubscription(ctx context.Context, userID string) (*models.Subscription, error) {
-	return s.GetByUserID(ctx, userID)
-}
-
-// GetAvailableProducts returns all active products with their prices
-func (s *SubscriptionService) GetAvailableProducts(ctx context.Context) ([]*models.Product, error) {
-	products, err := s.ProductService.GetActive(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get active products: %w", err)
-	}
-
-	for _, product := range products {
-		prices, err := s.PriceService.GetActiveByProductID(ctx, product.ID)
-		if err != nil {
-			s.Log.WarnContext(ctx, "Failed to load prices for product", "product_id", product.ID, "error", err.Error())
-			continue
-		}
-		product.Prices = prices
-	}
-
-	return products, nil
-}
-
-// Database exposes the service's DB handle for callers that need to compose
-// multiple writes into one transaction (MerchantTx + NewWithPgxTx pattern).
-func (s *SubscriptionService) Database() *db.DB { return s.db }
-
-func NewSubscriptionService(
-	db *db.DB,
-	priceService *catalog.PriceService,
-	productService *catalog.ProductService,
-	paymentMethodService *paymentmethods.PaymentMethodService,
-	clocks ...clockwork.Clock,
-) *SubscriptionService {
-	return &SubscriptionService{
-		db:                   db,
-		subscriptionRepo:     NewSubscriptionRepo(db),
-		notificationRepo:     NewNotificationService(db),
-		clock:                timeutil.FirstClock(clocks...),
-		PriceService:         priceService,
-		ProductService:       productService,
-		PaymentMethodService: paymentMethodService,
-		Log:                  db.Log,
-	}
-}
-
-func (s *SubscriptionService) Create(ctx context.Context, subscription *models.Subscription) error {
-	if subscription == nil {
-		return errors.New("subscription is nil")
-	}
-
-	// An engine-owned subscription takes the customer's slot of the product; a
-	// provider-owned one lands beside what the customer holds.
-	if subscription.CollectionPolicy == models.CollectionPolicyEngine && (subscription.Status == models.StatusActive || subscription.Status == models.StatusPending || subscription.Status == models.StatusPastDue) {
-		_, err := s.GetActiveOrPendingByUserIDAndProductID(ctx, subscription.CustomerID.String(), subscription.ProductID)
-		if err == nil {
-			return ErrActiveSubscriptionExists
-		}
-		if err != nil && !db.IsNotFound(err) {
-			return fmt.Errorf("check existing subscription: %w", err)
-		}
-	}
-
-	// A new row's change is dated by the service clock, as an update's is:
-	// its MRR and risk take their instant from updated_at.
-	if subscription.UpdatedAt.IsZero() {
-		subscription.UpdatedAt = s.now().UTC()
-	}
-	if err := s.subscriptionRepo.Create(ctx, subscription); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.ConstraintName == "subscriptions_customer_id_product_id_key" {
-			return ErrActiveSubscriptionExists
-		}
-		return err
-	}
-	return nil
-}
-
-func (s *SubscriptionService) GetByID(ctx context.Context, id uuid.UUID) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetByID(ctx, id)
-}
-
-func (s *SubscriptionService) GetByUserID(ctx context.Context, id string) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetLatestByUserID(ctx, id)
-}
-
-// GetActiveOrPendingByUserIDAndProductID returns an active or pending subscription for a user and product.
-// Uses the denormalized ProductID field for efficient lookup.
-func (s *SubscriptionService) GetActiveOrPendingByUserIDAndProductID(ctx context.Context, userID string, productID uuid.UUID) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetActiveOrPendingByUserIDAndProductID(ctx, userID, productID)
-}
-
-// GetActiveOrPendingByUserIDAndTierGroup returns an active or pending subscription for a user
-// in the specified tier group. Used to detect upgrade/downgrade scenarios.
-// Returns the subscription with its Price and Product loaded.
-func (s *SubscriptionService) GetActiveOrPendingByUserIDAndTierGroup(ctx context.Context, userID string, tierGroup string) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetActiveOrPendingByUserIDAndTierGroup(ctx, userID, tierGroup)
-}
-
-func (s *SubscriptionService) Update(ctx context.Context, subscription *models.Subscription) error {
-	return s.subscriptionRepo.UpdateAt(ctx, subscription, s.now())
-}
-
-// ReplaceForTierChange atomically swaps oldSub (pre-mutated by the caller to
-// its canceled state) for newSub in one transaction, so the one-live-
-// subscription-per-(subject, tier-group) unique index is never violated and a
-// failure leaves the old subscription active.
-func (s *SubscriptionService) ReplaceForTierChange(ctx context.Context, oldSub, newSub *models.Subscription) error {
-	return s.subscriptionRepo.ReplaceForTierChange(ctx, oldSub, newSub, s.now())
-}
-
-func (s *SubscriptionService) filters(ctx context.Context, f GetSubscriptionsFilters) (SubscriptionFilters, error) {
+func (r *SubscriptionRepo) filters(ctx context.Context, f GetSubscriptionsFilters) (SubscriptionFilters, error) {
 	var priceID uuid.UUID
 	if !f.PriceID.IsZero() {
-		price, err := catalog.NewPriceService(s.Database()).GetByPublicID(ctx, f.PriceID)
+		price, err := catalog.NewPriceService(r.db).GetByPublicID(ctx, f.PriceID)
 		if err != nil {
 			return SubscriptionFilters{}, err
 		}
@@ -225,7 +78,7 @@ func (s *SubscriptionService) filters(ctx context.Context, f GetSubscriptionsFil
 	if !f.CustomerID.IsZero() {
 		customer = f.CustomerID.String()
 	}
-	now := s.now()
+	now := r.now()
 	out := SubscriptionFilters{
 		UserID: customer, Status: f.Status, PriceID: priceID, Rail: f.Rail,
 		CreatedAfter: f.CreatedAfter, CreatedBefore: f.CreatedBefore,
@@ -293,13 +146,13 @@ var ErrInvalidSubscriptionState = apperr.New(http.StatusBadRequest, billing.Code
 
 // ListSubscribers is one page of the merchant's subscriptions matching f, in
 // f.Sort's order. A cursor of another invoice is refused.
-func (s *SubscriptionService) ListSubscribers(ctx context.Context, f GetSubscriptionsFilters, page billing.PageRequest) (billing.ListPage[*models.Subscription], error) {
+func (r *SubscriptionRepo) ListSubscribers(ctx context.Context, f GetSubscriptionsFilters, page billing.PageRequest) (billing.ListPage[*models.Subscription], error) {
 	sortKey := subscriptionSortKey(f.Sort)
 	if sortKey == nil && f.Sort != "" && f.Sort != billing.SubscriptionSortCreatedAt {
 		return billing.ListPage[*models.Subscription]{}, ErrInvalidSubscriptionSort
 	}
 	if f.IDs != nil {
-		rows, err := s.subscriptionRepo.ListByIDs(ctx, f.IDs)
+		rows, err := r.ListByIDs(ctx, f.IDs)
 		return billing.ListPage[*models.Subscription]{Items: rows}, err
 	}
 	limit, err := pagination.Limit(page)
@@ -321,14 +174,14 @@ func (s *SubscriptionService) ListSubscribers(ctx context.Context, f GetSubscrip
 	if err != nil {
 		return billing.ListPage[*models.Subscription]{}, err
 	}
-	filter, err := s.filters(ctx, f)
+	filter, err := r.filters(ctx, f)
 	if db.IsNotFound(err) || errors.Is(err, errKeepsNothing) {
 		return billing.ListPage[*models.Subscription]{Items: []*models.Subscription{}}, nil
 	}
 	if err != nil {
 		return billing.ListPage[*models.Subscription]{}, err
 	}
-	rows, err := s.subscriptionRepo.ListPage(ctx, filter, pagination.Fetch(limit), afterAt, afterID)
+	rows, err := r.ListPage(ctx, filter, pagination.Fetch(limit), afterAt, afterID)
 	if err != nil {
 		return billing.ListPage[*models.Subscription]{}, err
 	}
@@ -360,32 +213,4 @@ func startedKey(sub *models.Subscription) *time.Time {
 	}
 	at := sub.CreatedAt
 	return &at
-}
-
-func (s *SubscriptionService) GetPaginatedByUserID(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error) {
-	return s.subscriptionRepo.GetPaginatedByUserID(ctx, userID, page, pageSize)
-}
-
-// GetSubscriptionsWithDetailsForUser retrieves subscriptions with related price information for billing history
-func (s *SubscriptionService) GetSubscriptionsWithDetailsForUser(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error) {
-	return s.subscriptionRepo.GetSubscriptionsWithDetailsForUser(ctx, userID, page, pageSize)
-}
-
-// GetActiveSubscriptionsByUserID retrieves only active subscriptions for a user
-func (s *SubscriptionService) GetActiveSubscriptionsByUserID(ctx context.Context, userID string) ([]models.Subscription, error) {
-	return s.subscriptionRepo.GetActiveSubscriptionsByUserID(ctx, userID)
-}
-
-// GetActiveSubscription retrieves the active subscription for a user
-func (s *SubscriptionService) GetActiveSubscription(ctx context.Context, userID string) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetActiveSubscriptionAt(ctx, userID, s.now())
-}
-
-// GetByPSPSubscriptionID finds a subscription by rail and rail_subscription_id.
-func (s *SubscriptionService) GetByPSPSubscriptionID(ctx context.Context, rail, railSubscriptionID string) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetByPSPSubscriptionID(ctx, rail, railSubscriptionID)
-}
-
-func (s *SubscriptionService) GetByGatewayOrder(ctx context.Context, rail, invoiceID string) (*models.Subscription, error) {
-	return s.subscriptionRepo.GetByGatewayOrder(ctx, rail, invoiceID)
 }

@@ -1,4 +1,4 @@
--- Merchant-admin usage-meter catalog reads and lifecycle guards (#805).
+-- Merchant-admin usage-meter catalog reads and lifecycle guards.
 
 -- name: LockUsageMeterKey :exec
 SELECT pg_advisory_xact_lock(hashtextextended(sqlc.arg(lock_key)::text, 0));

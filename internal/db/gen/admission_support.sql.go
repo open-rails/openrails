@@ -123,10 +123,7 @@ type SetCustomerBillingPolicyParams struct {
 
 // Admission-plane support: customers' own billing policies (the named policies,
 // tier map and default are the merchant's settings), plus hierarchical
-// budget-scope policies (#473). The Postgres
-// rolling-budget engine (budget_inflight_holds / budget_window_state /
-// budget_reservations + FOR UPDATE) was removed in the #513 hard cut — budget
-// accounting now lives in the Redis spendgate.
+// budget-scope policies. Budget accounting lives in the Redis spendgate.
 // The customer's own billing policy, by its name in the merchant's settings:
 // staff's lever for one customer, beating the tier and the default. NULL clears it.
 func (q *Queries) SetCustomerBillingPolicy(ctx context.Context, arg SetCustomerBillingPolicyParams) (int64, error) {

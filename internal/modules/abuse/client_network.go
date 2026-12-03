@@ -29,7 +29,7 @@ func (l *FailureLedger) Network(ctx context.Context, merchantID uuid.UUID, ip st
 	if l == nil || merchantID == uuid.Nil || network == "" {
 		return ""
 	}
-	day := l.clock.Now().UTC().Format(time.DateOnly)
+	day := l.clock.Now().Format(time.DateOnly)
 	fresh := make([]byte, 32)
 	if _, err := rand.Read(fresh); err != nil {
 		return ""

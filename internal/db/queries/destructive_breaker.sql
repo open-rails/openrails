@@ -71,21 +71,6 @@ WHERE (sqlc.narg(merchant_id)::uuid IS NULL OR merchant_id=sqlc.narg(merchant_id
     OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
     OR (status='in_flight' AND sent_attempt=attempts));
 
--- A person's last reset of a breaker scope restarts its windows.
--- name: BreakerResetAt :one
-SELECT coalesce(max(cleared_at),'epoch'::timestamptz)::timestamptz AS reset_at FROM billing.destructive_holds
-WHERE scope_key=sqlc.arg(scope_key)::text AND cleared_by_id IS NOT NULL;
-
--- name: ListOpenDestructiveHolds :many
-SELECT * FROM billing.destructive_holds WHERE scope_key=ANY(sqlc.arg(scope_keys)::text[]) AND cleared_at IS NULL
-ORDER BY opened_at,id;
-
--- A trip ends with no person at its release, a day after it opened.
--- name: EndElapsedDestructiveHold :one
-UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(at)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL AND scope<>'erasure'
-RETURNING *;
-
 -- Whether some active merchant has at least `required` active customers,
 -- reading only as many as that decides.
 -- name: DestructiveAnyMerchantActivityAtLeast :one

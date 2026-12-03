@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchantbinding"
 	"github.com/stretchr/testify/require"
@@ -166,4 +167,16 @@ func TestTenantBinding(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"customer_tenant_mismatch"`)
 	})
+}
+
+// configurationRefusal is what the engine's configuration probe answers.
+func configurationRefusal(engine *openrails.Engine) string {
+	for _, p := range engine.Probes() {
+		if p.Name == "openrails_configuration" {
+			if err := p.Check(context.Background()); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	return ""
 }

@@ -8,17 +8,16 @@ import (
 
 // CatalogApplicationReceipt is the result of applying a catalog document:
 // the revisions before and after, and how many products and prices changed.
-// Replayed is true when the same document was already applied.
-// EntitlementChanges lists how the edit changed existing products' keys;
-// Changes lists every object the document changed and Conflicts every object
-// it skipped. Warnings lists what it could not do. They are returned once and
-// are empty on a replay. A document with conflicts or warnings is not
-// recorded as applied: applying it again retries them.
+// ApplicationID is the document's canonical SHA-256, which the history
+// entries of the apply carry. EntitlementChanges lists how the edit changed
+// existing products' keys; Changes lists every object the document changed
+// and Conflicts every object it skipped. Warnings lists what it could not do.
+// Applying a document again reconciles it with the catalog as it is then:
+// what differs applies, and an unchanged catalog reports no changes.
 type CatalogApplicationReceipt struct {
 	ApplicationID      string              `json:"application_id"`
 	BaseRevision       int64               `json:"base_revision"`
 	AppliedRevision    int64               `json:"applied_revision"`
-	Replayed           bool                `json:"replayed"`
 	ProductsChanged    int                 `json:"products_changed"`
 	PricesChanged      int                 `json:"prices_changed"`
 	EntitlementChanges []EntitlementChange `json:"entitlement_changes"`
@@ -34,8 +33,8 @@ func (r *CatalogApplicationReceipt) String() string {
 		return ""
 	}
 	var b strings.Builder
-	if r.Replayed {
-		fmt.Fprintf(&b, "%s was already applied; nothing changed\n", r.ApplicationID)
+	if r.AppliedRevision == r.BaseRevision && len(r.Changes) == 0 {
+		fmt.Fprintf(&b, "%s: catalog revision %d, nothing changed\n", r.ApplicationID, r.BaseRevision)
 	} else {
 		fmt.Fprintf(&b, "%s: catalog revision %d -> %d\n", r.ApplicationID, r.BaseRevision, r.AppliedRevision)
 	}

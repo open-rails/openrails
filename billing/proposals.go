@@ -29,9 +29,9 @@ func (id *RunID) UnmarshalText(b []byte) error {
 
 // Proposal refusal codes.
 const (
-	// CodeFindingRequiresMerchantConfig: ResolveFinding refuses a pull.*
-	// finding; it is a proposal.
-	CodeFindingRequiresMerchantConfig ErrorCode = "finding_requires_merchant_config"
+	// CodeIncidentIsProposal: ResolveIncident and DismissIncident refuse a
+	// pull.* incident; it is approved or dismissed as a proposal.
+	CodeIncidentIsProposal ErrorCode = "incident_is_proposal"
 	// CodeDestructiveActionsHeld: the merchant's destructive actions are
 	// disarmed or under a destructive hold.
 	CodeDestructiveActionsHeld ErrorCode = "destructive_actions_held"
@@ -95,10 +95,10 @@ const (
 	ProposalSourceVerification ProposalSource = "verification"
 )
 
-// FindingChange is the change a pull.* finding proposes: what approving it
+// ProposalChange is the change a pull.* proposal makes: what approving it
 // does, to which subject, from what to what, with which effects, against
 // which basis and on what provider evidence.
-type FindingChange struct {
+type ProposalChange struct {
 	Kind       ChangeKind     `json:"kind"`
 	Subject    ChangeSubject  `json:"subject"`
 	CustomerID *CustomerID    `json:"customer_id"`
@@ -143,30 +143,30 @@ type ChangeEvidence struct {
 	Provider map[string]any `json:"provider"`
 }
 
-// ProposalListParams pages proposals: open pull.* findings unless Status is
+// ProposalListParams pages proposals: open pull.* incidents unless State is
 // set, most severe first, then oldest. IDs instead reads 1 to MaxBatchItems
 // named proposals in one page.
 type ProposalListParams struct {
 	PageRequest
-	IDs    []FindingID    `form:"ids,comma"`
+	IDs    []IncidentID   `form:"ids,comma"`
 	PSPID  PSPID          `form:"psp_id"`
 	Kind   ChangeKind     `form:"kind"`
 	Source ProposalSource `form:"source"`
-	Status FindingStatus  `form:"status"`
+	State  IncidentState  `form:"state"`
 }
 
 // ApproveProposalsParams approves 1 to MaxBatchItems proposals, each applied
 // in its own transaction. Only a person approves.
 type ApproveProposalsParams struct {
-	IDs   []FindingID `json:"ids"`
-	Notes string      `json:"notes"`
+	IDs   []IncidentID `json:"ids"`
+	Notes string       `json:"notes"`
 }
 
 // DismissProposalsParams dismisses 1 to MaxBatchItems proposals; notes are
 // required.
 type DismissProposalsParams struct {
-	IDs   []FindingID `json:"ids"`
-	Notes string      `json:"notes"`
+	IDs   []IncidentID `json:"ids"`
+	Notes string       `json:"notes"`
 }
 
 // ProposalOutcome is what one approve or dismiss did to one proposal.
@@ -181,16 +181,16 @@ const (
 	// merchant's obligation; it no longer holds provider recovery.
 	ProposalForeign ProposalOutcome = "foreign"
 	// ProposalAlreadyResolved: resolved earlier; its resolver and time are on
-	// the finding.
+	// the incident.
 	ProposalAlreadyResolved ProposalOutcome = "already_resolved"
 	// ProposalSuperseded: the basis moved or the evidence went stale; the
-	// finding is resolved so and nothing applied.
+	// incident is resolved so and nothing applied.
 	ProposalSuperseded ProposalOutcome = "superseded"
 	// ProposalHeld: disarmed or held destructive actions, or readonly writes,
 	// hold it; it stays open.
 	ProposalHeld ProposalOutcome = "held"
-	// ProposalFailed: applying failed; it stays open with the error in its
-	// notes.
+	// ProposalFailed: applying failed; it stays open with the error as its
+	// reason.
 	ProposalFailed ProposalOutcome = "failed"
 )
 
@@ -203,9 +203,9 @@ type ProposalResults struct {
 
 // ProposalResult is one id's outcome.
 type ProposalResult struct {
-	ID        FindingID       `json:"id"`
+	ID        IncidentID      `json:"id"`
 	Outcome   ProposalOutcome `json:"outcome"`
-	Finding   *Finding        `json:"finding"`
+	Incident  *Incident       `json:"incident"`
 	Execution map[string]any  `json:"execution"`
 	Error     *ProposalError  `json:"error"`
 }
