@@ -57,6 +57,9 @@ type DeclaredCustomer struct {
 
 // DeclaredContact is a customer's contact as its source records it.
 type DeclaredContact struct {
+	// Email is an address the person proved: a PSP import links a provider's
+	// cards and subscriptions to the customer holding it. Omit one your
+	// system never verified.
 	Email    string `json:"email,omitempty"`
 	Username string `json:"username,omitempty"`
 	Name     string `json:"name,omitempty"`
