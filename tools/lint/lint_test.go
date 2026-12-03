@@ -1,0 +1,29 @@
+package main
+
+import (
+	"testing"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/analysistest"
+)
+
+func TestAnalyzers(t *testing.T) {
+	const root = "github.com/open-rails/openrails/"
+	for _, c := range []struct {
+		analyzer *analysis.Analyzer
+		packages []string
+	}{
+		{clock.analyzer(), []string{root + "internal/modules/billing"}},
+		{connection.analyzer(), []string{root + "internal/store", root + "cmd/tool"}},
+		{pull.analyzer(), []string{root + "internal/river", root + "internal/reconcile"}},
+		{logging.analyzer(), []string{root + "internal/notify", root + "internal/logx", root + "cmd/tool"}},
+		{logrus.analyzer(), []string{root + "internal/legacy"}},
+		{session, []string{root + "internal/sessions", root + "internal/db/gen"}},
+		{authboundary, []string{root + "internal/boundary"}},
+		{directive, []string{root + "internal/marks"}},
+	} {
+		t.Run(c.analyzer.Name, func(t *testing.T) {
+			analysistest.Run(t, analysistest.TestData(), c.analyzer, c.packages...)
+		})
+	}
+}
