@@ -109,8 +109,10 @@ func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 // usage invoice.
 func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	t.Helper()
-	spend(t, s.a.alpha, s.customer, request, amount)
 	w := s.a.world
+	// The host's stream id is minted on the world's clock, which may run past
+	// the replay horizon ahead of the wall.
+	spendOn(t, s.a.alpha, streamMintedAt(w.clock.Now()), s.customer, request, amount)
 	invoice, err := embedded.Graph(w.engine).Runtime.MoneyService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
