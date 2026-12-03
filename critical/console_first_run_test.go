@@ -61,7 +61,8 @@ func consoleFirstRun(t *testing.T, cases ...string) (*world, string) {
 		"control plane: mounted selective AuthKit route groups",
 		"Starting River background workers",
 	} {
-		require.NotContains(t, log.String(), `"level":"INFO","msg":"`+detail+`"`)
+		require.False(t, strings.Contains(log.String(), `"level":"INFO","msg":"`+detail+`"`),
+			"routine startup log %q should be below Info", detail)
 	}
 	links := s.setupLinks()
 	require.Len(t, links, 1, "a fresh server logs one setup link: %s", log)

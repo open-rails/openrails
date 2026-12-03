@@ -245,7 +245,11 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 		}
 	}
 
-	opsmetric.Emit(ctx, w.Log, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "customer_messages", result.CustomerMessages, "kept_facts", result.KeptFacts})
+	level := slog.LevelInfo
+	if result == (CleanupResult{}) && cleanupErr == nil && next == nil {
+		level = slog.LevelDebug
+	}
+	opsmetric.EmitAt(ctx, w.Log, level, opsmetric.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "carts", result.Carts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "limit_windows", result.LimitWindows, "consumptions", result.Consumptions, "leases", result.Leases, "limit_resets", result.LimitResets, "usage_totals", result.UsageTotals, "webhook_health_days", result.WebhookHealthDays, "operator_findings", result.ReconciliationFindings, "provider_intents", result.ProviderIntents, "customer_messages", result.CustomerMessages, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)

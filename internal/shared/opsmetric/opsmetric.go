@@ -29,9 +29,14 @@ const (
 // Emit writes one metric line. Info level: these are measurements, not
 // incidents — the tripped/capped cases keep their own Error/Warn lines.
 func Emit(ctx context.Context, logger *slog.Logger, name string, fields []any) {
+	EmitAt(ctx, logger, slog.LevelInfo, name, fields)
+}
+
+// EmitAt uses a different level for a measurement whose quiet cases are routine.
+func EmitAt(ctx context.Context, logger *slog.Logger, level slog.Level, name string, fields []any) {
 	entry := logger
 	if len(fields) > 0 {
 		entry = entry.With(fields...)
 	}
-	entry.InfoContext(ctx, name, "metric", name)
+	entry.Log(ctx, level, name, "metric", name)
 }

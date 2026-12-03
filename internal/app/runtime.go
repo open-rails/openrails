@@ -538,7 +538,7 @@ func (r *Runtime) StartWorkers(ctx context.Context) (stop func(), err error) {
 		return nil, fmt.Errorf("river client not initialized")
 	}
 	r.riverStarted = true
-	r.Log.InfoContext(ctx, "Starting River background workers")
+	r.Log.DebugContext(ctx, "Starting River background workers")
 	if err := r.RiverClient.Start(cancelOnly(ctx)); err != nil {
 		r.riverStarted = false
 		joinLoops()
