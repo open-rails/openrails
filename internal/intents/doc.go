@@ -12,8 +12,8 @@
 // of the write: what, where, who asked, when it ran and its outcome. An intent
 // a hold stops (the merchant's controls, a breaker trip, a PSP's credentials
 // or silence: internal/holds) stays pending naming its holding incident in
-// blocked_by, with no wake of its own, until the incident closes and wakes
-// it; one time fixes is tried again after ParkRetryInterval; one past its window is superseded or expires
+// blocked_by until the incident closes and wakes it, its one wake of its own
+// at its window's end, when it expires; one time fixes is tried again after ParkRetryInterval; one past its window is superseded or expires
 // instead of firing stale.
 //
 // Uncertainty: once the write-ahead fence is crossed, every adapter error is a

@@ -420,7 +420,7 @@ func TestDestructiveBreaker(t *testing.T) {
 			return len(ops) == 1 && ops[0].Status == "expired" && ops[0].BlockedBy == nil
 		}, 20*time.Second, 100*time.Millisecond, "the held delete expires at its window")
 		settleOperations(t, fleet)
-		require.EqualValues(t, 0, incidentByID(t, a.alpha, trip.ID).Evidence["operations"], "the trip holds it no more")
+		require.Equal(t, json.Number("0"), incidentByID(t, a.alpha, trip.ID).Evidence["operations"], "the trip holds it no more")
 
 		// The trip ends: nothing runs.
 		a.clock.advanceTo(*trip.ExpiresAt)
