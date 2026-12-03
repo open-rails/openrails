@@ -1,7 +1,7 @@
 package config
 
 import (
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/notify"
 
 	"github.com/open-rails/openrails/billing"
 )

@@ -19,8 +19,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 
-	"github.com/open-rails/user-intelligence/notify"
-	"github.com/open-rails/user-intelligence/notify/webhook"
+	"github.com/open-rails/helpers/notify/webhook"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/configdocument"
@@ -382,7 +381,7 @@ func ValidateNotifications(n *billing.NotificationsConfig) error {
 	if err := validateIssuer(n.URL); err != nil {
 		return fmt.Errorf("notifications.url: %w", err)
 	}
-	if !notify.ValidProducerName(n.Producer) {
+	if !webhook.ValidProducerName(n.Producer) {
 		return fmt.Errorf("notifications.producer %q: 1-64 of a-z, 0-9, '-' and '_', starting with a letter", n.Producer)
 	}
 	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {

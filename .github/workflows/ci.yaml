@@ -792,7 +792,7 @@ jobs:
           family: critical
       - name: Build the critical package, its fixture and the CLI as the shards do
         run: |
-          go test -tags=integration -race -c -o "$RUNNER_TEMP/critical.test" ./critical
+          (cd critical && go test -tags=integration -race -c -o "$RUNNER_TEMP/critical.test" .)
           (cd critical/server-fixture && go test -tags integration -race -c -o "$RUNNER_TEMP/fixture.test" .)
           (cd server && go build -o "$RUNNER_TEMP/openrails" ./cmd/openrails)
       - uses: ./.github/actions/go-cache
