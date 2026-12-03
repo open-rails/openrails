@@ -3,9 +3,9 @@
 package critical_test
 
 import (
-	"encoding/json"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -53,11 +52,11 @@ func newHeldWorld(t *testing.T) *heldWorld {
 	h.claimWorld = &claimWorld{a: a, p: p, now: a.clock.Now()}
 	h.putPSP(t, true)
 	h.announce(t)
-	require.Eventually(t, func() bool { return h.keyConfigured(t) == 1 }, 20*time.Second, 50*time.Millisecond, "the PSP Vault declares is served")
+	eventually(t, func() bool { return h.keyConfigured(t) == 1 }, 20*time.Second, 50*time.Millisecond, "the PSP Vault declares is served")
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD"})
 	require.NoError(t, err)
 	h.price = price.ID
 	return h
@@ -88,7 +87,7 @@ func (h *heldWorld) announce(t *testing.T) {
 // does not, -1 when no NMI PSP is served.
 func (h *heldWorld) keyConfigured(t *testing.T) int {
 	t.Helper()
-	psps, err := h.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), h.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
 		if psp.Key == "nmi" {
@@ -115,64 +114,49 @@ func recoveryList() *river.JobListParams {
 		rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled)
 }
 
-// parked reports the one recovery job asleep for a day after at least
-// snoozes parks (a configuration reload may wake it once more); it never
-// fails the test itself, so it can poll.
-func parked(t *testing.T, fleet *river.Client[pgx.Tx], snoozes int64) bool {
-	jobs, err := fleet.JobList(t.Context(), recoveryList())
-	if err != nil || len(jobs.Jobs) != 1 {
-		return false
-	}
-	job := jobs.Jobs[0]
-	if job.State != rivertype.JobStateScheduled || !job.ScheduledAt.After(time.Now().Add(23*time.Hour)) {
-		return false
-	}
-	var meta struct {
-		Snoozes int64 `json:"snoozes"`
-	}
-	return json.Unmarshal(job.Metadata, &meta) == nil && meta.Snoozes >= snoozes
-}
-
-// snoozes is how often the one recovery job has parked.
-func snoozes(t *testing.T, fleet *river.Client[pgx.Tx]) int64 {
+// queuedReads counts alpha's subscriptions queued for a read of their PSP.
+func queuedReads(t *testing.T, w *world) int {
 	t.Helper()
-	var meta struct {
-		Snoozes int64 `json:"snoozes"`
-	}
-	require.NoError(t, json.Unmarshal(recoveryJobs(t, fleet)[0].Metadata, &meta))
-	return meta.Snoozes
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" WHERE merchant_id = $1",
+		w.alpha.MerchantID().UUID()).Scan(&n))
+	return n
 }
 
-// waitParked waits for the recovery's snoozes-th park, showing the job and
-// what the world logged when it does not come.
-func waitParked(t *testing.T, h *heldWorld, fleet *river.Client[pgx.Tx], snoozes int64, msg string) {
+// blockedReads counts alpha's subscriptions whose queued PSP read waits on
+// psp's open hold.psp_credentials incident.
+func blockedReads(t *testing.T, w *world, psp billing.PSPID) int {
 	t.Helper()
-	waitRecovery(t, h, fleet, func() bool { return parked(t, fleet, snoozes) }, msg)
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "psp_reads"}.Sanitize()+" r JOIN "+pgx.Identifier{w.schema, "incidents"}.Sanitize()+
+		" h ON h.id = r.blocked_by WHERE r.merchant_id = $1 AND h.type = 'hold.psp_credentials' AND h.psp_id = $2 AND h.state = 'open'",
+		w.alpha.MerchantID().UUID(), psp.UUID()).Scan(&n))
+	return n
 }
 
-// waitRecovery waits for cond, showing the recovery job and what the world
+// waitRecovery waits for cond, showing the recovery jobs and what the world
 // logged when it does not come.
 func waitRecovery(t *testing.T, h *heldWorld, fleet *river.Client[pgx.Tx], cond func() bool, msg string) {
 	t.Helper()
-	if assert.Eventually(t, cond, 20*time.Second, 50*time.Millisecond, msg) {
+	if await(cond, 20*time.Second, 50*time.Millisecond) {
 		return
 	}
 	for _, job := range recoveryJobs(t, fleet) {
-		t.Logf("recovery job %d: %s, attempt %d, scheduled %s from now, errors %v, metadata %s", job.ID, job.State, job.Attempt, time.Until(job.ScheduledAt).Round(time.Second), job.Errors, job.Metadata)
+		t.Logf("recovery job %d: %s, attempt %d, scheduled %s from now, errors %v, metadata %s", job.ID, job.State, job.Attempt, job.ScheduledAt.Sub(riverNow(fleet)).Round(time.Second), job.Errors, job.Metadata)
 	}
 	logs := h.logs.text()
 	if len(logs) > 6000 {
 		logs = logs[len(logs)-6000:]
 	}
 	t.Logf("logs: %s", logs)
-	t.FailNow()
+	t.Fatal(msg)
 }
 
 func TestPSPHolds(t *testing.T) {
 	t.Run("OR-J15-S99/a-recovery-read-of-a-psp-without-credentials-waits-for-them-and-runs-once-they-are-added", func(t *testing.T) {
 		h := newHeldWorld(t)
 		c := h.claimWorld
-		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", c.price)
 		require.NoError(t, err)
 		m := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(claimDay))
 		vault := c.p.core.Vault(m.vault)
@@ -181,10 +165,10 @@ func TestPSPHolds(t *testing.T) {
 		// The operator's key is not in Vault yet.
 		h.putPSP(t, false)
 		h.announce(t)
-		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
+		eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 
 		// The import lands the member without its price and queues the read.
-		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
 			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card", Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions:  []billing.DeclaredSubscription{{SourceID: "unpriced", Customer: m.customer, Product: price.ProductID, Rail: "nmi", RailSubscriptionID: m.schedule}},
@@ -193,35 +177,40 @@ func TestPSPHolds(t *testing.T) {
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
 		fleet := quietFleet(t, c.a.world)
-		require.Len(t, recoveryJobs(t, fleet), 1, "the import queues one read of the PSP")
+		// One subscription waits to be read, queued for the import and as
+		// unverified. The PSP's reads job may run twice, a run following one
+		// already going when it was queued.
+		require.Equal(t, 1, queuedReads(t, c.a.world), "the import queues one read")
 
-		// The read waits a day for the key: no error, no retry, no attempt.
-		waitRecovery(t, h, fleet, func() bool {
-			jobs := recoveryJobs(t, fleet)
-			return parked(t, fleet, 1) || len(jobs) == 1 && len(jobs[0].Errors) > 0
-		}, "the recovery parks or fails")
-		require.Empty(t, recoveryJobs(t, fleet)[0].Errors, "a held PSP is no error")
-		waitParked(t, h, fleet, 1, "the recovery parks a day")
-		// Woken before the key, it parks again; it logs nothing more.
-		before := snoozes(t, fleet)
-		wakeJobs(t, fleet, "openrails.psp_reads")
-		waitParked(t, h, fleet, before+1, "woken early, it parks again")
-		time.Sleep(2 * time.Second)
-		require.LessOrEqual(t, snoozes(t, fleet), before+2, "nothing keeps waking it")
-		require.Equal(t, 0, recoveryJobs(t, fleet)[0].Attempt, "parking spends no attempt")
+		// The read waits on the PSP's credentials: its row names their
+		// incident and its job ends, with no error, no retry and no attempt
+		// left to poll it.
+		psp := pspIDOf(t, c.a.alpha, "nmi")
+		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, psp) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads"))
+		require.NoError(t, err)
+		require.NotEmpty(t, jobs.Jobs)
+		for _, job := range jobs.Jobs {
+			require.Equal(t, rivertype.JobStateCompleted, job.State)
+			require.Empty(t, job.Errors, "a held PSP is no error")
+			require.Equal(t, 1, job.Attempt, "it ran once")
+		}
 		require.Zero(t, c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id), "no price is read without the key")
 		held := logged(t, h.logs, heldMessage)
 		require.Len(t, held, 1, "the held PSP logs once, not per run: %s", h.logs.text())
 		require.Equal(t, "nmi", held[0]["psp"])
 		require.Contains(t, held[0]["detail"], "security_key", "it names the missing secret")
 		require.Empty(t, logged(t, h.logs, "jobexecutor.JobExecutor: Job errored; retrying"), "River logs no error for a held PSP")
-		require.Empty(t, logged(t, h.logs, "provider pull: rail not armed — merchant secret missing"))
+		for _, record := range h.logs.records(t) {
+			msg, _ := record["msg"].(string)
+			require.False(t, strings.HasPrefix(msg, "provider pull: ") && strings.Contains(msg, "not armed"), "a held PSP is no unarmed pull: %s", msg)
+		}
 
-		// The operator adds the key in Vault, announcing nothing: the
-		// parked read runs without anyone queuing it.
+		// The operator adds the key in Vault, announcing nothing: its release
+		// runs the read without anyone queuing it.
 		h.putPSP(t, true)
-		advanceTo(c.a.world, c.a.clock.Now().Add(time.Minute))
-		require.Eventually(t, func() bool {
+		c.a.clock.Advance(time.Minute)
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND price_id IS NOT NULL", id) == 1
 		}, 30*time.Second, 50*time.Millisecond, "the key wakes the read, which takes the price from NMI's plan")
 		read := onlySubscription(t, c.a.alpha, m.customer)

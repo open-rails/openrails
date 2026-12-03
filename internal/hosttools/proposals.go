@@ -13,8 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
-	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
@@ -93,16 +91,7 @@ func withProposals(ctx context.Context, logger *slog.Logger, opts ProposalsOptio
 // bindRiverProducer binds an insert-only River client in the configured River
 // schema, as the runtime does.
 func bindRiverProducer(ctx context.Context, cfg *billing.Config, database *db.DB) error {
-	schema := config.RiverSchemaName(cfg)
-	producer, err := river.NewClient(riverpgxv5.New(database.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: database.Log})
-	if err != nil {
-		return fmt.Errorf("River producer: %w", err)
-	}
-	if err := database.ValidateRiverJobBinding(ctx, database.Pool(), schema); err != nil {
-		return fmt.Errorf("River producer: %w", err)
-	}
-	database.SetRiverJobInserter(producer)
-	return nil
+	return database.BindInsertOnlyRiver(ctx, config.RiverSchemaName(cfg))
 }
 
 // ProposalsList prints the open proposals a set's filter selects (ids are
@@ -126,12 +115,12 @@ func ProposalsList(ctx context.Context, logger *slog.Logger, opts ProposalsOptio
 
 // ProposalsShow prints one proposal with its change.
 func ProposalsShow(ctx context.Context, logger *slog.Logger, opts ProposalsOptions, id string) error {
-	fid, err := billing.ParseFindingID(strings.TrimSpace(id))
+	fid, err := billing.ParseIncidentID(strings.TrimSpace(id))
 	if err != nil || fid.IsZero() {
 		return fmt.Errorf("proposals show: %q is not a finding id (fnd_…)", id)
 	}
 	return withProposals(ctx, logger, opts, func(ctx context.Context, _ *db.DB, x *proposals.Executor) error {
-		page, err := x.List(ctx, billing.ProposalListParams{IDs: []billing.FindingID{fid}})
+		page, err := x.List(ctx, billing.ProposalListParams{IDs: []billing.IncidentID{fid}})
 		if err != nil {
 			return err
 		}
@@ -186,11 +175,11 @@ func resolveProposals(ctx context.Context, logger *slog.Logger, opts ProposalsOp
 
 // setIDs resolves a set to ids. A filtered set prints itself and is refused
 // unless --expect matches its size, which may not exceed MaxBatchItems.
-func setIDs(ctx context.Context, database *db.DB, x *proposals.Executor, set ProposalSet, out io.Writer) ([]billing.FindingID, error) {
+func setIDs(ctx context.Context, database *db.DB, x *proposals.Executor, set ProposalSet, out io.Writer) ([]billing.IncidentID, error) {
 	if !set.filtered() {
-		ids := make([]billing.FindingID, 0, len(set.IDs))
+		ids := make([]billing.IncidentID, 0, len(set.IDs))
 		for _, raw := range set.IDs {
-			id, err := billing.ParseFindingID(strings.TrimSpace(raw))
+			id, err := billing.ParseIncidentID(strings.TrimSpace(raw))
 			if err != nil || id.IsZero() {
 				return nil, fmt.Errorf("%q is not a finding id (fnd_…)", raw)
 			}
@@ -212,7 +201,7 @@ func setIDs(ctx context.Context, database *db.DB, x *proposals.Executor, set Pro
 	if set.Expect != len(items) {
 		return nil, fmt.Errorf("refused: --expect %d does not match the %d proposal(s) listed above; nothing was applied", set.Expect, len(items))
 	}
-	ids := make([]billing.FindingID, len(items))
+	ids := make([]billing.IncidentID, len(items))
 	for i, f := range items {
 		ids[i] = f.ID
 	}
@@ -221,7 +210,7 @@ func setIDs(ctx context.Context, database *db.DB, x *proposals.Executor, set Pro
 
 // selectProposals reads up to limit open proposals the filter selects, and
 // whether more remain.
-func selectProposals(ctx context.Context, database *db.DB, x *proposals.Executor, set ProposalSet, limit int) ([]billing.Finding, bool, error) {
+func selectProposals(ctx context.Context, database *db.DB, x *proposals.Executor, set ProposalSet, limit int) ([]billing.Incident, bool, error) {
 	params := billing.ProposalListParams{Kind: billing.ChangeKind(set.Kind), Source: billing.ProposalSource(set.Source)}
 	if set.PSP != "" {
 		psp, err := pspByKey(ctx, database, set.PSP)
@@ -230,7 +219,7 @@ func selectProposals(ctx context.Context, database *db.DB, x *proposals.Executor
 		}
 		params.PSPID = billing.PSPID(psp)
 	}
-	var items []billing.Finding
+	var items []billing.Incident
 	for {
 		params.Limit = 100
 		page, err := x.List(ctx, params)
@@ -267,7 +256,7 @@ func pspByKey(ctx context.Context, database *db.DB, key string) (uuid.UUID, erro
 	return uuid.Nil, fmt.Errorf("no PSP %q for this merchant", key)
 }
 
-func printProposals(w io.Writer, items []billing.Finding) {
+func printProposals(w io.Writer, items []billing.Incident) {
 	if len(items) == 0 {
 		fmt.Fprintln(w, "no open proposals")
 		return
@@ -275,7 +264,7 @@ func printProposals(w io.Writer, items []billing.Finding) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tTYPE\tKIND\tSUBJECT\tEFFECTS\tSOURCE\tOBSERVED")
 	for _, f := range items {
-		kind, subject, effects, observed := "-", f.SubjectKey, "-", "-"
+		kind, subject, effects, observed := "-", f.Subject, "-", "-"
 		if c := f.Change; c != nil {
 			kind, subject, observed = string(c.Kind), c.Subject.Type+" "+c.Subject.ID, c.ObservedAt.UTC().Format("2006-01-02T15:04:05Z")
 			var e []string

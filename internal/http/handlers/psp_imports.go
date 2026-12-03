@@ -195,20 +195,42 @@ func ApplyPSPImport(r *httprequest.Request) {
 	r.JSON(http.StatusAccepted, out)
 }
 
+// ListPSPImportPlans handles GET /v1/merchant/psp-imports/{id}/plans: the
+// plans its staged subscriptions name, from what it staged.
+func ListPSPImportPlans(r *httprequest.Request) {
+	id, ok := pathID(r, billing.ParsePSPImportID)
+	if !ok {
+		return
+	}
+	var params billing.PSPImportPlanListParams
+	if !bindList(r, &params, &params.PageRequest) {
+		return
+	}
+	im, ok := pspImporter(r)
+	if !ok {
+		return
+	}
+	out, err := im.ListPlans(r.Request.Context(), id, params)
+	if err != nil {
+		writeRefusal(r, err, "PSP import plan list failed")
+		return
+	}
+	r.SuccessJSON(out)
+}
+
 // ListProviderCatalog handles GET /v1/merchant/provider-catalog: one PSP's
-// catalog as OpenRails last observed it, each price with the provider price
-// mapping it.
+// prices read from the provider now, each with the provider price mapping it.
 func ListProviderCatalog(r *httprequest.Request) {
 	var params billing.ProviderCatalogListParams
 	if !bindList(r, &params, &params.PageRequest) {
 		return
 	}
-	objects := r.State.ProviderObjects()
-	if objects == nil || objects.Merchants == nil {
+	catalogs := r.State.ProviderCatalogs()
+	if catalogs == nil || catalogs.Merchants == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "provider catalog unavailable")
 		return
 	}
-	out, err := objects.List(r.Request.Context(), params)
+	out, err := catalogs.List(r.Request.Context(), params)
 	if err != nil {
 		writeRefusal(r, err, "provider catalog list failed")
 		return

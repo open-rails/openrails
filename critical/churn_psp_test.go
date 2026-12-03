@@ -39,9 +39,9 @@ func newNMIAccounts(t *testing.T, configure func(*world), more ...string) *claim
 func nmiPlanPrice(t *testing.T, c *claimWorld, psp, key, amount string, days int) billing.PriceID {
 	t.Helper()
 	c.p.core.AddPlan(nmimock.Plan{ID: key, Name: key, Amount: amount, Days: days})
-	product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"member:" + key}})
+	product, err := invoke[*billing.Product](t.Context(), c.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"member:" + key}})
 	require.NoError(t, err)
-	price, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: psp + "-" + key, PSP: psp, PlanID: key, Currency: "USD"})
+	price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: psp + "-" + key, PSP: psp, PlanID: key, Currency: "USD"})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -126,7 +126,7 @@ func churnByPSP(t *testing.T) {
 	require.Equal(t, "contraction", move.Kind)
 	require.Equal(t, 2, move.Lines, "Gold ends and the other account's membership begins in one movement")
 
-	psps, err := c.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), c.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	keys := map[string]string{}
 	for _, p := range psps.Items {

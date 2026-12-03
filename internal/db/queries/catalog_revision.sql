@@ -48,8 +48,7 @@ SELECT EXISTS (
     WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.product_id = sqlc.arg(product_id)::uuid
       AND s.deleted_at IS NULL
       AND s.status IN ('active', 'pending', 'past_due', 'awaiting_method', 'unverified')
-      AND (EXISTS (SELECT 1 FROM billing.scheduled_changes c
-                   WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+      AND (s.pending_price_id IS NOT NULL
         OR EXISTS (SELECT 1 FROM billing.prices p
                    JOIN billing.price_migrations m ON m.merchant_id = p.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
                      AND (m.from_price_id = p.id

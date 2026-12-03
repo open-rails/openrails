@@ -15,23 +15,26 @@ import (
 const completeUsageBillingCheck = `-- name: CompleteUsageBillingCheck :exec
 UPDATE billing.money_accounts SET
     usage_next_bill_at = $1::timestamptz, usage_due_at = $1::timestamptz,
-    updated_at = $2::timestamptz
-WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND currency = $5::text
+    usage_period_starts_at = COALESCE($2::timestamptz, usage_period_starts_at),
+    updated_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND customer_id = $5::uuid AND currency = $6::text
 `
 
 type CompleteUsageBillingCheckParams struct {
-	NextBillAt *time.Time
-	Now        time.Time
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
+	NextBillAt     *time.Time
+	PeriodStartsAt *time.Time
+	Now            time.Time
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	Currency       string
 }
 
 // A check done: the account is next due at its bill date, null with nothing
-// pending.
+// pending; a scheduled bill that ran starts the next period.
 func (q *Queries) CompleteUsageBillingCheck(ctx context.Context, arg CompleteUsageBillingCheckParams) error {
 	_, err := q.db.Exec(ctx, completeUsageBillingCheck,
 		arg.NextBillAt,
+		arg.PeriodStartsAt,
 		arg.Now,
 		arg.MerchantID,
 		arg.CustomerID,
@@ -42,36 +45,38 @@ func (q *Queries) CompleteUsageBillingCheck(ctx context.Context, arg CompleteUsa
 
 const ensureUsageBillingAccount = `-- name: EnsureUsageBillingAccount :one
 INSERT INTO billing.money_accounts AS a (merchant_id, customer_id, currency, billing_mode,
-    usage_billing_anchor, usage_next_bill_at, usage_due_at, created_at, updated_at)
+    usage_next_bill_at, usage_period_starts_at, usage_due_at, created_at, updated_at)
 VALUES ($1, $2, $3, 'arrears',
-    $4::timestamptz, $5::timestamptz, $5::timestamptz,
+    $4::timestamptz, $5::timestamptz, $4::timestamptz,
     $6::timestamptz, $6::timestamptz)
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     billing_mode = COALESCE(a.billing_mode, EXCLUDED.billing_mode),
-    usage_billing_anchor = COALESCE(a.usage_billing_anchor, EXCLUDED.usage_billing_anchor),
+    usage_period_starts_at = CASE WHEN a.usage_next_bill_at IS NULL
+        THEN GREATEST(a.usage_period_starts_at, EXCLUDED.usage_period_starts_at) ELSE a.usage_period_starts_at END,
     usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
     usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
-RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at
+RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at
 `
 
 type EnsureUsageBillingAccountParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	Anchor     time.Time
-	NextBillAt time.Time
-	Now        time.Time
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	Currency       string
+	NextBillAt     time.Time
+	PeriodStartsAt time.Time
+	Now            time.Time
 }
 
 // The account bills at its next bill date and is due no later. One without
-// a billing mode is billed in arrears.
+// a billing mode is billed in arrears. Its anchor stays the customer's own,
+// none to follow the merchant's billing day.
 func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsageBillingAccountParams) (BillingMoneyAccount, error) {
 	row := q.db.QueryRow(ctx, ensureUsageBillingAccount,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.Currency,
-		arg.Anchor,
 		arg.NextBillAt,
+		arg.PeriodStartsAt,
 		arg.Now,
 	)
 	var i BillingMoneyAccount
@@ -90,14 +95,50 @@ func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsage
 		&i.TierRulesGeneration,
 		&i.UsageBillingAnchor,
 		&i.UsageNextBillAt,
+		&i.UsagePeriodStartsAt,
 		&i.UsageMinimumInvoiceAmount,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
+		&i.UsagePostCheckedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const getUsagePriorPeriod = `-- name: GetUsagePriorPeriod :one
+SELECT period_starts_at, period_ends_at FROM billing.usage_totals
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+  AND period_starts_at < $4::timestamptz
+ORDER BY period_starts_at DESC, period_ends_at DESC
+LIMIT 1
+`
+
+type GetUsagePriorPeriodParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	Before     time.Time
+}
+
+type GetUsagePriorPeriodRow struct {
+	PeriodStartsAt time.Time
+	PeriodEndsAt   time.Time
+}
+
+// The latest pricing period the account recorded usage in that started
+// before before: where usage dated before its current period belongs.
+func (q *Queries) GetUsagePriorPeriod(ctx context.Context, arg GetUsagePriorPeriodParams) (GetUsagePriorPeriodRow, error) {
+	row := q.db.QueryRow(ctx, getUsagePriorPeriod,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.Before,
+	)
+	var i GetUsagePriorPeriodRow
+	err := row.Scan(&i.PeriodStartsAt, &i.PeriodEndsAt)
 	return i, err
 }
 
@@ -123,32 +164,11 @@ func (q *Queries) InheritMoneyAccountCreditLimit(ctx context.Context, arg Inheri
 	return err
 }
 
-const latestUsageInvoiceEndInCurrency = `-- name: LatestUsageInvoiceEndInCurrency :one
-SELECT COALESCE(MAX(period_ends_at),'0001-01-01 00:00:00+00'::timestamptz)::timestamptz AS period_end FROM billing.invoices
-WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-    AND currency=$3::text AND origin='usage'
-`
-
-type LatestUsageInvoiceEndInCurrencyParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// Where the customer's usage invoices in the currency end: owed dated before
-// it would fall in a period an invoice already billed.
-func (q *Queries) LatestUsageInvoiceEndInCurrency(ctx context.Context, arg LatestUsageInvoiceEndInCurrencyParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, latestUsageInvoiceEndInCurrency, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var period_end time.Time
-	err := row.Scan(&period_end)
-	return period_end, err
-}
-
 const listCustomerUsageBilling = `-- name: ListCustomerUsageBilling :many
 SELECT customer_id, currency, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount
 FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-    AND (usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL)
+    AND (usage_period_starts_at IS NOT NULL OR usage_billing_anchor IS NOT NULL OR usage_minimum_invoice_amount IS NOT NULL)
 ORDER BY customer_id, currency
 `
 
@@ -263,25 +283,22 @@ func (q *Queries) LockUsagePolicy(ctx context.Context, policyKey string) error {
 
 const markUsageAccountsDue = `-- name: MarkUsageAccountsDue :exec
 WITH s AS (
-    SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold,
-        (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-            WHERE i.merchant_id = m.merchant_id AND i.customer_id = m.customer_id AND i.currency = m.currency AND i.origin = 'usage') AS owed_through_at
-    FROM jsonb_to_recordset($3::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint)
+    SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold, m.owed,
+        GREATEST(a.pending - GREATEST(m.balance, 0), 0) AS pending,
+        (SELECT COALESCE(sum(i.total - i.amount_paid), 0) FROM billing.invoices i
+            WHERE i.merchant_id = m.merchant_id AND i.customer_id = m.customer_id AND i.currency = m.currency
+              AND i.origin = 'usage' AND i.status = 'draft') AS drafted
+    FROM jsonb_to_recordset($3::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint, pending bigint)
     JOIN billing.money_accounts m ON m.merchant_id = $4::uuid AND m.customer_id = a.customer_id AND m.currency = a.currency
 )
 UPDATE billing.money_accounts m SET usage_due_at = LEAST(m.usage_due_at, $1::timestamptz)
 FROM s
 WHERE m.merchant_id = s.merchant_id AND m.customer_id = s.customer_id AND m.currency = s.currency AND (
-    (m.owed >= s.effective_threshold
-        AND m.owed > 0
-        AND m.owed >= COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0)
-        AND (SELECT COALESCE(SUM(x.owed),0) FROM billing.balance_transactions x
-            WHERE x.merchant_id=s.merchant_id AND x.customer_id=s.customer_id AND x.currency=s.currency
-            AND x.type IN ('owed_accrual','owed_reopened') AND x.owed > 0 AND x.created_at > s.owed_through_at)
-            >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0))) OR
-    (s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.balance_transactions x
-        WHERE x.merchant_id=s.merchant_id AND x.customer_id=s.customer_id AND x.currency=s.currency
-        AND x.type IN ('owed_accrual','owed_reopened') AND x.owed > 0 AND x.created_at > s.owed_through_at)))
+    (s.owed + s.pending >= s.effective_threshold
+        AND s.owed + s.pending > 0
+        AND s.owed + s.pending >= COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0)
+        AND s.drafted + s.pending >= GREATEST(1,COALESCE(s.usage_minimum_invoice_amount,($2::jsonb->>s.currency)::bigint,0))) OR
+    (s.usage_next_bill_at IS NULL AND s.drafted + s.pending > 0))
 `
 
 type MarkUsageAccountsDueParams struct {
@@ -294,8 +311,10 @@ type MarkUsageAccountsDueParams struct {
 // The merchant's usage terms changed: each of its accounts in a configured
 // currency whose arrears reach the resulting collection threshold with enough
 // unbilled to bill, or with unbilled charges and no bill date, is checked on
-// the next pass. accounts holds each account's effective threshold, bound by
-// money.MarkUsageAccountsDue.
+// the next pass. Its arrears are what it owes and its pending usage beyond
+// its balance; what is unbilled, its draft usage invoice's due and that
+// pending usage. accounts holds each account's effective threshold and
+// pending usage, bound by money.MarkUsageAccountsDue.
 func (q *Queries) MarkUsageAccountsDue(ctx context.Context, arg MarkUsageAccountsDueParams) error {
 	_, err := q.db.Exec(ctx, markUsageAccountsDue,
 		arg.Now,
@@ -333,17 +352,13 @@ func (q *Queries) PullUsageDue(ctx context.Context, arg PullUsageDueParams) erro
 
 const rebuildUsageDue = `-- name: RebuildUsageDue :exec
 UPDATE billing.money_accounts s SET usage_due_at = LEAST(s.usage_due_at, s.usage_next_bill_at,
-    CASE WHEN s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.balance_transactions x
-        WHERE x.merchant_id = s.merchant_id AND x.customer_id = s.customer_id AND x.currency = s.currency
-          AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-          AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-              WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency AND i.origin = 'usage')) THEN $1::timestamptz END)
+    CASE WHEN s.usage_next_bill_at IS NULL AND EXISTS (SELECT 1 FROM billing.invoices i
+        WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency
+          AND i.origin = 'usage' AND i.status = 'draft' AND i.amount_paid < i.total) THEN $1::timestamptz END)
 WHERE s.merchant_id = $2::uuid
-  AND (s.usage_due_at IS NOT NULL OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.balance_transactions x
-      WHERE x.merchant_id = s.merchant_id AND x.customer_id = s.customer_id AND x.currency = s.currency
-        AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
-        AND x.created_at > (SELECT COALESCE(max(i.owed_through_at), '-infinity'::timestamptz) FROM billing.invoices i
-            WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency AND i.origin = 'usage')))
+  AND (s.usage_due_at IS NOT NULL OR s.usage_next_bill_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing.invoices i
+      WHERE i.merchant_id = s.merchant_id AND i.customer_id = s.customer_id AND i.currency = s.currency
+        AND i.origin = 'usage' AND i.status = 'draft' AND i.amount_paid < i.total))
 `
 
 type RebuildUsageDueParams struct {
@@ -352,8 +367,8 @@ type RebuildUsageDueParams struct {
 }
 
 // A restored merchant's usage accounts are due again: at the due date they
-// were exported with, their bill date if sooner, or at once with unbilled
-// charges and no bill date.
+// were exported with, their bill date if sooner, or at once with a draft
+// that has something due and no bill date.
 func (q *Queries) RebuildUsageDue(ctx context.Context, arg RebuildUsageDueParams) error {
 	_, err := q.db.Exec(ctx, rebuildUsageDue, arg.Now, arg.MerchantID)
 	return err
@@ -362,8 +377,10 @@ func (q *Queries) RebuildUsageDue(ctx context.Context, arg RebuildUsageDueParams
 const updateUsageBillingAccount = `-- name: UpdateUsageBillingAccount :exec
 UPDATE billing.money_accounts SET
     usage_billing_anchor = CASE WHEN $1::boolean THEN $2::timestamptz ELSE usage_billing_anchor END,
-    usage_next_bill_at = CASE WHEN $1::boolean THEN $3::timestamptz ELSE usage_next_bill_at END,
-    usage_due_at = CASE WHEN $1::boolean THEN LEAST(usage_due_at, $3::timestamptz) ELSE usage_due_at END,
+    usage_next_bill_at = CASE WHEN $1::boolean AND $2::timestamptz IS DISTINCT FROM usage_billing_anchor
+        THEN $3::timestamptz ELSE usage_next_bill_at END,
+    usage_due_at = CASE WHEN $1::boolean AND $2::timestamptz IS DISTINCT FROM usage_billing_anchor
+        THEN LEAST(usage_due_at, $3::timestamptz) ELSE usage_due_at END,
     usage_minimum_invoice_amount = CASE WHEN $4::boolean THEN $5::bigint ELSE usage_minimum_invoice_amount END,
     updated_at = $6::timestamptz
 WHERE merchant_id = $7::uuid AND customer_id = $8::uuid AND currency = $9::text

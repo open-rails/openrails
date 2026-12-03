@@ -39,7 +39,7 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 }
 
 const getLiveMerchant = `-- name: GetLiveMerchant :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, tenant_id, writes, rebills_held, destructive_armed, first_pull_completed_at, manifest_bound_at FROM billing.merchants
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, tenant_id, writes, rebills_held, destructive_armed, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL
 `
 
@@ -65,6 +65,8 @@ func (q *Queries) GetLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMer
 		&i.DestructiveArmed,
 		&i.FirstPullCompletedAt,
 		&i.ManifestBoundAt,
+		&i.CancelWindowStartedAt,
+		&i.CancelsInWindow,
 	)
 	return i, err
 }
@@ -95,7 +97,7 @@ func (q *Queries) GetLiveMerchantBySlug(ctx context.Context, slug string) (GetLi
 }
 
 const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, tenant_id, writes, rebills_held, destructive_armed, first_pull_completed_at, manifest_bound_at FROM billing.merchants WHERE permission_group_id = $1::text
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, tier_rules_revision, tier_rules_digest, tier_rules_generation, tenant_id, writes, rebills_held, destructive_armed, first_pull_completed_at, manifest_bound_at, cancel_window_started_at, cancels_in_window FROM billing.merchants WHERE permission_group_id = $1::text
 `
 
 // Includes deleted rows so a group cannot silently acquire a new identity.
@@ -121,6 +123,8 @@ func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (Bil
 		&i.DestructiveArmed,
 		&i.FirstPullCompletedAt,
 		&i.ManifestBoundAt,
+		&i.CancelWindowStartedAt,
+		&i.CancelsInWindow,
 	)
 	return i, err
 }
@@ -251,4 +255,15 @@ type RenameMerchantParams struct {
 func (q *Queries) RenameMerchant(ctx context.Context, arg RenameMerchantParams) error {
 	_, err := q.db.Exec(ctx, renameMerchant, arg.Slug, arg.ID)
 	return err
+}
+
+const tryLockMerchantCreator = `-- name: TryLockMerchantCreator :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('openrails.merchant_creation:' || $1::text, 0))
+`
+
+func (q *Queries) TryLockMerchantCreator(ctx context.Context, ownerUserID string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockMerchantCreator, ownerUserID)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }

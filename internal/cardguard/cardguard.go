@@ -31,7 +31,8 @@ func ContainsPAN(s string) bool {
 
 // ContainsPhonePAN reports whether a phone value contains a payment card number.
 // One unseparated run of at most 15 digits right after a + is an E.164 phone
-// number; a longer or separated card number is still refused.
+// number, unless only a card has its shape (cardOnlyShape); a longer or
+// separated card number is still refused.
 func ContainsPhonePAN(s string) bool {
 	return containsPAN(s, true)
 }
@@ -54,7 +55,7 @@ func containsPAN(s string, phone bool) bool {
 			}
 			digits = append(digits, groups[j].digits...)
 			lens = append(lens, len(groups[j].digits))
-			if len(digits) < minPANDigits || phone && j == i && groups[i].plusBefore && len(digits) <= maxE164Digits {
+			if len(digits) < minPANDigits || phone && j == i && groups[i].plusBefore && len(digits) <= maxE164Digits && !cardOnlyShape(digits) {
 				continue
 			}
 			// Rule 2 applies to separated candidates only: an unseparated run
@@ -66,6 +67,21 @@ func containsPAN(s string, phone bool) bool {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// cardOnlyShape reports whether an E.164-shaped run has a shape no phone
+// number has: an Amex number (15 digits from 34 or 37) or a 14-digit Diners
+// one (36, 300-305). No calling code there numbers that long (libphonenumber:
+// Spain +34 at most 11 digits, +37x 14, Hungary +36 11; Greece's 14-digit
+// numbers are +30 800).
+func cardOnlyShape(digits []byte) bool {
+	switch len(digits) {
+	case 15:
+		return digits[0] == 3 && (digits[1] == 4 || digits[1] == 7)
+	case 14:
+		return digits[0] == 3 && (digits[1] == 6 || digits[1] == 0 && digits[2] <= 5)
 	}
 	return false
 }

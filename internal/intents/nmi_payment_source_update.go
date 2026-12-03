@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeNMIPaymentSourceUpdate is the durable NMI payment-source swap:
@@ -109,12 +110,7 @@ func (h *NMIPaymentSourceUpdateHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *NMIPaymentSourceUpdateHandler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (h *NMIPaymentSourceUpdateHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingProviderIntent) (NMIPaymentSourceUpdatePayload, error) {
 	var p NMIPaymentSourceUpdatePayload
@@ -416,7 +412,7 @@ func (h *NMIPaymentSourceUpdateHandler) pinProviderAccount(ctx context.Context, 
 				}))
 			return nil
 		}
-		if targetFound && (locked.Custodian != models.CustodianPSP || locked.CustodianID != nil) {
+		if targetFound && locked.Custodian != models.CustodianNMI {
 			refused = ptr(TerminalWithEvidence(subscriptions.ErrPaymentMethodNotPSPVaulted.Error(), map[string]any{"code": string(subscriptions.ErrPaymentMethodNotPSPVaulted.Code)}))
 			return nil
 		}
@@ -466,7 +462,7 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 		// The durable origin survives retries and delayed finalization. Staff
 		// can select the future instrument, never advance its dunning clock.
 		if intent.Origin != string(OriginAdmin) {
-			if err := subscriptions.ReplaceMethod(sub, now); err != nil {
+			if err := subscriptions.ReplaceMethod(ctx, h.DB.NewWithPgxTx(tx), sub, now); err != nil {
 				return err
 			}
 		} else if err := subscriptions.ForgetAdvice(ctx, h.DB.NewWithPgxTx(tx), sub); err != nil {
@@ -537,19 +533,27 @@ func (t *PaymentSourceUpdateThrough) ExecutePaymentSourceUpdate(ctx context.Cont
 	}
 	row, err := t.Runner.EnqueueAndExecute(ctx, params)
 	if err != nil {
-		return PaymentSourceUpdateOutcome{}, err
+		return PaymentSourceUpdateOutcome{}, swapInProgress(err)
 	}
 	return swapOutcome(row), nil
 }
 
+// swapInProgress is err, or the refusal of a swap enqueued while another of
+// its subscription is unresolved.
+func swapInProgress(err error) error {
+	if constraint, ok := db.UniqueViolation(err); ok && constraint == "provider_intents_open_payment_source_update_key" {
+		return subscriptions.ErrPaymentSourceSwapInProgress
+	}
+	return err
+}
+
 // EnqueueSwap records the swap of sub's schedule onto target, a card the
-// caller holds locked, in the caller's transaction (subscriptions.
+// caller holds locked, in the caller's transaction d (subscriptions.
 // PaymentSourceSwapper); ExecuteSwap runs it once that commits.
-func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx, sub *models.Subscription, target gen.BillingPaymentMethod, swap subscriptions.PaymentSourceSwap) (uuid.UUID, error) {
-	if t == nil || t.Runner == nil || t.DB == nil {
+func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, d *db.DB, sub *models.Subscription, target gen.BillingPaymentMethod, swap subscriptions.PaymentSourceSwap) (uuid.UUID, error) {
+	if t == nil || t.Runner == nil || d == nil {
 		return uuid.Nil, errors.New("payment-source update intent runner not wired")
 	}
-	d := t.DB.NewWithPgxTx(tx)
 	params, err := t.swapParams(ctx, d, sub, target, swap, OriginUser, "default payment method change")
 	if err != nil {
 		return uuid.Nil, err
@@ -560,7 +564,7 @@ func (t *PaymentSourceUpdateThrough) EnqueueSwap(ctx context.Context, tx pgx.Tx,
 	}
 	params.Inline = true
 	row, err := store.Enqueue(ctx, params)
-	return row.ID, err
+	return row.ID, swapInProgress(err)
 }
 
 // ExecuteSwap runs a committed swap inline; what does not settle is the
@@ -602,7 +606,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 			return EnqueueParams{}, err
 		}
 	}
-	if err := subscriptions.ValidatePaymentMethodProviderAccount(target, sub); err != nil {
+	if err := subscriptions.ValidatePaymentMethodProviderAccount(ctx, d.Gen(ctx), target, sub); err != nil {
 		return EnqueueParams{}, err
 	}
 	if err := subscriptions.ValidatePaymentMethodSourceCustody(target); err != nil {
@@ -670,7 +674,7 @@ func (t *PaymentSourceUpdateThrough) swapParams(ctx context.Context, d *db.DB, s
 			VerifiedTransactionID: swap.Verified,
 		},
 		IdempotencyKey: NMIPaymentSourceUpdateIdempotencyKey(sub.ID, newRailCustomerRef, priorSwaps),
-		NextAttemptAt:  time.Now().UTC(),
+		NextAttemptAt:  time.Now().UTC(), //openrails:clock queue eligibility is physical time
 		Origin:         origin,
 		OriginReason:   originReason,
 	}, nil

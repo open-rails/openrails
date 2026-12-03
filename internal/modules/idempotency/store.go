@@ -94,7 +94,7 @@ func (s *Store) Begin(ctx context.Context, operation, key string) (*Claim, *Reco
 	q := s.queries(ctx)
 	for range 3 {
 		token := uuidutil.NewV7()
-		start := time.Now()
+		start := time.Now() //openrails:clock lease margin on the local monotonic clock
 		row, err := q.ClaimIdempotencyKey(ctx, gen.ClaimIdempotencyKeyParams{
 			MerchantID: mid.UUID(), Operation: operation, IdempotencyKey: key, Token: token,
 			LeaseSeconds: s.lease.Seconds(), TtlSeconds: s.ttl.Seconds(),
@@ -203,7 +203,7 @@ type Claim struct {
 
 // renew returns when the confirmed lease was requested.
 func (c *Claim) renew(ctx context.Context) (time.Time, error) {
-	start := time.Now()
+	start := time.Now() //openrails:clock lease margin on the local monotonic clock
 	n, err := c.s.leases.GenDirectory().RenewIdempotencyKey(ctx, gen.RenewIdempotencyKeyParams{
 		MerchantID: c.merchantID, Operation: c.operation, IdempotencyKey: c.key, Token: c.token,
 		LeaseSeconds: c.s.lease.Seconds(),

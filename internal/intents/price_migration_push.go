@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -93,6 +94,15 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 	if err != nil {
 		return Terminal(err.Error())
 	}
+	if intent.Rail == string(models.RailNMI) {
+		owner, err := h.scheduleOwner(ctx, intent.ID, subscription)
+		if err != nil {
+			return Retryable("check the schedule's other writers: " + err.Error())
+		}
+		if owner != "" {
+			return Parked("the NMI schedule waits for " + owner)
+		}
+	}
 	push, err := h.Migrations.PushMove(ctx, migration, subscription)
 	switch {
 	case err != nil:
@@ -106,6 +116,40 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 		return Terminal(push.Blocked)
 	}
 	return Succeeded(map[string]any{"resolution": push.Resolution})
+}
+
+// scheduleOwner is what else writes the subscription's NMI schedule now: a
+// live tier change, an accepted renewal or an earlier push, which run first. It
+// is read under the subscription lock their admissions take; while push is
+// claimed they refuse (SubscriptionSchedulePushInFlight), so none interleave.
+func (h *PriceMigrationPushHandler) scheduleOwner(ctx context.Context, push, subscription uuid.UUID) (string, error) {
+	owner := ""
+	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := h.DB.NewWithPgxTx(tx)
+		sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscription)
+		if err != nil {
+			return err
+		}
+		if _, err := d.Gen(ctx).GetLiveTierChangeProviderIntent(ctx, gen.GetLiveTierChangeProviderIntentParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID}); err == nil {
+			owner = "its tier change"
+			return nil
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if pushing, err := d.Gen(ctx).SubscriptionSchedulePushInFlight(ctx, gen.SubscriptionSchedulePushInFlightParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, BeforeID: push}); err != nil {
+			return err
+		} else if pushing {
+			owner = "an earlier price migration push"
+			return nil
+		}
+		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); errors.Is(err, subscriptions.ErrRebillTermsCommitted) {
+			owner = "its accepted renewal"
+		} else if err != nil {
+			return err
+		}
+		return nil
+	})
+	return owner, err
 }
 
 // Verify: Execute never answers ambiguous; a push is retried.

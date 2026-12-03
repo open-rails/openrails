@@ -11,20 +11,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-// FindingSubmissionUnresolved is a submitted engine charge the provider's
-// reads cannot settle: the read is unavailable or contradictory, or the
-// Stripe resend cap is spent. Active subscriptions keep the renewal allowance.
-const FindingSubmissionUnresolved = "life.submission.unresolved"
+// SubmissionUnresolved is the operation.unsettled subject of submitted
+// engine charges the provider's reads cannot settle: the read is unavailable
+// or contradictory, or the Stripe resend cap is spent. Active subscriptions
+// keep the renewal allowance.
+const SubmissionUnresolved = incidents.OperationSubmission
 
-// FindingRenewalVaultMissing marks a renewal whose saved NMI card no longer exists.
-const FindingRenewalVaultMissing = "life.renewal.vault_missing"
+// RenewalVaultMissing is the card.missing subject of renewals whose saved NMI
+// card no longer exists.
+const RenewalVaultMissing = "renewal_vault"
 
 const unresolvedRenewalGraceKey = "unresolved_renewal_grace_at"
 
@@ -43,7 +45,7 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 	if sub.Status != models.StatusActive {
 		return nil
 	}
-	if policy, err := subscriptions.CasePolicy(ctx, h.DB, sub); err != nil || !policy.SuspendWhenHeld {
+	if policy, err := subscriptions.DunningPolicy(ctx, h.DB); err != nil || !policy.SuspendWhenHeld {
 		return err
 	}
 	ctx, cancel := intents.LedgerWriteContext(ctx)
@@ -60,7 +62,7 @@ func (h *SubscriptionCollectionHandler) keepUnresolvedRenewalAccess(ctx context.
 		if sub.Status != models.StatusActive || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(p.PreviousPeriodEnd) {
 			return nil
 		}
-		if policy, err := subscriptions.CasePolicy(ctx, d, sub); err != nil || !policy.SuspendWhenHeld {
+		if policy, err := subscriptions.DunningPolicy(ctx, d); err != nil || !policy.SuspendWhenHeld {
 			return err
 		}
 		first, err := intents.NewStore(d).RecordProgressIfAbsent(ctx, in.ID, unresolvedRenewalGraceKey, h.now().Format(time.RFC3339Nano))
@@ -164,10 +166,8 @@ func (h *SubscriptionCollectionHandler) unresolved(ctx context.Context, in gen.B
 		if in.Rail == "nmi" {
 			action += fmt.Sprintf(": `openrails intents resolve --intent %s --receipt <transaction id>` if charged, `--not-executed` once NMI shows the order declined or empty", in.ID)
 		}
-		if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{
-			MerchantID: in.MerchantID, FindingType: FindingSubmissionUnresolved, SubjectKey: in.ID.String(),
-			Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-		}); err != nil {
+		if _, err := incidents.Raise(ctx, h.DB.Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled, Subject: SubmissionUnresolved,
+			Action: action, Evidence: evidence}, incidents.Item{Key: in.ID.String(), Body: evidence}); err != nil {
 			h.Log.ErrorContext(ctx, "engine collection: could not record the unresolved-submission finding", logx.Err(err), "operation_id", in.ID)
 		}
 		if err := h.keepUnresolvedRenewalAccess(ctx, in, p); err != nil {

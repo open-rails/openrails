@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
-	riverhelpers "github.com/open-rails/helpers/river"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -49,7 +48,10 @@ type MerchantCreationConfig struct {
 	SlugPattern string
 	// FreeAllowance is how many merchants a user may own before creating
 	// another requires a vaulted payment method (Deps.HasVaultedPaymentMethod).
-	// Zero admits every creation that passes the name policy.
+	// Zero admits every creation that passes the name policy and the
+	// verified-email check, which a declared policy always applies. A user's
+	// claims are admitted one at a time, so claims sent at once never exceed
+	// the allowance.
 	FreeAllowance int
 }
 
@@ -168,10 +170,10 @@ type Deps struct {
 	// Auth is what the server's AuthKit reaches: its email and SMS senders,
 	// its signing key source and the rest of authkit.Deps. Nil Postgres is a
 	// pool of its own on the engine's database, nil Redis the engine's, nil
-	// Logger the engine's, and nil Email renders AuthKit's email and sends it
-	// through the engine's sender. Nil KeySource reads keys.json and totp.key
-	// in /vault/auth, or for a loopback public_url development keys AuthKit
-	// generates.
+	// Logger the engine's, and nil Email the engine's sender, through which
+	// AuthKit sends the email it words. Nil KeySource reads keys.json and
+	// totp.key in /vault/auth, or for a loopback public_url development keys
+	// AuthKit generates.
 	Auth authkit.Deps
 	// CustomerAdmissionPolicy may refuse an otherwise verified ordinary customer
 	// request before automatic customer admission. The original identity and
@@ -287,7 +289,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		akDeps.Redis = s.graph.RedisClient
 	}
 	if akDeps.Email == nil && deps.Engine.Email != nil {
-		akDeps.Email = controlplane.AuthKitSender{Sender: deps.Engine.Email}
+		akDeps.Email = deps.Engine.Email
 	}
 	akDeps.Wrap = registrationGuard(akDeps.Wrap)
 	if akDeps.GroupName == nil {
@@ -323,7 +325,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		return fail(fmt.Errorf("server: HTTP surface: %w", err))
 	}
 	if consoleEnabled {
-		s.graph.Runtime.AlertService.SetConsoleURL(strings.TrimRight(cfg.Engine.PublicURL, "/") + adminconsole.Path)
+		s.graph.Runtime.SetConsoleURL(strings.TrimRight(cfg.Engine.PublicURL, "/") + adminconsole.Path)
 	}
 	return s, nil
 }
@@ -355,20 +357,15 @@ func (s *Server) Routes() ([]openrails.Route, error) {
 	return out, nil
 }
 
-// RiverJobs is the server's contribution to a host's River fleet: the
-// engine's jobs and AuthKit's. Pass the fleet to Start with
-// openrails.WithRiverClient.
-func (s *Server) RiverJobs() riverhelpers.Contribution { return s.engine.RiverJobs() }
-
-// Start starts the background work, AuthKit's jobs included, on the engine's
-// own River or, with openrails.WithRiverClient, the host's fleet, then the
-// rest of AuthKit's: while no account holds a root role it logs the first
+// Start starts the background work: the engine's own River, the queue every
+// replica on the billing database shares, then AuthKit's, on its own River in
+// its own schema: while no account holds a root role it logs the first
 // owner's setup link. Close stops it.
-func (s *Server) Start(ctx context.Context, opts ...openrails.StartOption) error {
-	if err := s.engine.Start(ctx, opts...); err != nil {
+func (s *Server) Start(ctx context.Context) error {
+	if err := s.engine.Start(ctx); err != nil {
 		return err
 	}
-	if err := s.cp.Core().Start(ctx, authkit.WithRiverClient(s.graph.Runtime.Fleet())); err != nil {
+	if err := s.cp.Core().Start(ctx); err != nil {
 		return fmt.Errorf("server: start AuthKit: %w", err)
 	}
 	s.log.InfoContext(ctx, "OpenRails background work running")

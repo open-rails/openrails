@@ -17,10 +17,10 @@ import (
 
 // revokeStripeMembership ends a Stripe membership's access now and, in the same
 // transaction, queues the durable remote cancel when Stripe owns its billing.
-// feedback sees the locked row. after runs in the transaction once the local
-// cancel is applied.
+// why names the cancel's reason from the locked row. after runs in the
+// transaction once the local cancel is applied.
 func revokeStripeMembership(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, subID uuid.UUID, cancelType models.CancelType,
-	feedback func(*models.Subscription) string, after func(context.Context, *db.DB, *models.Subscription) error) error {
+	why func(*models.Subscription) string, after func(context.Context, *db.DB, *models.Subscription) error) error {
 
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := database.NewWithPgxTx(tx)
@@ -40,7 +40,7 @@ func revokeStripeMembership(ctx context.Context, database *db.DB, lc *subscripti
 		if sub.CustomerID != observed.CustomerID || sub.CollectionPolicy != observed.CollectionPolicy {
 			return fmt.Errorf("stripe cancellation: accepted customer or collection ownership changed")
 		}
-		reason := feedback(sub)
+		reason := why(sub)
 		rail := models.RailStripe
 		_, err = lc.CancelMembershipTx(ctx, d, &subscriptions.CancelMembershipParams{
 			SubscriptionID: &subID, Rail: &rail, CancelType: cancelType, Reason: &reason, RevokeAccess: true,

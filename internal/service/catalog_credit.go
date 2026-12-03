@@ -55,9 +55,6 @@ func validateCreditPrice(credit *catalogwire.CreditGrantSpec, price billing.Crea
 		}
 		return nil
 	}
-	if price.TrialUnitAmount != nil || price.TrialDurationHours != nil {
-		return apperr.Invalidf("credit products do not support trial prices")
-	}
 	if price.Quantity != nil {
 		return apperr.Invalidf("credit products do not support per-seat prices")
 	}

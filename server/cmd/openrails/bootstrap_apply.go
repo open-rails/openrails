@@ -205,7 +205,7 @@ func runDumpMerchantConfig(cmd *cobra.Command, opts dumpMerchantConfigOptions) e
 // applyStartupBootstrap applies the AuthKit authority manifest on the FIRST
 // server start only. Catalog files are never reconciled from normal server
 // startup (explicit CLI/init-job); the MODE-1 merchant manifest converges
-// separately EVERY boot (#847, serverboot.ReconcileBootMerchantManifest).
+// separately EVERY boot (serverboot.ReconcileBootMerchantManifest).
 func applyStartupBootstrap(ctx context.Context, cp *controlplane.ControlPlane) error {
 	path := resolveBootstrapManifestPath()
 	if path == "" {
@@ -261,7 +261,7 @@ func applyAuthKitAuthorityManifest(ctx context.Context, cp *controlplane.Control
 
 // applyPushMerchantConfigManifest provisions the merchants a manifest
 // declares: permission group, optional host-app issuer-as-owner and merchant
-// row (#527). With Vault holding configuration the manifest names merchants
+// row. With Vault holding configuration the manifest names merchants
 // only. It does not touch catalog or provider state.
 func applyPushMerchantConfigManifest(ctx context.Context, cfg *billing.Config, cp *controlplane.ControlPlane, manifest *bootstrap.BillingConfig, out io.Writer, reconcileOpts bootstrap.ReconcileOptions) error {
 	if manifest == nil || len(manifest.Merchants) == 0 {

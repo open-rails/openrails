@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/stretchr/testify/require"
 )
 
@@ -92,7 +92,7 @@ func startCallbackEvidence(t *testing.T, account string, active bool, paidThroug
 	c := prepareCallbackEvidence(t, account, active, paidThrough)
 	fleet := hostFleet(t, c.world)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, c.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, c.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	c.refresh = func() { refreshMerchant(t, fleet, c.alpha.MerchantID().UUID()) }
 	return c
@@ -134,16 +134,16 @@ func (c *callbackEvidence) later(d time.Duration) {
 	c.refresh()
 }
 
-func (c *callbackEvidence) unconfirmed(t *testing.T) []billing.Finding {
+func (c *callbackEvidence) unconfirmed(t *testing.T) []billing.Incident {
 	t.Helper()
-	page, err := c.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.unconfirmed"})
+	page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.PullChargeUnconfirmed})
 	require.NoError(t, err)
 	return page.Items
 }
 
-func (c *callbackEvidence) mismatches(t *testing.T) []billing.Finding {
+func (c *callbackEvidence) mismatches(t *testing.T) []billing.Incident {
 	t.Helper()
-	page, err := c.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.subscription.mismatch"})
+	page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.PullSubscriptionMismatch})
 	require.NoError(t, err)
 	return page.Items
 }
@@ -163,9 +163,9 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "the rebill no read lists is raised")
 		f := found[0]
-		require.Equal(t, forged, f.SubjectKey)
+		require.Equal(t, forged[1:], f.ItemKey)
 		require.Equal(t, "high", f.Severity)
-		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
+		require.True(t, f.NeedsPerson)
 		local, _ := f.Evidence["local"].(map[string]any)
 		require.NotEmpty(t, local["payment_id"], "%v", f.Evidence)
 		require.Equal(t, renewed.ID.UUID().String(), local["subscription_id"])
@@ -173,7 +173,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Equal(t, ccbillProvider, local["rail_subscription_id"])
 		require.Equal(t, "10000000", fmt.Sprint(local["amount"]))
 		require.Equal(t, "USD", local["currency"])
-		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[forged], "detection only: the payment is kept")
+		require.EqualValues(t, 10_000_000, ccbillPayments(t, c.world, c.alice)[forged[1:]], "detection only: the payment is kept")
 
 		c.later(time.Hour)
 		again := c.unconfirmed(t)
@@ -191,6 +191,27 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Empty(t, c.unconfirmed(t))
 	})
 
+	t.Run("OR-J38-S137/a-rebill-datalink-lists-without-the-callbacks-leading-zero-is-one-payment", func(t *testing.T) {
+		c := startCallbackEvidence(t, "945280", false, dueAgo)
+		at := c.clock.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+		// CCBill's callback pads the rebill's id with a zero; DataLink lists
+		// the number.
+		c.rebill(t, genuine, at)
+		c.feed.addRebill(genuine[1:], at)
+		c.refresh()
+		c.later(37 * time.Hour)
+		paid := ccbillPayments(t, c.world, c.alice)
+		require.Len(t, paid, 2, "the sale and the rebill, each once: %v", paid)
+		require.EqualValues(t, 10_000_000, paid[genuine[1:]])
+		require.Empty(t, c.unconfirmed(t), "the listing confirms the callback")
+		open, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), c.alpha, "ListIncidents", billing.IncidentListParams{})
+		require.NoError(t, err)
+		for _, f := range open.Items {
+			require.NotEqual(t, incidents.BillingDuplicate, f.Type, "no second charge: %+v", f)
+			require.False(t, f.Change != nil && f.Change.Kind == billing.ChangeRefundChargeAfterCancel, "nothing to refund: %+v", f)
+		}
+	})
+
 	t.Run("OR-J38-S88/a-rebill-listed-late-raises-nothing-and-a-listing-resolves-a-raised-one", func(t *testing.T) {
 		c := startCallbackEvidence(t, "945280", false, dueAgo)
 		now := c.clock.Now().UTC().Truncate(time.Second)
@@ -204,13 +225,13 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		c.later(35 * time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "only the rebill no read lists")
-		require.Equal(t, forged, found[0].SubjectKey)
+		require.Equal(t, forged[1:], found[0].ItemKey)
 
 		// A later read that lists it resolves it.
 		c.feed.addRebill(forged, c.clock.Now().UTC().Add(30*time.Minute))
 		c.later(time.Hour)
 		require.Empty(t, c.unconfirmed(t))
-		resolved, err := c.alpha.GetFinding(t.Context(), found[0].ID)
+		resolved, err := invoke[*billing.Incident](t.Context(), c.alpha, "GetIncident", found[0].ID)
 		require.NoError(t, err)
 		require.NotNil(t, resolved.ResolvedAt)
 	})
@@ -237,8 +258,8 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		found := c.mismatches(t)
 		require.Len(t, found, 1)
 		require.Equal(t, "critical", found[0].Severity, "the cancel cut paid access short")
-		require.Equal(t, billing.FindingStatus("requires_review"), found[0].Status)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, c.alpha, c.alice).Status, "alert only: nothing is restored")
+		require.True(t, found[0].NeedsPerson)
+		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, c.alpha, c.alice).Status, "told only: nothing is restored")
 		require.False(t, entitledTo(t, c.alpha, c.alice, "ccbill:member"))
 	})
 
@@ -289,7 +310,7 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		require.Greater(t, c.clock.Now().Sub(now), 37*time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1)
-		require.Equal(t, forged, found[0].SubjectKey)
+		require.Equal(t, forged[1:], found[0].ItemKey)
 		require.Equal(t, "high", found[0].Severity)
 	})
 
@@ -303,9 +324,6 @@ func TestCCBillCallbackEvidence(t *testing.T) {
 		c.later(37 * time.Hour)
 		found := c.unconfirmed(t)
 		require.Len(t, found, 1, "a listing under another subscription confirms nothing")
-		require.Equal(t, genuine, found[0].SubjectKey)
-		remote, _ := found[0].Evidence["remote"].(map[string]any)
-		require.Equal(t, "223344556677889900", remote["listed_subscription_id"])
-		require.Equal(t, "10.00", remote["listed_amount"])
+		require.Equal(t, genuine[1:], found[0].ItemKey)
 	})
 }

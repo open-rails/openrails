@@ -38,7 +38,7 @@ func (d *DB) Qx(ctx context.Context) gen.DBTX {
 		return errDBTX{err}
 	}
 	if d.pool != nil {
-		return d.rw.wrapDBTX(pooledDBTX{pool: d.pool, schema: d.rw.schema()})
+		return d.rw.wrapDBTX(pooledDBTX{pool: d.pool, schema: d.rw.schema(), river: d.river})
 	}
 	return errDBTX{fmt.Errorf("db: no pgx handle available on this DB")}
 }
@@ -56,7 +56,7 @@ func (d *DB) GenDirectory() *gen.Queries {
 	if d == nil || d.pool == nil {
 		return gen.New(errDBTX{fmt.Errorf("db: GenDirectory requires a pool-backed DB")})
 	}
-	return gen.New(d.rw.wrapDBTX(pooledDBTX{pool: d.pool, directory: true}))
+	return gen.New(d.rw.wrapDBTX(pooledDBTX{pool: d.pool, directory: true, river: d.river}))
 }
 
 func (d *DB) pgxBegin(ctx context.Context) (pgx.Tx, error) {

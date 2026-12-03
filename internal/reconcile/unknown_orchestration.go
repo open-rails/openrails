@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -16,9 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/retention"
 )
 
 // backfillSubscriptionPayments imports a subscription's provider-observed
@@ -33,7 +35,7 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		if len(recorded) == 0 {
 			return nil
 		}
-		_, err := findings.ClearMany(ctx, database.Gen(ctx), sub.MerchantID, FindingBillUnresolved, recorded)
+		_, err := incidents.Clear(ctx, database.Gen(ctx), sub.MerchantID, FindingBillUnresolved, recorded...)
 		return err
 	}
 	// Oldest first: schedule receipts settle cycles in the order they ran.
@@ -61,6 +63,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 		}
 		// A Stripe decline is attempt history; its open invoice is the bill.
 		if t.StripeBill == nil && t.Type == TransactionTypeDecline && sub.Rail == models.RailStripe {
+			continue
+		}
+		// A decline is placed by its attempt, which names its invoice: one
+		// older than the attempts kept is placed nowhere.
+		if t.StripeBill == nil && !t.Success && t.OccurredAt.Before(now.Add(-retention.PaymentAttempts)) {
 			continue
 		}
 		var result observed.Result
@@ -105,7 +112,11 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			var bill observed.Bill
 			if history.Bill != nil {
 				bill = *history.Bill
-			} else if bill, err = observed.ScheduleBill(ctx, d, current, receipt); err != nil {
+			} else if bill, err = observed.ScheduleBill(ctx, d, current, receipt); errors.Is(err, observed.ErrCyclePaid) {
+				// A decline of a paid cycle no attempt places bills nothing.
+				done = true
+				return nil
+			} else if err != nil {
 				return err
 			}
 			if t.Success {
@@ -132,6 +143,9 @@ func backfillSubscriptionPayments(ctx context.Context, database *db.DB, sub *mod
 			// Settled history renews nothing: only a cycle bill is renewal evidence.
 			if history.Bill == nil {
 				t.ObservedBill = &bill
+				if bill.SourceKind == observed.SourceCycle {
+					t.PlacedInvoice = &result.Invoice.ID
+				}
 			}
 			return nil
 		})
@@ -179,10 +193,9 @@ func receiptSubject(transactionID string) string { return "receipt:" + transacti
 
 func recordUnresolvedReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscription, e *UnresolvedReceiptError) error {
 	evidence, _ := json.Marshal(map[string]any{"transaction_id": e.TransactionID, "subscription_id": billing.SubscriptionID(sub.ID).String(), "error": e.Err.Error()})
-	action := "Resolve the accepted provider bill or cycle evidence, then replay this observation. No collection or entitlement was inferred."
-	_, err := findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID,
-		PspID: &sub.PspID, FindingType: FindingBillUnresolved, Source: pullSource(), SubjectKey: receiptSubject(e.TransactionID),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, PSP: &sub.PspID, Type: FindingBillUnresolved,
+		Source: string(billing.ProposalSourcePull), Subject: receiptSubject(e.TransactionID), Evidence: evidence,
+		Action: "Resolve the accepted provider bill or cycle evidence, then replay this observation. No collection or entitlement was inferred."})
 	return err
 }
 
@@ -196,29 +209,10 @@ func chargeAttempt(t TransactionType) bool {
 // could not attach to its original sale. Best-effort, like every finding.
 func recordUnlinkedReversalFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, sub *models.Subscription, t RemoteTransaction) {
 	action := fmt.Sprintf("a %s of %s (transaction %s) was reported for subscription %s without its original sale; record it against the sale it reverses", t.Type, t.formatAmount(), t.TransactionID, billing.SubscriptionID(sub.ID).String())
-	if _, err := findings.Raise(ctx, q, findings.Observation{
-		MerchantID:  sub.MerchantID,
-		FindingType: string(FindingReversalUnlinked),
-		SubjectKey:  string(sub.Rail) + ":" + t.TransactionID,
-
-		Status:            string(FindingStatusRequiresReview),
-		RecommendedAction: &action,
-		Source:            verificationSource(),
-	}); err != nil {
+	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: string(FindingReversalUnlinked),
+		Subject: string(sub.Rail) + ":" + t.TransactionID, Action: action, Source: string(billing.ProposalSourceVerification)}); err != nil {
 		logger.ErrorContext(ctx, "reconcile backfill: could not persist the unlinked reversal finding", logx.Err(err), "transaction_id", t.TransactionID)
 	}
-}
-
-// pullSource names a provider read as a pull.* finding's raiser.
-func pullSource() *string {
-	s := string(billing.ProposalSourcePull)
-	return &s
-}
-
-// verificationSource names the by-id planes as a pull.* finding's raiser.
-func verificationSource() *string {
-	s := string(billing.ProposalSourceVerification)
-	return &s
 }
 
 // evidenceStaleAction is the operator prose for a floored cancel.
@@ -234,15 +228,8 @@ func evidenceStaleAction(reason string) string {
 // retries into an unsafe one.
 func recordEvidenceStaleFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, merchantID billing.MerchantID, provider Provider, subscriptionID, reason string) {
 	action := evidenceStaleAction(reason)
-	if _, err := findings.Raise(ctx, q, findings.Observation{
-		MerchantID:  merchantID.UUID(),
-		FindingType: string(FindingEvidenceStale),
-		SubjectKey:  evidenceStaleSubjectKey(provider, subscriptionID),
-
-		Status:            string(FindingStatusRequiresReview),
-		RecommendedAction: &action,
-		Source:            verificationSource(),
-	}); err != nil {
+	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID.UUID(), Type: string(FindingEvidenceStale),
+		Subject: evidenceStaleSubjectKey(provider, subscriptionID), Action: action, Source: string(billing.ProposalSourceVerification)}); err != nil {
 		logger.ErrorContext(ctx, "reconcile: could not persist the evidence-staleness finding (the floor still held; the row is parked `unknown`)", logx.Err(err), "merchant_id", merchantID.String(), "rail", string(provider), "subscription_id", subscriptionID)
 	}
 }
@@ -258,15 +245,8 @@ func evidenceStaleSubjectKey(provider Provider, subscriptionID string) string {
 // and a failed write must never turn a safe outcome into an error that retries
 // into an unsafe one.
 func recordGuardFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, merchantID billing.MerchantID, provider Provider, subject, reason string) {
-	if _, err := findings.Raise(ctx, q, findings.Observation{
-		MerchantID:  merchantID.UUID(),
-		FindingType: string(FindingCancellationCapped),
-		SubjectKey:  string(provider) + ":unknown_cohort:" + subject,
-
-		Status:            string(FindingStatusRequiresReview),
-		RecommendedAction: &reason,
-		Source:            verificationSource(),
-	}); err != nil {
+	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID.UUID(), Type: string(FindingCancellationCapped),
+		Subject: string(provider) + ":unknown_cohort:" + subject, Action: reason, Source: string(billing.ProposalSourceVerification)}); err != nil {
 		logger.ErrorContext(ctx, "reconcile unknown: could not persist the guard finding (the guard still held; investigate the roster)", logx.Err(err), "merchant_id", merchantID.String(), "rail", string(provider), "guard", subject)
 	}
 }

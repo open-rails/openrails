@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -22,11 +21,11 @@ import (
 // why. Staff pass the subscription's customer as user, and every preview is
 // then a staff change: one that waits for the next renewal.
 func (s *PurchaseService) SubscriptionChangeOptions(ctx context.Context, subscriptionID uuid.UUID, user *CustomerIdentity, staff bool) ([]billing.SubscriptionChangeOption, error) {
-	if s.SubscriptionService == nil || s.ProductService == nil || s.PriceService == nil {
+	if s.SubscriptionRepo == nil || s.ProductService == nil || s.PriceService == nil {
 		return nil, errors.New("subscription change services unavailable")
 	}
-	sub, err := s.SubscriptionService.GetByID(ctx, subscriptionID)
-	if customer := identity.CustomerIDFromString(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
+	sub, err := s.SubscriptionRepo.GetByID(ctx, subscriptionID)
+	if customer, _ := billing.ParseCustomerID(user.ID); err != nil || customer.IsZero() || sub.CustomerID != customer.UUID() {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionNotFound, Message: "subscription not found"}
 	}
 	if err := validateTierChangeSubscriptionStatus(sub); err != nil {

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -22,7 +21,7 @@ var (
 	// another cadence (billing.ErrPriceKeyCadenceConflict).
 	ErrPriceKeyCadenceConflict = apperr.New(http.StatusConflict, billing.CodePriceKeyCadenceConflict, "default price key is held by a price on another cadence")
 	// ErrCatalogConflict is a unique-constraint collision on a catalog write.
-	ErrCatalogConflict = apperr.New(http.StatusConflict, api.CodeResourceConflict, "a resource with these attributes already exists")
+	ErrCatalogConflict = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "a resource with these attributes already exists")
 )
 
 // productLookup, priceLookup and catalogWrite translate driver outcomes once,

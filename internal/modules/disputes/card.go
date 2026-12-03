@@ -2,6 +2,7 @@ package disputes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,11 +14,11 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -219,11 +220,13 @@ func raiseCustomerReview(ctx context.Context, d *db.DB, dispute gen.BillingDispu
 	} else {
 		action += " OpenRails does not block customers; to stop serving this customer, suspend their account in your application."
 	}
-	_, err = (&reconcile.PGStore{DB: d}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingCustomerReview, SubjectKey: id, Severity: reconcile.SeverityMedium, RecommendedAction: action,
-		Evidence: map[string]any{"customer_id": id, "dispute_id": billing.DisputeID(dispute.ID).String(), "reason": dispute.Reason,
-			"network": dispute.Network, "chargebacks": count},
-	})
+	evidence, err := json.Marshal(map[string]any{"customer_id": id, "dispute_id": billing.DisputeID(dispute.ID).String(), "reason": dispute.Reason,
+		"network": dispute.Network, "chargebacks": count})
+	if err != nil {
+		return err
+	}
+	err = incidents.RaiseOn(ctx, d, incidents.Incident{Type: incidents.DisputesReview, Subject: CustomerReview, Severity: incidents.Medium, Action: action, Evidence: evidence},
+		incidents.Item{Key: id, Body: evidence})
 	if err != nil {
 		return fmt.Errorf("raise customer review: %w", err)
 	}

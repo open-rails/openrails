@@ -113,37 +113,37 @@ func (q *Queries) GetPSPCustomerRefForRail(ctx context.Context, arg GetPSPCustom
 	return remote_customer_ref, err
 }
 
-const upsertPSPCustomer = `-- name: UpsertPSPCustomer :exec
+const relinkPSPCustomer = `-- name: RelinkPSPCustomer :execrows
 
-INSERT INTO billing.psp_customers (
-    merchant_id, customer_id, psp_id, remote_customer_ref, created_at, updated_at
-) VALUES (
-    $1::uuid, $2::uuid, $3::uuid,
-    $4::text, $5::timestamptz, $5::timestamptz
-)
-ON CONFLICT (merchant_id, customer_id, psp_id) DO UPDATE SET
-    remote_customer_ref = EXCLUDED.remote_customer_ref,
-    updated_at = EXCLUDED.updated_at
+UPDATE billing.psp_customers
+SET remote_customer_ref = $1::text, updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND customer_id = $4::uuid AND psp_id = $5::uuid
+  AND remote_customer_ref <> $1::text
 `
 
-type UpsertPSPCustomerParams struct {
+type RelinkPSPCustomerParams struct {
+	RemoteCustomerRef string
+	At                time.Time
 	MerchantID        uuid.UUID
 	CustomerID        uuid.UUID
 	PspID             uuid.UUID
-	RemoteCustomerRef string
-	At                time.Time
 }
 
 // billing.psp_customers: a customer's customer object at one PSP.
-// The mapping is per PSP: two Stripe accounts on one merchant hold independent
-// rows for the same customer.
-func (q *Queries) UpsertPSPCustomer(ctx context.Context, arg UpsertPSPCustomerParams) error {
-	_, err := q.db.Exec(ctx, upsertPSPCustomer,
+// Points the customer's customer object at one PSP at remote_customer_ref
+// (ClaimPSPCustomer having claimed nothing); 0 rows when it maps none there or
+// already maps that one. The mapping is per PSP: two Stripe accounts on one
+// merchant hold independent rows for the same customer.
+func (q *Queries) RelinkPSPCustomer(ctx context.Context, arg RelinkPSPCustomerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, relinkPSPCustomer,
+		arg.RemoteCustomerRef,
+		arg.At,
 		arg.MerchantID,
 		arg.CustomerID,
 		arg.PspID,
-		arg.RemoteCustomerRef,
-		arg.At,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

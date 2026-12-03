@@ -13,23 +13,21 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
-	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // The persisted operation name is retained for existing history. The payload
 // carries the exact Basis Theory custody kind and tenant for both arrangements.
-const TypePlatformMethodDelete = "platform_method_delete"
+const TypePlatformMethodDelete = custodians.DeletePlatformMethod
 
 type PlatformMethodDeletePayload struct {
 	CustomerID      uuid.UUID               `json:"customer_id"`
@@ -57,9 +55,8 @@ func DecodePlatformMethodDelete(in gen.BillingProviderIntent) (PlatformMethodDel
 		*in.CustodianID == uuid.Nil ||
 		p.CustomerID == uuid.Nil ||
 		p.PaymentMethodID == uuid.Nil ||
-		!models.BasisTheoryCustody(p.Instrument.Custodian) ||
-		p.Instrument.CustodianID == nil ||
-		*p.Instrument.CustodianID != *in.CustodianID ||
+		custodians.ProtocolOf(p.Instrument.Custodian) != custodians.ProtocolBasisTheory ||
+		p.Instrument.CustodianID != *in.CustodianID ||
 		p.Instrument.PSPID != uuid.Nil ||
 		p.Instrument.Mandate != nil ||
 		p.Instrument.RailCustomerRef != "" ||
@@ -67,7 +64,7 @@ func DecodePlatformMethodDelete(in gen.BillingProviderIntent) (PlatformMethodDel
 		strings.TrimSpace(p.TenantID) == "" ||
 		strings.Contains(p.TenantID, "/") ||
 		p.Environment != "test" && p.Environment != "live" ||
-		!methodDeleteKeyMatches(TypePlatformMethodDelete, in.IdempotencyKey, p.PaymentMethodID) {
+		!methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return p, paymentmethods.ErrPaymentMethodDeleteUnsafe
 	}
 	return p, p.Instrument.ValidateCustody()
@@ -111,8 +108,8 @@ func (h *PlatformMethodDeleteHandler) resolve(ctx context.Context, in gen.Billin
 	if current.Status != StatusInFlight && current.Status != StatusUnknownNeedsVerify {
 		return Ambiguous("platform card removal is not claimed")
 	}
-	if err := h.checkFence(ctx, current, p); err != nil {
-		return Ambiguous("accepted platform card removal fence is inconsistent")
+	if err := h.checkRemoval(ctx, current, p); err != nil {
+		return Ambiguous("accepted platform card removal no longer matches its card")
 	}
 	configuration := merchants.Of(h.DB)
 	if configuration == nil || h.Rails == nil {
@@ -193,27 +190,17 @@ func (h *PlatformMethodDeleteHandler) complete(ctx context.Context, in gen.Billi
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != p.CustomerID || models.DerefStr(method.ParkReason) != "delete:"+in.ID.String() || p.Instrument.Matches(method) != nil {
+		if method.CustomerID != p.CustomerID || !removalOf(in, method) || p.Instrument.Matches(method) != nil {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
 		}
-		if _, err := mandates.EndForPaymentMethod(ctx, q, in.MerchantID, p.PaymentMethodID, mandates.EndPaymentMethodRemoved, h.Clock.Now()); err != nil {
-			return err
-		}
-		n, err := q.RemoveFencedCustodianPaymentMethod(ctx, gen.RemoveFencedCustodianPaymentMethodParams{MerchantID: in.MerchantID, ID: p.PaymentMethodID, OperationID: in.ID, Now: h.Clock.Now().UTC()})
-		if err != nil {
-			return err
-		}
-		if n != 1 {
-			return paymentmethods.ErrPaymentMethodDeleteUnsafe
-		}
-		if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, in.MerchantID, p.PaymentMethodID); err != nil {
+		if err := removalErased(ctx, q, in.MerchantID, p.PaymentMethodID, h.Clock.Now()); err != nil {
 			return err
 		}
 		evidence, err := json.Marshal(platformDeletionEvidence(p))
 		if err != nil {
 			return err
 		}
-		n, err = q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: evidence, Now: h.Clock.Now().UTC()})
+		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: evidence, Now: h.Clock.Now()})
 		if err != nil {
 			return err
 		}

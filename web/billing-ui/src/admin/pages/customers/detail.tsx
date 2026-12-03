@@ -1054,7 +1054,7 @@ export function GrantProductAccessDialog({
 }
 
 // CustomerContactCard is who the customer is, from the merchant's directory:
-// read live, or the copy its SCIM provisioning keeps.
+// read live, or the copy OpenRails keeps.
 function CustomerContactCard({ contact }: { contact: CustomerContact | null }) {
   const { text: adminText } = useAdminUI()
   return (
@@ -1085,18 +1085,6 @@ function CustomerContactCard({ contact }: { contact: CustomerContact | null }) {
               <AdminMessage id={"Username"} />
             </dt>
             <dd className="truncate">{contact.username ?? "—"}</dd>
-            {contact.active !== null && (
-              <>
-                <dt className="text-muted-foreground">
-                  <AdminMessage id={"Directory"} />
-                </dt>
-                <dd>
-                  <Badge variant={contact.active ? "secondary" : "outline"}>
-                    {contact.active ? "Active" : "Deactivated"}
-                  </Badge>
-                </dd>
-              </>
-            )}
             <dt className="text-muted-foreground">
               <AdminMessage id={"Last updated"} />
             </dt>

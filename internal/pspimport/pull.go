@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -15,12 +14,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
+	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -115,7 +113,7 @@ const historyWindow = 30 * 24 * time.Hour
 const stageBatch = 500
 
 // Pull reads the import's PSP: what OpenRails holds of it (the basis), its
-// catalog and roster once, then its transaction history window by window,
+// roster and the plans and prices its provider prices bind once, then its transaction history window by window,
 // each committed with how far it reached, so a retried job resumes. It then
 // links what it staged; it lands nothing. A relink reads nothing: it links
 // what the pull read. A provider refusing the credentials is
@@ -158,28 +156,24 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingImport, scope merch
 	q := im.DB.Gen(ctx)
 	if row.AsOf == nil {
 		observed := im.now()
-		cat, err := im.listCatalog(ctx, scope)
-		if err != nil {
-			return err
-		}
 		recs, err := src.roster(ctx)
 		if err != nil {
 			return err
 		}
-		// A roster the breaker refuses records nothing, the catalog's
-		// absences included: wrong credentials list another account.
+		// A roster the breaker refuses records nothing; an empty one reads
+		// no bound object: wrong credentials read another account, where
+		// each is gone.
 		plausible, err := im.plausibleRoster(ctx, row, scope, recs)
 		if err != nil {
-			return err
-		}
-		if err := cat.record(ctx, plausible); err != nil {
 			return err
 		}
 		if err := im.stage(ctx, row, recs); err != nil {
 			return err
 		}
-		if err := cat.fill(ctx, recs); err != nil {
-			return err
+		if plausible {
+			if err := im.refreshBound(ctx, scope); err != nil {
+				return err
+			}
 		}
 		since := row.HistorySince
 		if since == nil {
@@ -256,125 +250,20 @@ func (im *Importer) recordDisputes(ctx context.Context, src source, scope mercha
 	}
 }
 
-// catalogPull is a pull's read of the PSP's catalog: what its lists held,
-// and what they no longer hold.
-type catalogPull struct {
-	im             *Importer
-	scope          merchants.PSPScope
-	reader         providerobjects.Reader
-	at             time.Time
-	objects        []providerobjects.Object
-	listed, absent map[string]bool
-	Log            *slog.Logger
-}
-
-func catalogKey(kind providerobjects.Kind, ref string) string { return providerobjects.Key(kind, ref) }
-
-// listCatalog lists the PSP's whole catalog (Stripe products and prices,
-// active and not; NMI plans); record records it. A rail without a catalog
-// (CCBill) gives nil.
-func (im *Importer) listCatalog(ctx context.Context, scope merchants.PSPScope) (*catalogPull, error) {
-	if im.Objects == nil {
-		return nil, Permanent(errors.New("the provider catalog observer is not wired"))
+// refreshBound reads each plan or price a provider price of the PSP binds
+// and flags its binding with what it saw.
+func (im *Importer) refreshBound(ctx context.Context, scope merchants.PSPScope) error {
+	if im.Catalogs == nil {
+		return Permanent(errors.New("the provider catalog is not wired"))
 	}
-	reader, err := im.Objects.Reader(ctx, scope)
-	if errors.Is(err, providerobjects.ErrNoCatalog) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, clientError(scope, err)
-	}
-	at := im.Objects.Now()
-	objects, err := reader.List(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("provider catalog: %w", err)
-	}
-	c := &catalogPull{im: im, scope: scope, reader: reader, at: at, objects: objects, listed: map[string]bool{}, absent: map[string]bool{}, Log: im.Log}
-	for _, obj := range objects {
-		c.listed[catalogKey(obj.Kind, obj.Ref)] = true
-	}
-	return c, nil
-}
-
-// record records what the list read. With absences, a complete list also
-// marks gone what an earlier list held and this one lacks.
-func (c *catalogPull) record(ctx context.Context, absences bool) error {
-	if c == nil {
+	reader, err := im.Catalogs.Reader(ctx, scope)
+	if errors.Is(err, providercatalog.ErrNoCatalog) {
 		return nil
 	}
-	if !absences {
-		return c.im.Objects.Record(ctx, c.scope, c.at, c.objects, providerobjects.ViaPull)
-	}
-	absent, err := c.im.Objects.RecordList(ctx, c.scope, c.at, c.objects)
 	if err != nil {
-		return err
+		return clientError(scope, err)
 	}
-	c.absent = absent
-	return nil
-}
-
-// fill reads by id what the lists lacked: each price a staged subscription
-// names (a Stripe inline price; an NMI plan gone from the gateway, recorded
-// from the subscription's copy), each object a provider price of the PSP
-// binds (recorded from its stored terms when gone and never observed) and
-// each stored object of the PSP. One object that cannot be read is logged
-// and left for the next read; it does not fail the pull.
-func (c *catalogPull) fill(ctx context.Context, recs []staged) error {
-	if c == nil {
-		return nil
-	}
-	read := map[string]bool{}
-	// One line for the objects not read, with a count and an example each.
-	unread := failures.New("provider catalog objects")
-	defer func() {
-		if err := unread.Err(); err != nil {
-			c.Log.WarnContext(ctx, "psp import: provider catalog object not read; left for the next read", logx.Err(err), "psp", c.scope.Key)
-		}
-	}()
-	observe := func(kind providerobjects.Kind, ref string, stated *providerobjects.Object) error {
-		key := catalogKey(kind, ref)
-		if ref == "" || c.listed[key] || c.absent[key] || read[key] {
-			return nil
-		}
-		read[key] = true
-		if _, err := c.im.Objects.Observe(ctx, c.reader, c.scope, kind, ref, stated, providerobjects.ViaRead); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			unread.Add(string(kind)+" "+ref, err)
-		}
-		return nil
-	}
-	for _, r := range recs {
-		data, ok := r.data.(subscriptionData)
-		if r.kind != billing.PSPImportSubscription || !ok {
-			continue
-		}
-		if err := observe(providerobjects.Price, data.Plan, r.stated); err != nil {
-			return err
-		}
-	}
-	bound, err := c.im.Objects.Bound(ctx, c.scope)
-	if err != nil {
-		return err
-	}
-	for _, stated := range bound {
-		if err := observe(providerobjects.Price, stated.Ref, stated); err != nil {
-			return err
-		}
-	}
-	stored, err := c.im.Objects.Refs(ctx, c.scope)
-	if err != nil {
-		return err
-	}
-	for _, kind := range []providerobjects.Kind{providerobjects.Product, providerobjects.Price} {
-		for _, ref := range stored[kind] {
-			if err := observe(kind, ref, nil); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return im.Catalogs.Refresh(ctx, reader, scope)
 }
 
 // attribution indexes the import's staged subscriptions.

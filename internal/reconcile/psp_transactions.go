@@ -37,10 +37,6 @@ const KindPSPTransactions = "openrails.psp_transactions"
 // PSPTransactionsInterval is the daily read's cadence.
 const PSPTransactionsInterval = 24 * time.Hour
 
-// transactionsMark is the instant through which a PSP's transactions are
-// read forward (psp_refresh_watermarks).
-const transactionsMark = "transactions"
-
 // transactionsOverlap re-reads the end of the last window: NMI indexes a
 // transaction some time after it happens, and recording is idempotent.
 const transactionsOverlap = time.Hour
@@ -80,7 +76,7 @@ func QueuePSPTransactions(ctx context.Context, d *db.DB, merchantID uuid.UUID, p
 func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.MerchantID, psp uuid.UUID) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		now := v.Clock.Now().UTC().Truncate(time.Second)
+		now := v.Clock.Now().Truncate(time.Second)
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		switch {
 		case arming == PSPArmingUnavailable:
@@ -154,7 +150,7 @@ const MaxReadWindow = 92 * 24 * time.Hour
 func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, from, to time.Time) error {
 	v.init()
 	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		now := v.Clock.Now().UTC().Truncate(time.Second)
+		now := v.Clock.Now().Truncate(time.Second)
 		armed, provider, arming := v.Builder.ArmPSP(ctx, mid, psp)
 		switch {
 		case arming == PSPArmingUnavailable:

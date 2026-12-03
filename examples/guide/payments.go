@@ -11,7 +11,7 @@ import (
 func RefundInFull(ctx context.Context, shop *openrails.Client, payment billing.PaymentID, key string) (*billing.Payment, error) {
 	// guide:refund
 	// key: one per refund decision; a retry with it refunds once
-	return shop.RefundPayment(ctx, key, payment, billing.RefundPaymentParams{
+	return shop.Payments().Refund(ctx, key, payment, billing.RefundPaymentParams{
 		Full:         true,
 		RefundReason: billing.RefundRequestedByCustomer,
 		Reason:       "canceled within the first day",

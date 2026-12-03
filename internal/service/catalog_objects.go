@@ -88,7 +88,7 @@ func compareCatalogObjects(a, b catalogObject) int {
 // catalogFields are each object's owned fields, in the order results list them.
 var catalogFields = map[billing.CatalogObjectKind][]string{
 	billing.CatalogObjectProduct: {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
-	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "trial_unit_amount", "trial_duration_hours", "customer_amount", "quantity", "archived", "sell_via", "provider"},
+	billing.CatalogObjectPrice:   {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:   {"event_type", "value_property", "aggregation", "unit", "group_by"},
 	billing.CatalogObjectLimit:   {"meter", "capacity", "unit", "reset", "overrun"},
 	billing.CatalogObjectGrant:   {"entitlements"},
@@ -254,13 +254,11 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 			"access_duration_hours":   catalogOptionalHours(p.AccessDurationHours),
 			"billing_interval_hours":  catalogOptionalHours(p.BillingIntervalHours),
 			"billing_interval_months": catalogOptionalHours(p.BillingIntervalMonths), "provider_access_default": catalogJSON(p.ProviderAccessDefault),
-			"trial_unit_amount":    catalogOptionalMoney(p.TrialUnitAmount),
-			"trial_duration_hours": catalogOptionalHours(p.TrialDurationHours),
-			"customer_amount":      customer,
-			"quantity":             quantity,
-			"archived":             catalogJSON(p.Archived),
-			"sell_via":             sellVia,
-			"provider":             provider,
+			"customer_amount": customer,
+			"quantity":        quantity,
+			"archived":        catalogJSON(p.Archived),
+			"sell_via":        sellVia,
+			"provider":        provider,
 		}}
 	}
 	revisions, err := q.ListCatalogMeterRevisions(ctx, merchantID)
@@ -395,18 +393,12 @@ func documentPriceFields(d catalogwire.ApplyPrice) map[string]json.RawMessage {
 		}
 		return catalogJSON(value)
 	}
-	trial := json.RawMessage("null")
-	if !d.TrialUnitAmount.Null {
-		trial = catalogMoney(d.TrialUnitAmount.Value)
-	}
 	values := map[string]json.RawMessage{
 		"currency":                catalogJSON(moneyutil.NormalizeCurrency(string(d.Currency.Value))),
 		"unit_amount":             catalogMoney(d.UnitAmount.Value),
 		"access_duration_hours":   hours(d.AccessDurationHours),
 		"billing_interval_hours":  hours(d.BillingIntervalHours),
 		"billing_interval_months": hours(d.BillingIntervalMonths),
-		"trial_unit_amount":       trial,
-		"trial_duration_hours":    hours(d.TrialDurationHours),
 		"customer_amount":         nullable(d.CustomerAmount.Null, d.CustomerAmount.Value),
 		"quantity":                nullable(d.Quantity.Null, d.Quantity.Value),
 		"archived":                catalogJSON(d.Archived.Value),
@@ -415,7 +407,6 @@ func documentPriceFields(d catalogwire.ApplyPrice) map[string]json.RawMessage {
 	named := map[string]bool{
 		"currency": d.Currency.Set, "unit_amount": d.UnitAmount.Set,
 		"access_duration_hours": d.AccessDurationHours.Set, "billing_interval_hours": d.BillingIntervalHours.Set, "billing_interval_months": d.BillingIntervalMonths.Set,
-		"trial_unit_amount": d.TrialUnitAmount.Set, "trial_duration_hours": d.TrialDurationHours.Set,
 		"customer_amount": d.CustomerAmount.Set, "quantity": d.Quantity.Set, "archived": d.Archived.Set,
 		"sell_via": d.SellVia.Set,
 	}
@@ -448,8 +439,6 @@ func documentProviderPriceFields(d catalogwire.ApplyProviderPrice, prepared *pro
 			"billing_interval_hours":  catalogJSON(req.BillingIntervalHours),
 			"billing_interval_months": catalogJSON(prepared.months),
 			"provider_access_default": catalogJSON(prepared.accessDefault),
-			"trial_unit_amount":       catalogOptionalMoney(req.TrialUnitAmount),
-			"trial_duration_hours":    catalogJSON(req.TrialDurationHours),
 		}
 	}
 	if d.Archived.Set {

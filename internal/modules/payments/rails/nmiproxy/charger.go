@@ -7,7 +7,7 @@
 // reference.
 //
 // The BT proxy has no idempotency support: retry safety rests on the durable
-// intents log, NMI duplicate detection (430 = transient) and the orderid
+// intents ledger, NMI duplicate detection (430 = transient) and the orderid
 // verify leg. Ambiguous outcomes (basistheory.IsTransportAmbiguous,
 // nmi.IsTransportAmbiguous) are verified, never blind-retried or declined.
 package nmiproxy
@@ -147,7 +147,7 @@ func (c *Charger) chargeThroughProxy(ctx context.Context, req charge.Request, sr
 	if refusal != nil {
 		code := nmidirect.FailureCode(refusal)
 		message := refusal.Error()
-		return charge.Result{TokenType: res.TokenType, Declined: true, FailureCode: &code, FailureMessage: &message}, nil
+		return charge.Result{TransactionID: refusal.TransactionID, TokenType: res.TokenType, Declined: true, FailureCode: &code, FailureMessage: &message}, nil
 	}
 	return res, err
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -29,24 +30,19 @@ func BillKind(ctx context.Context, q *gen.Queries, merchantID, id uuid.UUID) (st
 // third party's FPAN through its proxy (NMI gateways charge no network
 // tokens). "" = not a stamped card rail.
 func DefaultTokenType(rail, custodian string) string {
-	switch strings.ToLower(strings.TrimSpace(rail)) {
-	case "stripe":
-		if custodian == models.CustodianPSP {
+	rail = strings.ToLower(strings.TrimSpace(rail))
+	vault, ok := custodians.Of(custodian)
+	switch {
+	case !ok:
+		// Custody unstated: stamp nothing. A guessed form would skew the
+		// token_type dimension of the decline metrics.
+		return ""
+	case vault.Bound():
+		if vault.Reaches(models.Rail(rail)) {
 			return charge.TokenTypePSPToken
 		}
-		return ""
-	case "nmi":
-		switch strings.TrimSpace(custodian) {
-		case models.CustodianBasisTheory, models.CustodianHyperSwitch, models.CustodianPlatform:
-			return charge.TokenTypePANViaProxy
-		case models.CustodianPSP:
-			return charge.TokenTypePSPToken
-		default:
-			// Custody unstated: stamp nothing. A guessed form would skew the
-			// token_type dimension of the decline metrics.
-			return ""
-		}
-	default:
-		return ""
+	case rail == string(models.RailNMI):
+		return charge.TokenTypePANViaProxy
 	}
+	return ""
 }

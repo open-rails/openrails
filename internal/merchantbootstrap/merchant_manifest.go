@@ -1,12 +1,14 @@
 package merchantbootstrap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -31,6 +34,10 @@ const DefaultMerchantConfigManifestPath = "/etc/openrails/merchants.yaml"
 type Manifest[M any] struct {
 	Version   int          `yaml:"version"`
 	Merchants map[string]M `yaml:"merchants"`
+	// Ignored are the fields the manifest declares and OpenRails does not
+	// read, by merchant key ("" for the manifest's own): it loads without
+	// them.
+	Ignored map[string][]configdocument.Ignored `yaml:"-"`
 }
 
 // BillingConfig is the manifest as the engine reads it.
@@ -49,30 +56,25 @@ func LoadManifestFile[M any](path string, check func(slug string, entry M) error
 	return LoadManifest(raw, check)
 }
 
-// LoadManifest strict-parses a merchant config manifest; check vets each
-// entry under its normalized slug. The engine reads no env or files.
+// LoadManifest parses a merchant config manifest; check vets each entry
+// under its normalized slug. A field it does not take, a misplaced one
+// included, is dropped and named in Ignored. The engine reads no env or files.
 func LoadManifest[M any](raw []byte, check func(slug string, entry M) error) (*Manifest[M], error) {
-	var root map[string]any
-	if err := yaml.Unmarshal(raw, &root); err != nil {
+	digests, err := entryDigests[M](raw)
+	if err != nil {
 		return nil, fmt.Errorf("load merchant config manifest: %w", err)
 	}
-	for _, key := range []string{"auth", "users", "groups", "roles", "permissions", "catalogs", "products"} {
-		if _, ok := root[key]; ok {
-			return nil, fmt.Errorf("merchant config manifest does not accept %q; use the matching push command", key)
-		}
-	}
-	return parseManifest(raw, check)
-}
-
-// parseManifest parses a merchant config manifest. Bootstrap authority and
-// catalog state are intentionally rejected by the strict YAML decoder.
-func parseManifest[M any](raw []byte, check func(slug string, entry M) error) (*Manifest[M], error) {
-	if err := RejectMisplacedMerchantConfigKeys(raw); err != nil {
-		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
+	raw, ignored, err := stripManifest[M](raw)
+	if err != nil {
+		return nil, err
 	}
 	var manifest Manifest[M]
 	if err := yaml.UnmarshalWithOptions(raw, &manifest, yaml.DisallowUnknownField()); err != nil {
-		return nil, fmt.Errorf("parse merchant config manifest: %w", err)
+		return nil, fmt.Errorf("load merchant config manifest: %w", err)
+	}
+	manifest.Ignored = ignored
+	for key, entry := range manifest.Merchants {
+		manifest.Merchants[key] = withSourceDigest(entry, digests[key])
 	}
 	if len(manifest.Merchants) == 0 {
 		return nil, fmt.Errorf("merchant config manifest must declare at least one merchant")
@@ -92,31 +94,192 @@ func parseManifest[M any](raw []byte, check func(slug string, entry M) error) (*
 	return &manifest, nil
 }
 
-// RejectMisplacedMerchantConfigKeys fails a manifest entry that names its own
-// slug: the entry's key is the slug, so the two can never disagree. The
-// strict parser would reject it as an unknown field anyway, but "unknown
-// field" reads like a typo.
-func RejectMisplacedMerchantConfigKeys(raw []byte) error {
-	var probe struct {
-		Merchants map[string]map[string]any `yaml:"merchants"`
+// entryDigests are each entry's SourceDigest by merchant key: its merchant
+// document as declared, as config.ParseMerchantDocument digests one, without
+// the slug and the keys only M reads beside the document. A standalone server
+// and an embedded host declaring one document report one fingerprint.
+func entryDigests[M any](raw []byte) (map[string]string, error) {
+	var tree map[string]any
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return nil, err
 	}
-	if yaml.Unmarshal(raw, &probe) != nil {
-		return nil // malformed YAML: let the strict parser report it
-	}
-	slugs := make([]string, 0, len(probe.Merchants))
-	for slug := range probe.Merchants {
-		slugs = append(slugs, slug)
-	}
-	sort.Strings(slugs)
-	for _, slug := range slugs {
-		if _, ok := probe.Merchants[slug]["slug"]; ok {
-			return fmt.Errorf("merchants.%s.slug is not accepted: the entry's key is its slug", slug)
+	merchants, _ := tree["merchants"].(map[string]any)
+	beside := besideDocument(reflect.TypeFor[M]())
+	out := make(map[string]string, len(merchants))
+	for key, value := range merchants {
+		entry, _ := value.(map[string]any)
+		declared := map[string]any{}
+		for k, v := range entry {
+			if k != "slug" && !slices.Contains(beside, k) {
+				declared[k] = v
+			}
 		}
+		digest, err := config.DocumentDigest(declared)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = digest
 	}
-	return nil
+	return out, nil
 }
 
-// ProvisionMerchantParams provisions one declared merchant (#527). Standalone
+// besideDocument are the keys an entry of type t reads beside its embedded
+// merchant document; none when t is the document.
+func besideDocument(t reflect.Type) []string {
+	doc := reflect.TypeFor[billing.MerchantDocument]()
+	if t == doc || t.Kind() != reflect.Struct {
+		return nil
+	}
+	var out []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.Anonymous && f.Type == doc {
+			continue
+		}
+		if name, _, _ := strings.Cut(f.Tag.Get("yaml"), ","); name != "" && name != "-" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// withSourceDigest is entry with its merchant document's SourceDigest set.
+func withSourceDigest[M any](entry M, digest string) M {
+	if v := reflect.ValueOf(&entry).Elem(); v.Kind() == reflect.Struct {
+		if f := v.FieldByName("SourceDigest"); f.IsValid() && f.Kind() == reflect.String && f.CanSet() {
+			f.SetString(digest)
+		}
+	}
+	return entry
+}
+
+// misplacedManifestKeys are manifest keys that belong elsewhere, with where.
+var misplacedManifestKeys = map[string]string{
+	"auth":        "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"users":       "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"groups":      "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"roles":       "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"permissions": "belongs in the AuthKit bootstrap file (openrails push-auth-bootstrap)",
+	"catalogs":    "belongs in a catalog document (openrails catalog apply)",
+	"products":    "belongs in a catalog document (openrails catalog apply)",
+}
+
+// stripManifest is raw without the fields OpenRails does not read, and those
+// fields by merchant key ("" for the manifest's own); raw itself when there
+// are none. A misplaced key names where it belongs, a retired one what
+// replaced it; an entry's slug is its key, never a field.
+func stripManifest[M any](raw []byte) ([]byte, map[string][]configdocument.Ignored, error) {
+	var tree map[string]any
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		return nil, nil, fmt.Errorf("load merchant config manifest: %w", err)
+	}
+	if tree == nil {
+		return raw, nil, nil
+	}
+	out := map[string][]configdocument.Ignored{}
+	for _, key := range slices.Sorted(maps.Keys(tree)) {
+		if key != "version" && key != "merchants" {
+			delete(tree, key)
+			out[""] = append(out[""], configdocument.Ignored{Path: key, Hint: misplacedManifestKeys[key]})
+		}
+	}
+	merchants, _ := tree["merchants"].(map[string]any)
+	w := configdocument.Walker{Tag: "yaml", Retired: config.RetiredMerchantKeys, Flat: config.DocumentKeys, Guarded: config.GuardedTypes}
+	for _, key := range slices.Sorted(maps.Keys(merchants)) {
+		var ignored []configdocument.Ignored
+		if entry, ok := merchants[key].(map[string]any); ok {
+			if _, named := entry["slug"]; named {
+				delete(entry, "slug")
+				ignored = append(ignored, configdocument.Ignored{Path: "slug", Hint: "the entry's key is its slug"})
+			}
+		}
+		if ignored = append(ignored, w.Strip(merchants[key], reflect.TypeFor[M]())...); len(ignored) > 0 {
+			out[key] = ignored
+		}
+	}
+	if len(out) == 0 {
+		return raw, nil, nil
+	}
+	clean, err := yaml.Marshal(tree)
+	return clean, out, err
+}
+
+// IgnoredFields are a merchant's stale manifest fields as its configuration
+// set names them, with why.
+func IgnoredFields(key string, ignored []configdocument.Ignored) map[string]string {
+	stale := configdocument.Stale(ignored)
+	if len(stale) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(stale))
+	for _, field := range stale {
+		out["merchants."+key+"."+field.Path] = field.Reason()
+	}
+	return out
+}
+
+// RefusedDocuments are the documents of a manifest entry a typo-like field
+// refuses, with why: a PSP's or custodian's field refuses that document, a
+// messages field the messages document, any other the merchant's.
+func RefusedDocuments(ignored []configdocument.Ignored) map[string]string {
+	out := map[string]string{}
+	for _, field := range ignored {
+		if !field.Refuses() {
+			continue
+		}
+		doc := merchantdocs.MerchantDoc
+		switch parts := strings.SplitN(field.Path, ".", 3); {
+		case len(parts) == 3 && parts[0] == "psps":
+			doc = merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(parts[1])))
+		case len(parts) == 3 && parts[0] == "custodians":
+			doc = merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(parts[1])))
+		case parts[0] == "messages":
+			doc = merchantdocs.MessagesDoc
+		}
+		why := field.Path + ": " + field.Reason()
+		if prior, ok := out[doc]; ok {
+			why = prior + "; " + why
+		}
+		out[doc] = why
+	}
+	return out
+}
+
+// withoutRefused is mt without the documents refused names, and every
+// document so refused: the merchant document takes its PSPs and custodians
+// with it, as ScopeDeclaration does.
+func withoutRefused(mt billing.MerchantDocument, refused map[string]string) (billing.MerchantDocument, map[string]string) {
+	out := maps.Clone(refused)
+	if len(out) == 0 {
+		return mt, map[string]string{}
+	}
+	mt.PSPs, mt.Custodians = maps.Clone(mt.PSPs), maps.Clone(mt.Custodians)
+	_, merchantRefused := out[merchantdocs.MerchantDoc]
+	for key := range mt.PSPs {
+		doc := merchantdocs.PSPDoc(strings.ToLower(strings.TrimSpace(key)))
+		if _, ok := out[doc]; ok || merchantRefused {
+			if !ok {
+				out[doc] = "the merchant document is not served"
+			}
+			delete(mt.PSPs, key)
+		}
+	}
+	for key := range mt.Custodians {
+		doc := merchantdocs.CustodianDoc(strings.ToLower(strings.TrimSpace(key)))
+		if _, ok := out[doc]; ok || merchantRefused {
+			if !ok {
+				out[doc] = "the merchant document is not served"
+			}
+			delete(mt.Custodians, key)
+		}
+	}
+	if _, ok := out[merchantdocs.MessagesDoc]; ok {
+		mt.Messages = nil
+	}
+	return mt, out
+}
+
+// ProvisionMerchantParams provisions one declared merchant. Standalone
 // calls it with the control plane's merchant already registered; embedded
 // calls it with Insert, registering an ownerless merchant row.
 type ProvisionMerchantParams struct {
@@ -129,6 +292,10 @@ type ProvisionMerchantParams struct {
 	Merchants *merchants.Service
 	Slug      string
 	Merchant  billing.MerchantDocument
+	// Ignored are the fields its manifest entry names and OpenRails does not
+	// read: the configuration set notes the stale ones (IgnoredFields), and a
+	// typo-like one refuses its document (RefusedDocuments).
+	Ignored []configdocument.Ignored
 	// Insert registers the merchant when it is missing.
 	Insert bool
 }
@@ -194,7 +361,9 @@ func PutDeclaration(ctx context.Context, req ProvisionMerchantParams, id billing
 	if !ok {
 		return nil, config.RefuseDeclarationBesideVault(req.Config, mt.Slug, mt)
 	}
+	mt, typos := withoutRefused(mt, RefusedDocuments(req.Ignored))
 	mt, refused := ScopeDeclaration(req.Config, mt)
+	maps.Copy(refused, typos)
 	logIgnoredPreviousWebhookSecrets(ctx, req.Merchants.Log, mt)
 	set := merchantdocs.Declared(id, mt, time.Now().UTC())
 	if _, ok := refused[merchantdocs.MerchantDoc]; ok {
@@ -203,6 +372,7 @@ func PutDeclaration(ctx context.Context, req ProvisionMerchantParams, id billing
 	if len(refused) > 0 {
 		set.Rejected = refused
 	}
+	set.Ignored = IgnoredFields(cmp.Or(req.Slug, mt.Slug), req.Ignored)
 	source.Put(id, set)
 	set, err := cache.Reload(ctx, id)
 	if err != nil {

@@ -1,82 +1,40 @@
 // Package messages sends customers their billing messages. Each billing fact
-// (a notification event) queues one message and its send job in the
-// transaction that records it (billingfact.Record); the job decides whether
-// the message goes out, renders it and hands it to the deployment's email
-// sender. The log keeps no body.
+// (a notification event) queues its send job in the transaction that records
+// it (billingfact.Record); the job decides whether the fact is told, writes
+// its message.Message and hands it to the deployment's sender
+// (Deps.Email). OpenRails keeps no record of what it sent.
 package messages
 
 import (
-	"context"
 	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/open-rails/helpers/message"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
-	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/notificationinbox"
-	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
+	"github.com/open-rails/openrails/internal/notice"
 )
 
 const (
 	// RateCap is how many messages one customer is sent per RateWindow;
-	// more wait until the customer is under it.
+	// more wait for the next window.
 	RateCap    = 10
 	RateWindow = time.Hour
-	// MaxWait bounds how long a message waits out the cap, a mail outage or
-	// a refused sender: one older ends instead of waiting again.
+	// MaxWait bounds how long a message waits out the cap or a failing
+	// sender, from its fact's recording: one older is dropped.
 	MaxWait = 48 * time.Hour
-	// TestCap is how many test messages a merchant sends per TestWindow.
-	TestCap    = 10
-	TestWindow = time.Hour
 )
 
-// Where a message stands (delivery_receipts.status).
-const (
-	statusQueued          = delivery.Queued
-	statusSending         = delivery.Sending
-	statusSent            = delivery.Sent
-	statusDisabled        = delivery.Disabled
-	statusReadOnly        = delivery.ReadOnly
-	statusTestEnvironment = delivery.TestEnvironment
-	statusNoContact       = delivery.NoContact
-	statusRateLimited     = delivery.RateLimited
-	statusFailed          = delivery.Failed
-)
-
-// APIStatus is a receipt's status as the API names it.
-func APIStatus(s delivery.Status) billing.MessageStatus {
-	if s == delivery.ReadOnly {
-		return billing.MessageReadOnly
-	}
-	return billing.MessageStatus(s)
-}
-
-// Why an attempt did not send (delivery_receipts.last_error_code).
-const (
-	errSendFailed       = string(billing.MessageSendFailed)
-	errRefused          = string(billing.MessageRefused)
-	errSenderRefused    = string(billing.MessageSenderRefused)
-	errNoFromAddress    = string(billing.MessageNoFromAddress)
-	errRenderFailed     = string(billing.MessageRenderFailed)
-	errInvalidRecipient = string(billing.MessageInvalidRecipient)
-	errNoSender         = string(billing.MessageNoSender)
-	errEventMissing     = string(billing.MessageEventMissing)
-	errEventUnreadable  = string(billing.MessageEventUnreadable)
-	errUnavailable      = string(billing.MessageUnavailable)
-)
-
-// defaults is whether each event type sends an email until the merchant
-// says otherwise; every type listed has a built-in template. A type not
-// listed sends none unless the merchant turns it on with a template.
-// byDefault refines some of them by the fact.
+// defaults is whether each event type sends a message until the merchant
+// says otherwise; byDefault refines some of them by the fact.
 var defaults = map[models.NotificationEventType]bool{
 	models.NotificationOneOffPurchaseCompleted:       true,
 	models.NotificationRefundCompleted:               true,
@@ -122,8 +80,8 @@ func EventTypes() []string {
 
 // confirmedEndings are the reasons whose premium_ended confirms a
 // cancellation: the customer's, failed payments' or staff's. An ending
-// caused by a refund, a chargeback, the provider or the end of the paid term
-// sends none by default.
+// caused by a chargeback, the provider or the end of the paid term sends
+// none by default.
 var confirmedEndings = []subscriptions.PremiumEndReason{
 	subscriptions.PremiumEndReasonUserCancel, subscriptions.PremiumEndReasonAdmin,
 	subscriptions.PremiumEndReasonExpired, subscriptions.PremiumEndReasonNonRecoverable,
@@ -140,7 +98,7 @@ func byDefault(eventType string, data billing.NotificationData) bool {
 	switch {
 	case kind == models.NotificationPremiumEnded:
 		return slices.Contains(confirmedEndings, subscriptions.PremiumEndReason(data.Reason))
-	case notificationinbox.IsPaymentIssue(eventType) && slices.Contains(checkoutSources, data.Source):
+	case notice.IsPaymentIssue(eventType) && slices.Contains(checkoutSources, data.Source):
 		return false
 	case kind == models.NotificationPaymentMethodFailed && data.RecoveryAction == billing.NotificationRecoveryResubscribe:
 		// The failure that ended a subscription: its ending confirms it.
@@ -162,13 +120,10 @@ func Enabled(s billing.MessageSettings, eventType string, data billing.Notificat
 type Service struct {
 	DB *db.DB
 	// Email is the deployment's sender; nil sends nothing.
-	Email    config.EmailSender
+	Email    message.Sender
 	Contacts identity.Directory
 	Profiles *merchantconfig.Store
-	// Renderer is the host's (Deps.MessageRenderer); nil renders every
-	// message from the templates.
-	Renderer func(context.Context, billing.MessageData) (billing.MessageContent, bool, error)
-	// Abuse counts test messages.
+	// Abuse counts each customer's messages against RateCap.
 	Abuse *abusestate.Store
 	Clock clockwork.Clock
 	Log   *slog.Logger

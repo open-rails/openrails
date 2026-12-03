@@ -10,7 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/scim"
+	"github.com/open-rails/openrails/internal/erasure"
 )
 
 // erasureRecheck is how soon a drain whose erasures still wait, on the
@@ -29,7 +29,7 @@ func (w *ContactErasureWorker) Work(ctx context.Context, job *river.Job[destruct
 	if w.DB == nil || w.Admissions == nil {
 		return fmt.Errorf("contact erasure worker is not wired")
 	}
-	waiting, err := scim.DrainErasures(ctx, w.DB, w.Admissions, billing.MerchantID(job.Args.MerchantID))
+	waiting, err := erasure.Drain(ctx, w.DB, w.Admissions, billing.MerchantID(job.Args.MerchantID))
 	if err != nil {
 		return err
 	}

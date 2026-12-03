@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
@@ -46,7 +47,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		status, raw := w.request(t, http.MethodGet, "/v1/me", staff.AccessToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
-		_, err := w.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+		_, err := w.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(id)))
 		require.Error(t, err, "the refused token admitted no customer")
 		w.command(t, map[string]any{"Op": "external-user-token", "Merchant": "alpha", "ID": id, "Scopes": []string{"openid", billing.ScopeSelf}}, &customer)
 		status, raw = w.request(t, http.MethodGet, "/v1/me", customer.AccessToken, nil)
@@ -222,9 +223,9 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		require.Equal(t, "http://127.0.0.1:9/jwks.json", stored.JWKSURI)
 	})
 
-	t.Run("OR-J06-S84/auth-settings-beyond-the-key-path-refuse-boot", func(t *testing.T) {
+	t.Run("OR-J06-S84/auth-settings-beyond-the-key-path-are-ignored-with-a-warning", func(t *testing.T) {
 		w := newWorld(t)
-		const unknown = "unknown configuration keys refuse boot: "
+		const warning = "config: ignoring a key OpenRails does not read"
 		for _, c := range []struct {
 			name  string
 			extra map[string]any
@@ -242,12 +243,29 @@ func TestStandaloneAuthSurface(t *testing.T) {
 				cmd.Env = append(cmd.Env, c.env)
 			}
 			out, err := cmd.CombinedOutput()
-			require.Error(t, err, c.name)
-			require.Contains(t, string(out), unknown+c.key, c.name)
+			require.NoError(t, err, "%s: an unknown key never stops the binary: %s", c.name, out)
+			require.Contains(t, string(out), warning, c.name)
+			require.Contains(t, string(out), c.key, "%s: the warning names the key", c.name)
 		}
 		cmd := hostCLICommand(t, w, map[string]any{"auth": map[string]any{"keys": map[string]any{"path": t.TempDir()}}}, "book", "status")
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "the key path alone loads: %s", out)
+	})
+
+	t.Run("OR-J06-S159/a-typo-in-a-guarded-section-or-a-policy-variable-refuses-boot", func(t *testing.T) {
+		w := newWorld(t)
+		out, err := hostCLICommand(t, w, map[string]any{"admin_console": map[string]any{"disabel": true}}, "book", "status").CombinedOutput()
+		require.Error(t, err, "a console meant off never serves on a typo: %s", out)
+		require.Contains(t, string(out), "admin_console.disabel: did you mean admin_console.disabled?")
+		cmd := hostCLICommand(t, w, nil, "book", "status")
+		cmd.Env = append(cmd.Env, "RATE_LIMITS_PAYMENT_REQUESTS_PER_MINUTE=1")
+		out, err = cmd.CombinedOutput()
+		require.Error(t, err, "policy is set in config.yaml: %s", out)
+		require.Contains(t, string(out), "rate_limits is set in config.yaml, not the environment: unset RATE_LIMITS_PAYMENT_REQUESTS_PER_MINUTE")
+		// A near miss elsewhere warns and the binary runs.
+		out, err = hostCLICommand(t, w, map[string]any{"metrics_prot": 9091}, "book", "status").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), "did you mean metrics_port?")
 	})
 
 	t.Run("OR-J06-S85/a-server-whose-staff-cannot-enroll-a-second-factor-is-not-ready", func(t *testing.T) {
@@ -270,14 +288,14 @@ func TestStandaloneAuthSurface(t *testing.T) {
 			}, func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }
 		}
 		ready, stop := boot()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, log := ready()
 			return status == http.StatusServiceUnavailable && strings.Contains(log, missing)
 		}, 90*time.Second, 500*time.Millisecond, "without totp.key staff can enroll no authenticator app")
 		stop()
 		writeTOTPKey(t, keys)
 		ready, _ = boot()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, _ := ready()
 			return status == http.StatusOK
 		}, 90*time.Second, 500*time.Millisecond, "with its key mounted the server is ready")
@@ -301,7 +319,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 			require.NoError(t, err)
 			return response.StatusCode, response.Header, raw
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, _, _ := call(http.MethodGet, "/health/ready")
 			return status == http.StatusOK
 		}, 90*time.Second, 500*time.Millisecond, "the server becomes ready: %s", log)
@@ -348,7 +366,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 
 		// A draining server's root says it is not ready, still answering 200.
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			status, _, raw := call(http.MethodGet, "/")
 			return status == http.StatusOK && json.Unmarshal(raw, &summary) == nil && summary.Status == "not_ready"
 		}, 5*time.Second, 20*time.Millisecond, "draining: %s", log)
@@ -423,20 +441,16 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// writeSigningKeys writes an AuthKit keys.json under dir: one Ed25519
-// signing key.
+// writeSigningKeys writes an AuthKit keys.json under dir: one ML-DSA-65
+// signing key, AuthKit's default.
 func writeSigningKeys(t *testing.T, dir string) {
 	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
 	require.NoError(t, err)
 	der, err := x509.MarshalPKCS8PrivateKey(private)
 	require.NoError(t, err)
-	pub, err := x509.MarshalPKIXPublicKey(public)
-	require.NoError(t, err)
 	data, err := json.Marshal(map[string]any{
-		"active_key_id":          "critical",
-		"active_private_key_pem": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
-		"public_keys":            map[string]string{"critical": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub}))},
+		"signing_keys": []map[string]string{{"kid": "critical", "private_key_pem": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}},
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "keys.json"), data, 0o600))

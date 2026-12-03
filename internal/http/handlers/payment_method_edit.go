@@ -7,7 +7,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
@@ -40,7 +39,7 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 	}
 	if body.ExpMonth != nil {
 		month, year := *body.ExpMonth, *body.ExpYear
-		now := r.Clock.Now().UTC()
+		now := r.Clock.Now()
 		if month < 1 || month > 12 || year < 2000 || year > 2199 || year < now.Year() || year == now.Year() && month < int(now.Month()) {
 			r.APIError(api.Coded(billing.CodeInvalidParam, "exp_month and exp_year must name a month not yet past").WithParam("exp_month"))
 			return
@@ -49,7 +48,7 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 	if refuseCardNumber(r, body) || !cardFieldAdmitted(r, false) {
 		return
 	}
-	customer := identity.CustomerIDFromString(user.ID)
+	customer, _ := billing.ParseCustomerID(user.ID)
 	svc, err := billingservice.New(r.Log, r.State)
 	if err != nil {
 		r.InternalError("billing service unavailable", err)
@@ -64,7 +63,7 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 	writeOwnedPaymentMethod(r, customer, methodID)
 }
 
-func writeOwnedPaymentMethod(r *httprequest.Request, customer identity.CustomerID, methodID billing.PaymentMethodID) {
+func writeOwnedPaymentMethod(r *httprequest.Request, customer billing.CustomerID, methodID billing.PaymentMethodID) {
 	pm, ok := ownedPaymentMethod(r, methodID.UUID(), customer.String())
 	if !ok {
 		return

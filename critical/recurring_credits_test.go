@@ -21,13 +21,13 @@ func TestRecurringCredits(t *testing.T) {
 }
 
 func recurringCredits(t *testing.T) {
-	a, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-800 * 24 * time.Hour) })
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{
+	a, provider := newPaymentWorld(t)
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 		Key: "monthly-credit", DisplayName: "Monthly service credits", Ownership: catalog.OwnershipUnique,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)},
 	})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
 		ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(720)},
 	})
 	require.NoError(t, err)
@@ -40,35 +40,35 @@ func recurringCredits(t *testing.T) {
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
-	grants, err := a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+	grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)
 	first := grants.Items[0]
 	require.EqualValues(t, 25_000_000, first.Amount)
-	require.Equal(t, first.StartsAt.AddDate(0, 0, 365), *first.ExpiresAt)
+	sameInstant(t, first.StartsAt.AddDate(0, 0, 365), *first.ExpiresAt)
 	require.Len(t, provider.effects(t), 1)
 	require.EqualValues(t, 2000, provider.effects(t)[0].Amount, "Stripe charged $20, not the 25 service credits")
 
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	// Existing accepted benefits survive a catalog edit before renewal.
-	_, err = a.alpha.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{
 		CreditGrant: catalog.Value(catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(99_000_000)), ExpiresAfterDays: ptr(10)}),
 	})
 	require.NoError(t, err)
 	due := *sub.CurrentPeriodEndsAt
-	_, err = a.alpha.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
 	require.Error(t, err, "an accepted credit subscription must not become an access product")
-	_, err = a.alpha.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 	require.NoError(t, err)
-	_, err = a.alpha.UpdateProduct(t.Context(), product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
 	require.Error(t, err, "archiving the sale price cannot erase existing subscribers' credit promise")
-	_, err = a.alpha.PreviewSubscriptionChange(t.Context(), sub.ID, billing.ChangeSubscriptionParams{Quantity: ptr(2)})
+	_, err = invoke[*billing.SubscriptionChangePreview](t.Context(), a.alpha, "PreviewSubscriptionChange", sub.ID, billing.ChangeSubscriptionParams{Quantity: ptr(2)})
 	require.Error(t, err, "credit-plan changes are refused before charging")
 	require.Len(t, provider.effects(t), 1)
 	require.Equal(t, 30*24*time.Hour, due.Sub(*sub.CurrentPeriodStartsAt))
 	provider.core.SetDecline("4242", "insufficient_funds")
-	a.clock.Advance(due.Sub(a.clock.Now()))
+	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	declined := subscriptionState(t, a, sub.ID, "past_due")
@@ -77,21 +77,21 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
 	require.Len(t, provider.effects(t), 1, "a failed renewal grants no credit and collects no money")
 	provider.core.SetDecline("4242", "")
-	a.clock.Advance(declined.Dunning.NextRetryAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*declined.Dunning.NextRetryAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	require.Eventually(t, func() bool {
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	eventually(t, func() bool {
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond)
 	balance(t, a.alpha, customer, 50_000_000, 0, 50_000_000)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	balance(t, a.alpha, customer, 50_000_000, 0, 50_000_000)
-	grants, err = a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer})
+	grants, err = invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 2, "each paid cycle funds exactly one credit lot")
 	for _, grant := range grants.Items {
 		require.EqualValues(t, 25_000_000, grant.Amount)
-		require.Equal(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
+		sameInstant(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
 	}
 	require.Len(t, provider.effects(t), 2)
 	for _, effect := range provider.effects(t) {
@@ -100,7 +100,7 @@ func recurringCredits(t *testing.T) {
 	}
 
 	// A full cash refund returns $20 and reverses the matching 25-credit lot.
-	payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)
 	var renewalPayment billing.PaymentID
@@ -109,19 +109,19 @@ func recurringCredits(t *testing.T) {
 			renewalPayment = payment.ID
 		}
 	}
-	refund, err := a.alpha.RefundPayment(t.Context(), "credit-renewal-refund", renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "credit-renewal-refund", renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"})
 	require.NoError(t, err)
 	require.EqualValues(t, -20_000_000, refund.Amount)
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
-	replay, err := a.alpha.RefundPayment(t.Context(), "credit-renewal-refund", renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"})
+	replay, err := a.alpha.Payments().Refund(t.Context(), "credit-renewal-refund", renewalPayment, billing.RefundPaymentParams{Full: true, Reason: "Refund renewal"})
 	require.NoError(t, err)
 	require.Equal(t, refund.ID, replay.ID)
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
 
-	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{"reason": "Stop future credit purchases"})
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
-	a.clock.Advance(first.ExpiresAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*first.ExpiresAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	balance(t, a.alpha, customer, 0, 0, 0)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)

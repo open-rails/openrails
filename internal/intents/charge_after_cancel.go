@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -24,11 +24,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// ChargeAfterCancelFindingType is the issue the engine's own charge collected
-// on an already canceled subscription raises: one finding per PSP, a record
-// per payment, cleared when its refund completes. A provider's charge is a
-// refund proposal instead (pull.charge.after_cancel).
-const ChargeAfterCancelFindingType = "life.charge_after_cancel"
+// ChargeAfterCancel is the charge.unexpected subject of charges the engine's
+// own collection took on a subscription canceled before them, an item each.
+const ChargeAfterCancel = incidents.ChargeAfterCancel
 
 const chargeAfterCancelRefundKey = "charge_after_cancel"
 
@@ -49,7 +47,7 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
-	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: chargeAfterCancelSubject(payment.ID)}); err != nil || recorded {
+	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: chargeAfterCancelSubject(payment.ID)}); err != nil || recorded {
 		return err
 	}
 	clock = timeutil.FirstClock(clock)
@@ -68,9 +66,9 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 		evidence["subscription_id"] = payment.SubscriptionID.String()
 	}
 	action := "A charge landed on a subscription that was already canceled; its full refund is queued, and this record clears when it completes."
-	severity := ""
+	severity := incidents.High
 	if refund == "" {
-		severity = findings.SeverityCritical
+		severity = incidents.Critical
 		action = "A charge landed on a subscription that was already canceled and was not refunded automatically (its rail cannot, or it is too old); refund it at the provider."
 	} else {
 		evidence["refund_intent_idempotency_key"] = refund
@@ -79,14 +77,12 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
-		MerchantID: mid.UUID(), PspID: payment.PspID, FindingType: ChargeAfterCancelFindingType, SubjectKey: chargeAfterCancelSubject(payment.ID), Severity: severity,
-		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
-	})
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), PSP: payment.PspID, Type: incidents.ChargeUnexpected, Subject: ChargeAfterCancel,
+		Severity: severity, Action: action, Evidence: raw}, incidents.Item{Key: chargeAfterCancelSubject(payment.ID), Body: raw})
 	return err
 }
 
-// chargeAfterCancelSubject is a payment's record on ChargeAfterCancelFindingType.
+// chargeAfterCancelSubject is a payment's item under ChargeAfterCancel.
 func chargeAfterCancelSubject(payment uuid.UUID) string { return "payment:" + payment.String() }
 
 // QueueChargeAfterCancelRefund queues, in d's transaction, the full refund of a
@@ -208,7 +204,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
 		Payload: RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID, AmountCents: cents,
 			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target},
-		IdempotencyKey: key, NextAttemptAt: clock.Now().UTC(), Origin: OriginSystem, OriginReason: reason,
+		IdempotencyKey: key, NextAttemptAt: clock.Now(), Origin: OriginSystem, OriginReason: reason,
 	})
 	if err != nil {
 		return "", uuid.Nil, fmt.Errorf("enqueue %s refund: %w", kind, err)

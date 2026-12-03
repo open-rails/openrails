@@ -5,11 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
-	riverhelpers "github.com/open-rails/helpers/river"
-	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -23,10 +20,6 @@ func init() {
 			if v != nil {
 				return v.engine
 			}
-		case *LocalClient:
-			if v != nil && v.client != nil {
-				return v.client.engine
-			}
 		case *Client:
 			if v != nil {
 				return v.engine
@@ -37,6 +30,44 @@ func init() {
 	engine.NewClient = func(transport http.RoundTripper, merchant billing.MerchantID) any {
 		return &Client{inprocess: true, baseURL: engine.InprocessBaseURL, client: &http.Client{Transport: transport}, merchantID: merchant}
 	}
+	engine.Send = func(ctx context.Context, handle any, route string, args []string, key string, in, out any) error {
+		c, err := httpHandle(handle)
+		if err != nil {
+			return err
+		}
+		return c.remote(ctx, route, args, key, in, out)
+	}
+	engine.Stream = func(ctx context.Context, handle any, method, path string, body io.Reader, header http.Header, consume func(*http.Response) error) error {
+		c, err := httpHandle(handle)
+		if err != nil {
+			return err
+		}
+		return c.withHTTPResponse(ctx, method, path, body, header, func(resp *http.Response) error {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return consume(resp)
+			}
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if err != nil {
+				return fmt.Errorf("%w: read refusal: %w", billing.ErrUnreachable, err)
+			}
+			return statusErrorFromBody(resp.StatusCode, resp.Header, raw)
+		})
+	}
+}
+
+// httpHandle is handle as an HTTP client: a remote handle itself, an
+// in-process one over the engine's in-memory mount.
+func httpHandle(handle any) (*Client, error) {
+	c, ok := handle.(*Client)
+	switch {
+	case !ok || c == nil:
+		return nil, errNoHandle
+	case c.engine == nil || c.inprocess:
+		return c, nil
+	}
+	d := c.derive()
+	d.inprocess, d.baseURL, d.client = true, engine.InprocessBaseURL, &http.Client{Transport: c.engine.Transport()}
+	return d, nil
 }
 
 // Engine is OpenRails running in this process: the pool, the workers, the
@@ -44,21 +75,20 @@ func init() {
 // merchants; Merchant returns the handle each merchant's operations are on.
 type Engine struct {
 	engine *engine.Engine
-	// client calls the engine over its in-process transport; every handle
-	// shares it.
-	client *http.Client
 	// reads are the handles' cached reads, dropped for a merchant as soon as
 	// the engine commits a change to it.
 	reads *reads
 }
 
-// New runs the OpenRails engine in this process. Before anything else touches
-// the database it creates or upgrades OpenRails' tables in
-// Config.Database.Schema and River's in Config.Database.RiverSchema; the
-// pool's role owns them. That is idempotent, replicas
-// booting together take turns on an advisory lock, and a schema a newer build
-// already migrated is left as it is. It starts no workers: Start does, and
-// jobs queued before it wait in Config.Database.RiverSchema. ctx bounds the
+// New runs the OpenRails engine in this process: one replica of the billing
+// database's replica set, which every process running OpenRails on it joins
+// and which coordinates only through that database. Before anything else
+// touches the database it creates or upgrades OpenRails' tables in
+// Config.Database.Schema and its River queue's beside them (the schema plus
+// "_river"); the pool's role owns them. That is idempotent, replicas booting
+// together take turns on an advisory lock, and a schema a newer build already
+// migrated is left as it is. It starts no workers: Start does, and jobs
+// queued before it wait in the queue for whichever replica runs them. ctx bounds the
 // wait for the database; nothing else does. It provisions each merchant
 // Config.Merchants declares and never changes a catalog: a catalog document
 // is an operator's ApplyCatalog. Vault, PSP posture checks and Redis
@@ -72,7 +102,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{engine: inner, client: &http.Client{Transport: inner.Transport()}}
+	e := &Engine{engine: inner}
 	var refused []config.Degradation
 	if e.reads, refused, err = newReads(inProcess, cfg.ReadCache, 0, e.handle); err != nil {
 		return nil, errors.Join(err, inner.Close(ctx))
@@ -83,16 +113,17 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Engine, error) {
 }
 
 func (e *Engine) handle(id billing.MerchantID) *Client {
-	return &Client{engine: e.engine, inprocess: true, baseURL: engine.InprocessBaseURL, client: e.client, merchantID: id, reads: e.reads}
+	return &Client{engine: e.engine, merchantID: id, reads: e.reads}
 }
 
-// Merchant is the handle of merchant id: every merchant-scoped operation,
-// acting as the host itself, with no credential. Holding the Engine is the
-// authority, and the binding never crosses a wire. It does no I/O and
-// refuses only the zero ID: each call reads the merchant from the directory,
-// so a merchant provisioned after New is served at once, and a call for an
-// unknown, deleted or archived one fails with billing.ErrMerchantUnresolved.
-// The caller's context bounds each call.
+// Merchant is the handle of merchant id, acting as the host itself, with no
+// credential: each operation runs its route's checks, then calls OpenRails'
+// service directly, with no JSON and no HTTP. Holding the Engine is the
+// authority. It does no I/O and refuses only the zero ID: each call reads
+// the merchant from the directory, so a merchant provisioned after New is
+// served at once, and a call for an unknown, deleted or archived one fails
+// with billing.ErrMerchantUnresolved. The caller's context bounds each call;
+// nothing else of it reaches the engine.
 func (e *Engine) Merchant(id billing.MerchantID) (*Client, error) {
 	if id.IsZero() {
 		return nil, invalidErr("merchant id is required")
@@ -110,44 +141,20 @@ func (e *Engine) DeclaredMerchant(slug string) (billing.MerchantID, error) {
 	return id, nil
 }
 
-// StartOption adjusts Start.
-type StartOption func(*startOptions)
-
-type startOptions struct {
-	fleet    *river.Client[pgx.Tx]
-	fleetSet bool
+// Start starts OpenRails' background work: its own River client
+// (renewals, dunning, invoices, provider intents) in the billing schema plus
+// "_river", the one queue, leader and set of unique jobs every replica on the
+// billing database shares, and the Solana Pay poller. The host's own jobs
+// stay in its own River. Jobs queued before Start wait for it. It runs no
+// DDL, and ctx ending stops nothing: Close stops what Start started. Call it
+// once, before serving; a process that only serves requests need not.
+func (e *Engine) Start(ctx context.Context) error {
+	return e.engine.Start(ctx)
 }
 
-// WithRiverClient runs OpenRails' jobs on the host's River fleet, which
-// riverhelpers.New built with RiverJobs in Config.Database.RiverSchema
-// (alongside the host's and AuthKit's jobs). OpenRails enqueues through it and never starts
-// or stops it.
-func WithRiverClient(fleet *river.Client[pgx.Tx]) StartOption {
-	return func(o *startOptions) { o.fleet, o.fleetSet = fleet, true }
-}
-
-// Start starts OpenRails' background work: River (renewals, dunning,
-// invoices, provider intents), the Solana Pay poller and the job-progress
-// monitor. With no options it builds and runs OpenRails' own River client in
-// Config.Database.RiverSchema; with WithRiverClient the jobs run on the host's
-// fleet. Jobs queued before Start wait for it. It runs no DDL, and ctx ending stops
-// nothing: Close stops what Start started. Call it once, before serving.
-func (e *Engine) Start(ctx context.Context, opts ...StartOption) error {
-	var o startOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&o)
-		}
-	}
-	if o.fleetSet && o.fleet == nil {
-		return fmt.Errorf("openrails: WithRiverClient requires a River client")
-	}
-	return e.engine.Start(ctx, o.fleet)
-}
-
-// Close stops what Start started (OpenRails' own River, never the host's
-// fleet) and closes the engine, leaving the host's pool, Redis and Vault
-// clients open. Its handles answer nothing afterwards.
+// Close stops what Start started and closes the engine, leaving the host's
+// pool, Redis and Vault clients open, and leaves the replica set. Its handles
+// answer nothing afterwards.
 func (e *Engine) Close(ctx context.Context) error {
 	if e == nil {
 		return nil
@@ -157,15 +164,15 @@ func (e *Engine) Close(ctx context.Context) error {
 }
 
 // Ready reports whether the engine can serve: Postgres, the merchant
-// directory and River (the host's fleet bound to RiverJobs, or OpenRails' own
-// running since Start); optional providers never fail it (see Probes).
+// directory and OpenRails' own River, running since Start; optional providers
+// never fail it (see Probes).
 func (e *Engine) Ready(ctx context.Context) error { return e.engine.Ready(ctx) }
 
 // Probe checks one optional dependency.
 type Probe struct {
 	// Name is stable for dashboards: openrails_psp_posture,
 	// openrails_configuration, openrails_solana_crankers,
-	// openrails_job_progress.
+	// openrails_job_progress, openrails_replicas.
 	Name string
 	// Check returns nil while the dependency is usable; it honors ctx.
 	Check func(context.Context) error
@@ -180,11 +187,14 @@ type Probe struct {
 // declaration does not check). openrails_solana_crankers fails while a listed
 // cranker cannot sign, or a plan with subscribers is owned by no listed
 // cranker: its renewals are not pulled. openrails_job_progress, a read of
-// River's tables, fails while the fleet's River schema has no leader, an
-// OpenRails job runs past its timeout, no fleet on the database has queued
-// the hourly billing pass within a day and its timeout, a pass this fleet
-// queued has not run to its end in that time, or its last one found
-// renewals, retries, credit expiry or usage billing a day overdue.
+// River's tables, fails while OpenRails' queue has no leader, an OpenRails
+// job runs past its timeout, no hourly billing pass was queued within a day
+// and its timeout, a pass queued has not run to its end in that time, or the
+// last one found renewals, retries, credit expiry or usage billing a day
+// overdue. openrails_replicas fails while the processes running OpenRails on
+// the database disagree on its OpenRails version, Redis, event store or a
+// declared merchant's configuration: the provider writes that depend on it
+// wait until they agree.
 func (e *Engine) Probes() []Probe {
 	var out []Probe
 	for _, p := range e.engine.Probes() {
@@ -202,10 +212,10 @@ type Route struct {
 }
 
 // Routes returns the HTTP surface selection selects, with paths for the
-// host's root router (adapters/http, adapters/gin and adapters/fiber mount
-// them): the API under selection.Prefix and the admin console at its own path.
-// It fails when the engine lacks what a selected group needs, before anything
-// mounts. A standalone server's engine refuses: mount server.Routes.
+// host's root router (adapters/http and adapters/gin mount them): the API
+// under selection.Prefix and the admin console at its own path. It fails
+// when the engine lacks what a selected group needs, before anything mounts.
+// A standalone server's engine refuses: mount server.Routes.
 func (e *Engine) Routes(selection Routes) ([]Route, error) {
 	routes, err := e.engine.Routes(engineRoutes(selection))
 	if err != nil {
@@ -222,8 +232,8 @@ func (e *Engine) Routes(selection Routes) ([]Route, error) {
 // selection (the Routes the host mounts), read in process without a request.
 // A host puts it in its own page response and passes it to billing-ui's
 // BillingProvider as config, so the page makes no /v1/config request of its
-// own. A standalone server's engine refuses: read the server's with
-// Client.GetPublicConfig.
+// own. A standalone server's engine refuses: read the server's GET
+// /v1/config.
 func (e *Engine) PublicConfig(selection Routes) (*billing.PublicConfig, error) {
 	doc, err := e.engine.PublicConfig(engineRoutes(selection))
 	if err != nil {
@@ -246,7 +256,7 @@ func (e *Engine) CustomerConfig(selection Routes, r *http.Request) (*billing.Cus
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, statusErrorFromBody(status, body)
+		return nil, statusErrorFromBody(status, http.Header{}, body)
 	}
 	var doc billing.CustomerConfig
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -254,19 +264,3 @@ func (e *Engine) CustomerConfig(selection Routes, r *http.Request) (*billing.Cus
 	}
 	return &doc, nil
 }
-
-// RiverJobs is OpenRails' contribution to the host's River fleet (workers,
-// periodic jobs, and queues), for riverhelpers.New in
-// Config.Database.RiverSchema alongside the host's and AuthKit's; then pass the fleet to Start with
-// WithRiverClient. Requesting it rules out OpenRails' own River.
-func (e *Engine) RiverJobs() riverhelpers.Contribution {
-	return e.engine.App.Runtime.RiverJobs()
-}
-
-// QueueBilling and QueuePSPImport name the billing and PSP import queues.
-// RiverJobs also adds the provider_refresh queue for operator requests.
-// Hosts may set concurrency in the shared River config.
-const (
-	QueueBilling   = "billing"
-	QueuePSPImport = "psp_import"
-)

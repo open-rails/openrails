@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -88,10 +89,7 @@ func RequestProviderRefresh(ctx context.Context, database *db.DB, id billing.Mer
 type ProviderRefreshWorker struct {
 	StripeClients *stripeapi.Factory
 	WorkerDefaults[ProviderRefreshRequestArgs]
-	DB *db.DB
-	// Leases renews the merchant's pull lease, on connections the pull cannot
-	// take; nil is DB.
-	Leases *db.DB
+	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
 	// Merchants resolves per-merchant PSPs and scoped secrets. nil = nothing
@@ -125,12 +123,7 @@ type ProviderRefreshWorker struct {
 
 func (ProviderRefreshWorker) Kind() string { return KindProviderRefreshRequested }
 
-func (w *ProviderRefreshWorker) now() time.Time {
-	if w.Clock != nil {
-		return w.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (w *ProviderRefreshWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
 // PacedProviderRefreshArgs continues a merchant's refresh for one PSP whose
 // provider paces its reads (a live CCBill account): the merchant's refresh
@@ -186,21 +179,9 @@ func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) er
 	}
 	stats := providerRefreshStats{Merchants: 1}
 
-	// One refresh per merchant at a time, across every replica.
-	leases := w.Leases
-	if leases == nil {
-		leases = w.DB
-	}
-	lease, err := reconcile.LockMerchantPull(ctx, leases, mid)
-	if err != nil {
-		return err
-	}
-	if lease == nil {
-		return river.JobSnooze(5 * time.Second)
-	}
-	defer lease.Release()
-	ctx = lease.Context()
-
+	// One job reads a PSP at a time across every replica: the merchant's
+	// refresh is unique per merchant, a paced PSP's per PSP, and the
+	// merchant's refresh never reads a paced PSP itself.
 	// Fetchers and per-subscription probers arm per merchant, inside its scope.
 	// A rail that cannot arm is absent for that merchant (its WARN names
 	// merchant/rail/secret); the other rails keep pulling.
@@ -216,7 +197,7 @@ func (w *ProviderRefreshWorker) work(ctx context.Context, mid, psp uuid.UUID) er
 		Log:            w.Log,
 	}
 
-	err = w.refreshMerchant(ctx, mid, psp, builder, &stats, logger)
+	err := w.refreshMerchant(ctx, mid, psp, builder, &stats, logger)
 
 	// A pass that changed nothing is routine.
 	level := slog.LevelDebug
@@ -304,6 +285,9 @@ func (w *ProviderRefreshWorker) refreshMerchant(ctx context.Context, mid, psp uu
 					stats.LaneErrors++
 					logger.WarnContext(ctx, "Provider Refresh: queue a paced PSP's refresh failed", logx.Err(err), "psp_id", account.ID)
 				}
+				continue
+			case psp != uuid.Nil && !reconcile.Paced(fetcher):
+				// No longer paced: the merchant's refresh reads it.
 				continue
 			case reconcile.Paced(fetcher):
 				var wait time.Duration
@@ -459,7 +443,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 		return out
 	}
 
-	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, fetchers, w.DeferDelete)
+	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, fetchers, w.DeferDelete) //openrails:pull the provider refresh job, until PSP imports replace it
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Disputes = w.Disputes
 	engine.Now = func() time.Time { return now }
@@ -541,7 +525,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 	}
 	out.More = since.Before(horizon) && out.ProviderErrors == 0 && out.WatermarkErrors == 0 && out.Held == 0
 	if qualifiedRecovery && !out.More && out.ProviderErrors == 0 && out.WatermarkErrors == 0 && out.Held == 0 {
-		conflicts, err := w.DB.Gen(ctx).PSPHasUnresolvedFinancialFindings(ctx, gen.PSPHasUnresolvedFinancialFindingsParams{MerchantID: mid, PspID: pspID})
+		conflicts, err := w.DB.Gen(ctx).PSPHasUnresolvedFinancialProposals(ctx, gen.PSPHasUnresolvedFinancialProposalsParams{MerchantID: mid, PspID: pspID})
 		if err != nil {
 			out.WatermarkErrors++
 			w.Log.WarnContext(ctx, "Provider Refresh: read open financial findings failed", logx.Err(err), "psp_id", pspID)
@@ -590,7 +574,7 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	if horizon.Sub(since) > 2*ccbill.DataLinkInterval {
 		params.Until, params.TransactionsOnly = since.Add(min(pacedRefreshWindow, horizon.Sub(since))), true
 	}
-	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete)
+	engine := reconcile.NewEngine(w.DB, w.Config, w.Contacts, map[reconcile.Provider]reconcile.RailFetcher{provider: fetcher}, w.DeferDelete) //openrails:pull the provider refresh job, until PSP imports replace it
 	engine.RecoverUsagePayment = w.RecoverUsagePayment
 	engine.Now = func() time.Time { return now }
 	res, err := engine.Run(ctx, params)

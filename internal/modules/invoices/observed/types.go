@@ -18,7 +18,7 @@ const (
 	OwnerProvider    = "provider"
 )
 
-// ErrConflict means an already accepted identity was presented with different
+// ErrConflict means an already recorded identity was presented with different
 // immutable terms. The caller retains the observation for reconciliation.
 var ErrConflict = errors.New("provider bill identity conflicts with accepted terms")
 
@@ -32,7 +32,9 @@ var ErrPriceUnknown = errors.New("the subscription's price is unknown: no bill h
 const KindUnknown = "unknown"
 
 // Bill is a verified, finalized obligation. SourceKind/SourceKey identify the
-// bill within PSPID; a transaction or webhook ID alone does not identify it.
+// bill within PSPID and key the invoice it records; a transaction or webhook
+// ID alone does not identify it. A bill recorded onto an existing invoice
+// (ExistingInvoiceID) is keyed by that invoice and leaves its source empty.
 // Record requires a transaction-bound DB. Repeated calls may append distinct
 // actual payments to the same bill, without repeating its completion event.
 type Bill struct {
@@ -42,7 +44,7 @@ type Bill struct {
 	Execution         *Execution `json:"execution,omitempty"`
 	PSPID, CustomerID uuid.UUID
 	SubscriptionID    *uuid.UUID
-	// ExistingInvoiceID keeps the key accepted bills were stored under.
+	// ExistingInvoiceID is the invoice the bill is recorded onto.
 	ExistingInvoiceID             *uuid.UUID `json:"ExistingOrderID"`
 	Owner, Kind                   string
 	SourceKind, SourceKey         string
@@ -55,13 +57,12 @@ type Bill struct {
 	// Nil records the bill without inventing gateway money.
 	Payment *models.Payment
 	// Settled is verified provider evidence that the obligation is paid.
-	// SettlementSource distinguishes cash, credit, out_of_band, and mixed.
+	// SettlementSource is cash, or how a provider settled it without cash
+	// (credit, out_of_band, mixed): its invoice.paid event says so.
 	Settled          bool
 	SettlementSource string
-	// NonCashAmount is the verified amount settled without gateway money.
-	NonCashAmount int64
 	// Restores: the caller restores the canceled subscription with this
-	// charge, so it is no charge after cancellation. Never snapshotted.
+	// charge, so it is no charge after cancellation.
 	Restores bool `json:"-"`
 }
 

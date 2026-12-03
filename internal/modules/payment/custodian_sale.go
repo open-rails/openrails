@@ -64,7 +64,7 @@ func (s *CustodianSaleService) resolveConfig(ctx context.Context) (*custodialPSP
 	if err != nil {
 		return nil, err
 	}
-	if rc.Custody == nil || rc.Custody.Custodian == "" || rc.Custody.Custodian == models.CustodianPSP {
+	if rc.Custody == nil || rc.Custody.Custodian == "" || models.PSPVault(rc.Custody.Custodian) {
 		return nil, errors.New("nmi psp declares no third-party custodian; custodian purchase is not armed")
 	}
 	if rc.NMI == nil || strings.TrimSpace(rc.NMI.SecurityKey) == "" {

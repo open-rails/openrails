@@ -26,14 +26,15 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
@@ -59,7 +60,7 @@ type Forecaster struct {
 	Log   *slog.Logger
 }
 
-func (f *Forecaster) now() time.Time { return f.Clock.Now().UTC() }
+func (f *Forecaster) now() time.Time { return f.Clock.Now() }
 
 // assumed are the controls a forecast assumes.
 var assumed = controls.Controls{Writes: controls.Full, DestructiveArmed: true, BookArmed: true}
@@ -96,6 +97,8 @@ func (f *Forecaster) dry(ctx context.Context, fn func(context.Context, *db.DB) e
 
 // run is one forecast.
 type run struct {
+	// dues is when each due subscription came due, by id.
+	dues    map[uuid.UUID]time.Time
 	f       *Forecaster
 	mid     uuid.UUID
 	at      time.Time
@@ -193,9 +196,10 @@ func (r *run) due(ctx context.Context) error {
 	var cursor *subscriptions.DueDunningCursor
 	for {
 		var page []models.Subscription
+		var next subscriptions.DueDunningCursor
 		if err := r.f.dry(ctx, func(ctx context.Context, d *db.DB) error {
 			var err error
-			page, err = subscriptions.NewSubscriptionRepo(d).ListDueDunningSubscriptions(ctx, rails, r.at, includeEngine, cursor)
+			page, next, err = subscriptions.NewSubscriptionRepo(d).ListDueDunningSubscriptions(ctx, rails, r.at, includeEngine, cursor)
 			return err
 		}); err != nil {
 			return fmt.Errorf("forecast: due subscriptions: %w", err)
@@ -209,13 +213,20 @@ func (r *run) due(ctx context.Context) error {
 		if len(page) < subscriptions.DueDunningBatch {
 			return nil
 		}
-		next := subscriptions.DueDunningCursorOf(&page[len(page)-1])
 		cursor = &next
 	}
 }
 
 // dueOne is the pass's step for one due subscription, as PlanDue decides it.
 func (r *run) dueOne(ctx context.Context, d *db.DB, sub *models.Subscription) error {
+	c, ok, err := subscriptions.CaseFor(ctx, d, sub)
+	if err != nil {
+		return err
+	}
+	if r.dues == nil {
+		r.dues = map[uuid.UUID]time.Time{}
+	}
+	r.dues[sub.ID] = subscriptions.DueInstant(sub, c, ok)
 	step, err := r.f.Dunning.PlanDue(ctx, d, sub, false, r.at)
 	if err != nil {
 		return err
@@ -224,11 +235,11 @@ func (r *run) dueOne(ctx context.Context, d *db.DB, sub *models.Subscription) er
 	case riverjobs.DueEnd:
 		return r.end(ctx, d, sub, step.End)
 	case riverjobs.DueAskPastGrace:
-		r.change(sub, dueAt(sub), "unverified", "its grace ended with no word from its provider: OpenRails asks the provider, access kept", r.passBlockers(billing.ForecastChange))
+		r.change(sub, r.dueAt(sub), "unverified", "its grace ended with no word from its provider: OpenRails asks the provider, access kept", r.passBlockers(billing.ForecastChange))
 	case riverjobs.DueStale:
-		r.change(sub, dueAt(sub), "unverified", "its missed rebill is older than its dunning window: the charge is skipped and its provider is asked, access kept", r.passBlockers(billing.ForecastChange))
+		r.change(sub, r.dueAt(sub), "unverified", "its missed rebill is older than its dunning window: the charge is skipped and its provider is asked, access kept", r.passBlockers(billing.ForecastChange))
 	case riverjobs.DueUnusableMethod:
-		r.change(sub, dueAt(sub), "unverified", "its stored card cannot be charged (OpenRails' card data, not a decline): its provider is asked, access kept", r.passBlockers(billing.ForecastChange))
+		r.change(sub, r.dueAt(sub), "unverified", "its stored card cannot be charged (OpenRails' card data, not a decline): its provider is asked, access kept", r.passBlockers(billing.ForecastChange))
 	case riverjobs.DueUnknownCycle:
 		r.held(billing.ForecastCharge, "nmi_recovery", sub, "its price has no billing cycle: OpenRails refuses to guess one")
 	case riverjobs.DueSkip:
@@ -262,13 +273,13 @@ func (r *run) engineCollection(ctx context.Context, d *db.DB, observed *models.S
 		r.held(billing.ForecastCharge, kind, sub, "an upgrade of this customer's tier group owns the membership")
 		return nil
 	case errors.Is(err, money.ErrEngineMethodUnusable):
-		r.change(sub, dueAt(sub), "awaiting_method", "its card cannot be charged: the renewal becomes an invoice the customer pays with a usable card", r.passBlockers(billing.ForecastCharge))
+		r.change(sub, r.dueAt(sub), "awaiting_method", "its card cannot be charged: the renewal becomes an invoice the customer pays with a usable card", r.passBlockers(billing.ForecastCharge))
 		return nil
 	case err != nil:
 		r.held(billing.ForecastCharge, kind, sub, err.Error())
 		return nil
 	}
-	r.charge(ctx, d, sub, kind, fmt.Sprintf("%s (attempt %d)", reason, quote.Attempt+1), dueAt(sub), quote)
+	r.charge(ctx, d, sub, kind, fmt.Sprintf("%s (attempt %d)", reason, quote.Attempt+1), r.dueAt(sub), quote)
 	return nil
 }
 
@@ -282,13 +293,13 @@ func (r *run) manualRebill(ctx context.Context, d *db.DB, observed *models.Subsc
 	case errors.Is(err, intents.ErrRebillNotRetryable):
 		return nil
 	case errors.Is(err, charge.ErrAgreementRequired):
-		r.change(sub, dueAt(sub), "awaiting_method", "its card's agreement does not cover recovery charges: it waits for a card the customer agrees to", r.passBlockers(billing.ForecastCharge))
+		r.change(sub, r.dueAt(sub), "awaiting_method", "its card's agreement does not cover recovery charges: it waits for a card the customer agrees to", r.passBlockers(billing.ForecastCharge))
 		return nil
 	case err != nil:
 		r.held(billing.ForecastCharge, "nmi_recovery", sub, err.Error())
 		return nil
 	}
-	r.charge(ctx, d, sub, "nmi_recovery", fmt.Sprintf("recovery of NMI's declined rebill (attempt %d)", quote.Attempt+1), dueAt(sub), quote)
+	r.charge(ctx, d, sub, "nmi_recovery", fmt.Sprintf("recovery of NMI's declined rebill (attempt %d)", quote.Attempt+1), r.dueAt(sub), quote)
 	return nil
 }
 
@@ -302,7 +313,7 @@ func (r *run) end(ctx context.Context, d *db.DB, sub *models.Subscription, e sub
 	kind, reason := endKind(e)
 	blockers := r.passBlockers(billing.ForecastEnd)
 	if preview.Held.Reason != "" {
-		item := r.item(billing.ForecastEnd, kind, reason, dueAt(sub), sub)
+		item := r.item(billing.ForecastEnd, kind, reason, r.dueAt(sub), sub)
 		item.Held = ptr("it waits for a read of its provider: " + preview.Held.Reason)
 		item.Blockers = blockers
 		r.items = append(r.items, item)
@@ -311,7 +322,7 @@ func (r *run) end(ctx context.Context, d *db.DB, sub *models.Subscription, e sub
 	if !preview.Applies {
 		return nil
 	}
-	item := r.item(billing.ForecastEnd, kind, reason, dueAt(sub), sub)
+	item := r.item(billing.ForecastEnd, kind, reason, r.dueAt(sub), sub)
 	item.Blockers = blockers
 	r.items = append(r.items, item)
 	for _, effect := range preview.Effects {
@@ -340,15 +351,12 @@ func (r *run) messages(ctx context.Context, sub *models.Subscription, notices []
 		item := r.item(billing.ForecastMessage, string(n.EventType), "a message to the customer", r.at, sub)
 		item.Blockers = blockers
 		if r.f.Messages != nil {
-			status, code, err := r.f.Messages.Fate(ctx, r.mid, n.CustomerID, string(n.EventType), n.Data)
+			skip, err := r.f.Messages.Fate(ctx, r.mid, n.CustomerID, string(n.EventType), n.Data)
 			if err != nil {
 				return err
 			}
-			if status != "" {
-				why := "not sent: " + string(status)
-				if code != "" {
-					why += " (" + code + ")"
-				}
+			if skip != "" {
+				why := "not sent: " + skip
 				item.Held = &why
 			}
 		}
@@ -376,8 +384,8 @@ func (r *run) overdue(ctx context.Context) error {
 	})
 }
 
-// usage is the usage pass's due collections: open usage invoices it would
-// charge.
+// usage is the usage pass's due collections: open usage invoices, and
+// merchant invoices charged automatically, it would charge.
 func (r *run) usage(ctx context.Context) error {
 	if r.f.Money == nil {
 		return nil
@@ -400,7 +408,11 @@ func (r *run) usage(ctx context.Context) error {
 				}
 				customer := billing.CustomerID(row.CustomerID)
 				currency, amount := catalog.Currency(quote.Currency), quote.Amount
-				item := billing.ForecastItem{Category: billing.ForecastCharge, Kind: "usage_collection", Reason: "scheduled collection of usage invoice " + billing.InvoiceID(row.ID).String(),
+				kind, reason := "usage_collection", "scheduled collection of usage invoice "
+				if row.Origin == string(billing.InvoiceOriginMerchant) {
+					kind, reason = "invoice_collection", "scheduled collection of invoice "
+				}
+				item := billing.ForecastItem{Category: billing.ForecastCharge, Kind: kind, Reason: reason + billing.InvoiceID(row.ID).String(),
 					At: row.NextCollectionAttemptAt.UTC(), CustomerID: &customer, Amount: &amount, Currency: &currency, Blockers: r.usageBlockers()}
 				if quote.Waits != "" {
 					item.Held = &quote.Waits
@@ -517,7 +529,7 @@ func (r *run) change(sub *models.Subscription, at time.Time, kind, reason string
 
 // held is an item the pass would leave as it is, and why.
 func (r *run) held(category billing.ForecastCategory, kind string, sub *models.Subscription, why string) {
-	item := r.item(category, kind, why, dueAt(sub), sub)
+	item := r.item(category, kind, why, r.dueAt(sub), sub)
 	item.Held = &why
 	r.items = append(r.items, item)
 }
@@ -558,20 +570,20 @@ func (r *run) method(ctx context.Context, d *db.DB, id uuid.UUID) *billing.Forec
 // category now: readonly observes only; limited queues charges parked and
 // holds ends; held rebills select no charge; disarmed actions hold ends.
 func (r *run) passBlockers(category billing.ForecastCategory) []billing.PendingActionBlocker {
-	var causes []blocks.Cause
+	var held []string
 	switch p := r.current.Posture(); {
 	case p.ReadOnly():
-		causes = append(causes, blocks.MerchantReadonly)
+		held = append(held, incidents.ControlReadonly)
 	case p.Limited() && category != billing.ForecastChange:
-		causes = append(causes, blocks.MerchantLimited)
+		held = append(held, incidents.ControlLimited)
 	}
 	if category == billing.ForecastCharge && r.current.RebillsHeld {
-		causes = append(causes, blocks.MerchantRebills)
+		held = append(held, incidents.ControlRebills)
 	}
 	if category == billing.ForecastEnd && !r.current.DestructiveArmed {
-		causes = append(causes, blocks.MerchantDestructive)
+		held = append(held, incidents.ControlDisarmed)
 	}
-	return blockersOf(causes)
+	return blockersOf(held)
 }
 
 // systemWriteBlockers are the controls that hold a system operation of
@@ -597,8 +609,11 @@ func (r *run) usageBlockers() []billing.PendingActionBlocker {
 }
 
 // dueAt is when the pass found sub due.
-func dueAt(sub *models.Subscription) time.Time {
-	return subscriptions.DueDunningCursorOf(sub).DueAt
+func (r *run) dueAt(sub *models.Subscription) time.Time {
+	if at, ok := r.dues[sub.ID]; ok {
+		return at
+	}
+	return subscriptions.DueInstant(sub, collection.Case{}, false)
 }
 
 func endKind(e subscriptions.DueEnd) (kind, reason string) {
@@ -607,6 +622,8 @@ func endKind(e subscriptions.DueEnd) (kind, reason string) {
 		return "awaiting_method_expired", "its wait for a new card outlived its dunning window"
 	case subscriptions.EndAdviceDeferred:
 		return "issuer_deferred", "the issuer deferred every retry past its next renewal"
+	case subscriptions.EndPolicySpent:
+		return "policy_spent", "the merchant's current dunning policy allows no more retries"
 	}
 	return "held_outcome", "its held terminal outcome applies once destructive actions are armed"
 }

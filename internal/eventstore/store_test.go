@@ -3,6 +3,7 @@ package eventstore
 import (
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +16,7 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) != 6 || migrations[0].Name != "0001_usage.sql" || migrations[1].Name != "0002_usage_intake.sql" ||
-		migrations[2].Name != "0003_usage_history_hours.sql" || migrations[3].Name != "0004_usage_history_order.sql" ||
-		migrations[4].Version != 5 || migrations[4].Name != "0005_usage_history_quarter_hours.sql" ||
-		migrations[5].Version != 6 || migrations[5].Name != "0006_drop_usage_quantities.sql" {
+	if len(migrations) != 1 || migrations[0].Version != 1 || migrations[0].Name != "0001_usage.sql" {
 		t.Fatalf("migrations = %+v", migrations)
 	}
 	s := &Store{database: "critical_x"}
@@ -35,10 +33,18 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 			fields := strings.Fields(stmt)
 			if len(fields) > 5 && fields[0] == "CREATE" && fields[1] == "TABLE" {
 				created[fields[5]] = true
+				// Every table intake writes keeps the token window Open asks.
+				if strings.Contains(stmt, "MergeTree") {
+					for _, w := range dedupWindows {
+						if m := w.set.FindStringSubmatch(stmt); m == nil || m[1] != strconv.FormatUint(w.least, 10) {
+							t.Errorf("%s does not set %s = %d", fields[5], w.name, w.least)
+						}
+					}
+				}
 			}
 		}
 	}
-	for _, name := range []string{"{database}.usage_intake", "{database}.usage_events", "{database}.limit_usage", "{database}.usage_history"} {
+	for _, name := range []string{"{database}.usage_intake", "{database}.usage_events", "{database}.usage_periods", "{database}.limit_usage", "{database}.usage_history"} {
 		if !created[name] {
 			t.Errorf("no CREATE TABLE %s in %v", name, created)
 		}

@@ -1,5 +1,5 @@
 # Release build, run by .github/workflows/release.yaml on a v* tag. The binary
-# is the server module's (server/), released with the root (scripts/release).
+# is the server module's (server/), released with the root (tools/release).
 # Dry run: goreleaser release --snapshot --clean --skip=publish,sign
 version: 2
 
@@ -14,7 +14,7 @@ git:
 before:
   hooks:
     # Both applications and the npm package use the same freshly built SDK.
-    - bash scripts/build-release-assets.sh {{ .Version }} build/billing-ui
+    - go -C tools run ./web release {{ .Version }} build/billing-ui
 
 builds:
   - id: openrails
@@ -32,7 +32,7 @@ builds:
       - -trimpath
     hooks:
       post:
-        - cmd: python3 scripts/smoke-native-assets.py --binary "{{ .Path }}" --target "{{ .Target }}" --report test-results/native-assets/report.json
+        - cmd: go -C tools run ./web smoke -binary "{{ .Path }}" -target "{{ .Target }}" -report test-results/native-assets/report.json
           dir: .
           output: true
     ldflags:
@@ -61,6 +61,7 @@ release:
   prerelease: auto
   extra_files:
     - glob: build/billing-ui/openrails-billing-ui-{{ .Version }}.tgz
+    - glob: build/billing-ui/openrails-pay-{{ .Version }}.tar.gz
   footer: |
     **CLI:** the `openrails` archives below, or the Docker image
     **Docker:** `docker.io/openrails/openrails:{{ .Tag }}` · `ghcr.io/open-rails/openrails:{{ .Tag }}`

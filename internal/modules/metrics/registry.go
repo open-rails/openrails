@@ -9,9 +9,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 )
 
@@ -43,7 +43,7 @@ type Group = billing.MetricsGroup
 
 const (
 	GroupBusiness Group = "business" // the health overview and reports
-	GroupOps      Group = "ops"      // operator signals: the ops view and findings
+	GroupOps      Group = "ops"      // operator signals: the ops view and incidents
 )
 
 // Direction is which way a change is good news.
@@ -75,8 +75,8 @@ const (
 	FamWebhookDaily   Family = "webhook_daily"   // flow over webhook_health_daily counter buckets
 	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
-	FamRebillCycles   Family = "rebill_cycles"   // cohort over rebill_cycles (due_at: the period that came due)
-	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
+	FamRebillCycles   Family = "rebill_cycles"   // cohort over renewals (due_at: the period that came due)
+	FamIncidents      Family = "incidents"       // snapshot over incidents: open at t
 	FamCheckouts      Family = "checkouts"       // flow over checkouts: purchases frozen for a customer (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
 	FamDisputes       Family = "disputes"        // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
@@ -283,14 +283,14 @@ var Dimensions = []Dimension{
 	{Name: "customer", Description: "the customer id (usage measures)", Parse: typedDimValue(func(s string) (fmt.Stringer, error) { return billing.ParseCustomerID(s) })},
 	{Name: "invoker", Description: "the invoker that fired a usage event (usage measures; read from raw usage events, kept 90 days, so the range must start within them)"},
 	{Name: "checkout_outcome", Description: "how a customer's checkout ended, dated at their first attempt: paid_first_try | paid_after_failure (an approval within 7 days of the first failure) | lost (none within 7 days: they gave up) | pending (failed under 7 days ago, nothing approved yet)", Values: checkoutOutcomes},
-	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open | unobserved; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
+	{Name: "outcome", Description: "how a funnel's row ended; its values depend on the measure (dim_values): attempts approved | declined (the issuer said no) | refused (the merchant or its gateway refused it first) | error (it did not complete); purchases approved | recovered | failed | open; rebills approved | recovered | lost | open; checkouts and checkout_customers paid | abandoned | open; usage succeeded | failed; disputes open | won | lost | closed | unreported; fraud_warnings pending | recorded | refunded | nothing_to_refund | disputed"},
 	// Checkouts: from a checkout's creation to its payment, and who paid.
 	{Name: "step", Description: "how far a checkout got as of the range end: created | opened (its payment form loaded) | submitted (its customer asked to pay) | paid", Values: checkoutSteps},
 	{Name: "surface", Description: "where a checkout was paid: direct (the merchant's page, billing-ui or its own) | pay_url (the hosted payment page) | embedded (the payment page framed on the merchant's site)", Values: []string{"direct", "pay_url", "embedded"}},
 	{Name: "origin", Description: "who started a checkout: customer | merchant", Values: []string{"customer", "merchant"}},
 	{Name: "purchase_number", Description: "which paid purchase a checkout is for its customer: 1 (their first) | 2 | 3 | 4 | 5+", Values: []string{"1", "2", "3", "4", "5+"}},
 	{Name: "country", Description: "the customer's ISO 3166-1 alpha-2 country: the billing address's, else the card's, else the IP's a Cloudflare proxy reported; empty when none. On cash, the country of the checkout that bought the subscription"},
-	{Name: "country_source", Description: "which evidence gave country: billing_address | card | ip (empty when none)", Values: []string{"", "billing_address", "card", "ip"}},
+	{Name: "country_source", Description: "which evidence gave country: billing_address | ip (empty when none)", Values: []string{"", "billing_address", "ip"}},
 	{Name: "language", Description: "the customer's preferred language as its ISO 639 subtag (en, pt), empty when none"},
 	{Name: "attribution_source", Description: "where the merchant says the checkout came from (utm_source), empty when none"},
 	{Name: "attribution_medium", Description: "the merchant's attribution medium (utm_medium), empty when none"},
@@ -332,11 +332,11 @@ var Dimensions = []Dimension{
 	{Name: "recovered_by", Description: "what collected a cycle whose first outcome failed: dunning_retry | customer_retry | updated_card | late_provider_charge (empty otherwise)", Values: []string{"", "dunning_retry", "customer_retry", "updated_card", "late_provider_charge"}},
 	{Name: "recovery_attempt", Description: "the attempt that collected a failed cycle, counting the first: 1 (a missed cycle's first attempt) | 2 | 3 | 4 | 5+ (empty otherwise)", Values: []string{"", "1", "2", "3", "4", "5+"}},
 	{Name: "days_to_recover", Description: "whole days from a cycle's first failure to its collection (empty otherwise)"},
-	// Findings: problems OpenRails found.
-	{Name: "finding_type", Description: "finding type, e.g. life.provider_intent.stuck or pull.subscription.mismatch"},
-	{Name: "finding_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
-	{Name: "severity", Description: "finding severity", Values: []string{"critical", "high", "medium", "low"}},
-	{Name: "finding_status", Description: "requires_review (needs a person; the console's bell counts these) | reconcile_required (OpenRails is repairing it)", Values: []string{"requires_review", "reconcile_required"}},
+	// Incidents: problems OpenRails found.
+	{Name: "incident_type", Description: "incident type, e.g. operation.unsettled or pull.subscription.mismatch"},
+	{Name: "incident_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
+	{Name: "severity", Description: "incident severity", Values: []string{"critical", "high", "medium", "low"}},
+	{Name: "needs_person", Description: "true (a person is told) | false (OpenRails is repairing it)", Values: []string{"true", "false"}},
 	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk (dunning, delinquent, or a card expiring before the renewal) | leaving (a decided cancel) | unknown (a subscription its provider has not confirmed) | new (a subscription's first period, first or returning) | stable (a later period) | no_subscription (grants, comps and one-off purchases)", Values: MemberStates},
 	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only; on at_risk_recovery_rate, the reason the case entered with", Values: riskReasonValues()},
 }
@@ -367,10 +367,9 @@ var (
 // checkoutFacts projects a checkout's recorded reporting dimensions.
 func checkoutFacts(o string) map[string]string {
 	return map[string]string{
-		"customer_type": `COALESCE(` + o + `.customer_type, '')`,
-		"country":       `COALESCE(` + o + `.billing_country, ` + o + `.card_country, ` + o + `.ip_country, '')`,
-		"country_source": `CASE WHEN ` + o + `.billing_country IS NOT NULL THEN 'billing_address' WHEN ` + o + `.card_country IS NOT NULL THEN 'card'
-			WHEN ` + o + `.ip_country IS NOT NULL THEN 'ip' ELSE '' END`,
+		"customer_type":         `COALESCE(` + o + `.customer_type, '')`,
+		"country":               `COALESCE(` + o + `.billing_country, ` + o + `.ip_country, '')`,
+		"country_source":        `CASE WHEN ` + o + `.billing_country IS NOT NULL THEN 'billing_address' WHEN ` + o + `.ip_country IS NOT NULL THEN 'ip' ELSE '' END`,
 		"language":              `COALESCE(split_part(` + o + `.language, '-', 1), '')`,
 		"attribution_source":    `COALESCE(` + o + `.attribution_source, '')`,
 		"attribution_medium":    `COALESCE(` + o + `.attribution_medium, '')`,
@@ -386,7 +385,7 @@ const checkoutRows = `(
 	SELECT id, merchant_id, customer_id, origin, currency, total, created_at, completed_at,
 		expired_at, CASE WHEN payment_status <> 'processing' THEN expires_at END AS expires_at,
 		opened_at, submitted_at, embedded, pay_url_secret_hash, purchase_number, customer_type, billing_country,
-		card_country, ip_country, language, attribution_source, attribution_medium, attribution_campaign,
+		ip_country, language, attribution_source, attribution_medium, attribution_campaign,
 		attribution_referrer, attribution_affiliate, invoice_id, status = 'complete' AS paid
 	FROM billing.checkout_sessions
 ) o`
@@ -754,7 +753,7 @@ var families = map[Family]familySpec{
 		Kind:      "flow",
 		From:      networkFacts("nap"),
 		TimeExpr:  `(((nap.at AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`,
-		BaseWhere: `nap.at >= @from - interval '32 days' AND nap.at < @to`,
+		BaseWhere: `nap.at >= @from - interval '768 hours' AND nap.at < @to`,
 		Calendar:  true,
 		DimExprs: map[string]string{
 			"rail": `nap.rail`,
@@ -973,19 +972,19 @@ var families = map[Family]familySpec{
 			"days_to_recover": `CASE WHEN NOT cy.first_failed OR cy.won_at IS NULL THEN ''
 				ELSE floor(EXTRACT(EPOCH FROM cy.won_at - COALESCE(cy.missed_at, cy.first_at)) / 86400)::bigint::text END`,
 		},
-		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open", "unobserved"}, "network_transaction_id": {"", "sent", "missing", "none"}},
+		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open"}, "network_transaction_id": {"", "sent", "missing", "none"}},
 	},
-	FamFindings: {
+	FamIncidents: {
 		Kind: "snapshot",
-		From: `billing.operator_findings f`,
-		// Open at t: seen by t and unresolved then. A finding that reopened
+		From: `billing.incidents f`,
+		// Open at t: seen by t and unresolved then. An incident that reopened
 		// counts from its first sighting.
 		BaseWhere: `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`,
 		DimExprs: map[string]string{
-			"finding_type":   `f.finding_type`,
-			"finding_group":  findingGroup,
+			"incident_type":  `f.type`,
+			"incident_group": incidentGroup,
 			"severity":       `f.severity`,
-			"finding_status": `CASE WHEN f.resolved_at IS NULL AND f.requires_review OR f.resolved_at IS NOT NULL AND f.resolution <> 'enforced' THEN 'requires_review' ELSE 'reconcile_required' END`,
+			"needs_person":   `CASE WHEN f.needs_person THEN 'true' ELSE 'false' END`,
 		},
 	},
 }
@@ -999,24 +998,42 @@ const (
 	SolanaRenewalDeadline = solanasubs.PullMargin + EngineRenewalDeadline
 )
 
-// rebillCycles are the recorded cycles and the engine renewals missed as of
-// @to (a cycle row exists only once attempted).
-var rebillCycles = fmt.Sprintf(`(SELECT c.merchant_id, c.id, c.subscription_id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason
-		FROM billing.rebill_cycles c
+// rebillCycles are the renewals: each subscription's attempted or missed
+// dues, and the engine renewals missed as of @to (nothing attempted them). A
+// renewal's currency is its first attempt's stated one, else its provider
+// terms' in force at its due, else its price's.
+var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALESCE(f.psp_id, s.psp_id) AS psp_id, COALESCE(f.rail, s.rail) AS rail,
+		COALESCE(f.owner, s.collection_policy) AS owner, d.due_at, COALESCE(t.currency, v.from_currency, s.terms_currency, pr.currency) AS currency,
+		m.occurred_at AS missed_at, m.decision AS miss_reason
+		FROM (SELECT a.merchant_id, a.subscription_id, a.renewal_due_at AS due_at FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL
+			UNION SELECT c.merchant_id, c.subscription_id, c.from_current_period_ends_at FROM billing.subscription_changes c WHERE c.kind = 'renewal_missed') d
+		JOIN billing.subscriptions s ON s.merchant_id = d.merchant_id AND s.id = d.subscription_id
+		LEFT JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
+		LEFT JOIN LATERAL (SELECT a.psp_id, a.rail, a.owner FROM billing.payment_attempts a
+			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at
+			ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
+		LEFT JOIN LATERAL (SELECT a.currency FROM billing.payment_attempts a
+			WHERE a.merchant_id = d.merchant_id AND a.subscription_id = d.subscription_id AND a.renewal_due_at = d.due_at AND a.currency IS NOT NULL
+			ORDER BY a.attempted_at, a.id LIMIT 1) t ON true
+		LEFT JOIN LATERAL (SELECT c.from_currency FROM billing.subscription_changes c
+			WHERE c.merchant_id = d.merchant_id AND c.subscription_id = d.subscription_id AND c.kind = 'terms' AND c.to_due_at > d.due_at
+			ORDER BY c.to_due_at, c.id LIMIT 1) v ON true
+		LEFT JOIN billing.subscription_changes m ON m.merchant_id = d.merchant_id AND m.subscription_id = d.subscription_id
+			AND m.kind = 'renewal_missed' AND m.from_current_period_ends_at = d.due_at
 	UNION ALL
-	SELECT s.merchant_id, md5('renewal:' || s.id::text || ':' || extract(epoch FROM s.current_period_ends_at)::text)::uuid, s.id, s.psp_id, s.rail,
+	SELECT s.merchant_id, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
 		CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-			WHEN EXISTS (SELECT 1 FROM billing.operator_finding_records fs
-				WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
-				AND fs.cleared_at IS NULL) THEN 'refused'
+			WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
+				WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
+				AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
 			ELSE 'not_attempted' END::text
 		FROM billing.subscriptions s
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
 		WHERE s.collection_policy = 'engine' AND s.status IN ('active', 'awaiting_method') AND s.deleted_at IS NULL
 		AND s.current_period_ends_at + %[1]s <= @to
-		AND NOT EXISTS (SELECT 1 FROM billing.rebill_cycles c
-			WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.due_at = s.current_period_ends_at)
+		AND NOT EXISTS (SELECT 1 FROM billing.payment_attempts a
+			WHERE a.merchant_id = s.merchant_id AND a.subscription_id = s.id AND a.renewal_due_at = s.current_period_ends_at)
 		AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
 			WHERE i.merchant_id = s.merchant_id AND i.subscription_id = s.id
 			AND i.intent_type IN ('subscription_collection', 'solana_pull')
@@ -1024,22 +1041,20 @@ var rebillCycles = fmt.Sprintf(`(SELECT c.merchant_id, c.id, c.subscription_id, 
 	fmt.Sprintf("CASE WHEN s.rail = 'solana' THEN interval '%d seconds' ELSE interval '%d seconds' END",
 		int(SolanaRenewalDeadline.Seconds()), int(EngineRenewalDeadline.Seconds())))
 
-// Each rebill cycle with its first attempt, the attempt that collected it and
+// Each renewal with its first attempt, the attempt that collected it and
 // when it closes: collected, the subscription canceled, or 15 days past due
-// (the dunning window is at most 14). A cycle is observed once an attempt or
-// a miss is recorded for it; an engine renewal always is (its miss is
-// OpenRails' own). ListRenewals derives the same facts. A cycle due after its
-// stale PSP's known-through is left out: nobody could see it.
-var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
+// (the dunning window is at most 14). ListRenewals derives the same facts. A
+// renewal due after its stale PSP's known-through is left out: nobody could
+// see it.
+var rebillCyclesFrom = `(SELECT c.merchant_id, c.subscription_id, c.psp_id, c.rail, c.owner, c.due_at, c.currency, c.missed_at, c.miss_reason,
 		f.outcome AS first_attempt_outcome, f.decline_cause AS first_cause, f.reason AS first_reason, f.attempted_at AS first_at,
 		f.card_brand AS first_card_brand, f.card_bin AS first_card_bin, f.token_type AS first_token_type, f.transaction_link AS first_transaction_link,
 		w.attempted_at AS won_at, w.ordinal AS won_ordinal,
 		(c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) AS first_failed,
-		(c.owner = 'engine' OR c.missed_at IS NOT NULL OR f.outcome IS NOT NULL) AS observed,
 		CASE WHEN c.missed_at IS NOT NULL THEN 'missed'
 			WHEN f.outcome IS NULL THEN 'pending'
 			ELSE f.outcome END AS first_outcome,
-		LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '15 days') AS closed_at,
+		LEAST(w.attempted_at, CASE WHEN s.canceled_at IS NOT NULL THEN GREATEST(s.canceled_at, c.due_at) END, c.due_at + interval '360 hours') AS closed_at,
 		CASE WHEN w.id IS NULL OR NOT (c.missed_at IS NOT NULL OR COALESCE(f.outcome <> 'approved', false)) THEN ''
 			WHEN w.source = 'provider_schedule' THEN 'late_provider_charge'
 			WHEN EXISTS (SELECT 1 FROM billing.payment_methods u
@@ -1051,28 +1066,27 @@ var rebillCyclesFrom = `(SELECT c.merchant_id, c.id, c.psp_id, c.rail, c.owner, 
 	FROM ` + rebillCycles + ` c
 	LEFT JOIN LATERAL (SELECT a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin, a.token_type,
 			` + networkTransactionID("a") + ` AS transaction_link FROM ` + cycleAttempts + ` a
-		WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
+		WHERE a.merchant_id = c.merchant_id AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at ORDER BY a.attempted_at, a.id LIMIT 1) f ON true
 	LEFT JOIN LATERAL (SELECT a.id, a.kind, a.source, a.attempted_at, a.payment_method_id,
 			(SELECT count(*) FROM ` + cycleAttempts + ` b
-				WHERE b.merchant_id = c.merchant_id AND b.cycle_id = c.id AND (b.attempted_at, b.id) <= (a.attempted_at, a.id)) AS ordinal
+				WHERE b.merchant_id = c.merchant_id AND b.subscription_id = c.subscription_id AND b.renewal_due_at = c.due_at
+				AND (b.attempted_at, b.id) <= (a.attempted_at, a.id)) AS ordinal
 		FROM ` + cycleAttempts + ` a
-		WHERE a.merchant_id = c.merchant_id AND a.cycle_id = c.id AND a.outcome = 'approved'
+		WHERE a.merchant_id = c.merchant_id AND a.subscription_id = c.subscription_id AND a.renewal_due_at = c.due_at AND a.outcome = 'approved'
 		ORDER BY a.attempted_at, a.id LIMIT 1) w ON true
 	LEFT JOIN billing.subscriptions s ON s.merchant_id = c.merchant_id AND s.id = c.subscription_id AND s.deleted_at IS NULL
 	WHERE NOT ` + pastKnownThrough("c.merchant_id", "c.psp_id", "c.due_at") + `) cy`
 
-// cycleAttempts are each cycle's attempts, those its PSP answered.
-const cycleAttempts = `(SELECT a.merchant_id, a.cycle_id, a.id, a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
+// cycleAttempts are each renewal's attempts, those its PSP answered.
+const cycleAttempts = `(SELECT a.merchant_id, a.subscription_id, a.renewal_due_at, a.id, a.outcome, a.decline_cause, a.reason, a.attempted_at, a.card_brand, a.card_bin,
 		a.token_type, a.kind, a.source, a.payment_method_id, a.mandate_id, a.sent_initial_transaction_id, a.rail
-	FROM billing.payment_attempts a WHERE a.cycle_id IS NOT NULL)`
+	FROM billing.payment_attempts a WHERE a.renewal_due_at IS NOT NULL)`
 
-// rebillOutcome is a cycle as of the range end: approved when its first try
-// collected it, recovered when a later one did, unobserved when its provider
-// collects it and nothing records how it ended, lost when it closed
+// rebillOutcome is a renewal as of the range end: approved when its first
+// try collected it, recovered when a later one did, lost when it closed
 // uncollected, open otherwise.
 const rebillOutcome = `CASE WHEN cy.won_at <= @to AND NOT cy.first_failed THEN 'approved'
 	WHEN cy.won_at <= @to THEN 'recovered'
-	WHEN NOT cy.observed THEN 'unobserved'
 	WHEN cy.closed_at <= @to THEN 'lost'
 	ELSE 'open' END`
 
@@ -1100,10 +1114,10 @@ const purchaseOutcome = `CASE WHEN ck.approved AND NOT ck.had_failure THEN 'appr
 	WHEN ck.last_at < @to - interval '1 hour' THEN 'failed'
 	ELSE 'open' END`
 
-// findingGroup sorts open findings into what they mean for the merchant.
-var findingGroup = `CASE WHEN f.finding_type IN (` + quoted(reconcile.OrphanedFindingTypes) + `) THEN 'orphaned'
-	WHEN f.finding_type IN (` + quoted(reconcile.FreeloaderFindingTypes) + `) THEN 'freeloader'
-	WHEN f.finding_type IN (` + quoted(reconcile.DuplicateCoverageFindingTypes) + `) THEN 'duplicate_coverage'
+// incidentGroup sorts open incidents into what they mean for the merchant.
+var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMissing}) + `) THEN 'orphaned'
+	WHEN f.type IN (` + quoted([]string{incidents.AccessUnjustified}) + `) THEN 'freeloader'
+	WHEN f.type IN (` + quoted([]string{incidents.BillingDuplicate, incidents.PullSubscriptionDuplicate}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
 
 func quoted(values []string) string {
@@ -1159,25 +1173,17 @@ const decidedBefore = `COALESCE(ev.decided_at < w.starts_at, false)`
 // price's cycle as mrrhistory.PriceCycle reads it, d.k counting them from 0,
 // each with the scheduled change, or the price migration's move, in force at
 // it.
-const renewalsFrom = `billing.subscriptions s
+var renewalsFrom = `billing.subscriptions s
 		JOIN mrr_now sm ON sm.subscription_id = s.id
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
-		CROSS JOIN LATERAL (
-			SELECT COALESCE(NULLIF(mo.n, 0), CASE ho.n WHEN 720 THEN 1 WHEN 2160 THEN 3 WHEN 4320 THEN 6 WHEN 8760 THEN 12 END) AS months, ho.n AS hours
-			FROM (SELECT CASE WHEN pr.provider_snapshot ? 'provider_billing_interval_months'
-			        THEN substring(pr.provider_snapshot->>'provider_billing_interval_months' FROM '^[0-9]{1,4}$')::integer
-			        ELSE pr.billing_interval_months END AS n) mo,
-			     (SELECT CASE WHEN pr.provider_snapshot ? 'provider_billing_interval_hours'
-			        THEN substring(pr.provider_snapshot->>'provider_billing_interval_hours' FROM '^[0-9]{1,9}$')::integer
-			        ELSE pr.billing_interval_hours END AS n) ho) cy
+		CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("pr") + ` cy
 		CROSS JOIN LATERAL generate_series(0, CASE
 			WHEN cy.months > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.months * 2419200))::integer
 			WHEN cy.hours > 0 THEN floor(EXTRACT(EPOCH FROM @to - s.current_period_ends_at) / (cy.hours * 3600))::integer
 			ELSE 0 END) AS g(k)
-		CROSS JOIN LATERAL (SELECT g.k, s.current_period_ends_at + CASE WHEN cy.months > 0 THEN make_interval(months => cy.months * g.k)
-			ELSE make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
-		LEFT JOIN billing.scheduled_changes sc ON sc.merchant_id = s.merchant_id AND sc.subscription_id = s.id
-			AND sc.status = 'scheduled' AND sc.effective_at <= d.due_at
+		CROSS JOIN LATERAL (SELECT g.k, CASE WHEN cy.months > 0 THEN ((s.current_period_ends_at AT TIME ZONE 'UTC') + make_interval(months => cy.months * g.k)) AT TIME ZONE 'UTC'
+			ELSE s.current_period_ends_at + make_interval(hours => COALESCE(cy.hours, 0) * g.k) END AS due_at) d
+		LEFT JOIN LATERAL (SELECT s.pending_price_id AS price_id, s.pending_quantity AS quantity WHERE s.pending_effective_at <= d.due_at) sc ON true
 		LEFT JOIN LATERAL ` + mrrhistory.MigrationMoveOfS + ` mv ON mv.effective_at <= d.due_at
 		LEFT JOIN billing.prices np ON np.merchant_id = s.merchant_id AND np.id = COALESCE(sc.price_id, mv.price_id)`
 
@@ -1347,7 +1353,7 @@ var declared = []Measure{
 		Dims:        []string{"currency", "rail", "psp", "network", "outcome"}},
 	// --- subscriptions ------------------------------------------------------------
 	{Name: "mrr", Class: ClassSnapshot, Family: FamMRR, Money: true, Unit: UnitMoney, Direction: UpIsGood, Change: "net_new_mrr",
-		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (trials count none, a cancel at period end until its end), from the MRR movements; by product_id, each product's",
+		Description: "monthly recurring revenue at t: each subscription's price normalised to a month times its seats (a cancel at period end until its end), from the MRR movements; by product_id, each product's",
 		Formula:     "SUM(MRR movements before t); by product, SUM(its movement lines before t)",
 		Expr:        `m.delta`, ByLine: `l.delta`,
 		Dims: []string{"currency", "product_id", "product_group"}},
@@ -1430,7 +1436,7 @@ var declared = []Measure{
 		Dims:        []string{"currency", "product_id", "product_group"}},
 	{Name: "expected_rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood, Prior: true,
 		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals, unobserved ones left out) over renewals due in the three months before the range, each as of the window's end; null when none of them was observed, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
+		Description: "the share of renewals expected_renewal_revenue assumes are paid: rebill_rate (collected after retries / closed renewals) over renewals due in the three months before the range, each as of the window's end; null when none of them closed, and the forecast then reads expected_involuntary_rate; the result's column names those months (period)",
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost), due in the three months before the range",
 		Dims:        []string{"currency", "rail", "psp", "owner", "product_id", "product_group"}},
 	{Name: "expected_renewal_revenue", Class: ClassAdditive, Family: FamForecast, Money: true, Unit: UnitMoney, Direction: UpIsGood,
@@ -1615,7 +1621,7 @@ var declared = []Measure{
 		Formula:     "COUNT(card attempts, card testing left out)",
 		Agg:         count("NOT x.tester")},
 	{Name: "rebills", Class: ClassAdditive, Family: FamRebillCycles, Unit: "count", Direction: Neutral,
-		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected after a failed or missed try), open (in dunning), unobserved (its provider collects it and no attempt or miss is recorded: no rate counts it)",
+		Description: "rebill cycles by the period that came due, attempted or missed; by outcome as of the range end: approved (the first try collected), recovered (collected after a failed or missed first try), lost (closed uncollected after a failed or missed try), open (in dunning)",
 		Formula:     "COUNT(rebill cycles)",
 		Agg:         count(""),
 		Dims:        with(cycleDims, "outcome")},
@@ -1625,7 +1631,7 @@ var declared = []Measure{
 		Formula:     "rebills(first_outcome approved) / rebills(first_outcome approved, declined, refused, error)"},
 	{Name: "rebill_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "rebills", NumSlice: Slice{"outcome": {"approved", "recovered"}}, Den: "rebills", DenSlice: Slice{"outcome": {"approved", "recovered", "lost"}},
-		Description: "collected / closed rebill cycles: the share of renewals that came due and were paid; unobserved renewals are left out",
+		Description: "collected / closed rebill cycles: the share of renewals that came due and were paid",
 		Formula:     "rebills(approved, recovered) / rebills(approved, recovered, lost)"},
 	{Name: "dunning_recovery_rate", Class: ClassRatio, Unit: "ratio", Direction: UpIsGood,
 		Num: "rebills", NumSlice: Slice{"outcome": {"recovered"}},
@@ -1686,11 +1692,11 @@ var declared = []Measure{
 		Formula:     "COUNT(customers with balance / (7d burn / 7) <= 7 days)",
 		Dims:        []string{}},
 	// --- ops: operator signals, off the business overview ------------------------------
-	{Name: "open_findings", Class: ClassSnapshot, Family: FamFindings, Unit: "count", Group: GroupOps, Direction: DownIsGood,
-		Description: "findings open at t: problems OpenRails found that need a person or that it is repairing (finding_status), by finding_group: orphaned (payment without access; nonzero after a full sweep means the billing state machine is failing), freeloader (access without payment), duplicate_coverage, other",
-		Formula:     "COUNT(findings open at t)",
+	{Name: "open_incidents", Class: ClassSnapshot, Family: FamIncidents, Unit: "count", Group: GroupOps, Direction: DownIsGood,
+		Description: "incidents open at t: problems OpenRails found that need a person or that it is repairing (needs_person), by incident_group: orphaned (payment without access; nonzero after a full sweep means the billing state machine is failing), freeloader (access without payment), duplicate_coverage, other",
+		Formula:     "COUNT(incidents open at t)",
 		Expr:        `COUNT(f.id)`,
-		Dims:        []string{"finding_type", "finding_group", "severity", "finding_status"}},
+		Dims:        []string{"incident_type", "incident_group", "severity", "needs_person"}},
 	{Name: "verification_pressure", Class: ClassSnapshot, Family: FamSubsSnapshot, Unit: "count", Group: GroupOps, Direction: DownIsGood,
 		Description: "subscriptions awaiting provider verification past their paid-through date at t; its age trending up means verification (pull, probe, converge) is down",
 		Formula:     "COUNT(unverified subscriptions past paid-through at t)",
@@ -1731,10 +1737,10 @@ var declared = []Measure{
 		Dims:        []string{"entitlement", "product_id"}},
 }
 
-// Deferred names the measures later phases build (MRR movements, retention,
-// trials); naming one is refused as planned.
+// Deferred names the measures later phases build; naming one is refused as
+// planned.
 var Deferred = []string{
-	"trials", "trial_conversion_rate", "revenue_nrr",
+	"revenue_nrr",
 }
 
 // Caveats are documented limitations surfaced verbatim in /schema.
@@ -1746,7 +1752,7 @@ var Caveats = []string{
 	"MRR measures read the MRR movements as of the query, cached for 60 seconds: a cancellation at period end is a movement dated at its end, counted once it passes; netted per customer and currency per transaction. At-risk MRR now reads state; its past reads cases of the subscriptions' own status, so card_expiring and delinquent have no history",
 	"a level's series (a snapshot: mrr, members, balance, at-risk MRR) reads each bucket as it ends, the range's end for the last and never after the query's instant, so its last point is its figure; without a time grouping it reads the range's end. A rate's opening base reads each bucket's start",
 	"token_type exists from its instrumentation onward: NULL/legacy rows read 'unknown' and are excluded from token_type-filtered analyses; kind on payments exists from instrumentation onward; older and imported rows read 'unknown'. Declines are measured on attempts, not payments: Stripe- and CCBill-owned renewals are recorded as their providers report them",
-	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost, unless its provider collects it and nothing records an attempt or a miss: then it is unobserved, in no rate",
+	"attempts, purchases and rebill cycles begin at their instrumentation: earlier history lives in payments and the provider. Purchases and cycles are dated by their first attempt and due date; their outcome is as of the range end: a purchase quiet for an hour has failed, a cycle past its 15-day dunning window is lost. A renewal its provider collects is a cycle once an attempt or a miss records it",
 	"time buckets zero-fill: a bucket present with zeros means genuinely zero activity, not missing data",
 	"checkouts and sales count checkouts from their instrumentation (a purchase number set), dated by creation and payment; a zero-total checkout is a sale but not a checkout. Step and outcome are as of the range end; a checkout past its expiry is abandoned. Unpaid checkouts that never reached a payment attempt are kept 397 days, so checkout measures reach back 13 months. Attribution is the merchant's, unverified; country and language are the customer's, never their address",
 }

@@ -10,6 +10,15 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 )
 
+// PreviewPriceMigration is what CreatePriceMigration would do, writing
+// nothing.
+func (s *Service) PreviewPriceMigration(ctx context.Context, p billing.CreatePriceMigrationParams) (*billing.PriceMigrationPreview, error) {
+	if s.rt.PriceMigrationService == nil {
+		return nil, errors.New("price migration service unavailable")
+	}
+	return s.rt.PriceMigrationService.Preview(ctx, p)
+}
+
 // CreatePriceMigration records the migration's rule with the job that tells
 // its subscribers, then, outliving the caller, archives its sources as
 // ordinary catalog edits and queues the pushes due now. An archive that

@@ -16,7 +16,7 @@ import (
 const (
 	// ActionCancelAndRefund cancels a local subscription (the remote cancel
 	// goes through the breaker-guarded intents ledger) and refunds one payment
-	// through the intents log. CCBill refunds are refused before either leg;
+	// through the same ledger. CCBill refunds are refused before either leg;
 	// cancel-only still works.
 	// Params: subscription_id (sub_<uuid>, optional); refund_payment_id
 	// (pay_<uuid>, optional); at least one of the two; amount (decimal string

@@ -3,7 +3,7 @@
 -- name: CreatePrice :one
 INSERT INTO billing.prices (
     id, merchant_id, product_id, archived, amount, currency,
-    access_duration_hours, billing_interval_hours, trial_unit_amount, trial_duration_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at,
+    access_duration_hours, billing_interval_hours, customer_amount, quantity, key, provider_owned, sell_via, provider_psp_id, provider_snapshot, billing_interval_months, provider_access_default, created_at, updated_at,
     revision, public_id, kind, meter_key, metered_terms, edits
 ) SELECT
     sqlc.arg(id),
@@ -11,15 +11,14 @@ INSERT INTO billing.prices (
     sqlc.arg(product_id),
     sqlc.arg(archived)::boolean,
     sqlc.narg(amount)::bigint, sqlc.narg(currency)::text,
-    sqlc.narg(access_duration_hours), sqlc.narg(billing_interval_hours)::int, sqlc.narg(trial_unit_amount), sqlc.narg(trial_duration_hours),
+    sqlc.narg(access_duration_hours), sqlc.narg(billing_interval_hours)::int,
     sqlc.narg(customer_amount)::jsonb,
     sqlc.narg(quantity)::jsonb,
     sqlc.arg(key)::text,
     sqlc.arg(provider_owned)::boolean,
     sqlc.narg(sell_via)::text[],
     sqlc.narg(provider_psp_id)::uuid, sqlc.narg(provider_snapshot)::jsonb, sqlc.narg(billing_interval_months)::int, sqlc.arg(provider_access_default)::boolean,
-    COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    sqlc.arg(created_at)::timestamptz, sqlc.arg(updated_at)::timestamptz,
     sqlc.arg(revision)::bigint, sqlc.arg(public_id)::text, sqlc.arg(kind)::text,
     sqlc.narg(meter_key)::text, sqlc.narg(metered_terms)::jsonb, 0
 FROM billing.products catalog_product
@@ -164,8 +163,6 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND product_id=sqlc.arg(product_id
   AND access_duration_hours IS NOT DISTINCT FROM sqlc.narg(access_duration_hours)::int
   AND billing_interval_hours IS NOT DISTINCT FROM sqlc.narg(billing_interval_hours)::int
   AND billing_interval_months IS NOT DISTINCT FROM sqlc.narg(billing_interval_months)::int
-  AND trial_unit_amount IS NOT DISTINCT FROM sqlc.narg(trial_unit_amount)::bigint
-  AND trial_duration_hours IS NOT DISTINCT FROM sqlc.narg(trial_duration_hours)::int
   AND customer_amount IS NOT DISTINCT FROM sqlc.narg(customer_amount)::jsonb
   AND quantity IS NOT DISTINCT FROM sqlc.narg(quantity)::jsonb;
 
@@ -219,8 +216,8 @@ SELECT (
     OR EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND from_price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND to_price_id = ANY(sqlc.arg(price_ids)::uuid[]))
-    OR EXISTS (SELECT 1 FROM billing.scheduled_changes WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
-    OR EXISTS (SELECT 1 FROM billing.scheduled_changes WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND from_price_id = ANY(sqlc.arg(price_ids)::uuid[]))
+    OR EXISTS (SELECT 1 FROM billing.subscription_changes WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'pending_change'
+        AND (to_price_id = ANY(sqlc.arg(price_ids)::uuid[]) OR from_price_id = ANY(sqlc.arg(price_ids)::uuid[])))
     OR EXISTS (SELECT 1 FROM billing.provider_intents WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.price_psp_bindings WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_id = ANY(sqlc.arg(price_ids)::uuid[]))
     OR EXISTS (SELECT 1 FROM billing.import_records WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND manual_price_id = ANY(sqlc.arg(price_ids)::uuid[]))

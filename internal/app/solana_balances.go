@@ -12,10 +12,10 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 )
@@ -139,7 +139,7 @@ func (r *Runtime) checkSolanaCrankerGas(ctx context.Context, mid billing.Merchan
 		err = errors.Join(err, r.DB.RunInMerchantScope(ctx, mid, "solana cranker gas", func(mctx context.Context) error {
 			var errs error
 			for _, b := range balances {
-				errs = errors.Join(errs, alerting.RecordCrankerGas(mctx, r.DB, now, alerting.CrankerGas{
+				errs = errors.Join(errs, incidents.RecordCrankerGas(mctx, r.DB, now, incidents.CrankerGas{
 					PSPID: b.PSPID, Wallet: b.Wallet.String(), Network: b.Network, Lamports: b.Lamports, Threshold: solanamodule.CrankerWarningLamports}))
 			}
 			return errs

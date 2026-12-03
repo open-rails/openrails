@@ -19,6 +19,14 @@ func (p CollectionPolicy) Valid() bool {
 	return p == CollectionPolicyProvider || p == CollectionPolicyNMISchedule || p == CollectionPolicyEngine
 }
 
+// CardSubscription reports whether a subscription on rail under policy is
+// paid by a saved card OpenRails chooses: NMI (OpenRails or an NMI schedule
+// collects it), or Stripe OpenRails collects. Stored at insert as
+// subscriptions.card_subscription.
+func CardSubscription(rail Rail, policy CollectionPolicy) bool {
+	return (rail == RailNMI || rail == RailStripe) && (policy == CollectionPolicyEngine || policy == CollectionPolicyNMISchedule)
+}
+
 // ProviderRunRail reports a rail whose provider runs a subscription's
 // schedule: NMI, CCBill and Stripe.
 func ProviderRunRail(r Rail) bool { return r == RailNMI || r == RailCCBill || r == RailStripe }

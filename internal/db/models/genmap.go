@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -42,15 +41,6 @@ func PointerToJSONB[T any](value *T) ([]byte, error) {
 		return nil, nil
 	}
 	return json.Marshal(value)
-}
-
-// UpdateTimestamp keeps a zero UpdatedAt from clobbering the column with
-// 0001-01-01 on full-row updates.
-func UpdateTimestamp(t time.Time) time.Time {
-	if t.IsZero() {
-		return time.Now()
-	}
-	return t
 }
 
 func DerefStr(s *string) string {
@@ -164,8 +154,6 @@ func PriceFromGen(p gen.BillingPrice) (*Price, error) {
 		Currency:             DerefStr(p.Currency),
 		AccessDurationHours:  DerefIntPtr(p.AccessDurationHours),
 		BillingIntervalHours: DerefIntPtr(p.BillingIntervalHours),
-		TrialUnitAmount:      p.TrialUnitAmount,
-		TrialDurationHours:   DerefIntPtr(p.TrialDurationHours),
 		Key:                  p.Key,
 		ProviderOwned:        p.ProviderOwned,
 		ProviderPSPID:        p.ProviderPspID, BillingIntervalMonths: DerefIntPtr(p.BillingIntervalMonths), ProviderAccessDefault: p.ProviderAccessDefault,
@@ -246,29 +234,32 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 		CollectionPolicy:      CollectionPolicy(s.CollectionPolicy),
 		PspID:                 s.PspID,
 		PaymentMethodID:       s.PaymentMethodID,
-		LastRetryAt:           s.LastRetryAt,
-		RetryAttempts:         DerefIntPtr(s.RetryAttempts),
-		TransientRetries:      int(s.TransientRetries),
-		NextRetryAt:           s.NextRetryAt,
-		GraceEndsAt:           s.GraceEndsAt,
-		RetryAdvisedAt:        s.RetryAdvisedAt,
-		CancelFeedback:        s.CancelFeedback,
 		CanceledAt:            s.CanceledAt,
 		DeletionScheduledAt:   s.DeletionScheduledAt,
 		ProviderEndedAt:       s.ProviderEndedAt,
-		Metadata:              s.GatewayResponse,
+		ProviderOrderRef:      DerefStr(s.ProviderOrderRef),
 		CreatedAt:             s.CreatedAt,
 		UpdatedAt:             s.UpdatedAt,
-		LifecycleRev:          s.LifecycleRev,
 		RowVersion:            s.RowVersion,
-		DunningPolicy:         s.DunningPolicy,
-		ResumedAt:             s.ResumedAt,
 	}
 	if s.CancelType != nil {
 		ct := CancelType(*s.CancelType)
 		m.CancelType = &ct
 	}
 	m.UnverifiedReason = s.UnverifiedReason
+	if err := FromJSONB(s.TierChangeReceipt, &m.TierChangeReceipt, "subscriptions.tier_change_receipt"); err != nil {
+		return nil, err
+	}
+	if s.TermsSource != nil {
+		// Its CHECK sets every terms column or none.
+		m.ProviderTerms = &ProviderTerms{Source: *s.TermsSource, PriceID: *s.TermsPriceID, Amount: *s.TermsAmount, Currency: *s.TermsCurrency,
+			Hours: int(*s.TermsCadenceHours), Months: int(*s.TermsCadenceMonths)}
+	}
+	if s.PendingPriceID != nil {
+		// Its CHECK sets every pending column or none, but the seats.
+		m.Pending = &ScheduledChange{FromPriceID: *s.PendingFromPriceID, PriceID: *s.PendingPriceID, Quantity: DerefIntPtr(s.PendingQuantity),
+			EffectiveAt: *s.PendingEffectiveAt, Source: billing.ScheduledChangeChange, CreatedAt: *s.PendingAt}
+	}
 	m.RememberLifecycle()
 	return m, nil
 }
@@ -305,8 +296,6 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		NetworkTokenStatus: DerefStr(p.NetworkTokenStatus),
 		NetworkTokenPAR:    DerefStr(p.NetworkTokenPar),
 		ChargeVia:          p.ChargeVia,
-		ParkReason:         DerefStr(p.ParkReason),
-		ParkedAt:           p.ParkedAt,
 
 		Status:              p.Status,
 		ReplacedByID:        p.ReplacedByID,
@@ -314,9 +303,11 @@ func PaymentMethodFromGen(p gen.BillingPaymentMethod) (*PaymentMethod, error) {
 		Capture:             p.Capture,
 		ContactCardholderAt: p.ContactCardholderAt,
 	}
-	if err := FromJSONB(p.Metadata, &m.Metadata, "payment_methods.metadata"); err != nil {
+	details, err := BillingDetailsFromColumn(p.BillingDetails)
+	if err != nil {
 		return nil, err
 	}
+	m.BillingDetails = details
 	return m, nil
 }
 
@@ -332,32 +323,27 @@ func PaymentMethodsFromGen(rows []gen.BillingPaymentMethod) ([]*PaymentMethod, e
 	return out, nil
 }
 
-func CollectionAttemptFromGen(c gen.BillingCollectionAttempt) (*CollectionAttempt, error) {
-	m := &CollectionAttempt{
+// CollectionFromGen is an operation as the collection it is.
+func CollectionFromGen(c gen.BillingProviderIntent) (*Collection, error) {
+	m := &Collection{
 		ID:                c.ID,
-		CustomerID:        c.CustomerID,
+		CustomerID:        DerefUUID(c.CustomerID),
 		InvoiceID:         c.InvoiceID,
 		CheckoutSessionID: c.CheckoutSessionID,
+		IntentType:        c.IntentType,
 		Rail:              Rail(c.Rail),
-		Status:            CollectionAttemptStatus(c.Status),
+		Status:            c.Status,
 		Amount:            c.Amount,
 		Currency:          c.Currency,
 		ExpiresAt:         c.ExpiresAt,
 		Reference:         c.Reference,
 		TransactionID:     c.TransactionID,
 		PaymentID:         c.PaymentID,
-		SubscriptionID:    c.SubscriptionID,
-		PspID:             c.PspID,
+		PspID:             DerefUUID(c.PspID),
 		CreatedAt:         c.CreatedAt,
 		UpdatedAt:         c.UpdatedAt,
 	}
-	if err := FromJSONB(c.Metadata, &m.Metadata, "collection_attempts.metadata"); err != nil {
-		return nil, err
-	}
-	if err := FromJSONB(c.RailFields, &m.RailFields, "collection_attempts.rail_fields"); err != nil {
-		return nil, err
-	}
-	if err := FromJSONB(c.RailState, &m.RailState, "collection_attempts.rail_state"); err != nil {
+	if err := FromJSONB(c.RailState, &m.RailState, "provider_intents.rail_state"); err != nil {
 		return nil, err
 	}
 	if err := m.ValidateTerms(); err != nil {

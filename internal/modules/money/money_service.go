@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -72,6 +71,8 @@ type MoneyService struct {
 	clock                 clockwork.Clock
 	// posting is set on the service a usage posting's ledger write runs on.
 	posting *ledgerPosting
+	// known is pending usage a batch already read, by account.
+	known map[UsageAccount]int64
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {
@@ -93,12 +94,7 @@ func (s *MoneyService) Clock() clockwork.Clock {
 	return s.clock
 }
 
-func (s *MoneyService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (s *MoneyService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // ErrCustomerRequired is returned when a money operation cannot resolve a
 // customer: customer_id comes from the caller and is never synthesized.
@@ -107,33 +103,20 @@ var ErrCustomerRequired = errors.New("customer_id required")
 // resolveCustomer returns the explicit customer, else the invoker parsed as a
 // customer UUID (the self-hosted personal case), else ErrCustomerRequired. The
 // invoker is kept for attribution and is not the financial customer.
-func resolveCustomer(customer *identity.CustomerID, invokerID string) (identity.CustomerID, error) {
+func resolveCustomer(customer *billing.CustomerID, invokerID string) (billing.CustomerID, error) {
 	if customer != nil && !customer.IsZero() {
 		return *customer, nil
 	}
-	resolved := identity.CustomerIDFromString(invokerID)
+	resolved, _ := billing.ParseCustomerID(invokerID)
 	if resolved.IsZero() {
-		return identity.CustomerID{}, ErrCustomerRequired
+		return billing.CustomerID{}, ErrCustomerRequired
 	}
 	return resolved, nil
 }
 
-func (s *MoneyService) GetBalance(ctx context.Context, invokerID, currency string) (*models.MoneyBalance, error) {
-	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("money service not initialized")
-	}
-	// Reads are scoped by merchant + customer; without an explicit customer the
-	// invoker's own UUID is the customer.
-	customer, err := resolveCustomer(nil, invokerID)
-	if err != nil {
-		return nil, err
-	}
-	return s.GetBalanceForCustomer(ctx, customer, currency)
-}
-
 // GetBalanceForCustomer reads a balance scoped explicitly by customer, e.g. a team
 // customer rather than the invoker's own. No invoker is needed.
-func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer identity.CustomerID, currency string) (*models.MoneyBalance, error) {
+func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyBalance, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -147,16 +130,23 @@ func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer ident
 	}
 	tenantID := tid.UUID()
 	customerID := customer.UUID()
-	// A read without the lock: writers read again under it.
-	return s.deriveBalance(ctx, s.db.Gen(ctx), tenantID, customerID, cur)
+	// A read without the lock, in one snapshot (a posting between the balance
+	// and the pending usage would count its usage in neither); writers read
+	// again under the lock.
+	var out *models.MoneyBalance
+	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).deriveBalance(ctx, gen.New(tx), tenantID, customerID, cur)
+		return err
+	})
+	return out, err
 }
 
 // AdmissionCapacity is the affordability snapshot consumed by the SQL
 // service-admit gate.
 type AdmissionCapacity struct {
-	// Balance is the account's balance; Pending is usage not yet posted, at its
-	// provisional prices; Accrued is running charges' accrual since their
-	// last posting.
+	// Balance is the account's balance; Pending is usage not yet posted,
+	// priced from the event store's totals; Accrued is running charges'
+	// accrual since their last posting.
 	Balance, Pending, Accrued int64
 	BillingMode               string
 	// CreditLimit is the arrears credit line once usageAdmissionCapacity
@@ -172,10 +162,32 @@ type AdmissionCapacity struct {
 // Unposted is what the balance has not taken: pending usage and accrual.
 func (c AdmissionCapacity) Unposted() int64 { return satAdd(c.Pending, c.Accrued) }
 
-func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, accrued int64) AdmissionCapacity {
+// CreditLine is what is left of an arrears account's credit line; none
+// prepaid.
+func (c AdmissionCapacity) CreditLine() int64 {
+	if c.BillingMode != BillingModeArrears {
+		return 0
+	}
+	return max(c.CreditLimit-c.OutstandingOwed, 0)
+}
+
+// Standing is what the customer may spend before its pending usage: the
+// balance and credit line less what it owes (prepaid; the credit line has
+// it already) and its running charges' accrual. It is PostgreSQL's alone and
+// moves only with a posting, payment, grant or lot; admission takes pending
+// usage off it.
+func (c AdmissionCapacity) Standing() int64 {
+	s := satAdd(satSub(c.Balance, c.Accrued), c.CreditLine())
+	if c.BillingMode != BillingModeArrears {
+		s = satSub(s, c.OutstandingOwed)
+	}
+	return s
+}
+
+func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued int64) AdmissionCapacity {
 	return AdmissionCapacity{
 		Balance:         row.Balance,
-		Pending:         row.Pending,
+		Pending:         pending,
 		Accrued:         accrued,
 		BillingMode:     row.BillingMode,
 		CreditLimit:     row.CreditLimitAmount,
@@ -185,7 +197,7 @@ func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, accrued int64) Ad
 
 // ListBalanceTransactions lists a customer's balance transactions in one currency,
 // newest first.
-func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer identity.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
+func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer billing.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
 	var page billing.ListPage[billing.BalanceTransaction]
 	if s == nil || s.db == nil {
 		return page, fmt.Errorf("money service not initialized")
@@ -199,14 +211,8 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 		if err != nil {
 			return page, err
 		}
-		receipts, err := usageReceipts(ctx, s.db.Gen(ctx), tid.UUID(), customer.UUID(), rows)
-		if err != nil {
-			return page, err
-		}
 		for _, r := range rows {
-			item := balanceTransactionFrom(r)
-			item.Usage = receipts[r.ID]
-			page.Items = append(page.Items, item)
+			page.Items = append(page.Items, balanceTransactionFrom(r))
 		}
 		return page, nil
 	}
@@ -233,15 +239,9 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 	if err != nil {
 		return page, err
 	}
-	receipts, err := usageReceipts(ctx, s.db.Gen(ctx), tid.UUID(), customer.UUID(), rows)
-	if err != nil {
-		return page, err
-	}
 	items := make([]billing.BalanceTransaction, 0, len(rows))
 	for _, r := range rows {
-		item := balanceTransactionFrom(r)
-		item.Usage = receipts[r.ID]
-		items = append(items, item)
+		items = append(items, balanceTransactionFrom(r))
 	}
 	return pagination.Cut(items, limit, func(t billing.BalanceTransaction) any {
 		return pagination.TimeID{At: t.CreatedAt, ID: t.ID.UUID()}
@@ -251,7 +251,7 @@ func (s *MoneyService) ListBalanceTransactions(ctx context.Context, customer ide
 // GetAccountSettingsForCustomer returns the customer's stored money-account
 // settings (billing mode and expiry default) in the request merchant. Never
 // nil: missing rows return the defaults.
-func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, customer identity.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
 	var out *models.MoneyAccount
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		st, e := s.GetAccountSettings(ctx, customer, currency)
@@ -267,7 +267,7 @@ func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, custom
 type DepositParams struct {
 	// CustomerID owns the deposited balance; nil means the invoker's own UUID.
 	// A non-UUID Invoker without CustomerID is refused.
-	CustomerID  *identity.CustomerID
+	CustomerID  *billing.CustomerID
 	Invoker     string
 	Currency    string
 	Amount      int64
@@ -430,7 +430,7 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 		return nil, err
 	}
 	customerID := customer.UUID()
-	bal, err := s.lockBalance(ctx, q, customer, params.Invoker, cur)
+	bal, err := s.lockAccount(ctx, q, customer, cur)
 	if err != nil {
 		return nil, err
 	}
@@ -559,7 +559,7 @@ func creditGrantTxn(lot gen.BillingCreditLot) *models.MoneyTransaction {
 // per lot at the caller's coordinate. The available/credit-line gate is the
 // caller's job; this fails only if the lots cannot cover amount. Returns the
 // derived balance after the debit.
-func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Queries, customer identity.CustomerID, invokerID, currency string, key IdempotencyKey, amount int64) (newBalance int64, applied bool, err error) {
+func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Queries, customer billing.CustomerID, invokerID, currency string, key IdempotencyKey, amount int64) (newBalance int64, applied bool, err error) {
 	cur := normalizeCurrency(currency)
 	tid, err := merchant.Require(ctx)
 	if err != nil {
@@ -568,14 +568,18 @@ func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Quer
 	tenantID := tid.UUID()
 	customerID := customer.UUID()
 	// Lock + serialize, then derive the balance under the lock.
-	bal, err := s.lockBalance(ctx, q, customer, invokerID, cur)
+	bal, err := s.lockAccount(ctx, q, customer, cur)
 	if err != nil {
 		return 0, false, err
 	}
 	if bal.Balance < amount {
 		return 0, false, ErrInsufficientCredits
 	}
-	applied, err = s.creditLots(q, tenantID).Spend(ctx, customerID, cur, amount, invokerID, "", key.Coord())
+	var into *balance.Line
+	if s.posting != nil && s.posting.invoice != uuid.Nil {
+		into = &balance.Line{Invoice: s.posting.invoice}
+	}
+	applied, err = s.creditLots(q, tenantID).SpendInto(ctx, customerID, cur, amount, invokerID, "", key.Coord(), into)
 	if err != nil {
 		if errors.Is(err, balance.ErrInsufficientCredits) {
 			return 0, false, ErrInsufficientCredits
@@ -594,44 +598,68 @@ func (s *MoneyService) withdrawBalanceAndBlocks(ctx context.Context, q *gen.Quer
 // exists, FOR UPDATE-locks it, and returns the balance read under the lock.
 // Every spend, deposit and expiry path calls it first, so mutations on one
 // customer never interleave (no overdraft).
-func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer identity.CustomerID, invokerID, currency string) (*models.MoneyBalance, error) {
-	cur := normalizeCurrency(currency)
-	tid, err := merchant.Require(ctx)
+func (s *MoneyService) lockBalance(ctx context.Context, q *gen.Queries, customer billing.CustomerID, invokerID, currency string) (*models.MoneyBalance, error) {
+	tenantID, err := lockCustomer(ctx, q, customer)
 	if err != nil {
 		return nil, err
 	}
-	tenantID := tid.UUID()
-	customerID := customer.UUID()
-	if err := ensureCustomer(ctx, q, tenantID, customerID); err != nil {
+	return s.deriveBalance(ctx, q, tenantID, customer.UUID(), normalizeCurrency(currency))
+}
+
+// lockAccount is lockBalance for a write that moves the balance by what it
+// holds, never by what is pending (a deposit, a withdrawal, a stop): the lock
+// and the account balance, without pending usage, so it needs no event store.
+func (s *MoneyService) lockAccount(ctx context.Context, q *gen.Queries, customer billing.CustomerID, currency string) (*models.MoneyBalance, error) {
+	tenantID, err := lockCustomer(ctx, q, customer)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{
-		ID: customerID, MerchantID: tenantID,
-	}); err != nil {
-		return nil, err
+	cur := normalizeCurrency(currency)
+	out := &models.MoneyBalance{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur, AsOf: s.now()}
+	row, found, err := s.balances(q, tenantID).Get(ctx, customer.UUID(), cur)
+	if err != nil || !found {
+		return out, err
 	}
-	return s.deriveBalance(ctx, q, tenantID, customerID, cur)
+	out.Balance = row.Balance
+	return out, nil
+}
+
+// lockCustomer ensures the customer's row and FOR UPDATE-locks it.
+func lockCustomer(ctx context.Context, q *gen.Queries, customer billing.CustomerID) (uuid.UUID, error) {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := ensureCustomer(ctx, q, tid.UUID(), customer.UUID()); err != nil {
+		return uuid.Nil, err
+	}
+	_, err = q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: customer.UUID(), MerchantID: tid.UUID()})
+	return tid.UUID(), err
 }
 
 // deriveBalance reads a balance: the customer's account balance, its pending
 // usage and what its running charges accrued, all in PostgreSQL. A posting
 // reads the accrual as of the instant it posts through.
+//
+// Pending usage is read before the balance: outside a lock or a snapshot, a
+// posting that commits between the two then counts its usage twice, never
+// in neither.
 func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, customerID uuid.UUID, cur string) (*models.MoneyBalance, error) {
+	now := s.now()
+	unposted, err := balance.ReadUnposted(ctx, q, s, tenantID, customerID, cur, now, s.accruedAsOf())
+	if err != nil {
+		return nil, err
+	}
 	// A balance read never opens one: none is a zero balance.
 	row, found, err := s.balances(q, tenantID).Get(ctx, customerID, cur)
 	if err != nil {
 		return nil, err
 	}
-	now := instant(s.now())
 	out := &models.MoneyBalance{MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now}
 	if !found {
 		return out, nil
 	}
 	out.Balance = row.Balance
-	unposted, err := balance.ReadUnposted(ctx, q, tenantID, customerID, cur, now, s.accruedAsOf())
-	if err != nil {
-		return nil, err
-	}
 	out.Pending, out.Accrued = unposted.Pending, unposted.Accrued
 	return out, nil
 }

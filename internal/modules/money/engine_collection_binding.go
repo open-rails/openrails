@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
@@ -15,11 +16,13 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-func engineCustodianID(id *uuid.UUID) uuid.UUID {
-	if id == nil {
+// engineCustodianID is the vault an engine collection is addressed to: a
+// neutral vault, whose proxy carries the charge; none for a PSP's own.
+func engineCustodianID(method gen.BillingPaymentMethod) uuid.UUID {
+	if method.PspID != nil {
 		return uuid.Nil
 	}
-	return *id
+	return method.CustodianID
 }
 func engineHyperSwitchPointer(custodian string, binding charge.HyperSwitchBinding) *charge.HyperSwitchBinding {
 	if custodian == models.CustodianHyperSwitch {
@@ -32,8 +35,8 @@ func engineHyperSwitchPointer(custodian string, binding charge.HyperSwitchBindin
 // against the card and freezes a custodian card's binding.
 func engineCollectionBinding(ctx context.Context, q *gen.Queries, custody *merchants.Service, method gen.BillingPaymentMethod, psp uuid.UUID, deployment string) (charge.HyperSwitchBinding, error) {
 	var binding charge.HyperSwitchBinding
-	if !charge.ChargeableOn(method, psp) {
-		return binding, errors.New("engine account does not hold the card")
+	if err := charge.MayCharge(ctx, q, method, psp); err != nil {
+		return binding, err
 	}
 	account, err := q.GetPSP(ctx, gen.GetPSPParams{MerchantID: method.MerchantID, ID: psp})
 	if err != nil {
@@ -42,16 +45,15 @@ func engineCollectionBinding(ctx context.Context, q *gen.Queries, custody *merch
 	if account.Rail != method.Rail {
 		return binding, errors.New("engine account is mismatched")
 	}
-	if method.Custodian == models.CustodianHyperSwitch {
+	switch custodians.ProtocolOf(method.Custodian) {
+	case custodians.ProtocolHyperSwitch:
 		return charge.FreezeHyperSwitchBinding(ctx, q, custody, method, psp, deployment)
-	}
-	if models.BasisTheoryCustody(method.Custodian) && method.CustodianID != nil {
+	case custodians.ProtocolBasisTheory:
 		return binding, charge.ValidateEngineInstrument(method.Rail, charge.FreezeInstrument(method, psp), nil)
+	case custodians.ProtocolPSP:
+		return binding, nil
 	}
-	if method.Custodian != models.CustodianPSP || method.CustodianID != nil {
-		return binding, errors.New("engine card custody is unsupported")
-	}
-	return binding, nil
+	return binding, errors.New("engine card custody is unsupported")
 }
 
 type recurringNMICharger interface {
@@ -60,16 +62,19 @@ type recurringNMICharger interface {
 }
 
 func prepareEngineNMICharge(ctx context.Context, resolver *MerchantCollectionAdapterBuilder, method gen.BillingPaymentMethod, psp uuid.UUID, binding charge.HyperSwitchBinding) (recurringNMICharger, error) {
-	if models.BasisTheoryCustody(method.Custodian) {
-		if resolver == nil {
-			return nil, errors.New("platform NMI collection is unavailable")
-		}
-		return resolver.ResolveBasisTheoryNMICharge(ctx, method, psp)
+	if resolver == nil {
+		return nil, errors.New("engine NMI collection is unavailable")
 	}
-	if method.Custodian == models.CustodianHyperSwitch {
+	if err := charge.MayCharge(ctx, resolver.DB.Gen(ctx), method, psp); err != nil {
+		return nil, err
+	}
+	switch custodians.ProtocolOf(method.Custodian) {
+	case custodians.ProtocolBasisTheory:
+		return resolver.ResolveBasisTheoryNMICharge(ctx, method, psp)
+	case custodians.ProtocolHyperSwitch:
 		return PrepareHyperSwitchCharge(ctx, resolver, method, psp, binding)
 	}
-	if method.Rail != "nmi" || method.Custodian != models.CustodianPSP || !charge.ChargeableOn(method, psp) {
+	if method.Custodian != models.CustodianNMI {
 		return nil, errors.New("engine NMI custody unsupported")
 	}
 	client, armed, err := resolver.ResolveNMIClient(ctx, method.MerchantID, &psp)

@@ -74,22 +74,22 @@ func GetSubscriptionHistory(r *httprequest.Request) {
 		return subscriptionHistoryCursor{Version: 1, Merchant: mid, Subscription: id.UUID(), At: row.At, Source: row.Source, ID: row.ID}
 	})
 	r.SuccessJSON(billing.SubscriptionHistory{
-		Events: pagination.Map(page, subscriptionHistoryEntry),
+		Events: pagination.Map(page, func(row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
+			return subscriptionHistoryEntry(id, row)
+		}),
 		Coverage: billing.SubscriptionHistoryCoverage{
 			Sources:       []string{"subscription_transition", "payment_attempt", "provider_operation", "subscription_billing_change"},
 			RetentionDays: 761,
-			Gaps:          []string{"unrecorded_older_changes", "unavailable_attribution", "operation_logs_not_portable"},
+			Gaps:          []string{"unrecorded_older_changes", "unavailable_attribution"},
 		},
 	})
 }
 
-func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
+func subscriptionHistoryEntry(subscription billing.SubscriptionID, row gen.ListSubscriptionHistoryRow) billing.SubscriptionHistoryEntry {
 	out := billing.SubscriptionHistoryEntry{At: row.At, RecordedAt: row.RecordedAt}
 	if row.AttributionOrigin != "" || row.Actor != "" || row.Executor != "" || (row.Source != 2 && row.OperationID != nil) {
 		out.Attribution = &billing.SubscriptionHistoryAttribution{Origin: row.AttributionOrigin, Actor: row.Actor, Executor: row.Executor}
-		if row.OperationID != nil {
-			out.Attribution.OperationID = row.OperationID.String()
-		}
+		out.Attribution.OperationID = (*billing.ProviderIntentID)(row.OperationID)
 	}
 	switch {
 	case row.Source == 1 && row.Kind == "status":
@@ -120,30 +120,24 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 			id := billing.PaymentID(*row.PaymentID)
 			out.Attempt.PaymentID = &id
 		}
-		if row.CycleID != nil {
-			id := billing.RenewalID(*row.CycleID)
+		if row.RenewalDueAt != nil {
+			id := billing.NewRenewalID(subscription, *row.RenewalDueAt)
 			out.Attempt.RenewalID = &id
 		}
 		if row.PaymentMethodID != nil {
 			id := billing.PaymentMethodID(*row.PaymentMethodID)
 			out.Attempt.PaymentMethodID = &id
 		}
-		if row.OperationID != nil {
-			out.Attempt.OperationID = row.OperationID.String()
-		}
+		out.Attempt.OperationID = (*billing.ProviderIntentID)(row.OperationID)
 	case row.Source == 3:
 		out.Kind = "provider_operation"
-		out.Operation = &billing.SubscriptionHistoryOperation{
-			Kind: row.Kind, Phase: row.Category, Attempt: int(row.Attempt), Reason: row.Reason,
-		}
-		if row.OperationID != nil {
-			out.Operation.ID = row.OperationID.String()
-		}
+		out.Operation = &billing.SubscriptionHistoryOperation{ID: billing.ProviderIntentID(row.ID), Kind: row.Kind,
+			Status: billing.ProviderIntentStatus(row.Category), ExecutedAt: row.ExecutedAt, Reason: row.Reason}
 	case row.Source == 1:
 		out.Kind = "subscription_billing_change"
 		out.Change = &billing.SubscriptionHistoryChange{Kind: row.Kind, Decision: row.Reason,
-			From: billing.SubscriptionHistoryBillingState{NextRetryAt: row.FromNextRetryAt, LastRetryAt: row.FromLastRetryAt, GraceEndsAt: row.FromGraceEndsAt},
-			To:   billing.SubscriptionHistoryBillingState{NextRetryAt: row.ToNextRetryAt, LastRetryAt: row.ToLastRetryAt, GraceEndsAt: row.ToGraceEndsAt}}
+			From: billing.SubscriptionHistoryBillingState{GraceEndsAt: row.FromGraceEndsAt},
+			To:   billing.SubscriptionHistoryBillingState{GraceEndsAt: row.ToGraceEndsAt}}
 		if row.FromPaymentMethodID != nil {
 			id := billing.PaymentMethodID(*row.FromPaymentMethodID)
 			out.Change.From.PaymentMethodID = &id
@@ -151,22 +145,6 @@ func subscriptionHistoryEntry(row gen.ListSubscriptionHistoryRow) billing.Subscr
 		if row.ToPaymentMethodID != nil {
 			id := billing.PaymentMethodID(*row.ToPaymentMethodID)
 			out.Change.To.PaymentMethodID = &id
-		}
-		if row.FromRetryAttempts != nil {
-			n := int(*row.FromRetryAttempts)
-			out.Change.From.RetryAttempts = &n
-		}
-		if row.ToRetryAttempts != nil {
-			n := int(*row.ToRetryAttempts)
-			out.Change.To.RetryAttempts = &n
-		}
-		if row.FromTransientRetries != nil {
-			n := int(*row.FromTransientRetries)
-			out.Change.From.TransientRetries = &n
-		}
-		if row.ToTransientRetries != nil {
-			n := int(*row.ToTransientRetries)
-			out.Change.To.TransientRetries = &n
 		}
 		out.Change.From.PriceID, out.Change.To.PriceID = (*billing.PriceID)(row.FromPriceID), (*billing.PriceID)(row.ToPriceID)
 		if row.PriceMigrationID != nil {

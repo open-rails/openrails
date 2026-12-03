@@ -123,21 +123,6 @@ func (s *Service) RecordPulledDisputes(ctx context.Context, psp uuid.UUID, provi
 	return errors.Join(errs...)
 }
 
-// RaiseUnknownCharge records that a dispute or fraud warning names a charge
-// OpenRails has no record of: staff find where it was taken.
-func (s *Service) RaiseUnknownCharge(ctx context.Context, d *db.DB, psp uuid.UUID, ref, charge string) error {
-	if _, err := merchant.Require(ctx); err != nil {
-		return err
-	}
-	action := fmt.Sprintf("The provider reported %s on charge %s, which OpenRails has no record of. Find where it was taken; nothing was refunded, ended or blocked.", ref, charge)
-	_, err := (&reconcile.PGStore{DB: d}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: FindingUnknownCharge, SubjectKey: ref, PSPID: &psp,
-		Severity: reconcile.SeverityHigh, RecommendedAction: action, Evidence: map[string]any{"provider_ref": ref, "charge": charge, "psp_id": billing.PSPID(psp).String()}})
-	if err != nil {
-		return fmt.Errorf("raise unknown charge %s: %w", ref, err)
-	}
-	return nil
-}
-
 // RefundAbsorbed reports whether a case took the provider refund ref of
 // payment as its own.
 func (s *Service) RefundAbsorbed(ctx context.Context, d *db.DB, payment uuid.UUID, ref string) (bool, error) {

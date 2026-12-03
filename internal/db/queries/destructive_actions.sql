@@ -46,56 +46,6 @@ SELECT EXISTS(SELECT 1 WHERE EXISTS(SELECT 1 FROM billing.provider_intents WHERE
 )::boolean AS pending,
  EXISTS(SELECT 1 FROM billing.provider_intents WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id=sqlc.arg(id)::uuid AND status='succeeded')::boolean AS succeeded;
 
--- Directory scope is deliberate: an actor and a deployment cross merchants.
--- name: FindOpenDestructiveHold :one
-SELECT * FROM billing.destructive_holds WHERE scope_key=ANY(sqlc.arg(scope_keys)::text[]) AND cleared_at IS NULL
-ORDER BY opened_at,id LIMIT 1;
-
--- name: DestructiveScopeClearEpoch :one
-SELECT coalesce(max(clear_through_sequence),0)::bigint AS clear_through_sequence FROM billing.destructive_holds WHERE scope_key=sqlc.arg(scope_key)::text AND cleared_at IS NOT NULL;
-
--- name: CreateDestructiveHold :one
-INSERT INTO billing.destructive_holds(merchant_id,id,scope,scope_key,actor_issuer,actor_id,credential,action_kind,target,window_name,observed,requested,ceiling,opened_at)
-VALUES(sqlc.arg(merchant_id),sqlc.arg(id),sqlc.arg(scope),sqlc.arg(scope_key),sqlc.arg(actor_issuer),sqlc.arg(actor_id),sqlc.narg(credential),sqlc.arg(action_kind),sqlc.arg(target),sqlc.arg(window_name),sqlc.arg(observed),sqlc.arg(requested),sqlc.arg(ceiling),sqlc.arg(opened_at)) RETURNING *;
-
--- name: GetDestructiveHold :one
-SELECT * FROM billing.destructive_holds WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid;
-
--- A merchant's holds are its own and the deployment's open trip, wherever it
--- opened: that trip refuses every merchant's destructive actions.
--- name: ListDestructiveHolds :many
-SELECT * FROM billing.destructive_holds
-WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
-  AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
-ORDER BY id LIMIT sqlc.arg(row_limit)::int;
-
--- name: ListDestructiveHoldsByIDs :many
-SELECT * FROM billing.destructive_holds
-WHERE (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL)) AND id=ANY(sqlc.arg(ids)::uuid[])
-ORDER BY id;
-
--- The merchant whose hold a merchant reads as id: its own, or where the
--- deployment's open trip opened.
--- name: GetDestructiveHoldHome :one
-SELECT merchant_id FROM billing.destructive_holds
-WHERE id=sqlc.arg(id)::uuid AND (merchant_id=sqlc.arg(merchant_id)::uuid OR (scope_key='deployment' AND cleared_at IS NULL))
-ORDER BY merchant_id=sqlc.arg(merchant_id)::uuid DESC LIMIT 1;
-
--- Operator discovery returns only incident addresses; tenant details use a scoped read.
--- name: ListOpenDestructiveHoldAddresses :many
-SELECT merchant_id,id FROM billing.destructive_holds WHERE cleared_at IS NULL
-AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid) ORDER BY id LIMIT sqlc.arg(row_limit)::int;
-
--- name: ClearDestructiveHold :one
-UPDATE billing.destructive_holds SET cleared_at=sqlc.arg(now)::timestamptz,clear_through_sequence=greatest((SELECT coalesce(max(admission_sequence),0) FROM billing.destructive_actions),(SELECT coalesce(max(completion_sequence),0) FROM billing.destructive_actions)),cleared_by_issuer=sqlc.arg(issuer)::text,cleared_by_id=sqlc.arg(actor_id)::text,clear_reason=sqlc.arg(reason)::text
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(id)::uuid AND cleared_at IS NULL RETURNING *;
-
--- A trip's end closes its cause's finding (blocks.Breaker), as its resetter's.
--- name: ResolveDestructiveHoldFinding :many
-UPDATE billing.operator_findings SET resolution=CASE WHEN sqlc.arg(by_person)::boolean THEN 'admin_fixed' ELSE 'enforced' END,resolved_at=sqlc.arg(now)::timestamptz,resolved_by=sqlc.arg(actor)::text,operator_notes=sqlc.arg(reason)::text,updated_at=sqlc.arg(now)::timestamptz
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND finding_type='life.block.breaker' AND cause_key=sqlc.arg(cause_key)::text AND resolved_at IS NULL
-RETURNING id;
-
 -- name: DestructiveArchiveBarrier :one
 -- What keeps a merchant's book from moving, empty when nothing does: a
 -- destructive action whose effect may still land (an ordinary catalog or
@@ -103,7 +53,7 @@ RETURNING id;
 SELECT COALESCE(CASE
  WHEN EXISTS(SELECT 1 FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND state IN ('reserved','started','uncertain')
    AND NOT (kind='configuration_change' OR kind='catalog_change' AND action_key LIKE 'catalog:%')) THEN 'destructive_actions'
- WHEN EXISTS(SELECT 1 FROM billing.destructive_holds WHERE cleared_at IS NULL AND (scope='deployment' OR merchant_id=sqlc.arg(merchant_id)::uuid OR scope_key IN (SELECT 'actor:'||actor_key FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid))) THEN 'destructive_holds'
+ WHEN EXISTS(SELECT 1 FROM billing.incidents WHERE state='open' AND type IN ('hold.breaker','hold.erasures') AND (merchant_id=sqlc.arg(merchant_id)::uuid OR merchant_id IS NULL)) THEN 'incidents'
 END,'')::text AS barrier;
 
 -- Only read enough eligible memberships to decide this ceiling. Each source
@@ -154,12 +104,13 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND target=sqlc.arg(target)::text
 ORDER BY admission_sequence LIMIT 1;
 
 -- A merchant's contact erasures, apart from every other budget: those
--- running, and those done since the day began after the scope's last clear.
+-- running, and those done since the day began after a person last resolved
+-- its erasure hold (reset_at).
 -- name: CountErasureUnits :one
 WITH counted AS (
  SELECT units,admitted_at,true AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact' AND state IN ('started','uncertain')
  UNION ALL
- SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact' AND state='succeeded' AND greatest(admission_sequence,completion_sequence)>sqlc.arg(clear_after)::bigint AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
+ SELECT units,greatest(admitted_at,finished_at) AS admitted_at,false AS pending FROM billing.destructive_actions WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND kind='erase_contact' AND state='succeeded' AND greatest(admitted_at,finished_at)>sqlc.arg(reset_at)::timestamptz AND greatest(admitted_at,finished_at)>=sqlc.arg(day_since)::timestamptz
 )
 SELECT coalesce(sum(units) FILTER(WHERE pending OR admitted_at>=sqlc.arg(hour_since)::timestamptz),0)::bigint AS hourly,
  coalesce(sum(units),0)::bigint AS daily FROM counted;

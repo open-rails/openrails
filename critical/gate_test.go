@@ -52,7 +52,7 @@ products:
 `
 
 // sessionPlan is tokenPlan with a session of 8 seconds, which ends within
-// one lease's life.
+// one stream's life.
 const sessionPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
@@ -105,7 +105,7 @@ products:
           pricing: {model: dynamic}
 `
 
-// gateWire is a remote gate's transport to OpenRails: it counts lease
+// gateWire is a remote gate's transport to OpenRails: it counts stream
 // syncs, can be cut, can lose a sync's reply after the server answered, and
 // can watch each sync (watch answers whether to lose that sync's reply).
 type gateWire struct {
@@ -113,7 +113,7 @@ type gateWire struct {
 	syncs     atomic.Int64
 	down      atomic.Bool
 	dropReply atomic.Int64
-	watch     func(billing.SyncLeasesParams, *billing.SyncLeasesResult) bool
+	watch     func(billing.SyncUsageParams, *billing.SyncUsageResult) bool
 	hold      atomic.Pointer[syncHold]
 }
 
@@ -146,7 +146,7 @@ func (h *syncHold) wait(t *testing.T) {
 
 func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 	var h *syncHold
-	if r.URL.Path == "/v1/app/leases/sync" {
+	if r.URL.Path == "/v1/app/usage/sync" {
 		h = w.hold.Swap(nil)
 	}
 	down := w.down.Load()
@@ -161,11 +161,11 @@ func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 	if down {
 		return nil, errors.New("critical fixture cannot reach OpenRails")
 	}
-	if r.URL.Path != "/v1/app/leases/sync" {
+	if r.URL.Path != "/v1/app/usage/sync" {
 		return w.RoundTripper.RoundTrip(r)
 	}
 	w.syncs.Add(1)
-	var params billing.SyncLeasesParams
+	var params billing.SyncUsageParams
 	if w.watch != nil {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -189,7 +189,7 @@ func (w *gateWire) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
-		var out billing.SyncLeasesResult
+		var out billing.SyncUsageResult
 		if err := json.Unmarshal(body, &out); err != nil {
 			return nil, err
 		}
@@ -265,14 +265,14 @@ func gateCustomer(t *testing.T, a *authorityWorld) billing.CustomerID {
 // memOutbox is the host's durable store, as a map that outlives its gates.
 type memOutbox struct {
 	mu    sync.Mutex
-	items map[billing.LeaseUsageRef]billing.LeaseUsage
+	items map[billing.UsageItemRef]billing.UsageItem
 }
 
 func (o *memOutbox) Put(_ context.Context, items []billing.OutboxItem) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, it := range items {
-		o.items[billing.LeaseUsageRef{LeaseID: it.LeaseID, N: it.Usage.N}] = it.Usage
+		o.items[billing.UsageItemRef{StreamID: it.StreamID, N: it.Usage.N}] = it.Usage
 	}
 	return nil
 }
@@ -282,12 +282,12 @@ func (o *memOutbox) Pending(context.Context) ([]billing.OutboxItem, error) {
 	defer o.mu.Unlock()
 	out := make([]billing.OutboxItem, 0, len(o.items))
 	for ref, u := range o.items {
-		out = append(out, billing.OutboxItem{LeaseID: ref.LeaseID, Usage: u})
+		out = append(out, billing.OutboxItem{StreamID: ref.StreamID, Usage: u})
 	}
 	return out, nil
 }
 
-func (o *memOutbox) Ack(_ context.Context, refs []billing.LeaseUsageRef) error {
+func (o *memOutbox) Ack(_ context.Context, refs []billing.UsageItemRef) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, r := range refs {
@@ -318,7 +318,7 @@ func TestGate(t *testing.T) {
 			g := newGate(t, client, openrails.GateDeps{})
 			gateAdmit(t, g, gateWork(customer, name+"-cold", 2)).Release(t.Context())
 			for i := range 5 {
-				_, err := g.Consume(t.Context(), gateWork(customer, fmt.Sprintf("%s-%d", name, i), 1))
+				_, err := admitCaptured(t.Context(), g, gateWork(customer, fmt.Sprintf("%s-%d", name, i), 1))
 				require.NoError(t, err)
 			}
 			gateFlush(t, g)
@@ -374,7 +374,7 @@ func TestGate(t *testing.T) {
 					mu.Lock()
 					admitted += units
 					mu.Unlock()
-					if err := ticket.Capture(t.Context(), workUsage(units)); err != nil {
+					if err := ticket.Capture(t.Context(), new(workUsage(units))); err != nil {
 						t.Errorf("capture: %v", err)
 					}
 				}
@@ -392,7 +392,7 @@ func TestGate(t *testing.T) {
 		grantLimitProduct(t, a.alpha, other, "plan", 48)
 		setProductQuotaCapacity(t, a.alpha, "daily", 100)
 		eighty := gateAdmit(t, g, gateWork(other, "eighty", 80))
-		require.NoError(t, eighty.Capture(t.Context(), workUsage(30)))
+		require.NoError(t, eighty.Capture(t.Context(), new(workUsage(30))))
 		gateFlush(t, g)
 		gateAdmit(t, g, gateWork(other, "seventy", 70))
 		refused, err := g.Admit(t.Context(), gateWork(other, "one-more", 1))
@@ -413,13 +413,13 @@ func TestGate(t *testing.T) {
 		// flush's own sync carries it and loses the reply.
 		client, wire := gateRemote(t, a)
 		g := newGate(t, client, openrails.GateDeps{})
-		_, err := g.Consume(t.Context(), gateWork(customer, "lost-0", 2))
+		_, err := admitCaptured(t.Context(), g, gateWork(customer, "lost-0", 2))
 		require.NoError(t, err)
 		gateFlush(t, g)
 		wire.down.Store(true)
 		sent := wire.holdSync(t)
 		for i := 1; i < 4; i++ {
-			_, err := g.Consume(t.Context(), gateWork(customer, fmt.Sprintf("lost-%d", i), 2))
+			_, err := admitCaptured(t.Context(), g, gateWork(customer, fmt.Sprintf("lost-%d", i), 2))
 			require.NoError(t, err)
 		}
 		sent.wait(t)
@@ -439,8 +439,8 @@ func TestGate(t *testing.T) {
 		require.EqualValues(t, 8, customerLimit(t, a.alpha, customer, "daily").Used)
 
 		// A process stops with unsent usage: with an outbox a new process
-		// resends it against the old lease; without one it is never billed.
-		outbox := &memOutbox{items: map[billing.LeaseUsageRef]billing.LeaseUsage{}}
+		// resends it against the old stream; without one it is never billed.
+		outbox := &memOutbox{items: map[billing.UsageItemRef]billing.UsageItem{}}
 		durableClient, durableWire := gateRemote(t, a)
 		durable := newGate(t, durableClient, openrails.GateDeps{Outbox: outbox})
 		plainClient, plainWire := gateRemote(t, a)
@@ -451,9 +451,9 @@ func TestGate(t *testing.T) {
 		gateFlush(t, plain)
 		durableWire.down.Store(true)
 		plainWire.down.Store(true)
-		_, err = durable.Consume(t.Context(), gateWork(customer, "unsent-durable", 3))
+		_, err = admitCaptured(t.Context(), durable, gateWork(customer, "unsent-durable", 3))
 		require.NoError(t, err)
-		_, err = plain.Consume(t.Context(), gateWork(customer, "unsent-plain", 5))
+		_, err = admitCaptured(t.Context(), plain, gateWork(customer, "unsent-plain", 5))
 		require.NoError(t, err)
 		for _, stopped := range []*openrails.Gate{durable, plain} {
 			stop, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -463,17 +463,17 @@ func TestGate(t *testing.T) {
 		require.Equal(t, 1, outbox.len())
 		restartedClient, _ := gateRemote(t, a)
 		restarted := newGate(t, restartedClient, openrails.GateDeps{Outbox: outbox})
-		require.Eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the restarted process resends and acknowledges")
+		eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the restarted process resends and acknowledges")
 		require.EqualValues(t, 11, customerLimit(t, a.alpha, customer, "daily").Used, "the outbox's 3 units settle once; the 5 without one never")
 
-		// The stopped processes' leases lapse: nothing they had counts.
-		a.clock.Advance(limits.LeaseLifetime + time.Second)
-		_, err = restarted.Consume(t.Context(), gateWork(customer, "after", 1))
+		// The stopped processes' streams lapse: nothing they had counts.
+		a.clock.Advance(limits.StreamLifetime + time.Second)
+		_, err = admitCaptured(t.Context(), restarted, gateWork(customer, "after", 1))
 		require.NoError(t, err)
 		gateFlush(t, restarted)
 		require.EqualValues(t, 12, customerLimit(t, a.alpha, customer, "daily").Used)
 		require.NoError(t, restarted.Close(t.Context()))
-		require.Zero(t, customerLimit(t, a.alpha, customer, "daily").Held, "no stopped lease holds anything")
+		require.Zero(t, customerLimit(t, a.alpha, customer, "daily").Held, "no stopped stream holds anything")
 	})
 
 	t.Run("OR-J23-S22/a-ticket-lives-across-syncs-and-captures-across-a-session-reset", func(t *testing.T) {
@@ -494,14 +494,14 @@ func TestGate(t *testing.T) {
 
 		long := gateAdmit(t, g, chat("long", 100))
 		time.Sleep(2500 * time.Millisecond)
-		require.NoError(t, long.Capture(t.Context(), capture(200)), "a ticket outlives many syncs with no deadline")
+		require.NoError(t, long.Capture(t.Context(), new(capture(200))), "a ticket outlives many syncs with no deadline")
 		gateFlush(t, g)
 		require.EqualValues(t, 200, customerLimit(t, a.alpha, customer, "session").Used)
 
 		// The session (8 s) ends before the capture settles.
 		late := gateAdmit(t, g, chat("late", 100))
 		a.clock.Advance(9 * time.Second)
-		require.NoError(t, late.Capture(t.Context(), capture(100)))
+		require.NoError(t, late.Capture(t.Context(), new(capture(100))))
 		gateFlush(t, g)
 		require.Nil(t, customerLimit(t, a.alpha, customer, "session").WindowStartsAt, "the capture settles in its ended session and opens none")
 		require.EqualValues(t, 300, customerLimit(t, a.alpha, customer, "weekly").Used)
@@ -512,7 +512,7 @@ func TestGate(t *testing.T) {
 		applyLimits(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 		g := newGate(t, a.alpha, openrails.GateDeps{})
-		_, err := g.Consume(t.Context(), gateWork(customer, "most", 55))
+		_, err := admitCaptured(t.Context(), g, gateWork(customer, "most", 55))
 		require.NoError(t, err)
 		refused, err := g.Admit(t.Context(), gateWork(customer, "past", 10))
 		require.NoError(t, err)
@@ -534,12 +534,12 @@ func TestGate(t *testing.T) {
 		wire.down.Store(false)
 	})
 
-	t.Run("OR-J23-S27/closing-a-gate-ends-its-lease-and-releases-what-it-had", func(t *testing.T) {
+	t.Run("OR-J23-S27/closing-a-gate-ends-its-usage-stream-and-releases-what-it-had", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyLimits(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 		g := newGate(t, a.alpha, openrails.GateDeps{})
-		_, err := g.Consume(t.Context(), gateWork(customer, "one", 2))
+		_, err := admitCaptured(t.Context(), g, gateWork(customer, "one", 2))
 		require.NoError(t, err)
 		gateAdmit(t, g, gateWork(customer, "open", 3))
 		gateAdmit(t, g, gateWork(customer, "near", 50))
@@ -549,7 +549,7 @@ func TestGate(t *testing.T) {
 		require.NoError(t, g.Close(t.Context()))
 		daily := customerLimit(t, a.alpha, customer, "daily")
 		require.EqualValues(t, 2, daily.Used)
-		require.Zero(t, daily.Held, "a closed lease holds nothing, before it would have lapsed")
+		require.Zero(t, daily.Held, "a closed stream holds nothing, before it would have lapsed")
 	})
 
 	t.Run("OR-J23-S37/four-gates-racing-a-small-balance-overshoot-at-most-the-bound", func(t *testing.T) {
@@ -572,7 +572,7 @@ func TestGate(t *testing.T) {
 				refusals := 0
 				for n := 0; n < 200 && refusals < 3; n++ {
 					time.Sleep(100 * time.Millisecond)
-					ticket, err := g.Consume(t.Context(), computeWork(customer, fmt.Sprintf("race-%d-%d", i, n), 1))
+					ticket, err := admitCaptured(t.Context(), g, computeWork(customer, fmt.Sprintf("race-%d-%d", i, n), 1))
 					if err != nil {
 						t.Errorf("consume: %v", err)
 						return
@@ -589,7 +589,7 @@ func TestGate(t *testing.T) {
 		for _, g := range gates {
 			gateFlush(t, g)
 		}
-		b, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Equal(t, admitted.Load(), 40_000-b.AvailableAmount, "every admitted request settled once")
 		// The bound: what the other gates admit in four sync intervals, plus
@@ -615,7 +615,7 @@ func TestGate(t *testing.T) {
 		// Each gate syncs while the other is live, as active gates do.
 		for round := range 2 {
 			for i, p := range processes {
-				_, err := p.gate.Consume(t.Context(), computeWork(customer, fmt.Sprintf("warm-%d-%d", round, i), 1))
+				_, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("warm-%d-%d", round, i), 1))
 				require.NoError(t, err)
 				gateFlush(t, p.gate)
 			}
@@ -625,7 +625,7 @@ func TestGate(t *testing.T) {
 		}
 		// Each learns at its next sync that OpenRails is unreachable.
 		for i, p := range processes {
-			_, err := p.gate.Consume(t.Context(), computeWork(customer, fmt.Sprintf("noticed-%d", i), 1))
+			_, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("noticed-%d", i), 1))
 			require.NoError(t, err)
 		}
 		time.Sleep(1500 * time.Millisecond)
@@ -633,7 +633,7 @@ func TestGate(t *testing.T) {
 		spent := make([]int64, len(processes))
 		for i, p := range processes {
 			for n := range 200 {
-				ticket, err := p.gate.Consume(t.Context(), computeWork(customer, fmt.Sprintf("offline-%d-%d", i, n), 1))
+				ticket, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("offline-%d-%d", i, n), 1))
 				if errors.Is(err, openrails.ErrUnavailable) {
 					break
 				}
@@ -665,7 +665,7 @@ func TestGate(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 			next.free()
 			require.NoError(t, <-flushed, "a flush begun after OpenRails came back")
-			b, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, b.AvailableAmount, int64(0), "the two gates together spent at most what was left, each its share: %v units", spent)
 		}
@@ -677,16 +677,16 @@ func TestGate(t *testing.T) {
 		customer := gateCustomer(t, a)
 		client, wire := gateRemote(t, a)
 		g := newGate(t, client, openrails.GateDeps{})
-		_, err := g.Consume(t.Context(), gateWork(customer, "one", 1))
+		_, err := admitCaptured(t.Context(), g, gateWork(customer, "one", 1))
 		require.NoError(t, err)
 		gateFlush(t, g)
 		time.Sleep(2500 * time.Millisecond)
 		quiet := wire.syncs.Load()
 		time.Sleep(3 * time.Second)
 		require.Equal(t, quiet, wire.syncs.Load(), "an idle gate stops syncing")
-		// Its lease lapses: another lease's sync no longer counts it.
-		a.clock.Advance(limits.LeaseLifetime + time.Second)
-		out := syncLease(t, a.alpha, billing.SyncLeasesParams{LeaseID: newLease()})
+		// Its stream lapses: another stream's sync no longer counts it.
+		a.clock.Advance(limits.StreamLifetime + time.Second)
+		out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream()})
 		require.Equal(t, 1, out.Gates)
 		// Its stale view decides one request with no sync, and the next waits
 		// for a sync to answer it.
@@ -706,7 +706,7 @@ func TestGate(t *testing.T) {
 		a.clock.Advance(time.Since(a.clock.Now()))
 		client, wire := gateRemote(t, a)
 		g := newGate(t, client, openrails.GateDeps{})
-		_, err := g.Consume(t.Context(), gateWork(customer, "first", 1))
+		_, err := admitCaptured(t.Context(), g, gateWork(customer, "first", 1))
 		require.NoError(t, err)
 		gateFlush(t, g)
 		ends := customerLimit(t, a.alpha, customer, "tick").ResetsAt
@@ -714,7 +714,7 @@ func TestGate(t *testing.T) {
 		// Fill the window, then decide the first request of the next one
 		// with no sync between.
 		for i := range 4 {
-			_, err := g.Consume(t.Context(), gateWork(customer, fmt.Sprintf("fill-%d", i), 1))
+			_, err := admitCaptured(t.Context(), g, gateWork(customer, fmt.Sprintf("fill-%d", i), 1))
 			require.NoError(t, err)
 		}
 		gateFlush(t, g)
@@ -724,7 +724,7 @@ func TestGate(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, next.Allowed(), "the view's next window has room: %+v", next.Refusal())
 		require.Equal(t, before, wire.syncs.Load(), "decided on the view, with no sync")
-		require.NoError(t, next.Capture(t.Context(), workUsage(1)))
+		require.NoError(t, next.Capture(t.Context(), new(workUsage(1))))
 		a.clock.Advance(time.Since(a.clock.Now()))
 		gateFlush(t, g)
 		require.EqualValues(t, 1, customerLimit(t, a.alpha, customer, "tick").Used, "it settles in the window it was admitted in")

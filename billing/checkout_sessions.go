@@ -110,13 +110,14 @@ type CheckoutPayURLParams struct {
 
 // CreateMyCheckoutSessionParams prepares the authenticated customer's purchase.
 // Payment optionally submits it in the same request with ExpectedTotal and an
-// Idempotency-Key.
+// Idempotency-Key; Reusable and KeepDefault are then as PayParams'.
 type CreateMyCheckoutSessionParams struct {
 	Lines         []LineParams            `json:"lines,omitempty"`
 	Cart          bool                    `json:"cart,omitempty"`
 	ExpectedTotal *int64                  `json:"expected_total,string,omitempty"`
 	Payment       *PaymentParams          `json:"payment,omitempty"`
 	Reusable      *bool                   `json:"reusable,omitempty"`
+	KeepDefault   bool                    `json:"keep_default,omitempty"`
 	PayURL        *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
 	Attribution   *Attribution            `json:"attribution,omitempty"`
 }
@@ -169,8 +170,6 @@ type CountrySource string
 const (
 	// CountrySourceBillingAddress is the billing address the customer gave.
 	CountrySourceBillingAddress CountrySource = "billing_address"
-	// CountrySourceCard is the card's issuing country, as its PSP reports it.
-	CountrySourceCard CountrySource = "card"
 	// CountrySourceIP is the country a trusted proxy reported for the
 	// customer's request; the address itself is never stored.
 	CountrySourceIP CountrySource = "ip"
@@ -194,7 +193,7 @@ const (
 // purchase it is for the customer,
 // how far they got, where they are, the language they read and the
 // merchant's attribution. Countries are ISO 3166-1 alpha-2; Country is the
-// billing address's, else the card's, else the IP's, as CountrySource says.
+// billing address's, else the IP's, as CountrySource says.
 type CheckoutFacts struct {
 	CustomerType CustomerType `json:"customer_type"`
 	// PurchaseNumber is 1 + the customer's paid purchases with the merchant
@@ -207,7 +206,6 @@ type CheckoutFacts struct {
 	Country        *string        `json:"country"`
 	CountrySource  *CountrySource `json:"country_source"`
 	BillingCountry *string        `json:"billing_country"`
-	CardCountry    *string        `json:"card_country"`
 	IPCountry      *string        `json:"ip_country"`
 	// Language is what the customer's browser preferred, language[-region].
 	Language    *string     `json:"language"`

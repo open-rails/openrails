@@ -1,6 +1,7 @@
 package merchants
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,44 +12,45 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
-	delivery "github.com/open-rails/user-intelligence/delivery/postgres"
+	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
-// billing.maintenance_runs ledger (or#859 §5.1 — the same ledger --prune
-// writes, so one query answers "what did this deployment destroy, and who
-// asked for it").
+// billing.maintenance_runs ledger (the same ledger --prune writes, so one
+// query answers "what did this deployment destroy, and who asked for it").
 const DestructiveRunKindMerchantPurge = "merchant_purge"
 
 // merchantOwnedTables lists the merchant-owned data in purge order.
 // The customer_contacts inventory key counts the directory fields on customers.
 //
-// The order is load-bearing, not cosmetic. prices→products, subscriptions→prices
-// and collection_attempts→payments are all RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
+// The order is load-bearing, not cosmetic. prices→products and subscriptions→prices
+// are RESTRICT or NO ACTION, so the previous alphabetical-ish order aborted the
 // whole purge (SQLSTATE 23001) for any merchant that owned a product with a
 // price — i.e. every real one. Nothing caught it because the only test seeded a
 // single entitlement row.
 //
 // Kept in sync with queries/merchant_lifecycle.sql + the dispatch switches
-// below (#334: each table has a STATIC generated count/purge query — no runtime
-// SQL assembly). existingMerchantTables preserves this order.
+// below (each table has a STATIC generated count/purge query — no runtime SQL
+// assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	delivery.Table, "usage_deliveries",
-	"payment_attempts", "rebill_cycles", "mandates",
-	"solana_pay_receipts", "solana_pay_references",
-	"operation_log", "provider_intents",
-	"collection_attempts", "product_access", "consumptions", "disputes", "payments", "subscriptions",
+	"usage_deliveries",
+	"payment_attempts", "mandates",
+	"provider_intents",
+	"product_access", "consumptions", "disputes", "payments", "subscriptions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
-	// The directory's copy of the merchant's customers and the tokens it
-	// pushes them with.
-	"customer_contacts", "provisioning_tokens",
+	// The kept copy of the merchant's customers' contacts.
+	"customer_contacts",
+	// The provider events and charges orphan records keep (their bodies;
+	// the records stay with their findings).
+	"kept_provider_facts",
 	// eventlog_events: the customers' notification facts, cleared under the
 	// stream lock, which billing takes last too; host facts expire.
 	"eventlog_events",
@@ -66,8 +68,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	switch table {
 	case "eventlog_events":
 		return q.CountMerchantNotificationFacts(ctx, id)
-	case delivery.Table:
-		return db.MessageReceipts(q).CountScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.CountMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
@@ -84,28 +84,18 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsConsumptions(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
-	case "rebill_cycles":
-		return q.CountMerchantRowsRebillCycles(ctx, id)
 	case "mandates":
 		return q.CountMerchantRowsMandates(ctx, id)
-	case "solana_pay_receipts":
-		return q.CountMerchantRowsSolanaPayReceipts(ctx, id)
-	case "solana_pay_references":
-		return q.CountMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.CountMerchantRowsRailCustomers(ctx, id)
-	case "collection_attempts":
-		return q.CountMerchantRowsCollectionAttempts(ctx, id)
-	case "operation_log":
-		return q.CountMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.CountMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":
 		return q.CountMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.CountMerchantRowsCustomerContacts(ctx, id)
-	case "provisioning_tokens":
-		return q.CountMerchantRowsProvisioningTokens(ctx, id)
+	case "kept_provider_facts":
+		return q.CountMerchantKeptProviderFacts(ctx, id)
 	default:
 		return 0, fmt.Errorf("merchants: no count query for table %q", table)
 	}
@@ -119,8 +109,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 			return err
 		}
 		return q.PurgeMerchantNotificationFacts(ctx, id)
-	case delivery.Table:
-		return db.MessageReceipts(q).DeleteScope(ctx, q.DBTX(), id)
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
@@ -140,28 +128,18 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsConsumptions(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
-	case "rebill_cycles":
-		return q.PurgeMerchantRowsRebillCycles(ctx, id)
 	case "mandates":
 		return q.PurgeMerchantRowsMandates(ctx, id)
-	case "solana_pay_receipts":
-		return q.PurgeMerchantRowsSolanaPayReceipts(ctx, id)
-	case "solana_pay_references":
-		return q.PurgeMerchantRowsSolanaPayReferences(ctx, id)
 	case "psp_customers":
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
-	case "collection_attempts":
-		return q.PurgeMerchantRowsCollectionAttempts(ctx, id)
-	case "operation_log":
-		return q.PurgeMerchantRowsOperationLog(ctx, id)
 	case "provider_intents":
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
 	case "money_accounts":
 		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
 	case "customer_contacts":
 		return q.PurgeMerchantRowsCustomerContacts(ctx, id)
-	case "provisioning_tokens":
-		return q.PurgeMerchantRowsProvisioningTokens(ctx, id)
+	case "kept_provider_facts":
+		return q.PurgeMerchantKeptProviderFacts(ctx, id)
 	default:
 		return fmt.Errorf("merchants: no purge query for table %q", table)
 	}
@@ -188,9 +166,9 @@ func notCaptured(counts map[string]int, secrets int) []string {
 				"know which vault tokens exist to be revoked. Only the end user deletes their own "+
 				"instrument; a purge must not be used as a way to.", n))
 	}
-	if n := counts["provider_intents"] + counts["operation_log"]; n > 0 {
+	if n := counts["provider_intents"]; n > 0 {
 		out = append(out, fmt.Sprintf(
-			"THE PROVIDER-WRITE AUDIT TRAIL (%d rows across provider_intents and the operations history, operation_log). "+
+			"THE PROVIDER-WRITE AUDIT TRAIL (%d provider_intents rows). "+
 				"The record of every external write this deployment attempted for the merchant is "+
 				"destroyed with it, including intents queued but never fired.", n))
 	}
@@ -551,7 +529,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT table_name FROM information_schema.tables
 		 WHERE table_schema = $1 AND table_name = ANY($2)
-	`, s.pool.Schema(), append([]string{"customers"}, merchantOwnedTables...))
+	`, s.pool.Schema(), append([]string{"customers", "incident_items"}, merchantOwnedTables...))
 	if err != nil {
 		return nil, fmt.Errorf("merchants: list existing merchant tables: %w", err)
 	}
@@ -568,6 +546,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 		return nil, err
 	}
 	present["customer_contacts"] = present["customers"]
+	present["kept_provider_facts"] = present["incident_items"]
 	// Preserve the canonical order from merchantOwnedTables.
 	out := make([]string, 0, len(present))
 	for _, t := range merchantOwnedTables {
@@ -579,13 +558,17 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 }
 
 // postUsage posts the merchant's usage and running charges the balances have
-// not taken, whose money the purge keeps, and answers the event store its
-// usage is deleted from.
+// not taken, whose money the purge keeps, issues each customer's draft usage
+// invoice, and answers the event store its usage is deleted from. Usage
+// awaiting delivery is not in the store yet: the purge waits for it.
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store = db.EventStoreOf(q)
+		if pending, err := q.HasPendingUsageDeliveries(ctx, id.UUID()); err != nil || pending {
+			return cmp.Or(err, error(usagedelivery.ErrPending))
+		}
 		rows, err := q.ListMerchantUsagePostings(ctx, id.UUID())
 		if err != nil || len(rows) == 0 {
 			return err
@@ -596,7 +579,7 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 		}
 		now := time.Now().UTC()
 		for _, r := range rows {
-			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, "purge"); err != nil {
+			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, true); err != nil {
 				return fmt.Errorf("post usage of customer %s: %w", r.CustomerID, err)
 			}
 		}

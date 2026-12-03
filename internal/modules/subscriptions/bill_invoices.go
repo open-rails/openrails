@@ -96,6 +96,25 @@ func renewalBill(ctx context.Context, d *db.DB, params *RenewMembershipParams, s
 	}
 	if err == nil {
 		b.ExistingInvoiceID = &invoice.ID
+	} else if sub.CollectionPolicy == models.CollectionPolicyNMISchedule {
+		// OpenRails' own retry of an NMI cycle pays that cycle's invoice, its
+		// dunning case's: no second bill for the period.
+		if open, err := d.Gen(ctx).LockSubscriptionCase(ctx, gen.LockSubscriptionCaseParams{MerchantID: mid.UUID(), SubscriptionID: t.SubscriptionID, DueAt: boundary}); err == nil {
+			// The invoice is the frozen document: the bill is its own lines.
+			lines, err := d.Gen(ctx).ListInvoiceLines(ctx, gen.ListInvoiceLinesParams{MerchantID: mid.UUID(), InvoiceIds: []uuid.UUID{open.ID}})
+			if err != nil {
+				return observed.Result{}, err
+			}
+			b.Lines = b.Lines[:0]
+			for _, l := range lines {
+				b.Lines = append(b.Lines, observed.Line{PriceID: l.PriceID, ProductID: l.ProductID, Description: l.Description, Quantity: models.DerefIntPtr(l.Quantity),
+					UnitAmount: l.UnitAmount, Amount: l.Amount, Source: models.DerefStr(l.Source), BillingIntervalHours: models.DerefIntPtr(l.BillingIntervalHours),
+					AccessDurationHours: models.DerefIntPtr(l.AccessDurationHours), ProviderAccessDefault: l.ProviderAccessDefault})
+			}
+			b.ExistingInvoiceID, b.Total, b.Currency = &open.ID, open.Total, open.Currency
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return observed.Result{}, err
+		}
 	}
 	// A provider-scheduled bill that OpenRails itself collected (its decline
 	// recovery) is settled by that capture; the engine settles its own.

@@ -17,7 +17,7 @@ func GetMyCart(r *httprequest.Request) {
 	}
 	cart, err := svc.GetCart(r.Request.Context(), *actor)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -42,7 +42,7 @@ func SetMyCartLine(r *httprequest.Request) {
 	}
 	cart, err := svc.SetCartLine(r.Request.Context(), *actor, price, body)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -57,7 +57,7 @@ func ClearMyCart(r *httprequest.Request) {
 		return
 	}
 	if err := svc.ClearCart(r.Request.Context(), *actor); err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.NoContent()

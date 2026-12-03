@@ -2,19 +2,21 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-// FindingPayPageUnreachable records customers' pages that could not load the checkout origin.
-const FindingPayPageUnreachable reconcile.FindingType = "life.payment_page.unreachable"
+// PayPageUnreachable is the config.invalid subject of customers' pages that
+// could not load the checkout origin.
+const PayPageUnreachable = "payment_page"
 
 // ReportPayURLFailure records that the customer's page could not frame their
-// invoice's pay URL. One open finding per merchant collects the reports, and
-// the operator is alerted once per episode.
+// invoice's pay URL. One open incident per merchant collects the reports, and
+// its operators are told once per episode.
 func (s *Service) ReportPayURLFailure(ctx context.Context, actor InvoiceActor, id billing.InvoiceID) error {
 	invoice, err := s.GetInvoice(ctx, actor, id)
 	if err != nil {
@@ -47,10 +49,10 @@ func (s *Service) raisePayURLFailure(ctx context.Context, idField, id string, cu
 		return err
 	}
 	s.Log.WarnContext(ctx, "payment page: the customer's page could not load its pay URL", "merchant_id", mid.String(), idField, id, "customer_id", customer.String())
-	_, err = (&reconcile.PGStore{DB: rt.DB}).RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingPayPageUnreachable, SubjectKey: "payment_page",
-		RecommendedAction: "Customers' pages could not load the payment page. Check the checkout origin's DNS, TLS certificate and server.",
-		Evidence:          map[string]any{idField: id, "customer_id": customer.String(), "reported_at": s.now().UTC().Format(time.RFC3339)},
-	})
-	return err
+	evidence, err := json.Marshal(map[string]any{idField: id, "customer_id": customer.String(), "reported_at": s.now().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	return incidents.RaiseOn(ctx, rt.DB, incidents.Incident{Type: incidents.ConfigInvalid, Subject: PayPageUnreachable, Evidence: evidence,
+		Action: "Customers' pages could not load the payment page. Check the checkout origin's DNS, TLS certificate and server."})
 }

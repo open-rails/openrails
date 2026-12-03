@@ -52,19 +52,23 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
 # guide:end
 # guide:messages
 messages:
-  default_language: en
   events:
     premium_renewed:
-      enabled: true # on, with its built-in message
+      enabled: true # on: renewals send their message
     one_off_purchase_completed:
-      templates:
-        en:
-          subject: "Your {{.Merchant.Name}} receipt"
-          text: "You paid {{.Event.Amount}} for {{.Event.ProductName}}."
-          html: "<p>You paid <strong>{{.Event.Amount}}</strong> for {{.Event.ProductName}}.</p>"
-  layouts:
-    en:
-      text: |
-        {{template "body" .}}
-        -- {{.Merchant.Name}}
+      enabled: false # off: you send receipts yourself
+# guide:end
+# guide:notifications
+notifications:
+  url: https://accounts.example/api/inbox # where the inbox handler is mounted; https, or http on loopback
+  producer: billing # OpenRails' producer name there
+  operators: [0193f1a2-7c4e-7d10-9b3a-5f2e8c1d4a60] # inbox users told of incidents
+  secrets:
+    signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes
+# guide:end
+# guide:event-notices
+event_notices:
+  url: https://shop.example/openrails/events # https, or http on loopback
+  secrets:
+    signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes
 # guide:end

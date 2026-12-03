@@ -6,16 +6,16 @@
 -- price_migration_push:<migration>:<subscription>.
 
 -- name: CreatePriceMigration :one
--- created_at is the database's, as its cohort's subscriptions' and prices'
--- are: the cohort compares them.
+-- created_at is the engine clock's, as its cohort's subscriptions' and
+-- prices' are: the cohort compares them.
 INSERT INTO billing.price_migrations (
     merchant_id, from_price_id, from_product_id, from_price_key, to_price_id, unit_mrr,
-    effective_at, notice_ends_at, acknowledged_short_notice
+    effective_at, notice_ends_at, acknowledged_short_notice, created_at
 ) VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.narg(from_price_id)::uuid, sqlc.narg(from_product_id)::uuid,
     sqlc.narg(from_price_key)::text, sqlc.arg(to_price_id)::uuid, sqlc.arg(unit_mrr)::bigint,
     sqlc.arg(effective_at)::timestamptz, sqlc.narg(notice_ends_at)::timestamptz,
-    sqlc.arg(acknowledged_short_notice)::bool
+    sqlc.arg(acknowledged_short_notice)::bool, sqlc.arg(now)::timestamptz
 )
 RETURNING *;
 
@@ -113,7 +113,30 @@ GROUP BY 1, 2, 3, 4, 5, 6;
 
 -- name: CountAppliedMigrationMoves :one
 SELECT count(DISTINCT subscription_id) FROM billing.subscription_changes
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_migration_id = sqlc.arg(price_migration_id)::uuid;
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND price_migration_id = sqlc.arg(price_migration_id)::uuid AND kind = 'price';
+
+-- name: RecordBlockedMigrationMove :exec
+-- A move that fell due and cannot be made, once per migration and subscription.
+INSERT INTO billing.subscription_changes (merchant_id, subscription_id, kind, occurred_at, decision, from_price_id, price_migration_id, origin, actor, executor)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, 'price_migration_blocked', sqlc.arg(occurred_at)::timestamptz,
+        sqlc.arg(reason)::text, sqlc.arg(from_price_id)::uuid, sqlc.arg(price_migration_id)::uuid,
+        sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text)
+ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING;
+
+-- name: RecordRailBlockedMigrationMoves :execrows
+-- A new rule's cohort on CCBill and Solana, whom only the customer's own
+-- redirect or signature moves: each move recorded blocked with the rule.
+INSERT INTO billing.subscription_changes (merchant_id, subscription_id, kind, occurred_at, decision, from_price_id, price_migration_id, origin, actor, executor)
+SELECT m.merchant_id, s.id, 'price_migration_blocked', sqlc.arg(occurred_at)::timestamptz, 'rail_requires_user_action', s.price_id, m.id,
+       sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text
+FROM billing.price_migrations m
+JOIN billing.prices p ON p.merchant_id = m.merchant_id
+  AND (p.id = m.from_price_id
+       OR (p.product_id = m.from_product_id AND p.key = m.from_price_key AND p.id <> m.to_price_id AND p.created_at <= m.created_at))
+JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p.id AND s.created_at <= m.created_at
+  AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL AND s.rail IN ('ccbill', 'solana')
+WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
+ON CONFLICT (merchant_id, price_migration_id, subscription_id) WHERE kind = 'price_migration_blocked' DO NOTHING;
 
 -- name: ListLivePriceMigrations :many
 -- A page of every merchant's live rules: the push scan.
@@ -137,8 +160,7 @@ JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid AND m.canceled_at IS NULL
   AND s.created_at <= m.created_at AND s.status IN ('active', 'past_due', 'awaiting_method') AND s.deleted_at IS NULL
   AND s.rail NOT IN ('ccbill', 'solana') AND s.id > sqlc.arg(after_id)::uuid
-  AND NOT EXISTS (SELECT 1 FROM billing.scheduled_changes c
-                  WHERE c.merchant_id = s.merchant_id AND c.subscription_id = s.id AND c.status = 'scheduled')
+  AND s.pending_price_id IS NULL
   AND NOT EXISTS (SELECT 1 FROM billing.provider_intents i
                   WHERE i.merchant_id = s.merchant_id AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text)
 ORDER BY s.id

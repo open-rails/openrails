@@ -197,3 +197,14 @@ func (c *CCBillClient) baseFlexFormQuery(username, email, currencyCode string) u
 func (c *CCBillClient) flexFormResponse(flexID string, query url.Values) *FlexFormResponse {
 	return &FlexFormResponse{RedirectURL: fmt.Sprintf("%s/%s?%s", c.flexFormBaseURL, flexID, query.Encode())}
 }
+
+// TransactionID is a CCBill transaction id in its one spelling, the number:
+// webhooks pad it with a leading zero (0912…), DataLink lists it as an
+// integer (912…). Every CCBill transaction id OpenRails keeps is so spelled.
+func TransactionID(id string) string {
+	id = strings.TrimSpace(id)
+	if n := strings.TrimLeft(id, "0"); n != "" {
+		return n
+	}
+	return id
+}

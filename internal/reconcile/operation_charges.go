@@ -89,7 +89,7 @@ func (e *Engine) deferOperationCharges(ctx context.Context, provider Provider, p
 	if len(candidates) == 0 {
 		return findings, nil
 	}
-	if busy, err := e.Local.ExecutingOperations(ctx, pspID, nil, e.now()); err != nil || !busy[uuid.Nil] {
+	if busy, err := e.Local.ExecutingOperations(ctx, pspID, nil); err != nil || !busy[uuid.Nil] {
 		return findings, nil
 	}
 	operations := map[string]uuid.UUID{}
@@ -112,7 +112,7 @@ func (e *Engine) deferOperationCharges(ctx context.Context, provider Provider, p
 	if len(ids) == 0 {
 		return findings, nil
 	}
-	executing, err := e.Local.ExecutingOperations(ctx, pspID, ids, e.now())
+	executing, err := e.Local.ExecutingOperations(ctx, pspID, ids)
 	if err != nil {
 		e.Log.WarnContext(ctx, "reconcile: executing operations unreadable; charges stay findings", logx.Err(err), "provider", provider)
 		return findings, nil

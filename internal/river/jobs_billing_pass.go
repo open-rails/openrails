@@ -34,9 +34,13 @@ type BillingPassArgs struct{}
 
 func (BillingPassArgs) Kind() string { return KindBillingPass }
 
-// InsertOpts: one attempt and one pass per hour; a pass that crashed does not
-// hold up the next hour's, which takes what it left due.
-func (BillingPassArgs) InsertOpts() river.InsertOpts { return periodPass(BillingPassInterval) }
+// InsertOpts: one attempt, and one pass while one is unfinished, across every
+// replica: a pass queued while another runs is not queued, and the running
+// one takes what is due. A pass that failed does not hold up the next hour's,
+// which takes what it left due.
+func (BillingPassArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: QueueBilling, MaxAttempts: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: outstanding}}
+}
 
 // Scan is one due scan of the billing pass: everything due by now.
 type Scan struct {
@@ -57,18 +61,13 @@ type PassReport struct {
 
 // BillingPassWorker runs each scan in turn under its own budget. One scan's
 // failure never stops the next; the pass fails with all of them. It then
-// records which critical scans hold rows a day overdue. A pass that starts
-// while another still runs, on any fleet, exits: the running one holds the
-// pass's lease and takes what is due. A pass whose lease is lost stops.
+// records which critical scans hold rows a day overdue.
 type BillingPassWorker struct {
 	WorkerDefaults[BillingPassArgs]
-	DB *db.DB
-	// Leases renews the pass's lease, on connections the scans cannot take;
-	// nil is DB.
-	Leases *db.DB
-	Scans  []Scan
-	Clock  clockwork.Clock
-	Log    *slog.Logger
+	DB    *db.DB
+	Scans []Scan
+	Clock clockwork.Clock
+	Log   *slog.Logger
 	// overdue is the overdue set last logged.
 	overdue logx.States
 }
@@ -76,20 +75,6 @@ type BillingPassWorker struct {
 func (*BillingPassWorker) Kind() string { return KindBillingPass }
 
 func (w *BillingPassWorker) Work(ctx context.Context, _ *river.Job[BillingPassArgs]) error {
-	leases := w.Leases
-	if leases == nil {
-		leases = w.DB
-	}
-	lease, err := leases.TryPassLease(ctx, KindBillingPass, db.RunLeaseTTL)
-	if err != nil {
-		return fmt.Errorf("billing pass: lease: %w", err)
-	}
-	if lease == nil {
-		w.Log.InfoContext(ctx, "billing pass: the previous pass is still running; this one exits")
-		return nil
-	}
-	defer lease.Release()
-	ctx = lease.Context()
 	scans := failures.New("scans")
 	for _, s := range w.Scans {
 		if ctx.Err() != nil {

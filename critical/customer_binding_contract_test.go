@@ -41,16 +41,16 @@ func TestCustomerBindingContracts(t *testing.T) {
 	t.Run("OR-J01-S09/host-mapping-preserves-source-and-owned-customer-views", func(t *testing.T) {
 		a, _ := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		price := hostProduct(t, a.alpha, "mapped-customer")
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), "mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		link := uuid.NewString()
 		credential := &bindingAuthenticator{Authenticator: a.auth.Authenticator()}
 		var active atomic.Bool
 		active.Store(true)
-		_, err = a.beta.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err = a.beta.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		missing := billing.CustomerID(uuid.New())
 		selection := openrails.CustomerRoutes{Prefix: "/account/links/{link_id}/me", Auth: credential, Resolve: func(r *http.Request, verified auth.Verified) (openrails.CustomerBinding, error) {
@@ -129,14 +129,14 @@ func TestCustomerBindingContracts(t *testing.T) {
 			require.NotContains(t, string(raw), "private resolver failure")
 			require.NotContains(t, string(raw), customer.String())
 		}
-		_, err = a.alpha.GetCustomer(t.Context(), missing)
+		_, err = a.alpha.Customers().Get(t.Context(), missing)
 		require.ErrorIs(t, err, billing.ErrNotFound, "mapping does not provision a customer")
 		otherCustomer := billing.CustomerID(uuid.New())
-		otherInvoice, err := a.alpha.CreateInvoice(t.Context(), "other-customer-invoice", billing.CreateInvoiceParams{CustomerID: otherCustomer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		otherInvoice, err := a.alpha.Invoices().Create(t.Context(), "other-customer-invoice", billing.CreateInvoiceParams{CustomerID: otherCustomer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
-		payment, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "mapped-owned-receipt"})
+		payment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "mapped-owned-receipt"})
 		require.NoError(t, err)
-		foreignPayment, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: otherInvoice.ID, Amount: 10_000_000, TransactionID: "mapped-foreign-receipt"})
+		foreignPayment, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: otherInvoice.ID, Amount: 10_000_000, TransactionID: "mapped-foreign-receipt"})
 		require.NoError(t, err)
 		for _, view := range []string{"config", "payments", "entitlements"} {
 			path := "/account/links/" + link + "/me/" + view
@@ -207,15 +207,15 @@ func TestCustomerBindingContracts(t *testing.T) {
 		status, raw = a.request(t, http.MethodGet, request.URL.Path, a.bobToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, "retained mount obeys engine lifetime: "+string(raw))
 	})
-	t.Run("OR-J01-S09/standalone-mapping-remains-independent-of-hosted-account-owner", func(t *testing.T) {
+	t.Run("OR-J01-S63/standalone-mapping-remains-independent-of-hosted-account-owner", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(settings map[string]any) { settings["MappedCustomers"] = true })
 		// A new merchant is readonly and takes no bill until its operator turns writes on.
 		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants["alpha"].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))
 		customer := w.Merchants["alpha"].CustomerID
-		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		price := hostProduct(t, w.alpha, "standalone-mapped")
-		invoice, err := w.alpha.CreateInvoice(t.Context(), "standalone-mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := w.alpha.Invoices().Create(t.Context(), "standalone-mapped-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		path := "/__mapped/alpha/me/invoices/" + invoice.ID.String()
 		status, raw := w.request(t, http.MethodGet, path, w.AliceToken, nil)
@@ -230,16 +230,16 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, status, string(raw), "the removed hosted account route is not a fallback enrollment path")
 		removeMerchant := map[string]any{"Op": "host-delete", "Merchant": w.Merchants["alpha"].ID.String()}
 		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open invoices")
-		voided, err := w.alpha.VoidInvoice(t.Context(), invoice.ID)
+		voided, err := invoke[*billing.Invoice](t.Context(), w.alpha, "VoidInvoice", invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, voided.Status)
-		session, err := w.alpha.CreateCheckoutSession(t.Context(), "standalone-mapped-checkout", billing.CreateCheckoutSessionParams{
+		session, err := w.alpha.Checkouts().Create(t.Context(), "standalone-mapped-checkout", billing.CreateCheckoutSessionParams{
 			CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
 		})
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
 		require.Contains(t, w.hostResult(t, removeMerchant, nil), "open checkouts")
-		expired, err := w.alpha.ExpireCheckoutSession(t.Context(), session.ID)
+		expired, err := invoke[*billing.CheckoutSession](t.Context(), w.alpha, "ExpireCheckoutSession", session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Empty(t, w.hostResult(t, removeMerchant, nil))
@@ -251,13 +251,13 @@ func TestCustomerBindingContracts(t *testing.T) {
 		a, provider := newPaymentWorld(t)
 		foreignCard := saveMethod(t, a, provider, a.bobToken, "5555", "auth")
 		customer := billing.CustomerID(uuid.New())
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "mapped-membership", DisplayName: "Mapped membership"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "mapped-membership", DisplayName: "Mapped membership"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "mapped-membership-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), "mapped-membership-invoice", billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		routes, err := a.engine.CustomerRoutes(openrails.CustomerRoutes{Prefix: "/mapped", Auth: a.auth.Authenticator(), Resolve: func(r *http.Request, v auth.Verified) (openrails.CustomerBinding, error) {
 			actor, err := a.auth.ResolveTenantActor(r.Context(), v)
@@ -286,7 +286,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.Contains(t, string(raw), "step_up_required")
 		require.Empty(t, provider.effects(t))
 		fresh := signIn(t, a.auth, a.alice).AccessToken
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		status, raw = a.request(t, http.MethodPost, "/mapped/payment-methods", fresh, billing.CreatePaymentMethodParams{
@@ -333,7 +333,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NoError(t, json.Unmarshal(raw, &waiting))
 		require.NotNil(t, waiting.Payment.NextAction, "customer view carries its own provider continuation")
-		staff, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		staff, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Nil(t, staff.Payment.NextAction)
 		secret := waiting.Payment.NextAction.Payload["client_secret"]
@@ -377,16 +377,16 @@ func TestCustomerBindingContracts(t *testing.T) {
 			require.Equal(t, http.StatusUnauthorized, status, mutation.method+" "+mutation.path+": "+string(raw))
 			require.Contains(t, string(raw), "step_up_required")
 		}
-		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", stale, map[string]any{"reason": "Stop future renewal"})
+		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", stale, map[string]any{})
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
 		require.Contains(t, string(raw), "step_up_required")
-		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", fresh, map[string]any{"reason": "Stop future renewal"})
+		status, raw = a.request(t, http.MethodPost, subPath+"/cancel", fresh, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
 		require.True(t, canceled.Resumable)
-		require.Equal(t, subscription.CurrentPeriodEndsAt, canceled.CurrentPeriodEndsAt)
+		same(t, subscription.CurrentPeriodEndsAt, canceled.CurrentPeriodEndsAt)
 		require.Len(t, provider.effects(t), 1)
 	})
 }

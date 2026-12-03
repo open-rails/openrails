@@ -6,7 +6,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 - **Module**: its own `go.mod`, built against the root's source (`replace … => ../`);
   it imports the root's `internal/` packages and the root never imports it.
-  `scripts/release` versions both together.
+  `tools/release` versions both together.
 - **`server.Server`**: what `server.New(ctx, server.Config, server.Deps)` returns.
 - **Control plane**: `controlplane.ControlPlane`, over the server's AuthKit client.
   A merchant is an AuthKit group whose id is the merchant id; teams, API keys and
@@ -46,18 +46,11 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 
 ### Configuration
 
-`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `openrails.New`.
+`hostconfig.Load` (`server/internal/hostconfig`) layers `server.DefaultConfig()` (the engine's `billing.DefaultConfig()` with the server's own), `config.yaml` (`--config`, `OPENRAILS_CONFIG`), a logged `.env`, files under `VAULT_SECRETS_PATH` and the environment (`DATABASE_URL` is `database.url`). It decodes the one tree twice, into `server.Config` (the engine's keys inline) and the binary's own keys (connections and `logger`); a key neither reads is ignored and named in `Config.Ignored`, which the binary logs at WARN (`WarnIgnored`), unless it nearly spells a key under `GuardedSections` (`auth`, `admin_console`, `captcha`), which refuses boot, every `auth` key and `AUTH_*` variable but `auth.keys.path` included (a key of the binary's own, which `hostdeps.AuthKeys` watches). An environment variable outside the known sections is not OpenRails' and is never read. An application the operator declares, in the merchant manifest (`DeclareRemoteApplications`) or the bootstrap manifest, may read its keys on a private network; one registered at run time may not. Every command loads the same way. `server.New` takes `server.Config` as decoded and passes its `Engine` to `openrails.New`.
 
 ### Boot merchants
 
-`serverboot.ReconcileBootMerchantManifest` runs on `run-server` and `run-worker`. It
-loads the manifest (`bootstrap.LoadMerchantConfigManifest`),
-creates each missing merchant with its AuthKit group and `remote_application` (a
-trusted issuer), and puts file declarations in place
-(`merchantbootstrap.ProvisionMerchant`). Only PostgreSQL or an unreadable manifest
-fails boot. A merchant it cannot provision is refused alone, and `retry.Forever`
-re-runs the whole manifest in the background until every one is provisioned.
-Without the default manifest the server boots control-plane only.
+`serverboot.ReconcileBootMerchantManifest` runs on `run-server` and `run-worker`. It loads the manifest (`bootstrap.LoadMerchantConfigManifest`), creates each missing merchant with its AuthKit group and `remote_application` (a trusted issuer), puts file declarations in place (`merchantbootstrap.ProvisionMerchant`), then converges each bound merchant's `remote_application`. An entry without one disables the issuer it declared before; deleting the whole entry leaves that issuer enabled, and so does an entry with an unread field that is, resembles or sits under `remote_application`. An issuer that cannot be declared is refused alone (`merchants.<slug>.remote_application`) and the merchant's declaration still serves. Only PostgreSQL or an unreadable manifest fails boot. A merchant it cannot provision is refused alone, and `retry.Forever` re-runs the whole manifest in the background until every one is provisioned. Without the default manifest the server boots control-plane only.
 
 ### Control plane
 
@@ -88,8 +81,8 @@ Without the default manifest the server boots control-plane only.
 `Server.Run` binds job producers (`InitRiver`) before listening on `:3053`, starts the
 workers, and on stop fails `/health/ready` (`Drain`) and keeps serving for
 `drainDelay` (5s), then finishes within `shutdownTimeout` (20s). `Serve` runs no workers. A host
-with its own router mounts `Routes` (checked by `embedhttp.ValidateRouteTable`) and
-adds `RiverJobs` to its fleet.
+with its own router mounts `Routes` (checked by `embedhttp.ValidateRouteTable`); the
+engine's jobs run on its own River and AuthKit's on AuthKit's.
 
 ### Console
 
@@ -99,19 +92,17 @@ adds `RiverJobs` to its fleet.
 
 - `server/cmd/openrails`: `run-server` (`--no-workers`, `--merchant-manifest`),
   `run-worker`, `migrate up|pg|status`, `version`, and the operator commands
-  (`merchants`, `merchant`, `book`, `billing`, `catalog`, `destructive-holds`,
+  (`merchants`, `merchant`, `book`, `billing`, `catalog`, `holds`,
   `admin-lockouts`, `workers`, …). `applyStandaloneMigrations` runs `engine.Migrate`,
   then `authkit.Migrate` with River's schema.
-- `Dockerfile`: builds billing-ui, the console and the payment page, embeds them,
-  cross-compiles with `CGO_ENABLED=0`, and runs as uid 1001 on Alpine with
-  `EXPOSE 3053`, a `/health/ready` healthcheck and `CMD ["run-server"]`.
+- `Dockerfile`: builds billing-ui, the console and the payment page, embeds them, cross-compiles with `CGO_ENABLED=0`, and runs as uid 1001 on Alpine with `EXPOSE 3053`, a `/health/ready` healthcheck on the `PORT` variable's port (3053 unset; `port:` in `config.yaml` does not move it) and `CMD ["run-server"]`.
 - `deploy/helm/openrails`: one Deployment running `run-server`, with ConfigMap,
   Service, Ingress, PodDisruptionBudget and ServiceMonitor templates. Releases publish
   it at the image's version.
 
 ## Interfaces
 
-- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `RiverJobs`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)), including `ListOpenDestructiveHolds`; `console.FS`.
+- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)); `console.FS`.
 - HTTP: the engine's catalog ([routes](../api/routes.md)), AuthKit's routes under its
   issuer path, `/admin`, `/health/live`, `/health/ready`; `/metrics` on the metrics port.
 - Configuration: `config.yaml` keys ([configuration](../standalone.md#configuration-reference)), the
@@ -158,7 +149,7 @@ in-process and remote clients see the same API. The image, chart and modules sha
 version.
 
 Checks:
-- `go run ./scripts/contracts` covers the server module's API.
+- `go -C tools run ./contracts` covers the server module's API.
 - Every engine route is mounted from `internal/http/routes` (`RegisterMetaRoutes`,
   `RegisterUserRoutes`, `RegisterCustomerRoutes`, `RegisterStaffRoutes`,
   `RegisterAppRoutes`, `RegisterWebhookRoutes`), never copied; `Routes` passes
@@ -175,7 +166,7 @@ while a merchant is unprovisioned `retry.Forever` re-runs it with backoff. Pendi
 group deletions and fleet analytics run when the operator calls them.
 
 Checks:
-- `server/` registers no periodic job; `RiverJobs` is the engine's contribution.
+- `server/` registers no periodic job; the engine and AuthKit each run their own River.
 - `ReconcileBootMerchantManifest` starts a background retry only while a merchant is unprovisioned, and it stops once all are.
 - `CompletePendingGroupDeletions` takes a bounded limit.
 
@@ -191,7 +182,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 `PurgeMerchant` uses the engine's gated purge, `DeleteUnusedMerchant` refuses any
-activity, and the merchant handle's `ClearDestructiveHold` (`ActingFor` the
+activity, and the merchant handle's `POST /v1/merchant/incidents/{id}/resolve` on a breaker trip or erasure hold (`ActingFor` the
 operator in process) needs a reason and a person other than the hold's opener. Gap:
 `DeleteMerchant`, `RestoreMerchant` and an operator's `RenameMerchant` record no
 actor; the caller audits them.
@@ -203,16 +194,17 @@ Checks:
 
 ## Tests
 
-- **Server fixture.** `critical/server-fixture` is built once as a test binary (`OPENRAILS_CRITICAL_SERVER_BINARY`) around `server.New` and driven over HTTP and a command channel (`newStandaloneWorld`): OR-J01-S09, OR-J01-S16, OR-J01-S27, S28 and S30 to S32, OR-J04-S76, OR-J07-S01 to S03, OR-J07-S05, OR-J32-S01 to S04. It runs with the console disabled unless a scenario asks (OR-J01-S32), and with the second factor off unless one asks (OR-J01-S28).
+- **Server fixture.** `critical/server-fixture` is built once as a test binary (`OPENRAILS_CRITICAL_SERVER_BINARY`) around `server.New` and driven over HTTP and a command channel (`newStandaloneWorld`): OR-J01-S16, OR-J01-S27, S28 and S30 to S32, OR-J01-S63, OR-J04-S123, OR-J07-S01 to S03, OR-J07-S05, OR-J32-S01 to S04. It runs with the console disabled unless a scenario asks (OR-J01-S32), and with the second factor off unless one asks (OR-J01-S28).
 - **CLI.** The built binary (`OPENRAILS_CRITICAL_CLI_BINARY`, `hostCLI`) runs
-  OR-J04-S41, OR-J22-S04, OR-J31-S03, OR-J31-S10, OR-J32-S05, OR-J38-S72, OR-J06-S84, OR-J06-S85, and the archive tests' `billing prepare-target`.
+  OR-J04-S41, OR-J22-S302, OR-J31-S03, OR-J31-S10, OR-J32-S05, OR-J38-S72, OR-J06-S84, OR-J06-S85, and the archive tests' `billing prepare-target`.
+- **Standalone beside embedded hosts.** `server/ci/standalone`, `run-server`'s composition with an NMI fake (`OPENRAILS_CRITICAL_STANDALONE_BINARY`, `runStandaloneBeside`), boots from a merchant manifest on the billing schema, Redis and ClickHouse of two embedded engines, sending to their NMI fake: OR-J04-S121 and S122.
 - **Console.** `run-server` with the console serves the staff scenarios over HTTP (OR-J01-S34 to S40), and `web/console/critical` drives the built console in Chromium against it (OR-J01-S41: setup link, owner, first merchant, payment provider step), its public URL the loopback address it listens on.
 - **Image smoke** (`smoke-image` in `.github/workflows/docker-publish.yaml`): CVE scan,
   arm64 build, `version`, `migrate pg`, then `run-server` from environment only until
   `/health/ready` passes and `/admin/` serves the console.
-- **Chart.** `scripts/check.sh chart` lints and renders it with `values.yaml` and
+- **Chart.** `task check:chart` lints and renders it with `values.yaml` and
   `ci/full-values.yaml`.
-- Gaps: no test runs `run-server` with a merchant manifest, or
+- Gaps: no test runs the `openrails run-server` binary with a merchant manifest (OR-J04-S121 runs its composition), or
   `hostconfig.Load` beyond the smoke's environment; the console's browser case covers
   its first run alone; `server/ci/paymentpage` is run by no script or
   workflow.

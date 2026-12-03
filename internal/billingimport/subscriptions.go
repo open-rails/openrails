@@ -35,11 +35,10 @@ type subFact struct {
 // its product until that read decides it (keepAccess); one with an end lands
 // canceled as its source ended it, keeping access until a future end. One
 // already held keeps every fact a read of its provider established: the book
-// fills in an end on a row no read has settled, and why it ended and the
-// customer's feedback where nothing recorded them. A book never ends a row a
-// read found live: that is a conflict for an operator. A book older than a
-// row's latest applied declaration moves no end and fills only what that
-// left unrecorded.
+// fills in an end on a row no read has settled, and why it ended where
+// nothing recorded it. A book never ends a row a read found live: that is a
+// conflict for an operator. A book older than a row's latest applied
+// declaration moves no end and fills only what that left unrecorded.
 func (l *landing) subscriptions(ctx context.Context) error {
 	if len(l.book.Subscriptions) == 0 {
 		return nil
@@ -300,7 +299,7 @@ func sameDeclaredEnd(a, b *billing.DeclaredEnd) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	if !a.At.Equal(b.At) || a.CancelType != b.CancelType || a.Feedback != b.Feedback {
+	if !a.At.Equal(b.At) || a.CancelType != b.CancelType {
 		return false
 	}
 	if a.CanceledAt == nil || b.CanceledAt == nil {
@@ -427,8 +426,8 @@ func (l *landing) heldOutcome(f subFact, sub gen.BillingSubscription, note strin
 }
 
 // liveAtProvider is a book's end of a subscription OpenRails holds live: it
-// ends nothing. Why it ended and the feedback are kept on its record for when
-// a read ends it, its provider is read again, and an operator is told.
+// ends nothing. Why it ended is kept on its record for when a read ends it,
+// its provider is read again, and an operator is told.
 func (l *landing) liveAtProvider(ctx context.Context, f subFact, sub gen.BillingSubscription) error {
 	pending, err := json.Marshal(newEndRow(sub.ID, f.d.End))
 	if err != nil {
@@ -446,9 +445,9 @@ func (l *landing) liveAtProvider(ctx context.Context, f subFact, sub gen.Billing
 const liveAtProviderDetail = "the book ends it, but a read of its provider holds it live; its provider is read again"
 
 // keepOlderEnd keeps an older book's end of a subscription its newer
-// declaration holds live: it ends nothing. Why it ended and the feedback wait
-// on its record for its provider to end it, as a live-at-provider end does,
-// unless a newer one waits there already; the record is otherwise unchanged.
+// declaration holds live: it ends nothing. Why it ended waits on its record
+// for its provider to end it, as a live-at-provider end does, unless a newer
+// one waits there already; the record is otherwise unchanged.
 func (l *landing) keepOlderEnd(f subFact, sub gen.BillingSubscription, rec gen.BillingImportRecord) error {
 	o := l.heldOutcome(f, sub, "")
 	o.state, o.reason, o.observedAt = rec.State, models.DerefStr(rec.Reason), nil
@@ -466,7 +465,7 @@ func (l *landing) keepOlderEnd(f subFact, sub gen.BillingSubscription, rec gen.B
 }
 
 const (
-	supersededLiveDetail  = "a newer declaration holds it live; why it ended and the feedback are kept for when its provider ends it"
+	supersededLiveDetail  = "a newer declaration holds it live; why it ended is kept for when its provider ends it"
 	supersededEndedDetail = "a newer declaration dated its end; the book's end.at was not applied"
 )
 
@@ -483,17 +482,18 @@ type landRow struct {
 	EndedAt                       *time.Time `json:"ended_at"`
 	Rail                          string     `json:"rail"`
 	RailSubscriptionID            *string    `json:"rail_subscription_id"`
-	CancelFeedback                *string    `json:"cancel_feedback"`
 	CancelType                    *string    `json:"cancel_type"`
 	CanceledAt                    *time.Time `json:"canceled_at"`
 	PspID                         uuid.UUID  `json:"psp_id"`
 	CollectionPolicy              string     `json:"collection_policy"`
+	CardSubscription              bool       `json:"card_subscription"`
 }
 
 func newLandRow(ord int, f subFact) landRow {
 	rail := strings.ToLower(string(f.d.Rail))
 	r := landRow{Ord: ord, ID: uuidutil.NewV7(), CustomerID: f.d.Customer.UUID(), ProductID: f.product, Status: string(models.StatusUnverified),
-		Rail: rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail))}
+		Rail: rail, RailSubscriptionID: nilIfEmpty(f.d.RailSubscriptionID), PspID: f.psp, CollectionPolicy: string(models.ProviderCollectionPolicy(rail)),
+		CardSubscription: models.CardSubscription(models.Rail(rail), models.ProviderCollectionPolicy(rail))}
 	if f.price != nil {
 		r.PriceID, r.AccessDurationHoursSnapshot, r.ProviderAccessDefaultSnapshot = &f.price.ID, f.price.AccessDurationHours, f.price.ProviderAccessDefault
 	} else {
@@ -502,18 +502,17 @@ func newLandRow(ord int, f subFact) landRow {
 	}
 	if e := f.d.End; e != nil {
 		end := newEndRow(r.ID, e)
-		r.Status, r.EndedAt, r.CanceledAt, r.CancelType, r.CancelFeedback = string(models.StatusCanceled), end.EndedAt, end.CanceledAt, &end.CancelType, nilIfEmpty(end.CancelFeedback)
+		r.Status, r.EndedAt, r.CanceledAt, r.CancelType = string(models.StatusCanceled), end.EndedAt, end.CanceledAt, &end.CancelType
 	}
 	return r
 }
 
 // endRow is an end as the book records it, on one subscription.
 type endRow struct {
-	ID             uuid.UUID  `json:"id"`
-	EndedAt        *time.Time `json:"ended_at"`
-	CanceledAt     *time.Time `json:"canceled_at"`
-	CancelType     string     `json:"cancel_type"`
-	CancelFeedback string     `json:"cancel_feedback"`
+	ID         uuid.UUID  `json:"id"`
+	EndedAt    *time.Time `json:"ended_at"`
+	CanceledAt *time.Time `json:"canceled_at"`
+	CancelType string     `json:"cancel_type"`
 	// Older: a newer declaration landed first; the book moves no end and
 	// fills only what that left unrecorded.
 	Older bool `json:"older,omitempty"`
@@ -521,7 +520,7 @@ type endRow struct {
 
 // newEndRow: a reason the source did not record is unknown, never defaulted.
 func newEndRow(id uuid.UUID, e *billing.DeclaredEnd) endRow {
-	r := endRow{ID: id, CancelType: string(models.CancelTypeUnknown), CancelFeedback: e.Feedback}
+	r := endRow{ID: id, CancelType: string(models.CancelTypeUnknown)}
 	if e.CancelType != "" {
 		r.CancelType = string(e.CancelType)
 	}
@@ -680,9 +679,9 @@ func (l *landing) endUnread(ctx context.Context, rows []endRow, facts map[uuid.U
 	return nil
 }
 
-// fillCancels fills in what the book owns of ended rows: why they ended and
-// the customer's feedback, and on a row no read settled, its end. An older
-// book's row (Older) moves no end and fills only what is unrecorded.
+// fillCancels fills in what the book owns of ended rows: why they ended and,
+// on a row no read settled, its end. An older book's row (Older) moves no end
+// and fills only what is unrecorded.
 func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid.UUID]subFact, held map[uuid.UUID]gen.BillingSubscription) error {
 	if len(rows) == 0 {
 		return nil
@@ -696,7 +695,7 @@ func (l *landing) fillCancels(ctx context.Context, rows []endRow, facts map[uuid
 		targets = append(targets, r.ID)
 	}
 	changed, err := subscriptionlog.WriteIDs(ctx, l.q, l.merchant, targets, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]uuid.UUID, error) {
-		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body, Note: models.ProviderConfirmedNote})
+		return q.FillImportedCancels(ctx, gen.FillImportedCancelsParams{MerchantID: l.merchant, Rows: body})
 	})
 	if err != nil {
 		return fmt.Errorf("fill in the book's cancels: %w", err)

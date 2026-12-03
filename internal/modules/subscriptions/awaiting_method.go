@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/lifecycle"
+	"github.com/open-rails/openrails/internal/modules/collection"
 )
 
 // DueEnd is an end the due pass decides on a subscription whose wait is over.
@@ -28,7 +29,17 @@ const (
 	// EndHeldOutcome: an engine case's terminal outcome waited for the
 	// merchant's destructive arming.
 	EndHeldOutcome
+	// EndPolicySpent: a retry came due on a case whose charged declines
+	// already spend the merchant's current, lowered policy; it ends then,
+	// uncharged.
+	EndPolicySpent
 )
+
+// waitEnded reports locked's case waiting for wait with its end come.
+func waitEnded(ctx context.Context, d *db.DB, locked *models.Subscription, wait collection.Wait, now time.Time) (bool, error) {
+	c, ok, err := LockCase(ctx, d, locked)
+	return err == nil && ok && c.Wait == wait && c.EndsAt != nil && !c.EndsAt.After(now), err
+}
 
 // decision is the end's lifecycle event at now, its effects' options and the
 // premise it re-checks on the locked row.
@@ -36,20 +47,38 @@ func (e DueEnd) decision(now time.Time) (lifecycle.Event, EffectOptions, Premise
 	ev, opts := lifecycle.DunningExhausted{At: now}, EffectOptions{EndedReason: PremiumEndReasonExpired}
 	switch e {
 	case EndAwaitingMethod:
-		return ev, opts, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-			return locked.Status == models.StatusAwaitingMethod && locked.GraceEndsAt != nil && !locked.GraceEndsAt.After(now), nil
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			if locked.Status != models.StatusAwaitingMethod {
+				return false, nil
+			}
+			return waitEnded(ctx, d, locked, collection.WaitPaymentMethod, now)
 		}
 	case EndAdviceDeferred:
-		return ev, opts, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-			if !locked.AdviceDeferred() || locked.GraceEndsAt.After(now) {
-				return false, nil
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			if ended, err := waitEnded(ctx, d, locked, collection.WaitAdvice, now); err != nil || !ended || locked.Status != models.StatusPastDue {
+				return false, err
 			}
 			locked.SetCancelReason(CancelIssuerDeferred)
 			return true, nil
 		}
 	case EndHeldOutcome:
-		return ev, opts, func(_ context.Context, _ *db.DB, locked *models.Subscription) (bool, error) {
-			return locked.TerminalHeld() && !locked.GraceEndsAt.After(now), nil
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			if locked.CollectionPolicy != models.CollectionPolicyEngine || locked.Status != models.StatusPastDue {
+				return false, nil
+			}
+			return waitEnded(ctx, d, locked, collection.WaitHeld, now)
+		}
+	case EndPolicySpent:
+		return ev, opts, func(ctx context.Context, d *db.DB, locked *models.Subscription) (bool, error) {
+			c, ok, err := LockCase(ctx, d, locked)
+			if err != nil || !ok || locked.Status != models.StatusPastDue || c.NextAttemptAt == nil || c.NextAttemptAt.After(now) {
+				return false, err
+			}
+			policy, err := DunningPolicy(ctx, d)
+			if err != nil {
+				return false, err
+			}
+			return c.Spent(policy)
 		}
 	}
 	return ev, opts, func(context.Context, *db.DB, *models.Subscription) (bool, error) { return false, nil }
@@ -67,13 +96,13 @@ func (e DueEnd) heldAction(sub *models.Subscription, blocked string) string {
 }
 
 // EndDue applies the end e to sub. One blocked keeps waiting, access intact:
-// under the finding of its cause (heldBy, the merchant's writes or destructive
-// arming), whose release runs the due pass again, else under a standing
-// finding of its own.
-func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, heldBy blocks.Cause, blocked string) (bool, error) {
+// as an item of the hold of its control (heldBy, the merchant's writes or
+// destructive arming, incidents.Control*), whose lifting runs the due pass
+// again, else under a standing incident of its own.
+func (s *SubscriptionLifecycleService) EndDue(ctx context.Context, d *db.DB, sub *models.Subscription, e DueEnd, heldBy, blocked string) (bool, error) {
 	now := s.now()
 	if heldBy != "" {
-		return false, blocks.Raise(ctx, d.Gen(ctx), sub.MerchantID, heldBy, heldSubject(sub.ID),
+		return false, holds.RaiseItem(ctx, d.Gen(ctx), holds.Control(sub.MerchantID, heldBy, blocked), heldSubject(sub.ID),
 			map[string]any{"subscription_id": sub.ID, "status": sub.Status, "refusal": blocked})
 	}
 	if blocked != "" {
@@ -91,21 +120,20 @@ func (s *SubscriptionLifecycleService) PreviewDueEnd(ctx context.Context, d *db.
 	return s.PreviewDecide(ctx, d, sub, ev, opts, premise, now)
 }
 
-// heldSubject is a held outcome's record under the finding of its cause.
+// heldSubject is a held outcome's item on the hold of its control.
 func heldSubject(id uuid.UUID) string { return "subscription:" + id.String() }
 
 // heldByArming is the merchant's destructive arming when it is disarmed: the
-// cause a terminal outcome its gate refused waits on.
-func heldByArming(ctx context.Context, d *db.DB, merchantID uuid.UUID) blocks.Cause {
+// control a terminal outcome its gate refused waits on.
+func heldByArming(ctx context.Context, d *db.DB, merchantID uuid.UUID) string {
 	if c, err := controls.Load(ctx, d.Gen(ctx), merchantID); err == nil && !c.DestructiveArmed {
-		return blocks.MerchantDestructive
+		return incidents.ControlDisarmed
 	}
 	return ""
 }
 
-// raiseTerminalHeld records a terminal outcome a hold refused as a standing
-// finding on d, the caller's transaction, and alerts the merchant's operator
-// once per case.
+// raiseTerminalHeld records a terminal outcome a hold refused as an item of
+// the merchant's held endings, on d, the caller's transaction.
 func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d *db.DB, sub *models.Subscription, held TerminalHold, action string, extra map[string]any, now time.Time) error {
 	facts := map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "status": sub.Status, "refusal": held.Reason, "remedy": held.Remedy}
 	maps.Copy(facts, extra)
@@ -113,8 +141,8 @@ func (s *SubscriptionLifecycleService) raiseTerminalHeld(ctx context.Context, d 
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: sub.MerchantID, FindingType: FindingTerminalHeld, SubjectKey: sub.ID.String(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: sub.MerchantID, Type: incidents.RenewalStalled, Subject: TerminalHeld,
+		Action: action, Evidence: evidence}, incidents.Item{Key: sub.ID.String(), Body: evidence})
 	if err != nil {
 		return fmt.Errorf("record held terminal outcome for %s: %w", sub.ID, err)
 	}

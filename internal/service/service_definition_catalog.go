@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -101,13 +100,13 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, productLookup(err)
 	}
-	now := time.Now().UTC()
+	now := s.now()
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
 	p := &models.Product{
-		// #662: the product id is a pure function of its immutable natural key
+		// The product id is a pure function of its immutable natural key
 		// (merchant_id, key) — same logical product → same id in every DB.
 		ID:           uuidutil.DeterministicID(uuidutil.DeterministicNamespace, tid.UUID().String(), req.Key),
 		MerchantID:   tid.UUID(),
@@ -323,7 +322,7 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		if err != nil {
 			return nil, err
 		}
-		if err := announceKeyChanges(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), s.now().UTC(), []*billing.EntitlementChange{&change}); err != nil {
+		if err := announceKeyChanges(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), s.now(), []*billing.EntitlementChange{&change}); err != nil {
 			return nil, err
 		}
 		if s.catalogKeyChanges != nil {
@@ -340,7 +339,7 @@ func productToCatalogProduct(p *models.Product) *billing.Product {
 }
 
 // priceNaturalKeyNull is the canonical encoding of a SQL NULL price field for
-// id derivation (#662). The prices_product_amount_window_key index is
+// id derivation. The prices_product_amount_window_key index is
 // NULLS NOT DISTINCT (a NULL equals another NULL), so every absent value must
 // hash to ONE fixed token — and it carries a NUL byte, which a decimal integer
 // string can never contain, so it can never collide with a present value.
@@ -350,7 +349,7 @@ const priceNaturalKeyNull = "\x00null"
 // fixed-hour terms. Absent nullable fields use priceNaturalKeyNull to match
 // the constraint's NULLS NOT DISTINCT semantics. newPriceID extends this id
 // with calendar cadence, customer amount and seat bounds.
-func priceDeterministicID(productID uuid.UUID, key string, amount int64, currency string, accessDurationHours, billingIntervalHours *int, trialUnitAmount *int64, trialDurationHours *int) uuid.UUID {
+func priceDeterministicID(productID uuid.UUID, key string, amount int64, currency string, accessDurationHours, billingIntervalHours *int) uuid.UUID {
 	accessDur := priceNaturalKeyNull
 	if accessDurationHours != nil {
 		accessDur = strconv.Itoa(*accessDurationHours)
@@ -359,14 +358,6 @@ func priceDeterministicID(productID uuid.UUID, key string, amount int64, currenc
 	if billingIntervalHours != nil {
 		billingInterval = strconv.Itoa(*billingIntervalHours)
 	}
-	trialAmt := priceNaturalKeyNull
-	if trialUnitAmount != nil {
-		trialAmt = strconv.FormatInt(*trialUnitAmount, 10)
-	}
-	trialDur := priceNaturalKeyNull
-	if trialDurationHours != nil {
-		trialDur = strconv.Itoa(*trialDurationHours)
-	}
 	return uuidutil.DeterministicID(
 		uuidutil.DeterministicNamespace,
 		productID.String(), key,
@@ -374,8 +365,6 @@ func priceDeterministicID(productID uuid.UUID, key string, amount int64, currenc
 		strings.ToLower(currency),
 		accessDur,
 		billingInterval,
-		trialAmt,
-		trialDur,
 	)
 }
 
@@ -386,7 +375,7 @@ func newPriceID(productID uuid.UUID, key string, req billing.CreatePriceParams) 
 		raw, _ := json.Marshal(req.Metered)
 		return uuidutil.DeterministicID(productID, "metered_price", key, string(req.Currency), string(raw))
 	}
-	id := priceDeterministicID(productID, key, req.UnitAmount, string(req.Currency), req.AccessDurationHours, req.BillingIntervalHours, req.TrialUnitAmount, req.TrialDurationHours)
+	id := priceDeterministicID(productID, key, req.UnitAmount, string(req.Currency), req.AccessDurationHours, req.BillingIntervalHours)
 	if req.BillingIntervalMonths != nil {
 		id = uuidutil.DeterministicID(id, "calendar_months", strconv.Itoa(*req.BillingIntervalMonths))
 	}
@@ -546,7 +535,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 		}
 	}
 
-	// #662: the price id is a pure function of its immutable financial tuple —
+	// The price id is a pure function of its immutable financial tuple —
 	// exactly the prices_product_amount_window_key columns. A reprice hashes
 	// to a NEW id (the archived old row keeps its own); equal terms always hash
 	// equal, so the id can never violate that unique constraint.
@@ -805,8 +794,8 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 		return apperr.Invalidf("a fixed price requires fixed terms")
 	}
 	if currency.IsUnitCode(string(req.Currency)) {
-		if req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.TrialUnitAmount != nil || req.TrialDurationHours != nil || req.CustomerAmount != nil || req.Quantity != nil || len(req.SellVia) > 0 {
-			return apperr.Invalidf("a price in a merchant's unit is a one-off price the customer's balance pays: it has no billing interval, trial, customer_amount, quantity or sell_via")
+		if req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.CustomerAmount != nil || req.Quantity != nil || len(req.SellVia) > 0 {
+			return apperr.Invalidf("a price in a merchant's unit is a one-off price the customer's balance pays: it has no billing interval, customer_amount, quantity or sell_via")
 		}
 		if req.UnitAmount < 0 {
 			return apperr.Invalidf("unit_amount must be non-negative")
@@ -822,8 +811,8 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 		if req.BillingIntervalHours != nil || *req.BillingIntervalMonths < 1 || *req.BillingIntervalMonths > 1200 {
 			return apperr.Invalidf("billing_interval_months must be 1 to 1200 and cannot be combined with billing_interval_hours")
 		}
-		if req.TrialUnitAmount != nil || req.TrialDurationHours != nil || req.Quantity != nil {
-			return apperr.Invalidf("calendar prices do not yet support trials or per-seat quantities")
+		if req.Quantity != nil {
+			return apperr.Invalidf("calendar prices do not yet support per-seat quantities")
 		}
 		if len(req.SellVia) == 1 && req.SellVia[0] == catalogwire.SellViaSolana {
 			return apperr.Invalidf("calendar prices require Stripe or NMI engine collection")
@@ -833,8 +822,8 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 		return apperr.Invalidf("%v", err)
 	}
 	if req.CustomerAmount != nil {
-		if req.UnitAmount != 0 || req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.AccessDurationHours != nil || req.TrialUnitAmount != nil || req.TrialDurationHours != nil {
-			return apperr.Invalidf("customer_amount requires a one-off price with unit_amount zero and no access or trial duration")
+		if req.UnitAmount != 0 || req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil || req.AccessDurationHours != nil {
+			return apperr.Invalidf("customer_amount requires a one-off price with unit_amount zero and no access duration")
 		}
 		if req.CustomerAmount.MinAmount <= 0 || req.CustomerAmount.MaxAmount < req.CustomerAmount.MinAmount {
 			return apperr.Invalidf("customer_amount requires positive inclusive min_amount and max_amount")
@@ -867,23 +856,9 @@ func validateCatalogPriceTerms(req billing.CreatePriceParams) error {
 	}{
 		{"access_duration_hours", req.AccessDurationHours},
 		{"billing_interval_hours", req.BillingIntervalHours},
-		{"trial_duration_hours", req.TrialDurationHours},
 	} {
 		if duration.hours != nil && (*duration.hours <= 0 || *duration.hours > syntax.MaxDurationHours) {
 			return apperr.Invalidf("%s must be between 1 and %d hours or null", duration.name, syntax.MaxDurationHours)
-		}
-	}
-	// #622 trial: both-or-neither; non-negative amount (0 = free trial); positive
-	// period; only on a recurring price (there is a "then recurring" part).
-	if (req.TrialUnitAmount == nil) != (req.TrialDurationHours == nil) {
-		return apperr.Invalidf("trial_unit_amount and trial_duration_hours must be set together")
-	}
-	if req.TrialUnitAmount != nil {
-		if *req.TrialUnitAmount < 0 {
-			return apperr.Invalidf("trial_unit_amount must be >= 0 (0 = free trial)")
-		}
-		if req.BillingIntervalHours == nil {
-			return apperr.Invalidf("trial pricing requires billing_interval_hours")
 		}
 	}
 	if _, err := currency.ForPrice(string(req.Currency)); err != nil {
@@ -903,6 +878,5 @@ func samePriceTerms(p billing.Price, req billing.CreatePriceParams) bool {
 	}
 	return p.FixedPriceTerms != nil && req.FixedPriceTerms != nil && p.UnitAmount == req.UnitAmount &&
 		reflect.DeepEqual(p.BillingIntervalHours, req.BillingIntervalHours) && reflect.DeepEqual(p.BillingIntervalMonths, req.BillingIntervalMonths) && reflect.DeepEqual(p.AccessDurationHours, req.AccessDurationHours) &&
-		reflect.DeepEqual(p.TrialUnitAmount, req.TrialUnitAmount) && reflect.DeepEqual(p.TrialDurationHours, req.TrialDurationHours) && reflect.DeepEqual(p.CustomerAmount, req.CustomerAmount) &&
-		reflect.DeepEqual(p.Quantity, req.Quantity)
+		reflect.DeepEqual(p.CustomerAmount, req.CustomerAmount) && reflect.DeepEqual(p.Quantity, req.Quantity)
 }

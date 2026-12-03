@@ -1,0 +1,165 @@
+// Package notice maps a merchant's billing facts to the customer account-inbox
+// notices they change. A notice is current state under a deterministic key: a
+// fact publishes it, a notice_updated fact replaces its content and a
+// notice_resolved fact withdraws it. Each change is delivered by its own job
+// (openrails.customer_notice), queued with its fact; its sequence is the fact's
+// recorded_at, strictly increasing per merchant in commit order.
+package notice
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+
+	"github.com/open-rails/openrails/billing"
+)
+
+// The facts of an ongoing notice's new content and of its resolution. Neither
+// sends an email.
+const (
+	Updated  = "notice_updated"
+	Resolved = "notice_resolved"
+)
+
+// IsNoticeFact reports whether eventType is a notice's update or resolution.
+func IsNoticeFact(eventType string) bool { return eventType == Updated || eventType == Resolved }
+
+// JobKind delivers one fact's change to its notice.
+const JobKind = "openrails.customer_notice"
+
+// Args is one fact's delivery: the fact's event id in its merchant's log.
+type Args struct {
+	MerchantID uuid.UUID `json:"merchant_id"`
+	EventID    string    `json:"event_id"`
+}
+
+func (Args) Kind() string { return JobKind }
+
+// InsertOpts makes one job per fact, completed ones included.
+func (Args) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
+		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
+}
+
+// Change is what one fact does to one notice.
+type Change struct {
+	// Key is the notice's deterministic id in the inbox.
+	Key string
+	// Kind is the notice's kind: its first fact's event type.
+	Kind      string
+	Withdrawn bool
+}
+
+// The kinds a subscription's or an invoice's notices take.
+const (
+	PaymentFailed        = "payment_method_failed"
+	UpdateMethod         = "payment_method_update_required"
+	AuthenticationNeeded = "payment_authentication_required"
+	CollectionStopped    = "invoice_collection_stopped"
+	AccessEnded          = "premium_ended"
+)
+
+const (
+	premiumRenewed        = "premium_renewed"
+	checkoutSource        = "customer_checkout"
+	subscriptionChangeSrc = "customer_subscription_change"
+)
+
+// PaymentIssueKinds are the actionable billing kinds a notice tells.
+func PaymentIssueKinds() []string {
+	return []string{PaymentFailed, UpdateMethod, AuthenticationNeeded, CollectionStopped}
+}
+
+func IsPaymentIssue(kind string) bool { return slices.Contains(PaymentIssueKinds(), kind) }
+
+// SubscriptionKey is the notice of kind about a subscription.
+func SubscriptionKey(id uuid.UUID, kind string) string {
+	return "subscription:" + id.String() + ":" + kind
+}
+
+// InvoiceKey is the notice of kind about an invoice.
+func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.String() + ":" + kind }
+
+// Of is the change a fact of eventType with data, logged as eventID
+// (ntf_<id>), makes to a notice; false when it changes none. Payment issues a
+// customer met in checkout or a plan change, where the page told them, and
+// endings that ended no access are not notices; an applied downgrade is one of
+// its own, never updated or resolved.
+func Of(eventType string, data billing.NotificationData, eventID string) (Change, bool) {
+	kind := eventType
+	switch eventType {
+	case Resolved:
+		key, ok := subjectKey(data, data.NoticeKind)
+		return Change{Key: key, Kind: data.NoticeKind, Withdrawn: true}, ok
+	case Updated:
+		kind = data.NoticeKind
+	}
+	switch {
+	case IsPaymentIssue(kind):
+		if data.Source == checkoutSource || data.Source == subscriptionChangeSrc {
+			return Change{}, false
+		}
+	case kind == AccessEnded:
+		if !data.AccessEnded {
+			return Change{}, false
+		}
+	case kind == premiumRenewed && eventType != Updated:
+		if !data.DowngradeApplied {
+			return Change{}, false
+		}
+		return Change{Key: "event:" + strings.TrimPrefix(eventID, "ntf_"), Kind: kind}, true
+	default:
+		return Change{}, false
+	}
+	if key, ok := subjectKey(data, kind); ok {
+		return Change{Key: key, Kind: kind}, true
+	}
+	if eventType == Updated {
+		return Change{}, false
+	}
+	return Change{Key: "event:" + strings.TrimPrefix(eventID, "ntf_"), Kind: kind}, true
+}
+
+// subjectKey is the notice of kind about the subscription or invoice data
+// names.
+func subjectKey(data billing.NotificationData, kind string) (string, bool) {
+	switch {
+	case kind == "":
+		return "", false
+	case !data.SubscriptionID.IsZero():
+		return SubscriptionKey(data.SubscriptionID.UUID(), kind), true
+	case !data.InvoiceID.IsZero():
+		return InvoiceKey(data.InvoiceID.UUID(), kind), true
+	}
+	return "", false
+}
+
+// Ref names one notice: its kind about a subscription or an invoice.
+type Ref struct {
+	Subscription uuid.UUID
+	Invoice      uuid.UUID
+	Kind         string
+}
+
+// Subscription is the notice of kind about subscription id.
+func Subscription(id uuid.UUID, kind string) Ref { return Ref{Subscription: id, Kind: kind} }
+
+// Invoice is the notice of kind about invoice id.
+func Invoice(id uuid.UUID, kind string) Ref { return Ref{Invoice: id, Kind: kind} }
+
+// Key is the notice's id in the inbox.
+func (r Ref) Key() string {
+	if r.Subscription != uuid.Nil {
+		return SubscriptionKey(r.Subscription, r.Kind)
+	}
+	return InvoiceKey(r.Invoice, r.Kind)
+}
+
+// Data is what a notice_resolved fact of r carries.
+func (r Ref) Data() billing.NotificationData {
+	return billing.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
+}

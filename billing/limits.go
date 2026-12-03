@@ -41,9 +41,10 @@ type CustomerLimitListParams struct {
 
 // CustomerLimit is where one customer stands on one limit in its current
 // window: on each named meter and reset, the limit with the largest capacity
-// it holds, and each rated-spend limit it holds. Capacity is the limit's,
-// Used is settled usage and consumptions and Held is what live gates' usage
-// holds claim.
+// it holds, each rated-spend limit it holds, and its balance in each
+// currency. Capacity is the limit's (the balance plus any credit line), Used
+// is settled usage and consumptions (for balance, what is owed, pending and
+// accrued) and Held is what live gates' usage holds claim.
 // Remaining is Capacity - Used - Held and may be negative. A window not yet
 // opened (a session or first-use window before its first use), a rate limit
 // and a lifetime limit have no WindowStartsAt; ResetsAt is null when nothing
@@ -128,29 +129,19 @@ func (id *ConsumptionID) UnmarshalText(text []byte) error {
 	return err
 }
 
-// ConsumeParams takes Quantity units (1 when zero) of a named meter from the
-// customer's limits on it, exactly: for an action rare enough to decide one
-// at a time, such as a vote. A meter a metered price prices is refused
-// (CodeMeterPriced): its usage goes through a Gate.
-type ConsumeParams struct {
-	CustomerID CustomerID `json:"customer_id"`
-	Meter      string     `json:"meter"`
-	Quantity   int64      `json:"quantity,string"`
-}
-
-// Consumption is one exact consumption, or its refusal: Refusal is
-// limit_reached (a line it does not fit, with its reset) or
-// allowance_not_granted (no line on the meter), and then ID is empty and
-// nothing was taken. Limits are the customer's lines on the meter after it,
-// or as they refused it; a release that could not read them answers them
-// empty (the release stands).
+// Consumption is one strict admission (AdmitParams.Strict), or its refusal:
+// Refusal is limit_reached (a line it does not fit, with its reset) or
+// allowance_not_granted (no line on a meter it reads), and then ID is empty
+// and nothing was taken. Units are what it takes of each meter reading its
+// event type. Limits are the customer's lines on those meters after it, or as
+// they refused it; a reversal that could not read them answers them empty
+// (the reversal stands).
 type Consumption struct {
-	ID         ConsumptionID   `json:"id"`
-	CustomerID CustomerID      `json:"customer_id"`
-	Meter      string          `json:"meter"`
-	Quantity   int64           `json:"quantity,string"`
-	Limits     []CustomerLimit `json:"limits"`
-	Refusal    *Refusal        `json:"refusal"`
-	ConsumedAt *time.Time      `json:"consumed_at"`
-	ReleasedAt *time.Time      `json:"released_at"`
+	ID         ConsumptionID    `json:"id"`
+	CustomerID CustomerID       `json:"customer_id"`
+	Units      map[string]int64 `json:"units"`
+	Limits     []CustomerLimit  `json:"limits"`
+	Refusal    *Refusal         `json:"refusal"`
+	ConsumedAt *time.Time       `json:"consumed_at"`
+	ReversedAt *time.Time       `json:"reversed_at"`
 }

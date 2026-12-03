@@ -31,6 +31,17 @@ func NewCrankService(submitter Submitter) *CrankService {
 	return &CrankService{submitter: submitter}
 }
 
+// Owns refuses a plan owner no listed cranker holds (ErrUnheldPlan): its
+// pulls cannot be signed.
+func (s *CrankService) Owns(ctx context.Context, owner string) error {
+	key, err := parseKey("plan owner", owner)
+	if err != nil {
+		return err
+	}
+	_, err = s.submitter.Signer(ctx, key)
+	return err
+}
+
 // CrankWithPresubmit pulls amountBaseUnits for one subscription with a
 // signature write-ahead: presubmit(sig, terminal) runs after signing, before
 // submission; terminal is when the signed transaction stops being landable.

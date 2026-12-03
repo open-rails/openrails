@@ -14,11 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -116,17 +118,17 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 		}
 	}
 	var held *nmiproxy.Charger
-	if p.Instrument.Custodian == models.CustodianBasisTheory || p.Instrument.Custodian == models.CustodianPlatform {
+	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolBasisTheory {
 		if h.Sale.Config == nil {
 			return intents.Parked("Basis Theory sale writes unavailable")
 		}
 		if posture := (controls.View{DB: h.database()}).Posture(ctx, in.MerchantID); posture.ReadOnly() {
 			return intents.Parked("Basis Theory sale writes unavailable: " + posture.Reason)
 		}
-		if p.Instrument.CustodianID == nil {
+		if p.Instrument.CustodianID == uuid.Nil {
 			return intents.Parked("accepted custody is missing")
 		}
-		cfg, proxy, bt, err := h.Sale.Custody.basisTheory(db.WithCustodianID(ctx, *p.Instrument.CustodianID), *in.PspID)
+		cfg, proxy, bt, err := h.Sale.Custody.basisTheory(db.WithCustodianID(ctx, p.Instrument.CustodianID), *in.PspID)
 		if err != nil {
 			return intents.Parked("Basis Theory custody cannot be armed: " + err.Error())
 		}
@@ -197,10 +199,8 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 				if p.Token == "" && client.VaultGone(ctx, refusal, p.Instrument.RailCustomerRef) {
 					raw, _ := json.Marshal(map[string]any{"operation_id": in.ID, "payment_method_id": p.PaymentMethodID, "psp_id": in.PspID})
 					action := fmt.Sprintf("NMI answers the saved card %s missing under this PSP's current key, so the customer's payment with it was refused; check the PSP credentials, then ask the customer to add a new card. This closes when a payment with the card succeeds", p.PaymentMethodID)
-					if _, err := findings.Raise(ctx, h.database().Gen(ctx), findings.Observation{
-						MerchantID: in.MerchantID, FindingType: SaleVaultMissingFinding, PspID: in.PspID, SubjectKey: p.PaymentMethodID.String(),
-						Status: "requires_review", RecommendedAction: &action, Evidence: raw,
-					}); err != nil {
+					if _, err := incidents.Raise(ctx, h.database().Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.CardMissing, PSP: in.PspID,
+						Subject: SaleVaultMissing, Action: action, Evidence: raw}, incidents.Item{Key: p.PaymentMethodID.String(), Body: raw}); err != nil {
 						h.Log.ErrorContext(ctx, "NMI sale: could not record the missing-vault finding", logx.Err(err), "operation_id", in.ID)
 					}
 				}
@@ -327,7 +327,7 @@ func (h *NMISaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingProv
 	// is written before the fence, so a fenced sale always carries it.
 	store := intents.NewStore(h.database())
 	if in.Rail != string(models.RailStripe) {
-		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Sale.now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := store.RecordProgressIfAbsent(ctx, in.ID, "submitted_at", h.Sale.now().Format(time.RFC3339Nano)); err != nil {
 			return intents.Ambiguous("cannot retain sale submission time: " + err.Error()), false
 		}
 	}
@@ -410,21 +410,24 @@ func (h *NMISaleIntentHandler) collect(ctx context.Context, in gen.BillingProvid
 	return h.complete(ctx, in, &receipt, intents.Succeeded(nil))
 }
 
-// SaleUnresolvedFinding is a submitted sale whose outcome NMI's reads cannot
-// settle. The invoice stays processing, and its customer cannot pay it again,
-// until the sale is resolved.
-const SaleUnresolvedFinding = "life.sale.unresolved"
+// SaleUnresolved is the operation.unsettled subject of submitted sales whose
+// outcome NMI's reads cannot settle. The invoice stays processing, and its
+// customer cannot pay it again, until the sale is resolved.
+const SaleUnresolved = incidents.OperationSale
 
 const saleUnconfirmedWindow = 24 * time.Hour
 
-// SaleReleasedFinding records a release without proof of nonexecution.
-const SaleReleasedFinding = "life.sale.released_unconfirmed"
+// SaleReleased is the operation.unsettled subject of releases without proof
+// of nonexecution.
+const SaleReleased = incidents.OperationReleasedUnconfirmed
 
-// SaleCardNotSavedFinding records paid access awaiting card storage.
-const SaleCardNotSavedFinding = "life.sale.card_not_saved"
+// SaleCardNotSaved is the card.missing subject of paid access awaiting card
+// storage.
+const SaleCardNotSaved = "card_not_saved"
 
-// SaleVaultMissingFinding records a saved card NMI answers missing under the PSP's key.
-const SaleVaultMissingFinding = "life.sale.vault_missing"
+// SaleVaultMissing is the card.missing subject of saved cards NMI answers
+// missing under the PSP's key.
+const SaleVaultMissing = "sale_vault"
 
 // absentSale settles a submitted sale without a qualified receipt. After the
 // observation delay, NMI's definitive decline ends it. An empty order search
@@ -496,8 +499,8 @@ func (h *NMISaleIntentHandler) unresolvedSale(ctx context.Context, in gen.Billin
 	action := fmt.Sprintf("NMI cannot confirm %s (customer %s): %s. Nothing is resent, and the customer cannot pay for it again while this stands. Look up order reference %s at NMI, then run `openrails intents resolve --intent %s --receipt <transaction id>` if it was charged; `--not-executed` accepts NMI's definitive decline or an empty order search with an actor and reason attesting release without proof. An empty order search releases automatically after 24h from submission.", subject, p.UserID, reason, reference, in.ID)
 	wctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
-	if _, err := findings.Raise(wctx, h.database().Gen(wctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleUnresolvedFinding,
-		SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+	if _, err := incidents.Raise(wctx, h.database().Gen(wctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled,
+		Subject: SaleUnresolved, Action: action, Evidence: raw}, incidents.Item{Key: in.ID.String(), Body: raw}); err != nil {
 		h.Log.ErrorContext(ctx, "nmi sale: could not record the unresolved-sale finding", logx.Err(err), "operation_id", in.ID)
 	}
 	return intents.Ambiguous(reason)
@@ -562,6 +565,9 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: in.IntentType, Operation: in.ID}); err != nil {
+		return intents.Ambiguous(err.Error())
+	}
 	ctx, cancel := intents.LedgerWriteContext(ctx)
 	defer cancel()
 	ctx = db.WithPSPID(ctx, *in.PspID)
@@ -623,12 +629,12 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			outcome.Evidence = saleResultEvidence(evidence)
 			return nil
 		}
-		now := h.Sale.now().UTC()
-		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleUnresolvedFinding, in.ID.String()); err != nil {
+		now := h.Sale.now()
+		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SaleUnresolved, in.ID.String()); err != nil {
 			return err
 		}
 		if success && p.Token == "" {
-			if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleVaultMissingFinding, p.PaymentMethodID.String()); err != nil {
+			if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, SaleVaultMissing, p.PaymentMethodID.String()); err != nil {
 				return err
 			}
 		}
@@ -646,7 +652,8 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			if err != nil {
 				return err
 			}
-			if _, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleReleasedFinding, SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+			if _, err := incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.OperationUnsettled, Subject: SaleReleased, Action: action, Evidence: raw},
+				incidents.Item{Key: in.ID.String(), Body: raw}); err != nil {
 				return err
 			}
 		}
@@ -665,14 +672,15 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 			if err != nil {
 				return err
 			}
-			if _, err := findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: in.MerchantID, FindingType: SaleCardNotSavedFinding, SubjectKey: in.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+			if _, err := incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.CardMissing, Subject: SaleCardNotSaved, Action: action, Evidence: raw},
+				incidents.Item{Key: in.ID.String(), Body: raw}); err != nil {
 				return err
 			}
 			// The receipt already prevents another charge. Keep this intent open
 			// for card conversion while committing the invoice's paid access.
 			return nil
 		}
-		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, SaleCardNotSavedFinding, in.ID.String()); err != nil {
+		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, SaleCardNotSaved, in.ID.String()); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(evidence)
@@ -760,7 +768,7 @@ func salePayable(p payments.NMISalePayload) (string, string) {
 // saleTokenType is the credential form a sale presents: the PSP's own stored
 // card, or a custodian-held card through its proxy.
 func saleTokenType(p payments.NMISalePayload) string {
-	if p.Instrument.CustodianHeld() {
+	if p.Instrument.Proxied() {
 		return payments.DefaultTokenType("nmi", p.Instrument.Custodian)
 	}
 	return charge.TokenTypePSPToken

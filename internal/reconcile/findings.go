@@ -79,10 +79,6 @@ const (
 	// vault or paused state changed at the provider. Never acted on
 	// automatically; requires_review.
 	FindingProviderScheduleDrift FindingType = "pull.subscription.drift"
-	// FindingSubscriptionFacts: a held provider-run subscription records
-	// another price, schedule or start than the provider's; approving adopts
-	// the provider's (correct_subscription).
-	FindingSubscriptionFacts FindingType = "pull.subscription.facts"
 )
 
 // The entitlement check (derive.grant_effect.mismatch) and stuck-intent check
@@ -305,7 +301,6 @@ var stateRosterFindingTypes = []FindingType{
 	FindingPaymentMethodMismatch,
 	FindingDuplicateSubscriptions,
 	FindingProviderScheduleDrift,
-	FindingSubscriptionFacts,
 }
 
 // StateRosterFindingTypes are the finding types a completed read of a

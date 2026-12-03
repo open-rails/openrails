@@ -60,7 +60,7 @@ func Present(assets fs.FS) bool {
 	return err == nil && !info.IsDir()
 }
 
-// baseTag is the mount placeholder in the build's index.html (#1127). The
+// baseTag is the mount placeholder in the build's index.html. The
 // build's URLs are relative to it, so one build serves any path.
 var baseTag = regexp.MustCompile(`<base\s+href="/admin/"\s*/?>`)
 
@@ -88,7 +88,7 @@ func Handler(logger *slog.Logger, path string, cfg Config, assets fs.FS) (http.H
 			return nil, fmt.Errorf("admin console: read index.html: %w", err)
 		}
 		if n := len(baseTag.FindAllIndex(raw, -1)); n != 1 {
-			return nil, fmt.Errorf(`admin console: the build's index.html has %d <base href="/admin/"> tags, want 1; rebuild it (scripts/build-admin-console.sh)`, n)
+			return nil, fmt.Errorf(`admin console: the build's index.html has %d <base href="/admin/"> tags, want 1; rebuild it (go -C tools run ./web console)`, n)
 		}
 		index = baseTag.ReplaceAllLiteral(raw, []byte(`<base href="`+html.EscapeString(path+"/")+`">`))
 	}
@@ -118,7 +118,7 @@ func Handler(logger *slog.Logger, path string, cfg Config, assets fs.FS) (http.H
 
 		if !present {
 			writeError(w, http.StatusServiceUnavailable,
-				"admin console assets missing: build the SPA (scripts/build-admin-console.sh) before go build, or pass the build as server.Deps.ConsoleAssets")
+				"admin console assets missing: build the SPA (go -C tools run ./web console) before go build, or pass the build as server.Deps.ConsoleAssets")
 			return
 		}
 

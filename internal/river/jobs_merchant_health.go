@@ -64,7 +64,7 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	after := uuid.Nil
 	for {
 		page, err := w.DB.GenDirectory().ListHealthMerchants(ctx, gen.ListHealthMerchantsParams{
-			AfterMerchantID: after, ActiveSince: now.Add(-healthActiveWindow), FindingTypes: converge.HealthFindingTypes(),
+			AfterMerchantID: after, ActiveSince: now.Add(-healthActiveWindow), Types: converge.HealthTypes(),
 			HeldBefore: now.Add(-heldAllowanceMin), StuckBefore: now.Add(-stuckAgeMin), LapsedSince: now.Add(-healthActiveWindow), Now: now,
 			MerchantLimit: healthMerchantPage,
 		})

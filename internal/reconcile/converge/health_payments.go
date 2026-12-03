@@ -17,19 +17,12 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 )
 
-// Payment health findings: decline and rebill-failure spikes per PSP account
-// and owner, system errors, decline codes no table maps, and PSPs whose
-// webhooks went silent. They read the metrics measures the console's health
-// page reads, so both agree on every number. Each stays open while its
-// condition holds (one notification per episode) and resolves when it no
-// longer does. Rates are compared as integer ratios of counts.
-const (
-	findingNewCardDeclineSpike = "life.payments.new_card_decline_spike"
-	findingRebillFailureSpike  = "life.payments.rebill_failure_spike"
-	findingSystemErrors        = "life.payments.system_errors"
-	findingDeclineUnmapped     = "life.decline.unmapped"
-	findingWebhookSilence      = "life.webhooks.silent"
-)
+// Payment health incidents: decline and rebill-failure spikes per PSP
+// account and owner, system errors, and PSPs whose webhooks went silent. They
+// read the metrics measures the console's health page reads, so both agree
+// on every number. Each stays open while its condition holds (one notice per
+// episode) and resolves when it no longer does. Rates are compared as
+// integer ratios of counts.
 
 // Starting thresholds; each rate needs its minimum volume first.
 const (
@@ -47,8 +40,7 @@ const (
 	systemErrorPercent   = 2
 	systemErrorMin       = 20
 	// A credential answer on any attempt stays raised this long.
-	refusalWindow    = 3 * time.Hour
-	unmappedLookback = 30 * 24 * time.Hour
+	refusalWindow = 3 * time.Hour
 	// A PSP whose provider charges arrived by webhook over the baseline, with
 	// none by webhook in the silence window while pulls found some, is silent.
 	silenceWindow      = 24 * time.Hour
@@ -77,7 +69,7 @@ var newCardFilters = map[string][]string{"kind": {"verify", "initial"}, "card_en
 func (p *healthPass) paymentHealthFindings(ctx context.Context, now time.Time) ([]ConvergeFinding, error) {
 	var out []ConvergeFinding
 	for _, step := range []func(context.Context, time.Time) ([]ConvergeFinding, error){
-		p.newCardSpikes, p.rebillSpikes, p.systemErrors, p.unmappedDeclines, p.webhookSilence,
+		p.newCardSpikes, p.rebillSpikes, p.systemErrors, p.webhookSilence,
 	} {
 		fs, err := step(ctx, now)
 		if err != nil {
@@ -171,14 +163,14 @@ func (p *healthPass) spikes(ctx context.Context, f funnel, filters map[string][]
 	return recent, baseline, err
 }
 
-// raised is the subjects of a health type open now: they hold to the
-// lower clear lines.
-func (p *healthPass) raised(ctx context.Context, findingType string) (map[string]bool, error) {
+// raised is the items of a health kind open now: they hold to the lower
+// clear lines.
+func (p *healthPass) raised(ctx context.Context, kind Kind) (map[string]bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	keys, err := p.e.DB.Gen(ctx).ListOpenFindingSubjectKeys(ctx, gen.ListOpenFindingSubjectKeysParams{MerchantID: mid.UUID(), FindingType: findingType})
+	keys, err := p.e.DB.Gen(ctx).ListOpenIncidentItemKeys(ctx, gen.ListOpenIncidentItemKeysParams{MerchantID: mid.UUID(), Type: kind.Type, Prefix: kind.Subject})
 	out := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		out[k] = true
@@ -193,7 +185,7 @@ func (p *healthPass) newCardSpikes(ctx context.Context, now time.Time) ([]Conver
 	if err != nil {
 		return nil, err
 	}
-	open, err := p.raised(ctx, findingNewCardDeclineSpike)
+	open, err := p.raised(ctx, KindNewCardDeclines)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +199,7 @@ func (p *healthPass) newCardSpikes(ctx context.Context, now time.Time) ([]Conver
 		if cur.total < spikeMinVolume || base.total < spikeMinVolume || !cur.atLeastPoints(base, rise) {
 			continue
 		}
-		out = append(out, spikeFinding(findingNewCardDeclineSpike, k, cur, base, fmt.Sprintf(
+		out = append(out, spikeFinding(KindNewCardDeclines, k, cur, base, fmt.Sprintf(
 			"New-card declines on %s (%s) rose to %s over the last 24 hours against %s over the 28 days before: look for a purchase regression or card testing.",
 			k.account, k.owner, cur, base)))
 	}
@@ -222,7 +214,7 @@ func (p *healthPass) rebillSpikes(ctx context.Context, now time.Time) ([]Converg
 	if err != nil {
 		return nil, err
 	}
-	open, err := p.raised(ctx, findingRebillFailureSpike)
+	open, err := p.raised(ctx, KindRebillFailures)
 	if err != nil {
 		return nil, err
 	}
@@ -240,16 +232,16 @@ func (p *healthPass) rebillSpikes(ctx context.Context, now time.Time) ([]Converg
 		if !risen && !cur.over(percent) {
 			continue
 		}
-		out = append(out, spikeFinding(findingRebillFailureSpike, k, cur, base, fmt.Sprintf(
+		out = append(out, spikeFinding(KindRebillFailures, k, cur, base, fmt.Sprintf(
 			"Rebill first attempts on %s (%s) failed %s of the time over the last 24 hours (baseline %s): check the PSP and the decline reasons on the payment health page.",
 			k.account, k.owner, cur, base)))
 	}
 	return out, nil
 }
 
-func spikeFinding(kind string, k healthKey, cur, base share, action string) ConvergeFinding {
+func spikeFinding(kind Kind, k healthKey, cur, base share, action string) ConvergeFinding {
 	return ConvergeFinding{
-		Type: kind, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
+		Kind: kind, Detail: k.subject(), Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
 		SubjectKey: k.subject(), Provider: "self", PSPID: pspOf(k.account),
 		Evidence: map[string]any{
 			"psp": k.account, "owner": k.owner, "window_hours": int(spikeWindow.Hours()),
@@ -311,7 +303,7 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 			credentials[k] = append(credentials[k], code)
 		}
 	}
-	open, err := p.raised(ctx, findingSystemErrors)
+	open, err := p.raised(ctx, KindSystemErrors)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +319,7 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 			continue
 		}
 		f := ConvergeFinding{
-			Type: findingSystemErrors, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
+			Kind: KindSystemErrors, Detail: k.subject(), Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
 			SubjectKey: k.subject(), Provider: "self", PSPID: pspOf(k.account),
 			Evidence: map[string]any{"psp": k.account, "owner": k.owner, "window_minutes": int(systemErrorWindow.Minutes()),
 				"count": s.total, "system_errors": s.failed, "share": s.String()},
@@ -349,31 +341,6 @@ func (p *healthPass) systemErrors(ctx context.Context, now time.Time) ([]Converg
 				k.account, refusals, int(window[k].Hours()))
 		}
 		out = append(out, f)
-	}
-	return out, nil
-}
-
-// unmappedDeclines: a decline code no table maps, per rail and code. It
-// resolves once the code is mapped or ages out of the lookback.
-func (p *healthPass) unmappedDeclines(ctx context.Context, now time.Time) ([]ConvergeFinding, error) {
-	rows, err := p.metricRows(ctx, metrics.Query{Measures: []string{"attempts"}, By: []string{"rail", "response_code"},
-		Filters: map[string][]string{"outcome": {"declined"}}}, now.Add(-unmappedLookback), now, now)
-	if err != nil {
-		return nil, err
-	}
-	var out []ConvergeFinding
-	for _, r := range rows {
-		rail, code, n := str(r["rail"]), str(r["response_code"]), count(r["attempts"])
-		if code == "" || n == 0 || !decline.Classify(rail, code).NeedsMapping() {
-			continue
-		}
-		out = append(out, ConvergeFinding{
-			Type: findingDeclineUnmapped, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityMedium,
-			SubjectKey: "decline:" + rail + ":" + code, Provider: "self",
-			Evidence: map[string]any{"rail": rail, "code": code, "declines": n, "lookback_days": int(unmappedLookback.Hours()) / 24},
-			RecommendedAction: fmt.Sprintf("%s decline code %q is in no table: it is retried as an ordinary decline and reads as \"unknown\". Map it in internal/decline.",
-				rail, code),
-		})
 	}
 	return out, nil
 }
@@ -418,7 +385,7 @@ func (p *healthPass) webhookSilence(ctx context.Context, now time.Time) ([]Conve
 			continue
 		}
 		out = append(out, ConvergeFinding{
-			Type: findingWebhookSilence, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
+			Kind: KindWebhooksSilent, Detail: "psp:" + account, Shape: ShapeMismatch, Class: ClassOperator, Severity: SeverityHigh,
 			SubjectKey: "psp:" + account, Provider: "self", PSPID: pspOf(account),
 			Evidence: map[string]any{"psp": account, "window_hours": int(silenceWindow.Hours()),
 				"pulled": cur["pull"], "baseline_days": int(baselineWindow.Hours()) / 24, "baseline_webhook": base["webhook"]},

@@ -17,9 +17,9 @@ import (
 
 func saleInput(t *testing.T, a *authorityWorld, p *providerLedger) billing.CreateMyCheckoutSessionParams {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "sale", DisplayName: "Sale", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"sale:owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "sale", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
 	return billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(30_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 }
@@ -31,7 +31,7 @@ func TestPaymentReplay(t *testing.T) {
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		var accepted []billing.Invoice
 		for _, key := range []string{"first-independent-invoice", "second-independent-invoice"} {
-			invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
+			invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: input.Lines})
 			require.NoError(t, err)
 			require.NotEqual(t, billing.InvoicePaid, invoice.Status)
 			accepted = append(accepted, *invoice)
@@ -58,7 +58,7 @@ func TestPaymentReplay(t *testing.T) {
 			require.Equal(t, "charge", effect.Kind)
 			require.EqualValues(t, 3000, effect.Amount)
 		}
-		read, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+		read, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, read.Items, 2)
 	})
@@ -103,7 +103,7 @@ func TestPaymentReplay(t *testing.T) {
 		effects := p.effects(t)
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 3000, effects[0].Amount)
-		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
 		require.EqualValues(t, 30_000_000, payments.Items[0].Amount)
@@ -123,7 +123,7 @@ func TestPaymentReplay(t *testing.T) {
 		effects := p.effects(t)
 		require.Len(t, effects, 1)
 		require.EqualValues(t, 3000, effects[0].Amount)
-		persisted, err := a.alpha.GetInvoice(t.Context(), first.ID)
+		persisted, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 30_000_000, persisted.Total)
 	})
@@ -131,14 +131,14 @@ func TestPaymentReplay(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
-		first, err := a.alpha.CreateInvoice(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines})
+		first, err := a.alpha.Invoices().Create(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines})
 		require.NoError(t, err)
-		replayed, err := a.alpha.CreateInvoice(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines})
+		replayed, err := a.alpha.Invoices().Create(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: alice, Lines: input.Lines})
 		require.NoError(t, err)
 		require.Equal(t, first.ID, replayed.ID, "the same request answers its invoice")
-		_, err = a.alpha.CreateInvoice(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: bob, Lines: input.Lines})
+		_, err = a.alpha.Invoices().Create(t.Context(), "merchant-invoice-key", billing.CreateInvoiceParams{CustomerID: bob, Lines: input.Lines})
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
-		bobs, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: bob})
+		bobs, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: bob})
 		require.NoError(t, err)
 		require.Empty(t, bobs.Items, "the key made no second invoice")
 		var invoices int

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,11 +22,11 @@ func TestCCBillRefunds(t *testing.T) {
 		importLegacyCCBill(t, a, now)(legacyCCBillMember(alice, price, ref, sale, now.Add(5*24*time.Hour)))
 		charge := func() *billing.Payment {
 			t.Helper()
-			page, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: alice})
+			page, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: alice})
 			require.NoError(t, err)
 			for _, payment := range page.Items {
-				if payment.TransactionID == sale {
-					full, err := a.alpha.GetPayment(t.Context(), payment.ID)
+				if payment.TransactionID == sale[1:] {
+					full, err := a.alpha.Payments().Get(t.Context(), payment.ID)
 					require.NoError(t, err)
 					return full
 				}
@@ -56,14 +57,14 @@ func TestCCBillRefunds(t *testing.T) {
 			require.NotEqual(t, paid.Refunds[0].TransactionID, paid.Refunds[1].TransactionID)
 		}
 		booked()
-		unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 		require.NoError(t, err)
 		require.Empty(t, unbooked.Items)
 
 		// More than remains of the sale: nothing is booked and a person is told.
 		refund("5.00", now)
 		booked()
-		unbooked, err = a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 		require.NoError(t, err)
 		require.Len(t, unbooked.Items, 1)
 		require.Equal(t, charge().ID.String(), unbooked.Items[0].Evidence["original_payment_id"])

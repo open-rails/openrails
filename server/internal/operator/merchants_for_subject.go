@@ -8,7 +8,7 @@ import (
 )
 
 // ListMerchantsForSubject returns the active merchants where the AuthKit
-// subject holds a customer record: the "which merchants do I buy from" list a
+// subject signed in as a customer: the "which merchants do I buy from" list a
 // hosted customer portal needs.
 func ListMerchantsForSubject(ctx context.Context, cp *controlplane.ControlPlane, subject string) ([]billing.MerchantRef, error) {
 	rows, err := cp.ListMerchantsForSubject(ctx, subject)

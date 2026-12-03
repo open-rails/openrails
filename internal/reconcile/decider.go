@@ -1133,7 +1133,7 @@ func (a *LifecycleDecisionApplier) ApplyDecision(ctx context.Context, subscripti
 	if err != nil {
 		return false, fmt.Errorf("apply decision: load subscription %s: %w", subscriptionID, err)
 	}
-	return ApplyDecision(ctx, a.DB, a.LC, sub, d, a.clock.Now().UTC())
+	return ApplyDecision(ctx, a.DB, a.LC, sub, d, a.clock.Now())
 }
 
 // stale reports whether the row moved since the decision was made on it.

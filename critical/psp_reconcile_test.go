@@ -47,11 +47,11 @@ func (iw *importWorld) manual(t *testing.T, psp string) *billing.PSPImport {
 // premium is one product with an NMI provider price per plan.
 func (iw *importWorld) premium(t *testing.T, plans ...string) map[string]*billing.Price {
 	t.Helper()
-	product, err := iw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "premium", DisplayName: "Premium", Entitlements: []string{"member:premium"}})
+	product, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "premium", DisplayName: "Premium", Entitlements: []string{"member:premium"}})
 	require.NoError(t, err)
 	out := map[string]*billing.Price{}
 	for _, plan := range plans {
-		out[plan], err = iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-" + plan, PSP: "nmi", PlanID: plan, Archived: true})
+		out[plan], err = invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-" + plan, PSP: "nmi", PlanID: plan, Archived: true})
 		require.NoError(t, err)
 	}
 	return out
@@ -62,7 +62,7 @@ func TestPSPReconcile(t *testing.T) {
 		iw := newImportWorld(t, "nmi")
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
 		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
-		iw.premium(t, "gold")
+		prices := iw.premium(t, "gold")
 		var schedules []string
 		for range 12 {
 			u := authtest.NewUser(t, iw.auth)
@@ -80,13 +80,13 @@ func TestPSPReconcile(t *testing.T) {
 		iw.nmi.AddPlan(nmimock.Plan{ID: "foreign", Name: "Foreign", Amount: "5.00", Days: 30})
 		iw.nmi.RemovePlan("gold")
 		iw.clock.Advance(time.Minute)
-		imp, err := iw.alphaRemote.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
+		imp, err := invoke[*billing.PSPImport](t.Context(), iw.alphaRemote, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		require.NoError(t, err)
 		got := iw.awaitFailed(t, imp.ID)
 		require.Equal(t, billing.PSPImportRosterImplausible, *got.ErrorCode, "%v", got.Error)
-		objects := iw.catalog(t, billing.ProviderCatalogListParams{PSP: "nmi"})
-		require.Nil(t, objects["price:gold"].DeletedAt, "an implausible roster marks no plan gone")
-		require.NotContains(t, objects, "price:foreign", "nor records the other account's")
+		gold, err := invoke[*billing.Price](t.Context(), iw.alpha, "GetPrice", prices["gold"].ID)
+		require.NoError(t, err)
+		require.False(t, gold.Provider.Retired, "an implausible roster flags no bound plan")
 		recs := iw.records(t, first.ID)
 		for _, s := range schedules {
 			require.Equal(t, billing.PSPImportRead, recs[s].State, "an implausible roster takes no record into its import")
@@ -107,14 +107,14 @@ func TestPSPReconcile(t *testing.T) {
 
 		// A later pull supersedes the first import: it is linked and applied
 		// no more.
-		_, err := iw.api.LinkPSPImport(t.Context(), first.ID, billing.LinkPSPImportParams{})
+		_, err := invoke[*billing.PSPImport](t.Context(), iw.api, "LinkPSPImport", first.ID, billing.LinkPSPImportParams{})
 		require.ErrorIs(t, err, billing.ErrConflict, "relinking a superseded import")
-		_, err = iw.alpha.ApplyPSPImport(t.Context(), first.ID)
+		_, err = invoke[*billing.PSPImport](t.Context(), iw.alpha, "ApplyPSPImport", first.ID)
 		require.ErrorIs(t, err, billing.ErrConflict, "applying a superseded import")
 
 		// An API key approves, dismisses and applies nothing: a person does.
 		key := iw.alphaKey.Secret
-		ids := []string{billing.FindingID(uuid.New()).String()}
+		ids := []string{billing.IncidentID(uuid.New()).String()}
 		for _, path := range []string{"/v1/merchant/pending-actions/proposals/approve", "/v1/merchant/pending-actions/proposals/dismiss", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
 			status, raw := iw.request(t, http.MethodPost, path, key, map[string]any{"ids": ids, "notes": "automation"}, map[string]string{"Idempotency-Key": "key-" + path})
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", path, raw)
@@ -122,14 +122,14 @@ func TestPSPReconcile(t *testing.T) {
 		}
 
 		iw.nmi.QueryUnavailable(true)
-		busy, err := iw.alphaRemote.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
+		busy, err := invoke[*billing.PSPImport](t.Context(), iw.alphaRemote, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		require.NoError(t, err)
-		_, err = iw.alphaRemote.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
+		_, err = invoke[*billing.PSPImport](t.Context(), iw.alphaRemote, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		status, code := refusalCode(t, err)
 		require.Equal(t, http.StatusConflict, status)
 		require.Equal(t, billing.CodePSPImportInProgress, code)
 		require.ErrorIs(t, err, billing.ErrPSPImportInProgress)
-		_, err = iw.alpha.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
+		_, err = invoke[*billing.PSPImport](t.Context(), iw.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		require.ErrorIs(t, err, billing.ErrPSPImportInProgress, "in-process too")
 		require.Equal(t, billing.PSPImportPulling, busy.Status)
 		iw.nmi.QueryUnavailable(false)
@@ -148,9 +148,9 @@ func TestPSPReconcile(t *testing.T) {
 		iw := newImportWorld(t, "stripe")
 		iw.stripe.AddProduct("prod_basic", "Basic")
 		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
-		product, err := iw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		product, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
 		require.NoError(t, err)
-		price, err := iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
+		price, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
 		require.NoError(t, err)
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour)
 		carol, dave := authtest.NewUser(t, iw.auth), authtest.NewUser(t, iw.auth)
@@ -163,7 +163,7 @@ func TestPSPReconcile(t *testing.T) {
 		// dispute cancel reads as requested.
 		iw.stripe.CancelSubscription(subs["dave"])
 		paid, disputed := start.AddDate(0, 1, 0), start.Add(24*time.Hour)
-		_, err = iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
+		_, err = iw.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
 			Customers: []billing.DeclaredCustomer{{Customer: customers["dave"]}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-dave", Customer: customers["dave"], Price: price.ID, Rail: "stripe", RailSubscriptionID: subs["dave"],
 				End: &billing.DeclaredEnd{At: paid, CanceledAt: &disputed, CancelType: billing.CancelTypeChargeback}}}})
@@ -200,8 +200,8 @@ func TestPSPReconcile(t *testing.T) {
 			f.At = f.At.UTC()
 			return f
 		}
-		require.Equal(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
-		require.Equal(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
+		same(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
+		same(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
 		require.Equal(t, "provider", cancel("carol").Kind, "Stripe has not ended Carol: her end is OpenRails' dunning's")
 		require.Equal(t, "chargeback", cancel("dave").Kind, "the book's chargeback stands")
 		require.False(t, iw.entitled(t, customers["bob"], "member:basic"), "a chargeback ends access at once")
@@ -230,8 +230,8 @@ func (iw *importWorld) renewEarly(ref string) {
 func (iw *importWorld) awaitFailed(t *testing.T, id billing.PSPImportID) *billing.PSPImport {
 	t.Helper()
 	var got *billing.PSPImport
-	require.Eventually(t, func() bool {
-		imp, err := iw.alpha.GetPSPImport(t.Context(), id)
+	eventually(t, func() bool {
+		imp, err := invoke[*billing.PSPImport](t.Context(), iw.alpha, "GetPSPImport", id)
 		got = imp
 		return err == nil && imp.Status == billing.PSPImportFailed
 	}, 60*time.Second, 50*time.Millisecond)
@@ -253,10 +253,10 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 			setCfgMerchant(&w.cfg, "alpha", declaration)
 		})
 		customer := customerOf(a.alice)
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:read"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp", Entitlements: []string{"comp:read"}})
 		require.NoError(t, err)
 		start := a.clock.Now().UTC().Truncate(time.Microsecond)
-		native, err := a.alpha.CreateProductAccess(t.Context(), "native-staff", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}})
+		native, err := a.alpha.Access().Grant(t.Context(), "native-staff", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: product.ID, Reason: billing.GrantReasonStaff}})
 		require.NoError(t, err)
 		require.Len(t, native, 1)
 		database, err := producerDB(a.pool, a.schema)
@@ -284,12 +284,12 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		}
 		nativeBefore := state(true)
 		decl := billing.DeclaredAdminGrant{Customer: customer, Product: product.ID, SourceID: "legacy-comp", StartsAt: start, EndsAt: ptr(start.Add(24 * time.Hour))}
-		res, err := a.alphaRemote.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start.Add(2 * time.Hour), AdminGrants: []billing.DeclaredAdminGrant{decl}})
+		res, err := a.alphaRemote.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: start.Add(2 * time.Hour), AdminGrants: []billing.DeclaredAdminGrant{decl}})
 		require.NoError(t, err)
 		require.Equal(t, []string{decl.SourceID}, res.Imported)
 		// A later book ends it by its source id alone, through the public
 		// HTTP contract.
-		res, err = a.alphaRemote.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start.Add(3 * time.Hour),
+		res, err = a.alphaRemote.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: start.Add(3 * time.Hour),
 			AdminGrants: []billing.DeclaredAdminGrant{{SourceID: decl.SourceID, EndsAt: &start}}})
 		require.NoError(t, err)
 		require.Equal(t, []string{decl.SourceID}, res.Updated)
@@ -304,7 +304,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 			{billing.DeclaredAdminGrant{Customer: customer, SourceID: "no-product", StartsAt: start}, billing.ImportReasonInvalid},
 			{billing.DeclaredAdminGrant{SourceID: decl.SourceID}, billing.ImportReasonInvalid},
 		} {
-			res, err := a.alphaRemote.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start.Add(4 * time.Hour), AdminGrants: []billing.DeclaredAdminGrant{refused.grant}})
+			res, err := a.alphaRemote.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: start.Add(4 * time.Hour), AdminGrants: []billing.DeclaredAdminGrant{refused.grant}})
 			require.NoError(t, err)
 			require.Equal(t, []string{refused.grant.SourceID}, res.Blocked)
 			require.Equal(t, refused.code, billing.ImportReasonOf(res.Reasons[refused.grant.SourceID]), res.Reasons[refused.grant.SourceID])
@@ -312,7 +312,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 			require.Empty(t, res.Skipped)
 			require.Equal(t, before, state(false), "refusal changes neither the source nor its projection")
 		}
-		res, err = a.alphaRemote.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start.Add(4 * time.Hour),
+		res, err = a.alphaRemote.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: start.Add(4 * time.Hour),
 			AdminGrants: []billing.DeclaredAdminGrant{{SourceID: "never-landed", EndsAt: &start}}})
 		require.NoError(t, err)
 		require.Equal(t, []string{"never-landed"}, res.Skipped, "ending a comp no book landed ends nothing")
@@ -321,21 +321,21 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		// rolls back too.
 		valid := decl
 		valid.SourceID = "a-rolled-back"
-		_, err = a.alphaRemote.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start.Add(4 * time.Hour),
+		_, err = a.alphaRemote.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: start.Add(4 * time.Hour),
 			AdminGrants: []billing.DeclaredAdminGrant{valid, {Customer: customer, Product: product.ID, SourceID: " padded", StartsAt: start}}})
 		require.ErrorIs(t, err, billing.ErrInvalid)
 		require.Equal(t, before, state(false))
 		// Merchant scoping permits the same source id in another merchant.
-		otherProduct, err := a.beta.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp"})
+		otherProduct, err := invoke[*billing.Product](t.Context(), a.beta, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp"})
 		require.NoError(t, err)
 		other := decl
 		other.Product = otherProduct.ID
-		res, err = a.betaRemote.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: start, AdminGrants: []billing.DeclaredAdminGrant{other}})
+		res, err = a.betaRemote.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: start, AdminGrants: []billing.DeclaredAdminGrant{other}})
 		require.NoError(t, err)
 		require.Equal(t, []string{other.SourceID}, res.Imported)
 		require.Equal(t, before, state(false))
 		// One refused source must not roll back a subscription or another comp.
-		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "recurring-comp", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(1_000_000)), Currency: "USD", BillingIntervalHours: ptr(24 * 30)})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "recurring-comp", PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(1_000_000)), Currency: "USD", BillingIntervalHours: ptr(24 * 30)})
 		require.NoError(t, err)
 		valid = decl
 		valid.SourceID = "a-valid-comp"
@@ -344,7 +344,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		mixed := billing.DeclaredBilling{AsOf: start.Add(4 * time.Hour), DefaultPSP: billing.PSPRef{Key: "ccbill"},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "valid-subscription", Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: "0112233445"}},
 			AdminGrants:   []billing.DeclaredAdminGrant{valid, refused}}
-		res, err = a.alphaRemote.ImportBilling(t.Context(), mixed)
+		res, err = a.alphaRemote.Merchant().Import(t.Context(), mixed)
 		require.NoError(t, err)
 		require.Equal(t, []string{valid.SourceID, "valid-subscription"}, res.Imported, "result: %+v", res)
 		require.Equal(t, []string{refused.SourceID}, res.Blocked)
@@ -357,7 +357,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 		require.Equal(t, 1, compWindows)
 		require.Equal(t, 1, subscriptionWindows, "the synthetic window remains; the book's subscription adds no paid window until its provider is read")
 		beforeReplay := state(false)
-		res, err = a.alphaRemote.ImportBilling(t.Context(), mixed)
+		res, err = a.alphaRemote.Merchant().Import(t.Context(), mixed)
 		require.NoError(t, err)
 		require.Empty(t, res.Imported)
 		require.Equal(t, []string{valid.SourceID, "valid-subscription"}, res.Skipped)
@@ -366,7 +366,7 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 	})
 	t.Run("OR-J27-S12/imported-grant-concurrent-and-lost-response-replay", func(t *testing.T) {
 		w := newWorld(t)
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "comp", DisplayName: "Comp"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "comp", DisplayName: "Comp"})
 		require.NoError(t, err)
 		start := w.clock.Now().UTC().Truncate(time.Microsecond)
 		decl := billing.DeclaredAdminGrant{Customer: billing.CustomerID(uuid.New()), Product: product.ID, SourceID: "concurrent-comp", StartsAt: start, EndsAt: ptr(start.Add(time.Hour))}
@@ -383,7 +383,11 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 			out := make(chan outcome, 2)
 			ready := make(chan struct{})
 			for range 2 {
-				go func() { <-ready; result, err := w.alpha.ImportBilling(t.Context(), book); out <- outcome{result, err} }()
+				go func() {
+					<-ready
+					result, err := w.alpha.Merchant().Import(t.Context(), book)
+					out <- outcome{result, err}
+				}()
 			}
 			close(ready)
 			changed, skipped := 0, 0
@@ -407,12 +411,12 @@ func TestDeclaredAdminGrantImport(t *testing.T) {
 			return nil
 		})
 		t.Cleanup(remove)
-		_, err = w.alpha.ImportBilling(t.Context(), book)
+		_, err = w.alpha.Merchant().Import(t.Context(), book)
 		var failure *billing.StatusError
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, http.StatusInternalServerError, failure.Status)
 		remove()
-		res, err := w.alpha.ImportBilling(t.Context(), book)
+		res, err := w.alpha.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, res.Imported)
 		require.Equal(t, []string{decl.SourceID}, res.Skipped)

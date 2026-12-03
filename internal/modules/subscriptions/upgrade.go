@@ -40,7 +40,8 @@ func LockReplacedMembership(ctx context.Context, d *db.DB, terms InitialMembersh
 	if err != nil {
 		return nil, err
 	}
-	if sub.CustomerID != terms.CustomerID || sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
+	// Completed, it may have moved to another PSP since: the charge stands where it ran.
+	if sub.CustomerID != terms.CustomerID || admission && sub.PspID != terms.PSPID || sub.Rail != rail || sub.CollectionPolicy != models.CollectionPolicyEngine || sub.PriceID != r.PriceID || sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.Equal(r.PeriodEnd) {
 		return nil, ErrUpgradeReplacedChanged
 	}
 	if !admission {
@@ -75,12 +76,10 @@ func (s *SubscriptionLifecycleService) SupersedeForUpgradeTx(ctx context.Context
 	if err != nil {
 		return err
 	}
-	// at is at the microsecond the row stores, so the period below still ends
-	// after it starts when the upgrade lands in the microsecond it started.
-	at := terms.PeriodStart.Truncate(time.Microsecond)
+	at := terms.PeriodStart
 	reason := models.CancelTypeUpgrade
 	old.Status, old.CancelType, old.CanceledAt, old.EndedAt = models.StatusCanceled, &reason, &at, &at
-	if err := dropPendingChange(ctx, txDB, old.ID, at); err != nil {
+	if err := dropPendingChange(ctx, txDB, old, at); err != nil {
 		return err
 	}
 	old.CurrentPeriodEndsAt = &at
@@ -88,7 +87,6 @@ func (s *SubscriptionLifecycleService) SupersedeForUpgradeTx(ctx context.Context
 		start := at.Add(-time.Microsecond)
 		old.CurrentPeriodStartsAt = &start
 	}
-	old.ClearRetrySchedule()
 	old.MarkLifecycleDecision("tier_change_superseded")
 	if err := NewSubscriptionRepo(txDB).UpdateAt(ctx, old, s.now()); err != nil {
 		return err
@@ -131,10 +129,9 @@ func (s *SubscriptionLifecycleService) ChangeTierInPlaceTx(ctx context.Context, 
 		return fmt.Errorf("subscription changed since the tier change was accepted; the provider schedule already bills the new amount")
 	}
 	if c.Downgrade {
-		_, err := RecordProviderChange(ctx, txDB, sub, c.PriceID, c.At)
-		return err
+		return RecordProviderChange(ctx, txDB, sub, c.PriceID, c.At)
 	}
-	if err := dropPendingChange(ctx, txDB, sub.ID, c.At); err != nil {
+	if err := dropPendingChange(ctx, txDB, sub, c.At); err != nil {
 		return err
 	}
 	sub.PriceID, sub.ProductID = c.PriceID, c.ProductID

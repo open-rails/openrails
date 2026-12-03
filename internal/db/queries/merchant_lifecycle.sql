@@ -56,24 +56,6 @@ SELECT count(*) FROM billing.payment_attempts WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsPaymentAttempts :exec
 DELETE FROM billing.payment_attempts WHERE merchant_id = $1;
 
--- name: CountMerchantRowsRebillCycles :one
-SELECT count(*) FROM billing.rebill_cycles WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsRebillCycles :exec
-DELETE FROM billing.rebill_cycles WHERE merchant_id = $1;
-
--- name: CountMerchantRowsSolanaPayReceipts :one
-SELECT count(*) FROM billing.solana_pay_receipts WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsSolanaPayReceipts :exec
-DELETE FROM billing.solana_pay_receipts WHERE merchant_id = $1;
-
--- name: CountMerchantRowsSolanaPayReferences :one
-SELECT count(*) FROM billing.solana_pay_references WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsSolanaPayReferences :exec
-DELETE FROM billing.solana_pay_references WHERE merchant_id = $1;
-
 
 
 -- name: CountMerchantRowsRailCustomers :one
@@ -81,18 +63,6 @@ SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1;
 
 -- name: PurgeMerchantRowsRailCustomers :exec
 DELETE FROM billing.psp_customers WHERE merchant_id = $1;
-
--- name: CountMerchantRowsCollectionAttempts :one
-SELECT count(*) FROM billing.collection_attempts WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsCollectionAttempts :exec
-DELETE FROM billing.collection_attempts WHERE merchant_id = $1;
-
--- name: CountMerchantRowsOperationLog :one
-SELECT count(*) FROM billing.operation_log WHERE merchant_id = $1;
-
--- name: PurgeMerchantRowsOperationLog :exec
-DELETE FROM billing.operation_log WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsProviderIntents :one
 SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
@@ -108,7 +78,7 @@ SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
 
 -- name: PurgeMerchantRowsMoneyAccounts :exec
 UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
-    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
     usage_due_at = NULL, updated_at = now()
 WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
 
@@ -117,11 +87,14 @@ SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_update
 
 -- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_active = NULL, contact_provisioned_at = NULL, contact_directory_updated_at = NULL, contact_updated_at = NULL
+    contact_directory_updated_at = NULL, contact_updated_at = NULL
 WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL;
 
--- name: CountMerchantRowsProvisioningTokens :one
-SELECT count(*) FROM billing.provisioning_tokens WHERE merchant_id = $1;
+-- name: CountMerchantKeptProviderFacts :one
+SELECT count(*) FROM billing.incident_items WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (body ? 'event' OR body ? 'transaction');
 
--- name: PurgeMerchantRowsProvisioningTokens :exec
-DELETE FROM billing.provisioning_tokens WHERE merchant_id = $1;
+-- name: PurgeMerchantKeptProviderFacts :exec
+-- A purge drops the provider facts orphan items keep; their incidents stay
+-- with the tombstoned merchant.
+UPDATE billing.incident_items SET body = body - 'event' - 'transaction', updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (body ? 'event' OR body ? 'transaction');

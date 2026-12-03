@@ -51,13 +51,6 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(in
   AND p.amount > 0 AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 ORDER BY COALESCE(p.id = o.payment_id, false) DESC, p.occurred_at, p.id;
 
--- name: GetInvoiceNonCashSettlement :one
--- What the first settled provider bill of an invoice says was settled without
--- gateway money; 0 for an invoice no provider bill settled.
-SELECT COALESCE((SELECT b.non_cash_amount FROM billing.provider_bills b
-    WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.invoice_id = sqlc.arg(invoice_id)::uuid AND b.settled_at IS NOT NULL
-    ORDER BY b.settled_at, b.created_at LIMIT 1), 0)::bigint AS non_cash_amount;
-
 -- name: GetPurchaseAccessByPayment :one
 -- The access a payment bought of a product, once its grant exists.
 SELECT * FROM billing.product_access

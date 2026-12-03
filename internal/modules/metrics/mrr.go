@@ -503,13 +503,15 @@ func compileCommitted(plan *Plan, merchantID uuid.UUID, leaves []*Measure) (stmt
   WHERE v.at IS NOT NULL AND v.at <= ` + asOf + ` AND (c.reversed_at IS NULL OR c.reversed_at > greatest(c.decided_at, l.occurred_at))
   GROUP BY 1, 2
 ), ch AS (
-  SELECT x.id, x.subscription_id, x.created_at, COALESCE(x.applied_at, x.canceled_at) AS closed_at, p.currency,
-         least(x.unit_mrr::numeric * greatest(COALESCE(x.quantity, s.quantity), 1), 1000000000000000)::bigint AS target
-  FROM billing.scheduled_changes x
-  JOIN billing.subscriptions s ON s.merchant_id = x.merchant_id AND s.id = x.subscription_id
-  JOIN billing.prices p ON p.merchant_id = x.merchant_id AND p.id = x.price_id
-  WHERE x.merchant_id = ` + m + ` AND x.created_at < ` + last + ` AND x.created_at <= ` + asOf + `
-    AND (x.status = 'scheduled' OR COALESCE(x.applied_at, x.canceled_at) >= ` + first + `)` + changes + `
+  SELECT x.id, x.subscription_id, x.created_at, x.closed_at, p.currency,
+         least(` + mrrhistory.UnitMRRSQL("p", "cy") + ` * greatest(COALESCE(x.to_quantity, s.quantity), 1), 1000000000000000)::bigint AS target
+  FROM (SELECT c.id, c.subscription_id, c.occurred_at AS created_at, c.to_price_id, c.to_quantity,
+               lead(c.occurred_at) OVER (PARTITION BY c.subscription_id ORDER BY c.id) AS closed_at
+        FROM billing.subscription_changes c WHERE c.merchant_id = ` + m + ` AND c.kind = 'pending_change') x
+  JOIN billing.subscriptions s ON s.merchant_id = ` + m + ` AND s.id = x.subscription_id
+  JOIN billing.prices p ON p.merchant_id = ` + m + ` AND p.id = x.to_price_id
+  CROSS JOIN LATERAL ` + mrrhistory.PriceCycleSQL("p") + ` cy
+  WHERE x.created_at < ` + last + ` AND x.created_at <= ` + asOf + ` AND (x.closed_at IS NULL OR x.closed_at >= ` + first + `)` + changes + `
   UNION ALL
   SELECT mv.subscription_id, mv.subscription_id, mv.created_at, NULL::timestamptz, p.currency,
          least(mv.unit_mrr::numeric * mv.quantity, 1000000000000000)::bigint

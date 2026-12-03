@@ -21,9 +21,9 @@ func TestPriceKeyEdits(t *testing.T) {
 	t.Run("OR-J05-S19/two-concurrent-edits-of-one-price-admit-one", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		ctx := t.Context()
-		product, err := a.alphaRemote.CreateProduct(ctx, billing.CreateProductParams{Key: "edited", DisplayName: "Edited"})
+		product, err := invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "edited", DisplayName: "Edited"})
 		require.NoError(t, err)
-		price, err := a.alphaRemote.CreatePrice(ctx, billing.CreatePriceParams{ProductID: product.ID, Key: "pass", Currency: "USD", Kind: catalog.PriceFixed,
+		price, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "pass", Currency: "USD", Kind: catalog.PriceFixed,
 			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000, AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		read := price.Revision
@@ -32,11 +32,11 @@ func TestPriceKeyEdits(t *testing.T) {
 		// other writes the next.
 		edits := []func() error{
 			func() error {
-				_, err := a.alphaRemote.UpdatePrice(ctx, price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &read})
+				_, err := invoke[*billing.Price](ctx, a.alphaRemote, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &read})
 				return err
 			},
 			func() error {
-				_, err := a.alphaRemote.CreatePrice(ctx, billing.CreatePriceParams{ProductID: product.ID, Key: "pass", Currency: "USD", Kind: catalog.PriceFixed, ExpectedRevision: &read,
+				_, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "pass", Currency: "USD", Kind: catalog.PriceFixed, ExpectedRevision: &read,
 					FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_990_000, AccessDurationHours: ptr(24)}})
 				return err
 			},
@@ -59,7 +59,7 @@ func TestPriceKeyEdits(t *testing.T) {
 		require.Len(t, refused, 1, "one edit lands, the other read a revision the key moved past")
 		failure := requireCode(t, refused[0], billing.CodeRevisionMismatch)
 
-		versions, err := a.alphaRemote.ListPrices(ctx, billing.PriceListParams{ProductKey: "edited", Key: "pass"})
+		versions, err := invoke[*billing.ListPage[billing.Price]](ctx, a.alphaRemote, "ListPrices", billing.PriceListParams{ProductKey: "edited", Key: "pass"})
 		require.NoError(t, err)
 		require.NotEmpty(t, versions.Items)
 		now := versions.Items[0].Revision
@@ -83,13 +83,13 @@ func TestPriceKeyEdits(t *testing.T) {
 	t.Run("OR-J05-S20/an-edit-after-a-psp-link-change-is-refused", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		ctx := t.Context()
-		product, err := a.alphaRemote.CreateProduct(ctx, billing.CreateProductParams{Key: "linked", DisplayName: "Linked", Entitlements: []string{"linked:member"}})
+		product, err := invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "linked", DisplayName: "Linked", Entitlements: []string{"linked:member"}})
 		require.NoError(t, err)
 		terms := billing.CreateProviderPriceParams{ProductID: product.ID, PSP: "ccbill", RecurringBillingOptionID: "0000000041",
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)}
 		earlier := terms
 		earlier.Key, earlier.Archived = "earlier-monthly", true
-		old, err := a.alphaRemote.CreateProviderPrice(ctx, earlier)
+		old, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreateProviderPrice", earlier)
 		require.NoError(t, err)
 		require.NotNil(t, old.Provider)
 		read := old.Revision
@@ -98,36 +98,36 @@ func TestPriceKeyEdits(t *testing.T) {
 		// link: the archived version's links change in place.
 		later := terms
 		later.Key = "monthly"
-		_, err = a.alphaRemote.CreateProviderPrice(ctx, later)
+		_, err = invoke[*billing.Price](ctx, a.alphaRemote, "CreateProviderPrice", later)
 		require.NoError(t, err)
 		var linked bool
 		require.NoError(t, a.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+pgx.Identifier{a.schema, "price_psp_bindings"}.Sanitize()+" b JOIN "+
 			pgx.Identifier{a.schema, "prices"}.Sanitize()+" p ON p.merchant_id = b.merchant_id AND p.id = b.price_id WHERE p.merchant_id = $1 AND p.public_id = $2)",
 			a.alpha.MerchantID().UUID(), old.ID.String()).Scan(&linked))
 		require.False(t, linked, "the archived key gave its link up")
-		moved, err := a.alphaRemote.GetPrice(ctx, old.ID)
+		moved, err := invoke[*billing.Price](ctx, a.alphaRemote, "GetPrice", old.ID)
 		require.NoError(t, err)
 		require.Greater(t, moved.Revision, read, "a PSP link change moves its key's revision")
 		require.Equal(t, old.Version, moved.Version, "in place: no new version")
 
-		_, err = a.alphaRemote.UpdatePrice(ctx, old.ID, billing.UpdatePriceParams{Archived: catalog.Value(false), ExpectedRevision: &read})
+		_, err = invoke[*billing.Price](ctx, a.alphaRemote, "UpdatePrice", old.ID, billing.UpdatePriceParams{Archived: catalog.Value(false), ExpectedRevision: &read})
 		failure := requireCode(t, err, billing.CodeRevisionMismatch)
 		require.EqualValues(t, moved.Revision, whole(t, failure.Metadata["revision"]))
-		kept, err := a.alphaRemote.GetPrice(ctx, old.ID)
+		kept, err := invoke[*billing.Price](ctx, a.alphaRemote, "GetPrice", old.ID)
 		require.NoError(t, err)
 		require.True(t, kept.Archived)
 		require.Equal(t, moved.Revision, kept.Revision)
 
-		_, err = a.alphaRemote.UpdatePrice(ctx, old.ID, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &moved.Revision})
+		_, err = invoke[*billing.Price](ctx, a.alphaRemote, "UpdatePrice", old.ID, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &moved.Revision})
 		require.NoError(t, err, "the revision read after the change is current")
 	})
 
 	t.Run("OR-J05-S21/a-psp-link-states-its-rail-and-only-its-ids", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		ctx := t.Context()
-		product, err := a.alphaRemote.CreateProduct(ctx, billing.CreateProductParams{Key: "railed", DisplayName: "Railed", Entitlements: []string{"railed:member"}})
+		product, err := invoke[*billing.Product](ctx, a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "railed", DisplayName: "Railed", Entitlements: []string{"railed:member"}})
 		require.NoError(t, err)
-		price, err := a.alphaRemote.CreateProviderPrice(ctx, billing.CreateProviderPriceParams{ProductID: product.ID, Key: "monthly", PSP: "ccbill",
+		price, err := invoke[*billing.Price](ctx, a.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "monthly", PSP: "ccbill",
 			FlexID: "critical-railed-flex", RecurringBillingOptionID: "0000000042", Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 

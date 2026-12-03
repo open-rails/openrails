@@ -95,7 +95,11 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		}
 		meterKey = &next.Meter
 	}
-	if current != nil && (current.Unit != next.Unit || current.Meter != next.Meter || current.Reset != next.Reset) {
+	// A session's length may change while it counts usage: sessions opened
+	// later take it, and a shortened one ends the open sessions at once.
+	resized := current != nil && current.Reset.Kind == catalogwire.ResetSession && next.Reset.Kind == catalogwire.ResetSession
+	shortened := resized && next.Reset.WindowSeconds < current.Reset.WindowSeconds
+	if current != nil && (current.Unit != next.Unit || current.Meter != next.Meter || current.Reset != next.Reset && !resized) {
 		used, err := q.CatalogLimitHasWindows(ctx, gen.CatalogLimitHasWindowsParams{MerchantID: merchantID, LimitKey: next.Key})
 		if err != nil {
 			return err
@@ -127,7 +131,10 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		params.ResetAnchor = &anchor
 	}
 	_, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogLimit(ctx, params) })
-	return err
+	if err != nil || !shortened {
+		return err
+	}
+	return q.ShortenLimitSessions(ctx, gen.ShortenLimitSessionsParams{MerchantID: merchantID, LimitKey: next.Key, WindowSeconds: float64(next.Reset.WindowSeconds)})
 }
 
 func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Application) error {

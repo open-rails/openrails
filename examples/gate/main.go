@@ -63,7 +63,7 @@ func main() {
 		if !ok {
 			return
 		}
-		lines, err := gate.ListCustomerLimits(r.Context(), customer)
+		lines, err := gate.Limits(r.Context(), customer)
 		if err != nil {
 			http.Error(w, err.Error(), status(err))
 			return
@@ -83,7 +83,7 @@ func main() {
 		log.Fatal(err)
 	}
 	// Open requests have captured or released their tickets. Close sends the
-	// captured usage and closes the lease, clearing its usage holds, before
+	// captured usage and closes the stream, clearing its usage holds, before
 	// main returns and Redis closes.
 	<-drained
 	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -141,7 +141,7 @@ func work(w http.ResponseWriter, r *http.Request, gate *openrails.Gate) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := ticket.Capture(r.Context(), billing.CaptureUsage{Dimensions: map[string]int64{"units": used}}); err != nil {
+	if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Dimensions: map[string]int64{"units": used}}); err != nil {
 		log.Print(err)
 	}
 	// guide:end

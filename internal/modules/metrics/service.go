@@ -146,15 +146,16 @@ func cloneRows(rows [][]any) [][]any {
 }
 
 func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
-	rows, err := s.run(ctx, plan)
+	rows, truncated, err := s.runCut(ctx, plan)
 	if err != nil {
 		return nil, err
 	}
 	res := &Result{
-		Timezone: plan.zone().String(),
-		Range:    RangeOut{From: plan.From.UTC(), To: plan.To.UTC()},
-		Columns:  columns(plan),
-		Rows:     rows,
+		Timezone:  plan.zone().String(),
+		Range:     RangeOut{From: plan.From.UTC(), To: plan.To.UTC()},
+		Columns:   columns(plan),
+		Rows:      rows,
+		Truncated: truncated,
 	}
 	if plan.HasTime {
 		res.Grain = plan.Grain
@@ -170,12 +171,13 @@ func (s *Service) execute(ctx context.Context, plan *Plan) (*Result, error) {
 		if prev.HasTime {
 			prev.Buckets, _ = calendarutil.Buckets(prev.From, prev.To, prev.Grain, prev.zone(), MaxBuckets)
 		}
-		prevRows, err := s.run(ctx, &prev)
+		prevRows, prevTruncated, err := s.runCut(ctx, &prev)
 		if err != nil {
 			return nil, err
 		}
 		res.CompareRange = &RangeOut{From: prev.From.UTC(), To: prev.To.UTC()}
 		res.CompareRows = prevRows
+		res.Truncated = res.Truncated || prevTruncated
 		if !plan.HasTime {
 			if err := s.levelChanges(ctx, plan, prev.To, res); err != nil {
 				return nil, err
@@ -396,29 +398,36 @@ func ensureGroup(groups map[string]*group, bucket time.Time, dims []string) *gro
 }
 
 func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
+	rows, _, err := s.runCut(ctx, plan)
+	return rows, err
+}
+
+// runCut is the plan's rows in its order, at most its limit, and whether
+// rows past the limit were cut.
+func (s *Service) runCut(ctx context.Context, plan *Plan) ([][]any, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	burns, err := s.depletionBurns(ctx, plan)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	del, err := s.delinquent(ctx, plan)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	stmts, err := compile(plan, mid.UUID(), burns, del)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	groups := map[string]*group{}
 	if err := s.runUsage(ctx, plan, groups); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.runForecast(ctx, plan, groups); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	err = s.readTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		for _, st := range stmts {
@@ -435,19 +444,19 @@ func (s *Service) run(ctx context.Context, plan *Plan) ([][]any, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	zeroFill(plan, groups)
 	rows, err := assemble(plan, groups)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	orderRows(plan, rows)
 	if len(rows) > plan.Limit {
-		rows = rows[:plan.Limit]
+		return rows[:plan.Limit], true, nil
 	}
-	return rows, nil
+	return rows, false, nil
 }
 
 // readTx is the merchant's transaction the plan's statements read in, with

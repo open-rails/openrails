@@ -30,10 +30,10 @@ const (
 	// solanaPayPollInterval floors a wait for a reference that is due but held by another
 	// replica's pass, so the poller never spins on it.
 	solanaPayPollInterval = 500 * time.Millisecond
-	// wakeChannel is where a reference registered says so (PayLedger.Register).
+	// wakeChannel is where a watch started says so (StartWatch).
 	wakeChannel = "openrails_solana_pay:"
 	// pollBatch bounds one replica's claim per tick; pollLease is how long a
-	// claimed reference stays with this replica if it dies mid-read.
+	// claimed watch stays with this replica if it dies mid-read.
 	pollBatch = 100
 	pollLease = time.Minute
 	// pendingRecheck floors pending reads and continues unfinished history walks.
@@ -51,11 +51,11 @@ const (
 )
 
 // InvoiceSettler is the invoice side of a landed Solana Pay transaction.
-// Implemented by *purchase.CollectionAttemptService.
+// Implemented by *payment.CollectionService.
 type InvoiceSettler interface {
-	// SettleSolanaTransfer records one transfer on a purchase reference
-	// exactly once and credits the purchase when the transfer settles it.
-	SettleSolanaTransfer(ctx context.Context, reference string, t ObservedTransfer) (*Receipt, error)
+	// SettleSolanaTransfer settles one transfer on a purchase's reference
+	// exactly once, crediting the purchase when the transfer pays it.
+	SettleSolanaTransfer(ctx context.Context, collectionID uuid.UUID, t ObservedTransfer) (*Receipt, error)
 	// ConfirmSolanaSubscribeSession enrolls a recurring subscribe once the
 	// signature is verified as its first payment, returning
 	// ErrSolanaSubscribePending while the transaction is not yet readable.
@@ -68,10 +68,10 @@ type InvoiceSettler interface {
 // pending.
 var ErrSolanaSubscribePending = errors.New("solana: recurring subscribe pending subscribe step")
 
-// SolanaPayPoller reads the chain for every watched reference. Replicas share
-// the work through ClaimDue; all state is in PostgreSQL. Between passes it sleeps
-// until the earliest next_poll_at, or until a reference is registered
-// (wakeChannel); with none watched it does nothing.
+// SolanaPayPoller reads the chain for every watched collection's reference.
+// Replicas share the work through ClaimDue; all state is on the collections.
+// Between passes it sleeps until the earliest next read, or until a watch
+// starts (wakeChannel); with none watched it does nothing.
 type SolanaPayPoller struct {
 	db         *db.DB
 	rpcBuilder *MerchantRPCBuilder
@@ -160,7 +160,7 @@ func (p *SolanaPayPoller) Start(ctx context.Context) {
 // untilNext is how long until a watched reference is due; false with none watched.
 func (p *SolanaPayPoller) untilNext(ctx context.Context) (time.Duration, bool) {
 	now := p.clock.Now()
-	next, err := p.db.GenDirectory().NextSolanaPayPoll(ctx, now)
+	next, err := p.db.GenDirectory().NextSolanaPayWatch(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false
 	}
@@ -226,15 +226,15 @@ func (p *SolanaPayPoller) Stop() {
 	}
 }
 
-// PollOnce claims the due references and reads each once, per merchant. Its
-// error counts the references whose read failed, by cause.
+// PollOnce claims the due watches and reads each once, per merchant. Its
+// error counts the watches whose read failed, by cause.
 func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 	now := p.clock.Now()
 	refs, err := ClaimDue(ctx, p.db, now, now.Add(pollLease), pollBatch)
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	byMerchant := map[uuid.UUID][]gen.BillingSolanaPayReference{}
+	byMerchant := map[uuid.UUID][]gen.BillingProviderIntent{}
 	for _, r := range refs {
 		byMerchant[r.MerchantID] = append(byMerchant[r.MerchantID], r)
 	}
@@ -254,124 +254,141 @@ func (p *SolanaPayPoller) PollOnce(ctx context.Context) error {
 				continue
 			}
 			for _, r := range group {
-				failed.Add(mid.String()+"/"+r.Reference, fmt.Errorf("merchant pass: %w", err))
+				failed.Add(mid.String()+"/"+r.ID.String(), fmt.Errorf("merchant pass: %w", err))
 			}
 		}
 	}
 	return errors.Join(failed.Err(), ctx.Err())
 }
 
-// release hands claimed references back when the poller stops before
-// reading them, so the next process reads them at once instead of after the
-// lease. It undoes ClaimDue, on a fresh connection: the pass's may be gone.
-func (p *SolanaPayPoller) release(ctx context.Context, refs []gen.BillingSolanaPayReference) {
+// release hands claimed watches back when the poller stops before reading
+// them, so the next process reads them at once instead of after the lease.
+// It undoes ClaimDue, on a fresh connection: the pass's may be gone.
+func (p *SolanaPayPoller) release(ctx context.Context, rows []gen.BillingProviderIntent) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	now, q := p.clock.Now(), p.db.GenDirectory()
-	held := failures.New("claimed references")
-	for _, r := range refs {
-		held.Add(r.MerchantID.String()+"/"+r.Reference, q.ScheduleSolanaPayPoll(ctx, gen.ScheduleSolanaPayPollParams{MerchantID: r.MerchantID, Reference: r.Reference, NextPollAt: now}))
+	held := failures.New("claimed watches")
+	for _, r := range rows {
+		held.Add(r.MerchantID.String()+"/"+r.ID.String(), ScheduleWatch(ctx, q, r.MerchantID, r.ID, now))
 	}
 	if err := held.Err(); err != nil {
-		p.Log.WarnContext(ctx, "Solana Pay: claimed references wait out their lease", logx.Err(err))
+		p.Log.WarnContext(ctx, "Solana Pay: claimed watches wait out their lease", logx.Err(err))
 	}
 }
 
-// pollMerchant reads each of one merchant's claimed references, adding each
+// pollMerchant reads each of one merchant's claimed watches, adding each
 // failed read or reschedule to failed.
-func (p *SolanaPayPoller) pollMerchant(ctx context.Context, refs []gen.BillingSolanaPayReference, failed *failures.Tally) {
-	ledger := NewPayLedger(p.db)
-	for i, r := range refs {
+func (p *SolanaPayPoller) pollMerchant(ctx context.Context, rows []gen.BillingProviderIntent, failed *failures.Tally) {
+	for i, r := range rows {
 		if ctx.Err() != nil {
-			p.release(ctx, refs[i:])
+			p.release(ctx, rows[i:])
 			return
 		}
-		next, err := p.check(ctx, ledger, r)
+		next, ended, err := p.check(ctx, r)
 		if ctx.Err() != nil {
-			p.release(ctx, refs[i:])
+			p.release(ctx, rows[i:])
 			return
 		}
-		id := r.MerchantID.String() + "/" + r.Reference
+		id := r.MerchantID.String() + "/" + r.ID.String()
 		if err != nil {
 			failed.Add(id, fmt.Errorf("check: %w", err))
 			next = errorRecheck
+		} else if ended {
+			continue
 		}
-		if err := ledger.Schedule(ctx, r.Reference, p.clock.Now().Add(next)); err != nil {
+		if err := ScheduleWatch(ctx, p.db.Gen(ctx), r.MerchantID, r.ID, p.clock.Now().Add(next)); err != nil {
 			failed.Add(id, fmt.Errorf("reschedule: %w", err))
 		}
 	}
 }
 
-// check reads one reference and returns when to read it again.
-func (p *SolanaPayPoller) check(ctx context.Context, ledger *PayLedger, ref gen.BillingSolanaPayReference) (time.Duration, error) {
+// check reads one watched collection's reference and returns when to read it
+// again, or that its watch ended: past its end, or a subscribe once paid.
+func (p *SolanaPayPoller) check(ctx context.Context, row gen.BillingProviderIntent) (time.Duration, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	row, err := p.db.Gen(ctx).GetCollectionAttemptByID(ctx, gen.GetCollectionAttemptByIDParams{MerchantID: mid.UUID(), ID: ref.CollectionAttemptID})
+	w, err := WatchOf(row)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	session, err := models.CollectionAttemptFromGen(row)
+	session, err := models.CollectionFromGen(row)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	if ReferenceKind(ref.Kind) == ReferenceSubscribe {
+	if w.Kind == ReferenceSubscribe {
 		ctx = db.WithPSPID(ctx, session.PspID)
 	}
-	rpc, err := p.rpcBuilder.Resolve(ctx, mid)
-	if err != nil {
-		return 0, err
-	}
-	if rpc == nil {
-		return 0, errors.New("solana: merchant RPC not armed")
-	}
-	var readErr error
-	if ReferenceKind(ref.Kind) == ReferencePurchase {
-		readErr = p.settlePurchase(ctx, rpc, ledger, ref, session)
-	} else {
-		sigs, err := rpc.SignaturesBetween(ctx, ref.Reference, "", "", signaturePage)
+	readErr := func() error {
+		rpc, err := p.rpcBuilder.Resolve(ctx, mid)
 		if err != nil {
-			readErr = err
-		} else {
-			var awaiting bool
-			awaiting, readErr = p.confirmMirror(ctx, ledger, ref, sigs)
-			if awaiting && readErr == nil {
-				return pendingInterval(p.clock.Now().Sub(ref.CreatedAt)), nil
-			}
+			return err
 		}
+		if rpc == nil {
+			return errors.New("solana: merchant RPC not armed")
+		}
+		if w.Kind == ReferencePurchase {
+			return p.settlePurchase(ctx, rpc, w, session)
+		}
+		if w.Paid() {
+			return nil
+		}
+		sigs, err := rpc.SignaturesBetween(ctx, w.Reference, "", "", signaturePage)
+		if err != nil {
+			return err
+		}
+		awaiting, err := p.confirmMirror(ctx, w, sigs)
+		if awaiting && err == nil {
+			return errAwaitingFinality
+		}
+		return err
+	}()
+	if errors.Is(readErr, errAwaitingFinality) {
+		// A first payment not yet final is watched until it is, its deadline
+		// notwithstanding: enrollment judges it by when it landed.
+		return pendingInterval(p.clock.Now().Sub(w.CreatedAt)), false, nil
 	}
-	// Expiry never waits on the chain read: settlement judges a transfer by
-	// when it landed, so an expired reference still credits an on-time one.
+	current, err := p.db.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: w.ID})
+	if err != nil {
+		return 0, false, errors.Join(readErr, err)
+	}
+	if w, err = WatchOf(current); err != nil {
+		return 0, false, errors.Join(readErr, err)
+	}
+	// The watch's end never waits on the chain read: settlement judges a
+	// transfer by when it landed, so a read past the deadline still credits
+	// an on-time one.
 	now := p.clock.Now()
-	if _, err := ledger.Expire(ctx, ref.Reference, now); err != nil {
-		return 0, errors.Join(readErr, err)
+	if !now.Before(w.EndsAt) || (w.Kind == ReferenceSubscribe && w.Paid()) {
+		return 0, true, errors.Join(readErr, EndWatch(ctx, p.db.Gen(ctx), mid.UUID(), w.ID, now))
 	}
 	if readErr != nil {
-		return 0, readErr
+		return 0, false, readErr
 	}
-	current, err := ledger.Get(ctx, ref.Reference)
-	if err != nil {
-		return 0, err
+	if len(w.ScanStack) > 0 {
+		return pendingRecheck, false, nil
 	}
-	if len(current.ScanStack) > 0 {
-		return pendingRecheck, nil
+	if w.Pending(now) {
+		return pendingInterval(now.Sub(w.CreatedAt)), false, nil
 	}
-	if current.Status == ReferencePending {
-		return pendingInterval(now.Sub(current.CreatedAt)), nil
-	}
-	return watchInterval(now.Sub(current.CreatedAt)), nil
+	return watchInterval(now.Sub(w.CreatedAt)), false, nil
 }
+
+// errAwaitingFinality: a subscribe's first payment landed and is not final.
+var errAwaitingFinality = errors.New("solana: first payment awaits finality")
 
 // errHistoryGap: the node answering does not hold the history a page below a
 // cursor must come from, so its short or empty answer proves nothing.
 var errHistoryGap = errors.New("solana: node does not hold the reference's history; read again later")
 
 // settlePurchase walks the reference's whole signature history, oldest
-// first, and hands every signature not yet recorded to the purchase: the
-// first transfer that settles the reference is credited and every other one
-// is recorded. The walk's position is stored, so a pass resumes where the last
-// one stopped and no signature is skipped however many name the reference.
+// first, and hands every signature to the purchase: the first transfer that
+// settles it is credited and every other one judged once (a transfer seen
+// again is settlement's to recognize). The walk's position is stored, so a
+// pass resumes where the last one stopped and no signature is skipped however
+// many name the reference.
 //
 // The walk goes down from the newest signature one full page at a time,
 // pushing each page's oldest signature as the next cursor, until a page is
@@ -380,31 +397,20 @@ var errHistoryGap = errors.New("solana: node does not hold the reference's histo
 // otherwise newer signatures arrived and the walk goes down again. A short
 // answer is trusted only from a node that holds both its cursor and the
 // newest signature already processed.
-func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, ledger *PayLedger, ref gen.BillingSolanaPayReference, session *models.CollectionAttempt) error {
-	known, err := ledger.KnownSignatures(ctx, ref.Reference)
-	if err != nil {
-		return err
-	}
-	seen, below, stack := "", "", append([]string{}, ref.ScanStack...)
-	if ref.SeenUntil != nil {
-		seen = *ref.SeenUntil
-	}
-	if ref.ScanBelow != nil {
-		below = *ref.ScanBelow
-	}
-	savedSeen, savedBelow := seen, below
+func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session *models.Collection) error {
+	seen, below, stack := w.SeenUntil, w.ScanBelow, append([]string{}, w.ScanStack...)
 	if len(stack) == 0 {
 		stack, below = []string{""}, ""
 	}
 	save := func() error {
-		if seen == savedSeen && below == savedBelow && slices.Equal(stack, ref.ScanStack) {
+		if seen == w.SeenUntil && below == w.ScanBelow && slices.Equal(stack, w.ScanStack) {
 			return nil
 		}
-		return ledger.SaveScan(ctx, ref.Reference, nonEmpty(seen), stack, nonEmpty(below))
+		return SaveScan(ctx, p.db, w.ID, seen, stack, below)
 	}
 	for range pagesPerPass {
 		cursor := stack[len(stack)-1]
-		page, err := rpc.SignaturesBetween(ctx, ref.Reference, cursor, seen, signaturePage)
+		page, err := rpc.SignaturesBetween(ctx, w.Reference, cursor, seen, signaturePage)
 		if err != nil {
 			return errors.Join(err, save())
 		}
@@ -426,13 +432,12 @@ func (p *SolanaPayPoller) settlePurchase(ctx context.Context, rpc *solanarpc.RPC
 			}
 		}
 		for i := len(page) - 1; i >= 0; i-- {
-			if page[i].HasError || known[page[i].Signature] {
+			if page[i].HasError {
 				continue
 			}
-			if err := p.settleSignature(ctx, rpc, ref, session, page[i].Signature); err != nil {
+			if err := p.settleSignature(ctx, rpc, w, session, page[i].Signature); err != nil {
 				return errors.Join(err, save())
 			}
-			known[page[i].Signature] = true
 		}
 		if len(page) > 0 {
 			seen = page[0].Signature
@@ -459,13 +464,6 @@ func distinctSignatures(page []solanarpc.SignatureInfo) []solanarpc.SignatureInf
 	return out
 }
 
-func nonEmpty(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
 func nonEmptyAll(values ...string) []string {
 	var out []string
 	for _, v := range values {
@@ -479,13 +477,13 @@ func nonEmptyAll(values ...string) []string {
 // settleSignature reads one transaction and records it through the purchase.
 // Only an error worth retrying is returned: a transaction that is foreign,
 // failed or unreadable is recorded as such.
-func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, ref gen.BillingSolanaPayReference, session *models.CollectionAttempt, signature string) error {
+func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RPCClient, w Watch, session *models.Collection, signature string) error {
 	// OpenRails built the transaction and stamped its memo.
 	policy := solanarpc.MemoRequired
 	octx, cancel := context.WithTimeout(ctx, observeTimeout)
 	obs, err := rpc.ObserveTransfer(octx, solanarpc.ObserveTransferRequest{
 		Signature: signature, Recipient: stateString(session.RailState, "recipient"), TokenMint: stateString(session.RailState, "token_mint"),
-		Reference: ref.Reference, MemoLocalID: session.ID, MemoPolicy: policy,
+		Reference: w.Reference, MemoLocalID: session.ID, MemoPolicy: policy,
 	})
 	cancel()
 	t := ObservedTransfer{Signature: signature}
@@ -499,46 +497,43 @@ func (p *SolanaPayPoller) settleSignature(ctx context.Context, rpc *solanarpc.RP
 	default:
 		t.Amount, t.Other, t.Payer, t.LandedAt = obs.Amount, obs.Other, obs.Payer, obs.LandedAt
 	}
-	receipt, err := p.settler.SettleSolanaTransfer(ctx, ref.Reference, t)
+	receipt, err := p.settler.SettleSolanaTransfer(ctx, w.ID, t)
 	if err != nil {
 		return err
 	}
 	if receipt.ReviewReason != "" {
-		p.Log.WarnContext(ctx, "Solana transfer recorded for review", "reference", ref.Reference, "signature", signature, "disposition", receipt.Disposition, "reason", receipt.ReviewReason)
+		p.Log.WarnContext(ctx, "Solana transfer recorded for review", "reference", w.Reference, "signature", signature, "disposition", receipt.Disposition, "reason", receipt.ReviewReason)
 	}
 	return nil
 }
 
-// confirmMirror routes a landed subscribe to its attempt's enrollment.
-// awaiting reports a subscribe whose funded step has not landed.
-func (p *SolanaPayPoller) confirmMirror(ctx context.Context, ledger *PayLedger, ref gen.BillingSolanaPayReference, sigs []solanarpc.SignatureInfo) (bool, error) {
-	if ref.Status != ReferencePending {
-		return false, nil
-	}
+// confirmMirror routes a landed subscribe to its attempt's enrollment, which
+// settles the collection with its transaction. awaiting reports a subscribe
+// whose funded step has not landed.
+func (p *SolanaPayPoller) confirmMirror(ctx context.Context, w Watch, sigs []solanarpc.SignatureInfo) (bool, error) {
 	for _, sig := range sigs {
 		if sig.HasError {
 			continue
 		}
-		err := p.settler.ConfirmSolanaSubscribeSession(ctx, ref.CollectionAttemptID, sig.Signature)
+		err := p.settler.ConfirmSolanaSubscribeSession(ctx, w.ID, sig.Signature)
 		if errors.Is(err, ErrSolanaSubscribePending) {
 			return true, nil
 		}
 		if err != nil {
-			p.Log.WarnContext(ctx, "Solana session mirror failed", logx.Err(err), "reference", ref.Reference, "signature", sig.Signature)
+			p.Log.WarnContext(ctx, "Solana session mirror failed", logx.Err(err), "reference", w.Reference, "signature", sig.Signature)
 			continue
 		}
-		_, err = ledger.Confirm(ctx, ref.Reference, sig.Signature, p.clock.Now())
-		return false, err
+		return false, nil
 	}
 	return false, nil
 }
 
-// pendingInterval spaces idle pending reads out as a reference ages, up to 30 seconds.
+// pendingInterval spaces idle pending reads out as a collection ages, up to 30 seconds.
 func pendingInterval(age time.Duration) time.Duration {
 	return min(max(age/10, pendingRecheck), 30*time.Second)
 }
 
-// watchInterval spaces reads of a settled reference out as it ages: minutes
+// watchInterval spaces reads of a settled collection out as it ages: minutes
 // at first, six hours near the end of its watch window.
 func watchInterval(age time.Duration) time.Duration {
 	return min(max(age/4, time.Minute), 6*time.Hour)

@@ -195,11 +195,11 @@ type BalanceTransaction struct {
 	Resource      *string                `json:"resource"`
 	Source        string                 `json:"source"`
 	SourceID      string                 `json:"source_id"`
-	// Usage is the usage receipt a posting's movement took: its usage per
-	// period and meter, and its running charges. Every leg of one posting
-	// carries it; null on other movements.
-	Usage     *UsageReceipt `json:"usage"`
-	CreatedAt time.Time     `json:"created_at"`
+	// InvoiceID is the invoice the movement pays or bills: every leg of a
+	// usage posting names its usage invoice, whose lines list the usage and
+	// running charges it took. Null on other movements.
+	InvoiceID *InvoiceID `json:"invoice_id"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // BalanceTransactionListParams selects a customer's movements in one currency,
@@ -343,7 +343,7 @@ type BalanceNoticeAmount struct {
 const PlatformCustodian = "platform"
 
 // MerchantSettings is the policy part of a merchant's configuration, beside
-// its display name, alert webhooks, PSPs and custodians. Merchant
+// its display name, PSPs and custodians. Merchant
 // configuration lives in a file (Config.Merchants or the standalone manifest,
 // read at startup, settings flat on the merchant) or, with a Vault KV mount,
 // in Vault, where UpdateMerchantConfiguration edits it; never in PostgreSQL.
@@ -358,9 +358,9 @@ const PlatformCustodian = "platform"
 //
 // Profile holds the public links (support_url, subscribe_url, billing_url,
 // terms and privacy) and sender details; notices pick a URL by purpose
-// (MerchantProfile.NotificationURL), else support_url. AlertEmail receives
-// high and critical findings. UsageBilling is the default billing day (it
-// seeds new accounts only) and per-currency credit limits, minimum invoices,
+// (MerchantProfile.NotificationURL), else support_url. UsageBilling is the billing day of every
+// account without its own anchor (a change moves each from its next bill) and
+// per-currency credit limits, minimum invoices,
 // collection thresholds and delinquency floors; BillingPeriodBoundary and
 // ArrearsGraceDays govern when usage arrears are billed and become
 // delinquent. BillingPolicies are named spend policies and
@@ -375,8 +375,6 @@ type MerchantSettings struct {
 	Profile *MerchantProfile `json:"profile,omitempty"`
 	// BillingPeriodBoundary cuts usage statement periods: fixed_interval (default), calendar_month or anniversary.
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
-	// AlertEmail is the one mailbox critical alerts and test messages go to.
-	AlertEmail *string `json:"alert_email,omitempty"`
 	// RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 	// ProviderRefundAccess decides what a refund made in the provider's own
@@ -447,7 +445,7 @@ const (
 	AccountingCash    AccountingBasis = "cash"
 )
 
-// BillingPolicy declares one named billing policy (or#897): the caps it sets,
+// BillingPolicy declares one named billing policy: the caps it sets,
 // any of them; the binding says who it applies to.
 type BillingPolicy struct {
 	// Name is the policy's, which bindings name.
@@ -468,7 +466,7 @@ type BillingPolicy struct {
 	// tile a customer's lifetime, and rebinding is a live lever, so the boundary
 	// stays merchant-wide. Declaring it here fails with that reason.
 	CollectionCycleBoundary string `json:"collection_cycle_boundary,omitempty"`
-	// BadSpendWindows are the #497 per-CUSTOMER direct-credential wasted-spend grace
+	// BadSpendWindows are the per-CUSTOMER direct-credential wasted-spend grace
 	// windows: at most Limit of host-reported wasted spend is forgiven per window;
 	// direct-customer overage is charged.
 	BadSpendWindows []BudgetWindow `json:"bad_spend_windows,omitempty"`

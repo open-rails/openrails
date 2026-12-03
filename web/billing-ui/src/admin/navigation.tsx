@@ -100,7 +100,7 @@ const billing: Entry[] = [
     icon: Wrench01Icon,
     grant: ops,
     items: [
-      { title: "Findings", path: "/ops", grant: config },
+      { title: "Incidents", path: "/ops", grant: config },
       {
         title: "Pending actions",
         path: "/ops/pending-actions",

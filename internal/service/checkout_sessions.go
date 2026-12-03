@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
@@ -21,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -88,7 +91,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		case key == "":
 			return nil, false, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required with a payment.")
 		}
-		pay, err = readInvoicePayment(p.Payment, p.Reusable)
+		pay, err = readInvoicePayment(p.Payment, p.Reusable, p.KeepDefault)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -141,7 +144,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			}
 		}
 		view, failed, err := s.PayCheckoutSession(ctx, actor, billing.CheckoutSessionID(session.ID), billing.PayParams{
-			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable,
+			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable, KeepDefault: p.KeepDefault,
 		}, key)
 		return view, replayed, failed, err
 	}
@@ -157,7 +160,7 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 	if pay.solana == nil && pay.hosted == nil && inexact != nil {
 		return invoices.ErrOptionMissing
 	}
-	options, err := s.rt.CollectionAttemptService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
+	options, err := s.rt.CollectionService.CustomerInvoiceOptions(ctx, customer.UUID(), quote.Prices(), quote.Products())
 	if err != nil {
 		return err
 	}
@@ -167,13 +170,13 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		if err != nil {
 			return err
 		}
-		_, err = s.rt.CollectionAttemptService.NewCardBilling(ctx, *option, pay.card.Billing)
+		_, err = s.rt.CollectionService.NewCardBilling(ctx, *option, pay.card.Billing)
 		return err
 	case pay.solana != nil:
 		_, err := payment.SolanaOption(options, pay.solana.PSPID)
 		return err
 	case pay.hosted != nil:
-		if err := s.rt.CollectionAttemptService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
+		if err := s.rt.CollectionService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
 			return err
 		}
 		option, err := payment.HostedOption(options, pay.hosted.PSPID)
@@ -185,25 +188,38 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		}
 		return nil
 	}
-	pm, err := s.rt.PaymentMethodService.ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
+	pm, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
 	if err != nil {
 		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
 	}
 	if pm.Status != paymentmethods.StatusActive {
 		return fmt.Errorf("%w: the card is %s", payment.ErrPaymentMethodStale, pm.Status)
 	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	var refused error = invoices.ErrOptionMissing
 	for _, o := range options {
-		if models.BasisTheoryCustody(pm.Custodian) {
+		if custodians.ProtocolOf(pm.Custodian) == custodians.ProtocolBasisTheory {
 			if slices.Contains(o.SavedPaymentMethodIDs, pay.method) {
 				return nil
 			}
 			continue
 		}
-		if strings.EqualFold(string(pm.Rail), o.Rail) && pm.ChargeableOn(o.PSPID) {
+		if !strings.EqualFold(string(pm.Rail), o.Rail) {
+			continue
+		}
+		err := charge.MayChargeCard(ctx, s.rt.DB.Gen(ctx), mid.UUID(), pm, o.PSPID)
+		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+			return err
+		}
+		refused = err
 	}
-	return invoices.ErrOptionMissing
+	return refused
 }
 
 // CreateMerchantCheckoutSession prepares a purchaser's checkout from the
@@ -214,9 +230,14 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 		return nil, false, err
 	}
 	defer release()
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required")
+	// Attribution drops a card number field by field; it never refuses a sale.
+	scanned := p
+	scanned.Attribution = nil
+	if field := cardguard.PANField(scanned); field != "" {
+		return nil, false, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
+	}
+	if key, err = RequireIdempotencyKey(key); err != nil {
+		return nil, false, err
 	}
 	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {
 		return nil, false, err
@@ -301,6 +322,17 @@ func checkoutRequestDigest(p any) ([]byte, error) {
 	return sum[:], nil
 }
 
+// GetMerchantCheckoutSession reads one of the merchant's checkouts with its
+// customer's contact.
+func (s *Service) GetMerchantCheckoutSession(ctx context.Context, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
+	session, err := s.GetCheckoutSession(ctx, InvoiceActor{}, id)
+	if err != nil {
+		return nil, err
+	}
+	session.CustomerContact = s.CustomerContacts(ctx, []billing.CustomerID{session.CustomerID})[session.CustomerID]
+	return session, nil
+}
+
 func (s *Service) GetCheckoutSession(ctx context.Context, actor InvoiceActor, id billing.CheckoutSessionID) (*billing.CheckoutSession, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -376,7 +408,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if session.Total != p.ExpectedTotal {
 		return nil, false, invoices.ErrTotalChanged
 	}
-	pay, err := readInvoicePayment(&p.Payment, p.Reusable)
+	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)
 	if err != nil {
 		return nil, false, err
 	}
@@ -399,8 +431,8 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	}
 	user := &payment.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
 	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
-	outcome, err := s.rt.CollectionAttemptService.PayCheckout(ctx, session, payment.InvoicePayInput{
-		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana,
+	outcome, err := s.rt.CollectionService.PayCheckout(ctx, session, payment.InvoicePayInput{
+		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana, KeepDefault: pay.keepDefault,
 		User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
 	})
 	if err != nil {
@@ -434,7 +466,7 @@ func (s *Service) ConfirmCheckoutSession(ctx context.Context, actor InvoiceActor
 		if p.Signature != nil {
 			signature = strings.TrimSpace(*p.Signature)
 		}
-		outcome, err := s.rt.CollectionAttemptService.ConfirmCheckout(ctx, session, actor.Principal, signature)
+		outcome, err := s.rt.CollectionService.ConfirmCheckout(ctx, session, actor.Principal, signature)
 		if err != nil {
 			return nil, false, err
 		}
@@ -464,7 +496,7 @@ func (s *Service) checkoutView(ctx context.Context, session *checkout.Session, a
 		return &view, nil
 	}
 	if actor != nil && actor.Present && view.Payment.Status == billing.PaymentIntentRequiresAction {
-		action, err := s.rt.CollectionAttemptService.CheckoutNextAction(ctx, session, actor.Principal, s.rt.StripeEngines())
+		action, err := s.rt.CollectionService.CheckoutNextAction(ctx, session, actor.Principal, s.rt.StripeEngines())
 		if err != nil {
 			return nil, err
 		}

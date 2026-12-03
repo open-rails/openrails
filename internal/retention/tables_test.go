@@ -64,6 +64,64 @@ func TestTablesMatchSchema(t *testing.T) {
 	}
 }
 
+// TestOutboxIntentTypesAreOneList holds the cleanup to OutboxIntentTypes:
+// the queries that find and delete finished outbox intents name exactly it,
+// and the partial index they read covers it.
+func TestOutboxIntentTypesAreOneList(t *testing.T) {
+	want := slices.Sorted(slices.Values(retention.OutboxIntentTypes))
+	queries, err := os.ReadFile("../db/queries/retention.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists := outboxList.FindAllStringSubmatch(string(queries), -1)
+	if len(lists) != 2 {
+		t.Fatalf("retention.sql: want the merchant discovery's and the delete's outbox lists, found %d", len(lists))
+	}
+	for _, list := range lists {
+		if got := quotedList(list[1]); !slices.Equal(got, want) {
+			t.Errorf("retention.sql lists %v, retention.OutboxIntentTypes %v", got, want)
+		}
+	}
+
+	files, err := fs.Glob(postgresmigrations.FS, "*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(files)
+	var covered []string
+	for _, file := range files {
+		sql, err := fs.ReadFile(postgresmigrations.FS, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range outboxIndex.FindAllStringSubmatch(string(sql), -1) {
+			covered = quotedList(m[1])
+		}
+	}
+	if covered == nil {
+		t.Fatal("no migration creates provider_intents_updated_at_idx")
+	}
+	for _, typ := range want {
+		if !slices.Contains(covered, typ) {
+			t.Errorf("provider_intents_updated_at_idx does not cover %q: its cleanup cannot use the index", typ)
+		}
+	}
+}
+
+var (
+	outboxList  = regexp.MustCompile(`pi\.intent_type IN \(([^)]*)\)`)
+	outboxIndex = regexp.MustCompile(`(?s)CREATE INDEX provider_intents_updated_at_idx\b[^;]*?intent_type IN \(([^)]*)\)`)
+)
+
+// quotedList is a SQL list of string literals, sorted.
+func quotedList(list string) []string {
+	var out []string
+	for _, item := range strings.Split(list, ",") {
+		out = append(out, strings.Trim(strings.TrimSpace(item), "'"))
+	}
+	return slices.Sorted(slices.Values(out))
+}
+
 var tableComment = regexp.MustCompile(`(?s)COMMENT ON TABLE billing\.([a-z0-9_]+) IS '((?:[^']|'')*)'`)
 
 // tableComments is each table's comment as the last migration to set it left

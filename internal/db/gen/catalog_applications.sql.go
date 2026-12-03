@@ -22,33 +22,6 @@ func (q *Queries) AdvanceCatalogRevision(ctx context.Context, merchantID uuid.UU
 	return catalog_revision, err
 }
 
-const getCatalogApplicationByHash = `-- name: GetCatalogApplicationByHash :one
-SELECT merchant_id, application_id, schema_version, request_sha256, base_revision, applied_revision, result, applied_at FROM billing.catalog_applications
-WHERE merchant_id=$1::uuid AND request_sha256=$2::bytea
-ORDER BY applied_revision DESC LIMIT 1
-`
-
-type GetCatalogApplicationByHashParams struct {
-	MerchantID    uuid.UUID
-	RequestSha256 []byte
-}
-
-func (q *Queries) GetCatalogApplicationByHash(ctx context.Context, arg GetCatalogApplicationByHashParams) (BillingCatalogApplication, error) {
-	row := q.db.QueryRow(ctx, getCatalogApplicationByHash, arg.MerchantID, arg.RequestSha256)
-	var i BillingCatalogApplication
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ApplicationID,
-		&i.SchemaVersion,
-		&i.RequestSha256,
-		&i.BaseRevision,
-		&i.AppliedRevision,
-		&i.Result,
-		&i.AppliedAt,
-	)
-	return i, err
-}
-
 const getCatalogRevision = `-- name: GetCatalogRevision :one
 SELECT catalog_revision FROM billing.merchants WHERE id=$1::uuid
 `
@@ -58,34 +31,6 @@ func (q *Queries) GetCatalogRevision(ctx context.Context, merchantID uuid.UUID) 
 	var catalog_revision int64
 	err := row.Scan(&catalog_revision)
 	return catalog_revision, err
-}
-
-const insertCatalogApplication = `-- name: InsertCatalogApplication :exec
-INSERT INTO billing.catalog_applications (merchant_id,application_id,schema_version,request_sha256,base_revision,applied_revision,result)
-VALUES ($1::uuid,$2::text,$3::bigint,$4::bytea,$5::bigint,$6::bigint,$7::jsonb)
-`
-
-type InsertCatalogApplicationParams struct {
-	MerchantID      uuid.UUID
-	ApplicationID   string
-	SchemaVersion   int64
-	RequestSha256   []byte
-	BaseRevision    int64
-	AppliedRevision int64
-	Result          []byte
-}
-
-func (q *Queries) InsertCatalogApplication(ctx context.Context, arg InsertCatalogApplicationParams) error {
-	_, err := q.db.Exec(ctx, insertCatalogApplication,
-		arg.MerchantID,
-		arg.ApplicationID,
-		arg.SchemaVersion,
-		arg.RequestSha256,
-		arg.BaseRevision,
-		arg.AppliedRevision,
-		arg.Result,
-	)
-	return err
 }
 
 const lockCatalogApplicationPSP = `-- name: LockCatalogApplicationPSP :one

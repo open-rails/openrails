@@ -8,7 +8,7 @@ to buy or rent, a bundle, and a monthly or yearly membership.
 - `catalog.go`, `catalog.yaml`: the catalog command; starting the site never applies it.
 - `writes.go`: the writes command; the merchant is readonly until it runs.
 - `content.go`: the course list with buyer prices, each video gated by
-  `CheckEntitlements` (`402` with the products that unlock it), signed media URLs.
+  `Access().Check` (`402` with the products that unlock it), signed media URLs.
 - `web/`: the React app; billing-ui's `BuyButton` and `ProductList` sell.
 
 ```sh

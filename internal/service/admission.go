@@ -8,7 +8,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/modules/abuse"
 	"github.com/open-rails/openrails/internal/modules/admission"
@@ -16,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 )
 
-// BillingPolicy declares one named billing policy (or#897). Window entries
+// BillingPolicy declares one named billing policy. Window entries
 // carry the same {key, window_seconds, limit, currency} shape everywhere in this
 // package — billing.BudgetWindow.
 type BillingPolicy = billing.BillingPolicy
@@ -57,9 +56,9 @@ func (s *Service) invokerWastedSpendPolicy(ctx context.Context) ([]abuse.WastedW
 }
 
 // customerWastedWindows resolves the customer's wasted-spend budget windows from the
-// bound billing policy's bad_spend windows (#488) at the customer's current tier;
+// bound billing policy's bad_spend windows at the customer's current tier;
 // a window that names no currency is in the policy's policy_currency.
-func (s *Service) customerWastedWindows(ctx context.Context, customer identity.CustomerID, currency string) ([]abuse.WastedWindow, error) {
+func (s *Service) customerWastedWindows(ctx context.Context, customer billing.CustomerID, currency string) ([]abuse.WastedWindow, error) {
 	level, err := s.moneyService().TrustLevel(ctx, customer, currency)
 	if errors.Is(err, merchantconfig.ErrTierPending) {
 		// Usage of a customer never evaluated counts in the default tier.
@@ -87,7 +86,7 @@ func (s *Service) customerWastedWindows(ctx context.Context, customer identity.C
 // DefaultInvokerWastedWindows), else the customer's grace (its billing policy's
 // bad_spend_windows at its trust level). Limits in another currency are
 // converted to the usage currency.
-func (s *Service) failedUsageWindows(ctx context.Context, customer identity.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error) {
+func (s *Service) failedUsageWindows(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error) {
 	var windows []abuse.WastedWindow
 	var err error
 	if invokerType == billing.InvokerTypeDelegated {
@@ -124,7 +123,7 @@ func (s *Service) failedUsageWindows(ctx context.Context, customer identity.Cust
 // failedUsageCutoff is admission's view of delegated invokers' failed usage.
 type failedUsageCutoff struct{ s *Service }
 
-func (c failedUsageCutoff) CutoffReached(ctx context.Context, customer identity.CustomerID, invoker, currency string) (bool, error) {
+func (c failedUsageCutoff) CutoffReached(ctx context.Context, customer billing.CustomerID, invoker, currency string) (bool, error) {
 	windows, err := c.s.failedUsageWindows(ctx, customer, billing.InvokerTypeDelegated, currency)
 	if err != nil || len(windows) == 0 {
 		return false, err

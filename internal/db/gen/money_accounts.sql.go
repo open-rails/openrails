@@ -49,8 +49,7 @@ func (q *Queries) ChooseMoneyAccountBillingMode(ctx context.Context, arg ChooseM
 const getAdmissionCapacity = `-- name: GetAdmissionCapacity :one
 SELECT
     a.balance,
-    COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
+    (a.usage_post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the balance to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
@@ -70,21 +69,22 @@ type GetAdmissionCapacityParams struct {
 
 type GetAdmissionCapacityRow struct {
 	Balance           int64
-	Pending           int64
+	Queued            bool
 	BillingMode       string
 	CreditLimitAmount int64
 	OutstandingOwed   int64
 }
 
 // Affordability snapshot in one point lookup: the customer's balance and
-// what it owes, pending usage, and its settings (no billing mode = prepaid,
-// no own credit line); the running charges' accrual is balance.Accrued's.
+// what it owes, whether usage awaits posting, and its settings (no billing
+// mode = prepaid, no own credit line); pending usage is the event store's,
+// the running charges' accrual balance.Accrued's.
 func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapacityParams) (GetAdmissionCapacityRow, error) {
 	row := q.db.QueryRow(ctx, getAdmissionCapacity, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var i GetAdmissionCapacityRow
 	err := row.Scan(
 		&i.Balance,
-		&i.Pending,
+		&i.Queued,
 		&i.BillingMode,
 		&i.CreditLimitAmount,
 		&i.OutstandingOwed,
@@ -94,7 +94,7 @@ func (q *Queries) GetAdmissionCapacity(ctx context.Context, arg GetAdmissionCapa
 
 const getMoneyAccount = `-- name: GetMoneyAccount :one
 
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 LIMIT 1
 `
@@ -128,34 +128,17 @@ func (q *Queries) GetMoneyAccount(ctx context.Context, arg GetMoneyAccountParams
 		&i.TierRulesGeneration,
 		&i.UsageBillingAnchor,
 		&i.UsageNextBillAt,
+		&i.UsagePeriodStartsAt,
 		&i.UsageMinimumInvoiceAmount,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
+		&i.UsagePostCheckedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const getPendingUsage = `-- name: GetPendingUsage :one
-SELECT COALESCE(SUM(p.amount), 0)::bigint AS pending FROM billing.usage_totals p
-WHERE p.merchant_id = $1::uuid AND p.customer_id = $2::uuid AND p.currency = $3::text
-`
-
-type GetPendingUsageParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-// A customer's usage not yet posted, at its provisional prices.
-func (q *Queries) GetPendingUsage(ctx context.Context, arg GetPendingUsageParams) (int64, error) {
-	row := q.db.QueryRow(ctx, getPendingUsage, arg.MerchantID, arg.CustomerID, arg.Currency)
-	var pending int64
-	err := row.Scan(&pending)
-	return pending, err
 }
 
 const listAccruingRunningCharges = `-- name: ListAccruingRunningCharges :many
@@ -356,7 +339,7 @@ func (q *Queries) ListCustomersBalances(ctx context.Context, arg ListCustomersBa
 }
 
 const listCustomersMoneyAccounts = `-- name: ListCustomersMoneyAccounts :many
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
 ORDER BY customer_id, currency
 LIMIT $3::int
@@ -393,9 +376,11 @@ func (q *Queries) ListCustomersMoneyAccounts(ctx context.Context, arg ListCustom
 			&i.TierRulesGeneration,
 			&i.UsageBillingAnchor,
 			&i.UsageNextBillAt,
+			&i.UsagePeriodStartsAt,
 			&i.UsageMinimumInvoiceAmount,
 			&i.UsageDueAt,
 			&i.UsagePostDueAt,
+			&i.UsagePostCheckedAt,
 			&i.LowAlertedAt,
 			&i.DepletedAlertedAt,
 			&i.CreatedAt,
@@ -444,7 +429,7 @@ func (q *Queries) ListMoneyAccountCurrencies(ctx context.Context, arg ListMoneyA
 }
 
 const listMoneyAccountsByCustomer = `-- name: ListMoneyAccountsByCustomer :many
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND (billing_mode IS NOT NULL OR usage_billing_anchor IS NOT NULL)
 ORDER BY currency
 `
@@ -480,9 +465,11 @@ func (q *Queries) ListMoneyAccountsByCustomer(ctx context.Context, arg ListMoney
 			&i.TierRulesGeneration,
 			&i.UsageBillingAnchor,
 			&i.UsageNextBillAt,
+			&i.UsagePeriodStartsAt,
 			&i.UsageMinimumInvoiceAmount,
 			&i.UsageDueAt,
 			&i.UsagePostDueAt,
+			&i.UsagePostCheckedAt,
 			&i.LowAlertedAt,
 			&i.DepletedAlertedAt,
 			&i.CreatedAt,
@@ -502,27 +489,26 @@ const listViewCapacities = `-- name: ListViewCapacities :many
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(a.balance, 0)::bigint AS balance,
-    COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = $1::uuid AND p.customer_id = c.id AND p.currency = $2::text), 0)::bigint AS pending,
+    (a.usage_post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     GREATEST(COALESCE(a.owed, 0), 0)::bigint AS outstanding_owed
-FROM unnest($3::uuid[]) AS c(id)
+FROM unnest($1::uuid[]) AS c(id)
 LEFT JOIN billing.money_accounts a
-  ON a.merchant_id = $1::uuid AND a.customer_id = c.id AND a.currency = $2::text
-LEFT JOIN billing.customers cu ON cu.merchant_id = $1::uuid AND cu.id = c.id
+  ON a.merchant_id = $2::uuid AND a.customer_id = c.id AND a.currency = $3::text
+LEFT JOIN billing.customers cu ON cu.merchant_id = $2::uuid AND cu.id = c.id
 `
 
 type ListViewCapacitiesParams struct {
+	CustomerIds []uuid.UUID
 	MerchantID  uuid.UUID
 	Currency    string
-	CustomerIds []uuid.UUID
 }
 
 type ListViewCapacitiesRow struct {
 	CustomerID        uuid.UUID
 	Balance           int64
-	Pending           int64
+	Queued            bool
 	BillingMode       string
 	CreditLimitAmount int64
 	OutstandingOwed   int64
@@ -531,7 +517,7 @@ type ListViewCapacitiesRow struct {
 // GetAdmissionCapacity for many customers in one currency, as gates' views
 // start from. A customer with no account has none.
 func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacitiesParams) ([]ListViewCapacitiesRow, error) {
-	rows, err := q.db.Query(ctx, listViewCapacities, arg.MerchantID, arg.Currency, arg.CustomerIds)
+	rows, err := q.db.Query(ctx, listViewCapacities, arg.CustomerIds, arg.MerchantID, arg.Currency)
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +528,7 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Balance,
-			&i.Pending,
+			&i.Queued,
 			&i.BillingMode,
 			&i.CreditLimitAmount,
 			&i.OutstandingOwed,
@@ -558,7 +544,7 @@ func (q *Queries) ListViewCapacities(ctx context.Context, arg ListViewCapacities
 }
 
 const lockMoneyAccount = `-- name: LockMoneyAccount :one
-SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
+SELECT merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.money_accounts
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = $3
 FOR NO KEY UPDATE
 `
@@ -589,9 +575,11 @@ func (q *Queries) LockMoneyAccount(ctx context.Context, arg LockMoneyAccountPara
 		&i.TierRulesGeneration,
 		&i.UsageBillingAnchor,
 		&i.UsageNextBillAt,
+		&i.UsagePeriodStartsAt,
 		&i.UsageMinimumInvoiceAmount,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
+		&i.UsagePostCheckedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,

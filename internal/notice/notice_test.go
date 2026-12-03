@@ -1,0 +1,45 @@
+package notice
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+)
+
+// Each fact maps to its notice's exact key; an update and a resolution name
+// the notice their case's fact published.
+func TestFactsMapToTheirNotices(t *testing.T) {
+	sub, invoice, fact := uuid.New(), uuid.New(), uuid.New()
+	onSub := billing.NotificationData{SubscriptionID: billing.SubscriptionID(sub)}
+	onInvoice := billing.NotificationData{InvoiceID: billing.InvoiceID(invoice)}
+	subKey := "subscription:" + sub.String() + ":"
+	for _, c := range []struct {
+		name, eventType string
+		data            billing.NotificationData
+		want            Change
+		ok              bool
+	}{
+		{"failure", PaymentFailed, onSub, Change{Key: subKey + PaymentFailed, Kind: PaymentFailed}, true},
+		{"invoice failure", PaymentFailed, onInvoice, Change{Key: "invoice:" + invoice.String() + ":" + PaymentFailed, Kind: PaymentFailed}, true},
+		{"checkout failure", PaymentFailed, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, Source: "customer_checkout"}, Change{}, false},
+		{"update", Updated, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, NoticeKind: UpdateMethod}, Change{Key: subKey + UpdateMethod, Kind: UpdateMethod}, true},
+		{"update of no notice", Updated, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, NoticeKind: "premium_started"}, Change{}, false},
+		{"resolution", Resolved, Subscription(sub, AccessEnded).Data(), Change{Key: subKey + AccessEnded, Kind: AccessEnded, Withdrawn: true}, true},
+		{"resolution of nothing", Resolved, billing.NotificationData{NoticeKind: PaymentFailed}, Change{Key: "", Kind: PaymentFailed, Withdrawn: true}, false},
+		{"access kept", AccessEnded, onSub, Change{}, false},
+		{"access ended", AccessEnded, billing.NotificationData{SubscriptionID: onSub.SubscriptionID, AccessEnded: true}, Change{Key: subKey + AccessEnded, Kind: AccessEnded}, true},
+		{"downgrade", "premium_renewed", billing.NotificationData{SubscriptionID: onSub.SubscriptionID, DowngradeApplied: true}, Change{Key: "event:" + fact.String(), Kind: "premium_renewed"}, true},
+		{"renewal", "premium_renewed", onSub, Change{}, false},
+		{"receipt", "premium_started", onSub, Change{}, false},
+	} {
+		got, ok := Of(c.eventType, c.data, "ntf_"+fact.String())
+		if ok != c.ok || ok && got != c.want {
+			t.Errorf("%s: %+v %v, want %+v %v", c.name, got, ok, c.want, c.ok)
+		}
+	}
+	if !IsNoticeFact(Updated) || !IsNoticeFact(Resolved) || IsNoticeFact(PaymentFailed) {
+		t.Error("only updates and resolutions are notice facts")
+	}
+}

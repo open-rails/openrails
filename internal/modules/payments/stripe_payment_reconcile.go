@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -67,9 +68,9 @@ func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clo
 	if truth == nil || truth.Card == nil {
 		return paymentmethods.CardLifecycle{}, errors.New("stripe card observation carries no card")
 	}
-	now := time.Now().UTC()
+	now := time.Now().UTC() //openrails:clock default, replaced by the supplied clock
 	if clock != nil {
-		now = clock.Now().UTC()
+		now = clock.Now()
 	}
 	return paymentmethods.ApplyCardLifecycle(ctx, database.Gen(ctx), paymentmethods.CardEvent{
 		MerchantID: mid.UUID(), PaymentMethodID: methodID, Source: source, At: now,
@@ -137,6 +138,7 @@ func ConvergeStripeCustomerPaymentState(
 				PspID:              pspID,
 				RailSubscriptionID: railSubscriptionID,
 				Ids:                ids,
+				Now:                timeutil.FirstClock(clock).Now(),
 			})
 		}); err != nil {
 			return fmt.Errorf("set stripe subscription %s payment method: %w", railSubscriptionID, err)
@@ -147,8 +149,8 @@ func ConvergeStripeCustomerPaymentState(
 
 // RemoveDetachedStripePaymentMethod removes a detached method, keeping its row
 // as evidence: its mandates end and every exact-PSP subscription link that
-// could otherwise charge it is cleared.
-func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, paymentMethodID string) (*models.PaymentMethod, error) {
+// could otherwise charge it is cleared, at now.
+func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, paymentMethodID string, now time.Time) (*models.PaymentMethod, error) {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)
 	if queryScopeErr != nil {
 		return nil, queryScopeErr
@@ -183,7 +185,7 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 	if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, queryMerchant.UUID(), method.ID); err != nil {
 		return nil, err
 	}
-	if _, err := mandates.EndForPaymentMethod(ctx, q, queryMerchant.UUID(), method.ID, mandates.EndPaymentMethodRemoved, time.Time{}); err != nil {
+	if _, err := mandates.EndForPaymentMethod(ctx, q, queryMerchant.UUID(), method.ID, mandates.EndPaymentMethodRemoved, now); err != nil {
 		return nil, fmt.Errorf("end detached stripe payment method mandates: %w", err)
 	}
 	ids, err := q.ListStripeSubscriptionIDsOnPaymentMethod(ctx, gen.ListStripeSubscriptionIDsOnPaymentMethodParams{MerchantID: queryMerchant.UUID(), PspID: pspID, PaymentMethodID: method.ID})
@@ -195,6 +197,7 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 			PspID:           pspID,
 			PaymentMethodID: method.ID,
 			Ids:             ids,
+			Now:             now,
 		})
 	}); err != nil {
 		return nil, fmt.Errorf("clear detached stripe payment method links: %w", err)

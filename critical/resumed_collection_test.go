@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -12,14 +13,15 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
-// newResumedEnds is newNMIEnds on a clock far enough back that a pause of
-// months still ends in the past: PostgreSQL refuses a payment dated ahead.
+// newResumedEnds is newNMIEnds whose world takes configure.
 func newResumedEnds(t *testing.T, configure ...func(*world)) *nmiEnds {
 	t.Helper()
-	a, p := newNMIWorld(t, append([]func(*world){func(w *world) { w.clock.Advance(-210 * 24 * time.Hour) }}, configure...)...)
+	a, p := newNMIWorld(t, configure...)
 	sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 	armDestructive(t, a, true)
 	schedule := *sub.RailSubscriptionID
@@ -41,7 +43,7 @@ func resumedBudget(perDay int) func(*world) {
 func (n *nmiEnds) pause(t *testing.T, weeks int, code string) time.Time {
 	t.Helper()
 	n.p.core.EditVault(n.vault, func(v *nmimock.Vault) { v.Card.Decline = code })
-	n.a.clock.Advance(n.due.Add(time.Duration(weeks)*7*24*time.Hour + 25*time.Hour).Sub(n.a.clock.Now()))
+	n.a.clock.advanceTo(n.due.Add(time.Duration(weeks)*7*24*time.Hour + 25*time.Hour))
 	require.Len(t, n.p.core.RunDue(), weeks+1, "NMI declines every renewal of the pause")
 	require.NoError(t, n.p.persist(t.Context()))
 	return n.p.core.Schedule(n.schedule).NextBilling.Add(-7 * 24 * time.Hour)
@@ -69,7 +71,7 @@ func (n *nmiEnds) importBob(t *testing.T) (*billing.Subscription, string) {
 	customer := billing.CustomerID(uuid.MustParse(a.bob.ID))
 	book := billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"}}
 	schedule, _ := nmiMember(t, p, &book, *n.sub.PriceID, customer, "bob-nmi-membership")
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
+	imported, err := a.alpha.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 	require.Contains(t, imported.Imported, "bob-nmi-membership")
@@ -98,7 +100,7 @@ func TestResumedCollection(t *testing.T) {
 		resumed := subscriptionState(t, n.a, n.sub.ID, "past_due")
 		require.Greater(t, n.reads(), read, "NMI is read first")
 		require.Empty(t, n.p.charges(), "nothing is charged on the record from before the pause")
-		require.Equal(t, current, *resumed.CurrentPeriodEndsAt, "the weeks missed are passed over: the case collects NMI's current renewal")
+		sameInstant(t, current, *resumed.CurrentPeriodEndsAt, "the weeks missed are passed over: the case collects NMI's current renewal")
 		require.NotNil(t, resumed.Dunning)
 		require.Zero(t, resumed.Dunning.Attempts, "the declines before the pause spend none of the case")
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "the member keeps access while the case runs")
@@ -107,7 +109,7 @@ func TestResumedCollection(t *testing.T) {
 		// retries a day and two days after it, then the end.
 		first := n.a.clock.Now()
 		n.dunToEnd(t, fleet)
-		ended, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		ended, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, 3, n.intents(t, "manual_rebill", ""), "the first own attempt and the schedule's two retries")
 		require.Len(t, n.p.charges(), 3)
@@ -143,12 +145,12 @@ func TestResumedCollection(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		paid := subscriptionState(t, n.a, n.sub.ID, "active")
-		require.Equal(t, current, *paid.CurrentPeriodStartsAt, "the charge pays NMI's current period")
-		require.Equal(t, n.p.core.Schedule(n.schedule).NextBilling, *paid.CurrentPeriodEndsAt, "it ends where NMI charges the next one")
+		sameInstant(t, current, *paid.CurrentPeriodStartsAt, "the charge pays NMI's current period")
+		sameInstant(t, n.p.core.Schedule(n.schedule).NextBilling, *paid.CurrentPeriodEndsAt, "it ends where NMI charges the next one")
 		n.p.money(t, 2, 2000) // the import's sale and one charge for all the weeks missed
 		require.Equal(t, 1, n.intents(t, "manual_rebill", ""))
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
-		payments, err := n.a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: n.sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), n.a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: n.sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2)
 	})
@@ -174,7 +176,7 @@ func TestResumedCollection(t *testing.T) {
 		bob, bobVault := n.importBob(t) // paid five days after alice
 		n.card("202")
 		n.p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-		n.a.clock.Advance(start.Add(36*24*time.Hour + time.Hour).Sub(n.a.clock.Now()))
+		n.a.clock.advanceTo(start.Add(36*24*time.Hour + time.Hour))
 		require.Len(t, n.p.core.RunDue(), 9, "NMI declines both schedules through the pause")
 		require.NoError(t, n.p.persist(t.Context()))
 		fleet := startFleet(t, n.a.world)
@@ -187,10 +189,10 @@ func TestResumedCollection(t *testing.T) {
 		// and then gets her whole schedule from it.
 		want := [][2]int{{0, 1}, {0, 2}, {0, 3}, {1, 3}, {2, 3}, {3, 3}}
 		for day, counts := range want {
-			n.a.clock.Advance(start.Add(time.Duration(36+day)*24*time.Hour + 2*time.Hour).Sub(n.a.clock.Now()))
+			n.a.clock.advanceTo(start.Add(time.Duration(36+day)*24*time.Hour + 2*time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeOperations(t, fleet)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				return n.rebills(t, n.sub.ID) == counts[0] && n.rebills(t, bob.ID) == counts[1]
 			}, 20*time.Second, 20*time.Millisecond, "day %d: alice %d, bob %d attempts", day, counts[0], counts[1])
 			settleOperations(t, fleet)
@@ -199,5 +201,63 @@ func TestResumedCollection(t *testing.T) {
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
 		require.False(t, ended.EndedAt.Before(start.Add(41*24*time.Hour+2*time.Hour)), "alice's case ran its whole schedule from her first attempt")
 		require.Len(t, n.p.charges(), 6, "one attempt a day, never more")
+	})
+
+	t.Run("OR-J16-S91/a-dunning-quote-owns-only-the-pending-change-it-quoted", func(t *testing.T) {
+		n := newResumedEnds(t)
+		n.pause(t, 4, "202")
+		fleet := startFleet(t, n.a.world)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		subscriptionState(t, n.a, n.sub.ID, "past_due")
+		// A change to its own price, written as the pending columns are, is
+		// due when the case's attempts are quoted.
+		mid, id := n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()
+		pend := func() {
+			t.Helper()
+			_, err := n.a.pool.Exec(t.Context(), "UPDATE "+booksTable(n.a.world, "subscriptions")+" SET pending_from_price_id = price_id, pending_price_id = price_id,"+
+				" pending_effective_at = $3, pending_at = $3 WHERE merchant_id = $1 AND id = $2", mid, id, n.a.clock.Now())
+			require.NoError(t, err)
+		}
+		owned := func() error {
+			t.Helper()
+			database, err := producerDB(n.a.pool, n.a.schema)
+			require.NoError(t, err)
+			return database.MerchantTx(merchant.WithID(t.Context(), n.a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+				d := database.NewWithPgxTx(tx)
+				sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
+				if err != nil {
+					return err
+				}
+				return subscriptions.RefuseOwnedRebillTerms(ctx, d, sub)
+			})
+		}
+		pend()
+		n.a.clock.Advance(time.Minute)
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		eventually(t, func() bool {
+			cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
+			return err == nil && cur.Dunning != nil && cur.Dunning.Attempts == 1
+		}, 20*time.Second, 20*time.Millisecond, "the first own attempt declines")
+		require.ErrorIs(t, owned(), subscriptions.ErrRebillTermsCommitted, "the declined quote owns the change it quoted")
+
+		n.card("")
+		declined, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
+		require.NoError(t, err)
+		n.a.clock.advanceTo(declined.Dunning.NextRetryAt.Add(time.Minute))
+		runRegistered(t, fleet, "openrails.billing_pass", 1)
+		wakeOperations(t, fleet)
+		paid := subscriptionState(t, n.a, n.sub.ID, "active")
+		require.Nil(t, paid.ScheduledChange, "the paid retry applied the change")
+		require.Equal(t, 1, n.intents(t, "manual_rebill", "succeeded"))
+		var quoted int
+		require.NoError(t, n.a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(n.a.world, "provider_intents")+
+			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'manual_rebill' AND payload->'renewal' ? 'scheduled_change_at'", mid, id).Scan(&quoted))
+		require.Equal(t, 2, quoted, "both attempts quoted the change")
+
+		// The same change scheduled later is another: no quote owns it.
+		n.a.clock.Advance(time.Minute)
+		pend()
+		require.NoError(t, owned(), "a quote of an applied change locks no later one")
 	})
 }

@@ -55,8 +55,8 @@ type Verifier struct {
 }
 
 // ChallengeStore tracks challenged subjects in the process's abuse state. One
-// per process. Subjects are rate-limit identities such as "ip:203.0.113.1" or
-// "user:abc".
+// per process. Subjects are rate-limit identities such as an "ip:" subject
+// (a keyed hash of the client's address) or "user:abc".
 type ChallengeStore struct {
 	state *abusestate.Store
 	Log   *slog.Logger

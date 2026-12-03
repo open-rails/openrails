@@ -14,11 +14,11 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Change is a proposal's change as persisted in operator_findings.change:
-// the wire FindingChange plus what approving it executes. internal/proposals is
+// Change is a proposal's change as persisted in incidents.change:
+// the wire ProposalChange plus what approving it executes. internal/proposals is
 // its only executor.
 type Change struct {
-	billing.FindingChange
+	billing.ProposalChange
 	Apply ChangeApply `json:"apply"`
 }
 
@@ -155,7 +155,7 @@ func newChangeBuilder(idx *localIndex, local *LocalState, observedAt time.Time) 
 }
 
 func (b *changeBuilder) change(f *Finding, kind billing.ChangeKind, subject billing.ChangeSubject, customer uuid.UUID) *Change {
-	c := &Change{FindingChange: billing.FindingChange{
+	c := &Change{ProposalChange: billing.ProposalChange{
 		Kind: kind, Subject: subject, From: map[string]any{}, To: map[string]any{},
 		ObservedAt: b.observedAt,
 		Evidence:   billing.ChangeEvidence{Read: b.read, Provider: f.RemoteEvidence},

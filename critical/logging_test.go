@@ -60,7 +60,7 @@ func TestLogging(t *testing.T) {
 		require.NoError(t, a.engine.Close(t.Context()))
 		require.Empty(t, logx.Unset(a.engine))
 	})
-	t.Run("OR-J04-S76/the-standalone-server-boots-with-every-logger-set", func(t *testing.T) {
+	t.Run("OR-J04-S123/the-standalone-server-boots-with-every-logger-set", func(t *testing.T) {
 		// server.New, its meta routes included, with the real wiring.
 		w := newStandaloneWorld(t)
 		for _, path := range []string{"/health/live", "/v1/config"} {

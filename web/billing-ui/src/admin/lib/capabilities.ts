@@ -99,8 +99,8 @@ export function useCatalogWrites(): boolean {
   return useAccess()?.catalog === "update"
 }
 
-// useMerchantConfig reports the merchant's own configuration: PSPs, settings,
-// findings and notifications.
+// useMerchantConfig reports the merchant's own configuration: PSPs, settings
+// and incidents.
 export function useMerchantConfig(): boolean {
   const level = useAccess()?.merchant_config
   return level === "read" || level === "update"
@@ -161,7 +161,7 @@ export function useDashboardLayout(): boolean {
 }
 
 // configTabs are the settings tabs that are the merchant's configuration.
-const configTabs = ["merchant", "notifications", "psps"]
+const configTabs = ["merchant", "psps"]
 
 // settingsTab is the settings tab shown for the requested one: the first tab
 // when none is requested, the requested one is not shown, or the tabs are not

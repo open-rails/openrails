@@ -7,53 +7,15 @@ package gen
 
 import (
 	"context"
-
-	"github.com/google/uuid"
 )
 
-const resolveConfigFinding = `-- name: ResolveConfigFinding :many
-
-UPDATE billing.operator_findings
-SET resolution = 'auto_vanished', resolved_at = now(), updated_at = now()
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND cause_key = $3::text AND psp_id IS NULL AND resolved_at IS NULL
-RETURNING id
-`
-
-type ResolveConfigFindingParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
-}
-
-// Merchant configuration lives in a file or Vault; these are the Postgres
-// side effects of serving it.
-// Closes the open configuration finding of a merchant once its cause is gone
-// (a configuration finding's subject is its cause).
-func (q *Queries) ResolveConfigFinding(ctx context.Context, arg ResolveConfigFindingParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolveConfigFinding, arg.MerchantID, arg.FindingType, arg.SubjectKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const timeZoneKnown = `-- name: TimeZoneKnown :one
+
 SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name = $1::text) AS known
 `
 
+// Merchant configuration lives in a file or Vault; these are the Postgres
+// side effects of serving it.
 // Whether PostgreSQL's zone database names zone (pg_timezone_names reads its
 // zone files, so a merchant configuration load asks, never a query).
 func (q *Queries) TimeZoneKnown(ctx context.Context, zone string) (bool, error) {

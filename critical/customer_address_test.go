@@ -26,9 +26,9 @@ func TestCustomerAddress(t *testing.T) {
 			}
 			return forms
 		}
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "addressed-membership", DisplayName: "Addressed membership", Entitlements: []string{"nmi:addressed"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "addressed-membership", DisplayName: "Addressed membership", Entitlements: []string{"nmi:addressed"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "addressed-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "addressed-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 		require.NoError(t, err)
 
 		// Alice buys in person through a trusted proxy: the sale names her address.
@@ -44,10 +44,10 @@ func TestCustomerAddress(t *testing.T) {
 		require.Equal(t, "203.0.113.7", sales[0].Get("ipaddress"))
 
 		// The engine renews it unattended: the merchant-initiated sale names no address.
-		sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		renewedAt(t, a, startFleet(t, a.world), sub.ID, due, due)
 		renewals := sent("sale", true)
 		require.Len(t, renewals, 1)
@@ -57,7 +57,7 @@ func TestCustomerAddress(t *testing.T) {
 		// A card she saves is verified with her address; one relayed from the
 		// deployment's own network names none, nor one from IPv6, which NMI
 		// does not document.
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		before := len(sent("validate", false))

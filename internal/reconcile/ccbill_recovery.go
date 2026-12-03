@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -25,9 +25,10 @@ import (
 )
 
 // What an import did not know of a CCBill subscription, CCBill's own records
-// state, and nothing else does. A charge or a signup states the terms it
-// billed: the one provider price of the subscription's product on its PSP
-// billing them is its price. DataLink's rows state its signup, and its
+// state, and nothing else does. A charge or a signup states the recurring
+// terms it bills: the one provider price of the subscription's product on its
+// PSP billing them is its price. A signup's first charge is not one of its
+// terms, and may differ from them. DataLink's rows state its signup, and its
 // cancel where CCBill's record says whose it was. Every fact fills only what
 // is unknown, never a recorded one; none ends a subscription or its access.
 // What no record states stays unknown.
@@ -52,12 +53,12 @@ type CCBillTerms struct {
 	// whatever the member was billed in.
 	Accounting bool `json:"accounting,omitempty"`
 	CycleDays  int  `json:"cycle_days,omitempty"`
-	// InitialAmount and InitialDays are a signup's first billing.
-	InitialAmount string `json:"initial_amount,omitempty"`
-	InitialDays   int    `json:"initial_days,omitempty"`
 	// RenewedOn and NextOn are a renewal's billing day and the next one.
 	RenewedOn time.Time `json:"renewed_on,omitzero"`
 	NextOn    time.Time `json:"next_on,omitzero"`
+	// DayInferred: RenewedOn is the charge's UTC day, not a date CCBill
+	// stated, so CycleDays may be a day off the cycle.
+	DayInferred bool `json:"day_inferred,omitempty"`
 }
 
 func (t CCBillTerms) currency() string {
@@ -75,14 +76,11 @@ func (t CCBillTerms) String() string {
 	if t.CycleDays > 0 {
 		s += fmt.Sprintf(" every %d days", t.CycleDays)
 	}
-	if t.InitialAmount != "" {
-		s += fmt.Sprintf(" after %s for %d days", t.InitialAmount, t.InitialDays)
-	}
 	return s
 }
 
 // billsTerms reports whether price bills what t states: its recurring
-// amount, and its currency, cycle and first billing where t names them.
+// amount, and its currency and cycle where t names them.
 func (t CCBillTerms) billsTerms(price *models.Price) bool {
 	if price.BillingIntervalHours == nil || price.BillingIntervalMonths != nil || price.Quantity != nil {
 		return false // CCBill bills one seat every so many days
@@ -93,17 +91,8 @@ func (t CCBillTerms) billsTerms(price *models.Price) bool {
 	if !decimalIs(price.Currency, t.Amount, price.Amount) {
 		return false
 	}
-	if t.CycleDays > 0 && *price.BillingIntervalHours != t.CycleDays*24 {
-		return false
-	}
-	if t.InitialAmount == "" {
-		return true
-	}
-	first, hours := price.Amount, *price.BillingIntervalHours
-	if price.TrialUnitAmount != nil && price.TrialDurationHours != nil {
-		first, hours = *price.TrialUnitAmount, *price.TrialDurationHours
-	}
-	return decimalIs(price.Currency, t.InitialAmount, first) && t.InitialDays*24 == hours
+	off := *price.BillingIntervalHours - t.CycleDays*24
+	return t.CycleDays <= 0 || off == 0 || t.DayInferred && (off == 24 || off == -24)
 }
 
 // decimalIs reports a decimal that is exactly native in currency.
@@ -211,11 +200,10 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 		!(t.Source == CCBillRenewal && t.CycleDays > 0 || t.Source == CCBillRebill) {
 		return false, nil
 	}
-	q := d.Gen(ctx)
-	schedules, err := q.ListProviderSchedules(ctx, gen.ListProviderSchedulesParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, ProviderReference: sub.RailSubscriptionID})
-	if err != nil || len(schedules) > 0 {
-		return false, err
+	if sub.ProviderTerms != nil {
+		return false, nil
 	}
+	q := d.Gen(ctx)
 	row, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
 	if err != nil {
 		return false, err
@@ -224,15 +212,22 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 	if err != nil || !price.ProviderOwned || !t.billsTerms(price) {
 		return false, err
 	}
-	hours := *price.BillingIntervalHours
-	bill, err := scheduleBill(ctx, q, sub, row, price.Currency, price.Amount, nil, hours)
-	if err != nil {
-		return false, err
+	// The first due is CCBill's own billing day (a cycle before the next one
+	// it names, when that is earlier than the day inferred for it), never
+	// after the charge's UTC day: the charge renews it.
+	cycle := time.Duration(*price.BillingIntervalHours) * time.Hour
+	from := t.RenewedOn
+	if !t.NextOn.IsZero() && t.NextOn.Add(-cycle).Before(from) {
+		from = t.NextOn.Add(-cycle)
 	}
-	if err := observed.DeclareSchedule(ctx, d, t.Source+":"+t.TransactionID, bill, t.RenewedOn, hours, 0, now); err != nil {
+	if day := t.At.UTC().Truncate(24 * time.Hour); !t.At.IsZero() && day.Before(from) {
+		from = day
+	}
+	if err := observed.AcceptTerms(ctx, d, t.Source+":"+t.TransactionID, observed.Terms{SubscriptionID: sub.ID, PriceID: price.ID, Amount: price.Amount,
+		Currency: price.Currency, FromDue: from, Hours: *price.BillingIntervalHours}, now); err != nil {
 		return false, fmt.Errorf("accept the schedule CCBill's renewal states: %w", err)
 	}
-	if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingScheduleUnresolved, "subscription:"+sub.ID.String()); err != nil {
+	if _, err := incidents.ClearPrefix(ctx, q, sub.MerchantID, incidents.SubscriptionTerms, ScheduleUnproven, "subscription:"+sub.ID.String()); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -270,8 +265,9 @@ func (w *PGLocalWriter) acceptCCBillRebillSchedule(ctx context.Context, sub *mod
 
 // recoverCCBillEndReason gives an end of unknown reason the one CCBill's
 // record states: the subscription, and so its cancel decision (amended, note
-// naming the record); canceledOn dates the decision when the record does.
-func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, kind models.CancelType, canceledOn *time.Time, note string) error {
+// naming the record), at now; canceledOn dates the decision when the record
+// does.
+func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, kind models.CancelType, canceledOn *time.Time, note string, now time.Time) error {
 	m, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -280,7 +276,7 @@ func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, k
 	by := subscriptionlog.By(ctx, "")
 	by.CancelReason = note
 	_, err = subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, MerchantID: mid, ID: id})
+		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, MerchantID: mid, ID: id, Now: now})
 	})
 	return err
 }
@@ -422,8 +418,7 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			if signup.RecurringAmount == "" || signup.RecurringDays <= 0 {
 				continue
 			}
-			terms := CCBillTerms{Source: CCBillSignup, At: at, Amount: signup.RecurringAmount, Accounting: true, CycleDays: signup.RecurringDays,
-				InitialAmount: signup.InitialAmount, InitialDays: signup.InitialDays}
+			terms := CCBillTerms{Source: CCBillSignup, At: at, Amount: signup.RecurringAmount, Accounting: true, CycleDays: signup.RecurringDays}
 			if _, err := BindCCBillPrice(ctx, d, sub, terms, now); err != nil {
 				return err
 			}
@@ -448,7 +443,7 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			} else if !within {
 				continue
 			}
-			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly)); err != nil {
+			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly), now); err != nil {
 				return err
 			}
 		case ccbill.DataLinkTxnCancellation, ccbill.DataLinkTxnExpire:
@@ -457,7 +452,7 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 				continue
 			}
 			note := "CCBill's DataLink lists the member's cancel on " + canceled.Format(time.DateOnly)
-			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeUser, &canceled, note); err != nil {
+			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeUser, &canceled, note, now); err != nil {
 				return err
 			}
 		}
@@ -486,7 +481,7 @@ func inLastPaidPeriod(ctx context.Context, d *db.DB, sub *models.Subscription, a
 			return false, err
 		}
 		if hours > 0 || months > 0 {
-			start = addCycle(end.UTC(), -hours, -months)
+			start = addCycle(end.UTC(), -1, hours, months)
 		}
 	}
 	return !at.Before(start) && !at.After(end.Add(boundarySlack)), nil

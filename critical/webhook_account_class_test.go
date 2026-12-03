@@ -64,7 +64,7 @@ func (a *authorityWorld) restartWith(t *testing.T, change func(*openrails.Config
 
 func pspIDs(t *testing.T, c *openrails.Client) map[string]uuid.UUID {
 	t.Helper()
-	page, err := c.ListPSPs(t.Context(), billing.PSPListParams{})
+	page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), c, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	out := map[string]uuid.UUID{}
 	for _, psp := range page.Items {
@@ -148,10 +148,10 @@ func TestWebhookAccountClasses(t *testing.T) {
 		})
 		require.Empty(t, pspIDs(t, a.beta), "a file-declared claim of another merchant's account in the other class is not served")
 		require.Equal(t, map[string]uuid.UUID{"stripe": owner}, pspIDs(t, a.alpha))
-		custodians, err := a.betaRemote.ListCustodians(t.Context())
+		custodians, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.betaRemote, "ListCustodians")
 		require.NoError(t, err)
 		require.Empty(t, custodians.Items, "a custodian tenant another merchant holds in the other class is not served")
-		custodians, err = a.alphaRemote.ListCustodians(t.Context())
+		custodians, err = invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
 		require.NoError(t, err)
 		require.Len(t, custodians.Items, 1)
 
@@ -217,5 +217,47 @@ func TestWebhookAccountClasses(t *testing.T) {
 			require.Equal(t, http.StatusUnauthorized, status, raw)
 			require.Equal(t, map[string]uuid.UUID{"schedule-live": ids["nmi-live"], "schedule-test": ids["nmi-test"]}, woken(t, fleet, "openrails.subscription_converge"))
 		})
+	})
+	t.Run("OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded", func(t *testing.T) {
+		// A CCBill postback is signed by nothing and names no money class:
+		// another merchant's PSP of the account in the other class would
+		// verify alpha's tokenless postbacks too, archived or not.
+		owned := func(subacc string, archived bool) billing.PSPConfig {
+			return openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: subacc, Environment: billing.EnvironmentLive, Salt: "critical-ccbill-salt", Archived: archived}.PSPConfig()
+		}
+		for name, release := range map[string]billing.PSPs{
+			// Alpha drains it: its members' postbacks still come.
+			"archived": {"ccbill": owned("0000", true)},
+			// Alpha's label names another subaccount: the account is superseded.
+			"superseded": {"ccbill": owned("0001", false)},
+			// Alpha's documents no longer declare it.
+			"undeclared": {},
+		} {
+			t.Run(name, func(t *testing.T) {
+				a := newAccountClassWorld(t, billing.PSPs{"ccbill": owned("0000", false)}, nil, func(w *world) { w.cfg.TrustedProxies = []string{"127.0.0.1/32", "::1/128"} })
+				owner := pspIDs(t, a.alpha)["ccbill"]
+				require.NotEqual(t, uuid.Nil, owner)
+				a.restartWith(t, func(cfg *openrails.Config) {
+					declaration := cfgMerchant(*cfg, "alpha")
+					declaration.PSPs = release
+					setCfgMerchant(cfg, "alpha", declaration)
+				})
+				a.restartWith(t, func(cfg *openrails.Config) {
+					declaration := cfgMerchant(*cfg, "beta")
+					declaration.PSPs = billing.PSPs{"squat": openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-squat"}.PSPConfig()}
+					setCfgMerchant(cfg, "beta", declaration)
+				})
+				require.Empty(t, pspIDs(t, a.beta), "another merchant's claim of the account in the other class is not served")
+
+				status, body := ccbillTokenNotice(t, a, "ccbill", "", "64.38.212.10", "UserReactivationProbe", nil)
+				if name == "archived" {
+					require.Equal(t, http.StatusOK, status, "the draining owner takes its postback: %s", body)
+					require.Equal(t, []uuid.UUID{owner}, webhookAccepted(t, a.world))
+					return
+				}
+				require.NotEqual(t, http.StatusOK, status, body)
+				require.Empty(t, webhookAccepted(t, a.world), "no other merchant takes the account's postbacks")
+			})
+		}
 	})
 }

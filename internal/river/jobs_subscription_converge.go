@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -23,9 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/catalog/providerobjects"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/parking"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -100,14 +99,12 @@ type SubscriptionConvergeWorker struct {
 
 	PriceService                 *catalog.PriceService
 	ProductService               *catalog.ProductService
-	SubscriptionService          *subscriptions.SubscriptionService
+	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
 	MoneyService                 *money.MoneyService
 	RailCustomerService          *payments.RailCustomerService
-	CollectionAttemptService     *payment.CollectionAttemptService
-	// Objects records the provider prices parked subscriptions bill.
-	Objects func() *providerobjects.Observer
+	CollectionService            *payment.CollectionService
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
 	Log      *slog.Logger
@@ -133,7 +130,7 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 	mctx := db.WithPSPID(merchant.WithID(ctx, billing.MerchantID(args.MerchantID)), args.PSPID)
 	err := w.DB.RunInMerchantConn(mctx, func(cctx context.Context) error {
 		_, cerr := w.convergeOne(cctx, args)
-		if errors.Is(cerr, parking.ErrCauseFixed) {
+		if errors.Is(cerr, blocks.ErrCauseFixed) {
 			// The cause was fixed while this read was in flight: read again.
 			_, cerr = w.convergeOne(cctx, args)
 		}
@@ -149,13 +146,6 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 	// Retryable: provider API down / transient DB failure — the job IS the
 	// dirty mark; River backoff re-fetches and converges later. Access intact.
 	return err
-}
-
-func (w *SubscriptionConvergeWorker) objects() *providerobjects.Observer {
-	if w.Objects == nil {
-		return nil
-	}
-	return w.Objects()
 }
 
 func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args SubscriptionConvergeArgs) (uuid.UUID, error) {
@@ -175,15 +165,14 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			Prober:                       prober,
 			PriceService:                 w.PriceService,
 			ProductService:               w.ProductService,
-			SubscriptionService:          w.SubscriptionService,
+			SubscriptionRepo:             w.SubscriptionRepo,
 			SubscriptionLifecycleService: w.SubscriptionLifecycleService,
 			PaymentService:               w.PaymentService,
 			MoneyService:                 w.MoneyService,
 
-			RailCustomerService:      w.RailCustomerService,
-			CollectionAttemptService: w.CollectionAttemptService,
-			Objects:                  w.objects(),
-			Log:                      w.Log,
+			RailCustomerService: w.RailCustomerService,
+			CollectionService:   w.CollectionService,
+			Log:                 w.Log,
 		}
 		return svc.Converge(ctx, args.SubscriptionReference)
 
@@ -204,11 +193,10 @@ func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args Subsc
 			Rail:                         args.Rail,
 			NMIClient:                    client,
 			PriceService:                 w.PriceService,
-			SubscriptionService:          w.SubscriptionService,
+			SubscriptionRepo:             w.SubscriptionRepo,
 			SubscriptionLifecycleService: w.SubscriptionLifecycleService,
 			PaymentService:               w.PaymentService,
 			MoneyService:                 w.MoneyService,
-			Objects:                      w.objects(),
 			Log:                          w.Log,
 		}
 		if w.Importer != nil {

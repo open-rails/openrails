@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -26,7 +27,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 	if err != nil {
 		return nil, err
 	}
-	if mid.UUID() != method.MerchantID || !models.BasisTheoryCustody(method.Custodian) || method.CustodianID == nil {
+	if mid.UUID() != method.MerchantID || custodians.ProtocolOf(method.Custodian) != custodians.ProtocolBasisTheory {
 		return nil, charge.ErrInstrumentChanged
 	}
 	if err := charge.ValidateEngineInstrument(method.Rail, charge.FreezeInstrument(method, psp), nil); err != nil {
@@ -46,7 +47,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 	if !ok || !scope.Declared || scope.Archived {
 		return nil, errors.New("platform collection account is unavailable")
 	}
-	custody, err := svc.BasisTheoryCustodianConfig(ctx, mid, *method.CustodianID)
+	custody, err := svc.BasisTheoryCustodianConfig(ctx, mid, method.CustodianID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,8 +73,9 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 }
 
 // platformRenewalAccount selects an account for a new attempt, not a retry of
-// an accepted operation. Recurring reference eligibility belongs to the rail.
-func platformRenewalAccount(ctx context.Context, configuration *merchants.Service, method gen.BillingPaymentMethod, agreement gen.BillingMandate) (uuid.UUID, error) {
+// an accepted operation: one the card's record lets charge it (charge.MayCharge)
+// that can use the recurring reference, which the rail decides.
+func platformRenewalAccount(ctx context.Context, q *gen.Queries, configuration *merchants.Service, method gen.BillingPaymentMethod, agreement gen.BillingMandate) (uuid.UUID, error) {
 	mid := billing.MerchantID(method.MerchantID)
 	accounts, err := configuration.ActivePSPScopesForRail(ctx, mid, method.Rail)
 	if err != nil {
@@ -82,6 +84,11 @@ func platformRenewalAccount(ctx context.Context, configuration *merchants.Servic
 	for _, account := range accounts {
 		if !account.Declared || account.DuplicateAccount {
 			continue
+		}
+		if err := charge.MayCharge(ctx, q, method, account.ID); errors.Is(err, charge.ErrPSPCannotCharge) {
+			continue
+		} else if err != nil {
+			return uuid.Nil, err
 		}
 		switch account.Rail {
 		case string(models.RailNMI):

@@ -88,16 +88,15 @@ SELECT p.id AS psp_id,
     (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
         AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved'))::bigint AS done,
     (SELECT count(DISTINCT r.object_id) FROM billing.import_records r WHERE r.merchant_id = p.merchant_id AND r.psp_id = p.id
-        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= $1::timestamptz)::bigint AS done_recently,
-    (SELECT count(DISTINCT q.subscription_id) FROM billing.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
-        AND q.reason <> 'unverified')::bigint AS queued
+        AND r.kind = 'subscription' AND r.state IN ('read', 'unresolved') AND r.updated_at >= now() - interval '1 hour')::bigint AS done_recently,
+    (SELECT count(*) FROM billing.psp_reads q WHERE q.merchant_id = p.merchant_id AND q.psp_id = p.id
+        AND q.reasons <> '{unverified}')::bigint AS queued
 FROM billing.psps p
-WHERE p.merchant_id = $2::uuid AND p.id = ANY($3::uuid[])
+WHERE p.merchant_id = $1::uuid AND p.id = ANY($2::uuid[])
 ORDER BY p.id
 `
 
 type ProviderReadProgressParams struct {
-	Since      time.Time
 	MerchantID uuid.UUID
 	PspIds     []uuid.UUID
 }
@@ -111,11 +110,12 @@ type ProviderReadProgressRow struct {
 }
 
 // Each named PSP's catch-up: its imported subscriptions still waiting for a
-// read of its provider and those read (done_recently since since), and the
-// subscriptions whose reads are queued. A verification keeps its own pace and
-// is no catch-up.
+// read of its provider and those read (done_recently in the last hour, on the
+// database clock that stamps a record's updated_at), and the subscriptions
+// whose reads are queued. A verification keeps its own pace and is no
+// catch-up.
 func (q *Queries) ProviderReadProgress(ctx context.Context, arg ProviderReadProgressParams) ([]ProviderReadProgressRow, error) {
-	rows, err := q.db.Query(ctx, providerReadProgress, arg.Since, arg.MerchantID, arg.PspIds)
+	rows, err := q.db.Query(ctx, providerReadProgress, arg.MerchantID, arg.PspIds)
 	if err != nil {
 		return nil, err
 	}

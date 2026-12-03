@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/mail"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -32,7 +33,7 @@ const maxTrustLevelBytes = 64
 // UpdateCustomer changes one customer's settings and returns the saved settings.
 // The change is validated whole before anything is written; a customer
 // OpenRails has not seen is created.
-func (s *Service) UpdateCustomer(ctx context.Context, customer identity.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error) {
+func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error) {
 	if customer.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
@@ -65,6 +66,13 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 			return nil, ErrBillingPolicyNotFound.WithParam("billing_policy")
 		}
 	}
+	if change.setProfile {
+		// Read before the transaction: only these currencies' usage invoices
+		// are ever charged automatically.
+		if change.termed, err = s.moneyService().UsageTermCurrencies(ctx); err != nil {
+			return nil, err
+		}
+	}
 	out := billing.CustomerSettingsResult{ID: billing.CustomerID(customer)}
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
@@ -76,7 +84,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: change.customer, MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		now := s.rt.Clock.Now().UTC()
+		now := s.rt.Clock.Now()
 		apply := func() error { return change.apply(ctx, q, mid.UUID(), now) }
 		if len(change.trustLevels) > 0 || change.setPolicy {
 			// The customer's delinquency policy follows its billing policy.
@@ -118,7 +126,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer identity.Customer
 // SetLowBalanceLine sets the customer's own low-balance line in a currency
 // (a null amount inherits the merchant's) and answers the effective line. The
 // low notice is re-armed.
-func (s *Service) SetLowBalanceLine(ctx context.Context, customer identity.CustomerID, currency string, params billing.SetLowBalanceLineParams) (*billing.EffectiveLowBalanceLine, error) {
+func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.CustomerID, currency string, params billing.SetLowBalanceLineParams) (*billing.EffectiveLowBalanceLine, error) {
 	if customer.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
@@ -170,6 +178,8 @@ type customerSettingsChange struct {
 	setProfile      bool
 	invoiceProfile  *money.CustomerInvoiceProfile
 	usageBilling    []billing.UsageBillingAccountUpdate
+	// termed are the currencies the merchant's usage terms cover.
+	termed []string
 }
 
 func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerParams) (customerSettingsChange, error) {
@@ -330,6 +340,16 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		if account.BillingAnchor.Set && !account.BillingAnchor.Null {
 			a := account.BillingAnchor.Value.UTC()
 			n := money.NextUsageBillingDate(now, a)
+			// However often the anchor moves, the period it ends lasts at
+			// most retention.MaxPricingPeriod: no read misses its usage.
+			switch row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency)}); {
+			case err == nil && row.UsagePeriodStartsAt != nil:
+				if limit := row.UsagePeriodStartsAt.UTC().Add(retention.MaxPricingPeriod); n.After(limit) {
+					n = limit
+				}
+			case err != nil && !errors.Is(err, pgx.ErrNoRows):
+				return err
+			}
 			anchor, next = &a, &n
 		}
 		var minimum *int64
@@ -365,6 +385,17 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 	}
 	if c.setProfile {
 		if err := money.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
+			return err
+		}
+		// How an open usage invoice is collected follows the profile from its
+		// next step; what it bills stays as issued. No profile is charged
+		// automatically, under the merchant's usage terms only.
+		method := money.CollectionChargeAutomatically
+		if c.invoiceProfile != nil {
+			method = c.invoiceProfile.CollectionMethod
+		}
+		if _, err := q.FollowUsageCollectionMethod(ctx, gen.FollowUsageCollectionMethodParams{MerchantID: mid, CustomerID: c.customer, CollectionMethod: method,
+			Currencies: c.termed, Now: now}); err != nil {
 			return err
 		}
 	}

@@ -44,3 +44,7 @@ WHERE product.merchant_id = sqlc.arg(merchant_id)::uuid AND product.id = sqlc.ar
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR (c.occurred_at, c.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
 ORDER BY c.occurred_at DESC, c.id DESC
 LIMIT sqlc.arg(fetch_limit)::int;
+
+-- name: ConfigurationClock :one
+-- The database clock, which follow-ups of a change compare by.
+SELECT clock_timestamp()::timestamptz AS now;

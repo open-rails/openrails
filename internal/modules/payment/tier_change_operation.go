@@ -118,10 +118,10 @@ func (s *PurchaseService) ReplayTierChange(ctx context.Context, req *Subscriptio
 	if strings.TrimSpace(req.IdempotencyKey) == "" {
 		return nil, false, tierChangeKeyRequired()
 	}
-	if s.SubscriptionService == nil {
+	if s.SubscriptionRepo == nil {
 		return nil, false, nil
 	}
-	store := intents.NewStore(s.SubscriptionService.Database())
+	store := intents.NewStore(s.SubscriptionRepo.Database())
 	key := tierChangeIdempotencyKey(tierChangeCustomer(user), req.IdempotencyKey)
 	in, err := store.GetByIdempotencyKey(ctx, key)
 	if db.IsNotFound(err) {
@@ -233,7 +233,7 @@ func tierChangeRefused(in gen.BillingProviderIntent, rail string, providerStatus
 // moving. An engine upgrade owns it through its tier group's unresolved
 // enrollment.
 func (s *PurchaseService) refuseTierChangeInFlight(ctx context.Context, sub *models.Subscription) error {
-	database := s.SubscriptionService.Database()
+	database := s.SubscriptionRepo.Database()
 	_, err := intents.NewStore(database).LiveTierChange(ctx, sub.ID)
 	switch {
 	case err == nil:
@@ -273,7 +273,7 @@ func sameCustomer(a, b string) bool {
 // conflict proves an operation owned the subscription, so the answer is a
 // conflict even if it settled since.
 func (s *PurchaseService) tierChangeInFlight(ctx context.Context, subscriptionID uuid.UUID) error {
-	if _, err := intents.NewStore(s.SubscriptionService.Database()).LiveTierChange(ctx, subscriptionID); err != nil {
+	if _, err := intents.NewStore(s.SubscriptionRepo.Database()).LiveTierChange(ctx, subscriptionID); err != nil {
 		return ErrTierChangePending
 	}
 	return &TierChangeInFlightError{}

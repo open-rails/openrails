@@ -17,7 +17,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -65,7 +64,7 @@ func unknownSale(t *testing.T, a *authorityWorld, p *providerLedger) (*river.Cli
 	input := saleInput(t, a, p)
 	p.interruptPaymentResponses()
 	_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "accepted-unknown-sale"})
-	sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customerOf(a.alice)})
+	sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customerOf(a.alice)})
 	require.NoError(t, err)
 	require.Len(t, sessions.Items, 1)
 	session := sessions.Items[0]
@@ -86,12 +85,12 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 	require.NoError(t, err)
 	require.NotEmpty(t, jobs.Jobs)
 	for _, row := range jobs.Jobs {
-		if jobWaits(row) {
+		if jobWaits(fleet, row) {
 			_, err := fleet.JobRetry(t.Context(), row.ID)
 			require.NoError(t, err)
 		}
 	}
-	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return settledSale(t, a, p, id)
 }
@@ -99,12 +98,12 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 func waitForCheckoutInvoice(t *testing.T, a *authorityWorld, id billing.CheckoutSessionID) *billing.Invoice {
 	t.Helper()
 	var session *billing.CheckoutSession
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var err error
-		session, err = a.alpha.GetCheckoutSession(t.Context(), id)
+		session, err = a.alpha.Checkouts().Get(t.Context(), id)
 		return err == nil && session.Status == billing.CheckoutSessionComplete && session.InvoiceID != nil
 	}, 20*time.Second, 20*time.Millisecond)
-	invoice, err := a.alpha.GetInvoice(t.Context(), *session.InvoiceID)
+	invoice, err := a.alpha.Invoices().Get(t.Context(), *session.InvoiceID)
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.Equal(t, &session.ID, invoice.CheckoutSessionID)
@@ -115,11 +114,11 @@ func settledSale(t *testing.T, a *authorityWorld, p *providerLedger, id billing.
 	t.Helper()
 	invoice := waitForCheckoutInvoice(t, a, id)
 	require.NotNil(t, invoice.Payment.PaymentID)
-	payment, err := a.alpha.GetPayment(t.Context(), *invoice.Payment.PaymentID)
+	payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 	require.NoError(t, err)
 	require.EqualValues(t, 30_000_000, payment.Amount)
 	require.Equal(t, billing.PaymentSucceeded, payment.Status)
-	events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
+	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, events.Events, 2)
 	require.Len(t, p.effects(t), 1)
@@ -139,8 +138,8 @@ func callbackSettlesSale(t *testing.T, a *authorityWorld, p *providerLedger, que
 	after, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
 	require.Len(t, after.Jobs, len(before.Jobs)+1, "the signed notice must durably wake the original accepted operation")
-	require.Equal(t, at, a.clock.Now())
-	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(queue)))
+	sameInstant(t, at, a.clock.Now())
+	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, queue.Start(t.Context()))
 	return settledSale(t, a, p, session.ID)
 }
@@ -190,7 +189,7 @@ func TestCallbackContracts(t *testing.T) {
 	t.Run("OR-J28-S05/callback-during-fetch-keeps-a-follow-up-until-new-evidence-is-read", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		queue := hostFleet(t, a.world)
 		gate := p.core.Hold(func(r *http.Request) bool {
 			if !strings.HasSuffix(r.URL.Path, "/query.php") {
@@ -208,7 +207,7 @@ func TestCallbackContracts(t *testing.T) {
 		first := jobs.Jobs[0]
 		_, err = queue.JobRetry(t.Context(), first.ID)
 		require.NoError(t, err)
-		require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(queue)))
+		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, queue.Start(t.Context()))
 		select {
 		case <-gate.Arrived():
@@ -235,13 +234,13 @@ func TestCallbackContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(follow.EncodedArgs, &followArgs))
 		require.Equal(t, first.ID, followArgs.After)
 		gate.Release()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), first.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)
 		_, err = queue.JobRetry(t.Context(), follow.ID)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), follow.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)
@@ -255,7 +254,7 @@ func TestCallbackContracts(t *testing.T) {
 			status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 			require.Equal(t, http.StatusOK, status, raw)
 		})
-		foreign, err := a.beta.ListPayments(t.Context(), billing.PaymentListParams{})
+		foreign, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.beta, "ListPayments", billing.PaymentListParams{})
 		require.NoError(t, err)
 		require.Empty(t, foreign.Items)
 	})
@@ -277,11 +276,11 @@ func TestCallbackContracts(t *testing.T) {
 			t.Run(profile.name, func(t *testing.T) {
 				status, raw := callback(t, a, profile.account, profile.body, profile.signature)
 				require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, status, raw)
-				current, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+				current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 				require.NoError(t, err)
 				require.Equal(t, billing.PaymentIntentProcessing, current.Payment.Status)
 				require.Nil(t, current.InvoiceID)
-				facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
+				facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid"}, Limit: 100})
 				require.NoError(t, err)
 				require.Empty(t, facts.Events)
 				require.Len(t, p.effects(t), 1)
@@ -362,13 +361,13 @@ func TestCallbackContracts(t *testing.T) {
 		require.Positive(t, p.core.Reads("/v1/checkout/sessions/"+session), "the session is read at its canonical URL")
 		settled := waitForCheckoutInvoice(t, a, checkout.ID)
 		require.NotNil(t, settled.Payment.PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), *settled.Payment.PaymentID)
+		payment, err := a.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.EqualValues(t, 30_000_000, payment.Amount)
 
 		require.NoError(t, p.core.Redeliver(t.Context(), event))
-		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1, "a redelivered thin event settles nothing twice")
 		effects := p.effects(t)

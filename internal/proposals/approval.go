@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -92,17 +92,17 @@ func (a *approval) one(ctx context.Context, id uuid.UUID) billing.ProposalResult
 		}
 	}
 	if err != nil {
-		result = billing.ProposalResult{ID: billing.FindingID(id), Outcome: billing.ProposalFailed,
-			Error: &billing.ProposalError{Code: billing.CodeFindingActionFailed, Message: err.Error()}}
+		result = billing.ProposalResult{ID: billing.IncidentID(id), Outcome: billing.ProposalFailed,
+			Error: &billing.ProposalError{Code: billing.CodeIncidentActionFailed, Message: err.Error()}}
 		note := "approve by " + a.actor + " failed: " + err.Error()
 		if nerr := a.e.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := gen.New(tx).AppendReconciliationFindingNotes(ctx, gen.AppendReconciliationFindingNotesParams{ID: id, Note: note})
+			_, err := gen.New(tx).AppendIncidentReason(ctx, gen.AppendIncidentReasonParams{ID: id, MerchantID: a.mid, Note: note})
 			return err
 		}); nerr != nil {
-			a.Log.ErrorContext(ctx, "proposals: the failure note could not be recorded", logx.Err(nerr), "finding_id", id)
+			a.Log.ErrorContext(ctx, "proposals: the failure note could not be recorded", logx.Err(nerr), "incident_id", id)
 		}
 	}
-	a.e.attachFinding(ctx, a.mid, &result)
+	a.e.attachIncident(ctx, a.mid, &result)
 	return result
 }
 
@@ -111,7 +111,7 @@ const FailpointKind = "proposal_approval"
 
 // try runs one id in its own transaction.
 func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.Command) (billing.ProposalResult, error) {
-	result := billing.ProposalResult{ID: billing.FindingID(id)}
+	result := billing.ProposalResult{ID: billing.IncidentID(id)}
 	apply := func(ctx context.Context, tx pgx.Tx, txdb *db.DB) error {
 		q := gen.New(tx)
 		if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: FailpointKind, Operation: id}); err != nil {
@@ -121,11 +121,11 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		if err != nil {
 			return err
 		}
-		if !findings.Open(row) {
+		if row.State != incidents.StateOpen {
 			result.Outcome = billing.ProposalAlreadyResolved
 			return nil
 		}
-		rec := reconcile.FindingRecordFromRow(row, a.e.now())
+		rec := reconcile.FindingRecordFromRow(row)
 		if rec.Change != nil && a.allowed != nil && !slices.Contains(a.allowed, rec.Change.Kind) {
 			result.Outcome = billing.ProposalFailed
 			result.Error = &billing.ProposalError{Code: billing.CodePermissionRequired, Message: "the proposal now changes " + string(rec.Change.Kind) + ", which this approval was not allowed"}
@@ -133,7 +133,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		}
 		if rec.Change == nil || rec.PSPID == nil {
 			result.Outcome = billing.ProposalFailed
-			result.Error = &billing.ProposalError{Code: billing.CodeFindingNotActionable, Message: "this finding proposes no change; dismiss it"}
+			result.Error = &billing.ProposalError{Code: billing.CodeIncidentNotActionable, Message: "this finding proposes no change; dismiss it"}
 			return nil
 		}
 		now := a.e.now()
@@ -143,7 +143,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			if !errors.As(err, &s) {
 				return err
 			}
-			if err := resolve(ctx, q, a.mid, id, "superseded", a.notes, a.actor, nil, map[string]any{"superseded": s.reason}, now); err != nil {
+			if err := resolve(ctx, q, a.mid, id, incidents.StateResolved, a.notes, a.actor, nil, map[string]any{"superseded": s.reason}, now); err != nil {
 				return err
 			}
 			result.Outcome = billing.ProposalSuperseded
@@ -200,7 +200,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 			if !errors.As(err, &s) {
 				return err
 			}
-			if err := resolve(ctx, q, a.mid, id, "superseded", a.notes, a.actor, nil, map[string]any{"superseded": s.reason}, now); err != nil {
+			if err := resolve(ctx, q, a.mid, id, incidents.StateResolved, a.notes, a.actor, nil, map[string]any{"superseded": s.reason}, now); err != nil {
 				return err
 			}
 			result.Outcome = billing.ProposalSuperseded
@@ -228,7 +228,7 @@ func (a *approval) try(ctx context.Context, id uuid.UUID, admitted *destructive.
 		done["kind"] = string(rec.Change.Kind)
 		done["applied_at"] = now.Format(time.RFC3339)
 		run := a.run
-		if err := resolve(ctx, q, a.mid, id, "approved", a.notes, a.actor, &run, done, now); err != nil {
+		if err := resolve(ctx, q, a.mid, id, incidents.StateResolved, a.notes, a.actor, &run, done, now); err != nil {
 			return err
 		}
 		result.Outcome, result.Execution = billing.ProposalApproved, done

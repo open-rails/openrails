@@ -29,10 +29,10 @@ func (s *PurchaseService) ownedStripeEngineOperation(ctx context.Context, id uui
 	if billingauth.ValidatePayer(&principal) != nil || principal.CredentialClass != billingauth.CredentialClassUserSession || principal.Invoker != "" || principal.MerchantID != mid {
 		return empty, apperr.New(403, billing.CodeCustomerSessionRequired, "payment authentication requires an interactive customer session")
 	}
-	if s == nil || s.SubscriptionService == nil {
+	if s == nil || s.SubscriptionRepo == nil {
 		return empty, errors.New("payment authentication unavailable")
 	}
-	in, err := intents.NewStore(s.SubscriptionService.Database()).Get(ctx, id)
+	in, err := intents.NewStore(s.SubscriptionRepo.Database()).Get(ctx, id)
 	if err != nil {
 		return empty, apperr.New(404, billing.CodePaymentNotFound, "payment not found")
 	}

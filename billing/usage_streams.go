@@ -1,0 +1,283 @@
+package billing
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/catalog"
+)
+
+// UsageStreamID names one reporter's usage stream. The client picks the
+// UUID: a gate when it starts, a batch job once for its whole stream.
+type UsageStreamID uuid.UUID
+
+const usageStreamIDPrefix = "ust_"
+
+func ParseUsageStreamID(s string) (UsageStreamID, error) {
+	u, err := parsePrefixedID("usage stream", usageStreamIDPrefix, s)
+	return UsageStreamID(u), err
+}
+func (id UsageStreamID) UUID() uuid.UUID { return uuid.UUID(id) }
+func (id UsageStreamID) IsZero() bool    { return uuid.UUID(id) == uuid.Nil }
+func (id UsageStreamID) String() string  { return formatPrefixedID(usageStreamIDPrefix, uuid.UUID(id)) }
+func (id UsageStreamID) MarshalText() ([]byte, error) {
+	return []byte(id.String()), nil
+}
+func (id *UsageStreamID) UnmarshalText(text []byte) error {
+	parsed, err := ParseUsageStreamID(string(text))
+	*id = parsed
+	return err
+}
+
+// Bounds of one SyncUsage call.
+const (
+	MaxSyncUsageItems = 1000
+	MaxSyncViews      = 1000
+	MaxSyncHolds      = 10_000
+)
+
+// MaxUsageMetadataBytes bounds a usage item's metadata, as compact JSON: a
+// longer one is refused (invalid_param, metadata).
+const MaxUsageMetadataBytes = 1024
+
+// SyncUsageParams is one sync of a usage stream: the usage it settles, its
+// gate's usage holds beyond it, and the views it asks for. The first sync
+// under a new StreamID creates the stream (its id must be a UUIDv7 no older
+// than the replay horizon); every later one renews it, until one with Close:
+// that sync settles its usage, clears its usage holds and ends it. Usage
+// against a closed stream still settles. A process resending an earlier
+// stream's usage sends Close.
+type SyncUsageParams struct {
+	StreamID UsageStreamID `json:"stream_id"`
+	Usage    []UsageItem   `json:"usage"`
+	// Holds replace the stream's last holds; null or empty clears them.
+	Holds []UsageHold  `json:"holds"`
+	Views []ViewParams `json:"views"`
+	Close bool         `json:"close,omitempty"`
+}
+
+// UsageHold is a gate's upper-bound claim on one customer's balance, declared
+// limit or spend window, for work it has had open across at least one sync:
+// tickets admitted before its previous sync, at their estimates, and usage a
+// previous sync left unsettled. Other streams' views count it as held while
+// the stream is live, so long-running work bounds what other gates admit. The
+// usage replaces it once it settles, at its final amount (zero for released
+// work): the rest returns to what is left.
+type UsageHold struct {
+	CustomerID CustomerID `json:"customer_id"`
+	// Limit is "balance", a declared limit or a spend window's key; Unit is
+	// its unit (the balance's currency).
+	Limit  string `json:"limit"`
+	Unit   string `json:"unit"`
+	Amount int64  `json:"amount,string"`
+}
+
+// UsageItem is one usage item of a stream, numbered once per stream and sent
+// in order. N decides duplicates: a resent item answers its receipt, a
+// changed payload under a settled N is ErrIdempotencyKeyReused and a gap is
+// refused usage_out_of_order. SourceID is the merchant's call id; Amount the
+// stated amount a dynamic card charges. Roles and Resource describe the
+// invoker and request.
+// AdmittedAt places the usage in the limit windows current when its request
+// was admitted; null, in those current when it settles.
+type UsageItem struct {
+	N           int64            `json:"n"`
+	CustomerID  CustomerID       `json:"customer_id"`
+	Invoker     string           `json:"invoker"`
+	InvokerType InvokerType      `json:"invoker_type"`
+	Roles       []uuid.UUID      `json:"roles"`
+	Resource    *string          `json:"resource"`
+	Currency    catalog.Currency `json:"currency"`
+	Source      string           `json:"source"`
+	SourceID    string           `json:"source_id"`
+	Outcome     UsageOutcome     `json:"outcome"`
+	EventType   string           `json:"event_type"`
+	Dimensions  map[string]int64 `json:"dimensions"`
+	Metadata    map[string]any   `json:"metadata"`
+	Amount      *int64           `json:"amount,string"`
+	OccurredAt  time.Time        `json:"occurred_at"`
+	AdmittedAt  *time.Time       `json:"admitted_at"`
+}
+
+// UsageItemRef names one usage item of a stream.
+type UsageItemRef struct {
+	StreamID UsageStreamID `json:"stream_id"`
+	N        int64         `json:"n"`
+}
+
+// OutboxItem is one usage item of a stream, as a gate's outbox stores it.
+type OutboxItem struct {
+	StreamID UsageStreamID `json:"stream_id"`
+	Usage    UsageItem     `json:"usage"`
+}
+
+// ViewParams names a customer and the invoker attributes of its requests, as
+// AdmitParams names them, whose view a sync answers. EventType is null for
+// requests that state an amount.
+type ViewParams struct {
+	CustomerID  CustomerID       `json:"customer_id"`
+	Invoker     string           `json:"invoker"`
+	InvokerType InvokerType      `json:"invoker_type"`
+	Roles       []uuid.UUID      `json:"roles"`
+	Resource    *string          `json:"resource"`
+	Currency    catalog.Currency `json:"currency"`
+	EventType   *string          `json:"event_type"`
+}
+
+// SyncUsageResult answers a sync: the stream, what its usage settled, a view
+// of each customer and currency it named (read after its usage settled), the
+// limit set of each ViewParams in order (null when the sync ran out of time
+// for it: ask again, or when RefusedViews names it), the pricing of each
+// currency and event type named, and how many of the merchant's streams are
+// live.
+type SyncUsageResult struct {
+	Stream    UsageStream      `json:"stream"`
+	Usage     UsageItemsResult `json:"usage"`
+	Views     []View           `json:"views"`
+	LimitSets []*LimitSet      `json:"limit_sets"`
+	// RefusedViews are the ViewParams refused alone, as Admit would refuse
+	// their requests; the rest of the sync stands.
+	RefusedViews []ViewRefusal `json:"refused_views"`
+	Pricing      []ViewPricing `json:"pricing"`
+	Gates        int           `json:"gates"`
+}
+
+// ViewRefusal is one refused ViewParams, by its index in Views: Status is
+// what it alone answers, with Error.
+type ViewRefusal struct {
+	Index  int           `json:"index"`
+	Status int           `json:"status"`
+	Error  *ErrorDetails `json:"error"`
+}
+
+// UsageStream is a reporter's usage stream: it is live until ExpiresAt
+// unless its reporter syncs again. A closed stream's ExpiresAt is when it
+// closed.
+type UsageStream struct {
+	ID        UsageStreamID `json:"id"`
+	ExpiresAt time.Time     `json:"expires_at"`
+}
+
+// UsageItemsResult is the stream's highest settled item and the items the
+// sync refused, which posted nothing. A sync settles a prefix of its items:
+// one past ThroughN that it did not refuse is unsettled, to send again.
+type UsageItemsResult struct {
+	ThroughN int64              `json:"through_n"`
+	Refused  []UsageItemRefusal `json:"refused"`
+}
+
+// UsageItemRefusal is one refused usage item: Status is what it alone
+// answers, with Error.
+type UsageItemRefusal struct {
+	N      int64         `json:"n"`
+	Status int           `json:"status"`
+	Error  *ErrorDetails `json:"error"`
+}
+
+// View is where one customer stands on every limit its requests in Currency
+// may claim, as of AsOf: balance, each declared limit it is granted in the
+// currency or a named unit, and the spend windows of the limit sets the sync
+// resolved. It reserves nothing.
+type View struct {
+	CustomerID CustomerID       `json:"customer_id"`
+	Currency   catalog.Currency `json:"currency"`
+	AsOf       time.Time        `json:"as_of"`
+	Limits     []ViewLimit      `json:"limits"`
+}
+
+// ViewLimit is one limit of a view in its current window. Used is what
+// usage took (for balance, what is spent for sure: pending usage, running
+// charges' accrual and, prepaid, what is owed); Held is what other live
+// streams' usage holds claim; Remaining is Capacity − Used − Held (for
+// balance, what the customer may spend before any credit line). A session
+// not yet open has no window.
+type ViewLimit struct {
+	Limit          string              `json:"limit"`
+	Meter          string              `json:"meter"`
+	Unit           string              `json:"unit"`
+	Reset          *catalog.LimitReset `json:"reset"`
+	Overrun        catalog.Overrun     `json:"overrun"`
+	Capacity       int64               `json:"capacity,string"`
+	Used           int64               `json:"used,string"`
+	Held           int64               `json:"held,string"`
+	Remaining      int64               `json:"remaining,string"`
+	WindowStartsAt *time.Time          `json:"window_starts_at"`
+	WindowEndsAt   *time.Time          `json:"window_ends_at"`
+	ResetsAt       *time.Time          `json:"resets_at"`
+	// Next is the window after WindowEndsAt; a null StartsAt opens at the
+	// first use after it (a session).
+	Next *ViewWindow `json:"next"`
+	// DrainPerHour is what running charges take from balance each hour.
+	DrainPerHour int64 `json:"drain_per_hour,string"`
+}
+
+// ViewWindow is a limit's next window and what it will hold.
+type ViewWindow struct {
+	StartsAt  *time.Time `json:"starts_at"`
+	EndsAt    *time.Time `json:"ends_at"`
+	Remaining int64      `json:"remaining,string"`
+}
+
+// LimitSet names the limits claimed by a request after resolving its
+// effective tier and entitlements. SpendRates quotes the view currency in each
+// target currency used by a rated-spend limit. Its own currency has rate one.
+type LimitSet struct {
+	CustomerID       CustomerID         `json:"customer_id"`
+	Currency         catalog.Currency   `json:"currency"`
+	TrustLevel       string             `json:"trust_level"`
+	TrustLevelSource TrustLevelSource   `json:"trust_level_source"`
+	Limits           []string           `json:"limits"`
+	SpendRates       map[string]float64 `json:"spend_rates"`
+	CreditLine       int64              `json:"credit_line,string"`
+	BalanceDenyCode  DenyCode           `json:"balance_deny_code"`
+	Refusal          *Refusal           `json:"refusal"`
+}
+
+// ViewPricing is how a gate costs a request of EventType in Currency: how
+// each named-unit limit counts it, and the metered prices in force with
+// their price bounds. Unpriced is an event type no metered price prices in
+// any currency: it costs nothing and spends no balance or rated-spend limit.
+// The server prices settlement exactly.
+type ViewPricing struct {
+	Currency      catalog.Currency   `json:"currency"`
+	EventType     string             `json:"event_type"`
+	Unpriced      bool               `json:"unpriced"`
+	Counts        []ViewCount        `json:"counts"`
+	MeteredPrices []ViewMeteredPrice `json:"metered_prices"`
+	PriceBounds   []PriceBound       `json:"price_bounds"`
+}
+
+// ViewCount is how one named-unit limit counts a meter: each matching
+// request adds quantity × Weight ÷ Per of its unit.
+type ViewCount struct {
+	Limit         string              `json:"limit"`
+	Meter         string              `json:"meter"`
+	EventType     string              `json:"event_type"`
+	ValueProperty string              `json:"value_property"`
+	Aggregation   catalog.Aggregation `json:"aggregation"`
+}
+
+// ViewMeteredPrice is a meter as the catalog declares it and the money rate
+// card that prices it.
+type ViewMeteredPrice struct {
+	Currency      catalog.Currency    `json:"currency,omitempty"`
+	PriceID       PriceID             `json:"price_id,omitzero"`
+	Meter         string              `json:"meter"`
+	EventType     string              `json:"event_type"`
+	ValueProperty string              `json:"value_property"`
+	Aggregation   catalog.Aggregation `json:"aggregation"`
+	GroupBy       map[string]string   `json:"group_by"`
+	Filter        map[string][]string `json:"filter"`
+	Included      int64               `json:"included"`
+	Price         catalog.RatePrice   `json:"price"`
+}
+
+// PriceBound is the highest marginal price of one meter cell: UnitAmount
+// native units per DivideBy units. Cell is null without a matrix.
+type PriceBound struct {
+	Meter      string  `json:"meter"`
+	Cell       *string `json:"cell"`
+	UnitAmount int64   `json:"unit_amount,string"`
+	DivideBy   int64   `json:"divide_by,string"`
+}

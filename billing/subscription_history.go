@@ -25,8 +25,9 @@ type SubscriptionHistoryCoverage struct {
 
 // SubscriptionHistoryEntry contains exactly one source fact. ID is an opaque,
 // source-qualified identifier, stable across reads. At is the source's recorded
-// time: database observation time for transitions/operations, provider attempt
-// time for payment attempts. RecordedAt is when OpenRails stored the fact.
+// time: database observation time for transitions, provider attempt time for
+// payment attempts, creation for provider operations. RecordedAt is when
+// OpenRails stored the fact.
 // Neither implies the original signup time of an imported subscription.
 type SubscriptionHistoryEntry struct {
 	ID          string                          `json:"id"`
@@ -56,48 +57,55 @@ type SubscriptionHistoryTransition struct {
 // messages, card data and stored-credential references are deliberately absent.
 // Action is the answer's classification, not a promise to execute a retry.
 type SubscriptionHistoryAttempt struct {
-	ID              PaymentAttemptID `json:"id"`
-	Kind            string           `json:"kind"`
-	Outcome         AttemptOutcome   `json:"outcome"`
-	DeclineCause    DeclineCause     `json:"decline_cause,omitempty"`
-	Reason          string           `json:"reason,omitempty"`
-	Action          string           `json:"action,omitempty"`
-	Source          string           `json:"source"`
-	ObservedVia     string           `json:"observed_via"`
-	Amount          int64            `json:"amount,string"`
-	Currency        catalog.Currency `json:"currency"`
-	PSPID           PSPID            `json:"psp_id"`
-	InvoiceID       *InvoiceID       `json:"invoice_id,omitempty"`
-	PaymentID       *PaymentID       `json:"payment_id,omitempty"`
-	RenewalID       *RenewalID       `json:"renewal_id,omitempty"`
-	PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
-	OperationID     string           `json:"operation_id,omitempty"`
+	ID              PaymentAttemptID  `json:"id"`
+	Kind            string            `json:"kind"`
+	Outcome         AttemptOutcome    `json:"outcome"`
+	DeclineCause    DeclineCause      `json:"decline_cause,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
+	Action          string            `json:"action,omitempty"`
+	Source          string            `json:"source"`
+	ObservedVia     string            `json:"observed_via"`
+	Amount          int64             `json:"amount,string"`
+	Currency        catalog.Currency  `json:"currency"`
+	PSPID           PSPID             `json:"psp_id"`
+	InvoiceID       *InvoiceID        `json:"invoice_id,omitempty"`
+	PaymentID       *PaymentID        `json:"payment_id,omitempty"`
+	RenewalID       *RenewalID        `json:"renewal_id,omitempty"`
+	PaymentMethodID *PaymentMethodID  `json:"payment_method_id,omitempty"`
+	OperationID     *ProviderIntentID `json:"operation_id,omitempty"`
 }
 
-// SubscriptionHistoryOperation is a recorded provider execution phase. An
-// unknown outcome is not a decline, parked means execution was held,
-// and succeeded refers to this operation, not necessarily a payment.
+// SubscriptionHistoryOperation is one write OpenRails queued for the
+// subscription at a provider, as it stands now. Succeeded means the provider
+// confirmed this operation at ExecutedAt (not necessarily a payment);
+// unknown_needs_verify is not a decline. Reason is why its latest attempt did
+// not succeed, or why it was canceled.
 type SubscriptionHistoryOperation struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Phase   string `json:"phase"`
-	Attempt int    `json:"attempt"`
-	Reason  string `json:"reason,omitempty"`
+	ID         ProviderIntentID     `json:"id"`
+	Kind       string               `json:"kind"`
+	Status     ProviderIntentStatus `json:"status"`
+	ExecutedAt *time.Time           `json:"executed_at"`
+	Reason     string               `json:"reason,omitempty"`
 }
 
 // SubscriptionHistoryAttribution identifies the recorded initiator and executing
 // path. Missing fields are unknown, not necessarily system initiated.
+// OperationID is the provider operation the fact came from.
 type SubscriptionHistoryAttribution struct {
-	Origin      string `json:"origin,omitempty"`
-	Actor       string `json:"actor,omitempty"`
-	Executor    string `json:"executor,omitempty"`
-	OperationID string `json:"operation_id,omitempty"`
+	Origin      string            `json:"origin,omitempty"`
+	Actor       string            `json:"actor,omitempty"`
+	Executor    string            `json:"executor,omitempty"`
+	OperationID *ProviderIntentID `json:"operation_id,omitempty"`
 }
 
-// SubscriptionHistoryChange records actual card or retry changes, and kind
+// SubscriptionHistoryChange records a change of the card a subscription
+// renews on (card_selection, default_card; a card's own update is not one), kind price, and kind
 // access: a provider read ending access a book supplied at the paid-through
 // it dated (GraceEndsAt from the book's end, absent when open-ended, to the
-// read's). A null card selection means following the default; default_card
+// read's). Kind price_migration_blocked is a price migration's move that
+// cannot be made: PriceMigrationID names it, From.PriceID is the price kept
+// and Decision why. Kind pending_change sets (To.PriceID) or clears the
+// scheduled change, Decision scheduled, canceled or applied. A null card selection means following the default; default_card
 // describes that default's change, not confirmation that an external schedule
 // has applied it.
 type SubscriptionHistoryChange struct {
@@ -105,19 +113,16 @@ type SubscriptionHistoryChange struct {
 	Decision string                          `json:"decision,omitempty"`
 	From     SubscriptionHistoryBillingState `json:"from"`
 	To       SubscriptionHistoryBillingState `json:"to"`
-	// PriceMigrationID is the price migration a price change was the move of.
+	// PriceMigrationID is the price migration a price change was the move
+	// of, or whose move was blocked.
 	PriceMigrationID *PriceMigrationID `json:"price_migration_id,omitempty"`
 }
 
-// SubscriptionHistoryBillingState is an observed price, selection or retry
-// schedule. Retry dates are historical stored values, never promises to
-// attempt a charge.
+// SubscriptionHistoryBillingState is an observed price, card selection or
+// access end. Each retry of a renewal is its attempt entry; the current
+// schedule is the subscription's dunning, on its renewal invoice.
 type SubscriptionHistoryBillingState struct {
-	PriceID          *PriceID         `json:"price_id,omitempty"`
-	PaymentMethodID  *PaymentMethodID `json:"payment_method_id,omitempty"`
-	NextRetryAt      *time.Time       `json:"next_retry_at,omitempty"`
-	LastRetryAt      *time.Time       `json:"last_retry_at,omitempty"`
-	RetryAttempts    *int             `json:"retry_attempts,omitempty"`
-	TransientRetries *int             `json:"transient_retries,omitempty"`
-	GraceEndsAt      *time.Time       `json:"grace_ends_at,omitempty"`
+	PriceID         *PriceID         `json:"price_id,omitempty"`
+	PaymentMethodID *PaymentMethodID `json:"payment_method_id,omitempty"`
+	GraceEndsAt     *time.Time       `json:"grace_ends_at,omitempty"`
 }

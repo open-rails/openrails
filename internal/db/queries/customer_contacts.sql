@@ -23,43 +23,12 @@ ORDER BY (lower(c.contact_user_name) = lower(sqlc.arg(query)::text) OR lower(c.c
   c.created_at DESC, c.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
--- name: GetCustomerContactForUpdate :one
--- Lock the customer even before a directory contact has been recorded.
-SELECT * FROM billing.customers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
-FOR NO KEY UPDATE;
-
--- name: GetProvisionedContact :one
-SELECT * FROM billing.customers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
-  AND contact_provisioned_at IS NOT NULL;
-
--- name: ListProvisionedContacts :many
--- A SCIM list: the Users a SCIM client holds, oldest first, by at most one
--- equality filter.
-SELECT * FROM billing.customers c
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.contact_provisioned_at IS NOT NULL
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR c.id = sqlc.narg(customer_id)::uuid)
-  AND (sqlc.narg(user_name)::text IS NULL OR lower(c.contact_user_name) = lower(sqlc.narg(user_name)::text))
-  AND (sqlc.narg(email)::text IS NULL OR lower(c.contact_email) = lower(sqlc.narg(email)::text))
-ORDER BY c.contact_provisioned_at, c.id
-OFFSET sqlc.arg(row_offset)::int
-LIMIT sqlc.arg(row_limit)::int;
-
--- name: CountProvisionedContacts :one
-SELECT count(*) FROM billing.customers c
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.contact_provisioned_at IS NOT NULL
-  AND (sqlc.narg(customer_id)::uuid IS NULL OR c.id = sqlc.narg(customer_id)::uuid)
-  AND (sqlc.narg(user_name)::text IS NULL OR lower(c.contact_user_name) = lower(sqlc.narg(user_name)::text))
-  AND (sqlc.narg(email)::text IS NULL OR lower(c.contact_email) = lower(sqlc.narg(email)::text));
-
--- name: UpdateCustomerContact :one
-UPDATE billing.customers SET
-  contact_email = sqlc.narg(email), contact_display_name = sqlc.narg(display_name), contact_user_name = sqlc.narg(user_name),
-  contact_active = sqlc.narg(active), contact_provisioned_at = sqlc.narg(provisioned_at),
-  contact_directory_updated_at = sqlc.narg(directory_updated_at), contact_updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid
-RETURNING *;
+-- name: EraseCustomerContact :exec
+-- Clear the kept contact, dated no earlier than its erasure so an older
+-- report cannot restore it.
+UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
+  contact_directory_updated_at = GREATEST(contact_directory_updated_at, sqlc.arg(erased_at)::timestamptz), contact_updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid AND contact_updated_at IS NOT NULL;
 
 -- name: RecordCustomerContactClaims :exec
 -- Apply the first claims once. Later claims must be as recent as the kept
@@ -76,13 +45,6 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_i
     AND ROW(c.contact_email, c.contact_display_name, c.contact_user_name) IS DISTINCT FROM ROW(
       COALESCE(sqlc.narg(email)::text, c.contact_email), COALESCE(sqlc.narg(display_name)::text, c.contact_display_name),
       COALESCE(sqlc.narg(user_name)::text, c.contact_user_name))));
-
--- Only read enough to decide an erasure ceiling.
--- name: ProvisionedContactsAtLeast :one
-SELECT count(*)::bigint AS contacts FROM (
- SELECT 1 FROM billing.customers WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND contact_provisioned_at IS NOT NULL
- LIMIT sqlc.arg(required)::bigint
-) AS provisioned;
 
 -- name: ListEmailSharers :many
 -- The other customers whose email is the customer's, lowercased.

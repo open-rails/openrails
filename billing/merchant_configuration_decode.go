@@ -3,7 +3,10 @@ package billing
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
+	"strings"
 
 	"github.com/open-rails/openrails/internal/configdocument"
 )
@@ -25,6 +28,21 @@ func ParseMerchantConfigurationYAML(raw []byte) (*UpdateMerchantConfigurationPar
 func parseMerchantConfigurationJSON(raw []byte) (*UpdateMerchantConfigurationParams, error) {
 	if err := configdocument.GuardJSON(raw, MaxMerchantConfigurationBytes); err != nil {
 		return nil, err
+	}
+	// An operator's document naming a field it does not take is refused,
+	// naming the field and the one it nearly spells.
+	if _, unknown, err := (configdocument.Walker{Tag: "json"}).StripJSON(raw, reflect.TypeFor[UpdateMerchantConfigurationParams]()); err != nil {
+		return nil, err
+	} else if len(unknown) > 0 {
+		parts := make([]string, 0, len(unknown))
+		for _, field := range unknown {
+			part := fmt.Sprintf("unknown field %q", field.Path)
+			if field.Meant != "" {
+				part += fmt.Sprintf("; did you mean %q?", field.Meant)
+			}
+			parts = append(parts, part)
+		}
+		return nil, errors.New(strings.Join(parts, "; "))
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()

@@ -9,19 +9,12 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
-// findingImportAwaitingReads is reconcile.FindingImportAwaitingReads, closed
-// by the read of an import's last waiting subscription.
-const findingImportAwaitingReads = "import.reads.awaiting"
-
 // StampProviderRead records that a read of its provider settled the
 // subscription at readAt (subscriptions.provider_read_at): an import no
-// longer changes its end. Its import record is read, an unreadable finding
-// resolved, an end a book recorded while the row was live fills what the
+// longer changes its end. Its import record is read, an end a book recorded while the row was live fills what the
 // read's end does not say, and its customer's creation never follows what
 // the read recorded. Call it in the read's transaction, after its decision
 // applied.
@@ -36,23 +29,8 @@ func stampProviderRead(ctx context.Context, q *gen.Queries, merchantID, subscrip
 	if err != nil || len(stamped) == 0 {
 		return err
 	}
-	prior, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{MerchantID: merchantID, ID: subscriptionID, Status: stamped[0].Status})
-	if err != nil {
+	if _, err := q.ReadSubscriptionImportRecords(ctx, gen.ReadSubscriptionImportRecordsParams{MerchantID: merchantID, ID: subscriptionID, Status: stamped[0].Status}); err != nil {
 		return err
-	}
-	for _, r := range prior {
-		switch r.PriorState {
-		case "awaiting_read":
-			awaits, err := q.ImportAwaitsReads(ctx, gen.ImportAwaitsReadsParams{MerchantID: merchantID, ImportID: r.ImportID})
-			if err != nil {
-				return err
-			}
-			if !awaits {
-				if _, err := findings.Resolve(ctx, q, merchantID, findingImportAwaitingReads, nil, "import:"+r.ImportID.String()); err != nil {
-					return err
-				}
-			}
-		}
 	}
 	if err := applyPendingImportEnd(ctx, q, merchantID, subscriptionID); err != nil {
 		return err
@@ -76,12 +54,13 @@ func dateCustomer(ctx context.Context, q *gen.Queries, merchantID, subscriptionI
 
 // applyPendingImportEnd applies what a book recorded of the subscription's
 // end while it was live, now that its provider ended it: the reason where the
-// end states none (models.CancelType.Reasoned), else only the feedback and
-// decision date it lacks. A chargeback keeps its own. The end's own write
-// applies it first (applyBookPendingEnd); this spends it, and settles an end written another way.
+// end states none (models.CancelType.Reasoned), else only a decision date it
+// lacks. A chargeback keeps its own. The end's own write applies it first
+// (applyBookPendingEnd); this spends it, and settles an end written another
+// way.
 func applyPendingImportEnd(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID) error {
 	_, err := subscriptionlog.Write(ctx, q, merchantID, []uuid.UUID{subscriptionID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID, Note: models.ProviderConfirmedNote})
+		return q.ApplyPendingImportEnd(ctx, gen.ApplyPendingImportEndParams{MerchantID: merchantID, ID: subscriptionID})
 	})
 	return err
 }

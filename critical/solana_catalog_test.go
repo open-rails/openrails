@@ -27,7 +27,7 @@ func TestSolanaCatalog(t *testing.T) {
 		}
 		done := make(chan created, 1)
 		go func() {
-			price, err := s.alpha.CreatePrice(context.Background(), billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
+			price, err := invoke[*billing.Price](context.Background(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
 				Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 			done <- created{price, err}
 		}()
@@ -41,7 +41,7 @@ func TestSolanaCatalog(t *testing.T) {
 		// neither a transaction nor the catalog lock is held across it.
 		edited := make(chan error, 1)
 		go func() {
-			_, err := s.alpha.CreateProduct(context.Background(), billing.CreateProductParams{Key: "chain-other", DisplayName: "Chain other"})
+			_, err := invoke[*billing.Product](context.Background(), s.alpha, "CreateProduct", billing.CreateProductParams{Key: "chain-other", DisplayName: "Chain other"})
 			edited <- err
 		}()
 		select {
@@ -59,20 +59,20 @@ func TestSolanaCatalog(t *testing.T) {
 		}
 		require.NoError(t, result.err)
 		require.NotNil(t, result.price.SolanaPlan, "the published plan is bound to the price")
-		product, err := s.alpha.GetProduct(t.Context(), result.price.ProductID)
+		product, err := invoke[*billing.Product](t.Context(), s.alpha, "GetProduct", result.price.ProductID)
 		require.NoError(t, err)
 		require.Equal(t, "chain-inline", product.Key)
-		again, err := s.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
+		again, err := invoke[*billing.Price](t.Context(), s.alpha, "CreatePrice", billing.CreatePriceParams{ProductData: &billing.CreatePriceProduct{Key: "chain-inline", DisplayName: "Chain inline"},
 			Key: "chain-inline-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, SellVia: []catalog.SellVia{catalog.SellViaSolana}, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})
 		require.NoError(t, err)
 		require.Equal(t, result.price.ID, again.ID)
 		require.Equal(t, *result.price.SolanaPlan, *again.SolanaPlan, "a retry binds the same plan")
 	})
 
-	t.Run("OR-J37-S80/a-refused-catalog-application-publishes-no-solana-plan", func(t *testing.T) {
+	t.Run("OR-J37-S88/a-refused-catalog-application-publishes-no-solana-plan", func(t *testing.T) {
 		s := newSolanaWorld(t, true, solanaFixtureOptions{hourly: 1})
 		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
-		require.NoError(t, s.alphaRemote.RevokeProductAccess(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		require.NoError(t, s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
 products:
   chain-held:
@@ -95,14 +95,12 @@ products:
 		s.wire.mu.Lock()
 		before := s.wire.sent
 		s.wire.mu.Unlock()
-		_, err = s.alpha.ApplyCatalog(t.Context(), document)
+		_, err = s.alpha.Catalog().Apply(t.Context(), document)
 		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status, "the hour's budget is spent")
 		s.wire.mu.Lock()
 		after := s.wire.sent
 		s.wire.mu.Unlock()
 		require.Equal(t, before, after, "a refused application sends nothing on chain")
-		products, err := s.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"chain-held"}})
-		require.NoError(t, err)
-		require.Empty(t, products.Items)
+		require.Empty(t, collect(t, s.alpha.Catalog().ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"chain-held"}})))
 	})
 }

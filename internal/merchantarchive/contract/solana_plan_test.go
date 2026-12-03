@@ -21,7 +21,8 @@ func TestSolanaPlanIDIsNotACardNumber(t *testing.T) {
 	}{
 		{"merchant_config_changes", map[string]string{"changes": `{"version": 1, "revision": 1, "fields": {"plans": {"after": {"solana": {"rail": "solana", "plan_id": "` + plan + `", "token": "USDC", ` + owner + `}}}}}`}},
 		{"price_psp_bindings", map[string]string{"plan_id": plan, "configuration": `{"token": "USDC", ` + owner + `}`}},
-		{"collection_attempts", map[string]string{"invoice_id": "01a211d7-a76c-7291-9740-dfd33f683595", "amount": "10000000", "currency": "USD", "rail": "solana",
+		{"provider_intents", map[string]string{"invoice_id": "01a211d7-a76c-7291-9740-dfd33f683595", "amount": "10000000", "currency": "USD", "rail": "solana",
+			"customer_id": "01a211d7-a76c-7291-9740-dfd33f683596", "psp_id": "01a211d7-a76c-7291-9740-dfd33f683597", "intent_type": "solana_pay", "status": "expired",
 			"rail_state": `{"flow": "subscribe", "plan_id": "` + plan + `"}`}},
 	}
 	for _, c := range accepted {
@@ -41,37 +42,6 @@ func TestSolanaPlanIDIsNotACardNumber(t *testing.T) {
 		if ValidateValues(profile(t, c.table), row(t, c.table, c.row)) == nil {
 			t.Errorf("%s accepted %v", c.table, c.row)
 		}
-	}
-}
-
-func TestCatalogApplicationReceiptCompatibility(t *testing.T) {
-	cases := []struct {
-		name    string
-		result  string
-		wantErr bool
-	}{
-		{"compact", `{"catalog_id":"default","replayed":false,"products_changed":2,"prices_changed":3}`, false},
-		{"historical", `{"catalog_id":"default","replayed":false,"products_changed":2,"prices_changed":3,"application_id":"01a211d7-a76c-7291-9740-dfd33f683595","base_revision":0,"applied_revision":1}`, false},
-		{"contradictory application_id", `{"catalog_id":"default","replayed":false,"products_changed":2,"prices_changed":3,"application_id":"01a211d7-a76c-7291-9740-dfd33f683596","base_revision":0,"applied_revision":1}`, true},
-		{"contradictory base_revision", `{"catalog_id":"default","replayed":false,"products_changed":2,"prices_changed":3,"application_id":"01a211d7-a76c-7291-9740-dfd33f683595","base_revision":1,"applied_revision":1}`, true},
-		{"contradictory applied_revision", `{"catalog_id":"default","replayed":false,"products_changed":2,"prices_changed":3,"application_id":"01a211d7-a76c-7291-9740-dfd33f683595","base_revision":0,"applied_revision":2}`, true},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			values := row(t, "catalog_applications", map[string]string{
-				"merchant_id":      "01a211d7-a76c-7291-9740-dfd33f683594",
-				"application_id":   "01a211d7-a76c-7291-9740-dfd33f683595",
-				"schema_version":   "1",
-				"request_sha256":   `\x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`,
-				"base_revision":    "0",
-				"applied_revision": "1",
-				"result":           c.result,
-				"applied_at":       "2026-11-25 00:00:00+00",
-			})
-			if err := ValidateValues(profile(t, "catalog_applications"), values); (err != nil) != c.wantErr {
-				t.Fatalf("ValidateValues() = %v, want error %v", err, c.wantErr)
-			}
-		})
 	}
 }
 
@@ -105,7 +75,7 @@ func TestNMISalePhoneExemption(t *testing.T) {
 		valid   bool
 	}{
 		{`{"phone":"+4915112345678"}`, true},
-		{`{"phone":"+378282246310005"}`, true},
+		{`{"phone":"+378282246310005"}`, false},
 		{`{"phone":"+4111111111111111"}`, false},
 		{`{"phone":"+3782 822463 10005"}`, false},
 		{`{"phone":"sk_live_example"}`, false},

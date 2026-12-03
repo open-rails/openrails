@@ -32,8 +32,9 @@ func (q *Queries) DeleteStoredCardCheck(ctx context.Context, arg DeleteStoredCar
 
 const listExpiringCardMerchants = `-- name: ListExpiringCardMerchants :many
 SELECT DISTINCT s.merchant_id FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
- AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+ AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
 WHERE s.status = 'active' AND s.deleted_at IS NULL
   AND s.current_period_ends_at > $1::timestamptz AND s.current_period_ends_at <= $2::timestamptz
   AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
@@ -79,8 +80,9 @@ func (q *Queries) ListExpiringCardMerchants(ctx context.Context, arg ListExpirin
 
 const listExpiringCardRenewals = `-- name: ListExpiringCardRenewals :many
 SELECT s.id FROM billing.subscriptions s
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 JOIN billing.payment_methods pm ON pm.merchant_id = s.merchant_id
- AND pm.id = billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy)
+ AND pm.id = COALESCE(s.payment_method_id, cu.default_payment_method_id)
 WHERE s.merchant_id = $1::uuid AND s.status = 'active' AND s.deleted_at IS NULL
   AND s.current_period_ends_at > $2::timestamptz AND s.current_period_ends_at <= $3::timestamptz
   AND pm.status = 'active' AND pm.card_exp_year IS NOT NULL AND pm.card_exp_month IS NOT NULL
@@ -216,6 +218,63 @@ func (q *Queries) ListPlannedStoredCardChecks(ctx context.Context, arg ListPlann
 	return items, nil
 }
 
+const markVaultStoredCardChecks = `-- name: MarkVaultStoredCardChecks :many
+INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
+SELECT pm.merchant_id, pm.id, $1::timestamptz
+FROM billing.custodians v
+JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
+WHERE v.merchant_id = $2::uuid AND v.key = $3::text
+  AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
+  AND pm.id > $4::uuid
+  AND EXISTS (SELECT 1 FROM billing.subscriptions s
+      LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
+      WHERE s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+        AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
+        AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
+        AND s.current_period_ends_at IS NOT NULL)
+ORDER BY pm.id
+LIMIT $5::int
+ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = LEAST(stored_card_checks.due_at, EXCLUDED.due_at)
+RETURNING payment_method_id
+`
+
+type MarkVaultStoredCardChecksParams struct {
+	DueAt                time.Time
+	MerchantID           uuid.UUID
+	CustodianKey         string
+	AfterPaymentMethodID uuid.UUID
+	RowLimit             int32
+}
+
+// A vault's card settings changed: a page, after the cursor, of its active
+// cards a live subscription renews on, each due for a look by due_at, when
+// every replica serves the change.
+func (q *Queries) MarkVaultStoredCardChecks(ctx context.Context, arg MarkVaultStoredCardChecksParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, markVaultStoredCardChecks,
+		arg.DueAt,
+		arg.MerchantID,
+		arg.CustodianKey,
+		arg.AfterPaymentMethodID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var payment_method_id uuid.UUID
+		if err := rows.Scan(&payment_method_id); err != nil {
+			return nil, err
+		}
+		items = append(items, payment_method_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const planStoredCardCheck = `-- name: PlanStoredCardCheck :execrows
 UPDATE billing.stored_card_checks SET due_at = $1::timestamptz
 WHERE merchant_id = $2 AND payment_method_id = $3
@@ -233,42 +292,6 @@ func (q *Queries) PlanStoredCardCheck(ctx context.Context, arg PlanStoredCardChe
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const resolveStoredCardVaultHold = `-- name: ResolveStoredCardVaultHold :many
-UPDATE billing.operator_findings
-SET resolution = 'enforced', resolved_at = now(), updated_at = now()
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id IS NULL AND cause_key = $3::text
-  AND resolved_at IS NULL
-RETURNING id
-`
-
-type ResolveStoredCardVaultHoldParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
-}
-
-// The vault answered again: its refused-key finding is over.
-func (q *Queries) ResolveStoredCardVaultHold(ctx context.Context, arg ResolveStoredCardVaultHoldParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolveStoredCardVaultHold, arg.MerchantID, arg.FindingType, arg.SubjectKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const stampAccountUpdaterChecked = `-- name: StampAccountUpdaterChecked :execrows
@@ -298,8 +321,9 @@ const storedCardNextRenewal = `-- name: StoredCardNextRenewal :many
 SELECT s.current_period_ends_at::timestamptz AS renews_at
 FROM billing.payment_methods pm
 JOIN billing.subscriptions s ON s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
+LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
 WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid
-  AND billing.subscription_payment_method_id(s.merchant_id, s.customer_id, s.payment_method_id, s.price_id, s.rail, s.collection_policy) = pm.id
+  AND COALESCE(s.payment_method_id, cu.default_payment_method_id) = pm.id
   AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
   AND s.current_period_ends_at IS NOT NULL
 ORDER BY s.current_period_ends_at
@@ -331,27 +355,4 @@ func (q *Queries) StoredCardNextRenewal(ctx context.Context, arg StoredCardNextR
 		return nil, err
 	}
 	return items, nil
-}
-
-const storedCardVaultHeld = `-- name: StoredCardVaultHeld :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings
-    WHERE merchant_id = $1::uuid AND finding_type = $2::text
-      AND psp_id IS NULL AND cause_key = $3::text
-      AND resolved_at IS NULL
-)::bool
-`
-
-type StoredCardVaultHeldParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
-}
-
-// Whether an open finding holds a vault's checks (its key was refused).
-func (q *Queries) StoredCardVaultHeld(ctx context.Context, arg StoredCardVaultHeldParams) (bool, error) {
-	row := q.db.QueryRow(ctx, storedCardVaultHeld, arg.MerchantID, arg.FindingType, arg.SubjectKey)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }

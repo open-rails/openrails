@@ -51,11 +51,12 @@ func newStandaloneWorld(t *testing.T, configure ...func(map[string]any)) *standa
 	require.NotEmpty(t, dsn)
 	pool, err := pgxpool.New(t.Context(), dsn)
 	require.NoError(t, err)
-	schema := "critical_srv_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	// Short enough for its River schemas, the schema plus _river and _auth.
+	schema := "critical_srv_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		for _, name := range []string{schema + "_auth", schema} {
+		for _, name := range []string{schema + "_auth", schema + "_river", schema} {
 			_, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{name}.Sanitize()+" CASCADE")
 			require.NoError(t, err)
 		}

@@ -235,7 +235,7 @@ func (x *execution) cancelSchedule(ctx context.Context, subID uuid.UUID) (map[st
 		if sub.Status.Live() {
 			return nil, superseded{"subscription_moved: the subscription is live again"}
 		}
-		reason := "approved proposal " + billing.FindingID(x.finding.ID).String()
+		reason := "approved proposal " + billing.IncidentID(x.finding.ID).String()
 		if err := intents.NewProviderCancelScheduler(x.d, intents.OriginAdmin, reason).ScheduleProviderCancel(ctx, sub, x.now); err != nil {
 			return nil, err
 		}
@@ -294,10 +294,7 @@ func (x *execution) correct(ctx context.Context, c *reconcile.CorrectSubscriptio
 		}
 		if c.PriceID != nil && *c.PriceID != sub.PriceID {
 			// A change scheduled since the pull is its renewal's or a person's.
-			if pending, err := subscriptions.PendingChange(ctx, x.d, sub.ID); err != nil || pending != nil {
-				if err != nil {
-					return nil, err
-				}
+			if sub.Pending != nil {
 				return nil, superseded{"scheduled_change_pending"}
 			}
 			row, err := x.q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: x.mid, ID: *c.PriceID})

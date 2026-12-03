@@ -12,14 +12,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
 // TrustLevel reads the stored tier and its source for admission.
-func (s *MoneyService) TrustLevel(ctx context.Context, customer identity.CustomerID, currency string) (billing.EffectiveTrustLevel, error) {
+func (s *MoneyService) TrustLevel(ctx context.Context, customer billing.CustomerID, currency string) (billing.EffectiveTrustLevel, error) {
 	cur := normalizeCurrency(currency)
 	// A merchant's own unit is never paid in nor given a level.
 	if IsMerchantUnit(cur) || RequireBillingCurrency(cur) != nil {

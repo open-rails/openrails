@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/usagedelivery"
@@ -50,7 +49,7 @@ func failedUsagePeriods(windows []FailedUsageWindow, now time.Time) ([]failedUsa
 
 // FailedUsageCutoffReached reports whether a delegated invoker's failed usage
 // has reached any of its cutoff windows, and which.
-func (s *MoneyService) FailedUsageCutoffReached(ctx context.Context, customer identity.CustomerID, invoker, currency string, windows []FailedUsageWindow) (bool, string, error) {
+func (s *MoneyService) FailedUsageCutoffReached(ctx context.Context, customer billing.CustomerID, invoker, currency string, windows []FailedUsageWindow) (bool, string, error) {
 	if s == nil || s.db == nil {
 		return false, "", fmt.Errorf("money service not initialized")
 	}

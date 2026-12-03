@@ -814,7 +814,7 @@ func pspFields(scope PSPScope) billing.PSPFields {
 		Custodian: scope.Custodian, TokenizationKey: text("tokenization_key"), TokenizationURL: text("tokenization_url"),
 		CardEntry: text("card_entry"), PublishableKey: text("publishable_key"),
 	}
-	if at, err := time.Parse(time.RFC3339, text(WebhookOverlapExpiresKey)); err == nil {
+	if at := overlapUntil(scope.Settings); !at.IsZero() {
 		out.WebhookOverlapExpiresAt = &at
 	}
 	return out
@@ -842,13 +842,13 @@ func pspValidationCredentialsConfigured(rail string, configured map[string]struc
 	return true
 }
 
-// supportedRail is registry-backed (#669): the rail takes PSPs.
+// supportedRail is registry-backed: the rail takes PSPs.
 func supportedRail(rail string) bool {
 	return rails.SupportsPSPs(models.Rail(rail))
 }
 
 // pspCredentialKeys returns the MERCHANT-visible credential slots
-// (registry-backed, #669). Operator-only secrets (solana private_key) are
+// (registry-backed). Operator-only secrets (solana private_key) are
 // deliberately absent from the merchant credential view.
 func pspCredentialKeys(rail string) []string {
 	return rails.MerchantCredentialKeyNames(models.Rail(rail))

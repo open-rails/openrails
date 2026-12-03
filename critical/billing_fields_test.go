@@ -33,12 +33,12 @@ func newBillingShop(t *testing.T, fields *billing.BillingFieldSettings) *billing
 			setCfgMerchant(&w.cfg, "alpha", merchant)
 		}
 	})
-	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "billed-pass", DisplayName: "Billed pass"})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "billed-pass", DisplayName: "Billed pass"})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
 	return &billingShop{authorityWorld: a, nmi: journal, psp: psps.Items[0].ID, price: price.ID}
 }
@@ -119,10 +119,10 @@ func TestBillingFields(t *testing.T) {
 		status, raw = s.buy(t, billedTo("US", ""), "us-without-zip")
 		requireBillingRefusal(t, status, raw, "payment.billing_details.address.postal_code")
 		customer := billing.CustomerID(uuid.MustParse(s.alice.ID))
-		sessions, err := s.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), s.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, sessions.Items, "a refused one-call buy makes no session")
-		invoices, err := s.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), s.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items, "a refused one-call buy makes no invoice")
 

@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // AdminChangeSubscription schedules price or seat changes at the next renewal.
@@ -90,11 +89,11 @@ func adminChangeRequest(
 // adminChangeCustomer reads the subscription a staff change names and the
 // customer it changes for, with the customer's email from the directory.
 func adminChangeCustomer(r *httprequest.Request, subscriptionID uuid.UUID) (*payment.CustomerIdentity, *models.Subscription, bool) {
-	if r.State.PurchaseService == nil || r.State.SubscriptionService == nil {
+	if r.State.PurchaseService == nil || r.State.SubscriptionRepo == nil {
 		r.ErrorCode(billing.CodeInternalError, "subscription service unavailable")
 		return nil, nil, false
 	}
-	subscription, err := r.State.SubscriptionService.GetByID(r.Request.Context(), subscriptionID)
+	subscription, err := r.State.SubscriptionRepo.GetByID(r.Request.Context(), subscriptionID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			r.ErrorCode(billing.CodeResourceNotFound, "subscription not found")
@@ -148,21 +147,14 @@ func AdminSubscriptionChangeOptions(r *httprequest.Request) {
 // adminTierChangeAdmissible applies the operator-route guards to a new tier
 // change; a replay never reaches them.
 func adminTierChangeAdmissible(r *httprequest.Request, subscription *models.Subscription) bool {
-	subscriptionID := subscription.ID
 	if subscription.Status != models.StatusActive && subscription.Status != models.StatusPastDue {
 		r.ErrorCode(billing.CodeResourceConflict, "only active or past-due subscriptions can change")
 		return false
 	}
-	pending, err := subscriptions.PendingChange(r.Request.Context(), r.State.SubscriptionService.Database(), subscriptionID)
-	if err != nil {
-		r.Log.ErrorContext(r.Request.Context(), "admin subscription change: check the scheduled change", logx.Err(err), "subscription_id", subscriptionID)
-		r.ErrorCode(billing.CodeInternalError, "failed to check the scheduled change")
-		return false
-	}
 	// An engine subscription's service answers its own schedule: the same
 	// downgrade replays, another is a typed refusal, an upgrade replaces it.
-	if pending != nil && subscription.CollectionPolicy != models.CollectionPolicyEngine {
-		r.APIError(api.NewAPIError(http.StatusConflict, api.ErrorTypeInvalidRequest, billing.CodeSubscriptionChangeAlreadyScheduled, "subscription already has a change scheduled"))
+	if subscription.Pending != nil && subscription.CollectionPolicy != models.CollectionPolicyEngine {
+		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodeSubscriptionChangeAlreadyScheduled, "subscription already has a change scheduled"))
 		return false
 	}
 	// CCBill changes on its own hosted page and Solana in the customer's

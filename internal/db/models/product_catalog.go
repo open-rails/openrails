@@ -84,13 +84,6 @@ type Price struct {
 	// prices use BillingIntervalMonths instead; both nil means one-time.
 	BillingIntervalHours *int `json:"billing_interval_hours"`
 
-	// Trial pricing (#622): an optional FIRST phase that differs from the recurring
-	// terms above. TrialUnitAmount = first-phase price (0 = free trial),
-	// TrialDurationHours = first-phase length in hours. Both nil = a flat price.
-	// Only valid with a recurring billing interval.
-	TrialUnitAmount    *int64 `json:"trial_unit_amount,omitempty"`
-	TrialDurationHours *int   `json:"trial_duration_hours,omitempty"`
-
 	// ProviderOwned: a provider owns and runs the price; its one PSPLinks
 	// entry is the provider object whose terms the row caches. Ours otherwise.
 	ProviderOwned         bool              `json:"provider_owned"`
@@ -98,9 +91,9 @@ type Price struct {
 	ProviderSnapshot      map[string]string `json:"provider_snapshot,omitempty"`
 	BillingIntervalMonths *int              `json:"billing_interval_months,omitempty"`
 	ProviderAccessDefault bool              `json:"provider_access_default"`
-	// ProviderRetired: the provider's catalog, as last observed, no longer
-	// sells the bound object (LoadPricePSPBindings). Not for sale; it still
-	// resolves and bills.
+	// ProviderRetired: the last read of the provider saw the bound object no
+	// longer sold (LoadPricePSPBindings). Not for sale; it still resolves and
+	// bills.
 	ProviderRetired bool `json:"-"`
 	// SellVia are the methods one of ours sells through; nil is every method
 	// the merchant has.
@@ -233,8 +226,8 @@ const (
 	RailKeyPlanID                  = "plan_id"
 	RailKeyProvider                = "provider"
 	RailKeyCCBillFlexID            = "flex_id"
-	// RailKeyCCBillRecurringBillingOption is CCBill's price/product/plan identity
-	// (#601) — the "Recurring Billing Option" id (a zero-padded numeric, e.g.
+	// RailKeyCCBillRecurringBillingOption is CCBill's price/product/plan identity —
+	// the "Recurring Billing Option" id (a zero-padded numeric, e.g.
 	// "0000042836"). It is DISTINCT from the FlexForm (flex_id, the hosted
 	// purchase-flow page): legacy/archived tiers carry an RBO with no
 	// FlexForm, and reconciliation keys on the RBO.
@@ -299,7 +292,7 @@ func (p *Price) GetCCBillFlexID() (flexID string, ok bool) {
 }
 
 // GetCCBillRecurringBillingOption returns the CCBill Recurring Billing Option id
-// (the price/product/plan identity, #601), independent of the FlexForm.
+// (the price/product/plan identity), independent of the FlexForm.
 func (p *Price) GetCCBillRecurringBillingOption() (rboID string, ok bool) {
 	config := p.PSPLinkForRail(RailCCBill)
 	if config == nil {
@@ -313,18 +306,6 @@ func (p *Price) GetCCBillRecurringBillingOption() (rboID string, ok bool) {
 func (p *Price) GetSolanaConfig() (ok bool) {
 	// Solana rail just needs to be present in the map to be enabled
 	return p.HasRail(RailSolana)
-}
-
-// HasTrial reports whether this price has a trial first phase (#622).
-func (p *Price) HasTrial() bool { return p.TrialUnitAmount != nil && p.TrialDurationHours != nil }
-
-// GetTrial returns the trial first phase (unit amount + length in HOURS) and
-// whether one is set. A unit amount of 0 is a free trial.
-func (p *Price) GetTrial() (trialUnitAmount int64, trialDurationHours int, ok bool) {
-	if !p.HasTrial() {
-		return 0, 0, false
-	}
-	return *p.TrialUnitAmount, *p.TrialDurationHours, true
 }
 
 // GetStripeConfig returns Stripe price ID
@@ -435,8 +416,7 @@ func (p *Price) View() billing.Price {
 		return out
 	}
 	out.FixedPriceTerms = &billing.FixedPriceTerms{UnitAmount: p.Amount, AccessDurationHours: p.AccessDurationHours, BillingIntervalHours: p.BillingIntervalHours,
-		BillingIntervalMonths: p.BillingIntervalMonths, TrialUnitAmount: p.TrialUnitAmount, TrialDurationHours: p.TrialDurationHours,
-		CustomerAmount: p.CustomerAmount, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
+		BillingIntervalMonths: p.BillingIntervalMonths, CustomerAmount: p.CustomerAmount, Quantity: p.Quantity, SellVia: slices.Clone(p.SellVia)}
 	// Earlier versions keep their original provider object when the binding moves.
 	if p.ProviderOwned {
 		provider := &billing.PriceProvider{AccessDurationDefault: p.ProviderAccessDefault, IDs: map[string]string{}, Retired: p.ProviderRetired, SyncStatus: billing.SyncStatusUnknown, Drift: []billing.DriftField{}}

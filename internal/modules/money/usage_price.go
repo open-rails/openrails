@@ -12,28 +12,31 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// A period's usage is priced from its total: each meter cell is priced card
-// by card, in the order the cards' prints were first written, each card
-// pricing its own quantity on top of the earlier cards' (R_p(Q_<p + q_p) -
-// R_p(Q_<p)); a dynamic card charges what was stated. Within one card the
-// order usage arrived in changes nothing, so late usage and concurrent gates
-// price exactly and per-unit rounding happens once per total. A posting takes
-// the price less what the period's earlier usage receipts took.
+// A period's usage is priced from its total: each meter cell is priced price
+// version by version, in version order, each version pricing its own
+// quantity on top of the earlier versions' (R_v(Q_<v + q_v) - R_v(Q_<v)), so a
+// change mid-period bills each side at its own price and never grants an
+// allowance or tier twice; a dynamic price charges what was stated. Within one
+// version the order usage arrived in changes nothing, so late usage and
+// concurrent gates price exactly and per-unit rounding happens once per
+// total. A posting bills the price less what the period's earlier postings
+// billed.
 
-// printCard is a card print's terms and when it was first written.
-type printCard struct {
+// versionCard is a price version's terms and when it was made.
+type versionCard struct {
 	card  ratingCard
 	order time.Time
 }
 
-// usagePrints are the merchant's card prints, by print.
-type usagePrints map[string]printCard
+// priceVersions are the price versions usage was priced under, by price row.
+type priceVersions map[uuid.UUID]versionCard
 
 // CardsInForce are the rate cards in force for an event type in a currency,
 // as a gate's view prices with them; nil when none prices it.
@@ -73,48 +76,57 @@ func (s *MoneyService) Unpriced(ctx context.Context, q *gen.Queries, eventType s
 	return len(rows) == 0, err
 }
 
-// loadPrints reads the cards of prints; a print not yet committed is absent.
-func loadPrints(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, prints []string) (usagePrints, error) {
-	out := usagePrints{}
-	slices.Sort(prints)
-	prints = slices.Compact(prints)
-	if len(prints) == 0 {
+// loadVersions reads the terms of price versions.
+func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) (priceVersions, error) {
+	out := priceVersions{}
+	slices.SortFunc(ids, compareUUID)
+	ids = slices.Compact(ids)
+	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListUsageCardPrints(ctx, gen.ListUsageCardPrintsParams{MerchantID: merchantID, Prints: prints})
+	rows, err := q.ListUsagePriceVersions(ctx, gen.ListUsagePriceVersionsParams{MerchantID: merchantID, Ids: ids})
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
-		var card ratingCard
-		if err := json.Unmarshal(r.Card, &card); err != nil {
-			return nil, fmt.Errorf("decode card print %s: %w", r.Print, err)
+		var terms catalog.MeteredTerms
+		if err := json.Unmarshal(r.MeteredTerms, &terms); err != nil {
+			return nil, fmt.Errorf("price %s terms: %w", r.PublicID, err)
 		}
-		out[r.Print] = printCard{card: card, order: r.CreatedAt}
+		card := ratingCard{Version: r.ID, PriceID: billing.PriceID(r.PublicID), MeterKey: r.MeterKey, Included: terms.Included, Price: terms.Pricing}
+		if r.Currency != nil {
+			card.Currency = catalog.Currency(*r.Currency)
+		}
+		out[r.ID] = versionCard{card: card, order: r.CreatedAt}
 	}
 	return out, nil
 }
 
-// printQuantity is one print's quantity of a meter cell.
-type printQuantity struct {
-	print            string
+// versionQuantity is one price version's quantity of a meter cell.
+type versionQuantity struct {
+	version          uuid.UUID
 	quantity, stated int64
-	requests         int64
 }
 
-// cellPrice prices a period's quantities of one meter cell, by print, in
-// place: qs is sorted into print order and the amounts are aligned with it.
-// A print with no card is an error.
-func (p usagePrints) cellPrice(cell string, qs []printQuantity) ([]int64, error) {
-	slices.SortFunc(qs, func(a, b printQuantity) int {
-		return cmp.Or(p[a.print].order.Compare(p[b.print].order), strings.Compare(a.print, b.print))
+// dynamic reports a version priced by its stated amounts.
+func (p priceVersions) dynamic(version uuid.UUID) bool {
+	pc, ok := p[version]
+	return ok && pc.card.Price.Model == catalog.ModelDynamic
+}
+
+// cellPrice prices a period's quantities of one meter cell, by version, in
+// place: qs is sorted into version order and the amounts are aligned with it.
+// A version not loaded is an error.
+func (p priceVersions) cellPrice(cell string, qs []versionQuantity) ([]int64, error) {
+	slices.SortFunc(qs, func(a, b versionQuantity) int {
+		return cmp.Or(p[a.version].order.Compare(p[b.version].order), compareUUID(a.version, b.version))
 	})
 	out := make([]int64, len(qs))
 	var before int64
 	for i, q := range qs {
-		pc, ok := p[q.print]
+		pc, ok := p[q.version]
 		if !ok {
-			return nil, fmt.Errorf("usage card print %s is not recorded", q.print)
+			return nil, fmt.Errorf("price version %s is not metered", q.version)
 		}
 		if before > maxQuantity-q.quantity || q.quantity < 0 {
 			return nil, fmt.Errorf("meter %q: period quantity out of range", pc.card.MeterKey)
@@ -139,29 +151,34 @@ type cellKey struct {
 	meter, cell string
 }
 
-// lineKey names a meter cell under one print.
+// lineKey names a meter cell under one price version.
 type lineKey struct {
-	meter, cell, print string
+	meter, cell string
+	version     uuid.UUID
 }
 
-// periodLines are each period's priced lines, by meter cell and print.
-type periodLines map[time.Time]map[lineKey]*PostingLine
+func compareLineKeys(a, b lineKey) int {
+	return cmp.Or(strings.Compare(a.meter, b.meter), strings.Compare(a.cell, b.cell), compareUUID(a.version, b.version))
+}
+
+// periodLines are each period's priced lines, by meter cell and version.
+type periodLines map[time.Time]map[lineKey]*postingLine
 
 // periodQuantity is a customer's settled usage of one meter cell under one
-// card print in a pricing period.
+// price version in a pricing period.
 type periodQuantity struct {
-	period                     time.Time
-	meter, cell, print         string
-	quantity, stated, requests int64
+	period           time.Time
+	key              lineKey
+	quantity, stated int64
 }
 
 // priceQuantities prices a customer's period quantities: the price of each
 // period's total, line by line.
-func (p usagePrints) priceQuantities(rows []periodQuantity) (periodLines, error) {
-	cells := map[cellKey][]printQuantity{}
+func (p priceVersions) priceQuantities(rows []periodQuantity) (periodLines, error) {
+	cells := map[cellKey][]versionQuantity{}
 	for _, r := range rows {
-		k := cellKey{r.period, r.meter, r.cell}
-		cells[k] = append(cells[k], printQuantity{print: r.print, quantity: r.quantity, stated: r.stated, requests: r.requests})
+		k := cellKey{r.period, r.key.meter, r.key.cell}
+		cells[k] = append(cells[k], versionQuantity{version: r.key.version, quantity: r.quantity, stated: r.stated})
 	}
 	out := periodLines{}
 	for k, qs := range cells {
@@ -171,36 +188,22 @@ func (p usagePrints) priceQuantities(rows []periodQuantity) (periodLines, error)
 		}
 		lines := out[k.period]
 		if lines == nil {
-			lines = map[lineKey]*PostingLine{}
+			lines = map[lineKey]*postingLine{}
 			out[k.period] = lines
 		}
 		for i, q := range qs {
-			lines[lineKey{k.meter, k.cell, q.print}] = &PostingLine{MeterKey: k.meter, Cell: k.cell, Print: q.print,
-				Requests: q.requests, Quantity: q.quantity, Stated: q.stated, Amount: amounts[i]}
+			key := lineKey{k.meter, k.cell, q.version}
+			lines[key] = &postingLine{key: key, Quantity: q.quantity, Stated: q.stated, Amount: amounts[i]}
 		}
 	}
 	return out, nil
 }
 
-// PostingLine is what a posting added for one meter cell under one card
-// print: usage's requests, quantity and stated amounts, and its price.
-type PostingLine struct {
-	MeterKey string `json:"meter_key"`
-	Cell     string `json:"cell"`
-	Print    string `json:"print"`
-	Requests int64  `json:"requests"`
-	Quantity int64  `json:"quantity"`
-	Stated   int64  `json:"stated"`
-	Amount   int64  `json:"amount"`
-}
-
-func decodePostingLines(raw []byte) ([]PostingLine, error) {
-	var lines []PostingLine
-	if len(raw) == 0 {
-		return lines, nil
-	}
-	if err := json.Unmarshal(raw, &lines); err != nil {
-		return nil, fmt.Errorf("decode posting lines: %w", err)
-	}
-	return lines, nil
+// postingLine is what a posting added for one meter cell under one price
+// version: usage's quantity and stated amounts, and its price.
+type postingLine struct {
+	key      lineKey
+	Quantity int64
+	Stated   int64
+	Amount   int64
 }

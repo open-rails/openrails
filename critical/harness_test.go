@@ -13,21 +13,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/merchantbootstrap"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,11 +37,10 @@ import (
 type world struct {
 	pool   *pgxpool.Pool
 	schema string
-	clock  *clockwork.FakeClock
+	clock  *businessClock
 	engine *openrails.Engine
 	alpha  *openrails.Client
 	beta   *openrails.Client
-	local  *openrails.LocalClient
 	cfg    openrails.Config
 	deps   openrails.Deps
 	// posture is the declared merchants' write posture once the engine is
@@ -91,10 +91,15 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	pc, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
 	pc.MaxConns = 16
+	// Instants a scenario reads back compare in UTC, as the engine's do.
+	pc.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
+		return nil
+	}
 	pool, err := pgxpool.NewWithConfig(t.Context(), pc)
 	require.NoError(t, err)
 	require.NoError(t, pool.Ping(t.Context()))
-	w := &world{pool: pool, schema: criticalSchema(), clock: clockwork.NewFakeClockAt(time.Now().UTC()), posture: "readonly"}
+	w := &world{pool: pool, schema: criticalSchema(), clock: newBusinessClock(t), posture: "readonly"}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -126,8 +131,6 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	w.beta, err = declaredMerchant(w.engine, "beta")
 	require.NoError(t, err)
-	w.local, err = w.engine.LocalMerchant(w.alpha.MerchantID())
-	require.NoError(t, err)
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
 		// the world's posture.
@@ -135,15 +138,6 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 			setControl(t, w, "rebills_held", false, id)
 		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
-	}
-	// A mailbox reading what was sent first sends the alerts due, as the
-	// sweep does after its digest window.
-	if mailbox, ok := w.deps.Email.(interface{ sweepWith(func()) }); ok {
-		database, err := producerDB(w.pool, w.schema)
-		require.NoError(t, err)
-		mailbox.sweepWith(func() {
-			_ = riverjobs.SweepFindingAlerts(context.Background(), database, time.Nanosecond, w.clock.Now())
-		})
 	}
 	return w
 }
@@ -188,16 +182,16 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 	}
-	var lifted []blocks.Cause
+	var lifted []string
 	switch {
 	case column == "writes" && value == "limited":
-		lifted = []blocks.Cause{blocks.MerchantReadonly}
+		lifted = []string{incidents.ControlReadonly}
 	case column == "writes" && value == "full":
-		lifted = []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited}
+		lifted = []string{incidents.ControlReadonly, incidents.ControlLimited}
 	case column == "rebills_held" && value == false:
-		lifted = []blocks.Cause{blocks.MerchantRebills}
+		lifted = []string{incidents.ControlRebills}
 	case column == "destructive_armed" && value == true:
-		lifted = []blocks.Cause{blocks.MerchantDestructive}
+		lifted = []string{incidents.ControlDisarmed}
 	default:
 		return
 	}
@@ -205,9 +199,16 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 	require.NoError(t, err)
 	for _, id := range merchants {
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), id), func(ctx context.Context, tx pgx.Tx) error {
-			for _, cause := range lifted {
-				if _, err := blocks.Release(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), cause, w.clock.Now()); err != nil {
+			q := database.NewWithPgxTx(tx).Gen(ctx)
+			for _, control := range lifted {
+				if _, err := incidents.Resolve(ctx, q, id.UUID(), incidents.HoldControls, nil, control); err != nil {
 					return err
+				}
+				// Notices wait on readonly writes with no incident of their own.
+				if control == incidents.ControlReadonly {
+					if err := controls.WakeNotices(ctx, q, id.UUID()); err != nil {
+						return err
+					}
 				}
 			}
 			return nil
@@ -332,11 +333,28 @@ func setCfgMerchant(cfg *openrails.Config, slug string, m billing.MerchantDeclar
 	cfg.Merchants = append(cfg.Merchants, m)
 }
 
+// redeclare edits the host's declaration of slug and provisions it as the
+// engine's next start would: a declaration read from a file is the
+// configuration, and no route edits it. The load records the change and
+// queues its follow-up.
+func redeclare(t *testing.T, w *world, slug string, change func(*billing.MerchantDeclaration)) {
+	t.Helper()
+	m := cfgMerchant(w.cfg, slug)
+	change(&m)
+	setCfgMerchant(&w.cfg, slug, m)
+	graph := embedded.Graph(w.engine)
+	_, refused, err := merchantbootstrap.ProvisionMerchant(t.Context(), merchantbootstrap.ProvisionMerchantParams{
+		Config: graph.Config, Database: graph.Runtime.DB, Merchants: graph.Runtime.Merchants, Slug: slug, Merchant: m.MerchantDocument,
+	})
+	require.NoError(t, err)
+	require.Empty(t, refused, "the declaration serves whole")
+}
+
 // balance asserts a customer's USD balance: what it may spend, its usage
 // not yet posted (at provisional prices) and the ledger's balance.
 func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()
-	b, err := client.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency("USD"), b.Currency)

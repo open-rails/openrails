@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -43,14 +42,14 @@ func readCardRecord(t *testing.T, a *authorityWorld, id billing.PaymentMethodID)
 	return r
 }
 
-// cardChanges are the card changes a subscription's history records.
-func cardChanges(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.SubscriptionHistoryChange {
+// subscriptionChanges are the changes a subscription's history records.
+func subscriptionChanges(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.SubscriptionHistoryChange {
 	t.Helper()
-	history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub, billing.PageRequest{Limit: 100})
+	history, err := invoke[*billing.SubscriptionHistory](t.Context(), a.alpha, "GetSubscriptionHistory", sub, billing.PageRequest{Limit: 100})
 	require.NoError(t, err)
 	var out []billing.SubscriptionHistoryChange
 	for _, e := range history.Events.Items {
-		if e.Change != nil && e.Change.Kind == "card_version" {
+		if e.Change != nil {
 			out = append(out, *e.Change)
 		}
 	}
@@ -61,7 +60,7 @@ func cardChanges(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []
 // least n have completed.
 func awaitCardUpdates(t *testing.T, fleet *river.Client[pgx.Tx], n int) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		open, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.nmi_card_update").
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
 		require.NoError(t, err)
@@ -76,16 +75,16 @@ func startCardFleet(t *testing.T, a *authorityWorld) *river.Client[pgx.Tx] {
 	t.Helper()
 	fleet := hostFleet(t, a.world)
 	fleet.PeriodicJobs().Clear()
-	require.NoError(t, a.engine.Start(t.Context(), openrails.WithRiverClient(fleet)))
+	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, fleet.Start(t.Context()))
 	return fleet
 }
 
 // nmiAdvisoryPull runs alpha's NMI provider pull from since in advisory mode:
-// it records findings and their proposals and writes nothing else.
+// it raises incidents and their proposals and writes nothing else.
 func nmiAdvisoryPull(t *testing.T, a *authorityWorld, since time.Time) {
 	t.Helper()
-	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	psp := psps.Items[0]
@@ -114,7 +113,7 @@ func TestCardChanges(t *testing.T) {
 		require.NotNil(t, sub.PaymentMethodID)
 		fleet := startCardFleet(t, a)
 		before := readCardRecord(t, a, *sub.PaymentMethodID)
-		changes := len(cardChanges(t, a, sub.ID))
+		changes := len(subscriptionChanges(t, a, sub.ID))
 
 		vault := p.core.Vault(p.core.Schedule(*sub.RailSubscriptionID).Vault)
 		reissue := nmimock.ACUCard{Vault: vault.ID, BillingID: vault.BillingID, Last4: "1881", Exp: "0931"}
@@ -126,19 +125,17 @@ func TestCardChanges(t *testing.T) {
 		require.EqualValues(t, 2031, *after.ExpYear)
 		require.Equal(t, before.Version+1, after.Version, "the change is one version")
 		require.NotNil(t, after.ChangedAt)
-		require.Equal(t, after.UpdatedAt, *after.ChangedAt, "the row records when the card changed")
+		sameInstant(t, after.UpdatedAt, *after.ChangedAt, "the row records when the card changed")
 		require.Equal(t, "nmi_acu", *after.Source, "and who reported it")
-		recorded := cardChanges(t, a, sub.ID)
-		require.Len(t, recorded, changes+1, "the subscription the card pays records the change")
-		require.Equal(t, "updated", recorded[0].Decision)
+		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "the subscription still renews on the same card: its history records nothing")
 
 		// The same notice again, then NMI reporting the same card under a new
 		// one: neither changes anything.
 		deliverACU(t, a, summary)
 		runAccountUpdater(t, a, p, nmimock.ACUUpdated, reissue)
 		awaitCardUpdates(t, fleet, 2)
-		require.Equal(t, after, readCardRecord(t, a, *sub.PaymentMethodID), "a replayed notice changes nothing")
-		require.Len(t, cardChanges(t, a, sub.ID), changes+1, "and records nothing")
+		same(t, after, readCardRecord(t, a, *sub.PaymentMethodID), "a replayed notice changes nothing")
+		require.Len(t, subscriptionChanges(t, a, sub.ID), changes, "and records nothing")
 	})
 
 	t.Run("OR-J12-S87/a-proposal-computed-before-a-card-change-is-superseded-after-it", func(t *testing.T) {
@@ -152,9 +149,9 @@ func TestCardChanges(t *testing.T) {
 		vault := p.core.Schedule(*sub.RailSubscriptionID).Vault
 		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Last4, v.Card.Exp = "1881", "0931" })
 		nmiAdvisoryPull(t, a, sub.CurrentPeriodStartsAt.Add(-time.Hour))
-		proposals, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.payment_method.mismatch"})
+		proposals, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.payment_method.mismatch"})
 		require.NoError(t, err)
-		i := slices.IndexFunc(proposals.Items, func(f billing.Finding) bool {
+		i := slices.IndexFunc(proposals.Items, func(f billing.Incident) bool {
 			return f.Change != nil && f.Change.Kind == billing.ChangeUpdateCard
 		})
 		require.GreaterOrEqual(t, i, 0, "the pull proposes the vault's card")
@@ -170,13 +167,13 @@ func TestCardChanges(t *testing.T) {
 		require.NotNil(t, advised.ContactCardholder)
 		require.Equal(t, "4242", *advised.Last4)
 		require.Equal(t, saved.Version+1, advised.Version)
-		require.Equal(t, saved.ChangedAt, advised.ChangedAt, "an advice is no change to the card")
+		same(t, saved.ChangedAt, advised.ChangedAt, "an advice is no change to the card")
 
-		approved, err := a.alpha.ApproveProposals(t.Context(), "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal.ID}, Notes: "Take the provider's card"})
+		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.IncidentID{proposal.ID}, Notes: "Take the provider's card"})
 		require.NoError(t, err)
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalSuperseded, approved.Data[0].Outcome, "%+v", approved.Data[0])
-		require.Equal(t, advised, readCardRecord(t, a, *sub.PaymentMethodID), "the stale proposal writes nothing")
+		same(t, advised, readCardRecord(t, a, *sub.PaymentMethodID), "the stale proposal writes nothing")
 	})
 
 	t.Run("OR-J12-S88/a-renewal-an-updated-card-recovers-is-attributed-to-the-updated-card", func(t *testing.T) {
@@ -185,7 +182,7 @@ func TestCardChanges(t *testing.T) {
 		sale := p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.DeclineText = "223", "Expired card" })
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		fleet := startCardFleet(t, a)
 		convergeNMISubscription(t, a, fleet, sub)
 		require.Equal(t, billing.DeclineExpiredCard, awaitAttempt(t, a, sub.ID, "rebill").Reason)
@@ -197,12 +194,12 @@ func TestCardChanges(t *testing.T) {
 		subscriptionState(t, a, sub.ID, "past_due")
 		a.clock.Advance(time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		eventually(t, func() bool {
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the retry on the reissued card collects the renewal")
 
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.NotEmpty(t, renewals.Items)
 		require.Equal(t, "declined", renewals.Items[0].FirstOutcome)

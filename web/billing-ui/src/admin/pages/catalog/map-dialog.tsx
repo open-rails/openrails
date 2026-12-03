@@ -25,8 +25,8 @@ import {
 
 export const CATALOG_MANAGE = "merchant:catalog:manage"
 
-// The rails whose catalog OpenRails observes.
-const OBSERVED_RAILS = ["nmi", "stripe"]
+// The rails whose catalog OpenRails reads.
+const CATALOG_RAILS = ["nmi", "stripe"]
 
 // MapButton opens the Map dialog; without catalog manage it is disabled and
 // names the permission it needs.
@@ -68,7 +68,7 @@ export function MapPriceDialog({
   const queryClient = useQueryClient()
   const psps = useQuery(adminQueries.psps())
   const observable = (psps.data?.data ?? []).filter(
-    (p) => !p.archived && OBSERVED_RAILS.includes(p.rail)
+    (p) => !p.archived && CATALOG_RAILS.includes(p.rail)
   )
   const [pspId, setPspId] = React.useState("")
   const psp =
@@ -77,14 +77,12 @@ export function MapPriceDialog({
   const priceRef = fixedRef ?? chosenRef
   const unmapped = useQuery({
     ...importQueries.providerCatalog(
-      { psp: psp?.id ?? "", kind: "price", mapped: false },
+      { psp: psp?.id ?? "", mapped: false },
       500
     ),
     enabled: !fixedRef && Boolean(psp),
   })
-  const observed = useQuery(
-    importQueries.providerPrice(psp?.id ?? "", priceRef)
-  )
+  const listed = useQuery(importQueries.providerPrice(psp?.id ?? "", priceRef))
   const products = useQuery({
     ...adminQueries.allProducts(),
     enabled: !fixedProduct,
@@ -96,7 +94,7 @@ export function MapPriceDialog({
   const [offer, setOffer] = React.useState(false)
   const map = useMutation(importMutations.mapPrice(queryClient))
   const product = fixedProduct ?? products?.find((p) => p.id === productId)
-  const object = priceRef ? observed.data : undefined
+  const object = priceRef ? listed.data : undefined
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className={DIALOG_FORM}>
@@ -116,7 +114,7 @@ export function MapPriceDialog({
           <p className="text-sm text-muted-foreground">
             {psps.isPending
               ? text("Loading…")
-              : text("No PSP here has a catalog OpenRails observes.")}
+              : text("No PSP here has a catalog OpenRails reads.")}
           </p>
         ) : (
           <>
@@ -180,13 +178,15 @@ export function MapPriceDialog({
                   <AdminMessage id="Terms" />
                 </dt>
                 <dd data-testid="map-terms">
-                  {observed.isPending
+                  {listed.isPending
                     ? "…"
                     : object
                       ? termsText(object.terms, psp.rail)
-                      : text(
-                          "Not observed yet: read from the provider when mapped"
-                        )}
+                      : listed.isError
+                        ? text(
+                            "The provider did not answer: its terms are read when mapped"
+                          )
+                        : text("Not listed by the provider: read when mapped")}
                 </dd>
                 {object?.retired && (
                   <>

@@ -174,10 +174,6 @@ export const ja: BillingUiMessageBundle = {
       "オンチェーンでも解約する（ウォレットの署名とネットワーク手数料が必要です）。",
     solanaDescription:
       "ウォレットでオンチェーンの解約に署名します。購入済みのアクセスは維持されます。",
-    reasonLabel: "解約の理由を教えてください",
-    reasonPlaceholder: "ご意見はサービス改善に役立てます。",
-    reasonHint: "{count}/{max}",
-    reasonTooShort: "{min}文字以上入力してください。",
     keep: "継続する",
     confirm: "解約する",
     confirmWallet: "ウォレットで署名",

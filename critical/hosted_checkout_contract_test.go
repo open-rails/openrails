@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -69,7 +70,7 @@ func hostPageRequest(t *testing.T, server *httptest.Server, method, path, token 
 func hostPayInvoice(t *testing.T, a *authorityWorld, key string, embedded bool) (*billing.Invoice, string) {
 	t.Helper()
 	price := hostProduct(t, a.alpha, key)
-	invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}})
+	invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}})
 	require.NoError(t, err)
 	require.NotNil(t, invoice.PayURL)
 	address, err := url.Parse(*invoice.PayURL)
@@ -101,7 +102,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, billing.InvoicePaid, found.Status)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1000, p.effects(t)[0].Amount)
-		canonical, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		canonical, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, found.Payment.PaymentID, canonical.Payment.PaymentID)
 	})
@@ -118,12 +119,12 @@ func TestHostedCheckout(t *testing.T) {
 			status, _, raw := hostPageRequest(t, page, "GET", "/v1/me/invoices/"+trial.id.String(), trial.token, nil)
 			require.Equal(t, 404, status, string(raw))
 		}
-		a.clock.Advance(first.PayURLExpiresAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*first.PayURLExpiresAt)
 		status, _, raw := hostPageRequest(t, page, "GET", "/v1/me/invoices/"+first.ID.String(), secret, nil)
 		require.Equal(t, 410, status, string(raw))
 		require.Contains(t, string(raw), "pay_url_expired")
 		require.Empty(t, p.effects(t))
-		money, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		money, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Empty(t, money.Items)
 	})
@@ -164,11 +165,11 @@ func TestHostedCheckout(t *testing.T) {
 			CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: price.ID}},
 			PayURL: &billing.CheckoutPayURLParams{Embedded: true, SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"},
 		}
-		first, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "merchant-checkout-link", create)
+		first, err := a.alphaRemote.Checkouts().Create(t.Context(), "merchant-checkout-link", create)
 		require.NoError(t, err)
 		require.NotNil(t, first.PayURL)
 		require.Equal(t, ptr(alphaSite+"/done?session="+first.ID.String()), first.SuccessURL)
-		retry, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "merchant-checkout-link", create)
+		retry, err := a.alphaRemote.Checkouts().Create(t.Context(), "merchant-checkout-link", create)
 		require.NoError(t, err)
 		require.Equal(t, first.PayURL, retry.PayURL)
 		address, err := url.Parse(*first.PayURL)
@@ -187,7 +188,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, first.ID, found.ID)
 		require.Nil(t, found.PayURL)
 		create.PayURL = nil
-		second, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "another-checkout-link", create)
+		second, err := a.alphaRemote.Checkouts().Create(t.Context(), "another-checkout-link", create)
 		require.NoError(t, err)
 		invoice, invoiceSecret := hostPayInvoice(t, a, "separate-invoice-link", false)
 		for _, trial := range []struct{ path, secret string }{
@@ -202,7 +203,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, 404, status, string(raw))
 		status, raw = a.request(t, http.MethodPost, path+"/pay-url-failure", a.aliceToken, nil)
 		require.Equal(t, 204, status, string(raw))
-		a.clock.Advance(first.ExpiresAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(first.ExpiresAt)
 		status, _, raw = hostPageRequest(t, page, http.MethodGet, path, address.Fragment, nil)
 		require.Equal(t, 410, status, string(raw))
 	})
@@ -220,7 +221,7 @@ func TestHostedCheckout(t *testing.T) {
 		price := hostProduct(t, a.alpha, "returns")
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		payURL := func(key, success string, cancel *string) error {
-			_, err := a.alphaRemote.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
+			_, err := a.alphaRemote.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
 				PayURL: &billing.InvoicePayURLParams{SuccessURL: success, CancelURL: cancel}})
 			return err
 		}
@@ -280,7 +281,131 @@ func TestHostedCheckout(t *testing.T) {
 				require.False(t, strings.Contains(string(blob), private), "private fixture data appeared in shared assets/config")
 			}
 		}
-		_, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		_, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 	})
+	t.Run("OR-J03-S10/a-checkout-pay-urls-limit-is-its-own", func(t *testing.T) {
+		var page *httptest.Server
+		a, _ := newPaymentWorld(t, func(w *world) {
+			// The address limit is off; each pay URL's own limit stays on.
+			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
+			page = declareCheckoutPage(t, &w.cfg, &w.deps)
+		})
+		serveCheckoutPage(t, page, a.engine)
+		busy, busySecret := checkoutPayURL(t, a, "busy-link", customerOf(a.alice), hostProduct(t, a.alpha, "busy-link"))
+		quiet, quietSecret := checkoutPayURL(t, a, "quiet-link", customerOf(a.bob), hostProduct(t, a.alpha, "quiet-link"))
+		confirm := func(id billing.CheckoutSessionID, secret string) (int, []byte) {
+			status, _, raw := hostPageRequest(t, page, http.MethodPost, "/v1/me/checkout-sessions/"+id.String()+"/confirm", secret, map[string]any{})
+			return status, raw
+		}
+		for i := range middleware.PayURLPaysPerMinute {
+			status, raw := confirm(busy, busySecret)
+			require.NotEqual(t, http.StatusTooManyRequests, status, "request %d: %s", i+1, raw)
+		}
+		status, raw := confirm(busy, busySecret)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
+		status, raw = confirm(quiet, quietSecret)
+		require.NotEqual(t, http.StatusTooManyRequests, status, "another buyer's link counts on its own: %s", raw)
+	})
+	t.Run("OR-J03-S11/a-paid-voided-completed-or-expired-payable-collects-nothing", func(t *testing.T) {
+		var page *httptest.Server
+		a, p := newPaymentWorld(t, func(w *world) {
+			w.cfg.RateLimits.Purchase = &billing.RateLimit{}
+			page = declareCheckoutPage(t, &w.cfg, &w.deps)
+		})
+		serveCheckoutPage(t, page, a.engine)
+		card := func() billing.PayParams {
+			return billing.PayParams{Payment: billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}, ExpectedTotal: 10_000_000}
+		}
+		key := func() map[string]string { return map[string]string{"Idempotency-Key": uuid.NewString()} }
+		viaLink := func(path, secret string) int {
+			status, _, raw := hostPageRequest(t, page, http.MethodPost, path, secret, card(), key())
+			require.Less(t, status, 500, "%s: %s", path, raw)
+			return status
+		}
+		viaSession := func(path string) int {
+			status, raw := a.request(t, http.MethodPost, path, a.aliceToken, card(), key())
+			require.Less(t, status, 500, "%s: %s", path, raw)
+			return status
+		}
+		charges := func() int { return len(p.effects(t)) }
+
+		// An invoice its customer paid in their own session while its pay URL
+		// was out: the link pays it no second time.
+		settled, settledSecret := hostPayInvoice(t, a, "settled-elsewhere", false)
+		settledPath := "/v1/me/invoices/" + settled.ID.String() + "/pay"
+		require.Equal(t, http.StatusOK, viaSession(settledPath))
+		require.Equal(t, 1, charges())
+		paid, err := a.alpha.Invoices().Get(t.Context(), settled.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
+		viaLink(settledPath, settledSecret)
+		viaSession(settledPath)
+		require.Equal(t, 1, charges(), "a paid invoice is charged once")
+		again, err := a.alpha.Invoices().Get(t.Context(), settled.ID)
+		require.NoError(t, err)
+		require.Equal(t, paid.Payment.PaymentID, again.Payment.PaymentID)
+
+		// A voided invoice: neither its link nor its customer pays it.
+		voided, voidedSecret := hostPayInvoice(t, a, "voided", false)
+		_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "VoidInvoice", voided.ID)
+		require.NoError(t, err)
+		voidedPath := "/v1/me/invoices/" + voided.ID.String() + "/pay"
+		viaLink(voidedPath, voidedSecret)
+		viaSession(voidedPath)
+		require.Equal(t, 1, charges(), "a void invoice collects nothing")
+		void, err := a.alpha.Invoices().Get(t.Context(), voided.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoiceVoid, void.Status)
+		require.Nil(t, void.Payment.PaymentID)
+
+		// A checkout its link completed: neither the link nor the customer's
+		// session pays it again.
+		done, doneSecret := checkoutPayURL(t, a, "completed", customerOf(a.alice), hostProduct(t, a.alpha, "completed"))
+		donePath := "/v1/me/checkout-sessions/" + done.String() + "/pay"
+		require.Equal(t, http.StatusOK, viaLink(donePath, doneSecret))
+		require.Equal(t, 2, charges())
+		viaLink(donePath, doneSecret)
+		viaSession(donePath)
+		require.Equal(t, 2, charges(), "a completed checkout is charged once")
+
+		// A checkout the merchant expired, and one its time ran out on.
+		expired, expiredSecret := checkoutPayURL(t, a, "expired", customerOf(a.alice), hostProduct(t, a.alpha, "expired"))
+		_, err = invoke[*billing.CheckoutSession](t.Context(), a.alpha, "ExpireCheckoutSession", expired)
+		require.NoError(t, err)
+		expiredPath := "/v1/me/checkout-sessions/" + expired.String() + "/pay"
+		viaLink(expiredPath, expiredSecret)
+		viaSession(expiredPath)
+		lapsed, lapsedSecret := checkoutPayURL(t, a, "lapsed", customerOf(a.alice), hostProduct(t, a.alpha, "lapsed"))
+		session, err := a.alpha.Checkouts().Get(t.Context(), lapsed)
+		require.NoError(t, err)
+		a.clock.advanceTo(session.ExpiresAt)
+		lapsedPath := "/v1/me/checkout-sessions/" + lapsed.String() + "/pay"
+		viaLink(lapsedPath, lapsedSecret)
+		viaSession(lapsedPath)
+		require.Equal(t, 2, charges(), "an expired checkout collects nothing")
+		for _, id := range []billing.CheckoutSessionID{expired, lapsed} {
+			read, err := a.alpha.Checkouts().Get(t.Context(), id)
+			require.NoError(t, err)
+			require.Equal(t, billing.CheckoutSessionExpired, read.Status)
+		}
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customerOf(a.alice)})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 2, "one payment per payable that was open")
+	})
+}
+
+// checkoutPayURL is a checkout of price for customer that alpha's backend
+// made with a pay URL, and the URL's secret.
+func checkoutPayURL(t *testing.T, a *authorityWorld, key string, customer billing.CustomerID, price *billing.Price) (billing.CheckoutSessionID, string) {
+	t.Helper()
+	session, err := a.alphaRemote.Checkouts().Create(t.Context(), key, billing.CreateCheckoutSessionParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
+		PayURL: &billing.CheckoutPayURLParams{SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"}})
+	require.NoError(t, err)
+	require.NotNil(t, session.PayURL)
+	address, err := url.Parse(*session.PayURL)
+	require.NoError(t, err)
+	require.NotEmpty(t, address.Fragment)
+	return session.ID, address.Fragment
 }

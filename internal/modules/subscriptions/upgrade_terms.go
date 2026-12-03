@@ -93,7 +93,7 @@ func DecodeNMIUpgradePayload(in gen.BillingProviderIntent) (NMIUpgradePayload, e
 	if err := p.Instrument.Validate(); err != nil {
 		return p, err
 	}
-	if p.Instrument.CustodianHeld() || p.Instrument.RailCustomerRef == "" {
+	if p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" {
 		return p, errors.New("provider tier change requires its accepted PSP-held instrument")
 	}
 	if _, err := moneyutil.NativeToRailMinorExact(p.Currency, p.RecurringAmount); err != nil {

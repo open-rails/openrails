@@ -15,19 +15,22 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
-	"github.com/open-rails/openrails/internal/modules/alerting"
+	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/retention"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
 type loggedWorker struct {
-	riverjobs.WorkerDefaults[alerting.DeliveryArgs]
+	riverjobs.WorkerDefaults[incidents.NoticeArgs]
 	Log *slog.Logger
 }
 
-func (loggedWorker) Work(context.Context, *river.Job[alerting.DeliveryArgs]) error { return nil }
+func (loggedWorker) Work(context.Context, *river.Job[incidents.NoticeArgs]) error { return nil }
 
 // A walk of the runtime reaches every worker addWorker registered.
 func TestUnsetReachesRegisteredWorkers(t *testing.T) {
@@ -38,12 +41,12 @@ func TestUnsetReachesRegisteredWorkers(t *testing.T) {
 }
 
 type configWorker struct {
-	riverjobs.WorkerDefaults[alerting.DeliveryArgs]
+	riverjobs.WorkerDefaults[incidents.NoticeArgs]
 	Config *merchantdocs.Cache
 	Log    *slog.Logger
 }
 
-func (configWorker) Work(context.Context, *river.Job[alerting.DeliveryArgs]) error { return nil }
+func (configWorker) Work(context.Context, *river.Job[incidents.NoticeArgs]) error { return nil }
 
 type countingSource struct {
 	*merchantdocs.FileSource
@@ -121,5 +124,14 @@ func TestRegisteredWorkersPaceLiveDataLink(t *testing.T) {
 	}
 	if err := addWorker(workers, paced); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Every intent type retention deletes is one a registered handler runs.
+func TestOutboxIntentTypesHaveHandlers(t *testing.T) {
+	r := &Runtime{Log: slog.Default(), DB: &db.DB{Log: slog.Default()}, PurchaseService: &payment.PurchaseService{}, CollectionResolver: &money.MerchantCollectionAdapterBuilder{}}
+	registered := r.buildIntentRegistry(clockwork.NewFakeClock()).Types()
+	for _, typ := range retention.OutboxIntentTypes {
+		require.Contains(t, registered, typ, "retention.OutboxIntentTypes names %q, which no handler runs", typ)
 	}
 }

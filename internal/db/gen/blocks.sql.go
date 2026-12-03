@@ -7,141 +7,181 @@ package gen
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
 
-const causeFindingOpen = `-- name: CauseFindingOpen :one
+const causePlaceable = `-- name: CausePlaceable :one
 SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings
-    WHERE merchant_id = $1::uuid AND finding_type = $2::text
-      AND psp_id IS NOT DISTINCT FROM $3::uuid AND cause_key = $4::text
-      AND resolved_at IS NULL
+    SELECT 1 FROM billing.incident_items r
+    JOIN billing.incidents f ON f.id = r.incident_id
+    WHERE f.merchant_id = $1::uuid AND f.type = $2::text
+      AND f.psp_id = $3::uuid AND f.subject = $4::text AND f.state <> 'resolved'
+      AND r.cleared_at IS NULL AND NOT r.body ? 'placement_error'
 )
 `
 
-type CauseFindingOpenParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	PspID       *uuid.UUID
-	CauseKey    string
+type CausePlaceableParams struct {
+	MerchantID uuid.UUID
+	Type       string
+	PspID      uuid.UUID
+	Cause      string
 }
 
-// Whether the merchant's finding of a cause is open.
-func (q *Queries) CauseFindingOpen(ctx context.Context, arg CauseFindingOpenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, causeFindingOpen,
+// Whether the merchant's open incident of an orphan cause holds an item to
+// place (ListCauseRecords).
+func (q *Queries) CausePlaceable(ctx context.Context, arg CausePlaceableParams) (bool, error) {
+	row := q.db.QueryRow(ctx, causePlaceable,
 		arg.MerchantID,
-		arg.FindingType,
+		arg.Type,
 		arg.PspID,
-		arg.CauseKey,
+		arg.Cause,
 	)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
 }
 
-const causeHasWork = `-- name: CauseHasWork :one
-SELECT (EXISTS (
-    SELECT 1 FROM billing.provider_intents
-    WHERE merchant_id = $1::uuid AND blocked_by = $2::text
-) OR EXISTS (
-    SELECT 1 FROM billing.operator_finding_records
-    WHERE merchant_id = $1::uuid AND finding_id = $3::uuid
-      AND cleared_at IS NULL AND subject_key <> $2::text
-))::boolean AS waiting
+const getIncidentItem = `-- name: GetIncidentItem :one
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, created_at, updated_at FROM billing.incident_items
+WHERE incident_id = $1::uuid AND key = $2::text
 `
 
-type CauseHasWorkParams struct {
-	MerchantID uuid.UUID
-	Cause      string
-	FindingID  uuid.UUID
+type GetIncidentItemParams struct {
+	IncidentID uuid.UUID
+	Key        string
 }
 
-// Whether anything still waits on the merchant's cause: an operation blocked
-// on it, or another open record of its finding (a held renewal or ending).
-func (q *Queries) CauseHasWork(ctx context.Context, arg CauseHasWorkParams) (bool, error) {
-	row := q.db.QueryRow(ctx, causeHasWork, arg.MerchantID, arg.Cause, arg.FindingID)
-	var waiting bool
-	err := row.Scan(&waiting)
-	return waiting, err
+// One item of an incident as it stands.
+func (q *Queries) GetIncidentItem(ctx context.Context, arg GetIncidentItemParams) (BillingIncidentItem, error) {
+	row := q.db.QueryRow(ctx, getIncidentItem, arg.IncidentID, arg.Key)
+	var i BillingIncidentItem
+	err := row.Scan(
+		&i.IncidentID,
+		&i.MerchantID,
+		&i.Type,
+		&i.Key,
+		&i.Body,
+		&i.LastSeenAt,
+		&i.ClearedAt,
+		&i.DismissedAt,
+		&i.DismissedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
-const countBlockedOperations = `-- name: CountBlockedOperations :many
-SELECT intent_type, count(*)::bigint AS operations FROM billing.provider_intents
-WHERE merchant_id = $1::uuid AND blocked_by = $2::text
-GROUP BY intent_type
-ORDER BY intent_type
+const importStagedUnlanded = `-- name: ImportStagedUnlanded :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.import_records
+    WHERE merchant_id = $1::uuid AND import_id = $2::uuid AND kind = 'subscription'
+      AND source_id = $3::uuid::text || ':' || billing.rail_subscription_key($4::text, $5::text)
+      AND state IN ('unmatched', 'linked', 'conflict', 'blocked')
+)
 `
 
-type CountBlockedOperationsParams struct {
+type ImportStagedUnlandedParams struct {
+	MerchantID      uuid.UUID
+	ImportID        uuid.UUID
+	PspID           uuid.UUID
+	Rail            string
+	SubscriptionRef string
+}
+
+// Whether the import staged a provider subscription and has not landed it.
+func (q *Queries) ImportStagedUnlanded(ctx context.Context, arg ImportStagedUnlandedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, importStagedUnlanded,
+		arg.MerchantID,
+		arg.ImportID,
+		arg.PspID,
+		arg.Rail,
+		arg.SubscriptionRef,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const incidentOpen = `-- name: IncidentOpen :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.incidents
+    WHERE type = $1::text AND subject = $2::text
+      AND merchant_id IS NOT DISTINCT FROM $3::uuid AND psp_id IS NOT DISTINCT FROM $4::uuid
+      AND state = 'open'
+)
+`
+
+type IncidentOpenParams struct {
+	Type       string
+	Subject    string
+	MerchantID *uuid.UUID
+	PspID      *uuid.UUID
+}
+
+// Whether the incident of a type, PSP and subject is open, a merchant's or
+// the deployment's.
+func (q *Queries) IncidentOpen(ctx context.Context, arg IncidentOpenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, incidentOpen,
+		arg.Type,
+		arg.Subject,
+		arg.MerchantID,
+		arg.PspID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const listCauseRecords = `-- name: ListCauseRecords :many
+SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.created_at, r.updated_at FROM billing.incident_items r
+JOIN billing.incidents f ON f.id = r.incident_id
+WHERE f.merchant_id = $1::uuid AND f.type = $2::text
+  AND f.psp_id = $3::uuid AND f.subject = $4::text
+  AND r.cleared_at IS NULL AND NOT r.body ? 'placement_error' AND r.key > $5::text
+ORDER BY r.key
+LIMIT $6::int
+`
+
+type ListCauseRecordsParams struct {
 	MerchantID uuid.UUID
+	Type       string
+	PspID      uuid.UUID
 	Cause      string
+	After      string
+	RowLimit   int32
 }
 
-type CountBlockedOperationsRow struct {
-	IntentType string
-	Operations int64
-}
-
-// The merchant's operations blocked by cause, by type.
-func (q *Queries) CountBlockedOperations(ctx context.Context, arg CountBlockedOperationsParams) ([]CountBlockedOperationsRow, error) {
-	rows, err := q.db.Query(ctx, countBlockedOperations, arg.MerchantID, arg.Cause)
+// The open items of the merchant's incident of a cause to place, a page
+// after the key cursor: one a placement gave up on is not.
+func (q *Queries) ListCauseRecords(ctx context.Context, arg ListCauseRecordsParams) ([]BillingIncidentItem, error) {
+	rows, err := q.db.Query(ctx, listCauseRecords,
+		arg.MerchantID,
+		arg.Type,
+		arg.PspID,
+		arg.Cause,
+		arg.After,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []CountBlockedOperationsRow
+	var items []BillingIncidentItem
 	for rows.Next() {
-		var i CountBlockedOperationsRow
-		if err := rows.Scan(&i.IntentType, &i.Operations); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOpenCauseFindings = `-- name: ListOpenCauseFindings :many
-SELECT id, merchant_id, finding_type, cause_key FROM billing.operator_findings
-WHERE finding_type = ANY($1::text[]) AND resolved_at IS NULL
-  AND id > $2::uuid
-ORDER BY id
-LIMIT $3::int
-`
-
-type ListOpenCauseFindingsParams struct {
-	FindingTypes []string
-	AfterID      uuid.UUID
-	RowLimit     int32
-}
-
-type ListOpenCauseFindingsRow struct {
-	ID          uuid.UUID
-	MerchantID  uuid.UUID
-	FindingType string
-	CauseKey    string
-}
-
-// CROSS-MERCHANT: the open findings of causes, one per cause, a page after
-// the cursor.
-func (q *Queries) ListOpenCauseFindings(ctx context.Context, arg ListOpenCauseFindingsParams) ([]ListOpenCauseFindingsRow, error) {
-	rows, err := q.db.Query(ctx, listOpenCauseFindings, arg.FindingTypes, arg.AfterID, arg.RowLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListOpenCauseFindingsRow
-	for rows.Next() {
-		var i ListOpenCauseFindingsRow
+		var i BillingIncidentItem
 		if err := rows.Scan(
-			&i.ID,
+			&i.IncidentID,
 			&i.MerchantID,
-			&i.FindingType,
-			&i.CauseKey,
+			&i.Type,
+			&i.Key,
+			&i.Body,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -153,29 +193,44 @@ func (q *Queries) ListOpenCauseFindings(ctx context.Context, arg ListOpenCauseFi
 	return items, nil
 }
 
-const listOpenTripScopes = `-- name: ListOpenTripScopes :many
-SELECT DISTINCT merchant_id, scope_key FROM billing.destructive_holds
-WHERE cleared_at IS NULL AND scope <> 'erasure'
-ORDER BY merchant_id, scope_key
+const listOpenCauseIncidents = `-- name: ListOpenCauseIncidents :many
+SELECT id, merchant_id::uuid AS merchant_id, type, subject FROM billing.incidents
+WHERE type = ANY($1::text[]) AND state = 'open' AND merchant_id IS NOT NULL
+  AND id > $2::uuid
+ORDER BY id
+LIMIT $3::int
 `
 
-type ListOpenTripScopesRow struct {
-	MerchantID uuid.UUID
-	ScopeKey   string
+type ListOpenCauseIncidentsParams struct {
+	Types    []string
+	AfterID  uuid.UUID
+	RowLimit int32
 }
 
-// CROSS-MERCHANT: the scopes of the open breaker trips, each with the
-// merchant it opened at (an erasure hold waits for a person). Few.
-func (q *Queries) ListOpenTripScopes(ctx context.Context) ([]ListOpenTripScopesRow, error) {
-	rows, err := q.db.Query(ctx, listOpenTripScopes)
+type ListOpenCauseIncidentsRow struct {
+	ID         uuid.UUID
+	MerchantID uuid.UUID
+	Type       string
+	Subject    string
+}
+
+// CROSS-MERCHANT: the open incidents of orphan causes, one per cause, a page
+// after the cursor.
+func (q *Queries) ListOpenCauseIncidents(ctx context.Context, arg ListOpenCauseIncidentsParams) ([]ListOpenCauseIncidentsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenCauseIncidents, arg.Types, arg.AfterID, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListOpenTripScopesRow
+	var items []ListOpenCauseIncidentsRow
 	for rows.Next() {
-		var i ListOpenTripScopesRow
-		if err := rows.Scan(&i.MerchantID, &i.ScopeKey); err != nil {
+		var i ListOpenCauseIncidentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.Type,
+			&i.Subject,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -186,59 +241,124 @@ func (q *Queries) ListOpenTripScopes(ctx context.Context) ([]ListOpenTripScopesR
 	return items, nil
 }
 
-const nextBlockCause = `-- name: NextBlockCause :one
-SELECT merchant_id, blocked_by::text AS cause FROM billing.provider_intents
-WHERE blocked_by IS NOT NULL
-  AND (merchant_id, blocked_by) > ($1::uuid, $2::text)
-ORDER BY merchant_id, blocked_by
-LIMIT 1
+const listOrphanRecords = `-- name: ListOrphanRecords :many
+SELECT r.incident_id, r.merchant_id, r.type, r.key, r.body, r.last_seen_at, r.cleared_at, r.dismissed_at, r.dismissed_by, r.created_at, r.updated_at FROM billing.incident_items r
+JOIN billing.incidents f ON f.id = r.incident_id
+WHERE r.merchant_id = $1::uuid AND r.type = ANY($2::text[])
+  AND r.key = $3::text AND r.cleared_at IS NULL
+  AND f.psp_id = $4::uuid AND r.incident_id <> $5::uuid
 `
 
-type NextBlockCauseParams struct {
-	AfterMerchantID uuid.UUID
-	AfterCause      string
-}
-
-type NextBlockCauseRow struct {
+type ListOrphanRecordsParams struct {
 	MerchantID uuid.UUID
-	Cause      string
+	Types      []string
+	Key        string
+	PspID      uuid.UUID
+	KeepID     uuid.UUID
 }
 
-// CROSS-MERCHANT: the first (merchant, cause) blocking an operation after the
-// cursor: one probe of the blocked index, so a walk of the open causes costs
-// the causes, not the operations they hold.
-func (q *Queries) NextBlockCause(ctx context.Context, arg NextBlockCauseParams) (NextBlockCauseRow, error) {
-	row := q.db.QueryRow(ctx, nextBlockCause, arg.AfterMerchantID, arg.AfterCause)
-	var i NextBlockCauseRow
-	err := row.Scan(&i.MerchantID, &i.Cause)
-	return i, err
+// Select the open items of a key on the PSP's orphan incidents, but the
+// incident keep_id (the uuid zero keeps none).
+func (q *Queries) ListOrphanRecords(ctx context.Context, arg ListOrphanRecordsParams) ([]BillingIncidentItem, error) {
+	rows, err := q.db.Query(ctx, listOrphanRecords,
+		arg.MerchantID,
+		arg.Types,
+		arg.Key,
+		arg.PspID,
+		arg.KeepID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingIncidentItem
+	for rows.Next() {
+		var i BillingIncidentItem
+		if err := rows.Scan(
+			&i.IncidentID,
+			&i.MerchantID,
+			&i.Type,
+			&i.Key,
+			&i.Body,
+			&i.LastSeenAt,
+			&i.ClearedAt,
+			&i.DismissedAt,
+			&i.DismissedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-const pSPFailingSince = `-- name: PSPFailingSince :one
-SELECT failing_since FROM billing.psp_sync_state
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND failure = 'unreachable'
+const lockLatestPSPImport = `-- name: LockLatestPSPImport :one
+SELECT id, status, rail FROM billing.imports
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND kind = 'roster' AND status <> 'failed'
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+FOR SHARE
 `
 
-type PSPFailingSinceParams struct {
+type LockLatestPSPImportParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 }
 
-// Since when the PSP's reads have failed for want of an answer; NULL while
-// they succeed or fail for another reason.
-func (q *Queries) PSPFailingSince(ctx context.Context, arg PSPFailingSinceParams) (*time.Time, error) {
-	row := q.db.QueryRow(ctx, pSPFailingSince, arg.MerchantID, arg.PspID)
-	var failing_since *time.Time
-	err := row.Scan(&failing_since)
-	return failing_since, err
+type LockLatestPSPImportRow struct {
+	ID     uuid.UUID
+	Status string
+	Rail   *string
+}
+
+// The PSP's latest import that has not failed, shared-locked: an Apply,
+// failure or deletion handing its staged records to orphans holds it, so a
+// converge deciding whether the import holds a subscription waits for it.
+func (q *Queries) LockLatestPSPImport(ctx context.Context, arg LockLatestPSPImportParams) (LockLatestPSPImportRow, error) {
+	row := q.db.QueryRow(ctx, lockLatestPSPImport, arg.MerchantID, arg.PspID)
+	var i LockLatestPSPImportRow
+	err := row.Scan(&i.ID, &i.Status, &i.Rail)
+	return i, err
+}
+
+const providerChargeKnown = `-- name: ProviderChargeKnown :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.payments
+    WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+      AND transaction_id = $3::text AND deleted_at IS NULL
+)
+`
+
+type ProviderChargeKnownParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Ref        string
+}
+
+// Whether a payment records the provider's charge on the PSP.
+func (q *Queries) ProviderChargeKnown(ctx context.Context, arg ProviderChargeKnownParams) (bool, error) {
+	row := q.db.QueryRow(ctx, providerChargeKnown, arg.MerchantID, arg.PspID, arg.Ref)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const providerCustomerLinked = `-- name: ProviderCustomerLinked :one
-SELECT EXISTS (
+SELECT (EXISTS (
     SELECT 1 FROM billing.psp_customers
     WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
       AND remote_customer_ref = $3::text
-)
+) OR (
+    EXISTS (SELECT 1 FROM billing.psps WHERE merchant_id = $1::uuid AND id = $2::uuid AND rail = 'nmi')
+    AND (SELECT count(DISTINCT customer_id) FROM billing.payment_methods
+         WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+           AND rail_customer_ref = $3::text AND status <> 'removed') = 1
+))::boolean AS linked
 `
 
 type ProviderCustomerLinkedParams struct {
@@ -247,15 +367,18 @@ type ProviderCustomerLinkedParams struct {
 	Ref        string
 }
 
-// Whether a customer is linked to the provider's customer reference on the PSP.
+// Whether one customer is linked to the provider's customer reference on the
+// PSP, as converge attributes it: by psp_customers, or on NMI as the one
+// holder of the vault's live cards.
 func (q *Queries) ProviderCustomerLinked(ctx context.Context, arg ProviderCustomerLinkedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, providerCustomerLinked, arg.MerchantID, arg.PspID, arg.Ref)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	var linked bool
+	err := row.Scan(&linked)
+	return linked, err
 }
 
 const providerPriceMapped = `-- name: ProviderPriceMapped :one
+
 SELECT EXISTS (
     SELECT 1 FROM billing.price_psp_bindings
     WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
@@ -269,6 +392,8 @@ type ProviderPriceMappedParams struct {
 	Ref        string
 }
 
+// Orphans: provider facts kept under the cause that stops OpenRails placing
+// them (blocks.Cause), and the truth of each cause.
 // Whether a price maps the provider's price reference on the PSP.
 func (q *Queries) ProviderPriceMapped(ctx context.Context, arg ProviderPriceMappedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, providerPriceMapped, arg.MerchantID, arg.PspID, arg.Ref)
@@ -277,54 +402,74 @@ func (q *Queries) ProviderPriceMapped(ctx context.Context, arg ProviderPriceMapp
 	return exists, err
 }
 
-const releaseBlockedOperations = `-- name: ReleaseBlockedOperations :many
-
-UPDATE billing.provider_intents
-SET blocked_by = NULL, next_attempt_at = LEAST(next_attempt_at, $1::timestamptz), updated_at = now()
-WHERE ($2::boolean OR merchant_id = $3::uuid)
-  AND blocked_by = $4::text
-RETURNING merchant_id, id
+const providerSubscriptionKnown = `-- name: ProviderSubscriptionKnown :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscriptions
+    WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
+      AND rail_subscription_key = $3::text AND deleted_at IS NULL
+)
 `
 
-type ReleaseBlockedOperationsParams struct {
-	Now        time.Time
-	Everywhere bool
+type ProviderSubscriptionKnownParams struct {
 	MerchantID uuid.UUID
-	Cause      string
+	PspID      uuid.UUID
+	Ref        string
 }
 
-type ReleaseBlockedOperationsRow struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
+// Whether a subscription holds the provider's subscription on the PSP (ref is
+// its rail key, billing.rail_subscription_key).
+func (q *Queries) ProviderSubscriptionKnown(ctx context.Context, arg ProviderSubscriptionKnownParams) (bool, error) {
+	row := q.db.QueryRow(ctx, providerSubscriptionKnown, arg.MerchantID, arg.PspID, arg.Ref)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
-// Work blocked on a cause (provider_intents.blocked_by) and the truth of the
-// causes whose truth is a row (blocks.Cause).
-// Clears the merchant's operations blocked by cause, each due now, and
-// returns them for their wakes. everywhere releases every merchant's: a
-// CROSS-MERCHANT release of a deployment-wide cause (the deployment's
-// breaker).
-func (q *Queries) ReleaseBlockedOperations(ctx context.Context, arg ReleaseBlockedOperationsParams) ([]ReleaseBlockedOperationsRow, error) {
-	rows, err := q.db.Query(ctx, releaseBlockedOperations,
-		arg.Now,
-		arg.Everywhere,
+const redactKeptFacts = `-- name: RedactKeptFacts :exec
+UPDATE billing.incident_items
+SET body = body - 'event' - 'transaction', updated_at = now()
+WHERE incident_id = $1::uuid AND key = $2::text
+  AND (body ? 'event' OR body ? 'transaction')
+`
+
+type RedactKeptFactsParams struct {
+	IncidentID uuid.UUID
+	Key        string
+}
+
+// A kept event's or charge's body leaves its item once placed: the item
+// keeps its keys.
+func (q *Queries) RedactKeptFacts(ctx context.Context, arg RedactKeptFactsParams) error {
+	_, err := q.db.Exec(ctx, redactKeptFacts, arg.IncidentID, arg.Key)
+	return err
+}
+
+const unblockImportRecordsOfPlan = `-- name: UnblockImportRecordsOfPlan :execrows
+UPDATE billing.import_records
+SET state = CASE WHEN customer_id IS NULL THEN 'unmatched' ELSE 'linked' END, reason = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND psp_id = $2::uuid AND state = 'blocked'
+  AND kind = 'subscription' AND data->>'plan' = $3::text AND reason = $4::text
+`
+
+type UnblockImportRecordsOfPlanParams struct {
+	MerchantID uuid.UUID
+	PspID      uuid.UUID
+	Plan       string
+	Reason     string
+}
+
+// The import records blocked on a provider plan just mapped, for that reason
+// (blocks.UnmappedPlanReason), wait no longer: a linked one's next Apply lands
+// it, an unlinked one waits for its link.
+func (q *Queries) UnblockImportRecordsOfPlan(ctx context.Context, arg UnblockImportRecordsOfPlanParams) (int64, error) {
+	result, err := q.db.Exec(ctx, unblockImportRecordsOfPlan,
 		arg.MerchantID,
-		arg.Cause,
+		arg.PspID,
+		arg.Plan,
+		arg.Reason,
 	)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []ReleaseBlockedOperationsRow
-	for rows.Next() {
-		var i ReleaseBlockedOperationsRow
-		if err := rows.Scan(&i.MerchantID, &i.ID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected(), nil
 }

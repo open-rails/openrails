@@ -51,7 +51,7 @@ func TestUnresolvedRouting(t *testing.T) {
 	t.Run("OR-J11-S04/unknown-debit-forbids-replacement-and-alternate-account", func(t *testing.T) {
 		var alternate *providerLedger
 		a, p := newPaymentWorld(t, func(w *world) { alternate = armAlternateStripe(t, w) })
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 2)
 		var primaryID, alternateID billing.PSPID
@@ -63,7 +63,7 @@ func TestUnresolvedRouting(t *testing.T) {
 			}
 		}
 		input := saleInput(t, a, p)
-		routing, err := a.alpha.PreviewPSPRouting(t.Context(), billing.PreviewPSPRoutingParams{PriceID: input.Lines[0].PriceID})
+		routing, err := invoke[*billing.PSPRoutingPreview](t.Context(), a.alpha, "PreviewPSPRouting", billing.PreviewPSPRoutingParams{PriceID: input.Lines[0].PriceID})
 		require.NoError(t, err)
 		t.Logf("declared account routing: %+v", routing.Candidates)
 		// Positive control: the second account really is reachable and armed.
@@ -82,7 +82,7 @@ func TestUnresolvedRouting(t *testing.T) {
 		p.interruptPaymentResponses()
 		p.unavailableEvidence(true)
 		_, _ = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "unresolved-account"})
-		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 2)
 		var session billing.CheckoutSession
@@ -110,7 +110,7 @@ func TestUnresolvedRouting(t *testing.T) {
 		}
 		require.Len(t, p.effects(t), 1)
 		require.Len(t, alternate.effects(t), 1, "only the independent positive control may debit the alternate account")
-		retained, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		retained, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentIntentProcessing, retained.Payment.Status)
 		p.restorePaymentResponses()
@@ -120,24 +120,24 @@ func TestUnresolvedRouting(t *testing.T) {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {
-			if jobWaits(job) {
+			if jobWaits(fleet, job) {
 				_, err = fleet.JobRetry(t.Context(), job.ID)
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
-			out, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		eventually(t, func() bool {
+			out, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 			return err == nil && out.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 20*time.Millisecond)
-		retained, err = a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		retained, err = a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.NotNil(t, retained.InvoiceID)
-		invoice, err := a.alpha.GetInvoice(t.Context(), *retained.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *retained.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.Equal(t, &session.ID, invoice.CheckoutSessionID)
 		require.NotNil(t, invoice.Payment.PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), *invoice.Payment.PaymentID)
+		payment, err := a.alpha.Payments().Get(t.Context(), *invoice.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 30_000_000, payment.Amount)
 		require.Equal(t, primaryID, *payment.PSPID)
