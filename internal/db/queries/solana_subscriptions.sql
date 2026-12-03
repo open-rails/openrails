@@ -10,7 +10,7 @@ SELECT s.id, s.merchant_id, s.psp_id, s.status, s.collection_policy, s.rail_subs
        s.current_period_ends_at, s.next_retry_at, b.plan_pda, b.configuration
 FROM billing.subscriptions s
 JOIN billing.price_psp_bindings b ON b.merchant_id = s.merchant_id AND b.price_id = s.price_id AND b.psp_id = s.psp_id AND b.rail = 'solana'
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.rail = 'solana' AND s.deleted_at IS NULL;
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = sqlc.arg(id)::uuid AND s.rail = 'solana';
 
 -- name: GetSolanaPullDue :one
 -- A live Solana subscription's next pull. None: nothing to pull.

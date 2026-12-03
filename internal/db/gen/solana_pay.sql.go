@@ -258,6 +258,27 @@ func (q *Queries) SolanaTransferRecorded(ctx context.Context, arg SolanaTransfer
 	return recorded, err
 }
 
+const solanaTransferSettledElsewhere = `-- name: SolanaTransferSettledElsewhere :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = $1::uuid AND rail = 'solana' AND transaction_id = $2::text AND id <> $3::uuid
+)::boolean AS settled
+`
+
+type SolanaTransferSettledElsewhereParams struct {
+	MerchantID uuid.UUID
+	Signature  string
+	ID         uuid.UUID
+}
+
+// Whether the transfer settled another of the merchant's collections.
+func (q *Queries) SolanaTransferSettledElsewhere(ctx context.Context, arg SolanaTransferSettledElsewhereParams) (bool, error) {
+	row := q.db.QueryRow(ctx, solanaTransferSettledElsewhere, arg.MerchantID, arg.Signature, arg.ID)
+	var settled bool
+	err := row.Scan(&settled)
+	return settled, err
+}
+
 const storeSolanaPayBuiltTransaction = `-- name: StoreSolanaPayBuiltTransaction :execrows
 UPDATE billing.provider_intents
 SET rail_state = rail_state || jsonb_build_object('built_transaction', $1::text, 'built_valid_height', $2::bigint::text),

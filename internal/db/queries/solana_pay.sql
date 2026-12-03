@@ -80,3 +80,10 @@ SELECT EXISTS (
     WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
       AND f.psp_id IS NULL AND f.cause_key = '' AND r.subject_key = sqlc.arg(subject_key)::text
 )::boolean AS recorded;
+
+-- name: SolanaTransferSettledElsewhere :one
+-- Whether the transfer settled another of the merchant's collections.
+SELECT EXISTS (
+    SELECT 1 FROM billing.provider_intents
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'solana' AND transaction_id = sqlc.arg(signature)::text AND id <> sqlc.arg(id)::uuid
+)::boolean AS settled;

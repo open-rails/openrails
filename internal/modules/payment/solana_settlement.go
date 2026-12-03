@@ -83,6 +83,12 @@ func (s *CollectionService) SettleSolanaTransfer(ctx context.Context, collection
 			receipt.Disposition, out = solanamodule.Review, &receipt
 			return err
 		}
+		// One transfer settles one purchase: one that settled another is a
+		// duplicate here, whatever it would be on its own.
+		elsewhere, err := q.SolanaTransferSettledElsewhere(ctx, gen.SolanaTransferSettledElsewhereParams{MerchantID: mid.UUID(), Signature: t.Signature, ID: collectionID})
+		if err != nil {
+			return err
+		}
 		open := session.Status == models.OperationRequiresAction || session.Status == models.OperationExpired
 		if open && session.InvoiceID != nil {
 			// A transfer pays the invoice only on its current collection while it
@@ -98,7 +104,11 @@ func (s *CollectionService) SettleSolanaTransfer(ctx context.Context, collection
 			}
 		}
 		receipt.Disposition, receipt.ReviewReason = solanamodule.Decide(w, open, receipt.ExpectedAmount, t, now)
-		if receipt.Disposition == solanamodule.Credited {
+		switch {
+		case receipt.Disposition == solanamodule.Ignored:
+		case elsewhere:
+			err = solanamodule.ErrSignatureClaimed
+		case receipt.Disposition == solanamodule.Credited:
 			err = s.creditSolanaTransfer(ctx, d, session, &receipt, t)
 		}
 		switch {
