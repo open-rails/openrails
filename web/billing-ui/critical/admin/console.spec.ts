@@ -1991,8 +1991,14 @@ test("console-erasure-hold-resolves-for-one-who-also-manages-customers", async (
   const reset = page.getByRole("dialog")
   await reset.getByRole("textbox").fill("Reviewed the erasures")
   await reset.getByRole("button", { name: "Mark resolved", exact: true }).click()
-  await expect(hold).toHaveCount(1)
+  await expect(
+    page.locator("[data-sonner-toast]", {
+      hasText: "Your role doesn't allow this.",
+    })
+  ).toBeVisible()
+  // The open dialog hides the page from its role queries until it closes.
   await reset.getByRole("button", { name: "Cancel" }).click()
+  await expect(hold).toHaveCount(1)
 
   // Customer support's manage beside it resolves it, and the erasures run.
   await open(page, "/ops", "support")

@@ -16,11 +16,11 @@ import (
 )
 
 // QueueDue runs the merchant's due work now, in the transaction q runs in:
-// a change of its controls released the renewals and endings they held,
-// which do not wait for the hour.
+// the hourly pass found it due, or a change of its controls released the
+// renewals and endings they held, which do not wait for the hour.
 //
-// A burst of changes queues one run; a run already going, which may have
-// read before this change, gets one after it.
+// A burst queues one run; a run already going, which may have read before
+// this, gets one after it.
 func QueueDue(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
 	args := DueArgs{MerchantID: merchantID}
 	opts := args.InsertOpts()
@@ -46,7 +46,7 @@ func QueueDue(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
 const DueKind = "openrails.merchant_due"
 
 // DueArgs names the merchant. After is the run already going when it was
-// queued: it may have read before the change that queued this one.
+// queued: it may have read before the pass or change that queued this one.
 type DueArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
 	After      int64     `json:"after,omitempty" river:"unique"`

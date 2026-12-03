@@ -540,7 +540,9 @@ func TestDirectoryAuthority(t *testing.T) {
 			w.deps.UserInfo = nil
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.Merchant.Hour = 2, flat(2) }
 		})
-		fleet := quietFleet(t, a.world)
+		// The fleet starts once the hold is resolved and time has passed.
+		fleet := hostFleet(t, a.world, 2)
+		fleet.PeriodicJobs().Clear()
 		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
 		users := make([]billing.CustomerID, 5)
 		for i := range users {
@@ -642,6 +644,11 @@ func TestDirectoryAuthority(t *testing.T) {
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 		status, raw := a.request(t, "POST", resolve, reviewer, billing.ResolveIncidentParams{Reason: "the customers asked"})
 		require.Equal(t, http.StatusOK, status, string(raw))
+		// The budget restarts at the reset: what the drain runs after it
+		// spends the new one.
+		a.clock.Advance(time.Minute)
+		require.NoError(t, a.engine.Start(t.Context()))
+		require.NoError(t, fleet.Start(t.Context()))
 		eventually(t, func() bool {
 			_, _, second := erasure(users[2])
 			_, _, third := erasure(users[3])

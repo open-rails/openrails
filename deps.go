@@ -71,9 +71,12 @@ type Deps struct {
 
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
 	// each customer is, asked whenever OpenRails emails a customer or shows
-	// one, and never copied. Nil reads only the copy OpenRails keeps: what
-	// imports declared and customers' verified token claims. A host without a
-	// directory implements userinfo.Lookup or runs AuthKit's.
+	// one, and never copied. Its Email is an address the person proved: a
+	// PSP import links a provider's cards and subscriptions to whoever holds
+	// it, so an unverified address is answered empty, as AuthKit does. Nil
+	// reads only the copy OpenRails keeps: what imports declared and
+	// customers' verified token claims. A host without a directory implements
+	// userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
 	// Notifications are the host's inbox channels: where each merchant's

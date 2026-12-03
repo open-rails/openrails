@@ -516,7 +516,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	require.NoError(t, a.alpha.Access().Revoke(ctx, access[0].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
 	require.Error(t, a.alpha.Access().Revoke(ctx, access[1].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
 	a.setLimits(func(*destructive.Limits) {})
-	p.add("DestructiveHoldID", listIDs(t, a, owner, "/v1/merchant/destructive-holds")...)
+	p.add("IncidentID", onlyTrip(t, a.alpha).ID.String())
 
 	p.add("IncidentID", raiseRecommendation(t, a, "isolation:ack", recommend.Recommendation{Action: recommend.ActionAckResume}).String())
 	imported, err := invoke[*billing.PSPImport](ctx, a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
@@ -533,7 +533,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("RenewalID", billing.NewRenewalID(m.sub.ID, *m.sub.CurrentPeriodEndsAt).String())
 	p.add("product-key", "membership", "isolation-extra")
 	p.add("price-key", "membership-day", "isolation-extra")
-	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "DestructiveHoldID", "CreditGrantID"} {
+	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID"} {
 		require.NotEmpty(t, p[kind], "alpha has a %s", kind)
 	}
 	require.Len(t, p["InvoiceID"], 2, "the membership's paid invoice and an open one")

@@ -85,6 +85,35 @@ func TestPSPImportSafeguards(t *testing.T) {
 		require.Equal(t, billing.PSPImportFailed, imp.Status, "a person creates a failed import again")
 	})
 
+	t.Run("OR-J38-S142/an-import-reads-at-most-ten-years-of-history", func(t *testing.T) {
+		iw := bootImportWorld(t, "stripe")
+		now := iw.clock.Now().Truncate(time.Second)
+		started := now.AddDate(-20, 0, 0)
+		iw.stripe.AddProduct("prod_basic", "Basic")
+		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
+		iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.bob.Email, "Bob", nil), "pm_bob", "price_basic", 999, started, now.Add(20*24*time.Hour))
+		iw.clock.Advance(time.Minute)
+		iw.start(t)
+
+		tooOld := iw.clock.Now().AddDate(-11, 0, 0)
+		_, err := invoke[*billing.PSPImport](t.Context(), iw.api, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &tooOld})
+		status, code := refusalCode(t, err)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Equal(t, billing.CodeInvalidParam, code)
+
+		// A start just inside ten calendar years is read as asked, never moved.
+		asked := iw.clock.Now().AddDate(-10, 0, 0).Add(time.Hour).Truncate(time.Second)
+		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &asked})
+		require.NotNil(t, imp.HistorySince)
+		require.True(t, asked.Equal(*imp.HistorySince), "history starts where asked: %s, not %s", asked, *imp.HistorySince)
+
+		// A provider record twenty years old starts the history ten years back.
+		imp = iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
+		require.NotNil(t, imp.HistorySince)
+		floor := iw.clock.Now().AddDate(-10, 0, 0)
+		require.WithinDuration(t, floor, *imp.HistorySince, time.Hour, "history starts at the ten-year limit, not at %s", started)
+	})
+
 	t.Run("OR-J38-S77/a-price-picked-for-an-import-record-is-never-deleted", func(t *testing.T) {
 		iw := newImportWorld(t, "ccbill")
 		for _, key := range []string{"picked", "current"} {

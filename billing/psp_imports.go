@@ -148,8 +148,9 @@ func DefaultPSPImportRules() []PSPImportRule {
 }
 
 // CreatePSPImportParams starts pulling one PSP: one import per PSP pulls or
-// applies at a time. HistorySince bounds the transaction history read; nil
-// reads from the earliest customer or subscription the provider lists. Rules
+// applies at a time. HistorySince bounds the transaction history read, at
+// most ten years back; nil reads from the earliest customer or subscription
+// the provider lists, or ten years back if that is earlier. Rules
 // nil takes the rules of the PSP's latest import, so a reconcile links as the
 // import before it did; a PSP's first import takes DefaultPSPImportRules.
 type CreatePSPImportParams struct {

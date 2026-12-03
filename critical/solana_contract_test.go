@@ -238,6 +238,8 @@ type solanaFixtureOptions struct {
 	fx http.RoundTripper
 	// dunning is the merchant's dunning policy.
 	dunning *billing.DunningPolicy
+	// hourly is the merchant's hourly destructive budget; 0 keeps the default.
+	hourly int64
 }
 
 func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOptions) *solanaWorld {
@@ -277,6 +279,9 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 			m.MerchantSettings.DunningPolicy = option.dunning
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
+		if option.hourly > 0 {
+			merchantHourly(option.hourly)(w)
+		}
 		if recurring {
 			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 		}
