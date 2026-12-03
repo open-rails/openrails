@@ -462,7 +462,8 @@ func recurringMeasures(t *testing.T) {
 			Range: &billing.MetricsRange{From: from.Format(time.DateOnly), To: tenth.AddDate(0, 0, -1).Format(time.DateOnly)}, Filters: usd}))
 		window := float64(days(0)-9)/float64(days(0)) + 2 + 9/float64(days(3))
 		require.EqualValues(t, 20_000_000, whole(t, lifetime["arpa"]))
-		require.InEpsilon(t, 20_000_000/(1-math.Pow(0.5, 1/window)), float64(whole(t, lifetime["ltv"])), 1e-9, "from %s", from)
+		// Money: whole micros, the exact quotient rounded half away from zero.
+		require.Equal(t, int64(math.Round(20_000_000/(1-math.Pow(0.5, 1/window)))), whole(t, lifetime["ltv"]), "from %s", from)
 		require.Zero(t, fraction(t, lifetime["subscriber_churn_rate"]), "no churn in the range itself")
 	}
 
