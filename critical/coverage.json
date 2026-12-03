@@ -6961,6 +6961,11 @@
       "id": "OR-J25-S301",
       "journey": "J25",
       "name": "A running charge another replica, its clock ahead, posted through its own now stops when its host names no instant: at that posting, accruing nothing more"
+    },
+    {
+      "id": "OR-J22-S301",
+      "journey": "J22",
+      "name": "A spend replayed at its key after the lot it drew emptied is that spend: it draws no other lot, and the balance moves once"
     }
   ]
 }

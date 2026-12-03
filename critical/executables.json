@@ -4458,6 +4458,9 @@
     ],
     "OR-J25-S301": [
       "TestConcurrentRepairs/OR-J25-S301/a-stop-naming-no-instant-after-a-replica-ahead-posted-the-charge-stops-where-it-was-posted"
+    ],
+    "OR-J22-S301": [
+      "TestConcurrentRepairs/OR-J22-S301/a-spend-replayed-at-its-key-after-its-lot-emptied-draws-nothing-more"
     ]
   }
 }

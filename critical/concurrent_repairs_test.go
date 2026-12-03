@@ -19,6 +19,7 @@ import (
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
+	balancebook "github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/pspreads"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -141,5 +142,41 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 602, final.ChargedAmount, "a stopped charge accrues nothing more")
 		require.EqualValues(t, 602, final.PostedAmount)
+	})
+	t.Run("OR-J22-S301/a-spend-replayed-at-its-key-after-its-lot-emptied-draws-nothing-more", func(t *testing.T) {
+		w := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		soon := w.clock.Now().Add(24 * time.Hour)
+		_, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{
+			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
+			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "later"},
+		})
+		require.NoError(t, err)
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		key := balancebook.Coord{Operation: balancebook.OpSpend, Source: "critical", SourceID: "replayed-spend"}
+		spend := func() bool {
+			t.Helper()
+			var applied bool
+			require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				applied, err = balancebook.New(database.NewWithPgxTx(tx).Gen(ctx), w.alpha.MerchantID().UUID(), w.clock.Now).
+					Spend(ctx, customer.UUID(), "USD", 100, customer.String(), "", key)
+				return err
+			}))
+			return applied
+		}
+		// The spend empties the sooner lot; its replay finds the later lot
+		// live, at a key of its own.
+		require.True(t, spend())
+		require.False(t, spend(), "a replay at the spend's key is that spend")
+		b, err := w.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		require.NoError(t, err)
+		require.EqualValues(t, 100, b.BalanceAmount, "one spend of 100")
+		var legs int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "balance_transactions"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND type = 'spend' AND source_id = $3", w.alpha.MerchantID().UUID(), customer.UUID(), key.SourceID).Scan(&legs))
+		require.Equal(t, 1, legs, "one leg, from the lot the spend drew")
 	})
 }
