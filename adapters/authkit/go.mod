@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/jackc/pgx/v5 v5.11.0
-	github.com/open-rails/authkit v1.64.1-0.20261203102512-a8f22d4f2381
+	github.com/open-rails/authkit v1.65.0
 	github.com/open-rails/openrails v0.287.0
 )
 

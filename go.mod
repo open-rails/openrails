@@ -22,7 +22,7 @@ require (
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jonboulle/clockwork v0.5.0
-	github.com/open-rails/authkit v1.64.1-0.20261203102512-a8f22d4f2381
+	github.com/open-rails/authkit v1.65.0
 	github.com/open-rails/helpers v1.25.0
 	github.com/open-rails/migratekit v1.13.0
 	github.com/redis/go-redis/v9 v9.23.0

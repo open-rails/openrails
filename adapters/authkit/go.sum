@@ -115,8 +115,8 @@ github.com/nyaruka/phonenumbers v1.8.1 h1:2K9YMQuv1dCGqjjzB1DwmdCe89khT4KPBQb2Cx
 github.com/nyaruka/phonenumbers v1.8.1/go.mod h1:fsKPJ70O9JetEA4ggnJadYTFWwtGPvu/lETTXNXq6Cs=
 github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729 h1:yfQ2sO9WJXUAIUR+g7NUkxJSKCAFJcR5sUDu+ZmjTZI=
 github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729/go.mod h1:hVoHR2EVESiICEMbg137etN/Lx+lSrHPTD39Z/uE+2s=
-github.com/open-rails/authkit v1.64.1-0.20261203102512-a8f22d4f2381 h1:BvY1fnzgpB2mJiLfTcl6FlxwVCZ9ivb84CHe93m44IA=
-github.com/open-rails/authkit v1.64.1-0.20261203102512-a8f22d4f2381/go.mod h1:VU9H9g0ZLu0SbyC58UxfTjVCQv9a51ye24RbLzwpHRk=
+github.com/open-rails/authkit v1.65.0 h1:HgQtS9Sy5AZdKM+7y11wXgpIIU1h625RARxKvRQDWkk=
+github.com/open-rails/authkit v1.65.0/go.mod h1:VU9H9g0ZLu0SbyC58UxfTjVCQv9a51ye24RbLzwpHRk=
 github.com/open-rails/helpers v1.25.0 h1:S4GO2HP1Ouux7uMLUbOVIJdrLwm2bV2qJ9hCSEGhk2w=
 github.com/open-rails/helpers v1.25.0/go.mod h1:G61bW1m3jkFdkMFkZJHI5lJtq+35w17J7/6Y+JENylQ=
 github.com/open-rails/migratekit v1.13.0 h1:9IYOZpvbszlWewiXTdD4MjuJ5beDwjdecw72xomUUog=
