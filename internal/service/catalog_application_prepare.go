@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	railreg "github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -36,6 +37,70 @@ type catalogApplicationPreparation struct {
 	accounts  map[uuid.UUID]merchants.PSPScope
 	warnings  []billing.CatalogWarning
 	refused   map[[2]string]bool
+	// solana are the Solana plans to publish once the application is
+	// admitted, on solanaAccount.
+	solana        []solanaPlanCheck
+	solanaAccount *merchants.PSPScope
+}
+
+// publishesPlan reports a price whose Solana plan the application publishes.
+func (p *catalogApplicationPreparation) publishesPlan(productKey, key string) bool {
+	for _, check := range p.solana {
+		if check.productKey == productKey && check.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// unpublished records a price whose Solana plan is not published: one that
+// sells only on Solana is refused, another sells without it.
+func (p *catalogApplicationPreparation) unpublished(check solanaPlanCheck, err error) {
+	reason := err.Error()
+	if isNoCranker(err) {
+		reason = "the deployment lists no solana.crankers to own its plan"
+	}
+	if check.solanaOnly {
+		p.warn(check.productKey, check.key, true, "price %q of product %q sells only on Solana and cannot: %s", check.key, check.productKey, reason)
+	} else {
+		p.warn(check.productKey, check.key, false, "price %q of product %q is not sold on Solana: %s", check.key, check.productKey, reason)
+	}
+}
+
+// solanaPublisher reports why the deployment cannot publish a Solana plan:
+// a check that cannot publish is no admission target.
+func (s *Service) solanaPublisher(ctx context.Context) error {
+	if s.rt == nil || s.rt.SolanaPlanService == nil {
+		return recurring.ErrNoCranker
+	}
+	_, err := s.rt.SolanaPlanService.Publisher(ctx)
+	return err
+}
+
+// publishSolanaPlans publishes the prepared Solana plans. It runs after
+// admission: a refused application spends nothing on chain.
+func (s *Service) publishSolanaPlans(ctx context.Context, prepared *catalogApplicationPreparation) error {
+	if len(prepared.solana) == 0 {
+		return nil
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	account := prepared.solanaAccount
+	for _, check := range prepared.solana {
+		link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, check.request, check.priceID, nil)
+		if err != nil {
+			prepared.unpublished(check, err)
+			continue
+		}
+		prepared.links[[2]string{check.productKey, check.key}][account.Key] = link
+		prepared.accounts[account.ID] = *account
+	}
+	prepared.solana = nil
+	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
+	return nil
 }
 
 // solanaPlanCheck is a recurring price of ours whose Solana plan the
@@ -65,9 +130,10 @@ func (p *catalogApplicationPreparation) warn(productKey, key string, refused boo
 
 // prepareCatalogApplication reads what the document needs from outside the
 // catalog: its provider prices' terms, and the Solana plans of its recurring
-// prices, published when missing. Snapshot collection and the final commit
-// each fence the merchant, but no transaction spans provider I/O, so a failed
-// read or publish leaves the catalog untouched.
+// prices that need publishing, which publishSolanaPlans does after admission.
+// Snapshot collection and the final commit each fence the merchant, but no
+// transaction spans provider I/O, so a failed read or publish leaves the
+// catalog untouched.
 func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogwire.Application) (*catalogApplicationPreparation, error) {
 	var solanaChecks []solanaPlanCheck
 	var providerChecks []providerPriceCheck
@@ -245,23 +311,12 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		prepared.accounts[p.account.ID] = p.account
 	}
 	if len(solanaChecks) > 0 {
-		account := solanaPSP(accounts)
-		for _, check := range solanaChecks {
-			link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, check.request, check.priceID, nil)
-			if err != nil {
-				reason := err.Error()
-				if isNoCranker(err) {
-					reason = "the deployment lists no solana.crankers to own its plan"
-				}
-				if check.solanaOnly {
-					prepared.warn(check.productKey, check.key, true, "price %q of product %q sells only on Solana and cannot: %s", check.key, check.productKey, reason)
-				} else {
-					prepared.warn(check.productKey, check.key, false, "price %q of product %q is not sold on Solana: %s", check.key, check.productKey, reason)
-				}
-				continue
+		if err := s.solanaPublisher(ctx); err != nil {
+			for _, check := range solanaChecks {
+				prepared.unpublished(check, err)
 			}
-			prepared.links[[2]string{check.productKey, check.key}][account.Key] = link
-			prepared.accounts[account.ID] = *account
+		} else {
+			prepared.solana, prepared.solanaAccount = solanaChecks, solanaPSP(accounts)
 		}
 	}
 	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
