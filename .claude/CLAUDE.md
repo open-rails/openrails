@@ -219,6 +219,10 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Instants end in `_at`. A surrogate id defaults to `uuidv7()`; `created_at`, `updated_at`
   and a table's own creation instant to `now()`. No other column defaults to a value every
   writer supplies.
+- One clock per comparison. A `now()` default is audit metadata: a business comparison takes
+  the engine clock (`timeutil.FirstClock`), so every instant it compares is written from the
+  writer's clock and passed in, never SQL's `now()`. Leases, claims, River and rate windows
+  stay on the database's clock, compared in SQL with `now()`.
 - Absent text is NULL, and a CHECK refuses `''`; `''` is stored only as part of a key (`payment_attempts.step`). No `varchar`.
 - Text + CHECK, never Postgres enums. SQL lives in sqlc queries, and `sqlc vet` prepares
   every one against PostgreSQL.
