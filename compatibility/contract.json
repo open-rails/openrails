@@ -2797,6 +2797,7 @@
       "context": "context",
       "db": "github.com/open-rails/openrails/internal/db",
       "errors": "errors",
+      "eventnotice": "github.com/open-rails/openrails/internal/eventnotice",
       "findings": "github.com/open-rails/openrails/internal/findings",
       "fmt": "fmt",
       "gen": "github.com/open-rails/openrails/internal/db/gen",

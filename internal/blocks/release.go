@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/notice"
@@ -122,12 +123,12 @@ func release(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Ca
 	return len(rows), nil
 }
 
-// wakeNotices makes the customer notices held for readonly writes (snoozed
-// notice jobs) run now, the merchant's or, everywhere, every merchant's. One
-// running may have read the writes before this change; it waits out its
-// snooze, at most notice's hold cap.
+// wakeNotices makes the customer and event notices held for readonly writes
+// (snoozed notice jobs) run now, the merchant's or, everywhere, every
+// merchant's. One running may have read the writes before this change; it
+// waits out its snooze, at most notice's hold cap or eventnotice.Hold.
 func wakeNotices(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, everywhere bool) error {
-	params := river.NewJobListParams().Kinds(notice.JobKind).States(rivertype.JobStateScheduled)
+	params := river.NewJobListParams().Kinds(notice.JobKind, eventnotice.Kind).States(rivertype.JobStateScheduled)
 	if !everywhere {
 		params = params.Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchantID.String()})
 	}

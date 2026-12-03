@@ -2,19 +2,25 @@ package riverjobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventnotice"
 )
 
 // EventNoticeWorker tells a merchant's host that its event log moved
 // (eventnotice.Deliver), queued under the stream's lock by the transaction
-// that numbered the facts.
+// that numbered the facts. While the merchant's writes are readonly it waits,
+// snoozed eventnotice.Hold at a time, and at once when writes come back
+// (blocks.Release).
 type EventNoticeWorker struct {
 	WorkerDefaults[eventnotice.Args]
 	DB     *db.DB
@@ -36,5 +42,14 @@ func (w *EventNoticeWorker) Work(ctx context.Context, job *river.Job[eventnotice
 	if w.DB == nil || w.Client == nil {
 		return fmt.Errorf("event notice worker is not wired")
 	}
-	return eventnotice.Deliver(ctx, w.DB, w.Client, job)
+	err := eventnotice.Deliver(ctx, w.DB, w.Client, readOnlyWrites, job)
+	if errors.Is(err, eventnotice.ErrReadOnly) {
+		return river.JobSnooze(eventnotice.Hold)
+	}
+	return err
+}
+
+func readOnlyWrites(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (bool, error) {
+	c, err := controls.Load(ctx, q, merchantID)
+	return c.Posture().ReadOnly(), err
 }

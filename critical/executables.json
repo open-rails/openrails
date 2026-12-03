@@ -4318,6 +4318,9 @@
     ],
     "OR-J39-S66": [
       "TestEventNotices/OR-J39-S66/a-merchant-without-a-destination-queues-and-sends-nothing"
+    ],
+    "OR-J39-S67": [
+      "TestEventNotices/OR-J39-S67/a-readonly-merchant-tells-nothing-until-writes-return-then-the-latest-position"
     ]
   }
 }

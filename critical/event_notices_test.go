@@ -201,9 +201,7 @@ func streamHead(t *testing.T, database *db.DB, mid billing.MerchantID) int64 {
 func TestEventNotices(t *testing.T) {
 	t.Run("OR-J39-S63/a-fact-appended-posts-one-signed-notice-of-its-position", func(t *testing.T) {
 		var ep *noticeEndpoint
-		// The world's merchants are readonly: a notice carries no customer
-		// data and tells the host only what it may read.
-		w := newWorld(t, withoutEventStore, eventNoticesTo(t, &ep))
+		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
 		database := configuredDB(t, w)
 		mid := w.alpha.MerchantID()
 		start, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{})
@@ -229,7 +227,7 @@ func TestEventNotices(t *testing.T) {
 
 	t.Run("OR-J39-S64/a-burst-is-told-once-and-facts-committed-during-a-post-by-one-follow-up", func(t *testing.T) {
 		var ep *noticeEndpoint
-		w := newWorld(t, withoutEventStore, eventNoticesTo(t, &ep))
+		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
 		database := configuredDB(t, w)
 		mid := w.alpha.MerchantID()
 		for _, key := range []string{"burst-1", "burst-2", "burst-3", "burst-4", "burst-5"} {
@@ -259,7 +257,7 @@ func TestEventNotices(t *testing.T) {
 
 	t.Run("OR-J39-S65/a-failing-destination-is-retried-with-the-same-notice", func(t *testing.T) {
 		var ep *noticeEndpoint
-		w := newWorld(t, withoutEventStore, eventNoticesTo(t, &ep))
+		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
 		database := configuredDB(t, w)
 		mid := w.alpha.MerchantID()
 		ep.fail(2)
@@ -280,7 +278,7 @@ func TestEventNotices(t *testing.T) {
 
 	t.Run("OR-J39-S66/a-merchant-without-a-destination-queues-and-sends-nothing", func(t *testing.T) {
 		var ep *noticeEndpoint
-		w := newWorld(t, withoutEventStore, eventNoticesTo(t, &ep))
+		w := newWorld(t, withoutEventStore, fullWrites, eventNoticesTo(t, &ep))
 		database := configuredDB(t, w)
 		fleet := manualFleet(t, w)
 		hostFact(t, database, w.beta.MerchantID(), "untold-1")
@@ -297,6 +295,40 @@ func TestEventNotices(t *testing.T) {
 		got, _ := ep.deliveries()
 		require.Len(t, got, 1)
 		require.Equal(t, w.alpha.MerchantID(), got[0].notice.Data.MerchantID)
+	})
+
+	t.Run("OR-J39-S67/a-readonly-merchant-tells-nothing-until-writes-return-then-the-latest-position", func(t *testing.T) {
+		var ep *noticeEndpoint
+		// The fixture's merchants start readonly, as a copied or restored
+		// book does until it is armed.
+		w := newWorld(t, withoutEventStore, eventNoticesTo(t, &ep))
+		database := configuredDB(t, w)
+		mid := w.alpha.MerchantID()
+		hostFact(t, database, mid, "held-1")
+		hostFact(t, database, mid, "held-2")
+		fleet := manualFleet(t, w)
+		require.Eventually(t, func() bool {
+			jobs := eventNoticeJobs(t, fleet)
+			return len(jobs) == 1 && jobs[0].State == rivertype.JobStateScheduled && jobs[0].Attempt >= 1
+		}, 20*time.Second, 20*time.Millisecond, "the notice is held, not sent")
+		hostFact(t, database, mid, "held-3")
+		require.Len(t, eventNoticeJobs(t, fleet), 1, "a fact while held joins the held notice")
+		got, refused := ep.deliveries()
+		require.Empty(t, got, "a readonly merchant tells its host nothing")
+		require.Empty(t, refused)
+
+		setWritePosture(t, w, "full", mid)
+		// Raising writes wakes the held job at once: no retry is forced here.
+		require.Eventually(t, func() bool {
+			return slices.Equal(ep.accepted(), []int64{3})
+		}, 20*time.Second, 20*time.Millisecond, "one notice of the latest position once writes return")
+		require.Eventually(t, func() bool {
+			jobs := eventNoticeJobs(t, fleet)
+			return len(jobs) == 1 && jobs[0].State == rivertype.JobStateCompleted
+		}, 20*time.Second, 20*time.Millisecond)
+		got, _ = ep.deliveries()
+		require.Len(t, got, 1)
+		require.Equal(t, eventnotice.MessageID(mid, 3), got[0].id)
 	})
 }
 

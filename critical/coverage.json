@@ -6715,7 +6715,7 @@
     {
       "id": "OR-J39-S63",
       "journey": "J39",
-      "name": "A fact appended to a merchant's log, its document naming an event notice destination, posts one Standard Webhooks-signed notice naming the merchant and the log's position and no event; the host reads the fact from its cursor, and a readonly merchant is told too"
+      "name": "A fact appended to a merchant's log, its document naming an event notice destination, posts one Standard Webhooks-signed notice naming the merchant and the log's position and no event; the host reads the fact from its cursor"
     },
     {
       "id": "OR-J39-S64",
@@ -6731,6 +6731,11 @@
       "id": "OR-J39-S66",
       "journey": "J39",
       "name": "A merchant whose document names no event notice destination queues no notice job and sends nothing, while another merchant's facts are told"
+    },
+    {
+      "id": "OR-J39-S67",
+      "journey": "J39",
+      "name": "A readonly merchant's facts send no event notice: its job is held and a later fact joins it; raising its writes wakes the job at once, which sends one notice of the latest position"
     }
   ]
 }

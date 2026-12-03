@@ -40,6 +40,16 @@ const Kind = "openrails.event_notice"
 // arriving: a follow-up waits it out.
 const Pace = time.Second
 
+// Hold is how often a readonly merchant's held notice looks again; writes
+// coming back wake it at once (blocks.Release).
+const Hold = time.Minute
+
+// ErrReadOnly holds a notice while its merchant's writes are readonly: a
+// readonly book (a copy or restore not yet armed) shares its document's URL
+// and tells no one. The job sends the head then current once writes are
+// back.
+var ErrReadOnly = errors.New("event notice: the merchant's writes are readonly")
+
 // Args is a merchant's notice job.
 type Args struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
@@ -84,11 +94,15 @@ func Queue(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
 	return nil
 }
 
+// ReadOnly reports whether a merchant's writes are readonly.
+type ReadOnly func(ctx context.Context, q *gen.Queries, merchant uuid.UUID) (bool, error)
+
 // Deliver posts the merchant's notice of its log's head, then completes job
 // under the stream's lock, queueing the next notice Pace later when the head
-// moved meanwhile. Without a destination it sends nothing. A failed post is
-// returned for River to retry; each attempt reads the head again.
-func Deliver(ctx context.Context, database *db.DB, client *http.Client, job *river.Job[Args]) error {
+// moved meanwhile. Without a destination it sends nothing; while readOnly it
+// sends nothing and answers ErrReadOnly. A failed post is returned for River
+// to retry; each attempt reads the head again.
+func Deliver(ctx context.Context, database *db.DB, client *http.Client, readOnly ReadOnly, job *river.Job[Args]) error {
 	mid := billing.MerchantID(job.Args.MerchantID)
 	ctx = merchant.WithID(ctx, mid)
 	dest, err := destination(ctx, database, mid)
@@ -97,8 +111,16 @@ func Deliver(ctx context.Context, database *db.DB, client *http.Client, job *riv
 	}
 	var sent int64
 	if dest != nil {
-		if err := database.RunInMerchantConn(ctx, func(ctx context.Context) (err error) {
-			sent, err = head(ctx, database.Gen(ctx), mid)
+		if err := database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			q := database.Gen(ctx)
+			held, err := readOnly(ctx, q, mid.UUID())
+			if err != nil {
+				return err
+			}
+			if held {
+				return ErrReadOnly
+			}
+			sent, err = head(ctx, q, mid)
 			return err
 		}); err != nil {
 			return err
