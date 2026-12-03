@@ -3,7 +3,6 @@ package handlers
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -18,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
+	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
 // executeCancelDuplicate cancels a subscription that bills one account a
@@ -84,6 +84,10 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 		reason += ": " + notes
 	}
 	request := billing.RefundPaymentParams{Full: true, Reason: reason, RefundReason: billing.RefundDuplicate}
+	billingSvc, err := billingservice.New(r.Log, r.State)
+	if err != nil {
+		return err
+	}
 
 	var commands []destructive.Command
 	if dup.Status != models.StatusCanceled {
@@ -95,12 +99,12 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	}
 	for _, id := range refunds {
 		key := findingRefundKey(finding.ID, id)
-		if found, err := refundService(r).RefundReplayed(ctx, id, key); err != nil {
+		if found, err := billingSvc.RefundReplayed(ctx, id, key); err != nil {
 			return err
 		} else if found {
 			continue
 		}
-		command, err := refundService(r).RefundCommand(ctx, id, request, key)
+		command, err := billingSvc.RefundCommand(ctx, id, request, key)
 		if err != nil {
 			return err
 		}
@@ -137,7 +141,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 	}
 	for _, id := range refunds {
 		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}
-		refund, status, err := refundService(r).ExecuteRefund(ctx, id, request, findingRefundKey(finding.ID, id))
+		refund, settled, err := billingSvc.ExecuteRefund(ctx, id, request, findingRefundKey(finding.ID, id))
 		var refused *api.APIError
 		switch {
 		case err != nil && (refusalOf(err) != nil || errors.As(err, &refused)):
@@ -145,7 +149,7 @@ func executeCancelDuplicate(r *httprequest.Request, finding reconcile.FindingRec
 		case err != nil:
 			outcomes = append(outcomes, outcome)
 			return fmt.Errorf("refund payment %s: %w", billing.PaymentID(id), err)
-		case status == http.StatusAccepted:
+		case !settled:
 			outcome["refund"] = "queued"
 		default:
 			outcome["refund"] = "completed"

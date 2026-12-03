@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	identity "github.com/open-rails/openrails/internal/billingidentity"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/erasure"
 	directory "github.com/open-rails/openrails/internal/identity"
@@ -273,15 +274,19 @@ func (s *Service) EnsureCustomers(ctx context.Context, ids []billing.CustomerID)
 	return s.rt.DB.Gen(ctx).EnsureCustomerRows(ctx, gen.EnsureCustomerRowsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(ids)})
 }
 
-// DeleteCustomer is the customer's account deletion: each live subscription
-// is canceled as an account deletion, access ending now, then its personal
-// data is erased. Its billing records stay. A customer the merchant has no
-// record of is a no-op.
+// DeleteCustomer is the customer's account deletion: access ends now on
+// every subscription (live ones are canceled as an account deletion, ones
+// canceled before lose their paid period), then its personal data is
+// erased. Its billing records stay. Every cancel is checked and admitted
+// together before any runs; a refusal changes nothing, and one a race lets
+// through leaves the rest for a retry, which converges: retry until it
+// succeeds. A customer the merchant has no record of is a no-op.
 func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) error {
 	if id.IsZero() {
 		return apperr.New(http.StatusBadRequest, billing.CodeInvalidCustomerID, "").WithParam("customer_id")
 	}
-	if s.rt.AdminSubscriptionService == nil || s.rt.DestructiveAdmissions == nil {
+	admin, err := s.adminSubscriptions()
+	if err != nil || s.rt.DestructiveAdmissions == nil {
 		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "account deletion is unavailable")
 	}
 	ctx, release, err := s.pin(ctx)
@@ -293,24 +298,44 @@ func (s *Service) DeleteCustomer(ctx context.Context, id billing.CustomerID) err
 	if err != nil {
 		return err
 	}
-	var live []uuid.UUID
+	const reason = "account deleted"
+	now := s.now()
+	var ending []*models.Subscription
+	var commands []destructive.Command
 	for page := (billing.PageRequest{Limit: billing.MaxPageLimit}); ; {
-		subs, err := s.rt.AdminSubscriptionService.ListSubscriptions(ctx, subscriptions.GetSubscriptionsFilters{CustomerID: id}, page)
+		subs, err := admin.ListSubscriptions(ctx, subscriptions.GetSubscriptionsFilters{CustomerID: id}, page)
 		if err != nil {
 			return err
 		}
-		for _, sub := range subs.Items {
-			if sub.Subscription.Status.Live() {
-				live = append(live, sub.Subscription.ID)
+		for _, row := range subs.Items {
+			sub := row.Subscription
+			paid := sub.Status == models.StatusCanceled && subscriptions.SnapshotOf(sub).EndedAt.After(now)
+			if !sub.Status.Live() && !paid {
+				continue
 			}
+			if err := admin.CheckCancel(ctx, sub, true); err != nil {
+				return err
+			}
+			command, err := subscriptions.CancellationCommand(ctx, sub, reason, true, true, false)
+			if err != nil {
+				return err
+			}
+			ending, commands = append(ending, sub), append(commands, command)
 		}
 		if subs.Next == "" {
 			break
 		}
 		page.Cursor = subs.Next
 	}
-	for _, sub := range live {
-		if err := s.rt.AdminSubscriptionService.CancelSubscription(ctx, sub, "account deleted", true, true); err != nil {
+	if len(commands) > 0 {
+		actions, err := s.rt.DestructiveAdmissions.AdmitBatch(ctx, commands)
+		if err != nil {
+			return err
+		}
+		ctx = destructive.BindPreparedActions(ctx, actions)
+	}
+	for _, sub := range ending {
+		if err := admin.CancelSubscription(ctx, sub, reason, true, true); err != nil {
 			return err
 		}
 	}

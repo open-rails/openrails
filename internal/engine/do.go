@@ -47,14 +47,7 @@ func (e *Engine) Do(ctx context.Context, c Call, op func(context.Context, *servi
 	if err := e.CheckOpen(); err != nil {
 		return err
 	}
-	ctx = detached{ctx}
-	var err error
-	if c.Tx != nil {
-		if ctx, err = e.bind(ctx, c.Merchant, c.Tx); err != nil {
-			return answer(ctx, e.Log, err)
-		}
-	}
-	ctx, route, err := e.hostGate().Admit(ctx, c.Route, c.Merchant, c.Invoker, c.Items)
+	ctx, route, err := e.hostGate().Admit(detached{ctx}, c.Route, c.Merchant, c.Invoker, c.Items, c.Tx)
 	if err != nil {
 		var refused *api.APIError
 		if errors.As(err, &refused) {

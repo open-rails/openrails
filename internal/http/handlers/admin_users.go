@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"time"
-
 	"github.com/open-rails/openrails/billing"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 )
@@ -15,15 +13,6 @@ func customerContacts(r *httprequest.Request, customers []billing.CustomerID) ma
 		return nil
 	}
 	return svc.CustomerContacts(r.Request.Context(), customers)
-}
-
-// instant is t, nil when zero.
-func instant(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	t = t.UTC()
-	return &t
 }
 
 // GetAdminSubscriptions is one page of the merchant's subscriptions,

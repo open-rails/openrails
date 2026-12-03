@@ -50,7 +50,7 @@ The standalone server refuses a host `Engine.UserInfo` and installs `customerDir
 ## Interfaces
 
 - Go: `Deps.UserInfo`; `Customers.Get` and `GET /v1/admin/customers` answer `Contact`; `Customers.Delete`.
-- HTTP: `GET /v1/admin/customers` and `GET /v1/admin/customers/{customer_id}` (`merchant:customer:read`); `POST /v1/admin/customers/{customer_id}/erase` (`merchant:customer:manage`); `POST /v1/merchant/erasure-holds/{id}/clear` (`merchant:config:manage` and `merchant:customer:manage`). [Routes](../api/routes.md).
+- HTTP: `GET /v1/admin/customers` and `GET /v1/admin/customers/{customer_id}` (`merchant:customer:read`); `DELETE /v1/admin/customers/{customer_id}` (`merchant:customer:manage`); `POST /v1/merchant/erasure-holds/{id}/clear` (`merchant:config:manage` and `merchant:customer:manage`). [Routes](../api/routes.md).
 
 ## Guarantees
 

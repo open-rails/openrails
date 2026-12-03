@@ -32,7 +32,7 @@ func readInvoiceCollection(r *httprequest.Request, actor *billingservice.Invoice
 	}
 	receipt, err := svc.GetInvoiceCollection(r.Request.Context(), actor, id, key)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -65,7 +65,7 @@ func readCheckoutCollection(r *httprequest.Request, actor *billingservice.Invoic
 	}
 	result, err := svc.GetCheckoutSessionCollection(r.Request.Context(), actor, id, key)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")

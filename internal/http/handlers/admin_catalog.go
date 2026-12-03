@@ -21,10 +21,6 @@ func newAdminBillingService(r *httprequest.Request) (*billingservice.Service, bo
 	return svc, true
 }
 
-func writeCatalogError(r *httprequest.Request, err error) {
-	writeRefusal(r, err, "catalog operation failed")
-}
-
 // -- Products ----------------------------------------------------------------
 
 func CreateProduct(r *httprequest.Request) {
@@ -38,7 +34,7 @@ func CreateProduct(r *httprequest.Request) {
 	}
 	out, err := svc.CreateProduct(r.Request.Context(), params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	writeProduct(r, svc, http.StatusCreated, out)
@@ -55,7 +51,7 @@ func ListProducts(r *httprequest.Request) {
 	}
 	out, err := svc.ListProducts(r.Request.Context(), params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -72,7 +68,7 @@ func GetProduct(r *httprequest.Request) {
 	}
 	out, err := svc.GetProduct(r.Request.Context(), id)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	writeProduct(r, svc, http.StatusOK, out)
@@ -93,7 +89,7 @@ func UpdateProduct(r *httprequest.Request) {
 	}
 	out, err := svc.UpdateProduct(r.Request.Context(), id, params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	writeProduct(r, svc, http.StatusOK, out)
@@ -115,7 +111,7 @@ func DeleteProduct(r *httprequest.Request) {
 		return
 	}
 	if err := svc.DeleteProduct(r.Request.Context(), id, params); err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.NoContent()
@@ -134,7 +130,7 @@ func productIDParam(r *httprequest.Request) (billing.ProductID, bool) {
 func writeProduct(r *httprequest.Request, svc *billingservice.Service, status int, product *billing.Product) {
 	products := []billing.Product{*product}
 	if err := svc.HydratePrices(r.Request.Context(), products); err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(status, products[0])
@@ -153,7 +149,7 @@ func CreatePrice(r *httprequest.Request) {
 	}
 	out, err := svc.CreatePrice(r.Request.Context(), params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusCreated, out)
@@ -172,7 +168,7 @@ func CreateProviderPrice(r *httprequest.Request) {
 	}
 	out, err := svc.CreateProviderPrice(r.Request.Context(), params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusCreated, out)
@@ -189,7 +185,7 @@ func ListPrices(r *httprequest.Request) {
 	}
 	out, err := svc.ListPrices(r.Request.Context(), params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -207,7 +203,7 @@ func GetPrice(r *httprequest.Request) {
 	}
 	out, err := svc.GetPrice(r.Request.Context(), id)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -226,7 +222,7 @@ func VerifyPrice(r *httprequest.Request) {
 	}
 	out, err := svc.VerifyPublicPriceSync(r.Request.Context(), id)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -249,7 +245,7 @@ func ListPriceHistory(r *httprequest.Request) {
 	}
 	out, err := svc.ListPriceHistory(r.Request.Context(), id, page)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -270,7 +266,7 @@ func UpdatePrice(r *httprequest.Request) {
 	}
 	out, err := svc.UpdatePrice(r.Request.Context(), id, params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)

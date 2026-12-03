@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -83,8 +81,6 @@ func Refusal(err error) *api.APIError {
 		return api.Coded(billing.CodeCreditGrantNotFound, err.Error())
 	case errors.Is(err, payment.ErrCollectionValidation):
 		return api.Coded(billing.CodeInvalidParam, err.Error())
-	case errors.Is(err, pgx.ErrNoRows):
-		return api.Coded(billing.CodeResourceNotFound, "")
 	case errors.Is(err, billing.ErrMerchantUnresolved):
 		return api.Coded(billing.CodeMerchantUnresolved, "")
 	}

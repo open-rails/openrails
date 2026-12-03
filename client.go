@@ -122,6 +122,8 @@ func (c *Client) WithTx(tx pgx.Tx) (*Client, error) {
 // joinsTx are the operations a WithTx handle runs in its transaction.
 var joinsTx = map[string]bool{routeStartCharge: true, routeStopCharge: true}
 
+var errOutsideTx = errors.New("openrails: a WithTx handle runs only Charges().Start and Stop")
+
 // call runs one operation: in process, the route's gate and then direct,
 // its service call; remote, the route over HTTP, args filling its
 // wildcards, in as its query (GET) or body, key as its Idempotency-Key.
@@ -133,7 +135,7 @@ func call[T any](ctx context.Context, c *Client, route string, args []string, ke
 	case c.engine == nil:
 		return out, c.remote(ctx, route, args, key, in, &out)
 	case c.tx != nil && !joinsTx[route]:
-		return out, fmt.Errorf("openrails: a WithTx handle runs only Charges().Start and Stop")
+		return out, errOutsideTx
 	}
 	err := c.engine.Do(ctx, engine.Call{Route: route, Merchant: c.merchantID, Invoker: c.invoker, Tx: c.tx, Items: items(in)}, func(ctx context.Context, s *service.Service) error {
 		var err error

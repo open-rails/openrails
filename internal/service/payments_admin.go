@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
-	"net/http"
 	"strings"
 
 	"github.com/ccoveille/go-safecast/v2"
@@ -64,7 +63,7 @@ func (s *Service) RefundPayment(ctx context.Context, idempotencyKey string, id b
 	if err := validateRefund(req); err != nil {
 		return nil, false, err
 	}
-	key, err := requireIdempotencyKey(idempotencyKey)
+	key, err := RequireIdempotencyKey(idempotencyKey)
 	if err != nil {
 		return nil, false, err
 	}
@@ -73,7 +72,7 @@ func (s *Service) RefundPayment(ctx context.Context, idempotencyKey string, id b
 		return nil, false, err
 	}
 	defer release()
-	refund, status, err := s.ExecuteRefund(ctx, id.UUID(), req, key)
+	refund, settled, err := s.ExecuteRefund(ctx, id.UUID(), req, key)
 	if err != nil {
 		s.Log.WarnContext(ctx, "admin refund request failed", logx.Err(err), "payment_id", id.UUID())
 		return nil, false, err
@@ -82,14 +81,12 @@ func (s *Service) RefundPayment(ctx context.Context, idempotencyKey string, id b
 		return nil, false, fmt.Errorf("read refund price: %w", err)
 	}
 	out := PaymentView(refund, nil)
-	return &out, status == http.StatusCreated, nil
+	return &out, settled, nil
 }
 
-// refundRequest names either an exact native amount or the full remaining
-// refundable amount; exactly one is required.
-type refundRequest = billing.RefundPaymentParams
-
-func validateRefund(req refundRequest) error {
+// validateRefund requires an exact native amount or the full remaining
+// refundable amount, not both.
+func validateRefund(req billing.RefundPaymentParams) error {
 	switch {
 	case req.Full && req.Amount != 0:
 		return api.Coded(billing.CodeInvalidParam, "amount and full are mutually exclusive").WithParam("amount")
@@ -112,32 +109,32 @@ func adminRefundLockKey(paymentID string) int64 {
 
 // ExecuteRefund refunds a charge under idempotencyKey through the
 // destructive-action admission, the reservation and the provider intent:
-// the refund with 201 once its provider confirmed it, 202 while its durable
-// intent finishes it.
-func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req refundRequest, idempotencyKey string) (*models.Payment, int, error) {
+// the refund, settled once its provider confirmed it, else pending while
+// its durable intent finishes it.
+func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string) (*models.Payment, bool, error) {
 	if s.rt.DB == nil {
 		// The provider-side mutation rides the intent ledger, which lives in
 		// the database; without one there is nothing durable to execute.
-		return nil, 0, errors.New("refund ledger unavailable: runtime has no database")
+		return nil, false, errors.New("refund ledger unavailable: runtime has no database")
 	}
 	command, err := s.RefundCommand(ctx, paymentID, req, idempotencyKey)
 	if err != nil {
-		return nil, 0, err
+		return nil, false, err
 	}
 	if s.rt.DestructiveAdmissions == nil {
-		return nil, 0, errors.New("destructive refund admission is not wired")
+		return nil, false, errors.New("destructive refund admission is not wired")
 	}
 	if prior, found, err := s.preparedRefundReplay(ctx, paymentID, idempotencyKey); err != nil {
-		return nil, 0, err
+		return nil, false, err
 	} else if found {
 		return s.issuePreparedRefund(ctx, prior)
 	}
 	ctx, action, err := destructive.AdmitCommand(ctx, s.rt.DestructiveAdmissions, command)
 	if errors.Is(err, destructive.ErrConflict) {
-		return nil, 0, s.admittedKeyReused(ctx, paymentID, idempotencyKey, command, err)
+		return nil, false, s.admittedKeyReused(ctx, paymentID, idempotencyKey, command, err)
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, false, err
 	}
 	var prepared *adminRefundPrepared
 	callbackCompleted := false
@@ -162,7 +159,7 @@ func (s *Service) ExecuteRefund(ctx context.Context, paymentID uuid.UUID, req re
 		}
 		writeCtx, cancel := intents.LedgerWriteContext(ctx)
 		defer cancel()
-		return nil, 0, errors.Join(err, s.rt.DestructiveAdmissions.Finish(writeCtx, action.MerchantID, action.ID, outcome, ""))
+		return nil, false, errors.Join(err, s.rt.DestructiveAdmissions.Finish(writeCtx, action.MerchantID, action.ID, outcome, ""))
 	}
 	return s.issuePreparedRefund(ctx, prepared)
 }
@@ -229,7 +226,7 @@ func refundAmountCents(currency string, amountNative int64) (moneyutil.Cents, er
 	return cents, nil
 }
 
-func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService *payments.PaymentService, paymentID uuid.UUID, req refundRequest, idempotencyKey string) (*adminRefundPrepared, error) {
+func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService *payments.PaymentService, paymentID uuid.UUID, req billing.RefundPaymentParams, idempotencyKey string) (*adminRefundPrepared, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -353,7 +350,7 @@ func (s *Service) admittedKeyReused(ctx context.Context, paymentID uuid.UUID, id
 		WithMetadata(map[string]any{"state": state})
 }
 
-func adminRefundMatchesRequest(existing *models.Payment, req refundRequest) bool {
+func adminRefundMatchesRequest(existing *models.Payment, req billing.RefundPaymentParams) bool {
 	if existing == nil {
 		return false
 	}
@@ -378,7 +375,7 @@ func adminRefundMatchesRequest(existing *models.Payment, req refundRequest) bool
 
 // adminRefundReason is a staff refund's reason: requested_by_customer unless
 // the request names another.
-func adminRefundReason(req refundRequest) billing.RefundReason {
+func adminRefundReason(req billing.RefundPaymentParams) billing.RefundReason {
 	if req.RefundReason == "" {
 		return billing.RefundRequestedByCustomer
 	}
@@ -402,33 +399,33 @@ func adminRefundMetadataString(metadata map[string]any, key string) string {
 
 // The reservation and intent are already committed. Request cancellation cannot
 // discard the work; the scheduled executor can finish the same operation.
-func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefundPrepared) (*models.Payment, int, error) {
+func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefundPrepared) (*models.Payment, bool, error) {
 	intent, err := s.rt.IntentRunner().ExecuteFirstByID(ctx, prepared.intentID)
 	if err != nil {
-		return nil, 0, fmt.Errorf("execute refund intent: %w", err)
+		return nil, false, fmt.Errorf("execute refund intent: %w", err)
 	}
 	paymentService := s.rt.PaymentService
 	// Finalization and access revocation commit together, before the intent's
 	// success transition. Recover that outcome even if its lease expired there.
 	refund, err := paymentService.GetByID(ctx, prepared.reservationID)
 	if err != nil {
-		return nil, 0, err
+		return nil, false, err
 	}
 	if err := paymentService.AttachRelations(ctx, refund); err != nil {
-		return nil, 0, err
+		return nil, false, err
 	}
 	if payments.PaymentStatusSucceeded(refund.Status) {
-		return refund, http.StatusCreated, nil
+		return refund, true, nil
 	}
 	switch intent.Status {
 	case intents.StatusSucceeded:
-		return nil, 0, errors.New("successful refund intent has an incomplete reservation")
+		return nil, false, errors.New("successful refund intent has an incomplete reservation")
 	case intents.StatusFailedTerminal:
 		message := "refund failed"
 		if intent.LastFailureReason != nil && *intent.LastFailureReason != "" {
 			message = "refund failed: " + *intent.LastFailureReason
 		}
-		return nil, 0, api.Coded(billing.CodeRefundFailed, message)
+		return nil, false, api.Coded(billing.CodeRefundFailed, message)
 	default:
 		// Parked (mode/kill switch — deliberately not an error), ambiguous
 		// (verifier resolving) or retryable: the durable intent finishes the
@@ -440,7 +437,7 @@ func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefund
 			}
 			return ""
 		}())
-		return refund, http.StatusAccepted, nil
+		return refund, false, nil
 	}
 }
 
@@ -453,7 +450,7 @@ func adminRefundHash(value string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func adminRefundMetadata(idempotencyKey string, req refundRequest, status string, refundTransactionID string) map[string]any {
+func adminRefundMetadata(idempotencyKey string, req billing.RefundPaymentParams, status string, refundTransactionID string) map[string]any {
 	metadata := map[string]any{
 		"admin_refund_idempotency_key": strings.TrimSpace(idempotencyKey),
 		"admin_refund_status":          status,
@@ -473,7 +470,7 @@ func adminRefundMetadata(idempotencyKey string, req refundRequest, status string
 }
 
 // RefundCommand is the destructive-action command a refund admits.
-func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req refundRequest, key string) (destructive.Command, error) {
+func (s *Service) RefundCommand(ctx context.Context, paymentID uuid.UUID, req billing.RefundPaymentParams, key string) (destructive.Command, error) {
 	if err := validateRefund(req); err != nil {
 		return destructive.Command{}, err
 	}

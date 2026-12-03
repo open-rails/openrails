@@ -227,7 +227,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	case p.Usage == nil || strings.TrimSpace(p.Usage.EventType) == "":
 		return nil, false, apperr.Invalidf("usage.event_type is required").WithParam("usage.event_type")
 	}
-	key, err := requireIdempotencyKey(idempotencyKey)
+	key, err := requestKey(idempotencyKey)
 	if err != nil {
 		return nil, false, err
 	}

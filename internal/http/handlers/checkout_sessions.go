@@ -50,7 +50,7 @@ func PreviewMerchantCheckoutSession(r *httprequest.Request) {
 
 func writeCheckoutPreview(r *httprequest.Request, view *billing.Preview, err error) {
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")
@@ -79,7 +79,7 @@ func listCheckoutSessions(r *httprequest.Request, customer billing.CustomerID) {
 	}
 	page, err := svc.ListCheckoutSessions(r.Request.Context(), customer, p)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	if customer.IsZero() {
@@ -148,7 +148,7 @@ func CreateMerchantCheckoutSession(r *httprequest.Request) {
 
 func writeCheckoutCreated(r *httprequest.Request, session *billing.CheckoutSession, replay bool, err error) {
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	status := http.StatusCreated
@@ -228,7 +228,7 @@ func PayMyCheckoutSession(r *httprequest.Request) {
 	ctx := intents.WithInvoiceCaptchaSubjects(r.Request.Context(), middleware.SubjectKeysFromContext(r.Request.Context()))
 	session, failed, err := svc.PayCheckoutSession(ctx, *actor, id, p, key)
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	if failed {
@@ -279,7 +279,7 @@ func ReportMyCheckoutPayURLFailure(r *httprequest.Request) {
 		return
 	}
 	if err := svc.ReportCheckoutPayURLFailure(r.Request.Context(), *actor, id); err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.NoContent()
@@ -287,7 +287,7 @@ func ReportMyCheckoutPayURLFailure(r *httprequest.Request) {
 
 func writeCheckout(r *httprequest.Request, session *billing.CheckoutSession, err error) {
 	if err != nil {
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	r.SetHeader("Cache-Control", "no-store")

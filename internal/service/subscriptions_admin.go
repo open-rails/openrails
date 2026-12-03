@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -41,11 +41,11 @@ func (s *Service) ListSubscriptions(ctx context.Context, p billing.SubscriptionL
 	defer release()
 	filters := subscriptions.GetSubscriptionsFilters{
 		CustomerID: p.CustomerID, Status: string(p.Status), PriceID: p.PriceID, Rail: string(p.Rail),
-		CreatedAfter: instant(p.CreatedAfter), CreatedBefore: instant(p.CreatedBefore), CanceledAfter: instant(p.CanceledAfter),
-		CanceledBefore: instant(p.CanceledBefore), ExpiresBefore: instant(p.ExpiresBefore),
-		ScheduledChangeBefore: instant(p.ScheduledChangeBefore), AtRisk: p.AtRisk, RiskReason: p.RiskReason,
+		CreatedAfter: timeutil.Instant(p.CreatedAfter), CreatedBefore: timeutil.Instant(p.CreatedBefore), CanceledAfter: timeutil.Instant(p.CanceledAfter),
+		CanceledBefore: timeutil.Instant(p.CanceledBefore), ExpiresBefore: timeutil.Instant(p.ExpiresBefore),
+		ScheduledChangeBefore: timeutil.Instant(p.ScheduledChangeBefore), AtRisk: p.AtRisk, RiskReason: p.RiskReason,
 		Dunning: p.Dunning, Sort: p.Sort,
-		State: p.State, ProductID: p.ProductID, StartedAfter: instant(p.StartedAfter), StartedBefore: instant(p.StartedBefore),
+		State: p.State, ProductID: p.ProductID, StartedAfter: timeutil.Instant(p.StartedAfter), StartedBefore: timeutil.Instant(p.StartedBefore),
 		IDs: uuidutil.Of(ids),
 	}
 	subs, err := svc.ListSubscriptions(ctx, filters, p.PageRequest)
@@ -143,13 +143,32 @@ func (s *Service) MerchantSubscriptionViews(ctx context.Context, subs []billing.
 	if err != nil {
 		return err
 	}
+	for i := range subs {
+		view := mrr[subs[i].ID.UUID()]
+		subs[i].MRR, subs[i].MRRRisk = view.MRR, view.Risk
+	}
+	return s.SubscriptionMandates(ctx, subs)
+}
+
+// SubscriptionMandates sets each subscription's MandateID: the agreement it
+// renews under.
+func (s *Service) SubscriptionMandates(ctx context.Context, subs []billing.Subscription) error {
+	if len(subs) == 0 {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	ids := make([]uuid.UUID, len(subs))
+	for i, sub := range subs {
+		ids[i] = sub.ID.UUID()
+	}
 	byID, err := mandates.ForSubscriptions(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
 	if err != nil {
 		return err
 	}
 	for i := range subs {
-		view := mrr[subs[i].ID.UUID()]
-		subs[i].MRR, subs[i].MRRRisk = view.MRR, view.Risk
 		if m, ok := byID[subs[i].ID.UUID()]; ok {
 			id := billing.MandateID(m)
 			subs[i].MandateID = &id
@@ -191,13 +210,4 @@ func (s *Service) adminSubscriptions() (*subscriptions.AdminSubscriptionService,
 		return nil, errors.New("admin subscription service unavailable")
 	}
 	return s.rt.AdminSubscriptionService, nil
-}
-
-// instant is t in UTC, nil when zero.
-func instant(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	t = t.UTC()
-	return &t
 }

@@ -23,7 +23,7 @@ func ListLimits(r *httprequest.Request) {
 	}
 	out, err := svc.ListLimits(r.Request.Context(), page)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -37,7 +37,7 @@ func GetLimit(r *httprequest.Request) {
 	}
 	out, err := svc.GetLimit(r.Request.Context(), r.Param("key"))
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)
@@ -55,7 +55,7 @@ func SetLimit(r *httprequest.Request) {
 	}
 	out, err := svc.SetLimit(r.Request.Context(), r.Param("key"), params)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, out)

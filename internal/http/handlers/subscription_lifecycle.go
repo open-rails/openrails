@@ -25,7 +25,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	billingservice "github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/redact"
 )
@@ -395,21 +394,20 @@ func mySubscription(r *httprequest.Request, userID string, id uuid.UUID) (billin
 		}
 		return billing.Subscription{}, false
 	}
-	out := subscription.View()
-	one := []billing.Subscription{out}
-	if !withMandates(r, one) {
-		return billing.Subscription{}, false
-	}
-	out = one[0]
 	customer, ok := selfAccountCustomer(r)
 	if !ok {
 		return billing.Subscription{}, false
 	}
-	svc, err := billingservice.New(r.Log, r.State)
-	if err != nil {
-		r.InternalError("billing service unavailable", err)
+	svc, ok := billingService(r)
+	if !ok {
 		return billing.Subscription{}, false
 	}
+	one := []billing.Subscription{subscription.View()}
+	if err := svc.SubscriptionMandates(r.Request.Context(), one); err != nil {
+		r.InternalError("failed to read subscription mandates", err)
+		return billing.Subscription{}, false
+	}
+	out := one[0]
 	if out.Recovery, err = svc.SubscriptionRecovery(r.Request.Context(), customer, id); err != nil {
 		r.InternalError("subscription recovery unavailable", err)
 		return billing.Subscription{}, false

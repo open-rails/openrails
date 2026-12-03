@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -13,12 +14,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/helpers/eventlog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -120,6 +123,13 @@ products:
     prices:
       monthly: {kind: fixed, currency: USD, fixed: {unit_amount: '10000000', billing_interval_months: 1}}
       yearly: {kind: fixed, currency: USD, fixed: {unit_amount: '100000000', billing_interval_months: 12}}
+      legacy-embedded: {kind: fixed, currency: USD, fixed: {unit_amount: '9000000', billing_interval_months: 1}}
+      legacy-remote: {kind: fixed, currency: USD, fixed: {unit_amount: '9000000', billing_interval_months: 1}}
+  modes-extra:
+    display_name: Extra
+    entitlements: [extra]
+    prices:
+      monthly-extra: {kind: fixed, currency: USD, fixed: {unit_amount: '10000000', billing_interval_months: 1}}
   modes-pack:
     display_name: Pack
     ownership: consumable
@@ -130,8 +140,9 @@ products:
 
 type modesWorld struct {
 	*creditShop
-	monthly, yearly, pack billing.PriceID
-	product               billing.ProductID
+	monthly, yearly, pack, extra billing.PriceID
+	legacy                       map[string]billing.PriceID
+	product                      billing.ProductID
 }
 
 func newModesWorld(t *testing.T) *modesWorld {
@@ -141,8 +152,8 @@ func newModesWorld(t *testing.T) *modesWorld {
 	require.NoError(t, err)
 	_, err = s.a.alpha.Catalog().Apply(t.Context(), doc)
 	require.NoError(t, err)
-	m := &modesWorld{creditShop: s}
-	for _, p := range collect(t, s.a.alpha.Catalog().ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"modes-plan", "modes-pack"}})) {
+	m := &modesWorld{creditShop: s, legacy: map[string]billing.PriceID{}}
+	for _, p := range collect(t, s.a.alpha.Catalog().ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"modes-plan", "modes-extra", "modes-pack"}})) {
 		for _, price := range p.Prices {
 			switch price.Key {
 			case "monthly":
@@ -151,6 +162,10 @@ func newModesWorld(t *testing.T) *modesWorld {
 				m.yearly = price.ID
 			case "once":
 				m.pack = price.ID
+			case "monthly-extra":
+				m.extra = price.ID
+			case "legacy-embedded", "legacy-remote":
+				m.legacy[strings.TrimPrefix(price.Key, "legacy-")] = price.ID
 			}
 		}
 	}
@@ -161,12 +176,18 @@ func newModesWorld(t *testing.T) *modesWorld {
 // subscribe buys the monthly plan for alice by card: her subscription.
 func (m *modesWorld) subscribe(t *testing.T, key string) billing.SubscriptionID {
 	t.Helper()
-	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: m.monthly}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+	return m.subscribeTo(t, key, m.monthly)
+}
+
+// subscribeTo buys a monthly price for alice by card: its subscription.
+func (m *modesWorld) subscribeTo(t *testing.T, key string, price billing.PriceID) billing.SubscriptionID {
+	t.Helper()
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: m.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
 	status, raw := m.a.request(t, http.MethodPost, "/v1/me/checkout-sessions", m.a.aliceToken, input, map[string]string{"Idempotency-Key": key})
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, m.a, raw).Status)
-	subs := collect(t, m.a.alpha.Subscriptions().List(t.Context(), billing.SubscriptionListParams{CustomerID: m.customer}))
+	subs := collect(t, m.a.alpha.Subscriptions().List(t.Context(), billing.SubscriptionListParams{CustomerID: m.customer, PriceID: price}))
 	require.NotEmpty(t, subs)
 	return subs[0].ID
 }
@@ -191,6 +212,9 @@ func TestClientModes(t *testing.T) {
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return md.c.Catalog().PreviewMigration(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.monthly, ToPriceID: m.yearly})
+		})
+		alike(t, a, true, func(md clientMode) (any, error) {
+			return md.c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.legacy[md.name], ToPriceID: m.yearly})
 		})
 
 		// Access.
@@ -294,6 +318,18 @@ func TestClientModes(t *testing.T) {
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return md.c.Events().ListEvents(ctx, eventlog.Query{Limit: 1})
 		})
+
+		// Merchant configuration edits need Vault; each mode's edit is the
+		// next revision.
+		p, _ := newPSPWorld(t)
+		for _, md := range clientModes(p) {
+			before, err := md.c.Uncached().Merchant().Get(ctx)
+			require.NoError(t, err, md.name)
+			edited, err := md.c.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{ExpectedRevision: &before.Revision, DisplayName: ptr("Alpha " + md.name)})
+			require.NoError(t, err, md.name)
+			require.Equal(t, before.Revision+1, edited.Revision, md.name)
+			require.Equal(t, "Alpha "+md.name, edited.DisplayName, md.name)
+		}
 
 		// The subscription ends the same way in either mode.
 		alike(t, a, true, func(md clientMode) (any, error) {
@@ -465,7 +501,7 @@ func TestClientModes(t *testing.T) {
 		m := newModesWorld(t)
 		a, ctx, customer := m.a, t.Context(), m.customer
 		sub := m.subscribe(t, "deleted-plan")
-		require.NoError(t, a.alphaRemote.Customers().Delete(ctx, customer))
+		require.NoError(t, a.alpha.Customers().Delete(ctx, customer), "in process: the host's own account deletion")
 		ended, err := a.alpha.Subscriptions().Get(ctx, sub)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, ended.Status, "the account's subscription ends with it")
@@ -502,6 +538,54 @@ func TestClientModes(t *testing.T) {
 		require.Equal(t, "in-tx", charge.Reference)
 		_, err = w.alpha.WithTx(nil)
 		require.Error(t, err)
+	})
+
+	t.Run("OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction", func(t *testing.T) {
+		w := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "one-connection"}})
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		tx, err := w.pool.Begin(ctx)
+		require.NoError(t, err)
+		// The engine's pool has no connection free but the host's: one taken
+		// would wait out the deadline.
+		var held []*pgxpool.Conn
+		for range w.pool.Config().MaxConns - 1 {
+			conn, err := w.pool.Acquire(ctx)
+			require.NoError(t, err)
+			held = append(held, conn)
+		}
+		host := withTx(t, w.alpha, tx)
+		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		require.NoError(t, err)
+		_, err = host.Charges().Stop(ctx, "one-connection", billing.StopRunningChargeParams{})
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit(ctx))
+		for _, conn := range held {
+			conn.Release()
+		}
+		charge, err := w.alpha.Charges().Get(t.Context(), "one-connection")
+		require.NoError(t, err)
+		require.Equal(t, billing.RunningChargeStopped, charge.State)
+	})
+
+	t.Run("OR-J63-S09/a-deletion-whose-cancels-cannot-all-run-changes-nothing", func(t *testing.T) {
+		m := newModesWorld(t)
+		a, ctx, customer := m.a, t.Context(), m.customer
+		plan, extra := m.subscribe(t, "two-plan"), m.subscribeTo(t, "two-extra", m.extra)
+		a.setLimits(func(l *destructive.Limits) { l.Merchant.Hour = flat(1) })
+		err := a.alpha.Customers().Delete(ctx, customer)
+		requireCode(t, err, billing.CodeRateLimitExceeded)
+		for _, id := range []billing.SubscriptionID{plan, extra} {
+			sub, err := a.alpha.Subscriptions().Get(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionActive, sub.Status, "one cancel the limit refuses leaves both subscriptions live")
+		}
+		check, err := a.alpha.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "extra"}})
+		require.NoError(t, err)
+		require.True(t, check.Entitlements["modes"] && check.Entitlements["extra"], "and its access")
 	})
 
 	t.Run("OR-J63-S07/a-check-asking-tenure-answers-what-the-tenure-route-does", func(t *testing.T) {

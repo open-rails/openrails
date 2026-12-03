@@ -687,7 +687,7 @@ func (s *Service) CreateMerchantInvoice(ctx context.Context, params billing.Crea
 	if err := invoices.CheckLines(params.Lines); err != nil {
 		return nil, false, err
 	}
-	if key, err = requireIdempotencyKey(key); err != nil {
+	if key, err = RequireIdempotencyKey(key); err != nil {
 		return nil, false, err
 	}
 	if err := s.invoiceCustomerAllowed(ctx, params.CustomerID); err != nil {

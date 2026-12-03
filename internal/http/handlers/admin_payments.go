@@ -45,9 +45,6 @@ func RefundPayment(r *httprequest.Request) {
 	r.JSON(status, refund)
 }
 
-// writeAdminRefundError answers a refused refund by its code; anything else
-// is an internal failure.
-
 // ListPayments (GET /admin/payments) is one page of the merchant's
 // payments, newest first.
 func ListPayments(r *httprequest.Request) {
@@ -207,7 +204,7 @@ func RecordExternalPayment(r *httprequest.Request) {
 		r.ErrorCode(billing.CodePaymentExceedsDue, err.Error())
 		return
 	default:
-		writeInvoiceError(r, err)
+		writeRefusal(r, err, "invoice request failed")
 		return
 	}
 	status := http.StatusOK
@@ -227,10 +224,4 @@ func writeRecordedPayment(r *httprequest.Request, status int, id uuid.UUID) {
 		refunds = []*models.Payment{}
 	}
 	r.JSON(status, billingservice.PaymentView(payment, refunds))
-}
-
-// refundService is the request's refund service.
-func refundService(r *httprequest.Request) *billingservice.Service {
-	svc, _ := billingservice.New(r.Log, r.State)
-	return svc
 }

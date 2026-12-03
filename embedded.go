@@ -43,10 +43,14 @@ func init() {
 			return err
 		}
 		return c.withHTTPResponse(ctx, method, path, body, header, func(resp *http.Response) error {
-			if err := refusalResponseError(resp); err != nil {
-				return err
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return consume(resp)
 			}
-			return consume(resp)
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			if err != nil {
+				return fmt.Errorf("%w: read refusal: %w", billing.ErrUnreachable, err)
+			}
+			return statusErrorFromBody(resp.StatusCode, resp.Header, raw)
 		})
 	}
 }
@@ -64,23 +68,6 @@ func httpHandle(handle any) (*Client, error) {
 	d := c.derive()
 	d.inprocess, d.baseURL, d.client = true, engine.InprocessBaseURL, &http.Client{Transport: c.engine.Transport()}
 	return d, nil
-}
-
-// refusalResponseError is a non-2xx response's refusal.
-func refusalResponseError(resp *http.Response) error {
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("%w: read refusal: %w", billing.ErrUnreachable, err)
-	}
-	failure := statusErrorFromBody(resp.StatusCode, raw).(*billing.StatusError)
-	if failure.RequestID == "" {
-		failure.RequestID = resp.Header.Get("X-Request-ID")
-	}
-	failure.RetryAfter = resp.Header.Get("Retry-After")
-	return failure
 }
 
 // Engine is OpenRails running in this process: the pool, the workers, the
@@ -269,7 +256,7 @@ func (e *Engine) CustomerConfig(selection Routes, r *http.Request) (*billing.Cus
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, statusErrorFromBody(status, body)
+		return nil, statusErrorFromBody(status, http.Header{}, body)
 	}
 	var doc billing.CustomerConfig
 	if err := json.Unmarshal(body, &doc); err != nil {

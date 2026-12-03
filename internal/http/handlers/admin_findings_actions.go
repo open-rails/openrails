@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/destructive"
+	billingservice "github.com/open-rails/openrails/internal/service"
 
 	"github.com/google/uuid"
 
@@ -304,15 +304,19 @@ func executeCancelAndRefund(r *httprequest.Request, finding reconcile.FindingRec
 		}
 	}
 	if hasRefund {
+		billingSvc, err := billingservice.New(r.Log, r.State)
+		if err != nil {
+			return err
+		}
 		request, err := findingRefundRequest(params, reason)
 		if err != nil {
 			return err
 		}
-		command, err := refundService(r).RefundCommand(r.Request.Context(), paymentID, request, findingRefundKey(finding.ID, paymentID))
+		command, err := billingSvc.RefundCommand(r.Request.Context(), paymentID, request, findingRefundKey(finding.ID, paymentID))
 		if err != nil {
 			return err
 		}
-		if found, err := refundService(r).RefundReplayed(r.Request.Context(), paymentID, findingRefundKey(finding.ID, paymentID)); err != nil {
+		if found, err := billingSvc.RefundReplayed(r.Request.Context(), paymentID, findingRefundKey(finding.ID, paymentID)); err != nil {
 			return err
 		} else if !found {
 			commands = append(commands, command)
@@ -381,7 +385,11 @@ func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRe
 		return err
 	}
 	idempotencyKey := findingRefundKey(finding.ID, paymentID)
-	refund, status, err := refundService(r).ExecuteRefund(ctx, paymentID, request, idempotencyKey)
+	billingSvc, err := billingservice.New(r.Log, r.State)
+	if err != nil {
+		return err
+	}
+	refund, settled, err := billingSvc.ExecuteRefund(ctx, paymentID, request, idempotencyKey)
 	if err != nil {
 		return fmt.Errorf("refund payment %s: %w", paymentID, err)
 	}
@@ -394,7 +402,7 @@ func refundPaymentForFinding(r *httprequest.Request, finding reconcile.FindingRe
 	}
 	// 201 = executed inline; 202 = queued on the durable intent ledger (the
 	// scheduled executor/verifier owns completion — effectively-once).
-	if status == http.StatusAccepted {
+	if !settled {
 		result["refund"] = "queued"
 	} else {
 		result["refund"] = "completed"

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	auth "github.com/open-rails/authkit/auth"
 
 	"github.com/open-rails/openrails/billing"
@@ -16,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/requestauth"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -118,26 +120,43 @@ func NewHostGate(rt *app.Runtime) *HostGate {
 }
 
 // Admit admits the host to the route key names, acting on mid for invoker
-// when set and spending items of the route's operation limit: the merchant
-// live, the route's rules, the limit and the event store. ctx comes back as
-// the route's handler finds it: merchant, Verified, staff binding and a
-// request id. The caller pins the merchant connection unless the route is
-// NoConn. A refusal is an *api.APIError.
-func (g *HostGate) Admit(ctx context.Context, key string, mid billing.MerchantID, invoker *billingauth.Invoker, items int64) (context.Context, Route, error) {
+// when set and spending items of the route's operation limit: the route
+// mounted, the merchant live (read through tx when the call joins one, so it
+// takes no second connection), the route's rules, the limit and the event
+// store. ctx comes back as the route's handler finds it: host principal,
+// merchant, Verified, staff binding and a request id. The caller pins the
+// merchant connection unless the route is NoConn or tx is set. A refusal is
+// an *api.APIError.
+func (g *HostGate) Admit(ctx context.Context, key string, mid billing.MerchantID, invoker *billingauth.Invoker, items int64, tx pgx.Tx) (context.Context, Route, error) {
 	route, ok := index[key]
 	if !ok || !route.Staff() && route.Auth != AuthApplication && route.Auth != AuthSignedIn {
 		return ctx, route, api.Coded(billing.CodeInternalError, "openrails: "+key+" is not a route the host calls")
 	}
-	a := g.env.Auth
+	if !g.env.mounts(route) {
+		return ctx, route, api.Coded(billing.CodeRouteNotFound, "")
+	}
+	a, env := g.env.Auth, g.env
+	if tx != nil {
+		through := *g.env
+		through.live = func(ctx context.Context, id billing.MerchantID) (bool, error) {
+			row, err := g.env.Runtime.DB.NewWithPgxTx(tx).Gen(ctx).GetMerchantDirectoryByID(ctx, id.UUID())
+			if errors.Is(err, pgx.ErrNoRows) {
+				return false, nil
+			}
+			return err == nil && row.Status == string(merchants.StatusActive), err
+		}
+		env = &through
+	}
 	v, err := hostPrincipal(mid, invoker)
 	if err != nil {
 		return ctx, route, gateError(stepAuthenticate, err)
 	}
+	ctx = requestauth.WithHostPrincipal(ctx, &requestauth.HostPrincipal{MerchantID: mid, Invoker: invoker})
 	c, err := identify(v)
 	if err != nil {
 		return ctx, route, gateError(stepAuthenticate, err)
 	}
-	target, err := g.env.boundMerchant(ctx, a, v, c)
+	target, err := env.boundMerchant(ctx, a, v, c)
 	if err != nil {
 		return ctx, route, gateError(stepCan, err)
 	}

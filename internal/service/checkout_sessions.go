@@ -236,7 +236,7 @@ func (s *Service) CreateMerchantCheckoutSession(ctx context.Context, p billing.C
 	if field := cardguard.PANField(scanned); field != "" {
 		return nil, false, apperr.Invalidf("a card number is accepted only in a card field").WithParam(field)
 	}
-	if key, err = requireIdempotencyKey(key); err != nil {
+	if key, err = RequireIdempotencyKey(key); err != nil {
 		return nil, false, err
 	}
 	if err := s.invoiceCustomerAllowed(ctx, p.CustomerID); err != nil {

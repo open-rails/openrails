@@ -38,7 +38,7 @@ func ApplyCatalog(r *httprequest.Request) {
 	}
 	receipt, err := svc.ApplyCatalog(r.Request.Context(), *application)
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, receipt)
@@ -52,7 +52,7 @@ func GetCatalogDocument(r *httprequest.Request) {
 	}
 	document, err := svc.CatalogDocument(r.Request.Context())
 	if err != nil {
-		writeCatalogError(r, err)
+		writeRefusal(r, err, "catalog operation failed")
 		return
 	}
 	r.JSON(http.StatusOK, document)

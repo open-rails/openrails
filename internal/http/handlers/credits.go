@@ -52,12 +52,6 @@ func billingService(r *httprequest.Request) (*billingservice.Service, bool) {
 	return svc, true
 }
 
-// writeMoneyError answers a credit, admission or usage refusal with its
-// registered code.
-func writeMoneyError(r *httprequest.Request, err error, internalMessage string) {
-	writeRefusal(r, err, internalMessage)
-}
-
 // CreateCreditGrants grants prepaid credit across customers, all or none.
 // It answers 201, or 200 when every grant replayed one already made.
 func CreateCreditGrants(r *httprequest.Request) {
@@ -71,7 +65,7 @@ func CreateCreditGrants(r *httprequest.Request) {
 	}
 	grants, err := svc.CreateCreditGrants(r.Request.Context(), params.Items)
 	if err != nil {
-		writeMoneyError(r, err, "credit grant failed")
+		writeRefusal(r, err, "credit grant failed")
 		return
 	}
 	status := http.StatusOK
@@ -110,7 +104,7 @@ func ListCreditGrants(r *httprequest.Request) {
 	}
 	page, err := svc.ListCreditGrants(r.Request.Context(), params)
 	if err != nil {
-		writeMoneyError(r, err, "credit grant list failed")
+		writeRefusal(r, err, "credit grant list failed")
 		return
 	}
 	r.SuccessJSON(page)
@@ -137,7 +131,7 @@ func GetCreditGrant(r *httprequest.Request) {
 	}
 	grant, err := svc.GetCreditGrant(r.Request.Context(), id)
 	if err != nil {
-		writeMoneyError(r, err, "credit grant read failed")
+		writeRefusal(r, err, "credit grant read failed")
 		return
 	}
 	r.SuccessJSON(grant)
@@ -172,7 +166,7 @@ func listBalanceTransactions(r *httprequest.Request, customer billing.CustomerID
 	}
 	page, err := svc.ListBalanceTransactions(r.Request.Context(), customer, params)
 	if err != nil {
-		writeMoneyError(r, err, "balance transaction list failed")
+		writeRefusal(r, err, "balance transaction list failed")
 		return
 	}
 	r.SuccessJSON(page)
@@ -198,7 +192,7 @@ func getBalance(r *httprequest.Request, customer billing.CustomerID) {
 	}
 	balance, err := svc.GetBalance(r.Request.Context(), customer, string(q.Currency))
 	if err != nil {
-		writeMoneyError(r, err, "balance read failed")
+		writeRefusal(r, err, "balance read failed")
 		return
 	}
 	r.SuccessJSON(balance)

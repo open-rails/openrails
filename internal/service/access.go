@@ -27,17 +27,24 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// requireIdempotencyKey is a write's Idempotency-Key, trimmed: 1 to 255
-// bytes, never card data.
-func requireIdempotencyKey(key string) (string, error) {
+// RequireIdempotencyKey is a write's Idempotency-Key, trimmed: 1 to 255
+// bytes, never card data. Every keyed write checks its key with it.
+func RequireIdempotencyKey(key string) (string, error) {
+	key, err := requestKey(key)
+	if err == nil && cardguard.ContainsPAN(key) {
+		err = apperr.Invalidf("Idempotency-Key must not contain card data").WithParam("Idempotency-Key")
+	}
+	return key, err
+}
+
+// requestKey is a key's length rule alone: a strict admission's request id.
+func requestKey(key string) (string, error) {
 	key = strings.TrimSpace(key)
 	switch {
 	case key == "":
-		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key is required")
+		return "", apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "The operation needs an Idempotency-Key header.")
 	case len(key) > 255:
 		return "", apperr.Invalidf("Idempotency-Key is 1 to 255 bytes").WithParam("Idempotency-Key")
-	case cardguard.ContainsPAN(key):
-		return "", apperr.Invalidf("Idempotency-Key must not contain card data").WithParam("Idempotency-Key")
 	}
 	return key, nil
 }
@@ -57,6 +64,10 @@ func (s *Service) CheckEntitlements(ctx context.Context, p billing.CheckEntitlem
 	out, err := s.rt.EntitlementService.Check(ctx, p.CustomerID.UUID(), p)
 	if err != nil || !p.Tenure {
 		return &out, err
+	}
+	if len(p.Entitlements) == 0 {
+		out.Tenure = map[string]int64{}
+		return &out, nil
 	}
 	tenure, err := s.AccessTenure(ctx, p.CustomerID, billing.GetAccessTenureParams{Entitlements: p.Entitlements, At: p.At})
 	if err != nil {
@@ -161,7 +172,7 @@ func (s *Service) GrantProductAccess(ctx context.Context, key string, items []bi
 	if len(items) == 0 || len(items) > billing.MaxBatchItems {
 		return nil, apperr.Invalidf("items must hold 1 to %d items", billing.MaxBatchItems).WithParam("items")
 	}
-	key, err := requireIdempotencyKey(key)
+	key, err := RequireIdempotencyKey(key)
 	if err != nil {
 		return nil, err
 	}

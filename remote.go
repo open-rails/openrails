@@ -280,21 +280,26 @@ func (c *Client) bearer(ctx context.Context) (string, error) {
 	return tok, nil
 }
 
-// statusErrorFromBody decodes the one canonical error envelope. Foreign proxy
-// responses retain a bounded diagnostic excerpt but never gain a machine code.
-func statusErrorFromBody(status int, raw []byte) error {
+// statusErrorFromBody decodes the one canonical error envelope, with the
+// request id and Retry-After header names. Foreign proxy responses retain a
+// bounded diagnostic excerpt but never gain a machine code.
+func statusErrorFromBody(status int, header http.Header, raw []byte) *billing.StatusError {
 	var envelope struct {
 		Error *billing.ErrorDetails `json:"error"`
 	}
+	out := &billing.StatusError{Status: status, ErrorDetails: billing.ErrorDetails{Message: excerptErrorBody(raw)}, RetryAfter: header.Get("Retry-After")}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if err := decoder.Decode(&envelope); err == nil && envelope.Error != nil {
 		var extra any
 		if decoder.Decode(&extra) == io.EOF {
-			return &billing.StatusError{Status: status, ErrorDetails: *envelope.Error}
+			out.ErrorDetails = *envelope.Error
 		}
 	}
-	return &billing.StatusError{Status: status, ErrorDetails: billing.ErrorDetails{Message: excerptErrorBody(raw)}}
+	if out.RequestID == "" {
+		out.RequestID = header.Get("X-Request-ID")
+	}
+	return out
 }
 
 // maxErrorMessageBytes bounds the excerpt taken from an unrecognized (non-
@@ -471,12 +476,7 @@ func (c *Client) doResponse(ctx context.Context, method, path string, body any, 
 		return nil, err
 	}
 	if response.status < 200 || response.status >= 300 {
-		failure := statusErrorFromBody(response.status, response.body).(*billing.StatusError)
-		if failure.RequestID == "" {
-			failure.RequestID = response.header.Get("X-Request-ID")
-		}
-		failure.RetryAfter = response.header.Get("Retry-After")
-		return nil, failure
+		return nil, statusErrorFromBody(response.status, response.header, response.body)
 	}
 	return response, nil
 }

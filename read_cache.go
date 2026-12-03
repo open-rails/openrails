@@ -100,6 +100,9 @@ func (c *Client) fetch(ctx context.Context, op *readOp, q url.Values) ([]byte, e
 // its encoding, so callers never share it.
 func cachedRead[T any](ctx context.Context, c *Client, op *readOp, params any) (T, error) {
 	var out T
+	if c != nil && c.tx != nil {
+		return out, errOutsideTx
+	}
 	q := url.Values{}
 	if params != nil {
 		var err error

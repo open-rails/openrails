@@ -263,16 +263,60 @@ func (s *AdminSubscriptionService) CancelDuplicate(ctx context.Context, sub *mod
 	return s.cancel(ctx, sub, reason, true, false, false)
 }
 
+// CheckCancel is the refusal a merchant cancel of sub would meet now, nil
+// when it would run: an account deletion checks every subscription before
+// canceling any.
+func (s *AdminSubscriptionService) CheckCancel(ctx context.Context, sub *models.Subscription, revokeAccess bool) error {
+	return s.cancelRefusal(ctx, sub, revokeAccess, false)
+}
+
+// cancelRefusal is what refuses a cancel of sub before anything is written:
+// its state, a renewal still in flight, a rail it cannot stop.
+func (s *AdminSubscriptionService) cancelRefusal(ctx context.Context, sub *models.Subscription, revokeAccess, stopDunning bool) error {
+	switch {
+	case sub.Status == models.StatusCanceled && !revokeAccess:
+		return ErrSubscriptionNotActive
+	case stopDunning && sub.Status != models.StatusPastDue && sub.Status != models.StatusAwaitingMethod:
+		return ErrSubscriptionNotActive
+	case sub.Rail == models.RailSolana && sub.Status != models.StatusCanceled:
+		submitted, err := s.SubscriptionService.Database().Gen(ctx).HasSubmittedSolanaPull(ctx, gen.HasSubmittedSolanaPullParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+		if err != nil {
+			return err
+		}
+		if submitted {
+			return ErrRenewalInProgress
+		}
+	}
+	if sub.CollectionPolicy == models.CollectionPolicyEngine || sub.Rail == models.RailSolana || sub.Status == models.StatusCanceled {
+		return nil
+	}
+	if !providerCancellable(sub.Status) {
+		return ErrSubscriptionNotActive
+	}
+	switch {
+	case rails.IsNMI(sub.Rail), sub.Rail == models.RailCCBill, sub.Rail == models.RailStripe:
+		if sub.RailSubscriptionID != "" && s.providerCancel == nil {
+			return fmt.Errorf("provider cancel scheduler unavailable")
+		}
+	default:
+		return fmt.Errorf("%w: %s", ErrCancelUnsupportedOnRail, sub.Rail)
+	}
+	if sub.Status == models.StatusActive {
+		return nil
+	}
+	moving, err := rebillInFlight(ctx, s.SubscriptionService.Database(), sub)
+	if err == nil && moving {
+		err = ErrSubscriptionNotActive
+	}
+	return err
+}
+
 // cancel cancels it locally now; a provider stop it needs is queued with it,
 // and waits for the merchant's destructive arming when that holds it.
 func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *models.Subscription, reason string, revokeAccess, accountDeletion, stopDunning bool) error {
 	subscriptionID := subscription.ID
-
-	if subscription.Status == models.StatusCanceled && !revokeAccess {
-		return ErrSubscriptionNotActive
-	}
-	if stopDunning && subscription.Status != models.StatusPastDue && subscription.Status != models.StatusAwaitingMethod {
-		return ErrSubscriptionNotActive
+	if err := s.cancelRefusal(ctx, subscription, revokeAccess, stopDunning); err != nil {
+		return err
 	}
 	cancelType, endedReason, kind := models.CancelTypeMerchant, PremiumEndReasonAdmin, lifecycle.CancelMerchant
 	if stopDunning {
@@ -312,22 +356,10 @@ func (s *AdminSubscriptionService) cancel(ctx context.Context, subscription *mod
 		})
 	}
 
-	if !providerCancellable(subscription.Status) {
-		return ErrSubscriptionNotActive
-	}
 	now := s.now()
-
 	// The provider cancel commits in the SAME transaction as the local
 	// cancellation: the row is never terminal while the provider schedule
 	// survives unqueued, and an unavailable provider only delays the intent.
-	switch {
-	case rails.IsNMI(subscription.Rail), subscription.Rail == models.RailCCBill, subscription.Rail == models.RailStripe:
-		if subscription.RailSubscriptionID != "" && s.providerCancel == nil {
-			return fmt.Errorf("provider cancel scheduler unavailable")
-		}
-	default:
-		return fmt.Errorf("%w: %s", ErrCancelUnsupportedOnRail, subscription.Rail)
-	}
 	remote := subscription.RailSubscriptionID != ""
 
 	observedPSP, observedRail, observedReference := subscription.PspID, subscription.Rail, subscription.RailSubscriptionID
