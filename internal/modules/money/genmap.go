@@ -31,40 +31,6 @@ func toJSONBC[M ~map[string]V, V any](m M) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// moneyTransactionFrom is the MoneyTransaction view of a balance movement:
-// money out of the customer is negative; UpdatedAt == CreatedAt.
-func moneyTransactionFrom(r gen.BillingBalanceTransaction) *models.MoneyTransaction {
-	amount, txType := r.Amount, r.Type
-	switch r.Type {
-	case "spend":
-		if r.Amount < 0 {
-			txType = "withdrawal"
-		}
-	case "expire":
-		txType = "expiry"
-	case "refund":
-		txType = "credit_refund"
-	case "owed_accrual", "owed_payment", "owed_writeoff", "owed_reopened":
-		amount = r.Owed
-	}
-	return &models.MoneyTransaction{
-		ID:              r.ID,
-		MerchantID:      r.MerchantID,
-		CustomerID:      r.CustomerID,
-		Currency:        r.Currency,
-		Invoker:         derefStr(r.Invoker),
-		Resource:        r.Resource,
-		Amount:          amount,
-		TransactionType: txType,
-		Status:          "posted",
-		Source:          r.Source,
-		SourceID:        &r.SourceID,
-		InvoiceID:       r.InvoiceID,
-		CreatedAt:       r.CreatedAt,
-		UpdatedAt:       r.CreatedAt,
-	}
-}
-
 // balanceTransactionFrom is a customer's view of one balance movement: its
 // type, and its amount signed as the change to the balance (to what is owed,
 // for owed_ types; both for owed_repayment).

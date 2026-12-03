@@ -64,7 +64,6 @@ const (
 	OpInvoice          Operation = "order"
 	OpCreditExpire     Operation = "credit_expire"
 	OpCreditAdjustment Operation = "credit_adjustment"
-	OpArrearsAccrual   Operation = "arrears_accrual"
 	// OpUsagePosting is one posting of a customer's usage in a period.
 	OpUsagePosting Operation = "usage_posting"
 	// A usage invoice's owed payment and write-off.

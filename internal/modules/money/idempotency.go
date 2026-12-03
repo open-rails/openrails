@@ -40,7 +40,6 @@ const (
 
 	OpCreditExpire = balance.OpCreditExpire
 
-	OpArrearsAccrual       = balance.OpArrearsAccrual
 	OpUsagePosting         = balance.OpUsagePosting
 	OpInvoicePayment       = balance.OpInvoicePayment
 	OpManualInvoicePayment = balance.OpManualInvoicePayment
