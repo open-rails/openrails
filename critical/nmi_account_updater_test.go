@@ -33,15 +33,15 @@ func deliverACU(t *testing.T, a *authorityWorld, summary []byte) {
 // storedCard is the subscription's card as the merchant reads it.
 func storedCard(t *testing.T, a *authorityWorld, sub *billing.Subscription) billing.PaymentMethod {
 	t.Helper()
-	require.NotNil(t, sub.PaymentMethodID)
+	card := chargedCard(t, a, sub)
 	page, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 	require.NoError(t, err)
 	for _, m := range page.Items {
-		if m.ID == *sub.PaymentMethodID {
+		if m.ID == card {
 			return m
 		}
 	}
-	t.Fatalf("payment method %s is not the customer's", *sub.PaymentMethodID)
+	t.Fatalf("payment method %s is not the customer's", card)
 	return billing.PaymentMethod{}
 }
 

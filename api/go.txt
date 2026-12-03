@@ -1711,6 +1711,7 @@ pkg openrails/billing, type CreateMyCheckoutSessionParams struct
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Cart bool `json:"cart,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedTotal *int64 `json:"expected_total,string,omitempty"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, KeepDefault bool `json:"keep_default,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Lines []LineParams `json:"lines,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, PayURL *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Payment *PaymentParams `json:"payment,omitempty"`
@@ -3169,6 +3170,7 @@ pkg openrails/billing, type PageRequest struct, Cursor string `form:"cursor"`
 pkg openrails/billing, type PageRequest struct, Limit int `form:"limit"`
 pkg openrails/billing, type PayParams struct
 pkg openrails/billing, type PayParams struct, ExpectedTotal int64 `json:"expected_total,string"`
+pkg openrails/billing, type PayParams struct, KeepDefault bool `json:"keep_default,omitempty"`
 pkg openrails/billing, type PayParams struct, Payment PaymentParams `json:"payment"`
 pkg openrails/billing, type PayParams struct, Reusable *bool `json:"reusable,omitempty"`
 pkg openrails/billing, type Payment struct

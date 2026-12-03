@@ -37,6 +37,9 @@ type InitialMembershipTerms struct {
 	ProductID             uuid.UUID               `json:"product_id"`
 	PriceID               uuid.UUID               `json:"price_id"`
 	PaymentMethodID       uuid.UUID               `json:"payment_method_id"`
+	// OwnCard: the membership keeps PaymentMethodID as its own card instead
+	// of following its customer's default.
+	OwnCard bool `json:"own_card,omitempty"`
 	// AwaitingMethod preserves a paid invoice's membership when its card could
 	// not be stored. It cannot renew until a recurring agreement is established.
 	AwaitingMethod bool   `json:"awaiting_method,omitempty"`
@@ -119,6 +122,9 @@ func (t InitialMembershipTerms) Validate() error {
 	}
 	if err := validateAccessChoice(t.AccessDurationHours, t.ProviderAccessDefault); err != nil {
 		return err
+	}
+	if t.OwnCard && t.PaymentMethodID == uuid.Nil {
+		return errors.New("an own card needs its payment method")
 	}
 	if t.AwaitingMethod && (t.CollectionPolicy != models.CollectionPolicyEngine || t.PaymentMethodID != uuid.Nil || t.Replaces != nil || t.Adds != nil) {
 		return errors.New("awaiting method requires a paid engine invoice without a saved card")

@@ -18989,6 +18989,9 @@
           "reusable": {
             "type": "boolean"
           },
+          "keep_default": {
+            "type": "boolean"
+          },
           "pay_url": {
             "$ref": "#/components/schemas/MyCheckoutPayURLParams"
           },
@@ -25934,6 +25937,9 @@
             "description": "A number as a decimal string."
           },
           "reusable": {
+            "type": "boolean"
+          },
+          "keep_default": {
             "type": "boolean"
           }
         }

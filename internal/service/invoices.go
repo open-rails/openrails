@@ -99,21 +99,31 @@ type InvoiceAnswer struct {
 }
 
 // invoicePayment is a request's payment: a saved card, a card just entered or
-// a Solana wallet.
+// a Solana wallet. keepDefault: a card pays without becoming the default.
 type invoicePayment struct {
-	method uuid.UUID
-	card   *payment.InvoiceCard
-	solana *payment.InvoiceSolana
-	hosted *payment.InvoiceHosted
+	method      uuid.UUID
+	card        *payment.InvoiceCard
+	solana      *payment.InvoiceSolana
+	hosted      *payment.InvoiceHosted
+	keepDefault bool
 }
 
-func readInvoicePayment(p *billing.PaymentParams, reusable *bool) (invoicePayment, error) {
+func readInvoicePayment(p *billing.PaymentParams, reusable *bool, keepDefault bool) (invoicePayment, error) {
 	if p == nil {
-		if reusable != nil {
-			return invoicePayment{}, apperr.Invalidf("reusable applies to a new card").WithParam("reusable")
+		if reusable != nil || keepDefault {
+			return invoicePayment{}, apperr.Invalidf("reusable and keep_default apply to a card payment").WithParam("payment")
 		}
 		return invoicePayment{}, nil
 	}
+	pay, err := readPaymentParams(p, reusable)
+	if keepDefault && err == nil && pay.method == uuid.Nil && pay.card == nil {
+		return invoicePayment{}, apperr.Invalidf("keep_default applies to a card payment").WithParam("keep_default")
+	}
+	pay.keepDefault = keepDefault
+	return pay, err
+}
+
+func readPaymentParams(p *billing.PaymentParams, reusable *bool) (invoicePayment, error) {
 	saved, token, wallet, hosted := p.PaymentMethodID != nil && !p.PaymentMethodID.IsZero(), strings.TrimSpace(p.Token) != "", strings.TrimSpace(p.TokenSymbol) != "", strings.TrimSpace(p.ReturnURL) != ""
 	switch {
 	case btoi(saved)+btoi(token)+btoi(wallet)+btoi(hosted) != 1:
@@ -213,7 +223,7 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	if err != nil {
 		return InvoiceAnswer{}, err
 	}
-	pay, err := readInvoicePayment(&params.Payment, params.Reusable)
+	pay, err := readInvoicePayment(&params.Payment, params.Reusable, params.KeepDefault)
 	if err != nil {
 		return InvoiceAnswer{}, err
 	}
@@ -284,7 +294,7 @@ func (s *Service) payInvoice(ctx context.Context, rt *invoiceRuntime, actor Invo
 	}
 	user := &payment.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
 	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
-	return rt.Attempts.PayInvoice(ctx, payment.InvoicePayInput{Invoice: invoice, PaymentMethodID: pay.method, Card: pay.card, Solana: pay.solana, Hosted: pay.hosted, Key: key, User: user,
+	return rt.Attempts.PayInvoice(ctx, payment.InvoicePayInput{Invoice: invoice, PaymentMethodID: pay.method, Card: pay.card, Solana: pay.solana, Hosted: pay.hosted, KeepDefault: pay.keepDefault, Key: key, User: user,
 		Identify: identify, Prices: quote.prices, Products: quote.products})
 }
 

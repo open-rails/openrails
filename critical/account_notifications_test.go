@@ -1136,7 +1136,7 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 	if lost {
 		p.interruptPaymentResponses()
 	}
-	status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "retry-renewal")
+	status, raw := payMyRenewal(t, a, invoice, chargedCard(t, a, sub), "retry-renewal")
 	if lost {
 		p.restorePaymentResponses()
 		require.Contains(t, []int{http.StatusOK, http.StatusAccepted}, status, string(raw))

@@ -575,6 +575,7 @@ export type CreateMyCheckoutSessionParams = {
   expected_total?: string
   payment?: PaymentParams
   reusable?: boolean
+  keep_default?: boolean
   pay_url?: MyCheckoutPayURLParams
   attribution?: Attribution
 }
@@ -1914,6 +1915,7 @@ export type PayParams = {
   payment?: PaymentParams
   expected_total?: string
   reusable?: boolean
+  keep_default?: boolean
 }
 
 export type Payment = {
