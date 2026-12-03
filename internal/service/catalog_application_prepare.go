@@ -39,6 +39,54 @@ type catalogApplicationPreparation struct {
 	accounts  map[uuid.UUID]merchants.PSPScope
 	warnings  []billing.CatalogWarning
 	refused   map[[2]string]bool
+	// solana are the Solana plans to publish once the application is
+	// admitted, on solanaAccount.
+	solana        []solanaPlanCheck
+	solanaAccount *merchants.PSPScope
+}
+
+// publishesPlan reports a price whose Solana plan the application publishes.
+func (p *catalogApplicationPreparation) publishesPlan(productKey, key string) bool {
+	for _, check := range p.solana {
+		if check.productKey == productKey && check.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// publishSolanaPlans publishes the prepared Solana plans. It runs after
+// admission: a refused application spends nothing on chain.
+func (s *Service) publishSolanaPlans(ctx context.Context, prepared *catalogApplicationPreparation) error {
+	if len(prepared.solana) == 0 {
+		return nil
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	account := prepared.solanaAccount
+	for _, check := range prepared.solana {
+		link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, check.request, check.priceID, nil)
+		if err != nil {
+			reason := err.Error()
+			if isNoCranker(err) {
+				reason = "the deployment lists no solana.crankers to own its plan"
+			}
+			if check.solanaOnly {
+				prepared.warn(check.productKey, check.key, true, "price %q of product %q sells only on Solana and cannot: %s", check.key, check.productKey, reason)
+			} else {
+				prepared.warn(check.productKey, check.key, false, "price %q of product %q is not sold on Solana: %s", check.key, check.productKey, reason)
+			}
+			continue
+		}
+		prepared.links[[2]string{check.productKey, check.key}][account.Key] = link
+		prepared.accounts[account.ID] = *account
+	}
+	prepared.solana = nil
+	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
+	return nil
 }
 
 // solanaPlanCheck is a recurring price of ours whose Solana plan the
@@ -99,8 +147,9 @@ func (s *Service) catalogApplicationGate(ctx context.Context, digest [32]byte) (
 
 // prepareCatalogApplication reads what the document needs from outside the
 // catalog: its provider prices' terms, and the Solana plans of its recurring
-// prices, published when missing. Snapshot collection and the final commit
-// each fence the merchant, but no transaction spans provider I/O, so a failed
+// prices that need publishing, which publishSolanaPlans does after admission.
+// Snapshot collection and the final commit each fence the merchant, but no
+// transaction spans provider I/O, so a failed
 // read or publish leaves the catalog untouched. A committed retry returns
 // before contacting a provider.
 func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogwire.Application, digest [32]byte) (*catalogApplicationPreparation, error) {
@@ -282,24 +331,7 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		prepared.accounts[p.account.ID] = p.account
 	}
 	if len(solanaChecks) > 0 {
-		account := solanaPSP(accounts)
-		for _, check := range solanaChecks {
-			link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, check.request, check.priceID, nil)
-			if err != nil {
-				reason := err.Error()
-				if isNoCranker(err) {
-					reason = "the deployment lists no solana.crankers to own its plan"
-				}
-				if check.solanaOnly {
-					prepared.warn(check.productKey, check.key, true, "price %q of product %q sells only on Solana and cannot: %s", check.key, check.productKey, reason)
-				} else {
-					prepared.warn(check.productKey, check.key, false, "price %q of product %q is not sold on Solana: %s", check.key, check.productKey, reason)
-				}
-				continue
-			}
-			prepared.links[[2]string{check.productKey, check.key}][account.Key] = link
-			prepared.accounts[account.ID] = *account
-		}
+		prepared.solana, prepared.solanaAccount = solanaChecks, solanaPSP(accounts)
 	}
 	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
 	return prepared, nil

@@ -4483,6 +4483,11 @@
       "name": "A price created with its product publishes its Solana plan before the catalog transaction: another catalog edit commits while the publication waits on the chain, and a retry binds the same plan"
     },
     {
+      "id": "OR-J37-S80",
+      "journey": "J37",
+      "name": "A catalog application the destructive budget refuses publishes no Solana plan: plans are published only after admission"
+    },
+    {
       "id": "OR-J19-S08",
       "journey": "J19",
       "name": "A migration push NMI can never take (a schedule on a named plan, or one stating no plan_payments) blocks its move with a finding and is never sent again"

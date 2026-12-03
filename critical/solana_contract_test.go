@@ -240,6 +240,8 @@ type solanaFixtureOptions struct {
 	dunning *billing.DunningPolicy
 	// alerts receives the merchant's operator alerts.
 	alerts *alertMailbox
+	// hourly is the merchant's hourly destructive budget; 0 keeps the default.
+	hourly int64
 }
 
 func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOptions) *solanaWorld {
@@ -285,6 +287,9 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 			w.deps.Email = option.alerts
 		}
 		setCfgMerchant(&w.cfg, "alpha", m)
+		if option.hourly > 0 {
+			merchantHourly(option.hourly)(w)
+		}
 		if recurring {
 			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 		}
