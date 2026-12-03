@@ -17,7 +17,7 @@ import (
 // readOf is how far the PSP keyed key is read at its provider.
 func readOf(t *testing.T, c *claimWorld, key string) billing.ProviderRead {
 	t.Helper()
-	reads, err := c.a.alphaRemote.ListProviderReads(t.Context())
+	reads, err := invoke[*billing.ListPage[billing.ProviderRead]](t.Context(), c.a.alphaRemote, "ListProviderReads")
 	require.NoError(t, err)
 	for _, read := range reads.Items {
 		if read.PSP.Key == key {
@@ -74,7 +74,7 @@ func TestProviderImports(t *testing.T) {
 		// after it, the other's is not.
 		first, second := *c.stored(t, one).Read, *c.stored(t, two).Read
 		c.a.clock.Advance(time.Minute)
-		queued, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, Customers: []billing.CustomerID{one.customer}})
+		queued, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{PSP: nmi.PSP.ID, Customers: []billing.CustomerID{one.customer}})
 		require.NoError(t, err)
 		require.Equal(t, 1, queued.Subscriptions)
 		catchUp.Release()
@@ -87,13 +87,13 @@ func TestProviderImports(t *testing.T) {
 		// A window of transactions is read again; nothing named, or a window
 		// too long, is refused.
 		now := c.a.clock.Now()
-		window, err := c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-2 * claimDay)), To: new(now)})
+		window, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-2 * claimDay)), To: new(now)})
 		require.NoError(t, err)
 		require.Zero(t, window.Subscriptions)
 		require.NotNil(t, window.From)
-		_, err = c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID})
+		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{PSP: nmi.PSP.ID})
 		requireCode(t, err, billing.CodeInvalidParam)
-		_, err = c.a.alphaRemote.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-100 * claimDay)), To: new(now)})
+		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alphaRemote, "CreateProviderRead", billing.CreateProviderReadParams{PSP: nmi.PSP.ID, From: new(now.Add(-100 * claimDay)), To: new(now)})
 		requireCode(t, err, billing.CodeInvalidParam)
 	})
 }

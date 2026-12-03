@@ -54,14 +54,14 @@ func applyLimits(t *testing.T, client *openrails.Client, document string) *billi
 	t.Helper()
 	app, err := catalog.ParseApplicationYAML([]byte(document))
 	require.NoError(t, err)
-	receipt, err := client.ApplyCatalog(t.Context(), app)
+	receipt, err := client.Catalog().Apply(t.Context(), app)
 	require.NoError(t, err)
 	return receipt
 }
 
 func limitProduct(t *testing.T, client *openrails.Client, key string) billing.ProductID {
 	t.Helper()
-	products, err := client.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{key}})
+	products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{Keys: []string{key}})
 	require.NoError(t, err)
 	require.Len(t, products.Items, 1)
 	return products.Items[0].ID
@@ -69,7 +69,7 @@ func limitProduct(t *testing.T, client *openrails.Client, key string) billing.Pr
 
 func grantLimitProduct(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string, hours int) billing.ProductAccessGrant {
 	t.Helper()
-	granted, err := client.CreateProductAccess(t.Context(), uuid.NewString(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: limitProduct(t, client, key), Hours: ptr(hours), Reason: billing.GrantReasonComp}})
+	granted, err := client.Access().Grant(t.Context(), uuid.NewString(), []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: limitProduct(t, client, key), Hours: ptr(hours), Reason: billing.GrantReasonComp}})
 	require.NoError(t, err)
 	require.Len(t, granted, 1)
 	return granted[0]
@@ -77,7 +77,7 @@ func grantLimitProduct(t *testing.T, client *openrails.Client, customer billing.
 
 func customerLimit(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) billing.CustomerLimit {
 	t.Helper()
-	page, err := client.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), client, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Empty(t, page.Next, "one page holds every limit")
 	for _, line := range page.Items {
@@ -93,20 +93,20 @@ func customerLimit(t *testing.T, client *openrails.Client, customer billing.Cust
 
 func setProductQuotaCapacity(t *testing.T, client *openrails.Client, key string, capacity int64) {
 	t.Helper()
-	prior, err := client.GetLimit(t.Context(), key)
+	prior, err := invoke[*billing.Limit](t.Context(), client, "GetLimit", key)
 	require.NoError(t, err)
 	params := billing.SetLimitParams{
 		Unit: prior.Unit, Capacity: capacity, Reset: prior.Reset,
 		Overrun: prior.Overrun, ExpectedRevision: &prior.Revision,
 	}
 	params.Meter = prior.Meter
-	_, err = client.SetLimit(t.Context(), key, params)
+	_, err = invoke[*billing.Limit](t.Context(), client, "SetLimit", key, params)
 	require.NoError(t, err)
 }
 
 func mustLimits(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.CustomerLimit {
 	t.Helper()
-	page, err := client.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
+	page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), client, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 	require.NoError(t, err)
 	return page.Items
 }
@@ -132,38 +132,38 @@ func TestUsageLimits(t *testing.T) {
 		a := newAuthorityWorld(t)
 		receipt := applyLimits(t, a.alphaRemote, limitsCatalog)
 		require.Empty(t, receipt.Conflicts)
-		five, err := a.alphaRemote.GetLimit(t.Context(), "five_hour")
+		five, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "five_hour")
 		require.NoError(t, err)
 		require.Equal(t, "usage_units", five.Unit)
 		require.Equal(t, catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: 18000}, five.Reset)
 		require.Equal(t, catalog.OverrunAdmitWhilePositive, five.Overrun)
 		require.Equal(t, "input-tokens", five.Meter)
 		require.EqualValues(t, 1000, five.Capacity)
-		weekly, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
+		weekly, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "weekly")
 		require.NoError(t, err)
 		require.EqualValues(t, 5000, weekly.Capacity)
 
-		first, err := a.alpha.ListLimits(t.Context(), billing.PageRequest{Limit: 1})
+		first, err := invoke[*billing.ListPage[billing.Limit]](t.Context(), a.alpha, "ListLimits", billing.PageRequest{Limit: 1})
 		require.NoError(t, err)
 		require.Len(t, first.Items, 1)
 		require.Equal(t, "boost_weekly", first.Items[0].Key)
 		require.NotEmpty(t, first.Next)
-		second, err := a.alpha.ListLimits(t.Context(), billing.PageRequest{Limit: 1, Cursor: first.Next})
+		second, err := invoke[*billing.ListPage[billing.Limit]](t.Context(), a.alpha, "ListLimits", billing.PageRequest{Limit: 1, Cursor: first.Next})
 		require.NoError(t, err)
 		require.Equal(t, "five_hour", second.Items[0].Key)
 
 		dailyParams := billing.SetLimitParams{Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: 100, Reset: catalog.LimitReset{Kind: catalog.ResetMonth}}
-		daily, err := a.alpha.SetLimit(t.Context(), "daily", dailyParams)
+		daily, err := invoke[*billing.Limit](t.Context(), a.alpha, "SetLimit", "daily", dailyParams)
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunRequireEstimate, daily.Overrun)
 		require.EqualValues(t, 1, daily.Revision)
 		require.Equal(t, catalog.RatedSpendMeter, daily.Meter)
 		dailyParams.ExpectedRevision = ptr(int64(0))
-		_, err = a.alphaRemote.SetLimit(t.Context(), "daily", dailyParams)
+		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "daily", dailyParams)
 		requireCode(t, err, billing.CodeRevisionMismatch)
 
 		// A changed limit requires its current revision.
-		edited, err := a.alphaRemote.SetLimit(t.Context(), "weekly", billing.SetLimitParams{Meter: weekly.Meter, Unit: weekly.Unit, Capacity: weekly.Capacity, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
+		edited, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "weekly", billing.SetLimitParams{Meter: weekly.Meter, Unit: weekly.Unit, Capacity: weekly.Capacity, Reset: weekly.Reset, Overrun: catalog.OverrunRequireEstimate, ExpectedRevision: &weekly.Revision})
 		require.NoError(t, err)
 		require.Greater(t, edited.Revision, weekly.Revision)
 		changed := limitsCatalog + "  extra: {display_name: Extra}\n"
@@ -173,14 +173,14 @@ func TestUsageLimits(t *testing.T) {
 		require.Equal(t, "weekly", conflict.Conflicts[0].Key)
 		require.Nil(t, conflict.Conflicts[0].ExpectedRevision)
 		require.Equal(t, edited.Revision, *conflict.Conflicts[0].CurrentRevision)
-		kept, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
+		kept, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "weekly")
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunRequireEstimate, kept.Overrun)
 		limitProduct(t, a.alphaRemote, "extra")
 		changed = strings.Replace(changed, "  weekly:\n", fmt.Sprintf("  weekly:\n    expected_revision: %d\n", edited.Revision), 1)
 		reconciled := applyLimits(t, a.alphaRemote, changed)
 		require.Empty(t, reconciled.Conflicts)
-		kept, err = a.alphaRemote.GetLimit(t.Context(), "weekly")
+		kept, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "weekly")
 		require.NoError(t, err)
 		require.Equal(t, catalog.OverrunAdmitWhilePositive, kept.Overrun)
 
@@ -204,24 +204,24 @@ func TestUsageLimits(t *testing.T) {
 			"negative":  {Unit: "requests", Meter: "input-tokens", Capacity: -2, Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
 			"shouting":  {Unit: "Requests", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}},
 		} {
-			_, err := a.alphaRemote.SetLimit(t.Context(), key, params)
+			_, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", key, params)
 			require.ErrorIs(t, err, billing.ErrInvalid, key)
-			_, err = a.alphaRemote.GetLimit(t.Context(), key)
+			_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", key)
 			require.ErrorIs(t, err, billing.ErrNotFound, key)
 		}
 		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  ghost: {display_name: Ghost, entitlements: [ghost_limit]}\nlimits:\n  ghost_limit: {meter: undeclared, capacity: 1, reset: {kind: week}}\n"))
 		require.NoError(t, err)
-		_, err = a.alphaRemote.ApplyCatalog(t.Context(), document)
+		_, err = a.alphaRemote.Catalog().Apply(t.Context(), document)
 		require.ErrorIs(t, err, billing.ErrInvalid)
-		ghosts, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"ghost"}})
+		ghosts, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"ghost"}})
 		require.NoError(t, err)
 		require.Empty(t, ghosts.Items)
 
-		_, err = a.alphaRemote.GetLimit(t.Context(), "missing")
+		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "missing")
 		requireCode(t, err, billing.CodeLimitNotFound)
-		_, err = a.betaRemote.GetLimit(t.Context(), "five_hour")
+		_, err = invoke[*billing.Limit](t.Context(), a.betaRemote, "GetLimit", "five_hour")
 		requireCode(t, err, billing.CodeLimitNotFound)
-		foreign, err := a.betaRemote.ListLimits(t.Context(), billing.PageRequest{})
+		foreign, err := invoke[*billing.ListPage[billing.Limit]](t.Context(), a.betaRemote, "ListLimits", billing.PageRequest{})
 		require.NoError(t, err)
 		require.Empty(t, foreign.Items, "another merchant's catalog declares none of them")
 	})
@@ -245,7 +245,7 @@ products:
 		require.Error(t, err, "an operator's catalog with a typo is refused: %s", out)
 		require.Contains(t, string(out), `unknown field "biling_interval_months"`)
 		require.Contains(t, string(out), `did you mean "billing_interval_months"`)
-		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
 		for _, product := range products.Items {
 			require.NotEqual(t, "monthly-plan", product.Key, "nothing applied: no one-off price stands in for the monthly one")
@@ -261,14 +261,14 @@ products:
 			"limits": {"weekly": {"unit": "usage_units", "reset": {"kind": "lifetime"}, "rate_cards": [{"meter": "tokens", "price": {"model": "per_unit", "per_unit": {"unit_amount": "1"}}}]}}}`))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `unknown field \"rate_cards\"`, "the refusal names the field")
-		_, err = a.alphaRemote.GetLimit(t.Context(), "weekly")
+		_, err = invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "weekly")
 		requireCode(t, err, billing.CodeLimitNotFound)
-		meters, err := a.alphaRemote.ListMeters(t.Context(), billing.PageRequest{})
+		meters, err := invoke[*billing.ListPage[billing.Meter]](t.Context(), a.alphaRemote, "ListMeters", billing.PageRequest{})
 		require.NoError(t, err)
 		require.Empty(t, meters.Items, "the refused document applied nothing")
 
 		applyLimits(t, a.alphaRemote, strings.Replace(document, `rate_cards: [{meter: tokens, price: {model: per_unit, per_unit: {unit_amount: "1"}}}]`, "capacity: 100\n    meter: tokens\nproducts:\n  pro: {display_name: Pro, entitlements: [weekly]}", 1))
-		weekly, err := a.alphaRemote.GetLimit(t.Context(), "weekly")
+		weekly, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "weekly")
 		require.NoError(t, err)
 		require.Equal(t, "tokens", weekly.Meter)
 	})
@@ -277,17 +277,17 @@ products:
 		w := newWorld(t)
 		applyLimits(t, w.alpha, limitsCatalog)
 		customer := billing.CustomerID(uuid.New())
-		none, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
+		none, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, limitKeys(none.Items), "nothing grants this customer a limit")
 		boosted := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, boosted, "boost", 24)
-		only, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: boosted})
+		only, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: boosted})
 		require.NoError(t, err)
 		require.Equal(t, []string{"boost_weekly"}, limitKeys(only.Items), "a customer is subject only to the limits it is granted")
 		pro := grantLimitProduct(t, w.alpha, customer, "pro", 24*30)
 		grantLimitProduct(t, w.alpha, customer, "boost", 24)
-		page, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
+		page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Equal(t, []string{"five_hour", "weekly"}, limitKeys(page.Items),
 			"on one meter and window the largest grant is the line: weekly replaces boost_weekly; the session binds too")
@@ -297,8 +297,8 @@ products:
 		require.EqualValues(t, 1000, customerLimit(t, w.alpha, customer, "five_hour").Capacity)
 		w.clock.Advance(25 * time.Hour)
 		require.EqualValues(t, 5000, customerLimit(t, w.alpha, customer, "weekly").Capacity, "a lapsed product gives nothing")
-		require.NoError(t, w.alpha.RevokeProductAccess(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
-		ended, err := w.alpha.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer})
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), pro.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
+		ended, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, limitKeys(ended.Items), "a revoked product gives nothing, and leaves the customer subject to no limit")
 		other := billing.CustomerID(uuid.New())
@@ -340,22 +340,22 @@ products:
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)
 		params := billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "same-key", Reason: "support ticket"}
-		alpha, err := a.alphaRemote.ResetCustomerLimit(t.Context(), alice, params)
+		alpha, err := invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", alice, params)
 		require.NoError(t, err)
 		require.EqualValues(t, 5000, alpha.Capacity)
 
-		foreign, err := a.betaRemote.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: alice})
+		foreign, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.betaRemote, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: alice})
 		require.NoError(t, err)
 		require.Empty(t, foreign.Items, "only the merchant's own products grant limits")
 		grantLimitProduct(t, a.betaRemote, alice, "basic", 24*30)
 		a.clock.Advance(time.Second)
-		beta, err := a.betaRemote.ResetCustomerLimit(t.Context(), alice, params)
+		beta, err := invoke[*billing.CustomerLimit](t.Context(), a.betaRemote, "ResetCustomerLimit", alice, params)
 		require.NoError(t, err)
 		require.Equal(t, []string{"weekly"}, limitKeys(mustLimits(t, a.betaRemote, alice)), "a merchant reads its own limits only")
 		require.EqualValues(t, 7, beta.Capacity)
 		require.NotEqual(t, alpha.WindowStartsAt, beta.WindowStartsAt)
 		require.Equal(t, *alpha, customerLimit(t, a.alphaRemote, alice, "weekly"), "the other merchant reset its own boundary")
-		_, err = a.betaRemote.ResetCustomerLimit(t.Context(), alice, billing.ResetCustomerLimitParams{Limit: "five_hour", SourceID: "foreign", Reason: "support ticket"})
+		_, err = invoke[*billing.CustomerLimit](t.Context(), a.betaRemote, "ResetCustomerLimit", alice, billing.ResetCustomerLimitParams{Limit: "five_hour", SourceID: "foreign", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeLimitNotFound)
 		require.Empty(t, mustLimits(t, a.alphaRemote, bob), "a customer's capacity is its own")
 
@@ -385,7 +385,7 @@ products:
 		applyLimits(t, a.alphaRemote, limitsCatalog)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)
-		staff, err := a.alphaRemote.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: alice})
+		staff, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alphaRemote, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: alice})
 		require.NoError(t, err)
 
 		status, raw := a.request(t, http.MethodGet, "/v1/me/limits", a.aliceToken, nil)
@@ -478,7 +478,7 @@ limits:
 			return result
 		}
 		// Staff say why: a reset without a reason is refused and restarts nothing.
-		_, err := a.alphaRemote.ResetCustomerLimit(t.Context(), customer, billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "no-reason"})
+		_, err := invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "proplus_week", SourceID: "no-reason"})
 		require.Equal(t, ptr("reason"), requireCode(t, err, billing.CodeInvalidParam).Param)
 		require.Equal(t, upgraded.WindowStartsAt, customerLimit(t, a.alpha, customer, "proplus_week").WindowStartsAt)
 		fresh := reset()
@@ -488,8 +488,7 @@ limits:
 		require.Zero(t, fresh.Used)
 		require.EqualValues(t, 9, fresh.Held)
 		require.EqualValues(t, 91, fresh.Remaining)
-		_, err = a.alphaRemote.ResetCustomerLimit(t.Context(), customer,
-			billing.ResetCustomerLimitParams{Limit: "free_month", SourceID: params.SourceID, Reason: params.Reason})
+		_, err = invoke[*billing.CustomerLimit](t.Context(), a.alphaRemote, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "free_month", SourceID: params.SourceID, Reason: params.Reason})
 		requireCode(t, err, billing.CodeIdempotencyKeyReused)
 
 		// This capture belongs to the previous boundary even though the reset

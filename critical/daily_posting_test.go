@@ -48,7 +48,7 @@ func calendarMonthsAtMonthEnd(w *world) {
 // priceMeter prices an event type's property in a currency.
 func priceMeter(t *testing.T, client *openrails.Client, key, eventType, property string, currency catalog.Currency, price catalog.RatePrice) {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), client, key, billing.SetMeterParams{EventType: eventType, ValueProperty: property, Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: price}}, Currency: currency})
 	require.NoError(t, err)
@@ -113,7 +113,7 @@ func fallBeforeRise(t *testing.T, currency catalog.Currency) {
 	// 10 a unit, 5 each once there are more than 10; storage 3 a gigabyte.
 	priceMeter(t, client, "compute", "compute", "units", currency, tiers(catalog.TierModeVolume, 10, 5, 10))
 	priceMeter(t, client, "storage", "storage", "gb", currency, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
-	_, err := client.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
+	_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
 	require.NoError(t, err)
 	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageItem {
 		return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
@@ -155,7 +155,7 @@ func chargeAtZoneMidnight(t *testing.T) {
 	advanceTo(w, start)
 	usageMeter(t, w.alpha, 100)
 	customer, _ := fundedCustomer(t, w)
-	_, err = w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 120})
+	_, err = w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 120})
 	require.NoError(t, err)
 	w.clock.Advance(10 * time.Minute)
 	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "evening-work", 2))...)
@@ -165,7 +165,7 @@ func chargeAtZoneMidnight(t *testing.T) {
 	advanceTo(w, start.UTC().Truncate(24*time.Hour).Add(24*time.Hour+30*time.Minute))
 	postDays(t, fleet)
 	require.Equal(t, []int64{1000}, ledgerAmounts(t, w.alpha, customer), "nothing posts at 00:00 UTC")
-	charge, err := w.alpha.GetRunningCharge(t.Context(), "evening")
+	charge, err := w.alpha.Charges().Get(t.Context(), "evening")
 	require.NoError(t, err)
 	require.Zero(t, charge.PostedAmount)
 	require.Zero(t, receiptCount(t, w, customer))
@@ -186,10 +186,10 @@ func chargeAtZoneMidnight(t *testing.T) {
 	require.True(t, receipt.charges[0].StartsAt.Equal(start), "from its start: %s", receipt.charges[0].StartsAt)
 	require.True(t, receipt.charges[0].EndsAt.Equal(midnight), "through New York's midnight: %s", receipt.charges[0].EndsAt)
 	require.Equal(t, []int64{-(200 + charged), 1000}, ledgerAmounts(t, w.alpha, customer))
-	charge, err = w.alpha.GetRunningCharge(t.Context(), "evening")
+	charge, err = w.alpha.Charges().Get(t.Context(), "evening")
 	require.NoError(t, err)
 	require.Equal(t, charged, charge.PostedAmount)
-	b, err := w.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, [3]int64{1000 - 200 - charged, 2, 1000 - 200 - charged - 2}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount},
 		"the minute since midnight accrues")
@@ -202,17 +202,17 @@ func stopPostsNothing(t *testing.T) {
 	w := runningChargeWorld(t)
 	customer, _ := fundedCustomer(t, w)
 	started := w.clock.Now()
-	_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "quarter-hour", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+	_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "quarter-hour", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
 	require.NoError(t, err)
 	w.clock.Advance(900 * time.Second)
 	stoppedAt := w.clock.Now()
-	stopped, err := w.alpha.StopRunningCharge(t.Context(), "quarter-hour", billing.StopRunningChargeParams{StoppedAt: ptr(stoppedAt)})
+	stopped, err := w.alpha.Charges().Stop(t.Context(), "quarter-hour", billing.StopRunningChargeParams{StoppedAt: ptr(stoppedAt)})
 	require.NoError(t, err)
 	require.Equal(t, billing.RunningChargeStopped, stopped.State)
 	require.Equal(t, [2]int64{900, 0}, [2]int64{stopped.ChargedAmount, stopped.PostedAmount}, "the stop posts nothing")
 	accrued := func(balance, accrued, available int64) {
 		t.Helper()
-		b, err := w.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Equal(t, [3]int64{balance, accrued, available}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount})
 	}
@@ -233,7 +233,7 @@ func stopPostsNothing(t *testing.T) {
 	postDays(t, fleet)
 	accrued(100, 0, 100)
 	require.Equal(t, []int64{-900, 1000}, ledgerAmounts(t, w.alpha, customer))
-	final, err := w.alpha.GetRunningCharge(t.Context(), "quarter-hour")
+	final, err := w.alpha.Charges().Get(t.Context(), "quarter-hour")
 	require.NoError(t, err)
 	require.Equal(t, [2]int64{900, 900}, [2]int64{final.ChargedAmount, final.PostedAmount})
 	receipts := usageReceiptRows(t, w, customer)
@@ -297,7 +297,7 @@ func unitPostingWithoutStore(t *testing.T) {
 	})
 	imageMeter(t, a)
 	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
 	require.NoError(t, err)
 	used := a.clock.Now()
 	useImages(t, a, alice, "five", 5)
@@ -326,7 +326,7 @@ func unitPostingWithoutStore(t *testing.T) {
 // ledgerAmounts are the customer's USD balance movements, newest first.
 func ledgerAmounts(t *testing.T, client *openrails.Client, customer billing.CustomerID) []int64 {
 	t.Helper()
-	page, err := client.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
 	require.NoError(t, err)
 	out := make([]int64, 0, len(page.Items))
 	for _, item := range page.Items {
@@ -339,7 +339,7 @@ func ledgerAmounts(t *testing.T, client *openrails.Client, customer billing.Cust
 // coordinate.
 func receiptLegs(t *testing.T, client *openrails.Client, customer billing.CustomerID, receipt uuid.UUID) []int64 {
 	t.Helper()
-	page, err := client.ListBalanceTransactions(t.Context(), customer, billing.BalanceTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
 	require.NoError(t, err)
 	var out []int64
 	for _, item := range page.Items {

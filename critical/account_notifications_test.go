@@ -286,7 +286,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		require.Eventually(t, func() bool { return len(accountNotices(t, inbox, a.alice.ID)) == 0 }, 20*time.Second, 20*time.Millisecond)
 		_, err := inbox.Get(t.Context(), notify.Recipient{Audience: notify.AudienceUser, ID: a.alice.ID}, item.ID)
 		require.ErrorIs(t, err, notify.ErrNotFound)
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
+		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, facts.Events, 1, "withdrawing the inbox item must preserve the general billing fact")
 	})
@@ -342,7 +342,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 			noticesDelivered(t, a.world)
 			_, err := inbox.Get(t.Context(), notify.Recipient{Audience: notify.AudienceUser, ID: a.alice.ID}, items[0].ID)
 			require.ErrorIs(t, err, notify.ErrNotFound, "an ended renewal must not keep asking the customer to repair its payment")
-			facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{tc.kind}, Limit: 100})
+			facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{tc.kind}, Limit: 100})
 			require.NoError(t, err)
 			require.Len(t, facts.Events, 1)
 		})
@@ -362,7 +362,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
+			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
 			return err == nil && len(findings.Items) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the new provider outcome must commit before the export")
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -393,17 +393,17 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 			var err error
 			switch disposition {
 			case "partial-then-paid":
-				_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-part-one"})
+				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 10_000_000, TransactionID: "bank-part-one"})
 				require.NoError(t, err)
 				noticesDelivered(t, a.world)
 				require.Len(t, accountNotices(t, inbox, a.alice.ID), 1, "partial payment leaves an unresolved amount")
-				_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 20_000_000, TransactionID: "bank-part-two"})
+				_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 20_000_000, TransactionID: "bank-part-two"})
 			case "waived":
-				_, err = a.alpha.WaiveInvoiceBalance(t.Context(), invoice.ID)
+				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 			case "uncollectible":
-				_, err = a.alpha.MarkInvoiceUncollectible(t.Context(), invoice.ID)
+				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
 			case "funded-credit":
-				_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 30_000_000, Source: "notification-test", SourceID: "repay-usage"}})
+				_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 30_000_000, Source: "notification-test", SourceID: "repay-usage"}})
 			}
 			require.NoError(t, err)
 			noticesDelivered(t, a.world)
@@ -422,7 +422,7 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 				_, err = inbox.Get(t.Context(), notify.Recipient{Audience: notify.AudienceUser, ID: a.alice.ID}, item.ID)
 				require.ErrorIs(t, err, notify.ErrNotFound, "settled or waived debt must retire the request")
 			}
-			facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{item.Kind}, Limit: 100})
+			facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{item.Kind}, Limit: 100})
 			require.NoError(t, err)
 			require.Len(t, facts.Events, 1, "resolution preserves the declined collection fact")
 			p.money(t, 0, 0)
@@ -552,7 +552,7 @@ func TestNoticesFollowState(t *testing.T) {
 		v.journal.core.SetDecline("4242", "202")
 		renewed := make([]billing.Subscription, len(subs))
 		for i, sub := range subs {
-			current, err := v.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := v.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			renewed[i] = *current
 		}
@@ -673,7 +673,7 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Nil(t, second.ReadAt, "an update marks the notice unread again")
 		retried := subscriptionState(t, a, sub.ID, "past_due")
 		require.Equal(t, retriesLeft(second), *retried.Dunning.RetriesLeft)
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
+		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment_method_failed"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, facts.Events, 1, "one email a dunning case: the retry updates the inbox only")
 	})
@@ -829,7 +829,7 @@ func TestNoticesFollowState(t *testing.T) {
 			// retry it scheduled, not for the attempt count alone.
 			require.Eventually(t, func() bool {
 				var err error
-				waiting, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+				waiting, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && waiting.Dunning != nil && waiting.Dunning.Attempts == failures &&
 					waiting.Dunning.NextRetryAt != nil && waiting.Dunning.NextRetryAt.After(a.clock.Now())
 			}, 20*time.Second, 20*time.Millisecond, "failure %d is counted and its retry scheduled", failures)
@@ -918,7 +918,7 @@ func TestNoticesFollowState(t *testing.T) {
 		// it scheduled, not for the attempt count alone.
 		require.Eventually(t, func() bool {
 			var err error
-			waiting, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+			waiting, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && waiting.Dunning != nil && waiting.Dunning.Attempts == 2 &&
 				waiting.Dunning.NextRetryAt != nil && waiting.Dunning.NextRetryAt.After(a.clock.Now())
 		}, 20*time.Second, 20*time.Millisecond, "the retry declines and the next is scheduled")
@@ -927,7 +927,7 @@ func TestNoticesFollowState(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "active")
 
-		updated, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"notice_updated"}, Limit: 100})
+		updated, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"notice_updated"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, updated.Events, 1)
 		var data billing.NotificationData
@@ -938,7 +938,7 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, 1, *data.RetriesLeft)
 		require.Equal(t, "customer", updated.Events[0].Subject.Type)
 
-		resolved, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"notice_resolved"}, Limit: 100})
+		resolved, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"notice_resolved"}, Limit: 100})
 		require.NoError(t, err)
 		var kinds []string
 		for _, e := range resolved.Events {
@@ -1146,7 +1146,7 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 	} else {
 		require.Equal(t, http.StatusOK, status, string(raw))
 	}
-	paid, err := a.alpha.GetInvoice(t.Context(), billing.InvoiceID(invoiceID))
+	paid, err := a.alpha.Invoices().Get(t.Context(), billing.InvoiceID(invoiceID))
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, paid.Status)
 	require.Eventually(t, func() bool { return !slices.Contains(noticeIDs(t, inbox, a.alice.ID), key) }, 20*time.Second, 20*time.Millisecond,

@@ -33,14 +33,14 @@ func TestUnarmedCancels(t *testing.T) {
 	}
 	accessAt := func(t *testing.T, a *authorityWorld, customer billing.CustomerID, entitlement string, at time.Time) bool {
 		t.Helper()
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: at})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}, At: at})
 		require.NoError(t, err)
 		return access.Entitlements[entitlement]
 	}
 	// A customer's own cancel never waits on the arming.
 	noHeldCancel := func(t *testing.T, a *authorityWorld) {
 		t.Helper()
-		held, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive"})
+		held, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
 		require.NoError(t, err)
 		require.Empty(t, held.Items)
 	}
@@ -63,7 +63,7 @@ func TestUnarmedCancels(t *testing.T) {
 				return !p.core.ScheduleLive(schedule)
 			}, 20*time.Second, 100*time.Millisecond, "the disarmed merchant's NMI schedule is deleted")
 			require.Equal(t, 1, p.core.ScheduleDeletes(schedule))
-			ended, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
 			require.Equal(t, due, *ended.CurrentPeriodEndsAt)
@@ -97,7 +97,7 @@ func TestUnarmedCancels(t *testing.T) {
 				return dataLink.Canceled(ref) == 1
 			}, 20*time.Second, 100*time.Millisecond, "the disarmed merchant's CCBill rebilling is stopped")
 			require.Len(t, dataLink.Mutations(), 1, "one cancel reaches CCBill")
-			ended, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
 			require.Equal(t, paid, *ended.CurrentPeriodEndsAt)
@@ -126,10 +126,10 @@ func TestUnarmedCancels(t *testing.T) {
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'user'", a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&operations))
 		require.Equal(t, 1, operations, "the sixth cancel queues its provider stop")
 		// Six cancels an hour are well under the merchant's quota.
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.breaker"})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.breaker"})
 		require.NoError(t, err)
 		require.Empty(t, findings.Items)
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Empty(t, holds.Items)
 	}
@@ -145,7 +145,7 @@ func TestUnarmedCancels(t *testing.T) {
 				}
 			})
 			for i, customer := range customers {
-				page, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+				page, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, page.Items, 1)
 				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+page.Items[0].ID.String()+"/cancel", tokens[i], map[string]any{})
@@ -165,7 +165,7 @@ func TestUnarmedCancels(t *testing.T) {
 				return !p.core.ScheduleLive(*sub.RailSubscriptionID)
 			}, 20*time.Second, 100*time.Millisecond, "all six cancels' schedules are deleted")
 			require.Equal(t, 1, p.core.ScheduleDeletes(*sub.RailSubscriptionID))
-			kept, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			kept, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, kept.Status)
 			p.money(t, 6, 6000)
@@ -206,7 +206,7 @@ func TestUnarmedCancels(t *testing.T) {
 			for i := range customers {
 				require.Equal(t, 1, dataLink.Canceled(fmt.Sprintf("5566778899001188%02d", i+1)))
 			}
-			kept, err := a.alpha.GetSubscription(t.Context(), alice)
+			kept, err := a.alpha.Subscriptions().Get(t.Context(), alice)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, kept.Status)
 		})

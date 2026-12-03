@@ -57,10 +57,10 @@ func newPostingShop(t *testing.T) *creditShop {
 // pack is a product granting credits for a price.
 func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days int) billing.PriceID {
 	t.Helper()
-	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
+	product, err := invoke[*billing.Product](t.Context(), s.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(credits), ExpiresAfterDays: ptr(days)}})
 	require.NoError(t, err)
-	created, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: price}})
+	created, err := invoke[*billing.Price](t.Context(), s.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: price}})
 	require.NoError(t, err)
 	return created.ID
 }
@@ -81,7 +81,7 @@ func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key s
 // paymentLot is the lot a payment bought.
 func paymentLot(t *testing.T, client *openrails.Client, customer billing.CustomerID, payment billing.PaymentID) billing.CreditGrantID {
 	t.Helper()
-	lots, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
+	lots, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
 	require.NoError(t, err)
 	for _, lot := range lots.Items {
 		if lot.SourceID != nil && *lot.SourceID == payment.String() {
@@ -143,7 +143,7 @@ func packReleasesAtItsRate(t *testing.T) {
 	w := s.a.world
 	_, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	balance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
-	read, err := s.a.alpha.GetCreditGrant(t.Context(), lot)
+	read, err := invoke[*billing.CreditGrant](t.Context(), s.a.alpha, "GetCreditGrant", lot)
 	require.NoError(t, err)
 	require.EqualValues(t, 50_000_000, *read.PaidAmount)
 	require.Equal(t, []int64{55_000_000}, lotTransactions(t, w, lot, "deposit"))
@@ -180,7 +180,7 @@ func creditBreakage(t *testing.T) {
 	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")
 	require.Equal(t, map[string]int64{"usage_revenue": 909_090}, revenueIn(t, a.alpha, window(w), "USD"))
-	gift, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
 		Source: "critical", SourceID: "lapsing-gift", ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 
@@ -209,13 +209,13 @@ func creditBreakage(t *testing.T) {
 func giftSpendAndRepaidOwed(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
-	_, err := a.alpha.UpdateCustomer(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
+	_, err := a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
 	require.NoError(t, err)
 
 	// $3 owed, then a $5 gift: the usage posted owed, and the gift repays
 	// it.
 	s.usage(t, 3_000_000, "owed-before-the-gift")
-	gift, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
 	require.Equal(t, []int64{-3_000_000}, lotTransactions(t, w, gift[0].ID, "owed_repayment"), "the gift repaid it at face")
 	require.Equal(t, map[string]int64{"usage_revenue": 3_000_000, "revenue_adjustments": -3_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
@@ -246,7 +246,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-refund")
 
-	refund, err := a.alpha.RefundPayment(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Half back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Half back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	balance(t, a.alpha, s.customer, 16_500_000, 0, 16_500_000)

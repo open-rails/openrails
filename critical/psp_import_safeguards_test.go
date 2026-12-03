@@ -31,9 +31,9 @@ func TestPSPImportSafeguards(t *testing.T) {
 		iw.clock.Advance(time.Minute)
 		iw.start(t)
 		id := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}}).ID
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "basic", Entitlements: []string{"member:basic"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "basic", Entitlements: []string{"member:basic"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic", Archived: true})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic", Archived: true})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, id, billing.LinkPSPImportParams{}))
 
@@ -47,10 +47,10 @@ func TestPSPImportSafeguards(t *testing.T) {
 			return nil
 		})
 		t.Cleanup(remove)
-		_, err = iw.alpha.ApplyPSPImport(t.Context(), id)
+		_, err = invoke[*billing.PSPImport](t.Context(), iw.alpha, "ApplyPSPImport", id)
 		require.NoError(t, err)
 		require.EventuallyWithT(t, func(c *assert.CollectT) {
-			imp, err := iw.api.GetPSPImport(t.Context(), id)
+			imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "GetPSPImport", id)
 			if !assert.NoError(c, err) || imp.Status == billing.PSPImportFailed {
 				return
 			}
@@ -69,11 +69,11 @@ func TestPSPImportSafeguards(t *testing.T) {
 		}, 60*time.Second, 50*time.Millisecond, "the apply fails")
 		remove()
 
-		_, err = iw.alpha.ApplyPSPImport(t.Context(), id)
+		_, err = invoke[*billing.PSPImport](t.Context(), iw.alpha, "ApplyPSPImport", id)
 		status, code := refusalCode(t, err)
 		require.Equal(t, http.StatusConflict, status)
 		require.Equal(t, billing.CodeResourceConflict, code)
-		imp, err := iw.api.GetPSPImport(t.Context(), id)
+		imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "GetPSPImport", id)
 		require.NoError(t, err)
 		require.Equal(t, billing.PSPImportFailed, imp.Status, "a person creates a failed import again")
 	})
@@ -81,12 +81,12 @@ func TestPSPImportSafeguards(t *testing.T) {
 	t.Run("OR-J38-S77/a-price-picked-for-an-import-record-is-never-deleted", func(t *testing.T) {
 		iw := newImportWorld(t, "ccbill")
 		for _, key := range []string{"picked", "current"} {
-			_, err := iw.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"member:" + key}})
+			_, err := invoke[*billing.Product](t.Context(), iw.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{"member:" + key}})
 			require.NoError(t, err)
 		}
 		price := func(product, key string, archived bool) *billing.Price {
 			t.Helper()
-			created, err := iw.alphaRemote.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: product, Key: key, PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a",
+			created, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: product, Key: key, PSP: "ccbill", FlexID: "681cb38f-afb9-4665-931f-2b896072178a",
 				RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720), Archived: archived})
 			require.NoError(t, err)
 			return created
@@ -102,10 +102,10 @@ func TestPSPImportSafeguards(t *testing.T) {
 		// picked price keeps no PSP link.
 		price("current", "ccbill-23", false)
 
-		status, code := refusalCode(t, iw.alphaRemote.DeleteProduct(t.Context(), picked.ProductID, billing.DeleteProductParams{}))
+		status, code := refusalCode(t, invokeErr(t.Context(), iw.alphaRemote, "DeleteProduct", picked.ProductID, billing.DeleteProductParams{}))
 		require.Equal(t, http.StatusConflict, status)
 		require.Equal(t, billing.CodeProductInUse, code)
-		kept, err := iw.alphaRemote.GetPrice(t.Context(), picked.ID)
+		kept, err := invoke[*billing.Price](t.Context(), iw.alphaRemote, "GetPrice", picked.ID)
 		require.NoError(t, err)
 		require.Equal(t, picked.ID, kept.ID)
 		require.Equal(t, picked.ID, *iw.records(t, imp.ID)[ref].ManualPrice, "the pick still names it")

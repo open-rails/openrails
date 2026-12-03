@@ -121,7 +121,7 @@ func TestPSPPostureArming(t *testing.T) {
 				return false
 			}, 10*time.Second, 10*time.Millisecond)
 			const securityKey = "critical-nmi-key"
-			psp, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{
+			psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{
 				Key: "nmi", Rail: billing.RailNMI, Environment: billing.EnvironmentTest, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"},
 				TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": securityKey, "webhook_signing_secret": "critical-nmi-webhook"},
 			})
@@ -129,13 +129,13 @@ func TestPSPPostureArming(t *testing.T) {
 			// Arming proves the account, and so does the replica as it loads the new PSP.
 			require.Eventually(t, func() bool { return probes() == 2 }, 10*time.Second, 10*time.Millisecond)
 			// A changed declaration is proven again as it loads.
-			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return probes() == 3 }, 10*time.Second, 10*time.Millisecond)
 
-			product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "posture-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
+			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "posture-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 			require.NoError(t, err)
-			price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "posture-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
+			price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "posture-download", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 9_990_000}})
 			require.NoError(t, err)
 			buy := func(key string, want int) {
 				t.Helper()
@@ -156,13 +156,13 @@ func TestPSPPostureArming(t *testing.T) {
 
 			// Armed again with its credentials, the account is proven and refused:
 			// the PSP is no longer offered and sends nothing.
-			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": securityKey}})
+			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": securityKey}})
 			pspRefusal(t, err, http.StatusBadRequest, billing.CodePSPCredentialsRejected)
 			require.Equal(t, 4, probes())
 			buy("re-armed", http.StatusUnprocessableEntity)
 
 			// A changed key is proven before it is written, and refused too.
-			_, err = a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-nmi-key-rotated"}})
+			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Credentials: map[string]string{"security_key": "critical-nmi-key-rotated"}})
 			pspRefusal(t, err, http.StatusBadRequest, billing.CodePSPCredentialsRejected)
 			require.Equal(t, 5, probes())
 			buy("rotation-refused", http.StatusUnprocessableEntity)

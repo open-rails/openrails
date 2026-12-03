@@ -34,7 +34,7 @@ func TestDunningSchedule(t *testing.T) {
 		a.clock.Advance(due.Sub(a.clock.Now()))
 		fleet := startFleet(t, a.world)
 		charged := func() []billing.PaymentAttempt {
-			attempts, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"rebill", "dunning_retry"}})
+			attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"rebill", "dunning_retry"}})
 			require.NoError(t, err)
 			return attempts.Items
 		}
@@ -48,7 +48,7 @@ func TestDunningSchedule(t *testing.T) {
 			var declined *billing.Subscription
 			require.Eventually(t, func() bool {
 				var err error
-				declined, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+				declined, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && declined.Dunning != nil && declined.Dunning.Attempts == failures &&
 					declined.Dunning.NextRetryAt != nil && declined.Dunning.NextRetryAt.Equal(due.Add(offset))
 			}, 20*time.Second, 20*time.Millisecond, "failure %d must be counted and its retry scheduled", failures)
@@ -67,7 +67,7 @@ func TestDunningSchedule(t *testing.T) {
 		ended := subscriptionState(t, a, sub.ID, "canceled")
 		require.NotNil(t, ended.CanceledAt)
 		require.Nil(t, ended.Dunning)
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
 		attempts := charged()
@@ -96,7 +96,7 @@ func TestDunningSchedule(t *testing.T) {
 				for attempt := 1; attempt <= 3; attempt++ {
 					runRegistered(t, fleet, "openrails.billing_pass", 2)
 					require.Eventually(t, func() bool {
-						current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 						return err == nil && current.Dunning != nil && current.Dunning.Attempts == attempt &&
 							(attempt == 3 || current.Dunning.NextRetryAt != nil)
 					}, 20*time.Second, 20*time.Millisecond)
@@ -105,7 +105,7 @@ func TestDunningSchedule(t *testing.T) {
 					}
 				}
 				held := func(status billing.FindingStatus) billing.Finding {
-					findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.block.destructive", Status: status})
+					findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive", Status: status})
 					require.NoError(t, err)
 					require.Len(t, findings.Items, 1)
 					require.Equal(t, "subscription:"+sub.ID.UUID().String(), findings.Items[0].SubjectKey)
@@ -115,7 +115,7 @@ func TestDunningSchedule(t *testing.T) {
 				current := subscriptionState(t, a, sub.ID, "past_due")
 				require.Nil(t, current.Dunning.NextRetryAt)
 				held("requires_review")
-				access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+				access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.True(t, access.Entitlements["membership:paid"])
 				creates, effects, seen := paymentIntentCreates(p), p.effects(t), held("requires_review").LastSeenAt
@@ -145,7 +145,7 @@ func TestDunningSchedule(t *testing.T) {
 				require.Equal(t, seen, held("requires_review").LastSeenAt)
 				held("requires_review")
 				subscriptionState(t, a, sub.ID, "past_due")
-				access, err = a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+				access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.True(t, access.Entitlements["membership:paid"])
 				require.Equal(t, creates, paymentIntentCreates(p))
@@ -169,7 +169,7 @@ func TestDunningSchedule(t *testing.T) {
 					armWorldDestructive(t, a.world, true)
 					runRegistered(t, fleet, "openrails.billing_pass", 1)
 				} else {
-					_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request", RevokeAccess: true})
+					_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request", RevokeAccess: true})
 					require.NoError(t, err)
 				}
 				ended := subscriptionState(t, a, sub.ID, "canceled")
@@ -177,7 +177,7 @@ func TestDunningSchedule(t *testing.T) {
 					require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 				}
 				held("fixed")
-				access, err = a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+				access, err = a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 				require.NoError(t, err)
 				require.False(t, access.Entitlements["membership:paid"])
 				require.Equal(t, creates, paymentIntentCreates(p))
@@ -195,7 +195,7 @@ func TestDunningSchedule(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Dunning != nil && current.Dunning.Attempts == 1 &&
 				current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(2*day))
 		}, 20*time.Second, 20*time.Millisecond)
@@ -208,7 +208,7 @@ func TestDunningSchedule(t *testing.T) {
 			require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 			require.Contains(t, string(raw), `"code":"card_declined"`)
 		}
-		retried, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
+		retried, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
 		require.NoError(t, err)
 		require.Len(t, retried.Items, 3)
 		current = subscriptionState(t, a, sub.ID, "past_due")
@@ -222,7 +222,7 @@ func TestDunningSchedule(t *testing.T) {
 		a.clock.Advance(due.Add(2 * day).Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Dunning != nil && current.Dunning.Attempts == 2 &&
 				current.Dunning.NextRetryAt != nil && current.Dunning.NextRetryAt.Equal(due.Add(4*day))
 		}, 20*time.Second, 20*time.Millisecond)
@@ -251,7 +251,7 @@ func TestDunningSchedule(t *testing.T) {
 					require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 					require.Contains(t, string(raw), `"code":"card_declined"`)
 				}
-				retried, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
+				retried, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
 				require.NoError(t, err)
 				require.Len(t, retried.Items, tc.limit)
 				creates := paymentIntentCreates(p)

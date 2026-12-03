@@ -39,7 +39,7 @@ func TestCustomerDirectory(t *testing.T) {
 		require.NotEmpty(t, token.AccessToken)
 		status, raw = w.request(t, "GET", "/v1/me", token.AccessToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		customer, err := w.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+		customer, err := w.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(id)))
 		require.NoError(t, err)
 		require.NotNil(t, customer.Contact)
 		require.Equal(t, "Directory Alice", *customer.Contact.Name)
@@ -47,7 +47,7 @@ func TestCustomerDirectory(t *testing.T) {
 		patch := map[string]any{"schemas": []string{"urn:ietf:params:scim:api:messages:2.0:PatchOp"}, "Operations": []any{map[string]any{"op": "replace", "path": "displayName", "value": "Alice Renamed"}, map[string]any{"op": "replace", "path": "emails", "value": []any{map[string]any{"value": "renamed@directory.invalid", "primary": true}}}}}
 		status, raw = w.request(t, "PATCH", hostDirectoryPath+"/Users/"+remoteID, key, patch)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		customer, err = w.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+		customer, err = w.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(id)))
 		require.NoError(t, err)
 		require.Equal(t, id, customer.ID.String())
 		require.Equal(t, "Alice Renamed", *customer.Contact.Name)
@@ -76,7 +76,7 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		status, raw = w.request(t, "GET", hostDirectoryPath+"/Users/"+remoteID, key, nil)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
-		customer, err = w.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+		customer, err = w.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(id)))
 		require.NoError(t, err)
 		require.Equal(t, id, customer.ID.String())
 		require.Nil(t, customer.Contact)
@@ -140,7 +140,7 @@ func TestCustomerDirectory(t *testing.T) {
 		require.NotEmpty(t, token.AccessToken)
 		status, raw = w.request(t, "GET", "/v1/me", token.AccessToken, nil)
 		require.Equal(t, 200, status, string(raw))
-		customer, err := w.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+		customer, err := w.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(id)))
 		require.NoError(t, err)
 		require.NotNil(t, customer.Contact)
 		require.Equal(t, "Preserved", *customer.Contact.Name)
@@ -160,10 +160,10 @@ func TestCustomerDirectory(t *testing.T) {
 			user(fmt.Sprintf("%sp%02d", prefix, i))
 		}
 		buyer := billing.CustomerID(uuid.MustParse(user(prefix + "buyer").ID))
-		_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: buyer, Currency: "USD", Amount: 1000, Source: "host", SourceID: "searched-customer"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: buyer, Currency: "USD", Amount: 1000, Source: "host", SourceID: "searched-customer"}})
 		require.NoError(t, err)
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
-			found, err := client.ListCustomers(t.Context(), billing.CustomerListParams{Search: prefix, PageRequest: billing.PageRequest{Limit: 10}})
+			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{Search: prefix, PageRequest: billing.PageRequest{Limit: 10}})
 			require.NoError(t, err)
 			require.Len(t, found.Items, 1, "the one customer among the directory's matches")
 			require.Equal(t, buyer, found.Items[0].ID)
@@ -178,7 +178,7 @@ func TestCustomerDirectory(t *testing.T) {
 			named[keptCustomer(t, a, name)] = name
 		}
 		for limit, want := range map[int][]string{10: {"ann", "hannah", "annabel", "joanne"}, 2: {"ann", "hannah"}} {
-			found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: "ann", PageRequest: billing.PageRequest{Limit: limit}})
+			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alpha, "ListCustomers", billing.CustomerListParams{Search: "ann", PageRequest: billing.PageRequest{Limit: limit}})
 			require.NoError(t, err)
 			var got []string
 			for _, c := range found.Items {
@@ -196,7 +196,7 @@ func TestCustomerDirectory(t *testing.T) {
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		status, raw := a.request(t, http.MethodGet, "/v1/me", a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		customer, err := a.alpha.GetCustomer(t.Context(), alice)
+		customer, err := a.alpha.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.NotNil(t, customer.Contact, "the token's claims are the customer's contact")
 		require.Equal(t, a.alice.Email, deref(customer.Contact.Email))
@@ -219,7 +219,7 @@ func TestCustomerDirectory(t *testing.T) {
 			t.Helper()
 			status, raw := a.request(t, http.MethodGet, "/v1/me", token, nil)
 			require.Equal(t, http.StatusOK, status, string(raw))
-			customer, err := a.alpha.GetCustomer(t.Context(), alice)
+			customer, err := a.alpha.Customers().Get(t.Context(), alice)
 			require.NoError(t, err)
 			return customer.Contact
 		}
@@ -237,7 +237,7 @@ func TestCustomerDirectory(t *testing.T) {
 		contact = signedIn(a.aliceToken)
 		require.Equal(t, "alice@directory.invalid", deref(contact.Email), "undated claims never replace an import's dated report")
 		require.Equal(t, "alice-directory", deref(contact.Username))
-		require.NoError(t, a.alpha.EraseCustomer(t.Context(), alice))
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), alice))
 		contact = signedIn(a.aliceToken)
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "claims restore no erased contact: %+v", contact)
 		declareContact(t, a.alpha, alice, "alice-again", "alice@again.invalid")
@@ -254,11 +254,11 @@ func TestCustomerDirectory(t *testing.T) {
 		alpha := w.Merchants["alpha"]
 		status, raw := w.request(t, http.MethodGet, "/v1/me", alpha.CustomerToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		customer, err := w.alpha.GetCustomer(t.Context(), alpha.CustomerID)
+		customer, err := w.alpha.Customers().Get(t.Context(), alpha.CustomerID)
 		require.NoError(t, err)
 		require.NotNil(t, customer.Contact, "the merchant's own customer, whose claims AuthKit keeps under the asserting application")
 		require.Equal(t, "alpha@critical.invalid", deref(customer.Contact.Email))
-		found, err := w.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: "alpha@critical.invalid"})
+		found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{Search: "alpha@critical.invalid"})
 		require.NoError(t, err)
 		require.Len(t, found.Items, 1)
 		require.Equal(t, alpha.CustomerID, found.Items[0].ID)
@@ -278,39 +278,39 @@ func TestCustomerDirectory(t *testing.T) {
 		}
 		// Beta's staff make a customer of Alice, who never signed in there.
 		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
-		_, err := w.beta.UpdateCustomer(t.Context(), alice, settings)
+		_, err := w.beta.Customers().Update(t.Context(), alice, settings)
 		require.NoError(t, err)
-		made, err := w.beta.GetCustomer(t.Context(), alice)
+		made, err := w.beta.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.Nil(t, made.Contact, "a customer a merchant made names no account")
 		require.Equal(t, settings.CreditLimits, made.Settings.CreditLimits, "its settings stand")
 		// Alice signs in at alpha herself: alpha reads her account.
 		signIn("alpha", "alice")
-		own, err := w.alpha.GetCustomer(t.Context(), alice)
+		own, err := w.alpha.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.NotNil(t, own.Contact, "a customer who signed in here is named by its account")
 		username, email := deref(own.Contact.Username), deref(own.Contact.Email)
 		require.NotEmpty(t, username)
 		require.NotEmpty(t, email)
 		for _, query := range []string{username, email} {
-			found, err := w.beta.ListCustomers(t.Context(), billing.CustomerListParams{Search: query})
+			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.beta, "ListCustomers", billing.CustomerListParams{Search: query})
 			require.NoError(t, err)
 			require.Empty(t, found.Items, "beta's search finds no account that never signed in there")
 		}
-		made, err = w.beta.GetCustomer(t.Context(), alice)
+		made, err = w.beta.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.Nil(t, made.Contact, "a sign-in elsewhere names her to no other merchant")
 		// Alpha's backend asserts the id of Bob, who signed in at beta: alpha's
 		// own customer, never his account.
 		signIn("beta", "bob")
-		his, err := w.beta.GetCustomer(t.Context(), bob)
+		his, err := w.beta.Customers().Get(t.Context(), bob)
 		require.NoError(t, err)
 		require.NotNil(t, his.Contact)
 		var asserted billing.CustomerToken
 		w.command(t, map[string]any{"Op": "customer-token", "Merchant": "alpha", "ID": w.BobID}, &asserted)
 		status, raw := w.request(t, http.MethodGet, "/v1/me", asserted.AccessToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
-		named, err := w.alpha.GetCustomer(t.Context(), bob)
+		named, err := w.alpha.Customers().Get(t.Context(), bob)
 		require.NoError(t, err)
 		if named.Contact != nil {
 			require.NotEqual(t, deref(his.Contact.Username), deref(named.Contact.Username), "an assertion is not the account's own sign-in")
@@ -318,13 +318,13 @@ func TestCustomerDirectory(t *testing.T) {
 		}
 		// Alice signs in at beta herself: the customer beta made is now hers to name.
 		signIn("beta", "alice")
-		made, err = w.beta.GetCustomer(t.Context(), alice)
+		made, err = w.beta.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.NotNil(t, made.Contact)
 		require.Equal(t, username, deref(made.Contact.Username))
 		require.Equal(t, email, deref(made.Contact.Email))
 		require.Equal(t, settings.CreditLimits, made.Settings.CreditLimits)
-		found, err := w.beta.ListCustomers(t.Context(), billing.CustomerListParams{Search: username})
+		found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.beta, "ListCustomers", billing.CustomerListParams{Search: username})
 		require.NoError(t, err)
 		require.Len(t, found.Items, 1)
 		require.Equal(t, alice, found.Items[0].ID)
@@ -353,7 +353,7 @@ func TestCustomerDirectory(t *testing.T) {
 		}
 		// Beta's staff make a customer under Alice's id; alpha's backend
 		// asserts Bob's.
-		_, err := w.beta.UpdateCustomer(t.Context(), alice, billing.UpdateCustomerParams{})
+		_, err := w.beta.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		var asserted billing.CustomerToken
 		w.command(t, map[string]any{"Op": "customer-token", "Merchant": "alpha", "ID": w.BobID}, &asserted)
@@ -372,29 +372,29 @@ func TestCustomerDirectory(t *testing.T) {
 		carol := billing.CustomerID(uuid.New()) // the merchant's customer, in no directory
 		tag := uuid.NewString()[:8]
 		for _, id := range []billing.CustomerID{alice, carol} {
-			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "declared-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "declared-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
 		declareContact(t, a.alpha, alice, "stale-"+tag, "stale-"+tag+"@declared.invalid")
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
-			named, err := client.GetCustomer(t.Context(), carol)
+			named, err := client.Customers().Get(t.Context(), carol)
 			require.NoError(t, err)
 			require.NotNil(t, named.Contact, "no directory holds her: the merchant's copy names her")
 			require.Equal(t, "carol-"+tag, deref(named.Contact.Username))
 			require.Equal(t, "carol-"+tag+"@declared.invalid", deref(named.Contact.Email))
-			live, err := client.GetCustomer(t.Context(), alice)
+			live, err := client.Customers().Get(t.Context(), alice)
 			require.NoError(t, err)
 			require.NotNil(t, live.Contact)
 			require.Equal(t, a.alice.Username, deref(live.Contact.Username), "the host's directory wins over the copy")
-			list, err := client.ListCustomers(t.Context(), billing.CustomerListParams{IDs: []billing.CustomerID{alice, carol}})
+			list, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{IDs: []billing.CustomerID{alice, carol}})
 			require.NoError(t, err)
 			require.Len(t, list.Items, 2)
 			for _, c := range list.Items {
 				require.NotNil(t, c.Contact, "every list row is named")
 			}
 			for query, want := range map[string][]billing.CustomerID{"carol-" + tag: {carol}, "carol-" + tag + "@declared.invalid": {carol}, "stale-" + tag: nil, a.alice.Username: {alice}} {
-				found, err := client.ListCustomers(t.Context(), billing.CustomerListParams{Search: query})
+				found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{Search: query})
 				require.NoError(t, err)
 				var got []billing.CustomerID
 				for _, c := range found.Items {
@@ -418,7 +418,7 @@ func TestCustomerDirectory(t *testing.T) {
 		}
 		search := func(client *openrails.Client, query string) []billing.Customer {
 			t.Helper()
-			found, err := client.ListCustomers(t.Context(), billing.CustomerListParams{Search: query})
+			found, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{Search: query})
 			require.NoError(t, err)
 			return found.Items
 		}
@@ -427,28 +427,28 @@ func TestCustomerDirectory(t *testing.T) {
 		record := "beta-own-record-" + uuid.NewString()[:8]
 		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
-			_, err := client.UpdateCustomer(t.Context(), alice, settings)
+			_, err := client.Customers().Update(t.Context(), alice, settings)
 			require.NoError(t, err)
 		}
 		declareContact(t, w.beta, alice, record, record+"@beta.invalid")
-		declared, err := w.beta.GetCustomer(t.Context(), alice)
+		declared, err := w.beta.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.NotNil(t, declared.Contact, "beta's own declaration names its customer")
 		require.Equal(t, record, deref(declared.Contact.Username))
 		require.Len(t, search(w.beta, record), 1)
-		other, err := w.alpha.GetCustomer(t.Context(), alice)
+		other, err := w.alpha.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.Nil(t, other.Contact, "beta's declaration names her to no other merchant")
 		require.Empty(t, search(w.alpha, record))
 		// Her sign-in at alpha names her account there, and still not at beta.
 		signIn("alpha", "alice")
-		own, err := w.alpha.GetCustomer(t.Context(), alice)
+		own, err := w.alpha.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.NotNil(t, own.Contact)
 		username, email := deref(own.Contact.Username), deref(own.Contact.Email)
 		require.NotEmpty(t, username)
 		require.NotEmpty(t, email)
-		declared, err = w.beta.GetCustomer(t.Context(), alice)
+		declared, err = w.beta.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.Equal(t, record, deref(declared.Contact.Username), "the copy never stands in with her account")
 		for _, query := range []string{username, email} {
@@ -456,7 +456,7 @@ func TestCustomerDirectory(t *testing.T) {
 		}
 		// Her own sign-in at beta: her account wins over the declared copy.
 		signIn("beta", "alice")
-		hers, err := w.beta.GetCustomer(t.Context(), alice)
+		hers, err := w.beta.Customers().Get(t.Context(), alice)
 		require.NoError(t, err)
 		require.Equal(t, username, deref(hers.Contact.Username))
 		require.Equal(t, email, deref(hers.Contact.Email))
@@ -486,7 +486,7 @@ func TestCustomerDirectory(t *testing.T) {
 // value keeps the kept one.
 func declareContact(t *testing.T, client *openrails.Client, customer billing.CustomerID, username, email string) {
 	t.Helper()
-	res, err := client.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(),
+	res, err := client.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(),
 		Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: username, Email: email}}}})
 	require.NoError(t, err)
 	require.Empty(t, res.Reasons, "the book lands the contact")

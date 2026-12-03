@@ -57,14 +57,14 @@ func newDupWorldWith(t *testing.T, setup dupSetup) *dupWorld {
 		// A newer SKU of the same membership: its own product and plan. Two
 		// recurring products granting one entitlement share a tier group.
 		c.p.core.AddPlan(nmimock.Plan{ID: "weekly-v2", Name: "Weekly v2", Amount: "10.00", Days: 7})
-		older, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		older, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", c.price)
 		require.NoError(t, err)
-		_, err = c.a.alpha.UpdateProduct(t.Context(), older.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-membership"), TierRank: catalog.Value(1)})
+		_, err = invoke[*billing.Product](t.Context(), c.a.alpha, "UpdateProduct", older.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("nmi-membership"), TierRank: catalog.Value(1)})
 		require.NoError(t, err)
-		product, err := c.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership-v2", DisplayName: "NMI membership v2",
+		product, err := invoke[*billing.Product](t.Context(), c.a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership-v2", DisplayName: "NMI membership v2",
 			TierGroup: ptr("nmi-membership"), TierRank: 2, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
-		v2, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly-v2", PSP: "nmi", PlanID: "weekly-v2", Currency: "USD"})
+		v2, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly-v2", PSP: "nmi", PlanID: "weekly-v2", Currency: "USD"})
 		require.NoError(t, err)
 		plan, price = "weekly-v2", v2.ID
 	}
@@ -84,7 +84,7 @@ func newDupWorldWith(t *testing.T, setup dupSetup) *dupWorld {
 	row.Price = price
 	res := c.post(t, billing.DeclaredBilling{Customers: customers, Subscriptions: []billing.DeclaredSubscription{c.subscription(kept, "legacy-kept", nil), row}})
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
-	psps, err := c.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), c.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	w.psp = psps.Items[0].ID
@@ -137,12 +137,12 @@ func duplicatePair(a, b billing.SubscriptionID) string {
 // may be.
 func (w *dupWorld) duplicates(t *testing.T, status billing.FindingStatus) ([]billing.Finding, []billing.FindingSubject) {
 	t.Helper()
-	page, err := w.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingDuplicateSubscription, Status: status})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateSubscription, Status: status})
 	require.NoError(t, err)
 	if len(page.Items) != 1 {
 		return page.Items, nil
 	}
-	records, err := w.a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{IncludeCleared: true})
+	records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), w.a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{IncludeCleared: true})
 	require.NoError(t, err)
 	return page.Items, records.Items
 }
@@ -157,7 +157,7 @@ func (w *dupWorld) converge(t *testing.T) {
 
 func (w *dupWorld) entitled(t *testing.T) bool {
 	t.Helper()
-	check, err := w.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: w.kept.customer, Entitlements: []string{"nmi:member"}})
+	check, err := w.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: w.kept.customer, Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
 	return check.Entitlements["nmi:member"]
 }
@@ -199,7 +199,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		// is a cancellation, which waits for arming.
 		armDestructive(t, w.a, true)
 		w.p.core.DeleteSchedule(w.second)
-		_, err := w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			return w.stored(t, claimed{schedule: w.second}).Status == string(billing.SubscriptionCanceled)
@@ -216,7 +216,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "billed twice"})
+		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "billed twice"})
 		require.NoError(t, err)
 		require.Equal(t, "canceled", res.Execution["cancel"])
 		refunds := res.Execution["refunds"].([]any)
@@ -251,7 +251,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "billed twice"})
+		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "billed twice"})
 		require.NoError(t, err, "the approval stands while writes are held")
 		require.Equal(t, "canceled", res.Execution["cancel"])
 		for _, r := range res.Execution["refunds"].([]any) {
@@ -279,9 +279,9 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		_, err := w.a.alphaRemote.ResolveFinding(t.Context(), found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, Notes: "no record named"})
+		_, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, Notes: "no record named"})
 		require.Error(t, err, "a dismissal names its record")
-		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: records[0].SubjectKey, Notes: "both wanted"})
+		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: records[0].SubjectKey, Notes: "both wanted"})
 		require.NoError(t, err)
 		require.Equal(t, billing.FindingStatus("fixed"), res.Finding.Status)
 		require.NotNil(t, res.Finding.ResolvedBy, "closed as the person's")
@@ -300,7 +300,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		// A read finds the duplicate began before the kept one: the same pair
 		// the other way round raises nothing.
 		w.p.core.EditSchedule(w.second, func(s *nmimock.Schedule) { s.Created = w.kept.start.Add(-2 * claimDay) })
-		_, err = w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
+		_, err = invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			started := w.stored(t, claimed{schedule: w.second}).Started
@@ -364,7 +364,7 @@ func TestEmailDuplicates(t *testing.T) {
 		require.Len(t, records, 1)
 		require.Equal(t, "email", records[0].Evidence["local"].(map[string]any)["match"])
 
-		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "registered twice"})
+		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "registered twice"})
 		require.NoError(t, err, "a shared email is one account")
 		require.Equal(t, "canceled", res.Execution["cancel"])
 		require.Len(t, res.Execution["refunds"].([]any), len(w.secondSales))
@@ -386,7 +386,7 @@ func TestEmailDuplicates(t *testing.T) {
 		// The kept one ends at NMI; the record is the other customer's.
 		armDestructive(t, w.a, true)
 		w.p.core.DeleteSchedule(w.kept.schedule)
-		_, err := w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.keptSub}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.keptSub}})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			return w.stored(t, w.kept).Status == string(billing.SubscriptionCanceled)

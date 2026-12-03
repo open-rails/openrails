@@ -228,7 +228,7 @@ func TestTransactionPooler(t *testing.T) {
 			wg.Go(func() {
 				document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  pooled:\n    display_name: Pooled\n    prices:\n      monthly: {kind: fixed, fixed: {amount: " + []string{"10", "20"}[i] + " USD, billing_interval: 1 month}}\n"))
 				if err == nil {
-					_, err = client.ApplyCatalog(t.Context(), document)
+					_, err = client.Catalog().Apply(t.Context(), document)
 				}
 				errs <- err
 			})
@@ -239,10 +239,10 @@ func TestTransactionPooler(t *testing.T) {
 			require.NoError(t, err)
 		}
 		for i, client := range []*openrails.Client{w.alpha, w.beta} {
-			products, err := client.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"pooled"}})
+			products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{Keys: []string{"pooled"}})
 			require.NoError(t, err)
 			require.Len(t, products.Items, 1, "each merchant's apply landed on its own catalog")
-			prices, err := client.ListPrices(t.Context(), billing.PriceListParams{ProductID: products.Items[0].ID})
+			prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), client, "ListPrices", billing.PriceListParams{ProductID: products.Items[0].ID})
 			require.NoError(t, err)
 			require.Len(t, prices.Items, 1)
 			require.Equal(t, int64((i+1)*10_000_000), prices.Items[0].UnitAmount)
@@ -404,7 +404,7 @@ func TestTransactionPooler(t *testing.T) {
 		// the next trips the merchant again.
 		reviewer, err := r.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		_, err = reviewer.ClearDestructiveHold(t.Context(), hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
+		_, err = invoke[*billing.DestructiveHold](t.Context(), reviewer, "ClearDestructiveHold", hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
 		r.clock.Advance(time.Minute)
 		admitted := 0
@@ -431,9 +431,9 @@ func TestTransactionPooler(t *testing.T) {
 		for i := range 64 {
 			client := []*openrails.Client{w.alpha, w.beta}[i%2]
 			wg.Go(func() {
-				_, err := client.ListProducts(t.Context(), billing.ProductListParams{})
+				_, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{})
 				if err == nil {
-					_, err = client.ListCustomers(t.Context(), billing.CustomerListParams{})
+					_, err = invoke[*billing.ListPage[billing.Customer]](t.Context(), client, "ListCustomers", billing.CustomerListParams{})
 				}
 				if err == nil {
 					err = database.RunInMerchantConn(merchant.WithID(t.Context(), client.MerchantID()), func(ctx context.Context) error {

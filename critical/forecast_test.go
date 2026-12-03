@@ -29,9 +29,9 @@ import (
 // last4: OpenRails charges its renewals.
 func buyNMIEngine(t *testing.T, a *authorityWorld, p *nmiJournal, token, key, last4 string) *billing.Subscription {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
 	require.NoError(t, err)
 	card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4})
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), Payment: &billing.PaymentParams{Token: card, BillingDetails: billedTo("US", "10001")}}
@@ -40,7 +40,7 @@ func buyNMIEngine(t *testing.T, a *authorityWorld, p *nmiJournal, token, key, la
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	require.Equal(t, "engine", string(sub.CollectionPolicy))
 	return sub
@@ -109,7 +109,7 @@ func providerWrites(p *nmiJournal, schedule string) int {
 func dunToEnd(t *testing.T, n *nmiEnds, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	for range 12 {
-		cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		if cur.Status == billing.SubscriptionCanceled {
 			return
@@ -120,7 +120,7 @@ func dunToEnd(t *testing.T, n *nmiEnds, fleet *river.Client[pgx.Tx]) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool {
-			next, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+			next, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
 	}
@@ -211,7 +211,7 @@ func TestForecast(t *testing.T) {
 		a.clock.Advance(at.Sub(a.clock.Now()))
 
 		before, writes := ledgerFootprint(t, a), providerWrites(p, n.schedule)
-		f, err := a.alpha.GetForecast(t.Context(), billing.ForecastParams{})
+		f, err := invoke[*billing.Forecast](t.Context(), a.alpha, "GetForecast", billing.ForecastParams{})
 		require.NoError(t, err)
 		var table strings.Builder
 		require.NoError(t, forecast.WriteTable(&table, *f))
@@ -219,7 +219,7 @@ func TestForecast(t *testing.T) {
 		require.Equal(t, before, ledgerFootprint(t, a), "a forecast writes nothing")
 		require.Equal(t, writes, providerWrites(p, n.schedule), "a forecast asks no provider for anything")
 
-		pending, err := a.alpha.ListPendingActions(t.Context(), billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
+		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
 		require.NoError(t, err)
 		require.Len(t, pending.Items, 1)
 		deleteID := pending.Items[0].ID

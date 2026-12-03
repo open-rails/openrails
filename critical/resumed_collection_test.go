@@ -72,7 +72,7 @@ func (n *nmiEnds) importBob(t *testing.T) (*billing.Subscription, string) {
 	customer := billing.CustomerID(uuid.MustParse(a.bob.ID))
 	book := billing.DeclaredBilling{AsOf: a.clock.Now(), DefaultPSP: billing.PSPRef{Key: "nmi"}}
 	schedule, _ := nmiMember(t, p, &book, *n.sub.PriceID, customer, "bob-nmi-membership")
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
+	imported, err := a.alpha.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 	require.Contains(t, imported.Imported, "bob-nmi-membership")
@@ -110,7 +110,7 @@ func TestResumedCollection(t *testing.T) {
 		// retries a day and two days after it, then the end.
 		first := n.a.clock.Now()
 		n.dunToEnd(t, fleet)
-		ended, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		ended, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, 3, n.intents(t, "manual_rebill", ""), "the first own attempt and the schedule's two retries")
 		require.Len(t, n.p.charges(), 3)
@@ -151,7 +151,7 @@ func TestResumedCollection(t *testing.T) {
 		n.p.money(t, 2, 2000) // the import's sale and one charge for all the weeks missed
 		require.Equal(t, 1, n.intents(t, "manual_rebill", ""))
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
-		payments, err := n.a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: n.sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), n.a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: n.sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 2)
 	})

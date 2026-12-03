@@ -132,7 +132,7 @@ func (id *ConsumptionID) UnmarshalText(text []byte) error {
 // Consumption is one strict admission (AdmitParams.Strict), or its refusal:
 // Refusal is limit_reached (a line it does not fit, with its reset) or
 // allowance_not_granted (no line on a meter it reads), and then ID is empty
-// and nothing was taken. Units are what it took of each meter reading its
+// and nothing was taken. Units are what it takes of each meter reading its
 // event type. Limits are the customer's lines on those meters after it, or as
 // they refused it; a reversal that could not read them answers them empty
 // (the reversal stands).

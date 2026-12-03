@@ -120,9 +120,9 @@ func stripeMembership(t *testing.T, configure ...func(*world)) (*authorityWorld,
 	old := accounts.accounts["sk_test_old"].core
 	old.AddProduct("prod_legacy", "Legacy membership")
 	old.AddPrice(stripemock.Price{ID: "price_legacy_monthly", Product: "prod_legacy", Amount: 1000, Interval: "month"})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "stripe-membership", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "stripe-membership", DisplayName: "Stripe membership", Entitlements: []string{"stripe:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_legacy_monthly"})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "stripe-monthly", PSP: "old", PriceID: "price_legacy_monthly"})
 	require.NoError(t, err)
 	start := a.clock.Now().Truncate(time.Second)
 	end := start.AddDate(0, 1, 0)
@@ -147,7 +147,7 @@ func importStripeMember(t *testing.T, a *authorityWorld, key string, price billi
 		Subscriptions:  []billing.DeclaredSubscription{{SourceID: remote, Customer: customer, Price: price, Rail: "stripe", RailSubscriptionID: remote}}})
 	settleImport(t, a.world)
 	verifyLanded(t, a.world)
-	sub, err := a.alpha.GetSubscription(t.Context(), onlySubscription(t, a.alpha, customer).ID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), onlySubscription(t, a.alpha, customer).ID)
 	require.NoError(t, err)
 	return sub
 }
@@ -185,15 +185,15 @@ func TestVerificationBinding(t *testing.T) {
 		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"the unverified row must be read from the account that owns it")
 		require.Never(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err != nil || current.Status == billing.SubscriptionCanceled
 		}, 2*time.Second, 50*time.Millisecond, "another account's absence is no evidence about this subscription")
 		require.False(t, accounts.read("sk_test_new", "/v1/subscriptions/"+remote), "a sibling account is never asked about a subscription it does not own")
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the owning account's renewal is the evidence the row converges on")
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"])
 	})
@@ -225,20 +225,20 @@ func TestVerificationBinding(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
 		require.Never(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err != nil || current.Status == billing.SubscriptionCanceled
 		}, 2*time.Second, 50*time.Millisecond, "the kill switch holds every convergence cancel")
-		held, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("unverified"), held.Status)
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
 		a.clock.Advance(time.Hour + time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 20*time.Second, 50*time.Millisecond, "once enabled, the same subscription converges on targeted retry")
 	})
@@ -252,16 +252,16 @@ func TestVerificationBinding(t *testing.T) {
 		status, raw := callback(t, a, "acct_old", body, stripeSignature(body, "whsec_acct_old"))
 		require.Equal(t, http.StatusOK, status, raw)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("unverified")
 		}, 30*time.Second, 50*time.Millisecond, "a cancel the switch holds parks the row for another read")
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"stripe:member"}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
 		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
 	})
@@ -270,9 +270,9 @@ func TestVerificationBinding(t *testing.T) {
 		a, accounts := nmiAccountsWorld(t)
 		old := accounts.cores["nmi-old-key"]
 		old.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "old", PlanID: "weekly", Currency: "USD"})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "old", PlanID: "weekly", Currency: "USD"})
 		require.NoError(t, err)
 		require.NoError(t, a.engine.Close(context.Background()))
 		m := cfgMerchant(a.cfg, "alpha")
@@ -300,7 +300,7 @@ func TestVerificationBinding(t *testing.T) {
 			book.PaymentMethods = append(book.PaymentMethods, billing.DeclaredPaymentMethod{SourceID: fmt.Sprintf("lapsed-card-%d", i), Customer: customer, Rail: "nmi", RailCustomerRef: vault, RailMethodRef: old.Vault(vault).BillingID})
 			book.Subscriptions = append(book.Subscriptions, billing.DeclaredSubscription{SourceID: fmt.Sprintf("lapsed-%d", i), Customer: customer, Price: price.ID, Rail: "nmi", RailSubscriptionID: schedule})
 		}
-		imported, err := a.alpha.ImportBilling(t.Context(), book)
+		imported, err := a.alpha.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 		require.Len(t, imported.Imported, members*2)
@@ -309,7 +309,7 @@ func TestVerificationBinding(t *testing.T) {
 		for _, i := range []int{0, members - 1} {
 			customer := book.Customers[i].Customer
 			require.Eventually(t, func() bool {
-				subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
 		}
@@ -382,10 +382,10 @@ func TestVerificationBinding(t *testing.T) {
 				t.Fatal("provider refresh did not finish")
 			}
 		}
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1, "the pull's convergence saw the drift")
 		require.Equal(t, billing.FindingStatus("reconcile_required"), findings.Items[0].Status)
@@ -420,7 +420,7 @@ func chargebackLiveAccess(t *testing.T, a *authorityWorld, sub *billing.Subscrip
 			" VALUES ($1, $2, $3, 'subscription', $4, $5, $6, $6, false)", a.alpha.MerchantID().UUID(), customer.UUID(), product, id.String(), now.Add(-time.Hour), end)
 		return err
 	}))
-	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
+	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements[key])
 	return customer, key

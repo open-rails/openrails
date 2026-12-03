@@ -161,7 +161,7 @@ func TestWorkerProcess(t *testing.T) {
 		if !config.BeforeStop {
 			client, err := declaredMerchant(engine, "alpha")
 			require.NoError(t, err)
-			_, err = client.StopRunningCharge(t.Context(), config.StopReference, billing.StopRunningChargeParams{StoppedAt: &config.At})
+			_, err = client.Charges().Stop(t.Context(), config.StopReference, billing.StopRunningChargeParams{StoppedAt: &config.At})
 			require.NoError(t, err)
 		}
 	} else if config.AfterWork == "" {
@@ -324,12 +324,12 @@ func TestProcessRecovery(t *testing.T) {
 					return false
 				}
 			}
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 		}, 25*time.Second, 50*time.Millisecond, "all three due passes complete and one renewal settles")
 		p.money(t, 2, 2000)
 		require.Len(t, p.core.Attempts(), 2, "signup and one renewal are the only attempts")
-		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 2)
 	})

@@ -66,7 +66,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Eventually(t, func() bool { return mail.count("life.due_pass.refused") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the alert claimed while the channel was down is delivered")
 		require.Eventually(t, func() bool {
-			f, err := a.alpha.GetFinding(t.Context(), undeliverable)
+			f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", undeliverable)
 			require.NoError(t, err)
 			return !findings.IsOpen(string(f.Status))
 		}, 20*time.Second, 20*time.Millisecond, "a delivery clears its channel")
@@ -108,7 +108,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Error(t, err)
 		var snooze *river.JobSnoozeError
 		require.NotErrorAs(t, err, &snooze)
-		page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.alerts.undeliverable"})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.alerts.undeliverable"})
 		require.NoError(t, err)
 		require.Empty(t, page.Items)
 
@@ -123,7 +123,7 @@ func TestFindingAlerts(t *testing.T) {
 		// and clears the finding.
 		require.NoError(t, attempt(delivery.InsertOpts().MaxAttempts))
 		require.Equal(t, 1, mail.count("life.due_pass.refused"))
-		f, err := a.alpha.GetFinding(t.Context(), undeliverable)
+		f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", undeliverable)
 		require.NoError(t, err)
 		require.False(t, findings.IsOpen(string(f.Status)), "a delivery clears its channel")
 	})
@@ -143,14 +143,14 @@ func TestFindingAlerts(t *testing.T) {
 		require.Zero(t, fleetFindingAlerts(t, fleet, page2), "the group alerted while page-1 stays open")
 		require.Zero(t, fleetFindingAlerts(t, fleet, page3))
 
-		_, err := a.alpha.ResolveFinding(t.Context(), page1, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
+		_, err := invoke[*billing.FindingResolution](t.Context(), a.alpha, "ResolveFinding", page1, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
 		require.NoError(t, err)
 		page4 := raiseSubject(t, a.world, database, kind, "page-4", "")
 		sweepAlerts(t, a.world, database)
 		require.Zero(t, fleetFindingAlerts(t, fleet, page4), "page-2 and page-3 still stand for the group's alert")
 
 		for _, id := range []billing.FindingID{page2, page3, page4} {
-			_, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
+			_, err := invoke[*billing.FindingResolution](t.Context(), a.alpha, "ResolveFinding", id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
 			require.NoError(t, err)
 		}
 		page5 := raiseSubject(t, a.world, database, kind, "page-5", "")
@@ -185,7 +185,7 @@ func TestFindingAlerts(t *testing.T) {
 		// Records first seen together alert once, at the gravest of them,
 		// naming it first.
 		for _, id := range []billing.FindingID{page1, page2, page3, page4} {
-			_, err := a.alpha.ResolveFinding(t.Context(), id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
+			_, err := invoke[*billing.FindingResolution](t.Context(), a.alpha, "ResolveFinding", id, billing.ResolveFindingParams{Outcome: billing.FindingResolve, Notes: "Page repaired"})
 			require.NoError(t, err)
 		}
 		page5 := raiseSubject(t, a.world, database, kind, "page-5", findings.SeverityHigh)
@@ -253,7 +253,7 @@ func TestFindingAlerts(t *testing.T) {
 		status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": ref, "transactionId": sale,
 			"amount": "15.00", "currencyCode": "840", "reason": "customer request", "timestamp": now.Add(-time.Hour).Format(time.DateTime)})
 		require.Equal(t, http.StatusOK, status, body)
-		unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 		require.NoError(t, err)
 		require.Len(t, unbooked.Items, 1)
 		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
@@ -284,11 +284,11 @@ func TestFindingAlerts(t *testing.T) {
 				"amount": amount, "currencyCode": "840", "reason": "customer request", "timestamp": ""})
 			require.Equal(t, http.StatusOK, status, body)
 		}
-		unbooked, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
 		require.NoError(t, err)
 		require.Len(t, unbooked.Items, 1, "one finding per cause")
 		require.EqualValues(t, 2, unbooked.Items[0].SubjectCount, "each repair is a record of it")
-		records, err := a.alpha.ListFindingSubjects(t.Context(), unbooked.Items[0].ID, billing.FindingSubjectListParams{})
+		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), a.alpha, "ListFindingSubjects", unbooked.Items[0].ID, billing.FindingSubjectListParams{})
 		require.NoError(t, err)
 		require.Len(t, records.Items, 2)
 		require.Eventually(t, func() bool { return mail.count("consistency.ledger.unbooked") == 1 }, 20*time.Second, 20*time.Millisecond,
@@ -308,7 +308,7 @@ func TestFindingAlerts(t *testing.T) {
 		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool {
-			low, err := s.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.solana.cranker_low_gas"})
+			low, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.solana.cranker_low_gas"})
 			return err == nil && len(low.Items) == 1
 		}, 20*time.Second, 20*time.Millisecond, "a pull signed with a low cranker raises its finding")
 		require.Eventually(t, func() bool { return mail.count("life.solana.cranker_low_gas") == 1 }, 20*time.Second, 20*time.Millisecond,
@@ -332,7 +332,7 @@ func TestFindingAlerts(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		require.Eventually(t, func() bool { return mail.count("life.customer.messages_sender_refused") == 1 }, 30*time.Second, 20*time.Millisecond,
 			"the high finding alerts its operator")
-		refused, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_sender_refused"})
+		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.messages_sender_refused"})
 		require.NoError(t, err)
 		require.Len(t, refused.Items, 1)
 		alertsSettled(t, fleet)
@@ -355,7 +355,7 @@ func TestFindingAlerts(t *testing.T) {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
 			return err == nil && len(jobs.Jobs) == 2
 		}, 30*time.Second, 20*time.Millisecond, "both messages past the cap wait")
-		limited, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
+		limited, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.messages_rate_limited"})
 		require.NoError(t, err)
 		require.Len(t, limited.Items, 1)
 		finding := limited.Items[0].ID.UUID()
@@ -382,11 +382,11 @@ func TestFindingAlerts(t *testing.T) {
 
 	t.Run("OR-J06-S83/customer-cancels-and-card-removals-share-the-merchant-quota-and-a-trip-alerts-staff-once", func(t *testing.T) {
 		a, journal := newNMIWorld(t, alertEmail, merchantHourly(10))
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "membership", DisplayName: "Membership"})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "membership", DisplayName: "Membership"})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		tokens := []string{a.aliceToken, a.bobToken}
@@ -402,7 +402,7 @@ func TestFindingAlerts(t *testing.T) {
 			invoice := paidCheckoutInvoice(t, a, raw)
 			require.Equal(t, billing.InvoicePaid, invoice.Status)
 			require.NotNil(t, invoice.Lines[0].SubscriptionID)
-			sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 			require.NoError(t, err)
 			require.Equal(t, "engine", sub.CollectionPolicy)
 			subs = append(subs, sub)
@@ -437,7 +437,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Equal(t, http.StatusTooManyRequests, code, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
 		require.Contains(t, string(raw), "try again")
-		kept, err := a.alpha.ListPaymentMethods(t.Context(), methods[4].CustomerID, billing.PaymentMethodListParams{})
+		kept, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", methods[4].CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		index := slices.IndexFunc(kept.Items, func(method billing.PaymentMethod) bool { return method.ID == methods[4].ID })
 		require.NotEqual(t, -1, index, "a refused removal preserves the card")
@@ -456,7 +456,7 @@ func TestFindingAlerts(t *testing.T) {
 		require.Equal(t, "delete_payment_method", trip.Evidence["action"])
 		require.EqualValues(t, 10, trip.Evidence["observed"])
 		require.EqualValues(t, 10, trip.Evidence["ceiling"])
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		require.Equal(t, 1, holdAlerts(t, a.world, holds.Items[0].ID), "staff hear of the trip once")
@@ -528,7 +528,7 @@ func (m *senderRefusingMailbox) Send(ctx context.Context, email openrails.Email)
 func raiseSubject(t *testing.T, w *world, database *db.DB, findingType, key, severity string) billing.FindingID {
 	t.Helper()
 	raise(t, w, database, findings.Observation{FindingType: findingType, SubjectKey: key, Severity: severity})
-	page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingType})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: findingType})
 	require.NoError(t, err)
 	for _, f := range page.Items {
 		if f.CauseKey == key {
@@ -560,7 +560,7 @@ func undeliverableChannels(t *testing.T, w *world, channels ...string) billing.F
 	t.Helper()
 	var id billing.FindingID
 	require.Eventually(t, func() bool {
-		page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.alerts.undeliverable"})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "life.alerts.undeliverable"})
 		require.NoError(t, err)
 		if len(page.Items) != 1 {
 			return false

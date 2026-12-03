@@ -46,7 +46,7 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		status, raw := w.request(t, http.MethodGet, "/v1/me", staff.AccessToken, nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), string(billing.CodePermissionRequired))
-		_, err := w.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+		_, err := w.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(id)))
 		require.Error(t, err, "the refused token admitted no customer")
 		w.command(t, map[string]any{"Op": "external-user-token", "Merchant": "alpha", "ID": id, "Scopes": []string{"openid", billing.ScopeSelf}}, &customer)
 		status, raw = w.request(t, http.MethodGet, "/v1/me", customer.AccessToken, nil)

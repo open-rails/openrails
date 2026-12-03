@@ -34,7 +34,7 @@ func deliverACU(t *testing.T, a *authorityWorld, summary []byte) {
 func storedCard(t *testing.T, a *authorityWorld, sub *billing.Subscription) billing.PaymentMethod {
 	t.Helper()
 	require.NotNil(t, sub.PaymentMethodID)
-	page, err := a.alpha.ListPaymentMethods(t.Context(), sub.CustomerID, billing.PaymentMethodListParams{})
+	page, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 	require.NoError(t, err)
 	for _, m := range page.Items {
 		if m.ID == *sub.PaymentMethodID {
@@ -99,7 +99,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 					return sale != nil && sale.At.After(due) && sale.Card.Last4 == "1881"
 				}, 20*time.Second, 20*time.Millisecond, "the retry is charged to the reissued card")
 				require.Eventually(t, func() bool {
-					current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(due)
 				}, 20*time.Second, 20*time.Millisecond, "the schedule's renewal is collected on the new card")
 			})
@@ -136,7 +136,7 @@ func TestNMIAccountUpdater(t *testing.T) {
 				require.Eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond, "the customer is asked for a card")
 				deliverACU(t, a, summary)
 				require.Equal(t, tc.status, storedCard(t, a, sub).Status, "a redelivered summary changes nothing")
-				current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				require.NoError(t, err)
 				require.Equal(t, billing.SubscriptionActive, current.Status, "advice never cancels")
 			})

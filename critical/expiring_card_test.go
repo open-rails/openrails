@@ -16,9 +16,9 @@ import (
 // membershipOnCard is alice's membership of hours bought with card.
 func membershipOnCard(t *testing.T, a *authorityWorld, p *providerLedger, hours int, card stripemock.Card) *billing.Subscription {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "membership-term", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "membership-term", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(hours), AccessDurationHours: ptr(hours)}})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(card)}}
@@ -27,7 +27,7 @@ func membershipOnCard(t *testing.T, a *authorityWorld, p *providerLedger, hours 
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	return sub
 }
@@ -61,7 +61,7 @@ func TestExpiringCard(t *testing.T) {
 			a.clock.Advance(24 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Equal(t, 1, noticeCount(t, a, "payment_method_update_required"), "once a paid period")
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionActive, current.Status, "a notice changes nothing of the subscription")
 		})

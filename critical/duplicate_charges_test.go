@@ -66,10 +66,10 @@ func (w *chargedTwice) payment(t *testing.T, sale nmimock.Sale) billing.PaymentI
 // record is the open finding and its one record, the extra charge's.
 func (w *chargedTwice) record(t *testing.T) (billing.Finding, billing.FindingSubject) {
 	t.Helper()
-	page, err := w.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingDuplicateCharge})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateCharge})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1, "one finding for the PSP")
-	records, err := w.a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
+	records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), w.a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{})
 	require.NoError(t, err)
 	require.Len(t, records.Items, 1, "one record: the extra charge, not the one its period kept")
 	extra := w.payment(t, w.extra)
@@ -89,7 +89,7 @@ func TestDuplicateCharges(t *testing.T) {
 		armDestructive(t, w.a, true)
 		found, record := w.record(t)
 
-		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found.ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: record.SubjectKey, Notes: "charged twice"})
+		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found.ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: record.SubjectKey, Notes: "charged twice"})
 		require.NoError(t, err)
 		require.Contains(t, []any{"completed", "queued"}, res.Execution["refund"], "%v", res.Execution)
 		require.Nil(t, res.Execution["cancel"], "nothing is canceled")
@@ -101,7 +101,7 @@ func TestDuplicateCharges(t *testing.T) {
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.m).Status)
 
 		w.converge(t)
-		page, err := w.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingDuplicateCharge})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateCharge})
 		require.NoError(t, err)
 		require.Empty(t, page.Items, "refunded, the period is charged once")
 	})
@@ -112,7 +112,7 @@ func TestDuplicateCharges(t *testing.T) {
 		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
 		found, record := w.record(t)
 
-		res, err := w.a.alphaRemote.ResolveFinding(t.Context(), found.ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: record.SubjectKey, Notes: "charged twice"})
+		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found.ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: record.SubjectKey, Notes: "charged twice"})
 		require.NoError(t, err, "the approval stands while writes are held")
 		require.Equal(t, "queued", res.Execution["refund"])
 		// The held refund sleeps until the writes change.
@@ -122,7 +122,7 @@ func TestDuplicateCharges(t *testing.T) {
 		require.Equal(t, 1, w.count(t, "provider_intents", "intent_type = 'nmi_refund' AND status <> 'succeeded'"), "the refund waits on the ledger")
 
 		w.converge(t)
-		page, err := w.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingDuplicateCharge})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateCharge})
 		require.NoError(t, err)
 		require.Empty(t, page.Items, "its pending refund is counted: the record is not raised again")
 	})

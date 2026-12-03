@@ -6335,7 +6335,7 @@
     {
       "id": "OR-J07-S18",
       "journey": "J07",
-      "name": "A host's EraseCustomer erases its contact and message log and keeps its billing"
+      "name": "A host's Customers().Delete erases its contact and message log and keeps its billing"
     },
     {
       "id": "OR-J61-S30",
@@ -6585,7 +6585,7 @@
     {
       "id": "OR-J07-S22",
       "journey": "J07",
-      "name": "An application's retried EraseCustomer answers its waiting erasure: one erasure, the budget spent once"
+      "name": "An application's retried customer deletion answers its waiting erasure: one erasure, the budget spent once"
     },
     {
       "id": "OR-J07-S23",
@@ -7106,6 +7106,51 @@
       "id": "OR-J16-S203",
       "journey": "J16",
       "name": "A policy change followed by another edit before its follow-up runs still moves open cases onto the current policy"
+    },
+    {
+      "id": "OR-J63-S01",
+      "journey": "J63",
+      "name": "Each Go client operation answers alike in process, calling its handler's service, and over HTTP: refunds, cancels, migrations and merchant edits included"
+    },
+    {
+      "id": "OR-J63-S02",
+      "journey": "J63",
+      "name": "Each Go client operation refuses alike in process and over HTTP: the same status, type, code, param and message"
+    },
+    {
+      "id": "OR-J63-S03",
+      "journey": "J63",
+      "name": "A keyed write made in process replays over HTTP, and one made over HTTP replays in process: the same invoice, checkout, grant and refund"
+    },
+    {
+      "id": "OR-J63-S04",
+      "journey": "J63",
+      "name": "A strict admission takes exactly its allowance in process and over HTTP alike, replays by its request id, and its release gives the units back; a released request is not admitted again"
+    },
+    {
+      "id": "OR-J63-S05",
+      "journey": "J63",
+      "name": "A host deleting a customer in process cancels its live subscriptions as an account deletion, ending its access, and erases its personal data; its billing stays"
+    },
+    {
+      "id": "OR-J63-S06",
+      "journey": "J63",
+      "name": "A WithTx handle's running charge commits or rolls back with the host's transaction, and every other call on it is refused"
+    },
+    {
+      "id": "OR-J63-S07",
+      "journey": "J63",
+      "name": "An entitlement check asking for tenure answers each key's elapsed access as the tenure read does, and none unless asked; a prefix check may ask for it"
+    },
+    {
+      "id": "OR-J63-S08",
+      "journey": "J63",
+      "name": "A WithTx call runs on the host's transaction alone: with no other connection of the pool free it starts and stops a charge"
+    },
+    {
+      "id": "OR-J63-S09",
+      "journey": "J63",
+      "name": "Deleting a customer whose subscriptions' cancels cannot all be admitted cancels none: every subscription and its access stay"
     }
   ]
 }

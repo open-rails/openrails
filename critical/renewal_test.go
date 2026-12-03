@@ -65,10 +65,10 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *billing.Subscription, due time.Time) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond, "the accepted renewal must settle through the registered provider worker")
-	current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+	current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionStatus("active"), current.Status)
 	require.Equal(t, due, *current.CurrentPeriodStartsAt)
@@ -80,20 +80,20 @@ func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *bil
 		require.Equal(t, "usd", effect.Currency)
 		require.EqualValues(t, 1000, effect.Amount)
 	}
-	cycles, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+	cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, cycles.Items, 1)
 	require.Equal(t, due, cycles.Items[0].DueAt)
 	require.EqualValues(t, 10_000_000, cycles.Items[0].Amount)
 	require.Equal(t, "collected", cycles.Items[0].Outcome)
-	payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)
 	for _, payment := range payments.Items {
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 		require.EqualValues(t, 10_000_000, payment.Amount)
 	}
-	events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
+	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, events.Events, 2)
 	require.NotEqual(t, events.Events[0].ID, events.Events[1].ID)
@@ -137,7 +137,7 @@ func TestRenewal(t *testing.T) {
 			require.EqualValues(t, 1, row.Attempts, "verification does not consume execution attempts")
 			require.WithinDuration(t, a.clock.Now().Add(tc.delay), row.NextAttemptAt, time.Microsecond, "submission age %s", tc.age)
 			if tc.age >= 20*time.Minute {
-				findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.submission.unresolved"})
+				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
 				require.NoError(t, err)
 				require.Len(t, findings.Items, 1)
 			}
@@ -186,10 +186,10 @@ func TestRenewal(t *testing.T) {
 		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) - time.Microsecond)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
-		cycles, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+		cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Empty(t, cycles.Items)
 		require.Len(t, p.effects(t), 1)
@@ -203,7 +203,7 @@ func TestRenewal(t *testing.T) {
 		renewalSettled(t, a, p, sub, due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
-		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 2)
 		for _, payment := range paid.Items {
@@ -239,12 +239,12 @@ func TestRenewal(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("accepted renewal never reached the provider wire")
 		}
-		newPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
+		newPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
 		require.NoError(t, err)
 		require.NotEqual(t, *sub.PriceID, newPrice.ID)
 		hold.Release()
 		renewalSettled(t, a, p, sub, due)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, sub.PriceID, current.PriceID)
 	})

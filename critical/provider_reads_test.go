@@ -79,7 +79,7 @@ func TestProviderReads(t *testing.T) {
 		require.NotNil(t, due, "the decline attempted a renewal")
 		// The import's sale was CCBill's rebill of the period before: the
 		// decline's renewal is the one due since.
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: onlySubscription(t, a.alpha, alice).ID, DueSince: now})
 		require.NoError(t, err)
 		require.Len(t, renewals.Items, 1)
 		require.True(t, renewals.Items[0].DueAt.Equal(*due))
@@ -118,9 +118,9 @@ func TestPSPImportReads(t *testing.T) {
 		// The history read begins long after her last charge.
 		since := t0.Add(100 * day)
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}, HistorySince: &since})
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		requireLanded(t, iw.apply(t, imp.ID)[carol])
@@ -178,12 +178,12 @@ func TestPSPImportReads(t *testing.T) {
 		iw.stripe.RenewSubscription(sub, true)
 		iw.stripe.RenewSubscription(sub, true)
 		iw.start(t)
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "gold", Key: "stripe-gold", PSP: "stripe", PriceID: "price_gold"})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "gold", Key: "stripe-gold", PSP: "stripe", PriceID: "price_gold"})
 		require.NoError(t, err)
 		alice := customerOf(iw.alice)
-		res, err := iw.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
+		res, err := iw.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: iw.clock.Now(), DefaultPSP: billing.PSPRef{Key: "stripe"},
 			Customers:      []billing.DeclaredCustomer{{Customer: alice}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card", Customer: alice, Rail: "stripe", RailCustomerRef: customer, RailMethodRef: "pm_alice"}}})
 		require.NoError(t, err)
@@ -194,7 +194,7 @@ func TestPSPImportReads(t *testing.T) {
 		rt := embedded.Graph(iw.engine).Runtime
 		database, err := producerDB(iw.pool, iw.schema)
 		require.NoError(t, err)
-		psps, err := iw.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), iw.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		builder := reconcile.MerchantFetcherBuilder{StripeClients: rt.StripeClients, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Merchants: rt.Merchants, DB: rt.DB,
@@ -234,9 +234,9 @@ func TestPSPImportReads(t *testing.T) {
 		iw.start(t)
 
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-basic", PSP: "stripe", PriceID: "price_basic"})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		requireLanded(t, iw.apply(t, imp.ID)[paused])

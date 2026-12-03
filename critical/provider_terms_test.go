@@ -40,7 +40,7 @@ func TestProviderTermVersions(t *testing.T) {
 		psp := readOf(t, c, "nmi").PSP.ID
 		readAgain := func(why string) {
 			t.Helper()
-			_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
+			_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 			require.NoError(t, err)
 			require.Eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
@@ -116,7 +116,7 @@ func TestProviderTermVersions(t *testing.T) {
 			"every other change past 25 months is deleted")
 
 		// A read restates its history: its old period at the terms in force then.
-		_, err = c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: readOf(t, c, "nmi").PSP.ID, Subscriptions: []billing.SubscriptionID{sub.ID}})
+		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: readOf(t, c, "nmi").PSP.ID, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")

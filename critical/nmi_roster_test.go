@@ -54,7 +54,7 @@ func TestNMIRoster(t *testing.T) {
 		old.Intercept(scheduleReadByID, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 		})
-		imported, err := a.alpha.ImportBilling(t.Context(), book)
+		imported, err := a.alpha.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 		require.Len(t, imported.Imported, 2*members, "each card and subscription lands")
@@ -69,7 +69,7 @@ func TestNMIRoster(t *testing.T) {
 		for _, i := range []int{0, members - 1} {
 			customer := book.Customers[i].Customer
 			require.Never(t, func() bool {
-				subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				return err != nil || len(subs.Items) != 1 || subs.Items[0].Status != unverified || subs.Items[0].CurrentPeriodEndsAt != nil
 			}, 3*time.Second, 100*time.Millisecond, "a cut-short roster is no evidence: nothing is adopted or canceled")
 		}
@@ -98,7 +98,7 @@ func TestNMIRoster(t *testing.T) {
 		for _, i := range []int{0, members - 1} {
 			customer := book.Customers[i].Customer
 			require.Eventually(t, func() bool {
-				subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the reads the whole read's refresh made due resolve the rows")
 		}
@@ -106,7 +106,7 @@ func TestNMIRoster(t *testing.T) {
 
 	t.Run("OR-J55-S14/a-schedule-the-whole-roster-omits-ends-only-on-its-tombstone-never-on-nmis-not-found", func(t *testing.T) {
 		a, old, book, now := lapsedNMIBook(t, members)
-		imported, err := a.alpha.ImportBilling(t.Context(), book)
+		imported, err := a.alpha.Merchant().Import(t.Context(), book)
 		require.NoError(t, err)
 		require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 		// NMI deleted one schedule; the key holds no record of another.
@@ -121,7 +121,7 @@ func TestNMIRoster(t *testing.T) {
 			return err == nil && current.State == rivertype.JobStateCompleted
 		}, 2*time.Minute, 50*time.Millisecond, "the refresh reads the whole roster")
 		only := func(customer billing.CustomerID) billing.Subscription {
-			subs, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+			subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 			require.NoError(t, err)
 			require.Len(t, subs.Items, 1)
 			return subs.Items[0]
@@ -150,9 +150,9 @@ func lapsedNMIBook(t *testing.T, members int) (*authorityWorld, *nmimock.Mock, b
 	a, accounts := nmiAccountsWorld(t)
 	old := accounts.cores["nmi-old-key"]
 	old.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "old", PlanID: "weekly", Currency: "USD"})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "old", PlanID: "weekly", Currency: "USD"})
 	require.NoError(t, err)
 	require.NoError(t, a.engine.Close(context.Background()))
 	m := cfgMerchant(a.cfg, "alpha")

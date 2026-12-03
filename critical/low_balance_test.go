@@ -109,13 +109,13 @@ func TestLowBalanceAmounts(t *testing.T) {
 		customer, _ := fundForBalance(t, w, 1000, nil)
 		set := func(currency catalog.Currency, amount *int64) []billing.LowBalanceLine {
 			t.Helper()
-			res, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: currency, Amount: amount}}})
+			res, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: currency, Amount: amount}}})
 			require.NoError(t, err)
 			return res.Settings.LowBalanceLines
 		}
 		balances := func() map[catalog.Currency]billing.Balance {
 			t.Helper()
-			read, err := w.alpha.GetCustomer(t.Context(), customer)
+			read, err := w.alpha.Customers().Get(t.Context(), customer)
 			require.NoError(t, err)
 			out := map[catalog.Currency]billing.Balance{}
 			for _, b := range read.Balances {
@@ -136,7 +136,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.NotContains(t, balances(), catalog.Currency("EUR"), "a line is no balance")
 		// Nor does it decide the account's billing mode: a credit line still
 		// opens it in arrears.
-		_, err := w.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
+		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
 		require.NoError(t, err)
 		require.Contains(t, balances(), catalog.Currency("EUR"))
 		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].BillingMode)
@@ -158,7 +158,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "low-at-the-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "a day of spend at its rate is no line: 1000 is over 600")
 		// 100 an hour takes 1000 to 600 in four hours exactly.
@@ -180,7 +180,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "no-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "no-amount", CustomerID: customer, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
 		require.Empty(t, balanceFacts(t, w, customer, "balance.low"), "no amount, no low line")
 		depletesAt := start.Add(10 * time.Hour)
@@ -200,7 +200,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		customer, _ := fundedCustomer(t, w)
 		start := w.clock.Now()
-		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "funded-before-low", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "funded-before-low", CustomerID: customer, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
 		earlier := balanceDeadline(t, fleet, customer, start.Add(4*time.Hour))
 		advanceTo(w, start.Add(time.Hour))
@@ -218,7 +218,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(time.Hour)
 		customer, lot := fundForBalance(t, w, 1000, &lapse)
-		_, err := w.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: "USD", RatePerHour: 100})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
 		job := balanceDeadline(t, fleet, customer, lapse)
 		advanceTo(w, lapse)

@@ -56,6 +56,12 @@
       "feature": ""
     },
     {
+      "method": "POST",
+      "path": "/v1/admin/customers",
+      "auth": "merchant",
+      "feature": ""
+    },
+    {
       "method": "GET",
       "path": "/v1/admin/customers/{customer_id}",
       "auth": "merchant",
@@ -68,8 +74,8 @@
       "feature": ""
     },
     {
-      "method": "POST",
-      "path": "/v1/admin/customers/{customer_id}/erase",
+      "method": "DELETE",
+      "path": "/v1/admin/customers/{customer_id}",
       "auth": "merchant",
       "feature": ""
     },

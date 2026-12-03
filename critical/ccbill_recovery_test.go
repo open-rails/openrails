@@ -50,11 +50,11 @@ type ccbillOption struct {
 // provider prices on the ccbill PSP.
 func ccbillOptions(t *testing.T, client *openrails.Client, options ...ccbillOption) (billing.ProductID, map[string]billing.PriceID) {
 	t.Helper()
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
 	require.NoError(t, err)
 	prices := map[string]billing.PriceID{}
 	for _, o := range options {
-		price, err := client.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: o.key, PSP: "ccbill", RecurringBillingOptionID: o.option,
+		price, err := invoke[*billing.Price](t.Context(), client, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: o.key, PSP: "ccbill", RecurringBillingOptionID: o.option,
 			Currency: "USD", UnitAmount: ptr(o.amount), BillingIntervalHours: ptr(o.days * 24), TrialUnitAmount: o.initial, TrialDurationHours: o.initialHours})
 		require.NoError(t, err)
 		prices[o.key] = price.ID
@@ -119,7 +119,7 @@ func importCCBillBook(t *testing.T, client *openrails.Client, asOf time.Time, su
 		book.Customers = append(book.Customers, billing.DeclaredCustomer{Customer: s.Customer})
 		want = append(want, s.SourceID)
 	}
-	res, err := client.ImportBilling(t.Context(), book)
+	res, err := client.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.ElementsMatch(t, want, res.Imported, "%v", res.Reasons)
 }
@@ -323,7 +323,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddRebill(ccbillmock.Rebill{SubscriptionID: "0223344556600000502", TransactionID: "0912233445500000502", At: now.Add(-3*ccbillDay - 5*time.Hour), Amount: "14.95"})
 
 		rt := embedded.Graph(w.engine).Runtime
-		psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		mid, psp := w.alpha.MerchantID().UUID(), psps.Items[0].ID.UUID()

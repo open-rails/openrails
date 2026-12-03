@@ -40,7 +40,6 @@ type world struct {
 	engine *openrails.Engine
 	alpha  *openrails.Client
 	beta   *openrails.Client
-	local  *openrails.LocalClient
 	cfg    openrails.Config
 	deps   openrails.Deps
 	// posture is the declared merchants' write posture once the engine is
@@ -125,8 +124,6 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	w.alpha, err = declaredMerchant(w.engine, "alpha")
 	require.NoError(t, err)
 	w.beta, err = declaredMerchant(w.engine, "beta")
-	require.NoError(t, err)
-	w.local, err = w.engine.LocalMerchant(w.alpha.MerchantID())
 	require.NoError(t, err)
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
@@ -336,7 +333,7 @@ func setCfgMerchant(cfg *openrails.Config, slug string, m billing.MerchantDeclar
 // not yet posted (at provisional prices) and the ledger's balance.
 func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()
-	b, err := client.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency("USD"), b.Currency)

@@ -81,11 +81,11 @@ func committedMRR(t *testing.T) {
 	a1 := buyAs(t, a, p, a.aliceToken, planA, 10_000_000, "cmrr-alice-a")
 	h := buyAs(t, a, p, a.aliceToken, high, 10_000_000, "cmrr-alice-high")
 	b := buyAs(t, a, p, a.bobToken, planB, 10_000_000, "cmrr-bob-b")
-	_, err := a.alpha.UpdateProduct(t.Context(), h.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("cmrr-level"), TierRank: catalog.Value(2)})
+	_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", h.ProductID, billing.UpdateProductParams{TierGroup: catalog.Value("cmrr-level"), TierRank: catalog.Value(2)})
 	require.NoError(t, err)
-	lower, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "cmrr-low", DisplayName: "Low", TierGroup: ptr("cmrr-level"), TierRank: 1, Entitlements: []string{"cmrr-low:paid"}})
+	lower, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "cmrr-low", DisplayName: "Low", TierGroup: ptr("cmrr-level"), TierRank: 1, Entitlements: []string{"cmrr-low:paid"}})
 	require.NoError(t, err)
-	low, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: lower.ID, Key: "cmrr-low", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 4_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+	low, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: lower.ID, Key: "cmrr-low", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 4_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 
 	var instants []time.Time
@@ -100,11 +100,11 @@ func committedMRR(t *testing.T) {
 	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+b.ID.String()+"/cancel", a.bobToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	mark()
-	changed, err := a.alpha.ChangeSubscription(t.Context(), "cmrr-downgrade", h.ID, billing.ChangeSubscriptionParams{PriceID: &low.ID, Reason: "Customer asked for the smaller plan"})
+	changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "cmrr-downgrade", h.ID, billing.ChangeSubscriptionParams{PriceID: &low.ID, Reason: "Customer asked for the smaller plan"})
 	require.NoError(t, err)
 	require.Equal(t, "period_end", changed.Effective)
 	mark()
-	_, err = a.alpha.ResumeSubscription(t.Context(), b.ID)
+	_, err = invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", b.ID)
 	require.NoError(t, err)
 	mark()
 
@@ -164,13 +164,13 @@ func expectedRenewals(t *testing.T) {
 	fleet := startFleet(t, a.world)
 	renew := func() {
 		t.Helper()
-		current, err := a.alpha.GetSubscription(t.Context(), bob.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
 		require.NoError(t, err)
 		due := *current.CurrentPeriodEndsAt
 		a.clock.Advance(due.Sub(a.clock.Now()))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			renewed, err := a.alpha.GetSubscription(t.Context(), bob.ID)
+			renewed, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
 			return err == nil && renewed.CurrentPeriodStartsAt != nil && renewed.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "Bob's renewal settles")
 	}
@@ -181,13 +181,13 @@ func expectedRenewals(t *testing.T) {
 	cancel(daveToken, daves)
 	renew()
 	a.clock.Advance(start.Add(12 * time.Hour).Sub(a.clock.Now()))
-	next, err := a.alpha.GetSubscription(t.Context(), bob.ID)
+	next, err := a.alpha.Subscriptions().Get(t.Context(), bob.ID)
 	require.NoError(t, err)
 	require.True(t, next.CurrentPeriodEndsAt.After(a.clock.Now()) && next.CurrentPeriodEndsAt.Before(start.AddDate(0, 0, 30)), "Bob renews in the 30 days")
 
 	usd := map[string][]string{"currency": {"USD"}}
 	query := billing.QueryMetricsParams{Measures: append([]string{"mrr", "cmrr"}, forecastMeasures...), Range: &billing.MetricsRange{Next: "30d"}, Filters: usd}
-	result, err := a.alpha.QueryMetrics(t.Context(), query)
+	result, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", query)
 	require.NoError(t, err)
 	require.Len(t, result.Rows, 1)
 	cells, periods := map[string]any{}, map[string]string{}
@@ -228,7 +228,7 @@ func expectedRenewals(t *testing.T) {
 	require.EqualValues(t, held-10_000_000, whole(t, cells["cmrr"]), "Dave's cancel is committed")
 
 	// The overview leads with the same query, read the same, then MRR.
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.Equal(t, "kpi-expected-renewals", board.Widgets[0].ID)
 	require.Equal(t, "forecast", board.Widgets[0].Viz)
@@ -251,7 +251,7 @@ func buyCard(t *testing.T, a *authorityWorld, provider *providerLedger, token st
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	return sub
 }

@@ -186,14 +186,14 @@ func advanceTo(w *world, at time.Time) { w.clock.Advance(at.Sub(w.clock.Now())) 
 
 func entitled(t *testing.T, client *openrails.Client, customer billing.CustomerID, entitlement string) bool {
 	t.Helper()
-	access, err := client.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
+	access, err := client.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{entitlement}})
 	require.NoError(t, err)
 	return access.Entitlements[entitlement]
 }
 
 func lotExpired(t *testing.T, client *openrails.Client, id billing.CreditGrantID) int64 {
 	t.Helper()
-	g, err := client.GetCreditGrant(t.Context(), id)
+	g, err := invoke[*billing.CreditGrant](t.Context(), client, "GetCreditGrant", id)
 	require.NoError(t, err)
 	return g.ExpiredAmount
 }
@@ -214,7 +214,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := sub.CustomerID
 		windows := func(source string) []billing.ProductAccessGrant {
-			page, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+			page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
 			require.NoError(t, err)
 			var out []billing.ProductAccessGrant
 			for _, w := range page.Items {
@@ -238,7 +238,7 @@ func TestBillingPass(t *testing.T) {
 
 		// Canceling it with its access revoked ends access and billing at once:
 		// a later pass neither charges it nor grants its grace again.
-		_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
+		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "account under review", RevokeAccess: true})
 		require.NoError(t, err)
 		require.False(t, entitled(t, a.alpha, customer, "membership:paid"))
 		charges := len(p.effects(t))
@@ -257,7 +257,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := sub.CustomerID
 		fleet := quietFleet(t, a.world)
-		windows, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
+		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}})
 		require.NoError(t, err)
 		var grace *billing.ProductAccessGrant
 		for i := range windows.Items {
@@ -306,7 +306,7 @@ func TestBillingPass(t *testing.T) {
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		midnight := nextHour(w.clock.Now()).Truncate(24 * time.Hour).Add(24 * time.Hour)
-		lots, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
+		lots, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
@@ -364,7 +364,7 @@ func TestBillingPass(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"checkout_session_not_payable"`, "past its expiry an invoice is not payable, pass or no pass")
 		advanceTo(a.world, nextHour(expires))
 		require.False(t, runPass(t, fleet))
-		expired, err := a.alphaRemote.GetCheckoutSession(t.Context(), invoice.ID)
+		expired, err := a.alphaRemote.Checkouts().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		require.Empty(t, p.effects(t))
@@ -467,7 +467,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := billing.CustomerID(uuid.New())
 		lapse := due.Add(-30 * time.Minute)
-		lots, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
+		lots, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		_, price := publicSale(t, a, "expires-before-the-renewal", 9_990_000, nil)
 		require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), sub.CustomerID)
@@ -481,7 +481,7 @@ func TestBillingPass(t *testing.T) {
 		require.True(t, runPass(t, fleet), "a scan that fails fails the pass")
 		renewalSettled(t, a, p, sub, due)
 		require.Zero(t, lotExpired(t, a.alpha, lots[0].ID))
-		tidied, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
+		tidied, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, tidied.Events, 1, "the scans after the failed one still run")
 		require.Equal(t, invoice.ID.String(), tidied.Events[0].Subject.ID)
@@ -496,7 +496,7 @@ func TestBillingPass(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().Add(time.Hour)
-		lots, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
+		lots, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		var progress func(context.Context) error
 		for _, probe := range w.engine.Probes() {

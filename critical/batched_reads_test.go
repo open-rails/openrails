@@ -264,7 +264,7 @@ func TestPSPHistoryRead(t *testing.T) {
 		stranger := c.p.core.AddVault(nmimock.Card{Brand: "visa", Last4: "1111"})
 		foreign := c.p.core.AddSale(nmimock.Sale{Vault: stranger, Amount: "7.00", Currency: "USD", OrderID: "elsewhere", At: start.Add(-10 * claimDay)})
 		require.NoError(t, c.p.persist(t.Context()))
-		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
 			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
@@ -339,7 +339,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		last := c.p.core.AddScheduleSale(later, again.Add(7*claimDay).Truncate(time.Second))
 		c.p.core.DeleteSchedule(later)
 		require.NoError(t, c.p.persist(t.Context()))
-		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
 			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
@@ -380,7 +380,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		c.p.core.AddScheduleSale(later, again)
 		c.p.core.AddScheduleSale(later, again.Add(7*claimDay))
 		require.NoError(t, c.p.persist(t.Context()))
-		res, err := c.a.alpha.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
+		res, err := c.a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: c.now, DefaultPSP: billing.PSPRef{Key: "nmi"},
 			Customers:      []billing.DeclaredCustomer{{Customer: m.customer}},
 			PaymentMethods: []billing.DeclaredPaymentMethod{{SourceID: "card-" + m.vault, Customer: m.customer, Rail: "nmi", RailCustomerRef: m.vault, RailMethodRef: vault.BillingID}},
 			Subscriptions: []billing.DeclaredSubscription{{SourceID: "legacy-" + m.schedule, Customer: m.customer, Price: c.price, Rail: "nmi",
@@ -403,7 +403,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 			c.a.alpha.MerchantID().UUID(), later).Scan(&started, &granted), "its grant states a start")
 		require.True(t, started.Equal(again.UTC().Truncate(24*time.Hour)), "its start is NMI's: %s", started)
 		require.False(t, granted.Before(c.now), "recorded when it landed, not dated by NMI: %s", granted)
-		windows, err := c.a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{m.customer}})
+		windows, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), c.a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{m.customer}})
 		require.NoError(t, err)
 		paid := 0
 		for _, w := range windows.Items {
@@ -414,7 +414,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 		}
 		require.Equal(t, 1, paid)
 		require.True(t, entitled(t, c.a.alpha, m.customer, "nmi:member"))
-		tenure, err := c.a.alpha.GetAccessTenure(t.Context(), m.customer, billing.GetAccessTenureParams{Entitlements: []string{"nmi:member"}})
+		tenure, err := invoke[*billing.AccessTenure](t.Context(), c.a.alpha, "GetAccessTenure", m.customer, billing.GetAccessTenureParams{Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		_, counted := tenure.Seconds["nmi:member"]
 		require.True(t, counted, "its tenure counts from when it was recorded")
@@ -461,9 +461,9 @@ func TestFirstRead(t *testing.T) {
 		c := newClaimWorld(t)
 		// $10.00 every 45 days, on the membership's product.
 		c.p.core.AddPlan(nmimock.Plan{ID: "every45", Name: "Every 45 days", Amount: "10.00", Days: 45})
-		weekly, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		weekly, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", c.price)
 		require.NoError(t, err)
-		price, err := c.a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: weekly.ProductID, Key: "nmi-every45", PSP: "nmi", PlanID: "every45", Currency: "USD"})
+		price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: weekly.ProductID, Key: "nmi-every45", PSP: "nmi", PlanID: "every45", Currency: "USD"})
 		require.NoError(t, err)
 		// NMI states dates: every instant is a day's start.
 		const cycle = 45 * claimDay
@@ -507,7 +507,7 @@ func TestFirstRead(t *testing.T) {
 		require.Equal(t, 1, c.count(t, "product_access", "customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at = $4 AND (ends_at IS NULL OR ends_at >= $5) AND revoked_at IS NULL AND deleted_at IS NULL",
 			ann.customer.UUID(), annID.String(), current, next), "her access window is the period NMI's schedule is in")
 		for _, at := range []time.Time{c.now, next.Add(-time.Hour)} {
-			got, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
+			got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: ann.customer, Entitlements: []string{"nmi:member"}, At: at})
 			require.NoError(t, err)
 			require.True(t, got.Entitlements["nmi:member"], "entitled through the period at %s", at)
 		}

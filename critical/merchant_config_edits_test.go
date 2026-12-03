@@ -61,7 +61,7 @@ func eventuallyServed(t *testing.T, a *authorityWorld, ok func(map[string]any) b
 
 // refusedDocuments are alpha's documents an open not-served finding names.
 func refusedDocuments(ctx context.Context, a *authorityWorld) ([]string, error) {
-	page, err := a.alphaRemote.ListFindings(ctx, billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
+	page, err := invoke[*billing.ListPage[billing.Finding]](ctx, a.alphaRemote, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
 	if err != nil {
 		return nil, err
 	}
@@ -327,11 +327,11 @@ func TestMerchantConfigEdits(t *testing.T) {
 
 	t.Run("OR-J06-S146/a-new-vault-document-that-does-not-decode-is-reported-until-fixed-or-deleted", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		served := func() {
 			t.Helper()
-			psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+			psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
 			require.NoError(t, err)
 			require.Len(t, psps.Items, 1)
 			require.Equal(t, psp.ID, psps.Items[0].ID)
@@ -358,7 +358,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "ops@alpha.example"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		hook, err := a.alphaRemote.CreateAlertWebhook(t.Context(), billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
+		hook, err := invoke[*billing.AlertWebhook](t.Context(), a.alphaRemote, "CreateAlertWebhook", billing.CreateAlertWebhookParams{Name: "operations", URL: "https://alerts.example/hook"})
 		require.NoError(t, err)
 
 		for _, bad := range []struct {
@@ -404,7 +404,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 			require.Equal(t, "ops@alpha.example", replaced["alert_email"], "%s: the served document is what replaces it", bad.name)
 			require.Equal(t, "Replaced "+bad.name, replaced["display_name"])
 			eventuallyRefused(t, a)
-			hooks, err := a.alphaRemote.ListAlertWebhooks(t.Context(), billing.AlertWebhookListParams{})
+			hooks, err := invoke[*billing.ListPage[billing.AlertWebhook]](t.Context(), a.alphaRemote, "ListAlertWebhooks", billing.AlertWebhookListParams{})
 			require.NoError(t, err)
 			require.Len(t, hooks.Items, 1)
 			require.Equal(t, hook.ID, hooks.Items[0].ID)
@@ -417,13 +417,13 @@ func TestMerchantConfigEdits(t *testing.T) {
 	t.Run("OR-J06-S155/a-document-with-an-unknown-field-and-a-retired-key-loads-without-them-and-names-each", func(t *testing.T) {
 		logs := &capturedLogs{}
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.Logger = slog.New(slog.NewJSONHandler(logs, nil)) })
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "ops@alpha.example"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		ignored := func() map[string]billing.Finding {
 			t.Helper()
-			page, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
 			require.NoError(t, err)
 			out := map[string]billing.Finding{}
 			for _, f := range page.Items {
@@ -441,7 +441,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		eventuallyRefused(t, a)
 		require.Contains(t, *ignored()["merchant: charge_psps"].RecommendedAction, "takes_new_payments", "a retired key names what replaced it")
 		require.Equal(t, "ops@alpha.example", merchantConfigState(t, a)["alert_email"], "the rest of the merchant document serves")
-		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		require.Equal(t, psp.ID, psps.Items[0].ID, "the PSP serves")
@@ -460,13 +460,13 @@ func TestMerchantConfigEdits(t *testing.T) {
 
 	t.Run("OR-J06-S158/a-document-with-a-field-that-looks-like-a-typo-is-refused-and-its-previous-revision-serves", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{"alert_email": "ops@alpha.example"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		notServed := func(name string) billing.Finding {
 			t.Helper()
-			page, err := a.alphaRemote.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType, Status: "requires_review"})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType, Status: "requires_review"})
 			require.NoError(t, err)
 			for _, f := range page.Items {
 				if f.SubjectKey == name {
@@ -479,7 +479,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 
 		// The PSP takes new payments (CreatePSP starts it off); an operator
 		// meant to stop them, misspelled.
-		on, err := a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+		on, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
 		require.NoError(t, err)
 		require.True(t, on.TakesNewPayments)
 		served := on.Revision
@@ -488,7 +488,7 @@ func TestMerchantConfigEdits(t *testing.T) {
 		finding := notServed("psps/stripe")
 		require.Equal(t, "high", finding.Severity)
 		require.Contains(t, *finding.RecommendedAction, `did you mean "takes_new_payments"`)
-		psps, err := a.alphaRemote.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alphaRemote, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		require.Equal(t, psp.ID, psps.Items[0].ID)

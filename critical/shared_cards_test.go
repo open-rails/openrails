@@ -44,7 +44,7 @@ func newSharedCardWorld(t *testing.T) *sharedCardWorld {
 	}
 	res := c.post(t, book)
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
-	psps, err := c.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), c.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	w.psp = psps.Items[0].ID
@@ -101,7 +101,7 @@ func (w *sharedCardWorld) endDan(t *testing.T) {
 	t.Helper()
 	armDestructive(t, w.a, true)
 	w.p.core.DeleteSchedule(w.dan.schedule)
-	_, err := w.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.subscriptionOf(t, w.dan)}})
+	_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.subscriptionOf(t, w.dan)}})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		wakeJobs(t, w.fleet, "openrails.psp_reads")
@@ -115,7 +115,7 @@ func (w *sharedCardWorld) sharedCards(t *testing.T, params billing.SharedCardLis
 	t.Helper()
 	var out []billing.SharedCard
 	for {
-		page, err := w.a.alphaRemote.ListSharedCards(t.Context(), params)
+		page, err := invoke[*billing.ListPage[billing.SharedCard]](t.Context(), w.a.alphaRemote, "ListSharedCards", params)
 		require.NoError(t, err)
 		out = append(out, page.Items...)
 		if page.Next == "" {
@@ -136,7 +136,7 @@ func sharedCardIDs(group billing.SharedCard) []billing.CustomerID {
 func TestSharedCards(t *testing.T) {
 	t.Run("OR-J15-S121/customers-sharing-a-card-are-listed-while-two-of-them-subscribe", func(t *testing.T) {
 		w := newSharedCardWorld(t)
-		price, err := w.a.alpha.GetPrice(t.Context(), w.price)
+		price, err := invoke[*billing.Price](t.Context(), w.a.alpha, "GetPrice", w.price)
 		require.NoError(t, err)
 
 		// Newest shared subscription first, one group a page.
@@ -179,7 +179,7 @@ func TestSharedCards(t *testing.T) {
 		require.Empty(t, w.sharedCards(t, billing.SharedCardListParams{CustomerID: w.eve.customer}))
 
 		// A discovery view, not a finding: nothing is raised for it.
-		findings, err := w.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: findingDuplicateSubscription})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateSubscription})
 		require.NoError(t, err)
 		require.Empty(t, findings.Items, "separate accounts sharing a card are no duplicate")
 	})

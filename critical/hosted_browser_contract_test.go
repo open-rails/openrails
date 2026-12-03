@@ -110,7 +110,7 @@ func TestHostedBrowser(t *testing.T) {
 		// Completion messages are UI notifications, never financial admission.
 		require.Empty(t, p.effects(t))
 		for _, id := range invoices {
-			invoice, err := a.alpha.GetInvoice(t.Context(), id)
+			invoice, err := a.alpha.Invoices().Get(t.Context(), id)
 			require.NoError(t, err)
 			require.Equal(t, billing.InvoiceOpen, invoice.Status)
 		}
@@ -118,7 +118,7 @@ func TestHostedBrowser(t *testing.T) {
 	t.Run("OR-J03-S07/the-payment-page-reads-its-invoice-once-before-showing-it", func(t *testing.T) {
 		a, p, invoices := hostedBrowser(t, "OR-HOSTED-02")
 		require.Empty(t, p.effects(t), "showing the invoice pays nothing")
-		invoice, err := a.alpha.GetInvoice(t.Context(), invoices[0])
+		invoice, err := a.alpha.Invoices().Get(t.Context(), invoices[0])
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, invoice.Status)
 	})

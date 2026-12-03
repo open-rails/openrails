@@ -44,9 +44,9 @@ func ownershipWorld(t *testing.T) (*authorityWorld, *providerLedger) {
 // and hours makes its access end.
 func soleProduct(t *testing.T, a *authorityWorld, key string, amount int64, tierGroup *string, hours *int) (billing.ProductID, billing.PriceID) {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: "Sole " + key, Ownership: catalog.OwnershipUnique, TierGroup: tierGroup, Entitlements: []string{key + ":owned"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Sole " + key, Ownership: catalog.OwnershipUnique, TierGroup: tierGroup, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return product.ID, price.ID
 }
@@ -147,14 +147,14 @@ func awaitStripeRefunds(t *testing.T, p *providerLedger, want ...int64) {
 // windows counts the customer's access windows of product.
 func windows(t *testing.T, a *authorityWorld, product billing.ProductID) int {
 	t.Helper()
-	page, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customerOf(a.alice)}, ProductIDs: []billing.ProductID{product}})
+	page, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customerOf(a.alice)}, ProductIDs: []billing.ProductID{product}})
 	require.NoError(t, err)
 	return len(page.Items)
 }
 
 func lateFinding(t *testing.T, a *authorityWorld, kind string, payment billing.PaymentID) billing.Finding {
 	t.Helper()
-	found, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: kind})
+	found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: kind})
 	require.NoError(t, err)
 	require.Len(t, found.Items, 1)
 	require.Equal(t, payment.UUID().String(), found.Items[0].SubjectKey)
@@ -234,7 +234,7 @@ func TestSingleOwnership(t *testing.T) {
 		// The stalled page completes: its customer owns both lines by then.
 		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		held, err := a.alpha.GetCheckoutSession(t.Context(), stalled.ID)
+		held, err := a.alpha.Checkouts().Get(t.Context(), stalled.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, held.Status, "nothing it bought was free")
 		require.Nil(t, held.InvoiceID)
@@ -260,7 +260,7 @@ func TestSingleOwnership(t *testing.T) {
 		owner, _ := heldBy(t)(a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: linesOf(price)},
 			map[string]string{"Idempotency-Key": "after"}))
 		require.True(t, strings.HasPrefix(owner, "pa_"), owner)
-		preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: customerOf(a.alice), Lines: linesOf(price)})
+		preview, err := invoke[*billing.Preview](t.Context(), a.alpha, "PreviewInvoice", billing.PreviewParams{CustomerID: customerOf(a.alice), Lines: linesOf(price)})
 		require.NoError(t, err)
 		require.NotNil(t, preview.Lines[0].Refusal)
 		require.Equal(t, owner, *preview.Lines[0].Refusal.OwnedBy)
@@ -297,7 +297,7 @@ func TestSingleOwnership(t *testing.T) {
 			map[string]string{"Idempotency-Key": "while-live-again"}))
 		id, err := billing.ParseProductAccessID(owner)
 		require.NoError(t, err)
-		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), id, billing.RevokeProductAccessParams{Reason: "support"}))
+		require.NoError(t, a.alpha.Access().Revoke(t.Context(), id, billing.RevokeProductAccessParams{Reason: "support"}))
 		buyNow(t, a, p, "after-revoke", 2_000_000, pass)
 		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "day-pass:owned"))
 	})
@@ -331,7 +331,7 @@ func TestSingleOwnership(t *testing.T) {
 
 		// An empty order search proves nothing: the stalled sale stays unresolved.
 		unresolved := func(t *testing.T) int {
-			found, err := nmi.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: payment.SaleUnresolvedFinding, Status: "requires_review"})
+			found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), nmi.alpha, "ListFindings", billing.FindingListParams{Type: payment.SaleUnresolvedFinding, Status: "requires_review"})
 			require.NoError(t, err)
 			return len(found.Items)
 		}
@@ -339,7 +339,7 @@ func TestSingleOwnership(t *testing.T) {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return unresolved(t) == 1
 		}, 20*time.Second, 100*time.Millisecond)
-		stalled, err := nmi.alpha.GetCheckoutSession(t.Context(), cart.ID)
+		stalled, err := nmi.alpha.Checkouts().Get(t.Context(), cart.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentIntentProcessing, stalled.Payment.Status)
 
@@ -351,11 +351,11 @@ func TestSingleOwnership(t *testing.T) {
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			var err error
-			settled, err = nmi.alpha.GetCheckoutSession(t.Context(), cart.ID)
+			settled, err = nmi.alpha.Checkouts().Get(t.Context(), cart.ID)
 			return err == nil && settled.Status == billing.CheckoutSessionComplete
 		}, 30*time.Second, 100*time.Millisecond)
 		require.Zero(t, unresolved(t), "the settled sale closes its finding")
-		payment, err := nmi.alpha.GetPayment(t.Context(), *settled.Payment.PaymentID)
+		payment, err := nmi.alpha.Payments().Get(t.Context(), *settled.Payment.PaymentID)
 		require.NoError(t, err)
 		require.EqualValues(t, 8_000_000, payment.Amount)
 		require.Eventually(t, func() bool {
@@ -387,10 +387,10 @@ func TestSingleOwnership(t *testing.T) {
 		buyNow(t, a, p, "laptop", 5_000_000, basic)
 		event, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		settled, err := a.alpha.GetCheckoutSession(t.Context(), cart.ID)
+		settled, err := a.alpha.Checkouts().Get(t.Context(), cart.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionComplete, settled.Status)
-		invoice, err := a.alpha.GetInvoice(t.Context(), *settled.InvoiceID)
+		invoice, err := a.alpha.Invoices().Get(t.Context(), *settled.InvoiceID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoicePaid, invoice.Status)
 		require.EqualValues(t, 12_000_000, invoice.Total)
@@ -420,7 +420,7 @@ func TestSingleOwnership(t *testing.T) {
 		buyNow(t, a, p, "checkout", 5_000_000, price)
 		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
-		closed, err := a.alpha.GetInvoice(t.Context(), bill.ID)
+		closed, err := a.alpha.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceVoid, closed.Status, "the bill closes holding its payment")
 		require.Nil(t, closed.Number)

@@ -164,7 +164,7 @@ func nmiMembershipOn(t *testing.T, a *authorityWorld, p *nmiJournal, access cata
 func nmiMembershipDeclared(t *testing.T, a *authorityWorld, p *nmiJournal, access catalog.Field[int], declare func(*billing.DeclaredBilling), configure ...func(*nmimock.Schedule)) *billing.Subscription {
 	t.Helper()
 	sub, initial := importNMISchedule(t, a, p, access, declare, configure...)
-	payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 1)
 	require.EqualValues(t, 10_000_000, payments.Items[0].Amount)
@@ -180,9 +180,9 @@ func nmiMembershipDeclared(t *testing.T, a *authorityWorld, p *nmiJournal, acces
 func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access catalog.Field[int], declare func(*billing.DeclaredBilling), configure ...func(*nmimock.Schedule)) (*billing.Subscription, string) {
 	t.Helper()
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD", AccessDurationHours: access})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "nmi-weekly", PSP: "nmi", PlanID: "weekly", Currency: "USD", AccessDurationHours: access})
 	require.NoError(t, err)
 	// NMI-owned prices are retained legacy schedules, not new checkout
 	// products: the schedule and its receipt exist at NMI before the import.
@@ -195,18 +195,18 @@ func importNMISchedule(t *testing.T, a *authorityWorld, p *nmiJournal, access ca
 	if declare != nil {
 		declare(&book)
 	}
-	imported, err := a.alpha.ImportBilling(t.Context(), book)
+	imported, err := a.alpha.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, imported.Blocked, "%+v", imported.Reasons)
 	require.Contains(t, imported.Imported, "known-nmi-membership")
 	settleImport(t, a.world)
-	subscriptions, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{CustomerID: customer})
+	subscriptions, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 	require.NoError(t, err)
 	i := slices.IndexFunc(subscriptions.Items, func(s billing.Subscription) bool {
 		return s.RailSubscriptionID != nil && *s.RailSubscriptionID == scheduleID
 	})
 	require.GreaterOrEqual(t, i, 0, "the declared schedule is the customer's")
-	sub, err := a.alpha.GetSubscription(t.Context(), subscriptions.Items[i].ID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), subscriptions.Items[i].ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles the schedule")
 	require.NotNil(t, sub.MandateID, "NMI's read records the schedule's recurring agreement: its signup sale stored the card")
@@ -255,7 +255,7 @@ func settleImport(t *testing.T, w *world) {
 	rt := embedded.Graph(w.engine).Runtime
 	verifier := worldVerifier(w)
 	mid := w.alpha.MerchantID()
-	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
 		// Read until its queue drains (a roster gap it lands is read next);
@@ -270,7 +270,7 @@ func settleImport(t *testing.T, w *world) {
 	for _, psp := range psps.Items {
 		drainReads(t, verifier, mid, psp.ID.UUID())
 	}
-	psps, err = w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err = invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	for _, psp := range psps.Items {
 		if !psp.Freshness.Current {
@@ -332,20 +332,20 @@ func verifyLanded(t *testing.T, w *world) {
 func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *billing.Subscription) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodEndsAt.Equal(sub.CurrentPeriodEndsAt.Add(7*24*time.Hour))
 	}, 20*time.Second, 20*time.Millisecond)
-	payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)
 	for _, payment := range payments.Items {
 		require.EqualValues(t, 10_000_000, payment.Amount)
 		require.Equal(t, billing.PaymentSucceeded, payment.Status)
 	}
-	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
+	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["nmi:member"])
-	events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
+	events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled"}, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, events.Events, 2, "imported initial receipt and exactly one renewed receipt")
 	p.money(t, 2, 2000)
@@ -355,7 +355,7 @@ func nmiRenewalReadback(t *testing.T, a *authorityWorld, p *nmiJournal, sub *bil
 // it is not.
 func renewalMiss(t *testing.T, a *authorityWorld, id billing.SubscriptionID) string {
 	t.Helper()
-	cycles, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: id})
+	cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: id})
 	require.NoError(t, err)
 	if len(cycles.Items) != 1 {
 		return ""
@@ -385,7 +385,7 @@ func TestNMIRecovery(t *testing.T) {
 		a, p := newNMIWorld(t)
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 		require.NotNil(t, sub.PaymentMethodID)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		save := func(last4 string) billing.PaymentMethod {
@@ -406,7 +406,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.GreaterOrEqual(t, bVault, 0)
 		vaultB := vaults[bVault].ID
 		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.PaymentMethodID)
 
@@ -417,7 +417,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription stays on its current card: the payment provider refused to move it."`)
 		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
-		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, &cardB.ID, current.PaymentMethodID)
 		status, raw = a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
@@ -454,7 +454,7 @@ func TestNMIRecovery(t *testing.T) {
 		a, p := newNMIWorld(t)
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 		require.NotNil(t, sub.PaymentMethodID)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		save := func(last4 string) billing.PaymentMethod {
@@ -475,7 +475,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.GreaterOrEqual(t, bVault, 0)
 		vaultB := vaults[bVault].ID
 		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.PaymentMethodID)
 
@@ -487,7 +487,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.NotContains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
-		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.PaymentMethodID)
 		var intentStatus, reason string
@@ -500,7 +500,7 @@ func TestNMIRecovery(t *testing.T) {
 		a, p := newNMIWorld(t)
 		sub, _ := importNMISchedule(t, a, p, catalog.Field[int]{}, nil)
 		require.NotNil(t, sub.PaymentMethodID)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		save := func(last4 string) billing.PaymentMethod {
@@ -521,7 +521,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.GreaterOrEqual(t, bVault, 0)
 		vaultB := vaults[bVault].ID
 		require.Equal(t, vaultB, p.core.Schedule(*sub.RailSubscriptionID).Vault)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.PaymentMethodID)
 
@@ -531,7 +531,7 @@ func TestNMIRecovery(t *testing.T) {
 		require.Equal(t, http.StatusBadGateway, status, string(raw))
 		require.Contains(t, string(raw), `"code":"payment_method_update_failed"`)
 		require.Contains(t, string(raw), `"message":"Your default card was changed, but your subscription could not be moved to it."`)
-		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.PaymentMethodID)
 		var intentStatus, reason string
@@ -556,7 +556,7 @@ func TestNMIRecovery(t *testing.T) {
 		nmiRenewalReadback(t, a, p, sub)
 		// The renewal's attempt carries the card the provider's report names,
 		// recorded with it: no later pass fills it.
-		attempts, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
+		attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.NotEmpty(t, attempts.Items)
 		for _, attempt := range attempts.Items {
@@ -605,7 +605,7 @@ func TestNMIRecovery(t *testing.T) {
 					a.clock.Advance(time.Hour)
 					require.Eventually(t, func() bool {
 						wakeJobs(t, fleet, "openrails.psp_reads")
-						current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 						return err == nil && current.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour))
 					}, 20*time.Second, 100*time.Millisecond, "the due job reads the revealed charge")
 				} else {
@@ -626,7 +626,7 @@ func TestNMIRecovery(t *testing.T) {
 		// The verifier read the unverified renewal: NMI holds nothing and moved
 		// on, so OpenRails collects the period, with the miss's commit.
 		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond)
-		collecting, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		collecting, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionPastDue, collecting.Status)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
@@ -666,7 +666,7 @@ func TestNMIRecovery(t *testing.T) {
 				current := subscriptionState(t, a, sub.ID, "unverified")
 				require.Equal(t, due, *current.CurrentPeriodEndsAt)
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:member"))
-				cycles, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+				cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 				require.NoError(t, err)
 				require.Len(t, cycles.Items, 1)
 				require.Equal(t, profile, cycles.Items[0].MissReason)
@@ -696,7 +696,7 @@ func TestNMIRecovery(t *testing.T) {
 					}
 				}
 				attributed := func() bool {
-					payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+					payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 					if err != nil {
 						return false
 					}
@@ -730,7 +730,7 @@ func TestNMIRecovery(t *testing.T) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "canceled")
 		require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "schedule_gone" }, 20*time.Second, 20*time.Millisecond)
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.rebill.missed"})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.rebill.missed"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		require.Equal(t, "schedule_gone", findings.Items[0].Evidence["reason"])
@@ -760,7 +760,7 @@ func TestRecordedRenewals(t *testing.T) {
 		renewed := readStateOf(t, a, sub.ID)
 		require.Equal(t, readState{status: billing.SubscriptionActive, start: due, end: next, payments: 2, changes: renewed.changes}, renewed,
 			"the renewal NMI charged pays the next weekly period")
-		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		i := slices.IndexFunc(payments.Items, func(p billing.Payment) bool { return p.TransactionID == renewal.TransactionID })
 		require.GreaterOrEqual(t, i, 0, "the read records NMI's renewal")
@@ -771,7 +771,7 @@ func TestRecordedRenewals(t *testing.T) {
 			" WHERE merchant_id = $1 AND customer_id = $2 AND source_type = 'subscription' AND source_id = $3 AND starts_at <= $4 AND ends_at >= $5 AND revoked_at IS NULL AND deleted_at IS NULL",
 			mid.UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String(), due, next).Scan(&windows))
 		require.Positive(t, windows, "its access covers the renewed period")
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: next.Add(-time.Hour)})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["nmi:member"])
 		ahead := only(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"renewals_due"}, Range: &billing.MetricsRange{Next: "168h"},
@@ -821,7 +821,7 @@ func TestRecordedRenewals(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(next)
 		}, 20*time.Second, 20*time.Millisecond, "the read renews the period the payment paid")
 		var asked int
@@ -843,7 +843,7 @@ type readState struct {
 
 func readStateOf(t *testing.T, a *authorityWorld, id billing.SubscriptionID) readState {
 	t.Helper()
-	sub, err := a.alpha.GetSubscription(t.Context(), id)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
 	require.NoError(t, err)
 	require.NotNil(t, sub.CurrentPeriodStartsAt)
 	require.NotNil(t, sub.CurrentPeriodEndsAt)

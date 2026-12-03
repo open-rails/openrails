@@ -60,7 +60,7 @@ func usageBillingAccount(t *testing.T, manual bool, configure ...func(*world)) (
 	}}, configure...)
 	a, p := newNMIWorld(t, changes...)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID, Token: p.core.Tokenize(nmimock.Card{Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
@@ -69,7 +69,7 @@ func usageBillingAccount(t *testing.T, manual bool, configure ...func(*world)) (
 	require.NoError(t, json.Unmarshal(raw, &saved))
 	setDefaultCard(t, a, a.aliceToken, saved.ID)
 	if manual {
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{InvoiceProfile: catalog.Value(billing.InvoiceProfile{CollectionMethod: billing.CollectSendInvoice})})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{InvoiceProfile: catalog.Value(billing.InvoiceProfile{CollectionMethod: billing.CollectSendInvoice})})
 		require.NoError(t, err)
 	}
 	return a, p, customer
@@ -170,7 +170,7 @@ func usageTermsIn(currency catalog.Currency) func(*world) {
 func meterIn(t *testing.T, client *openrails.Client, currency catalog.Currency, amount int64) {
 	t.Helper()
 	key := "compute-" + strings.ToLower(string(currency))
-	product, err := client.CreateProduct(t.Context(), billing.CreateProductParams{Key: "usage-" + key, DisplayName: "Usage " + key})
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-" + key, DisplayName: "Usage " + key})
 	require.NoError(t, err)
 	price := billing.CreatePriceParams{ProductID: product.ID, Kind: catalog.PriceMetered, Currency: currency,
 		Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}}
@@ -211,7 +211,7 @@ func usageDueAt(t *testing.T, w *world, customer billing.CustomerID) *time.Time 
 // usageInvoices are the customer's usage invoices.
 func usageInvoices(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.Invoice {
 	t.Helper()
-	rows, err := client.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), client, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	return rows.Items
 }
@@ -219,7 +219,7 @@ func usageInvoices(t *testing.T, client *openrails.Client, customer billing.Cust
 // nextUsageBill is the customer's USD bill date, nil with nothing pending.
 func nextUsageBill(t *testing.T, client *openrails.Client, customer billing.CustomerID) *time.Time {
 	t.Helper()
-	c, err := client.GetCustomer(t.Context(), customer)
+	c, err := client.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	require.Len(t, c.Settings.UsageBilling, 1)
 	return c.Settings.UsageBilling[0].NextBillAt
@@ -227,7 +227,7 @@ func nextUsageBill(t *testing.T, client *openrails.Client, customer billing.Cust
 
 func oneUsageInvoice(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.Invoice {
 	t.Helper()
-	rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, rows.Items, 1)
 	require.NotNil(t, rows.Items[0].Usage)
@@ -248,7 +248,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				fleet := startFleet(t, a.world)
 				if profile == "monthly-date" {
 					runUsageDue(t, fleet)
-					invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+					invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 					require.NoError(t, err)
 					require.Empty(t, invoices.Items)
 					p.money(t, 0, 0)
@@ -256,7 +256,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				}
 				runUsageDue(t, fleet)
 				require.Eventually(t, func() bool {
-					rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+					rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 					return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 				}, 15*time.Second, 20*time.Millisecond)
 				invoice := oneUsageInvoice(t, a, customer)
@@ -292,12 +292,12 @@ func TestUsageBillingContracts(t *testing.T) {
 				a, _ := newPSPWorld(t, func(w *world) {
 					w.clock.Advance(time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC).Sub(w.clock.Now()))
 				})
-				state, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"),
+				state, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"),
 					MerchantSettings: &billing.MerchantSettings{UsageBilling: &billing.UsageBillingSettings{BillingDay: 25,
 						Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, CollectionThreshold: tc.collectionThreshold, MinimumInvoiceAmount: 1_000_000}}}}})
 				require.NoError(t, err)
 				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-				_, err = a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{InvoiceProfile: catalog.Value(billing.InvoiceProfile{CollectionMethod: billing.CollectSendInvoice})})
+				_, err = a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{InvoiceProfile: catalog.Value(billing.InvoiceProfile{CollectionMethod: billing.CollectSendInvoice})})
 				require.NoError(t, err)
 				usageMeter(t, a.alpha, 10_000_000)
 				oneUsage(t, a.alpha, usageInput(customer, "below-old-threshold", 2))
@@ -306,12 +306,12 @@ func TestUsageBillingContracts(t *testing.T) {
 				postDays(t, fleet)
 				runUsageDue(t, fleet)
 				require.EqualValues(t, 20_000_000, owed(t, a.alpha, customer))
-				rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+				rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Empty(t, rows.Items, tc.waitsUnder)
 				state.UsageBilling.Currencies[0].CreditLimit = tc.loweredCreditLimit
 				state.UsageBilling.Currencies[0].CollectionThreshold = tc.loweredCollectionThreshold
-				_, err = a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &state.MerchantSettings})
+				_, err = a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &state.MerchantSettings})
 				require.NoError(t, err)
 				require.Eventually(t, func() bool {
 					var due bool
@@ -338,11 +338,11 @@ func TestUsageBillingContracts(t *testing.T) {
 		nextMonth(a.world)
 		postDays(t, fleet)
 		runUsageDue(t, fleet)
-		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items)
 		p.money(t, 0, 0)
-		funds, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+		funds, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.EqualValues(t, 30_000_000, funds.OwedAmount)
 		require.Zero(t, funds.BalanceAmount)
@@ -360,11 +360,11 @@ func TestUsageBillingContracts(t *testing.T) {
 				var err error
 				switch disposition {
 				case "paid":
-					_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-receipt-one"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-receipt-one"})
 				case "waived":
-					_, err = a.alpha.WaiveInvoiceBalance(t.Context(), invoice.ID)
+					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				case "uncollectible":
-					_, err = a.alpha.MarkInvoiceUncollectible(t.Context(), invoice.ID)
+					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
 				}
 				require.NoError(t, err)
 				before := oneUsageInvoice(t, a, customer)
@@ -381,7 +381,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.Equal(t, expectedStatus, before.Status)
 				require.Equal(t, expectedPaid, before.Usage.AmountPaid)
 				require.Equal(t, expectedDue, before.Usage.AmountDue)
-				funds, err := a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+				funds, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 				require.NoError(t, err)
 				require.Equal(t, expectedOwed, funds.OwedAmount)
 				require.Zero(t, funds.BalanceAmount)
@@ -392,7 +392,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.Equal(t, expectedStatus, after.Status)
 				require.Equal(t, expectedPaid, after.Usage.AmountPaid)
 				require.Equal(t, expectedDue, after.Usage.AmountDue)
-				funds, err = a.alpha.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USD"})
+				funds, err = invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 				require.NoError(t, err)
 				require.Equal(t, expectedOwed, funds.OwedAmount)
 				p.money(t, 0, 0)
@@ -413,15 +413,15 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.True(t, invoice.Usage.Delinquent)
 				var err error
 				if disposition == "paid" {
-					_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-cleared"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-cleared"})
 				} else {
-					_, err = a.alpha.WaiveInvoiceBalance(t.Context(), invoice.ID)
+					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				}
 				require.NoError(t, err)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent)
 				balance(t, a.alpha, customer, 0, 0, 0)
-				events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
+				events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
 				require.NoError(t, err)
 				require.Len(t, events.Events, 1)
 				cleared := events.Events[0]
@@ -439,7 +439,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				require.Equal(t, "current", transition.To)
 				require.Equal(t, "USD", transition.Currency)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				repeated, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
+				repeated, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
 				require.NoError(t, err)
 				require.Len(t, repeated.Events, 1, "replaying evaluation must not emit another clearance")
 				p.money(t, 0, 0)
@@ -461,15 +461,15 @@ func TestUsageBillingContracts(t *testing.T) {
 				var err error
 				switch disposition {
 				case "paid":
-					_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-at-once"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-at-once"})
 				case "waived":
-					_, err = a.alpha.WaiveInvoiceBalance(t.Context(), invoice.ID)
+					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				case "uncollectible":
-					_, err = a.alpha.MarkInvoiceUncollectible(t.Context(), invoice.ID)
+					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
 				}
 				require.NoError(t, err)
 				cleared := func() int {
-					events, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
+					events, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"delinquency.cleared"}, Limit: 100})
 					require.NoError(t, err)
 					return len(events.Events)
 				}
@@ -495,11 +495,11 @@ func TestUsageBillingContracts(t *testing.T) {
 			"the declined collection leaves the invoice open")
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		notices, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"invoice_overdue"}, Limit: 100})
+		notices, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"invoice_overdue"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, notices.Events, 1, "the billing pass tells the overdue invoice")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		notices, err = a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"invoice_overdue"}, Limit: 100})
+		notices, err = invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"invoice_overdue"}, Limit: 100})
 		require.NoError(t, err)
 		require.Len(t, notices.Events, 1, "told once")
 	})
@@ -516,7 +516,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		postUsageMonth(t, a.world, fleet)
 		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 30*time.Second, 50*time.Millisecond, "the pass continues past its first page")
 		require.Eventually(t, func() bool {
@@ -542,11 +542,11 @@ func TestUsageBillingContracts(t *testing.T) {
 		a.clock.Advance(12 * time.Hour)
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		nextBill := func() *time.Time {
-			c, err := a.alpha.GetCustomer(t.Context(), customer)
+			c, err := a.alpha.Customers().Get(t.Context(), customer)
 			require.NoError(t, err)
 			require.Len(t, c.Settings.UsageBilling, 1)
 			return c.Settings.UsageBilling[0].NextBillAt
@@ -575,7 +575,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			w.deps.NMITransport = a.deps.NMITransport
 			advanceTo(w, a.clock.Now().Add(time.Hour))
 		})
-		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		restored := usageDueAt(t, target, customer)
 		require.NotNil(t, restored)
@@ -643,7 +643,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, false)
 		oneUsage(t, a.alpha, usageInput(customer, "anchored", 2))
 		require.Equal(t, time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{UsageBilling: []billing.UsageBillingAccountUpdate{
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{UsageBilling: []billing.UsageBillingAccountUpdate{
 			{Currency: "USD", BillingAnchor: catalog.Value(time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))}}})
 		require.NoError(t, err)
 		require.Equal(t, time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC())
@@ -686,7 +686,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.Equal(t, 1, running("openrails.provider_operation"), "the collection's own operation job charges")
 		hold.Release()
 		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
@@ -694,7 +694,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	t.Run("OR-J26-S54/a-running-charge-is-billed-through-the-bill-date-before-its-daily-posting", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-bill-date", 1))
-		_, err := a.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "through-the-bill-date", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "through-the-bill-date", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 		require.NoError(t, err)
 		// No billing pass runs, so no daily posting takes the charge first.
 		fleet := hostFleet(t, a.world)
@@ -713,7 +713,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// event store: the merchant's usage_billing terms bill its running
 		// charges from PostgreSQL alone.
 		a, _, customer := usageBillingAccount(t, true, func(w *world) { w.deps.ClickHouse = nil })
-		_, err := a.alpha.StartRunningCharge(t.Context(), billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
+		_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 		require.NoError(t, err)
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
@@ -743,7 +743,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		late.OccurredAt = time.Date(2026, 9, 24, 13, 0, 0, 0, time.UTC)
 		oneUsage(t, a.alpha, late)
 		runUsageDue(t, fleet)
-		rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, rows.Items, 2)
 		second := rows.Items[0]
@@ -759,7 +759,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	t.Run("OR-J26-S57/a-period-that-ends-within-a-day-bills-that-days-usage-in-it", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		// The customer's periods turn at 14:00 on the 25th.
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{UsageBilling: []billing.UsageBillingAccountUpdate{{Currency: "USD",
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{UsageBilling: []billing.UsageBillingAccountUpdate{{Currency: "USD",
 			BillingAnchor: catalog.Value(time.Date(2026, 1, 25, 14, 0, 0, 0, time.UTC))}}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
@@ -821,7 +821,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		var invoice billing.Invoice
 		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			if err != nil || len(rows.Items) != 1 || rows.Items[0].Usage == nil {
 				return false
 			}
@@ -844,7 +844,7 @@ func TestUsageBillingContracts(t *testing.T) {
 				DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(1_000_000_000_000)), PolicyCurrency: "EUR"}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{BillingPolicy: catalog.Value("euro-floor")})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{BillingPolicy: catalog.Value("euro-floor")})
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-in-dollars", 3))
 		fleet := startFleet(t, a.world)
@@ -873,7 +873,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond, "the dollar threshold collects")
 		require.EqualValues(t, 30_000_000, oneUsageInvoice(t, a, customer).Total)
@@ -892,7 +892,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			m.BillingPolicies = []billing.BillingPolicy{{Name: "strict", DelinquencyGraceDays: ptr(0), DelinquencyAmountFloor: ptr(int64(0)), PolicyCurrency: "USD"}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{BillingPolicy: catalog.Value("strict")})
+		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{BillingPolicy: catalog.Value("strict")})
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "overdue-under-strict-policy", 3))
 		fleet := startFleet(t, a.world)
@@ -916,7 +916,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		runUsageDue(t, fleet)
 		var invoice billing.Invoice
 		require.Eventually(t, func() bool {
-			rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			if err != nil || len(rows.Items) != 1 {
 				return false
 			}
@@ -969,7 +969,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	})
 	t.Run("OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged", func(t *testing.T) {
 		a, p, customer := usageBillingAccount(t, false, usageTermsIn("USDC"))
-		_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
 			{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "held-usd"},
 			{CustomerID: customer, Currency: "USDC", Amount: 1_000_000, Source: "merchant", SourceID: "held-usdc"},
 		})
@@ -977,7 +977,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// A card charges fiat only: the default extends credit in dollars,
 		// none in USDC, under the same usage terms.
 		require.Equal(t, map[catalog.Currency]billing.BillingMode{"USD": billing.BillingModeArrears, "USDC": billing.BillingModePrepaid}, myBillingModes(t, a))
-		usdc, err := a.alphaRemote.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: "USDC"})
+		usdc, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", customer, billing.GetBalanceParams{Currency: "USDC"})
 		require.NoError(t, err)
 		require.Equal(t, billing.BillingModePrepaid, usdc.BillingMode)
 		over := reservation(customer, "usdc-over", 5_000_000)
@@ -1025,7 +1025,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		status, raw = payMyRenewal(t, a, first, *agreement.PaymentMethodID, "pays-itself")
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Eventually(t, func() bool {
-			invoice, err := a.alpha.GetInvoice(t.Context(), first.ID)
+			invoice, err := a.alpha.Invoices().Get(t.Context(), first.ID)
 			return err == nil && invoice.Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
 		p.money(t, 1, 3000)
@@ -1037,7 +1037,7 @@ func TestUsageBillingContracts(t *testing.T) {
 
 		// A later invoice waits for the customer.
 		later := billed(2, "later-usage")
-		current, err := a.alpha.GetInvoice(t.Context(), later.ID)
+		current, err := a.alpha.Invoices().Get(t.Context(), later.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, current.Status)
 		require.Nil(t, current.Payment.PaymentID)
@@ -1046,7 +1046,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	t.Run("OR-J26-S65/customer-balances-show-the-admitted-mode-prepaid-without-a-card-and-arrears-with-one", func(t *testing.T) {
 		a, _, alice := usageBillingAccount(t, false)
 		bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
-		_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
 			{CustomerID: bob, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
 			{CustomerID: alice, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
 		})
@@ -1066,7 +1066,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			{bob, a.bobToken, billing.BillingModePrepaid, 0},
 			{alice, a.aliceToken, billing.BillingModeArrears, 30_000_000},
 		} {
-			admin, err := a.alphaRemote.GetBalance(t.Context(), customer.id, billing.GetBalanceParams{Currency: "USD"})
+			admin, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", customer.id, billing.GetBalanceParams{Currency: "USD"})
 			require.NoError(t, err)
 			require.Equal(t, customer.mode, admin.BillingMode)
 			require.EqualValues(t, 1_000_000, admin.BalanceAmount)
@@ -1077,7 +1077,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			require.Len(t, me.Balances, 1)
 			require.Equal(t, catalog.Currency("USD"), me.Balances[0].Currency)
 			require.Equal(t, customer.mode, me.Balances[0].BillingMode)
-			limits, err := a.alphaRemote.ListCustomerLimits(t.Context(), billing.CustomerLimitListParams{CustomerID: customer.id})
+			limits, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alphaRemote, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer.id})
 			require.NoError(t, err)
 			require.Empty(t, limits.Next)
 			var balanceLine billing.CustomerLimit

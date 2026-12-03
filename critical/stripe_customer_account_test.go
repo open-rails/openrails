@@ -17,7 +17,7 @@ func TestStripeCustomerPerAccount(t *testing.T) {
 	t.Run("OR-J12-S13/each-stripe-account-resolves-its-own-customer", func(t *testing.T) {
 		var second *providerLedger
 		a, first := newPaymentWorld(t, func(w *world) { second = armAlternateStripe(t, w) })
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 2)
 		pspIDs := map[string]billing.PSPID{}

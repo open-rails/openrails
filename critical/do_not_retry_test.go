@@ -114,7 +114,7 @@ func TestDoNotRetry(t *testing.T) {
 				require.NotNil(t, waiting.Dunning)
 				require.True(t, waiting.Dunning.WaitingForNewCard)
 				require.Nil(t, waiting.Dunning.NextRetryAt)
-				declines, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"rebill"}})
+				declines, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"rebill"}})
 				require.NoError(t, err)
 				require.Len(t, declines.Items, 1)
 				require.Equal(t, tc.reason, declines.Items[0].Reason)
@@ -145,7 +145,7 @@ func TestDoNotRetry(t *testing.T) {
 			require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 			require.Contains(t, string(raw), `"code":"card_declined"`)
 		}
-		retries, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
+		retries, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
 		require.NoError(t, err)
 		require.Len(t, retries.Items, limit)
 		creates := paymentIntentCreates(p)

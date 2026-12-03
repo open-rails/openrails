@@ -72,10 +72,10 @@ func unrecordedRenewals(t *testing.T) {
 		require.Nil(t, rates[rate], "%s has no renewal to count", rate)
 	}
 
-	page, err := client.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: member.ID})
+	page, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), client, "ListRenewals", billing.RenewalListParams{SubscriptionID: member.ID})
 	require.NoError(t, err)
 	require.Empty(t, page.Items)
-	lost, err := client.ListRenewals(t.Context(), billing.RenewalListParams{Outcome: []string{"lost"}})
+	lost, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), client, "ListRenewals", billing.RenewalListParams{Outcome: []string{"lost"}})
 	require.NoError(t, err)
 	require.Empty(t, lost.Items)
 	status, raw := c.a.request(t, http.MethodGet, "/v1/admin/renewals?outcome=unobserved", c.a.alphaKey.Secret, nil)
@@ -100,7 +100,7 @@ func unknownForecast(t *testing.T) {
 	require.InDelta(t, 0, fraction(t, row["expected_involuntary_rate"]), 1e-12, "nobody was lost to a failed payment: a known rate")
 	require.EqualValues(t, 10_000_000, whole(t, row["expected_renewal_revenue"]), "expected in full: known, not unknown")
 
-	board, err := client.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), client, "GetDashboard")
 	require.NoError(t, err)
 	answers := overviewAnswers(t, client, board.Widgets, "USD")
 	require.EqualValues(t, 10_000_000, whole(t, only(t, answers["kpi-expected-renewals"])["expected_renewal_revenue"]))
@@ -131,7 +131,7 @@ func atRiskOnce(t *testing.T) {
 	tile := metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"mrr_at_risk"}, Range: window, Filters: map[string][]string{"risk_reason": overviewRisk}})
 	require.EqualValues(t, weeklyTenMRR, whole(t, only(t, tile)["mrr_at_risk"]), "one subscription, counted once")
 
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	for _, w := range board.Widgets {
 		if w.ID == "kpi-at-risk" {
@@ -181,7 +181,7 @@ func unconfirmedMRR(t *testing.T) {
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	require.Eventually(t, func() bool {
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.Status == billing.SubscriptionUnverified && current.UnverifiedReason != nil && *current.UnverifiedReason == billing.UnverifiedUnconfirmed
 	}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
 
@@ -236,7 +236,7 @@ func membersByState(t *testing.T) {
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	for _, sub := range []*billing.Subscription{alice, bob} {
 		require.Eventually(t, func() bool {
-			renewed, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && renewed.CurrentPeriodStartsAt != nil && renewed.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal settles")
 	}
@@ -247,7 +247,7 @@ func membersByState(t *testing.T) {
 	back := buyCard(t, a, p, carolToken, other, "members-carol-back", "4646")
 	frank := buyCard(t, a, p, frankToken, plan, "members-frank", "4747")
 	erin := billing.CustomerID(uuid.New())
-	_, err := a.alpha.CreateProductAccess(t.Context(), "members-erin", []billing.CreateProductAccessParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}})
+	_, err := a.alpha.Access().Grant(t.Context(), "members-erin", []billing.CreateProductAccessParams{{CustomerID: erin, ProductID: frank.ProductID, Hours: ptr(30 * 24), Reason: billing.GrantReasonComp}})
 	require.NoError(t, err)
 	require.NotEqual(t, carol.ID, back.ID)
 	a.clock.Advance(time.Hour)
@@ -288,7 +288,7 @@ func membersByState(t *testing.T) {
 	// The overview leads with the owner's tiles in his order, then Members
 	// (the breakdown, today's and each day's), then Revenue. Over its range,
 	// the last 30 days, all but Erin are new customers and Carol came back.
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	var sections, ids []string
 	for _, w := range board.Widgets {

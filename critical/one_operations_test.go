@@ -100,7 +100,7 @@ func TestOneOperationsTable(t *testing.T) {
 	t.Run("OR-J10-S08/two-tabs-paying-one-invoice-hold-one-live-collection", func(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		input := saleInput(t, a, p)
-		invoice, err := a.alpha.CreateInvoice(t.Context(), "two-tabs", billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: input.Lines})
+		invoice, err := a.alpha.Invoices().Create(t.Context(), "two-tabs", billing.CreateInvoiceParams{CustomerID: customerOf(a.alice), Lines: input.Lines})
 		require.NoError(t, err)
 		path := "/v1/me/invoices/" + invoice.ID.String() + "/pay"
 		tabs := map[string]billing.PayParams{}
@@ -346,7 +346,7 @@ func TestOneOperationsTable(t *testing.T) {
 		_, err := p.core.CompleteCheckoutSession(t.Context(), page)
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetCheckoutSession(t.Context(), paid.ID)
+			current, err := a.alpha.Checkouts().Get(t.Context(), paid.ID)
 			return err == nil && current.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 50*time.Millisecond)
 		gone := collectionsOf(t, a.world, "checkout_session_id", abandoned.ID.UUID())
@@ -404,7 +404,7 @@ func TestOneOperationsTable(t *testing.T) {
 		require.Len(t, settled, 1)
 		require.Equal(t, "succeeded", settled[0].Status)
 		require.NotNil(t, settled[0].PaymentID)
-		payment, err := a.alpha.GetPayment(t.Context(), billing.PaymentID(*settled[0].PaymentID))
+		payment, err := a.alpha.Payments().Get(t.Context(), billing.PaymentID(*settled[0].PaymentID))
 		require.NoError(t, err)
 		require.Equal(t, "812233445566778891", payment.TransactionID, "its sale, as CCBill numbers it")
 		require.Zero(t, recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND resolved_at IS NULL"),
@@ -427,7 +427,7 @@ func TestOneOperationsTable(t *testing.T) {
 			return recoveryCount(t, a.world, "operator_findings", "finding_type = 'consistency.ledger.unbooked' AND evidence::text LIKE '%' || $2 || '%'", "stripe_checkout_unhonored")
 		}
 		require.Eventually(t, func() bool { return repairs() == 1 }, 20*time.Second, 50*time.Millisecond, "the paid page asks for a refund by hand")
-		current, err := a.alpha.GetCheckoutSession(t.Context(), session.ID)
+		current, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Nil(t, current.Payment.PaymentID, "nothing is granted for it")
 		require.NoError(t, p.core.Redeliver(t.Context(), event))

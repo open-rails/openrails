@@ -77,7 +77,7 @@ func TestConsoleRefresh(t *testing.T) {
 			}))
 		}
 		needing := func() []billing.Finding {
-			page, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Status: "requires_review"})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Status: "requires_review"})
 			require.NoError(t, err)
 			return page.Items
 		}

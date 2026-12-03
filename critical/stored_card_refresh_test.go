@@ -63,17 +63,17 @@ func newVaultCards(t *testing.T, platform, armed bool, configure ...func(*world)
 		custody = billing.PlatformCustodian
 		v.armPlatform(t, armed)
 	} else {
-		_, err := a.alphaRemote.SetCustodian(t.Context(), "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
+		_, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", billing.SetCustodianParams{ExpectedRevision: 0, Kind: "basis_theory", Environment: "test", AccountID: merchantBTTenant,
 			Settings: map[string]any{"public_api_key": "public-merchant", "account_updater": armed}, Credentials: map[string]string{"api_key": "private-merchant"}})
 		require.NoError(t, err)
 	}
-	_, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
+	_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "nmi", Rail: billing.RailNMI, Environment: "test", Custodian: custody, PSPAccount: billing.PSPAccount{GatewayID: "critical-gateway"}, TokenizationKey: "critical-collect-key", Credentials: map[string]string{"security_key": "critical-nmi-key", "webhook_signing_secret": "critical-nmi-webhook"}})
 	require.NoError(t, err)
-	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	v.psp = psps.Items[0].ID
-	_, err = a.alphaRemote.UpdatePSP(t.Context(), v.psp, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
+	_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", v.psp, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
 	require.NoError(t, err)
 	return v
 }
@@ -124,9 +124,9 @@ func (v *vaultCards) saveCard(t *testing.T, bearer, number, brand, last4 string)
 // subscribe buys a membership renewing every hours with a saved card.
 func (v *vaultCards) subscribe(t *testing.T, bearer, key string, hours int, amount int64, method billing.PaymentMethod) billing.Subscription {
 	t.Helper()
-	product, err := v.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
+	product, err := invoke[*billing.Product](t.Context(), v.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := v.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(hours)}})
+	price, err := invoke[*billing.Price](t.Context(), v.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalHours: ptr(hours)}})
 	require.NoError(t, err)
 	buy := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Payment: &billing.PaymentParams{PaymentMethodID: &method.ID}}
 	status, raw := v.request(t, http.MethodPost, "/v1/me/checkout-sessions", bearer, buy, map[string]string{"Idempotency-Key": "buy-" + key})
@@ -134,7 +134,7 @@ func (v *vaultCards) subscribe(t *testing.T, bearer, key string, hours int, amou
 	invoice := paidCheckoutInvoice(t, v.authorityWorld, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status, string(raw))
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	sub, err := v.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := v.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	require.Equal(t, "engine", string(sub.CollectionPolicy))
 	return *sub
@@ -142,7 +142,7 @@ func (v *vaultCards) subscribe(t *testing.T, bearer, key string, hours int, amou
 
 func (v *vaultCards) card(t *testing.T, method billing.PaymentMethod) billing.PaymentMethod {
 	t.Helper()
-	page, err := v.alpha.ListPaymentMethods(t.Context(), method.CustomerID, billing.PaymentMethodListParams{})
+	page, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), v.alpha, "ListPaymentMethods", method.CustomerID, billing.PaymentMethodListParams{})
 	require.NoError(t, err)
 	for _, item := range page.Items {
 		if item.ID == method.ID {
@@ -155,7 +155,7 @@ func (v *vaultCards) card(t *testing.T, method billing.PaymentMethod) billing.Pa
 
 func noticeCount(t *testing.T, a *authorityWorld, kind string) int {
 	t.Helper()
-	facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{kind}, Limit: 100})
+	facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{kind}, Limit: 100})
 	require.NoError(t, err)
 	return len(facts.Events)
 }
@@ -272,10 +272,10 @@ func renewedOn(t *testing.T, v *vaultCards, fleet *river.Client[pgx.Tx], sub bil
 	t.Helper()
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	require.Eventually(t, func() bool {
-		current, err := v.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := v.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 	}, 20*time.Second, 20*time.Millisecond, "the renewal is collected on the updated card")
-	current, err := v.alpha.GetSubscription(t.Context(), sub.ID)
+	current, err := v.alpha.Subscriptions().Get(t.Context(), sub.ID)
 	require.NoError(t, err)
 	require.Equal(t, "active", string(current.Status))
 	v.journal.money(t, 2, 4600)
@@ -367,7 +367,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		// Alice's renewal is paced behind Bob's on the one NMI account, so it
 		// may land after his decline.
 		require.Eventually(t, func() bool {
-			current, err := v.alpha.GetSubscription(t.Context(), daily.ID)
+			current, err := v.alpha.Subscriptions().Get(t.Context(), daily.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*daily.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "alice's renewal is collected")
 		v.journal.money(t, 3, 6300)

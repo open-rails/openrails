@@ -20,7 +20,7 @@ func TestConnections(t *testing.T) {
 		h := newHeldWorld(t)
 		remote := h.a.alphaRemote
 		psp := func() billing.PSP {
-			psps, err := remote.ListPSPs(t.Context(), billing.PSPListParams{})
+			psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), remote, "ListPSPs", billing.PSPListParams{})
 			require.NoError(t, err)
 			for _, p := range psps.Items {
 				if p.Key == "nmi" {
@@ -31,7 +31,7 @@ func TestConnections(t *testing.T) {
 			return billing.PSP{}
 		}
 		connection := func() billing.Connection {
-			page, err := remote.ListConnections(t.Context())
+			page, err := invoke[*billing.ListPage[billing.Connection]](t.Context(), remote, "ListConnections")
 			require.NoError(t, err)
 			require.Len(t, page.Items, 1)
 			return page.Items[0]

@@ -190,7 +190,7 @@ func TestSolanaEndpoints(t *testing.T) {
 		s.confirm(t, invoice, sig)
 		require.Eventually(t, func() bool {
 			s.clock.Advance(time.Second)
-			current, err := s.alpha.GetInvoice(t.Context(), invoice.ID)
+			current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 			return err == nil && current.Status == billing.InvoicePaid
 		}, 20*time.Second, 100*time.Millisecond)
 		s.paid(t, invoice, sig)

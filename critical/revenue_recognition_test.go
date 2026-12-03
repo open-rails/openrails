@@ -117,9 +117,9 @@ func TestRevenueRecognition(t *testing.T) {
 		a, provider := newPaymentWorld(t, atClock(start))
 		lifetime := oneOffPrice(t, a, "lifetime", 25_000_000, nil)
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
-		team, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
+		team, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 4_000_000,
+		seat, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 4_000_000,
 			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 
@@ -150,9 +150,9 @@ func TestRevenueRecognition(t *testing.T) {
 		start := time.Date(2026, time.August, 3, 0, 0, 0, 0, time.UTC)
 		end := start.Add(720 * time.Hour)
 		now := start.Add(time.Hour)
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "plan", DisplayName: "Plan", Entitlements: []string{"plan:member"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "plan", DisplayName: "Plan", Entitlements: []string{"plan:member"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+		_, err = invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		priceID := priceUUID(t, w, product.ID.UUID())
 		plan := observed.Line{PriceID: &priceID, ProductID: ptr(product.ID.UUID()), Description: "Plan", Quantity: ptr(1), BillingIntervalHours: ptr(720)}
@@ -215,9 +215,9 @@ func TestRevenueRecognition(t *testing.T) {
 	t.Run("OR-J41-S05/a-seat-increase-defers-its-charge-over-the-rest-of-the-period", func(t *testing.T) {
 		start := time.Date(2026, time.August, 12, 6, 0, 0, 0, time.UTC)
 		a, provider := newPaymentWorld(t, atClock(start))
-		team, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
+		team, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
-		seat, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+		seat, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
 			BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
 		require.NoError(t, err)
 		invoice := buy(t, a, provider, "team", []billing.LineParams{{PriceID: seat.ID, Quantity: ptr(1)}}, 10_000_000)
@@ -247,7 +247,7 @@ func TestRevenueRecognition(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		invoice := unpaidSale(t, a, p, customer, "external-invoice")
-		_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-receipt-0001"})
+		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-receipt-0001"})
 		require.NoError(t, err)
 		sold := serviceOf(t, a.world, invoice.Lines[0].ID.UUID())
 		require.NotNil(t, sold)
@@ -284,7 +284,7 @@ func TestRevenueRecognition(t *testing.T) {
 
 		canceled := start.Add(6 * time.Hour)
 		a.clock.Advance(canceled.Sub(a.clock.Now()))
-		_, err := a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Ended by the merchant", RevokeAccess: true})
+		_, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "Ended by the merchant", RevokeAccess: true})
 		require.NoError(t, err)
 		require.Equal(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour), Ended: &canceled}}, subscriptionServices(t, a.world, sub.ID.UUID()),
 			"the line's service ends with the subscription")
@@ -311,7 +311,7 @@ func TestRevenueRecognition(t *testing.T) {
 				invoice := oneUsageInvoice(t, a, customer)
 				if collection == "remittance" {
 					require.Equal(t, billing.InvoiceOpen, invoice.Status)
-					_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-usage-receipt"})
+					_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-usage-receipt"})
 					require.NoError(t, err)
 				} else {
 					require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
@@ -334,7 +334,7 @@ func TestRevenueRecognition(t *testing.T) {
 		// Revoked five days in: 120 of 720 hours earned, the rest forfeited.
 		revoked := start.Add(120 * time.Hour)
 		a.clock.Advance(revoked.Sub(a.clock.Now()))
-		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
+		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
 		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
@@ -351,12 +351,12 @@ func TestRevenueRecognition(t *testing.T) {
 			m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "member", DisplayName: "Member", Entitlements: []string{"member:paid"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "member-monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000,
 			BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
-		_, err = a.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "member-ccbill", PSP: "ccbill", FlexID: "critical-flex",
 			Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		lines := []billing.LineParams{{PriceID: price.ID}}
@@ -383,7 +383,7 @@ func TestRevenueRecognition(t *testing.T) {
 		a.clock.Advance(25 * time.Hour)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		expired, err := a.alpha.GetCheckoutSession(t.Context(), abandoned.ID)
+		expired, err := a.alpha.Checkouts().Get(t.Context(), abandoned.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
 		card := buy(t, a, provider, "card-instead", lines, 10_000_000)
@@ -405,7 +405,7 @@ func TestRevenueRecognition(t *testing.T) {
 		// payment: read through now, its figures are known.
 		destinationRead(t, a.world, a.alpha)
 		require.EqualValues(t, 10_000_000, paidRevenue(t, a.alpha, a.world), "the card's bill, earned and deferred; the late payment waits for its refund")
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.checkout_session.late_payment"})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
 		require.NoError(t, err)
 		require.Len(t, findings.Items, 1)
 		require.Equal(t, late.String(), findings.Items[0].SubjectKey)
@@ -415,7 +415,7 @@ func TestRevenueRecognition(t *testing.T) {
 		start := time.Date(2026, time.July, 6, 9, 0, 0, 0, time.UTC)
 		a, _ := newPaymentWorld(t, atClock(start))
 		oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
-		products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"pass"}})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"pass"}})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		product := products.Items[0].ID.UUID()
@@ -453,7 +453,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.EqualValues(t, 9_000_000, paidRevenue(t, a.alpha, a.world), "the pass, deferred; the tax is no revenue")
 
 		// Revoked before it began: forfeited whole at its start.
-		require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), billing.ProductAccessID(granted.ID), billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
+		require.NoError(t, a.alpha.Access().Revoke(t.Context(), billing.ProductAccessID(granted.ID), billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
 		require.Equal(t, []lineService{{Starts: from, Ends: until, Ended: &from}}, invoiceServices(t, a.world, paid.Invoice.ID))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, from.Add(time.Hour))
@@ -465,9 +465,9 @@ func TestRevenueRecognition(t *testing.T) {
 		w := newWorld(t)
 		start := time.Date(2026, time.August, 3, 0, 0, 0, 0, time.UTC)
 		end, now := start.Add(720*time.Hour), start.Add(time.Hour)
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "plan", DisplayName: "Plan", Entitlements: []string{"plan:member"}})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "plan", DisplayName: "Plan", Entitlements: []string{"plan:member"}})
 		require.NoError(t, err)
-		_, err = w.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
+		_, err = invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "plan-month", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 		require.NoError(t, err)
 		priceID, productID := priceUUID(t, w, product.ID.UUID()), product.ID.UUID()
 		customer := uuid.New()
@@ -488,7 +488,7 @@ func TestRevenueRecognition(t *testing.T) {
 		require.Equal(t, map[string]int64{"2026-08|subscription_revenue": 10_000_000}, revenueByMonth(t, w.alpha, time.UTC, "2026-08-01", "2026-08-31", "USD"),
 			"a charge that serves nothing is earned at payment")
 		require.Zero(t, heldAsDayEnds(t, w.alpha, "deferred_revenue", "USD", "2026-08-03"))
-		after, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.charge.after_cancel"})
+		after, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.after_cancel"})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1, "and the charge is a person's to refund")
 	})
@@ -536,7 +536,7 @@ func TestRevenueRecognition(t *testing.T) {
 func catalogLine(t *testing.T, a *authorityWorld, key string, amount int64, hours *int) (price, product uuid.UUID) {
 	t.Helper()
 	oneOffPrice(t, a, key, amount, hours)
-	products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{key}})
+	products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{key}})
 	require.NoError(t, err)
 	require.Len(t, products.Items, 1)
 	product = products.Items[0].ID.UUID()
@@ -612,9 +612,9 @@ func passAt(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], at tim
 // calendarPrice is a recurring price of a new product, billed every months.
 func calendarPrice(t *testing.T, a *authorityWorld, key string, amount int64, months int) billing.PriceID {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalMonths: ptr(months)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, BillingIntervalMonths: ptr(months)}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -623,9 +623,9 @@ func calendarPrice(t *testing.T, a *authorityWorld, key string, amount int64, mo
 // for good.
 func oneOffPrice(t *testing.T, a *authorityWorld, key string, amount int64, hours *int) billing.PriceID {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":owned"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount, AccessDurationHours: hours}})
 	require.NoError(t, err)
 	return price.ID
 }

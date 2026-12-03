@@ -55,24 +55,24 @@ func TestFinancialFailures(t *testing.T) {
 			require.Nil(t, response.InvoiceID)
 		}
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-		sessions, err := a.alpha.ListCheckoutSessions(t.Context(), billing.CheckoutSessionListParams{CustomerID: customer})
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, sessions.Items, 1)
 		session := sessions.Items[0]
 		require.Equal(t, billing.CheckoutSessionOpen, session.Status)
 		require.Nil(t, session.InvoiceID)
-		invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, invoices.Items, "the failed settlement cannot leave a partially issued invoice")
-		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 		require.NoError(t, err)
 		for _, payment := range payments.Items {
 			require.NotEqual(t, billing.PaymentSucceeded, payment.Status)
 		}
-		facts, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Types: []string{"payment.settled", "invoice.paid", "checkout.session.completed"}, Limit: 100})
+		facts, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"payment.settled", "invoice.paid", "checkout.session.completed"}, Limit: 100})
 		require.NoError(t, err)
 		require.Empty(t, facts.Events)
-		access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"sale:owned"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["sale:owned"])
 		require.Len(t, p.effects(t), 1, "the storage abort occurs after the actual external debit")
@@ -94,7 +94,7 @@ func TestFinancialFailures(t *testing.T) {
 			t.Cleanup(traced.Close)
 			w.deps.Postgres = traced
 		})
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		const pan, cvc = "4111111111111111", "867"
@@ -112,11 +112,11 @@ func TestFinancialFailures(t *testing.T) {
 			outputs.Write(raw)
 		}
 		for _, value := range []any{psps, func() any {
-			p, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{})
+			p, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{})
 			require.NoError(t, err)
 			return p
 		}(), func() any {
-			e, err := a.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
+			e, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 			require.NoError(t, err)
 			return e
 		}()} {

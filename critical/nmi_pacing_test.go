@@ -114,7 +114,7 @@ func TestNMIPacing(t *testing.T) {
 		catchUpsSettled(t, fleet)
 		require.EqualValues(t, 2, pspFreshness(t, a.alpha, "nmi").CatchUp.Renewed, "the gap hid two renewals")
 		for i, id := range b.subs {
-			sub, err := a.alpha.GetSubscription(t.Context(), id)
+			sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
 			require.NoError(t, err)
 			require.True(t, sub.CurrentPeriodEndsAt.Equal(b.dues[i].Add(720*time.Hour)))
 		}
@@ -167,7 +167,7 @@ func TestNMIPacing(t *testing.T) {
 		_, declined, err := intents.LoadRecurringDecline(row)
 		require.NoError(t, err)
 		require.False(t, declined, "never a decline")
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 		require.Nil(t, current.Dunning, "a rate limit opens no dunning")
@@ -177,7 +177,7 @@ func TestNMIPacing(t *testing.T) {
 		// account's backoff ends.
 		executeEngineRenewal(t, a, sub)
 		require.Eventually(t, func() bool {
-			s, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the second sale renews the subscription")
 		p.money(t, 2, 2000)
@@ -185,10 +185,10 @@ func TestNMIPacing(t *testing.T) {
 		require.Equal(t, "direct", limited.API)
 		require.GreaterOrEqual(t, next.At.Sub(limited.At), time.Second, "no request reaches the account before its backoff ends")
 
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.NotEmpty(t, renewals.Items)
-		cycle, err := a.alpha.GetRenewal(t.Context(), renewals.Items[0].ID)
+		cycle, err := invoke[*billing.Renewal](t.Context(), a.alpha, "GetRenewal", renewals.Items[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, "approved", cycle.FirstOutcome, "the rate-limited send is no attempt")
 		require.Len(t, cycle.Attempts, 1)
@@ -210,7 +210,7 @@ func TestNMIPacing(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusFailedRetryable, row.Status, "the read sent nothing: it is retried")
 		require.Empty(t, intents.EvidenceString(row, "submitted_at"), "no sale was fenced")
-		findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.submission.unresolved"})
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
 		require.NoError(t, err)
 		require.Empty(t, findings.Items, "no sale was sent, so no charge is in doubt")
 		p.money(t, 1, 1000)
@@ -224,11 +224,11 @@ func TestNMIPacing(t *testing.T) {
 			return err
 		}))
 		require.Eventually(t, func() bool {
-			s, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
 		p.money(t, 2, 2000)
-		findings, err = a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.submission.unresolved"})
+		findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
 		require.NoError(t, err)
 		require.Empty(t, findings.Items)
 	})

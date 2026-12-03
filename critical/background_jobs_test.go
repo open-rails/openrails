@@ -183,7 +183,7 @@ func TestBackgroundJobs(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		lots := map[*openrails.Client]billing.CreditGrantID{}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
-			grants, err := client.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
+			grants, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
 			require.NoError(t, err)
 			lots[client] = grants[0].ID
 		}
@@ -191,15 +191,15 @@ func TestBackgroundJobs(t *testing.T) {
 		w.clock.Advance(time.Hour)
 		fleet := startFleet(t, w)
 		runRegisteredFails(t, fleet, "openrails.billing_pass")
-		beta, err := w.beta.GetCreditGrant(t.Context(), lots[w.beta])
+		beta, err := invoke[*billing.CreditGrant](t.Context(), w.beta, "GetCreditGrant", lots[w.beta])
 		require.NoError(t, err)
 		require.EqualValues(t, 1000, beta.ExpiredAmount, "the other merchant's pass finishes")
-		alpha, err := w.alpha.GetCreditGrant(t.Context(), lots[w.alpha])
+		alpha, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lots[w.alpha])
 		require.NoError(t, err)
 		require.Zero(t, alpha.ExpiredAmount)
 		restore()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		alpha, err = w.alpha.GetCreditGrant(t.Context(), lots[w.alpha])
+		alpha, err = invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lots[w.alpha])
 		require.NoError(t, err)
 		require.EqualValues(t, 1000, alpha.ExpiredAmount)
 	})
@@ -253,15 +253,15 @@ func TestBackgroundJobs(t *testing.T) {
 
 		w.clock.Advance(91 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
+		_, err = a.alphaRemote.Checkouts().Get(t.Context(), unpaid.ID)
 		require.NoError(t, err, "the invoice expiry deletes nothing")
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
+		_, err = a.alphaRemote.Checkouts().Get(t.Context(), unpaid.ID)
 		require.NoError(t, err, "an unpaid closed invoice is kept 397 days")
 		require.Zero(t, streamCount(), "a stream 61 days past its last sync is deleted")
 		w.clock.Advance(307 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		_, err = a.alphaRemote.GetCheckoutSession(t.Context(), unpaid.ID)
+		_, err = a.alphaRemote.Checkouts().Get(t.Context(), unpaid.ID)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {
@@ -298,7 +298,7 @@ func TestBackgroundJobs(t *testing.T) {
 		_, sub := s.subscribe(t)
 		due := *sub.CurrentPeriodEndsAt
 		missed := func() int {
-			renewals, err := s.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID, FirstOutcome: []string{"missed"}})
+			renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), s.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID, FirstOutcome: []string{"missed"}})
 			require.NoError(t, err)
 			return len(renewals.Items)
 		}
@@ -344,7 +344,7 @@ func TestBackgroundJobs(t *testing.T) {
 		a.clock.Advance(time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool {
-			findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.rebill.missed"})
+			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.rebill.missed"})
 			return err == nil && len(findings.Items) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the hourly retry reads NMI and records the missed cycle")
 		require.Equal(t, "provider_stalled", renewalMiss(t, a, sub.ID))
@@ -356,13 +356,13 @@ func TestBackgroundJobs(t *testing.T) {
 		// A bound producer that is never started: the pull job is queued, not run.
 		fleet := hostFleet(t, a.world)
 		restore := storageFault(t, a.world, a.world.schema+"_river", "river_job", "NEW.kind = 'openrails.import'")
-		_, err := a.alpha.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
+		_, err := invoke[*billing.PSPImport](t.Context(), a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		require.Error(t, err)
-		imports, err := a.alpha.ListPSPImports(t.Context(), billing.PSPImportListParams{})
+		imports, err := invoke[*billing.ListPage[billing.PSPImport]](t.Context(), a.alpha, "ListPSPImports", billing.PSPImportListParams{})
 		require.NoError(t, err)
 		require.Empty(t, imports.Items, "an import whose job was not queued is not kept")
 		restore()
-		created, err := a.alpha.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
+		created, err := invoke[*billing.PSPImport](t.Context(), a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
 		require.NoError(t, err)
 		require.Equal(t, billing.PSPImportPulling, created.Status)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.import"))
@@ -398,15 +398,15 @@ func declareCCBillAccount(w *world, accnum, dataLink string) {
 // awaits CCBill's read.
 func importCCBillAttribution(t *testing.T, w *world) billing.CustomerID {
 	t.Helper()
-	product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
+	product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-member", DisplayName: "CCBill member", Entitlements: []string{"ccbill:member"}})
 	require.NoError(t, err)
-	price, err := w.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-monthly", PSP: "ccbill", FlexID: "critical-flex",
+	price, err := invoke[*billing.Price](t.Context(), w.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: product.ID, Key: "ccbill-monthly", PSP: "ccbill", FlexID: "critical-flex",
 		Currency: "USD", UnitAmount: ptr(int64(10_000_000)), BillingIntervalHours: ptr(720)})
 	require.NoError(t, err)
 	customer := billing.CustomerID(uuid.New())
 	book := billing.DeclaredBilling{AsOf: w.clock.Now(), DefaultPSP: billing.PSPRef{Key: "ccbill"}, Customers: []billing.DeclaredCustomer{{Customer: customer}},
 		Subscriptions: []billing.DeclaredSubscription{{SourceID: "ccbill-member", Customer: customer, Price: price.ID, Rail: "ccbill", RailSubscriptionID: "0112233445"}}}
-	result, err := w.alpha.ImportBilling(t.Context(), book)
+	result, err := w.alpha.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, result.Blocked, "%+v", result.Reasons)
 	return customer
@@ -491,7 +491,7 @@ func refreshAttempt(t *testing.T, fleet *river.Client[pgx.Tx], merchant uuid.UUI
 
 func ccbillPayments(t *testing.T, w *world, customer billing.CustomerID) map[string]int64 {
 	t.Helper()
-	payments, err := w.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), w.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 	require.NoError(t, err)
 	out := map[string]int64{}
 	for _, payment := range payments.Items {

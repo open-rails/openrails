@@ -85,11 +85,11 @@ func TestPSPImportHistory(t *testing.T) {
 		iw.start(t)
 
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "Basic", Entitlements: []string{"member:basic"}})
 		require.NoError(t, err)
 		prices := map[string]*billing.Price{}
 		for _, stripePrice := range []string{"price_basic", "price_plus"} {
-			prices[stripePrice], err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-" + stripePrice, PSP: "stripe", PriceID: stripePrice})
+			prices[stripePrice], err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "basic", Key: "stripe-" + stripePrice, PSP: "stripe", PriceID: stripePrice})
 			require.NoError(t, err)
 		}
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
@@ -108,7 +108,7 @@ func TestPSPImportHistory(t *testing.T) {
 		ended(t, c, time.Time{}, time.Time{}, "expired")
 
 		for _, who := range []billing.CustomerID{customerOf(iw.alice), customerOf(iw.bob), customerOf(carol)} {
-			payments, err := iw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: who})
+			payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), iw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: who})
 			require.NoError(t, err)
 			require.Empty(t, payments.Items, "an import lands no charge")
 		}
@@ -155,9 +155,9 @@ func TestPSPImportHistory(t *testing.T) {
 		// Members who left are read only as far back as the history.
 		since := t0.Add(-time.Hour)
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "premium", DisplayName: "Premium", Entitlements: []string{"member:premium"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "premium", DisplayName: "Premium", Entitlements: []string{"member:premium"}})
 		require.NoError(t, err)
-		premium, err := iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "premium", Key: "ccbill-23", PSP: "ccbill",
+		premium, err := invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "premium", Key: "ccbill-23", PSP: "ccbill",
 			FlexID: "681cb38f-afb9-4665-931f-2b896072178a", RecurringBillingOptionID: "0000000023", UnitAmount: ptr(int64(23_000_000)), Currency: "USD", BillingIntervalHours: ptr(720)})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
@@ -176,7 +176,7 @@ func TestPSPImportHistory(t *testing.T) {
 		require.Equal(t, premium.ID, *f.PriceID, "priced by the terms he signed up for")
 		for _, who := range []billing.CustomerID{customerOf(dana), customerOf(erin), customerOf(frank)} {
 			require.False(t, iw.entitled(t, who, "member:premium"))
-			payments, err := iw.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: who})
+			payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), iw.alpha, "ListPayments", billing.PaymentListParams{CustomerID: who})
 			require.NoError(t, err)
 			require.Empty(t, payments.Items, "an import lands no rebill")
 		}
@@ -213,9 +213,9 @@ func TestPSPImportHistory(t *testing.T) {
 		iw.start(t)
 
 		imp := iw.pull(t, billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "nmi"}})
-		_, err := iw.api.CreateProduct(t.Context(), billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
+		_, err := invoke[*billing.Product](t.Context(), iw.api, "CreateProduct", billing.CreateProductParams{Key: "gold", DisplayName: "Gold", Entitlements: []string{"member:gold"}})
 		require.NoError(t, err)
-		_, err = iw.api.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductKey: "gold", Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
+		_, err = invoke[*billing.Price](t.Context(), iw.api, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductKey: "gold", Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		require.NoError(t, iw.link(t, imp.ID, billing.LinkPSPImportParams{}))
 		requireLanded(t, iw.apply(t, imp.ID)[schedule])

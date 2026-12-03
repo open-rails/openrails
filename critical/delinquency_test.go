@@ -28,7 +28,7 @@ func transitionOf(t *testing.T, e billing.Event) (from, to string) {
 // eventsOf are the merchant's events of kind, in the order recorded.
 func eventsOf(t *testing.T, client *openrails.Client, kind string) []billing.Event {
 	t.Helper()
-	page, err := client.ListEvents(t.Context(), billing.EventListParams{Types: []string{kind}, Limit: 100})
+	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{kind}, Limit: 100})
 	require.NoError(t, err)
 	return page.Events
 }
@@ -36,7 +36,7 @@ func eventsOf(t *testing.T, client *openrails.Client, kind string) []billing.Eve
 // usageInvoicesOf are the customer's usage invoices, by due date.
 func usageInvoicesOf(t *testing.T, a *authorityWorld, customer billing.CustomerID) []billing.Invoice {
 	t.Helper()
-	rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	for _, o := range rows.Items {
 		require.NotNil(t, o.Usage)
@@ -119,11 +119,11 @@ func TestDelinquency(t *testing.T) {
 				var err error
 				switch disposition {
 				case "paid":
-					_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-in-grace"})
+					_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-in-grace"})
 				case "waived":
-					_, err = a.alpha.WaiveInvoiceBalance(t.Context(), invoice.ID)
+					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 				case "uncollectible":
-					_, err = a.alpha.MarkInvoiceUncollectible(t.Context(), invoice.ID)
+					_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
 				}
 				require.NoError(t, err)
 				told := func() (grace, cleared []billing.Event) {
@@ -194,7 +194,7 @@ func TestDelinquency(t *testing.T) {
 		require.Equal(t, []string{"grace", "delinquent"}, []string{from, to})
 
 		// Paying the second leaves the first below the floor: grace again.
-		_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: second.ID, Amount: 30_000_000, TransactionID: "second-paid"})
+		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: second.ID, Amount: 30_000_000, TransactionID: "second-paid"})
 		require.NoError(t, err)
 		grace = eventsOf(t, a.alpha, "delinquency.grace")
 		require.Len(t, grace, 2)
@@ -203,7 +203,7 @@ func TestDelinquency(t *testing.T) {
 		require.False(t, usageInvoicesOf(t, a, customer)[0].Usage.Delinquent)
 		require.Nil(t, delinquencyRefusal(t, a, customer))
 
-		_, err = a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: first.ID, Amount: 10_000_000, TransactionID: "first-paid"})
+		_, err = invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: first.ID, Amount: 10_000_000, TransactionID: "first-paid"})
 		require.NoError(t, err)
 		cleared := eventsOf(t, a.alpha, "delinquency.cleared")
 		require.Len(t, cleared, 1)

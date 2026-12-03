@@ -262,16 +262,16 @@ products:
       monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
 `))
 		require.NoError(t, err)
-		receipt, err := iw.alpha.ApplyCatalog(t.Context(), document)
+		receipt, err := iw.alpha.Catalog().Apply(t.Context(), document)
 		require.NoError(t, err)
 		require.Empty(t, receipt.Conflicts)
 		require.Empty(t, receipt.Warnings)
-		products, err := iw.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"bronze"}})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), iw.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"bronze"}})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
-		_, err = iw.alpha.UpdateProduct(t.Context(), products.Items[0].ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
+		_, err = invoke[*billing.Product](t.Context(), iw.alpha, "UpdateProduct", products.Items[0].ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
 		require.NoError(t, err)
-		prices, err := iw.alpha.ListPrices(t.Context(), billing.PriceListParams{ProductKey: "gold", Key: "monthly"})
+		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), iw.alpha, "ListPrices", billing.PriceListParams{ProductKey: "gold", Key: "monthly"})
 		require.NoError(t, err)
 		require.Len(t, prices.Items, 1)
 
@@ -296,11 +296,11 @@ products:
 		iw.nmi.AddScheduleSale(legacy, start)
 		products := map[string]billing.ProductID{}
 		for key, name := range map[string]string{"gold": "Gold", "silver": "Silver"} {
-			product, err := iw.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: name, Entitlements: []string{"member:" + key}})
+			product, err := invoke[*billing.Product](t.Context(), iw.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: name, Entitlements: []string{"member:" + key}})
 			require.NoError(t, err)
 			products[key] = product.ID
 		}
-		gold, err := iw.alpha.CreateProviderPrice(t.Context(), billing.CreateProviderPriceParams{ProductID: products["gold"], Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
+		gold, err := invoke[*billing.Price](t.Context(), iw.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: products["gold"], Key: "nmi-gold", PSP: "nmi", PlanID: "gold"})
 		require.NoError(t, err)
 		iw.noImports(t)
 
@@ -309,13 +309,13 @@ products:
 			map[string]consoleAction{"start": consoleStart(t, iw)},
 			"console-pull-link-map-apply-lands-once")
 		require.Equal(t, 1, counts["POST /v1/merchant/psp-imports"], "the console's Pull creates the import")
-		created, err := iw.alpha.ListPSPImports(t.Context(), billing.PSPImportListParams{})
+		created, err := invoke[*billing.ListPage[billing.PSPImport]](t.Context(), iw.alpha, "ListPSPImports", billing.PSPImportListParams{})
 		require.NoError(t, err)
 		require.Len(t, created.Items, 1)
 		imp := created.Items[0]
 
 		var silver *billing.Price
-		prices, err := iw.alpha.ListPrices(t.Context(), billing.PriceListParams{})
+		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), iw.alpha, "ListPrices", billing.PriceListParams{})
 		require.NoError(t, err)
 		for i, p := range prices.Items {
 			if p.Key == "nmi-silver" {
@@ -327,7 +327,7 @@ products:
 		require.Equal(t, products["silver"], silver.ProductID)
 		require.EqualValues(t, 10_000_000, silver.UnitAmount)
 		require.Equal(t, catalog.Currency("USD"), silver.Currency)
-		all, err := iw.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{})
+		all, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), iw.alpha, "ListSubscriptions", billing.SubscriptionListParams{})
 		require.NoError(t, err)
 		require.Len(t, all.Items, 3, "Apply and Apply again land each subscription once")
 		for _, want := range []struct {
@@ -359,7 +359,7 @@ products:
 		require.Equal(t, 1, counts["POST /v1/merchant/psp-imports/"+imp.ID.String()+"/link"], "the manual link")
 		require.Equal(t, 1, counts["POST /v1/catalog/provider-prices"])
 		require.Equal(t, 1, counts["GET /v1/catalog/prices/"+gold.ID.String()+"/verification"], "Verify reads the price's verification")
-		verified, err := iw.alpha.VerifyPrice(t.Context(), gold.ID)
+		verified, err := invoke[*billing.Price](t.Context(), iw.alpha, "VerifyPrice", gold.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SyncStatusInSync, verified.Provider.SyncStatus)
 	})
@@ -387,7 +387,7 @@ products:
 		subs := tw.subscriptions(t, customerOf(tw.alice))
 		require.Len(t, subs, 1)
 		require.Equal(t, sub, *subs[0].RailSubscriptionID)
-		price, err := tw.alpha.GetPrice(t.Context(), *subs[0].PriceID)
+		price, err := invoke[*billing.Price](t.Context(), tw.alpha, "GetPrice", *subs[0].PriceID)
 		require.NoError(t, err)
 		require.Equal(t, product, price.ProductID)
 		require.True(t, price.Archived)
@@ -405,11 +405,11 @@ products:
 		// Staff lists name each row's customer; with the directory down they
 		// still list, by customer id.
 		contacts := func() []*billing.CustomerContact {
-			subs, err := a.alphaRemote.ListSubscriptions(t.Context(), billing.SubscriptionListParams{})
+			subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alphaRemote, "ListSubscriptions", billing.SubscriptionListParams{})
 			require.NoError(t, err)
-			invoices, err := a.alphaRemote.ListInvoices(t.Context(), billing.InvoiceListParams{})
+			invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alphaRemote, "ListInvoices", billing.InvoiceListParams{})
 			require.NoError(t, err)
-			payments, err := a.alphaRemote.ListPayments(t.Context(), billing.PaymentListParams{})
+			payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alphaRemote, "ListPayments", billing.PaymentListParams{})
 			require.NoError(t, err)
 			require.Len(t, subs.Items, 1)
 			require.Len(t, invoices.Items, 1)
@@ -438,10 +438,10 @@ products:
 		a.clock.Advance(time.Hour)
 		grants := destructiveAccesses(t, a, 6, "console-hold-access")
 		for _, grant := range grants[:5] {
-			require.NoError(t, a.alphaRemote.RevokeProductAccess(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+			require.NoError(t, a.alphaRemote.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
 		}
-		require.Error(t, a.alphaRemote.RevokeProductAccess(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke trips the merchant's breaker")
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		require.Error(t, a.alphaRemote.Access().Revoke(t.Context(), grants[5].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}), "the sixth revoke trips the merchant's breaker")
+		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		// An open finding with a long recommendation, as an undeclared PSP
@@ -463,12 +463,12 @@ products:
 		require.NotZero(t, counts["GET /v1/admin/subscriptions/"+sub.ID.String()+"/change/options"])
 		require.Equal(t, 1, counts["POST /v1/admin/subscriptions/"+sub.ID.String()+"/cancel"])
 		require.Equal(t, 1, counts["POST /v1/merchant/destructive-holds/"+holds.Items[0].ID.String()+"/clear"])
-		ended, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status)
 		require.NotNil(t, ended.EndedAt)
 		require.False(t, ended.EndedAt.After(a.clock.Now()), "End access now ended it")
-		cleared, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{holds.Items[0].ID}})
+		cleared, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{holds.Items[0].ID}})
 		require.NoError(t, err)
 		require.NotNil(t, cleared.Items[0].ClearedAt)
 	})
@@ -491,7 +491,9 @@ products:
 		a, _ := newPSPWorld(t)
 		staff := consoleStaff(t, a, "console-setup", billing.MerchantMetricsRead, billing.MerchantConfigRead, billing.MerchantConfigManage)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}},
-			map[string]consoleAction{"arm": func(ctx context.Context) (any, error) { return a.alphaRemote.CreatePSP(ctx, pspInput()) }},
+			map[string]consoleAction{"arm": func(ctx context.Context) (any, error) {
+				return invoke[*billing.PSP](ctx, a.alphaRemote, "CreatePSP", pspInput())
+			}},
 			"console-overview-asks-for-a-payment-provider-until-one-is-armed")
 		require.NotZero(t, counts["GET /v1/merchant/psps"], "the overview reads the PSPs")
 		status, raw := a.request(t, http.MethodGet, "/v1/merchant/psps", staff, nil)
@@ -506,7 +508,7 @@ products:
 
 	t.Run("OR-J38-S53/console-names-customers-by-username-then-email", func(t *testing.T) {
 		a, _, sub := purchasedMembershipWith(t, 24)
-		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		alice, err := a.alpha.Customers().Get(t.Context(), sub.CustomerID)
 		require.NoError(t, err)
 		require.NotNil(t, alice.Contact)
 		// Two customers no directory holds, named by the merchant's own copy:
@@ -514,7 +516,7 @@ products:
 		tag := uuid.NewString()[:8]
 		carol, dave := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		for _, id := range []billing.CustomerID{carol, dave} {
-			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
@@ -530,7 +532,7 @@ products:
 
 	t.Run("OR-J38-S54/console-customers-are-a-customer-book", func(t *testing.T) {
 		a, _, sub := purchasedMembershipWith(t, 24)
-		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		alice, err := a.alpha.Customers().Get(t.Context(), sub.CustomerID)
 		require.NoError(t, err)
 		require.NotNil(t, alice.Contact)
 		// Carol and thirty more customers hold credit, not access: no member.
@@ -540,7 +542,7 @@ products:
 		for i := range 30 {
 			grants = append(grants, billing.CreateCreditGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 100, Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
 		}
-		_, err = a.alpha.CreateCreditGrants(t.Context(), grants)
+		_, err = a.alpha.Customers().Credit(t.Context(), grants)
 		require.NoError(t, err)
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
 		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers?members=true", a.alphaKey.Secret, nil)
@@ -549,7 +551,7 @@ products:
 		require.NoError(t, json.Unmarshal(raw, &members))
 		require.Len(t, members.Items, 1, "only the customer holding access now")
 		require.Equal(t, sub.CustomerID, members.Items[0].ID)
-		byPrefix, err := a.alphaRemote.ListCustomers(t.Context(), billing.CustomerListParams{Search: carol.String()[:8]})
+		byPrefix, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), a.alphaRemote, "ListCustomers", billing.CustomerListParams{Search: carol.String()[:8]})
 		require.NoError(t, err)
 		require.NotEmpty(t, byPrefix.Items)
 		require.Equal(t, carol, byPrefix.Items[0].ID, "the customer whose id begins with it first")
@@ -650,7 +652,7 @@ products:
 
 	t.Run("OR-J38-S125/console-refund-retried-after-a-lost-answer-refunds-once", func(t *testing.T) {
 		a, provider, sub := purchasedMembershipWith(t, 24)
-		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
 		id := paid.Items[0].ID
@@ -671,7 +673,7 @@ products:
 		// Each lost answer's retry refunded nothing again, after a reload or an
 		// edit; the declined refunds moved nothing and each retry was a refund
 		// of its own.
-		payment, err := a.alpha.GetPayment(t.Context(), id)
+		payment, err := a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
 		require.EqualValues(t, 9_000_000, payment.AmountRefunded)
 		statuses := map[billing.PaymentStatus][]int64{}
@@ -706,7 +708,7 @@ products:
 
 	t.Run("OR-J38-S129/console-refund-still-processing-keeps-its-key", func(t *testing.T) {
 		a, provider, sub := purchasedMembershipWith(t, 24)
-		paid, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, paid.Items, 1)
 		id := paid.Items[0].ID
@@ -725,7 +727,7 @@ products:
 			"console-refund-still-processing-keeps-its-key")
 		require.Equal(t, 3, counts["POST /v1/admin/payments/"+id.String()+"/refunds"])
 		// The first try, once free, refunded; nothing else did.
-		payment, err := a.alpha.GetPayment(t.Context(), id)
+		payment, err := a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
 		require.EqualValues(t, 1_000_000, payment.AmountRefunded)
 		require.Len(t, payment.Refunds, 1)
@@ -761,7 +763,7 @@ products:
 		reused := reusedRefundKey(t, a, id, "s129-abandoned", "1000000")
 		require.Equal(t, billing.RefundKeyNoEffect, reused.State)
 		require.Nil(t, reused.RefundID)
-		payment, err = a.alpha.GetPayment(t.Context(), id)
+		payment, err = a.alpha.Payments().Get(t.Context(), id)
 		require.NoError(t, err)
 		require.EqualValues(t, 1_000_000, payment.AmountRefunded, "the abandoned try refunded nothing")
 	})
@@ -776,7 +778,7 @@ products:
 		quietFleet(t, a.world)
 		users := []billing.CustomerID{keptCustomer(t, a, "first-erased"), keptCustomer(t, a, "second-erased")}
 		for _, id := range users {
-			require.NoError(t, a.alphaRemote.EraseCustomer(t.Context(), id))
+			require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), id))
 		}
 		state := func(target billing.CustomerID) string {
 			t.Helper()
@@ -786,7 +788,7 @@ products:
 			return state
 		}
 		require.Equal(t, "reserved", state(users[1]), "the second erasure waits")
-		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
+		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
 		hold := holds.Items[0]
@@ -801,7 +803,7 @@ products:
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": config, "support": support}}, nil,
 			"console-erasure-hold-says-what-clearing-it-erases-and-who-may")
 		require.Equal(t, 2, counts["POST /v1/merchant/destructive-holds/"+hold.ID.String()+"/clear"], "refused, then cleared")
-		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
+		stored, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
 		require.NoError(t, err)
 		require.NotNil(t, stored.Items[0].ClearedAt)
 		require.Eventually(t, func() bool { return state(users[1]) == "succeeded" }, 30*time.Second, 100*time.Millisecond,
@@ -840,7 +842,7 @@ products:
 
 	t.Run("OR-J38-S55/console-subscriptions-name-product-amount-and-state", func(t *testing.T) {
 		c := newClaimWorld(t)
-		price, err := c.a.alpha.GetPrice(t.Context(), c.price)
+		price, err := invoke[*billing.Price](t.Context(), c.a.alpha, "GetPrice", c.price)
 		require.NoError(t, err)
 		start := c.now.Add(-20 * claimDay)
 		// A member whose source kept the product, not the price, and one who
@@ -942,9 +944,9 @@ products:
 		require.NotNil(t, paid)
 		found := attempts("transaction_id=" + paid["transaction_id"].(string))
 		require.Len(t, found, 1, "a transaction id finds its charge")
-		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		alice, err := a.alpha.Customers().Get(t.Context(), sub.CustomerID)
 		require.NoError(t, err)
-		bob, err := a.alpha.GetCustomer(t.Context(), billing.CustomerID(uuid.MustParse(a.bob.ID)))
+		bob, err := a.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(a.bob.ID)))
 		require.NoError(t, err)
 		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
@@ -955,7 +957,7 @@ products:
 
 	t.Run("OR-J38-S57/console-invoices-name-their-origin-and-find-a-customer", func(t *testing.T) {
 		a, _, sub := purchasedMembershipWith(t, 24)
-		alice, err := a.alpha.GetCustomer(t.Context(), sub.CustomerID)
+		alice, err := a.alpha.Customers().Get(t.Context(), sub.CustomerID)
 		require.NoError(t, err)
 		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
@@ -974,7 +976,7 @@ products:
 		counts := consoleBrowser(t, s.a, map[string]any{"tokens": map[string]string{"staff": staff}, "customer": s.alice.String()}, nil,
 			"console-customer-page-shows-spending-limits-where-credit-is-sold")
 		require.NotZero(t, counts["PATCH /v1/admin/customers/"+s.alice.String()], "the limit is set from her page")
-		customer, err := s.a.alpha.GetCustomer(t.Context(), s.alice)
+		customer, err := s.a.alpha.Customers().Get(t.Context(), s.alice)
 		require.NoError(t, err)
 		require.Contains(t, customer.Settings.CreditLimits, billing.CreditLimit{Currency: "USD", Amount: 25_000_000})
 	})
@@ -999,11 +1001,11 @@ products:
 			"console-pending-actions-decides-every-proposal")
 		require.GreaterOrEqual(t, counts["GET /v1/merchant/pending-actions/proposals"], 2, "the inbox pages its proposals on the server")
 		require.NotZero(t, counts["POST /v1/merchant/pending-actions/deny"], "the inbox decides through the pending actions")
-		denied, err := a.alpha.GetFinding(t.Context(), ends)
+		denied, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", ends)
 		require.NoError(t, err)
 		require.NotNil(t, denied.Resolution)
 		require.Equal(t, "dismissed", *denied.Resolution)
-		open, err := a.alpha.ListProposals(t.Context(), billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
+		open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListProposals", billing.ProposalListParams{PageRequest: billing.PageRequest{Limit: 100}})
 		require.NoError(t, err)
 		require.Len(t, open.Items, 30, "only the denied change closed")
 	})
@@ -1034,7 +1036,7 @@ products:
 
 		require.Empty(t, writes(counts), "reading every page writes nothing")
 		require.Empty(t, iw.records(t, stripeImport.ID), "a refused pull stages nothing")
-		prices, err := iw.alpha.ListPrices(t.Context(), billing.PriceListParams{})
+		prices, err := invoke[*billing.ListPage[billing.Price]](t.Context(), iw.alpha, "ListPrices", billing.PriceListParams{})
 		require.NoError(t, err)
 		require.Empty(t, prices.Items)
 		require.Empty(t, iw.subscriptions(t, customerOf(iw.alice)))

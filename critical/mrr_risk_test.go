@@ -33,7 +33,7 @@ const weeklyTenMRR = 43_333_333
 // mrrRiskOf is the subscription's risk as the merchant routes serve it.
 func mrrRiskOf(t *testing.T, client *openrails.Client, id billing.SubscriptionID) *billing.MRRRisk {
 	t.Helper()
-	sub, err := client.GetSubscription(t.Context(), id)
+	sub, err := client.Subscriptions().Get(t.Context(), id)
 	require.NoError(t, err)
 	return sub.MRRRisk
 }
@@ -182,7 +182,7 @@ func pastDueStripeMember(t *testing.T) (*trailWorld, billing.SubscriptionID, str
 	require.Len(t, held, 1)
 	tw.send(t, "invoice.payment_failed", tw.stripe.RenewSubscription(remote, false))
 	completedOnce(t, tw.fleet, kindConverge)
-	due, err := tw.alpha.GetSubscription(t.Context(), held[0].ID)
+	due, err := tw.alpha.Subscriptions().Get(t.Context(), held[0].ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionPastDue, due.Status)
 	require.NotNil(t, due.MRRRisk)
@@ -223,12 +223,12 @@ func TestMRRRisk(t *testing.T) {
 		require.NotNil(t, risk, "a declined renewal puts the subscription's MRR at risk")
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskPastDue}, risk.Reasons)
 		require.Equal(t, billing.MRRRiskPastDue, risk.EntryReason)
-		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		listed, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{AtRisk: true})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		require.Equal(t, sub.ID, listed.Items[0].ID)
 		require.NotNil(t, listed.Items[0].MRRRisk)
-		none, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{RiskReason: billing.MRRRiskNeedsPaymentMethod})
+		none, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{RiskReason: billing.MRRRiskNeedsPaymentMethod})
 		require.NoError(t, err)
 		require.Empty(t, none.Items)
 		now := riskWindow(began, a.clock.Now().Add(time.Second))
@@ -245,7 +245,7 @@ func TestMRRRisk(t *testing.T) {
 		require.Equal(t, []string{"past_due recovered [past_due]"}, riskCases(t, a.world, a.alpha, sub.ID))
 
 		// The next renewal declines through its last retry: the case churns.
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		p.core.SetDecline("4242", "insufficient_funds")
 		a.clock.Advance(current.CurrentPeriodEndsAt.Sub(a.clock.Now()))
@@ -277,7 +277,7 @@ func TestMRRRisk(t *testing.T) {
 		risk := mrrRiskOf(t, a.alpha, sub.ID)
 		require.NotNil(t, risk)
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskNeedsPaymentMethod}, risk.Reasons)
-		waiting, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{RiskReason: billing.MRRRiskNeedsPaymentMethod})
+		waiting, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{RiskReason: billing.MRRRiskNeedsPaymentMethod})
 		require.NoError(t, err)
 		require.Len(t, waiting.Items, 1)
 
@@ -321,7 +321,7 @@ func TestMRRRisk(t *testing.T) {
 		require.NotNil(t, risk)
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskCardExpiring}, risk.Reasons)
 		require.Equal(t, billing.MRRRiskCardExpiring, risk.EntryReason)
-		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{RiskReason: billing.MRRRiskCardExpiring})
+		listed, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{RiskReason: billing.MRRRiskCardExpiring})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		now := riskWindow(began, a.clock.Now().Add(time.Second))
@@ -349,7 +349,7 @@ func TestMRRRisk(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionUnverified && current.UnverifiedReason != nil && *current.UnverifiedReason == billing.UnverifiedUnconfirmed
 		}, 20*time.Second, 20*time.Millisecond, "a read that cannot tell leaves it unconfirmed")
 		risk := mrrRiskOf(t, a.alpha, sub.ID)
@@ -360,7 +360,7 @@ func TestMRRRisk(t *testing.T) {
 		a.clock.Advance(time.Hour + time.Minute)
 		require.Eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the read's renewal verifies it")
 		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID))
@@ -392,7 +392,7 @@ func TestMRRRisk(t *testing.T) {
 		require.NotEmpty(t, atRiskMRR(t, a.alpha, at, "risk_reason"))
 		require.Empty(t, riskCases(t, a.world, a.alpha, sub.ID), "delinquent keeps no case")
 
-		_, err := a.alpha.RecordExternalPayment(t.Context(), billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-cleared"})
+		_, err := invoke[*billing.Payment](t.Context(), a.alpha, "RecordExternalPayment", billing.RecordExternalPaymentParams{InvoiceID: invoice.ID, Amount: 30_000_000, TransactionID: "bank-cleared"})
 		require.NoError(t, err)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.False(t, usageInvoiceOf(t, a, customer).Usage.Delinquent)
@@ -540,7 +540,7 @@ func TestMRRRisk(t *testing.T) {
 
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
-		_, err := client.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		risk := mrrRiskOf(t, client, sub.ID)
 		require.NotNil(t, risk, "the restore carries the open case")
@@ -608,7 +608,7 @@ func TestMRRRisk(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 		a.clock.Advance(time.Hour)
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 		require.Equal(t, due, *current.CurrentPeriodEndsAt)
@@ -617,7 +617,7 @@ func TestMRRRisk(t *testing.T) {
 		require.NotNil(t, risk)
 		require.Equal(t, []billing.MRRRiskReason{billing.MRRRiskUnverified}, risk.Reasons)
 		require.Equal(t, due, risk.Since, "at risk since the renewal was due")
-		listed, err := a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		listed, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{AtRisk: true})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		require.Equal(t, sub.ID, listed.Items[0].ID)
@@ -633,7 +633,7 @@ func TestMRRRisk(t *testing.T) {
 			a.alpha.MerchantID().UUID(), row.ID, due.Add(-7*24*time.Hour))
 		require.NoError(t, err)
 		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID), "a stale renewal does not put the current period at risk")
-		listed, err = a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		listed, err = invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{AtRisk: true})
 		require.NoError(t, err)
 		require.Empty(t, listed.Items)
 		_, err = a.pool.Exec(t.Context(), "UPDATE "+intentsTable+" SET payload = $3 WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), row.ID, original)
@@ -649,12 +649,12 @@ func TestMRRRisk(t *testing.T) {
 			return err
 		}))
 		require.Equal(t, intents.StatusSucceeded, row.Status)
-		current, err = a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status)
 		require.Equal(t, due, *current.CurrentPeriodStartsAt)
 		require.Nil(t, mrrRiskOf(t, a.alpha, sub.ID))
-		listed, err = a.alpha.ListSubscriptions(t.Context(), billing.SubscriptionListParams{AtRisk: true})
+		listed, err = invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{AtRisk: true})
 		require.NoError(t, err)
 		require.Empty(t, listed.Items)
 		a.clock.Advance(time.Second)
@@ -666,7 +666,7 @@ func TestMRRRisk(t *testing.T) {
 // usageInvoiceOf is the customer's one usage invoice.
 func usageInvoiceOf(t *testing.T, a *authorityWorld, customer billing.CustomerID) billing.Invoice {
 	t.Helper()
-	rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+	rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 	require.NoError(t, err)
 	var usage []billing.Invoice
 	for _, invoice := range rows.Items {

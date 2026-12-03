@@ -122,7 +122,7 @@ func TestPSPReadQueue(t *testing.T) {
 		reads, failed := verificationRead(t, a, b.subs[0])
 		require.Equal(t, 2, reads, "the catch-up's read is recorded on the row")
 		require.Contains(t, failed, "ZZZ")
-		held, err := a.alpha.GetSubscription(t.Context(), b.subs[0])
+		held, err := a.alpha.Subscriptions().Get(t.Context(), b.subs[0])
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionUnverified, held.Status, "no evidence, no action: it keeps its access")
 		for i := 1; i < 3; i++ {
@@ -214,7 +214,7 @@ func TestPSPReadRows(t *testing.T) {
 		require.NoError(t, c.p.persist(t.Context()))
 		advanceTo(c.a.world, m.end.Add(25*time.Hour))
 		refuseScheduleReads(c.p.core)
-		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool {
 			return c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{requested}' AND attempts = 1 AND due_at > $3", id, c.a.clock.Now()) == 1
@@ -285,7 +285,7 @@ func threeReasons(t *testing.T, c *claimWorld, m claimed) billing.Subscription {
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
 	sub := onlySubscription(t, c.a.alpha, m.customer)
 	require.Equal(t, billing.SubscriptionUnverified, sub.Status)
-	_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: pspIDOf(t, c.a.alpha, "nmi"), Subscriptions: []billing.SubscriptionID{sub.ID}})
+	_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: pspIDOf(t, c.a.alpha, "nmi"), Subscriptions: []billing.SubscriptionID{sub.ID}})
 	require.NoError(t, err)
 	return sub
 }
@@ -319,7 +319,7 @@ func refuseScheduleReads(m *nmimock.Mock) {
 func renewedThrough(t *testing.T, a *authorityWorld, id billing.SubscriptionID, end time.Time) {
 	t.Helper()
 	require.Eventually(t, func() bool {
-		sub, err := a.alpha.GetSubscription(t.Context(), id)
+		sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
 		return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
 	}, 20*time.Second, 20*time.Millisecond, "%s renewed through %s", id, end)
 }

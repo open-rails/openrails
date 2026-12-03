@@ -28,7 +28,7 @@ func historyOf(t *testing.T, client *openrails.Client, params billing.LogListPar
 	t.Helper()
 	var out []billing.LogEntry
 	for {
-		page, err := client.ListChanges(t.Context(), params)
+		page, err := invoke[*billing.ListPage[billing.LogEntry]](t.Context(), client, "ListChanges", params)
 		require.NoError(t, err)
 		out = append(out, page.Items...)
 		if page.Next == "" {
@@ -86,11 +86,11 @@ func actions(entries []billing.LogEntry) []billing.LogAction {
 func TestConfigurationHistory(t *testing.T) {
 	t.Run("OR-J43-S01/an-edit-and-its-entry-commit-and-roll-back-together", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		solo, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"hd"}})
+		solo, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "solo", DisplayName: "Solo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
-		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: solo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		require.NoError(t, err)
-		duo, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "duo", DisplayName: "Duo", Entitlements: []string{"hd"}})
+		duo, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "duo", DisplayName: "Duo", Entitlements: []string{"hd"}})
 		require.NoError(t, err)
 
 		committed := objectHistory(t, a.alphaRemote, billing.LogObjectProduct, "solo")
@@ -115,10 +115,10 @@ func TestConfigurationHistory(t *testing.T) {
 		// refused after the price row and its entry were written: both roll
 		// back.
 		everything := historyOf(t, a.alphaRemote, billing.LogListParams{})
-		_, err = a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: duo.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5_000_000, BillingIntervalMonths: ptr(1)}})
 		requireCode(t, err, billing.CodeCatalogBenefitOverlap)
 		require.Equal(t, everything, historyOf(t, a.alphaRemote, billing.LogListParams{}), "a refused edit records nothing")
-		read, err := a.alphaRemote.GetProduct(t.Context(), duo.ID)
+		read, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", duo.ID)
 		require.NoError(t, err)
 		require.Empty(t, read.Prices)
 		require.Equal(t, duo.Revision, read.Revision)
@@ -151,7 +151,7 @@ products:
 		}
 		// The merchant document loaded at start is in the history already.
 		booted := historyOf(t, a.alphaRemote, billing.LogListParams{})
-		first, err := a.alphaRemote.ApplyCatalog(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
+		first, err := a.alphaRemote.Catalog().Apply(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
 		require.NoError(t, err)
 		entries := historyOf(t, a.alphaRemote, billing.LogListParams{})
 		seen := map[string]int{}
@@ -170,7 +170,7 @@ products:
 			"price basic:monthly create": 1, "meter tokens create": 1, "limit daily create": 1,
 		}, seen)
 
-		replay, err := a.alphaRemote.ApplyCatalog(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
+		replay, err := a.alphaRemote.Catalog().Apply(t.Context(), document(`{display_name: Plus, entitlements: [hd]}`, "sd"))
 		require.NoError(t, err)
 		require.True(t, replay.Replayed)
 		require.Equal(t, first.ApplicationID, replay.ApplicationID)
@@ -181,14 +181,14 @@ products:
 		require.False(t, duplicated)
 		require.Len(t, historyOf(t, a.alphaRemote, billing.LogListParams{}), len(entries), "a replay records nothing")
 
-		next, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		next, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		plusChange, basicChange := next.Products["plus"], next.Products["basic"]
 		plusChange.DisplayName = catalog.Value("Plus HD")
 		plusChange.Entitlements = catalog.Value([]string{"hd", "uhd"})
 		basicChange.Entitlements = catalog.Value([]string{"daily"})
 		next.Products["plus"], next.Products["basic"] = plusChange, basicChange
-		_, err = a.alphaRemote.ApplyCatalog(t.Context(), next)
+		_, err = a.alphaRemote.Catalog().Apply(t.Context(), next)
 		require.NoError(t, err)
 		latest := historyOf(t, a.alphaRemote, billing.LogListParams{})
 		require.Len(t, latest, len(entries)+3, "only the changed objects are recorded")
@@ -201,18 +201,18 @@ products:
 		basic := objectHistory(t, a.alphaRemote, billing.LogObjectProduct, "basic")
 		require.Equal(t, billing.LogActionKeyRemove, basic[0].Action, "a removed key is recorded")
 		require.Equal(t, []string{"sd"}, changeOf(t, basic[0]).Keys)
-		products, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"basic"}})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"basic"}})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		require.EqualValues(t, products.Items[0].Revision, *changeOf(t, basic[0]).Revision)
 
-		edition, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{
+		edition, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{
 			Key: "edition", DisplayName: "Edition", Entitlements: []string{"hd"},
 		})
 		require.NoError(t, err)
-		stale, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		stale, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
-		_, err = a.alphaRemote.UpdateProduct(t.Context(), edition.ID, billing.UpdateProductParams{
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", edition.ID, billing.UpdateProductParams{
 			DisplayName: catalog.Value("New edition"), ExpectedRevision: &edition.Revision,
 		})
 		require.NoError(t, err)
@@ -222,17 +222,17 @@ products:
 			EntitlementReplacements: []catalog.EntitlementReplacement{{From: "hd", To: "hdr"}},
 			Products:                map[string]catalog.ApplyProduct{"unrelated": {DisplayName: catalog.Value("Unaffected")}},
 		}
-		rejected, err := a.alphaRemote.ApplyCatalog(t.Context(), staleGroup)
+		rejected, err := a.alphaRemote.Catalog().Apply(t.Context(), staleGroup)
 		require.NoError(t, err)
 		require.Len(t, rejected.Conflicts, 1)
 		require.Equal(t, billing.CatalogObjectEntitlementReplacements, rejected.Conflicts[0].Object)
 		require.Equal(t, *stale.ExpectedCatalogRevision, *rejected.Conflicts[0].ExpectedRevision)
 		require.Equal(t, 1, rejected.ProductsChanged)
-		unchanged, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		unchanged, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, []string{"hd", "uhd"}, unchanged.Products["plus"].Entitlements.Value)
 		require.Equal(t, []string{"hd"}, unchanged.Products["edition"].Entitlements.Value)
-		retry, err := a.alphaRemote.ApplyCatalog(t.Context(), staleGroup)
+		retry, err := a.alphaRemote.Catalog().Apply(t.Context(), staleGroup)
 		require.NoError(t, err)
 		require.Len(t, retry.Conflicts, 1)
 		require.Empty(t, retry.Changes)
@@ -244,11 +244,11 @@ products:
 			ExpectedRevision: unchanged.Products["plus"].ExpectedRevision,
 			Entitlements:     unchanged.Products["plus"].Entitlements,
 		}
-		allowed, err := a.alphaRemote.ApplyCatalog(t.Context(), staleGroup)
+		allowed, err := a.alphaRemote.Catalog().Apply(t.Context(), staleGroup)
 		require.NoError(t, err)
 		require.Empty(t, allowed.Conflicts)
 		require.Len(t, allowed.Changes, 2)
-		grouped, err := a.alphaRemote.GetCatalogDocument(t.Context())
+		grouped, err := invoke[*catalog.Application](t.Context(), a.alphaRemote, "GetCatalogDocument")
 		require.NoError(t, err)
 		require.Equal(t, []string{"hd", "uhd"}, grouped.Products["plus"].Entitlements.Value)
 		require.Equal(t, []string{"hdr"}, grouped.Products["edition"].Entitlements.Value)
@@ -259,11 +259,11 @@ products:
 
 	t.Run("OR-J43-S03/a-configuration-change-through-the-api-is-recorded-with-its-actor-and-no-secret", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha Shop")})
+		_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha Shop")})
 		require.NoError(t, err)
-		created, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		created, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
-		_, err = a.alphaRemote.UpdatePSP(t.Context(), created.ID, billing.UpdatePSPParams{Credentials: map[string]string{"secret_key": "sk_test_rotated"}})
+		_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", created.ID, billing.UpdatePSPParams{Credentials: map[string]string{"secret_key": "sk_test_rotated"}})
 		require.NoError(t, err)
 
 		merchantDoc := objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String())
@@ -311,7 +311,7 @@ products:
 	t.Run("OR-J43-S04/a-change-made-outside-openrails-is-recorded-once-on-reload", func(t *testing.T) {
 		t.Run("vault", func(t *testing.T) {
 			a, _ := newPSPWorld(t)
-			_, err := a.alphaRemote.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha")})
+			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha")})
 			require.NoError(t, err)
 			written := objectHistory(t, a.alphaRemote, billing.LogObjectMerchant, a.alpha.MerchantID().String())[0]
 			require.Equal(t, billing.LogSourceAPI, written.Source)
@@ -378,15 +378,15 @@ products:
 	t.Run("OR-J43-S05/the-list-filters-by-object-and-time-and-pages-by-cursor", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		start := a.clock.Now().UTC().Truncate(time.Microsecond)
-		_, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "first", DisplayName: "First"})
+		_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "first", DisplayName: "First"})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
-		second, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "second", DisplayName: "Second"})
+		second, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "second", DisplayName: "Second"})
 		require.NoError(t, err)
 		a.clock.Advance(time.Hour)
-		_, err = a.alphaRemote.UpdateProduct(t.Context(), second.ID, billing.UpdateProductParams{DisplayName: catalog.Field[string]{Set: true, Value: "Second edition"}})
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", second.ID, billing.UpdateProductParams{DisplayName: catalog.Field[string]{Set: true, Value: "Second edition"}})
 		require.NoError(t, err)
-		_, err = a.betaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "second", DisplayName: "Beta's second"})
+		_, err = invoke[*billing.Product](t.Context(), a.betaRemote, "CreateProduct", billing.CreateProductParams{Key: "second", DisplayName: "Beta's second"})
 		require.NoError(t, err)
 
 		// Products only: the merchant document loaded at start is there too.
@@ -417,9 +417,9 @@ products:
 			require.False(t, all[i].OccurredAt.After(all[i-1].OccurredAt))
 		}
 
-		_, err = a.alphaRemote.ListChanges(t.Context(), billing.LogListParams{ObjectID: "second"})
+		_, err = invoke[*billing.ListPage[billing.LogEntry]](t.Context(), a.alphaRemote, "ListChanges", billing.LogListParams{ObjectID: "second"})
 		requireCode(t, err, billing.CodeInvalidParam)
-		_, err = a.alphaRemote.ListChanges(t.Context(), billing.LogListParams{ObjectType: "subscription"})
+		_, err = invoke[*billing.ListPage[billing.LogEntry]](t.Context(), a.alphaRemote, "ListChanges", billing.LogListParams{ObjectType: "subscription"})
 		requireCode(t, err, billing.CodeInvalidParam)
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
@@ -447,25 +447,25 @@ products:
 
 	t.Run("OR-J43-S06/a-products-revision-moves-with-its-keys-not-its-prices-and-its-entries-carry-it", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		show, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "show", DisplayName: "Show", Entitlements: []string{"sd"}})
+		show, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "show", DisplayName: "Show", Entitlements: []string{"sd"}})
 		require.NoError(t, err)
-		read, err := a.alphaRemote.GetProduct(t.Context(), show.ID)
+		read, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", show.ID)
 		require.NoError(t, err)
 		require.Equal(t, show.Revision, read.Revision)
 		require.Positive(t, read.Revision)
-		price, err := a.alphaRemote.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 3_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: show.ID, Key: "once", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 3_000_000}})
 		require.NoError(t, err)
-		_, err = a.alphaRemote.UpdatePrice(t.Context(), price.ID, billing.UpdatePriceParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
+		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Field[bool]{Set: true, Value: true}})
 		require.NoError(t, err)
-		read, err = a.alphaRemote.GetProduct(t.Context(), show.ID)
+		read, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", show.ID)
 		require.NoError(t, err)
 		require.Equal(t, show.Revision, read.Revision, "a price change never moves the product's revision")
-		listed, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"show"}})
+		listed, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"show"}})
 		require.NoError(t, err)
 		require.Len(t, listed.Items, 1)
 		require.Equal(t, show.Revision, listed.Items[0].Revision)
 
-		keyed, err := a.alphaRemote.UpdateProduct(t.Context(), show.ID, billing.UpdateProductParams{Entitlements: catalog.Field[[]string]{Set: true, Value: []string{"sd", "hd"}}})
+		keyed, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", show.ID, billing.UpdateProductParams{Entitlements: catalog.Field[[]string]{Set: true, Value: []string{"sd", "hd"}}})
 		require.NoError(t, err)
 		require.Greater(t, keyed.Revision, show.Revision, "a key change moves it")
 		entries := objectHistory(t, a.alphaRemote, billing.LogObjectProduct, "show")
@@ -476,43 +476,43 @@ products:
 		require.EqualValues(t, show.Revision, *changeOf(t, entries[2]).Revision)
 		prices := objectHistory(t, a.alphaRemote, billing.LogObjectPrice, "show:once")
 		require.Equal(t, []billing.LogAction{billing.LogActionArchive, billing.LogActionCreate}, actions(prices))
-		archived, err := a.alphaRemote.GetPrice(t.Context(), price.ID)
+		archived, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, archived.Revision, *changeOf(t, prices[0]).Revision, "a price's entry carries its key's revision")
 	})
 
 	t.Run("OR-J43-S07/a-stale-expected-revision-is-refused-and-the-current-one-succeeds", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		p, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tracked", DisplayName: "Tracked", Entitlements: []string{"sd"}})
+		p, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "tracked", DisplayName: "Tracked", Entitlements: []string{"sd"}})
 		require.NoError(t, err)
 		stale := p.Revision
-		moved, err := a.alphaRemote.UpdateProduct(t.Context(), p.ID, billing.UpdateProductParams{Entitlements: catalog.Field[[]string]{Set: true, Value: []string{"sd", "hd"}}, ExpectedRevision: &stale})
+		moved, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", p.ID, billing.UpdateProductParams{Entitlements: catalog.Field[[]string]{Set: true, Value: []string{"sd", "hd"}}, ExpectedRevision: &stale})
 		require.NoError(t, err)
 		current := moved.Revision
 		require.Greater(t, current, stale)
 		recorded := len(historyOf(t, a.alphaRemote, billing.LogListParams{}))
 		for name, edit := range map[string]func() error{
 			"rename": func() error {
-				_, err := a.alphaRemote.UpdateProduct(t.Context(), p.ID, billing.UpdateProductParams{DisplayName: catalog.Field[string]{Set: true, Value: "Overwritten"}, ExpectedRevision: &stale})
+				_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", p.ID, billing.UpdateProductParams{DisplayName: catalog.Field[string]{Set: true, Value: "Overwritten"}, ExpectedRevision: &stale})
 				return err
 			},
 			"archive": func() error {
-				_, err := a.alphaRemote.UpdateProduct(t.Context(), p.ID, billing.UpdateProductParams{Archived: catalog.Field[bool]{Set: true, Value: true}, ExpectedRevision: &stale})
+				_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", p.ID, billing.UpdateProductParams{Archived: catalog.Field[bool]{Set: true, Value: true}, ExpectedRevision: &stale})
 				return err
 			},
 			"keys": func() error {
-				_, err := a.alphaRemote.UpdateProduct(t.Context(), p.ID, billing.UpdateProductParams{Entitlements: catalog.Field[[]string]{Set: true, Value: []string{"sd"}}, ExpectedRevision: &stale})
+				_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", p.ID, billing.UpdateProductParams{Entitlements: catalog.Field[[]string]{Set: true, Value: []string{"sd"}}, ExpectedRevision: &stale})
 				return err
 			},
 			"delete": func() error {
-				return a.alphaRemote.DeleteProduct(t.Context(), p.ID, billing.DeleteProductParams{ExpectedRevision: &stale})
+				return invokeErr(t.Context(), a.alphaRemote, "DeleteProduct", p.ID, billing.DeleteProductParams{ExpectedRevision: &stale})
 			},
 		} {
 			failure := requireCode(t, edit(), billing.CodeRevisionMismatch)
 			require.Equal(t, http.StatusConflict, failure.Status, name)
 			require.Equal(t, strconv.FormatInt(current, 10), fmt.Sprint(failure.Metadata["revision"]), "%s names the current revision", name)
 		}
-		read, err := a.alphaRemote.GetProduct(t.Context(), p.ID)
+		read, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", p.ID)
 		require.NoError(t, err)
 		require.Equal(t, "Tracked", read.DisplayName)
 		require.False(t, read.Archived)
@@ -520,12 +520,12 @@ products:
 		require.Equal(t, current, read.Revision)
 		require.Len(t, historyOf(t, a.alphaRemote, billing.LogListParams{}), recorded, "a refused edit records nothing")
 
-		renamed, err := a.alphaRemote.UpdateProduct(t.Context(), p.ID, billing.UpdateProductParams{DisplayName: catalog.Field[string]{Set: true, Value: "Tracked again"}, ExpectedRevision: &current})
+		renamed, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "UpdateProduct", p.ID, billing.UpdateProductParams{DisplayName: catalog.Field[string]{Set: true, Value: "Tracked again"}, ExpectedRevision: &current})
 		require.NoError(t, err)
 		require.Equal(t, "Tracked again", renamed.DisplayName)
 		next := renamed.Revision
-		require.NoError(t, a.alphaRemote.DeleteProduct(t.Context(), p.ID, billing.DeleteProductParams{ExpectedRevision: &next}))
-		_, err = a.alphaRemote.GetProduct(t.Context(), p.ID)
+		require.NoError(t, invokeErr(t.Context(), a.alphaRemote, "DeleteProduct", p.ID, billing.DeleteProductParams{ExpectedRevision: &next}))
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", p.ID)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 		entries := objectHistory(t, a.alphaRemote, billing.LogObjectProduct, "tracked")
 		require.Equal(t, []billing.LogAction{billing.LogActionDelete, billing.LogActionKeyRemove, billing.LogActionUpdate}, actions(entries[:3]))
@@ -551,7 +551,7 @@ func loadInReplicas(t *testing.T, cfg openrails.Config, deps openrails.Deps, mer
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := client.GetMerchantConfiguration(t.Context())
+			_, err := client.Merchant().Get(t.Context())
 			errs <- err
 		}()
 	}

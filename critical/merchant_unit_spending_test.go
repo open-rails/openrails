@@ -83,12 +83,12 @@ type unitPrice struct {
 // pack is a product granting units of unit for each of prices.
 func (s *unitShop) pack(t *testing.T, key string, unit catalog.Currency, units int64, days int, prices ...unitPrice) map[string]billing.PriceID {
 	t.Helper()
-	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
+	product, err := invoke[*billing.Product](t.Context(), s.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: unit, Amount: ptr(units), ExpiresAfterDays: ptr(days)}})
 	require.NoError(t, err)
 	out := map[string]billing.PriceID{}
 	for _, p := range prices {
-		price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: p.key, Currency: p.currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: p.amount}})
+		price, err := invoke[*billing.Price](t.Context(), s.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: p.key, Currency: p.currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: p.amount}})
 		require.NoError(t, err)
 		out[p.key] = price.ID
 	}
@@ -98,9 +98,9 @@ func (s *unitShop) pack(t *testing.T, key string, unit catalog.Currency, units i
 // item is a product with keys, priced in a unit.
 func (s *unitShop) item(t *testing.T, key string, ownership catalog.Ownership, amount int64, unit catalog.Currency, keys ...string) billing.PriceID {
 	t.Helper()
-	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: ownership, Entitlements: keys})
+	product, err := invoke[*billing.Product](t.Context(), s.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: ownership, Entitlements: keys})
 	require.NoError(t, err)
-	price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "price", Currency: unit, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
+	price, err := invoke[*billing.Price](t.Context(), s.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "price", Currency: unit, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
 	require.NoError(t, err)
 	return price.ID
 }
@@ -127,7 +127,7 @@ func (s *unitShop) spend(t *testing.T, price billing.PriceID, key string) (int, 
 
 func unitBalance(t *testing.T, client *openrails.Client, customer billing.CustomerID, unit catalog.Currency, available, pending, posted int64) *billing.Balance {
 	t.Helper()
-	b, err := client.GetBalance(t.Context(), customer, billing.GetBalanceParams{Currency: unit})
+	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: unit})
 	require.NoError(t, err)
 	require.Equal(t, unit, b.Currency)
 	require.Equal(t, available, b.AvailableAmount, "available %s", unit)
@@ -140,7 +140,7 @@ func unitBalance(t *testing.T, client *openrails.Client, customer billing.Custom
 // lots are the customer's lots in unit, oldest first.
 func lots(t *testing.T, client *openrails.Client, customer billing.CustomerID, unit catalog.Currency) []billing.CreditGrant {
 	t.Helper()
-	page, err := client.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer, Currency: unit})
+	page, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: unit})
 	require.NoError(t, err)
 	out := make([]billing.CreditGrant, 0, len(page.Items))
 	for i := len(page.Items) - 1; i >= 0; i-- {
@@ -219,7 +219,7 @@ func unitPacks(t *testing.T) {
 	require.Equal(t, &billing.MerchantCurrency{Code: "GOLD", Name: "Gold coins", Symbol: "🪙", Scale: 0}, b.Unit, "a unit's balance names its scale")
 	b = unitBalance(t, a.alpha, s.alice, "CREDITS", 7500, 0, 7500)
 	require.Equal(t, 2, b.Unit.Scale, "75.00 credits")
-	usd, err := a.alpha.GetBalance(t.Context(), s.alice, billing.GetBalanceParams{Currency: "USD"})
+	usd, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", s.alice, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Zero(t, usd.BalanceAmount, "buying units credits no dollars")
 	require.Nil(t, usd.Unit)
@@ -275,9 +275,9 @@ func unitPacks(t *testing.T) {
 	// The book moves: packs sold for dollars export and restore.
 	archive := archiveBytes(t, a.alpha)
 	_, restored := archiveTarget(t, a.world)
-	_, err = restored.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+	_, err = importArchive(t.Context(), restored, bytes.NewReader(archive))
 	require.NoError(t, err)
-	moved, err := restored.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: s.alice})
+	moved, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), restored, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: s.alice})
 	require.NoError(t, err)
 	require.Len(t, moved.Items, 3, "every lot moves with what paid for it")
 }
@@ -286,7 +286,7 @@ func unitPackInEUR(t *testing.T) {
 	s, p := unitPaymentWorld(t, 0)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"}, unitPrice{"eur", 18_000_000, "EUR"})
-	preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: gold["eur"]}}})
+	preview, err := invoke[*billing.Preview](t.Context(), a.alpha, "PreviewInvoice", billing.PreviewParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: gold["eur"]}}})
 	require.NoError(t, err)
 	require.Equal(t, catalog.Currency("EUR"), preview.Currency)
 	require.NotEmpty(t, preview.PaymentOptions, "a card pays the euro price")
@@ -308,7 +308,7 @@ func unitPackInEUR(t *testing.T) {
 		split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"currency"}, Range: window(a.world)}), "currency", "credits_sold"),
 		"each pack is sold in the money it is priced in; a merchant's unit is never money")
 	for _, currency := range []catalog.Currency{"USD", "EUR"} {
-		b, err := a.alpha.GetBalance(t.Context(), s.alice, billing.GetBalanceParams{Currency: currency})
+		b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", s.alice, billing.GetBalanceParams{Currency: currency})
 		require.NoError(t, err)
 		require.Zero(t, b.BalanceAmount, "nothing converts: the payments credit no %s", currency)
 	}
@@ -317,31 +317,31 @@ func unitPackInEUR(t *testing.T) {
 func unitAllowanceAndGift(t *testing.T) {
 	s, _ := unitPaymentWorld(t, 800*24*time.Hour)
 	a := s.a
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pro", DisplayName: "Pro", Entitlements: []string{"pro:member"},
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pro", DisplayName: "Pro", Entitlements: []string{"pro:member"},
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "GOLD", Amount: ptr(int64(100)), ExpiresAfterDays: ptr(90)}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720)}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "monthly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720)}})
 	require.NoError(t, err)
 	invoice := s.buy(t, price.ID, 10_000_000, "pro-plan")
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
-	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: s.alice, Entitlements: []string{"pro:member"}})
+	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: s.alice, Entitlements: []string{"pro:member"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["pro:member"])
 	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
 
-	sub, err := a.alpha.GetSubscription(t.Context(), *invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	due := *sub.CurrentPeriodEndsAt
 	a.clock.Advance(due.Sub(a.clock.Now()))
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	require.Eventually(t, func() bool {
-		current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 200, 0, 200)
 
-	gift, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 25, Source: "critical", SourceID: "goodwill",
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 25, Source: "critical", SourceID: "goodwill",
 		FundingSource: billing.CreditGrantFundingPromotion}})
 	require.NoError(t, err)
 	require.Nil(t, gift[0].PaidAmount, "a gift is paid for by nobody")
@@ -373,7 +373,7 @@ func unitPricedProduct(t *testing.T) {
 	sword := s.item(t, "sword", catalog.OwnershipUnique, 50, "GOLD", "shop:sword")
 	chest := s.item(t, "chest", catalog.OwnershipConsumable, 1000, "GOLD", "shop:chest")
 
-	preview, err := a.alpha.PreviewInvoice(t.Context(), billing.PreviewParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: sword}}})
+	preview, err := invoke[*billing.Preview](t.Context(), a.alpha, "PreviewInvoice", billing.PreviewParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: sword}}})
 	require.NoError(t, err)
 	require.Equal(t, catalog.Currency("GOLD"), preview.Currency)
 	require.EqualValues(t, 50, preview.Total)
@@ -382,7 +382,7 @@ func unitPricedProduct(t *testing.T) {
 	status, raw := s.spend(t, sword, "sword-unfunded")
 	require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 	require.Contains(t, string(raw), string(billing.CodeInsufficientCredits))
-	invoices, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: s.alice})
+	invoices, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: s.alice})
 	require.NoError(t, err)
 	require.Empty(t, invoices.Items, "a refused invoice is not created")
 
@@ -396,7 +396,7 @@ func unitPricedProduct(t *testing.T) {
 	require.Equal(t, catalog.Currency("GOLD"), invoice.Currency)
 	require.EqualValues(t, 50, invoice.Total)
 	require.NotNil(t, invoice.Number)
-	access, err := a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: s.alice, Entitlements: []string{"shop:sword"}})
+	access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: s.alice, Entitlements: []string{"shop:sword"}})
 	require.NoError(t, err)
 	require.True(t, access.Entitlements["shop:sword"], "the product's key is held")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 350, 0, 350)
@@ -434,22 +434,22 @@ func unitPricedProduct(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), `"param":"payment"`)
 	// The merchant's backend buys in units for the customer.
-	bought, err := a.alpha.CreateInvoice(t.Context(), "potion-by-backend", billing.CreateInvoiceParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: potion}}})
+	bought, err := a.alpha.Invoices().Create(t.Context(), "potion-by-backend", billing.CreateInvoiceParams{CustomerID: s.alice, Lines: []billing.LineParams{{PriceID: potion}}})
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoicePaid, bought.Status)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 345, 0, 345)
 
 	// A unit price is a one-off the balance pays: it bills no cycle and
 	// buys no credit.
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: mustProduct(t, a, "sword"), Key: "monthly", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10, BillingIntervalHours: ptr(720)}})
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: mustProduct(t, a, "sword"), Key: "monthly", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10, BillingIntervalHours: ptr(720)}})
 	requireCode(t, err, billing.CodeInvalidParam)
-	_, err = a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: mustProduct(t, a, "gold-400"), Key: "in-gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10}})
+	_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: mustProduct(t, a, "gold-400"), Key: "in-gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10}})
 	requireCode(t, err, billing.CodeInvalidParam)
 }
 
 func mustProduct(t *testing.T, a *authorityWorld, key string) billing.ProductID {
 	t.Helper()
-	products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{Keys: []string{key}})
+	products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{key}})
 	require.NoError(t, err)
 	require.Len(t, products.Items, 1)
 	return products.Items[0].ID
@@ -458,7 +458,7 @@ func mustProduct(t *testing.T, a *authorityWorld, key string) billing.ProductID 
 // imageMeter prices an image at 4 GOLD.
 func imageMeter(t *testing.T, a *authorityWorld) billing.ProductID {
 	t.Helper()
-	images, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "images", DisplayName: "Images"})
+	images, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "images", DisplayName: "Images"})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "images", billing.SetMeterParams{EventType: "image", ValueProperty: "images", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: images.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 4}}}}, Currency: "GOLD"})
 	require.NoError(t, err, "4 GOLD an image")
@@ -487,7 +487,7 @@ func unitUsage(t *testing.T) {
 	s, _ := unitPaymentWorld(t, 0)
 	a := s.a
 	images := imageMeter(t, a)
-	tokens, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
+	tokens, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "tokens", DisplayName: "Tokens"})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "tokens", billing.SetMeterParams{EventType: "completion", ValueProperty: "tokens", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: tokens.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1000}}}}, Currency: "CREDITS"})
 	require.NoError(t, err, "1 credit per 1k tokens")
@@ -497,11 +497,11 @@ func unitUsage(t *testing.T) {
 	// A rate card naming no currency is money: it prices no unit.
 	pings, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nmeters:\n  pings: {event_type: ping, value_property: n, aggregation: sum}\nproducts:\n  pings: {display_name: Pings, prices: {pings: {kind: metered, metered: {meter: pings, pricing: {model: per_unit, per_unit: {unit_amount: \"1\"}}}}}}\n"))
 	require.NoError(t, err)
-	_, err = a.alpha.ApplyCatalog(t.Context(), pings)
+	_, err = a.alpha.Catalog().Apply(t.Context(), pings)
 	require.NoError(t, err)
 
 	customer := billing.CustomerID(uuid.New())
-	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
 		{CustomerID: customer, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "lasting"},
 		{CustomerID: customer, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "soon", ExpiresAt: ptr(a.clock.Now().Add(48 * time.Hour))},
 		{CustomerID: customer, Currency: "CREDITS", Amount: 500, Source: "critical", SourceID: "credits"},
@@ -543,7 +543,7 @@ func unitUsage(t *testing.T) {
 	// Admitted usage the units cannot cover takes what they hold and leaves
 	// nothing owed: a unit is never owed.
 	thin := billing.CustomerID(uuid.New())
-	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "thin"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "thin"}})
 	require.NoError(t, err)
 	over := admitImages(t, a, thin, "over", 2)
 	require.True(t, over.Allowed())
@@ -553,7 +553,7 @@ func unitUsage(t *testing.T) {
 	nextDay(a.world)
 	require.False(t, runPass(t, fleet))
 	unitBalance(t, a.alpha, thin, "GOLD", 0, 0, 0)
-	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 5, Source: "critical", SourceID: "after"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: thin, Currency: "GOLD", Amount: 5, Source: "critical", SourceID: "after"}})
 	require.NoError(t, err)
 	unitBalance(t, a.alpha, thin, "GOLD", 5, 0, 5)
 	var arrears int
@@ -570,7 +570,7 @@ func unitOverrun(t *testing.T) {
 	})
 	a := s.a
 	imageMeter(t, a)
-	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
 
 	// What a gate holds is taken from the unit balance it decides on: a
@@ -607,7 +607,7 @@ func unitOverrun(t *testing.T) {
 	nextDay(a.world)
 	require.False(t, runPass(t, fleet))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
-	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 1, Source: "critical", SourceID: "after"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 1, Source: "critical", SourceID: "after"}})
 	require.NoError(t, err)
 	unitBalance(t, a.alpha, s.alice, "GOLD", 1, 0, 1)
 	var posted, forgiven int64
@@ -677,7 +677,7 @@ func unitExpiry(t *testing.T) {
 	b := u.a
 	imageMeter(t, b)
 	lapsing := billing.CustomerID(uuid.New())
-	_, err := b.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: lapsing, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "lapsing",
+	_, err := b.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: lapsing, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "lapsing",
 		ExpiresAt: ptr(b.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 	captured := b.clock.Now()
@@ -709,7 +709,7 @@ func usageCharged(t *testing.T, a *authorityWorld, customer billing.CustomerID, 
 func usageChargedBetween(t *testing.T, a *authorityWorld, customer billing.CustomerID, from, to time.Time, by ...string) map[string]int64 {
 	t.Helper()
 	dims := append(slices.Clone(by), "charge")
-	result, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"usage_charged"}, By: dims,
+	result, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"}, By: dims,
 		Filters: map[string][]string{"customer": {customer.String()}, "currency": {"GOLD"}},
 		Range:   &billing.MetricsRange{From: from.UTC().Format(time.DateOnly), To: to.UTC().Format(time.DateOnly)}})
 	require.NoError(t, err)
@@ -746,7 +746,7 @@ func unitRefundByLot(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 300, 0, 300)
 
-	refund, err := a.alpha.RefundPayment(t.Context(), "a-quarter", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "A quarter back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "a-quarter", payment, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "A quarter back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.EqualValues(t, -5_000_000, refund.Amount, "the refund is dollars")
@@ -789,7 +789,7 @@ func unitRefundByLot(t *testing.T) {
 	require.Equal(t, map[string]int64{"purchase": 400}, unitDeposited(t, a, "GOLD"))
 	require.ElementsMatch(t, []int64{5_000_000, 15_000_000, -15_000_000}, reversalCash(t, a, payment))
 
-	_, err = a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
 		CustomerID: s.alice, Currency: "GOLD", Amount: 200, Source: "critical", SourceID: "compensation",
 	}})
 	require.NoError(t, err)
@@ -808,9 +808,9 @@ func unitReversalsAsSettled(t *testing.T) {
 	s, p := unitPaymentWorld(t, time.Hour)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
-	toolkit, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "toolkit", DisplayName: "Toolkit", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"toolkit:owned"}})
+	toolkit, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "toolkit", DisplayName: "Toolkit", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"toolkit:owned"}})
 	require.NoError(t, err)
-	toolkitPrice, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
+	toolkitPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: toolkit.ID, Key: "toolkit", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 30_000_000}})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: gold["usd"]}, {PriceID: toolkitPrice.ID}}, ExpectedTotal: ptr(int64(50_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -825,7 +825,7 @@ func unitReversalsAsSettled(t *testing.T) {
 	p.mu.Lock()
 	p.lostRefundResponse = true
 	p.mu.Unlock()
-	_, _ = a.alpha.RefundPayment(t.Context(), "r1", payment, billing.RefundPaymentParams{Amount: 15_000_000, Reason: "Part back"})
+	_, _ = a.alpha.Payments().Refund(t.Context(), "r1", payment, billing.RefundPaymentParams{Amount: 15_000_000, Reason: "Part back"})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
 
 	// R2 settles first and takes 300 GOLD. R1 can take the remaining 100.
@@ -861,7 +861,7 @@ func unitReversalsAsSettled(t *testing.T) {
 		}
 	}
 	require.Eventually(t, func() bool {
-		read, err := a.alpha.GetPayment(t.Context(), payment)
+		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 30_000_000
 	}, 20*time.Second, 20*time.Millisecond, "R2's $15 and R1's")
 	unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
@@ -907,7 +907,7 @@ func unitPriceFalls(t *testing.T) {
 	s, _ := unitPaymentWorld(t, 0)
 	a := s.a
 	earlyInMonth(a.world)
-	images, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "images", DisplayName: "Images"})
+	images, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "images", DisplayName: "Images"})
 	require.NoError(t, err)
 	// 4 GOLD an image up to 5, 1 each once there are more.
 	price := tiers(catalog.TierModeVolume, 4, 1, 5)
@@ -915,7 +915,7 @@ func unitPriceFalls(t *testing.T) {
 	require.NoError(t, err)
 	grant := func(id string, amount int64) {
 		t.Helper()
-		_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: amount, Source: "critical", SourceID: id}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: amount, Source: "critical", SourceID: id}})
 		require.NoError(t, err)
 	}
 	grant("ten", 10)
@@ -969,7 +969,7 @@ func unitLeaseUsage(t *testing.T) {
 	s, _ := unitPaymentWorld(t, 0)
 	a := s.a
 	imageMeter(t, a)
-	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 20, Source: "critical", SourceID: "twenty"}})
 	require.NoError(t, err)
 	item := billing.UsageItem{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "GOLD", EventType: "image",
 		Dimensions: map[string]int64{"images": 1}, Source: "critical", SourceID: "gate"}
@@ -995,13 +995,13 @@ func unitFirstBalance(t *testing.T) {
 	give := func(id string) chan error {
 		done := make(chan error, 1)
 		go func() {
-			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: id}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: id}})
 			done <- err
 		}()
 		return done
 	}
 	// Alice is a customer already.
-	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "dollar"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "dollar"}})
 	require.NoError(t, err)
 	// A settings change removing GOLD holds the units lock: the gift that
 	// opens the first GOLD balance waits for it, before it locks alice, so
@@ -1073,9 +1073,9 @@ func unitInvoiceRevenue(t *testing.T) {
 	s.buy(t, dollars["usd"], 20_000_000, "buy-dollars")
 	s.buy(t, euros["eur"], 18_000_000, "buy-euros")
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 600, "GOLD", "statue:owned")
-	passProduct, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass", DisplayName: "Pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"pass:active"}})
+	passProduct, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pass", DisplayName: "Pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"pass:active"}})
 	require.NoError(t, err)
-	pass, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: passProduct.ID, Key: "price", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 100, AccessDurationHours: ptr(720)}})
+	pass, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: passProduct.ID, Key: "price", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 100, AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 
 	invoice := func(price billing.PriceID, key string) billing.Invoice {
@@ -1116,9 +1116,9 @@ func unitInvoiceRevenue(t *testing.T) {
 	// archive.
 	archive := archiveBytes(t, a.alpha)
 	_, restored := archiveTarget(t, a.world)
-	_, err = restored.ImportBillingArchive(t.Context(), bytes.NewReader(archive))
+	_, err = importArchive(t.Context(), restored, bytes.NewReader(archive))
 	require.NoError(t, err)
-	moved, err := restored.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: s.alice, Currency: "GOLD"})
+	moved, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), restored, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: s.alice, Currency: "GOLD"})
 	require.NoError(t, err)
 	require.Len(t, moved.Items, 2)
 }
@@ -1154,9 +1154,9 @@ func stripeEvent(t *testing.T, a *authorityWorld, id, kind string, object stripe
 // unitPass prices a 30-day pass in GOLD and buys it from alice's balance.
 func unitPass(t *testing.T, s *unitShop, gold int64) billing.InvoiceID {
 	t.Helper()
-	product, err := s.a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "pass", DisplayName: "Pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"pass:active"}})
+	product, err := invoke[*billing.Product](t.Context(), s.a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pass", DisplayName: "Pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"pass:active"}})
 	require.NoError(t, err)
-	price, err := s.a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "price", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: gold, AccessDurationHours: ptr(720)}})
+	price, err := invoke[*billing.Price](t.Context(), s.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "price", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: gold, AccessDurationHours: ptr(720)}})
 	require.NoError(t, err)
 	status, raw := s.spend(t, price.ID, "pass")
 	require.Equal(t, http.StatusCreated, status, string(raw))
@@ -1292,7 +1292,7 @@ func unitGiftInvoice(t *testing.T) {
 	s, _ := unitPaymentWorld(t, 0)
 	a := s.a
 	statue := s.item(t, "statue", catalog.OwnershipConsumable, 100, "GOLD", "statue:owned")
-	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "gift"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "gift"}})
 	require.NoError(t, err)
 	status, raw := s.spend(t, statue, "statue")
 	require.Equal(t, http.StatusCreated, status, string(raw))

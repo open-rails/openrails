@@ -60,7 +60,7 @@ func allBlocked(t *testing.T, w *world, intentType string, n int, cause string) 
 // causeFinding is the one finding of findingType at client.
 func causeFinding(t *testing.T, client *openrails.Client, findingType string) billing.Finding {
 	t.Helper()
-	page, err := client.ListFindings(t.Context(), billing.FindingListParams{Type: findingType})
+	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), client, "ListFindings", billing.FindingListParams{Type: findingType})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1, "one finding for the cause")
 	return page.Items[0]
@@ -69,7 +69,7 @@ func causeFinding(t *testing.T, client *openrails.Client, findingType string) bi
 // findingClosed reports the finding resolved.
 func findingClosed(t *testing.T, client *openrails.Client, id billing.FindingID) bool {
 	t.Helper()
-	f, err := client.GetFinding(t.Context(), id)
+	f, err := invoke[*billing.Finding](t.Context(), client, "GetFinding", id)
 	require.NoError(t, err)
 	return f.ResolvedAt != nil
 }
@@ -130,7 +130,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 		subs, schedules = append(subs, sub.ID), append(schedules, *sub.RailSubscriptionID)
 	}
 	operator(t, c.a.world, "destructive", "arm", "alpha", "staff cancels are reviewed")
-	psps, err := c.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), c.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	cause := "psp.credentials:" + psps.Items[0].ID.UUID().String()
@@ -141,7 +141,7 @@ func credentialsGone(t *testing.T) (*heldWorld, *river.Client[pgx.Tx], []string,
 	require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 	calls := len(c.p.core.Calls())
 	for _, sub := range subs {
-		canceled, err := c.a.alphaRemote.CancelSubscription(t.Context(), sub, billing.CancelSubscriptionParams{Reason: "support request"})
+		canceled, err := c.a.alphaRemote.Subscriptions().Cancel(t.Context(), sub, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
 	}
@@ -177,7 +177,7 @@ func TestBlocks(t *testing.T) {
 		require.Equal(t, billing.FindingStatus("requires_review"), f.Status)
 		require.EqualValues(t, 2, f.Evidence["operations"])
 		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(2)}, f.Evidence["by_type"])
-		pending, err := c.a.alpha.ListPendingActions(t.Context(), billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
+		pending, err := invoke[*billing.ListPage[billing.PendingAction]](t.Context(), c.a.alpha, "ListPendingActions", billing.PendingActionListParams{PendingActionFilter: billing.PendingActionFilter{Type: "nmi_delete_subscription"}})
 		require.NoError(t, err)
 		require.Len(t, pending.Items, 2)
 		for _, op := range pending.Items {
@@ -260,7 +260,7 @@ func TestBlocks(t *testing.T) {
 	t.Run("OR-J62-S04/a-staff-cancel-while-disarmed-cancels-at-once-and-its-provider-stop-runs-on-arming", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		schedule := *sub.RailSubscriptionID
-		canceled, err := a.alphaRemote.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
+		canceled, err := a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err, "a staff cancel is never refused for the arming")
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
 
@@ -287,7 +287,7 @@ func TestBlocks(t *testing.T) {
 	t.Run("OR-J62-S05/a-card-removal-the-writes-hold-runs-when-they-are-raised", func(t *testing.T) {
 		a, journal := newNMIWorld(t)
 		quietFleet(t, a.world)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
@@ -366,7 +366,7 @@ func TestBlocks(t *testing.T) {
 
 	t.Run("OR-J62-S08/a-causes-finding-closes-once-nothing-waits-on-it", func(t *testing.T) {
 		a, _, sub := nmiMembership(t)
-		_, err := a.alphaRemote.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
+		_, err := a.alphaRemote.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "support request"})
 		require.NoError(t, err)
 		fleet := quietFleet(t, a.world)
 		require.Eventually(t, func() bool {
@@ -380,7 +380,7 @@ func TestBlocks(t *testing.T) {
 		// action), the merchant still disarmed: nothing waits on the cause,
 		// and the recheck closes its finding.
 		op := opsOf(t, a.world, "nmi_delete_subscription")[0]
-		canceled, err := a.alpha.CancelProviderIntents(t.Context(), billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
+		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(op.ID)}, Reason: "the schedule is stopped by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
 		runRegistered(t, fleet, "openrails.block_recheck", 1)

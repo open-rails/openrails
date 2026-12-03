@@ -64,7 +64,7 @@ func (a *authorityWorld) restartWith(t *testing.T, change func(*openrails.Config
 
 func pspIDs(t *testing.T, c *openrails.Client) map[string]uuid.UUID {
 	t.Helper()
-	page, err := c.ListPSPs(t.Context(), billing.PSPListParams{})
+	page, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), c, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	out := map[string]uuid.UUID{}
 	for _, psp := range page.Items {
@@ -148,10 +148,10 @@ func TestWebhookAccountClasses(t *testing.T) {
 		})
 		require.Empty(t, pspIDs(t, a.beta), "a file-declared claim of another merchant's account in the other class is not served")
 		require.Equal(t, map[string]uuid.UUID{"stripe": owner}, pspIDs(t, a.alpha))
-		custodians, err := a.betaRemote.ListCustodians(t.Context())
+		custodians, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.betaRemote, "ListCustodians")
 		require.NoError(t, err)
 		require.Empty(t, custodians.Items, "a custodian tenant another merchant holds in the other class is not served")
-		custodians, err = a.alphaRemote.ListCustodians(t.Context())
+		custodians, err = invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
 		require.NoError(t, err)
 		require.Len(t, custodians.Items, 1)
 

@@ -45,7 +45,7 @@ func readCardRecord(t *testing.T, a *authorityWorld, id billing.PaymentMethodID)
 // subscriptionChanges are the changes a subscription's history records.
 func subscriptionChanges(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.SubscriptionHistoryChange {
 	t.Helper()
-	history, err := a.alpha.GetSubscriptionHistory(t.Context(), sub, billing.PageRequest{Limit: 100})
+	history, err := invoke[*billing.SubscriptionHistory](t.Context(), a.alpha, "GetSubscriptionHistory", sub, billing.PageRequest{Limit: 100})
 	require.NoError(t, err)
 	var out []billing.SubscriptionHistoryChange
 	for _, e := range history.Events.Items {
@@ -84,7 +84,7 @@ func startCardFleet(t *testing.T, a *authorityWorld) *river.Client[pgx.Tx] {
 // it records findings and their proposals and writes nothing else.
 func nmiAdvisoryPull(t *testing.T, a *authorityWorld, since time.Time) {
 	t.Helper()
-	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	psp := psps.Items[0]
@@ -149,7 +149,7 @@ func TestCardChanges(t *testing.T) {
 		vault := p.core.Schedule(*sub.RailSubscriptionID).Vault
 		p.core.EditVault(vault, func(v *nmimock.Vault) { v.Card.Last4, v.Card.Exp = "1881", "0931" })
 		nmiAdvisoryPull(t, a, sub.CurrentPeriodStartsAt.Add(-time.Hour))
-		proposals, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "pull.payment_method.mismatch"})
+		proposals, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.payment_method.mismatch"})
 		require.NoError(t, err)
 		i := slices.IndexFunc(proposals.Items, func(f billing.Finding) bool {
 			return f.Change != nil && f.Change.Kind == billing.ChangeUpdateCard
@@ -169,7 +169,7 @@ func TestCardChanges(t *testing.T) {
 		require.Equal(t, saved.Version+1, advised.Version)
 		require.Equal(t, saved.ChangedAt, advised.ChangedAt, "an advice is no change to the card")
 
-		approved, err := a.alpha.ApproveProposals(t.Context(), "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal.ID}, Notes: "Take the provider's card"})
+		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "stale-update-card", billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal.ID}, Notes: "Take the provider's card"})
 		require.NoError(t, err)
 		require.Len(t, approved.Data, 1)
 		require.Equal(t, billing.ProposalSuperseded, approved.Data[0].Outcome, "%+v", approved.Data[0])
@@ -195,11 +195,11 @@ func TestCardChanges(t *testing.T) {
 		a.clock.Advance(time.Minute)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Eventually(t, func() bool {
-			current, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the retry on the reissued card collects the renewal")
 
-		renewals, err := a.alpha.ListRenewals(t.Context(), billing.RenewalListParams{SubscriptionID: sub.ID})
+		renewals, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.NotEmpty(t, renewals.Items)
 		require.Equal(t, "declined", renewals.Items[0].FirstOutcome)

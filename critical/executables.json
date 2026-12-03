@@ -4545,6 +4545,33 @@
     ],
     "OR-J16-S203": [
       "TestDunningSchedule/OR-J16-S203/a-policy-change-followed-by-another-edit-before-its-follow-up-still-moves-open-cases"
+    ],
+    "OR-J63-S01": [
+      "TestClientModes/OR-J63-S01/each-operation-answers-alike-in-process-and-over-http"
+    ],
+    "OR-J63-S02": [
+      "TestClientModes/OR-J63-S02/each-operation-refuses-alike-in-process-and-over-http"
+    ],
+    "OR-J63-S03": [
+      "TestClientModes/OR-J63-S03/a-keyed-write-made-in-one-mode-replays-in-the-other"
+    ],
+    "OR-J63-S04": [
+      "TestClientModes/OR-J63-S04/a-strict-admission-takes-exactly-its-allowance-in-either-mode-replays-by-request-and-releases"
+    ],
+    "OR-J63-S05": [
+      "TestClientModes/OR-J63-S05/deleting-a-customer-cancels-its-live-subscriptions-as-an-account-deletion-and-erases-it"
+    ],
+    "OR-J63-S06": [
+      "TestClientModes/OR-J63-S06/a-withtx-charge-commits-with-the-hosts-transaction-and-nothing-else-runs-on-it"
+    ],
+    "OR-J63-S07": [
+      "TestClientModes/OR-J63-S07/a-check-asking-tenure-answers-what-the-tenure-route-does"
+    ],
+    "OR-J63-S08": [
+      "TestClientModes/OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction"
+    ],
+    "OR-J63-S09": [
+      "TestClientModes/OR-J63-S09/a-deletion-whose-cancels-cannot-all-run-changes-nothing"
     ]
   }
 }

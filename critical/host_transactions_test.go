@@ -17,7 +17,7 @@ import (
 // meterForCapture prices compute dynamically: a request states its amount.
 func meterForCapture(t *testing.T, w *world) {
 	t.Helper()
-	product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
+	product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), w.alpha, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
 
@@ -47,7 +47,7 @@ func TestHostTransactions(t *testing.T) {
 		t.Run(scenario.id+"/host-transaction-owns-financial-commit", func(t *testing.T) {
 			w := newWorld(t)
 			customer := billing.CustomerID(uuid.New())
-			_, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "host-funding"}})
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "host-funding"}})
 			require.NoError(t, err)
 			hostSchema := "host_" + w.schema
 			_, err = w.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{hostSchema, "work"}.Sanitize()+" (id text PRIMARY KEY)")
@@ -56,7 +56,7 @@ func TestHostTransactions(t *testing.T) {
 				_, err := w.pool.Exec(context.Background(), "DROP SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+" CASCADE")
 				require.NoError(t, err)
 			})
-			before, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{Limit: 100})
+			before, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 			require.NoError(t, err)
 			tx, err := w.pool.Begin(t.Context())
 			require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestHostTransactions(t *testing.T) {
 			require.NoError(t, err)
 			_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('before-library-call')")
 			require.NoError(t, err)
-			started, err := w.local.StartRunningChargeTx(t.Context(), tx, billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+			started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
 			require.NoError(t, err)
 			require.Equal(t, "host-work", started.Reference)
 			// This is the host's own table. Library calls must restore the caller's
@@ -82,14 +82,14 @@ func TestHostTransactions(t *testing.T) {
 			if scenario.commit {
 				require.Equal(t, 2, hostRows)
 				// The charge committed with the host's work.
-				charge, err := w.alpha.GetRunningCharge(t.Context(), "host-work")
+				charge, err := w.alpha.Charges().Get(t.Context(), "host-work")
 				require.NoError(t, err)
 				require.Nil(t, charge.StoppedAt)
 			} else {
 				require.Zero(t, hostRows)
-				_, err := w.alpha.GetRunningCharge(t.Context(), "host-work")
+				_, err := w.alpha.Charges().Get(t.Context(), "host-work")
 				require.ErrorIs(t, err, billing.ErrNotFound)
-				events, err := w.alpha.ListEvents(t.Context(), billing.EventListParams{After: before.NextCursor, Limit: 100})
+				events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
 				require.NoError(t, err)
 				require.Empty(t, events.Events)
 			}

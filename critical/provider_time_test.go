@@ -41,7 +41,7 @@ import (
 // a plan, or applied with expect.
 func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *int, wrap ...func(reconcile.RailFetcher) reconcile.RailFetcher) reconcile.PruneResult {
 	t.Helper()
-	psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	psp := psps.Items[0]
@@ -112,7 +112,7 @@ func ccbillMemberOn(book *billing.DeclaredBilling, dataLink *ccbillmock.Mock, pr
 // landBook lands a host's book, every row of it.
 func landBook(t *testing.T, client *openrails.Client, book billing.DeclaredBilling) *billing.BillingImportResult {
 	t.Helper()
-	res, err := client.ImportBilling(t.Context(), book)
+	res, err := client.Merchant().Import(t.Context(), book)
 	require.NoError(t, err)
 	require.Empty(t, res.Blocked, "%v", res.Reasons)
 	return res
@@ -134,7 +134,7 @@ func liveCCBillRefresh(t *testing.T, w *world) (uuid.UUID, func() error, func() 
 	verifier.Builder.WireDataLink = liveDataLink
 	refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Endpoints: rt.ProviderEndpoints, Clock: w.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
 		StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, DataLinkPacing: rt.DataLinkPacing(), WireDataLink: liveDataLink, Verifier: verifier, Log: slog.Default()}
-	psps, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	psp, mid := psps.Items[0].ID.UUID(), w.alpha.MerchantID().UUID()
@@ -231,7 +231,7 @@ func TestProviderTime(t *testing.T) {
 		// a person is told.
 		sale("evt_replayed_old", a.clock.Now().Add(-91*24*time.Hour))
 		require.Zero(t, converges())
-		refused, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.webhook.replay_refused"})
+		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhook.replay_refused"})
 		require.NoError(t, err)
 		require.Len(t, refused.Items, 1)
 		require.Equal(t, "nmi:evt_replayed_old", refused.Items[0].SubjectKey)
@@ -242,7 +242,7 @@ func TestProviderTime(t *testing.T) {
 	t.Run("OR-J28-S16/access-restored-after-an-nmi-chargeback-survives-a-replayed-batch", func(t *testing.T) {
 		a, p := newNMIWorld(t, func(w *world) { w.posture = "full" })
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
-		receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, receipts.Items, 1)
 		receipt := receipts.Items[0]
@@ -257,14 +257,14 @@ func TestProviderTime(t *testing.T) {
 		batch("evt_chargeback_first")
 		require.False(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"), "the chargeback ends access")
 		// The merchant wins the dispute and gives the member back access.
-		_, err = a.alpha.CreateProductAccess(t.Context(), "dispute-won", []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
+		_, err = a.alpha.Access().Grant(t.Context(), "dispute-won", []billing.CreateProductAccessParams{{CustomerID: sub.CustomerID, ProductID: sub.ProductID, Hours: ptr(24 * 30), Reason: billing.GrantReasonComp}})
 		require.NoError(t, err)
 		require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"))
 		// The batch again, under another event id: the reversal is booked, so
 		// nothing is reversed or revoked twice.
 		batch("evt_chargeback_replayed")
 		require.True(t, entitledTo(t, a.alpha, sub.CustomerID, "nmi:member"), "the restored access survives the replay")
-		read, err := a.alpha.GetPayment(t.Context(), receipt.ID)
+		read, err := a.alpha.Payments().Get(t.Context(), receipt.ID)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 1, "the chargeback is booked once")
 	})
@@ -274,7 +274,7 @@ func TestProviderTime(t *testing.T) {
 		// behind the database's own: a payment is never dated in its future.
 		a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-120 * 24 * time.Hour) })
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
-		receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, receipts.Items, 1)
 		receipt := receipts.Items[0]
@@ -285,14 +285,14 @@ func TestProviderTime(t *testing.T) {
 			"merchant": map[string]string{"id": "critical-gateway"}, "batch": map[string]any{"count": 1, "total_amount": "10.00"},
 			"chargebacks": []map[string]string{{"id": "cb_late_1", "date": receipt.CreatedAt.UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "10.00", "reason_code": "10.4", "reason": "Fraud"}}}}, uuid.NewString())
 		require.Equal(t, http.StatusOK, status, raw)
-		read, err := a.alpha.GetPayment(t.Context(), receipt.ID)
+		read, err := a.alpha.Payments().Get(t.Context(), receipt.ID)
 		require.NoError(t, err)
 		require.Len(t, read.Refunds, 1, "the chargeback is booked")
 		require.Equal(t, billing.PaymentChargeback, read.Refunds[0].Kind)
-		after, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, after.Status)
-		refused, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.webhook.replay_refused"})
+		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhook.replay_refused"})
 		require.NoError(t, err)
 		require.Empty(t, refused.Items)
 	})
@@ -309,7 +309,7 @@ func TestProviderTime(t *testing.T) {
 				require.Len(t, sales, 1)
 				sale := sales[0]
 				customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
-				receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: customer})
+				receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, receipts.Items, 1)
 				receipt := receipts.Items[0]
@@ -334,7 +334,7 @@ func TestProviderTime(t *testing.T) {
 				require.Empty(t, excess(nmiPrune(t, a, since, until, nil)))
 				zero := 0
 				require.Zero(t, nmiPrune(t, a, since, until, &zero).Payments)
-				kept, err := a.alpha.GetPayment(t.Context(), receipt.ID)
+				kept, err := a.alpha.Payments().Get(t.Context(), receipt.ID)
 				require.NoError(t, err)
 				require.Equal(t, sale.TransactionID, kept.TransactionID)
 			})
@@ -343,7 +343,7 @@ func TestProviderTime(t *testing.T) {
 
 	t.Run("OR-J15-S75/prune-keeps-a-pending-refund-and-a-booked-nmi-chargeback", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
-		payments, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{SubscriptionID: sub.ID})
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
 		absent := payments.Items[0]
@@ -355,17 +355,17 @@ func TestProviderTime(t *testing.T) {
 			require.NoError(t, response.Body.Close())
 			return answer(r, http.StatusServiceUnavailable, ""), nil
 		})
-		reservation, err := a.alpha.RefundPayment(t.Context(), "unknown", pendingCharge, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
+		reservation, err := a.alpha.Payments().Refund(t.Context(), "unknown", pendingCharge, billing.RefundPaymentParams{Full: true, Reason: "Customer requested a refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, reservation.Status)
 		p.core.ClearIntercepts()
 		require.Equal(t, intents.StatusUnknownNeedsVerify, refundOperation(t, a, pendingCharge, "unknown", false).Status)
 
-		product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "charged-back", DisplayName: "Charged back", Entitlements: []string{"charged-back:owned"}})
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "charged-back", DisplayName: "Charged back", Entitlements: []string{"charged-back:owned"}})
 		require.NoError(t, err)
-		price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 6_000_000}})
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "charged-back", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 6_000_000}})
 		require.NoError(t, err)
-		chargeInvoice, err := a.alpha.CreateInvoice(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		chargeInvoice, err := a.alpha.Invoices().Create(t.Context(), "charged-back", billing.CreateInvoiceParams{CustomerID: sub.CustomerID, Lines: []billing.LineParams{{PriceID: price.ID}}})
 		require.NoError(t, err)
 		invoice = payNMICheckout(t, a, *chargeInvoice, p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"}), true)
 		charge := *invoice.Payment.PaymentID
@@ -373,12 +373,12 @@ func TestProviderTime(t *testing.T) {
 			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1,
 			"chargebacks": []map[string]string{{"id": "cb-prune", "date": a.clock.Now().UTC().Format(time.DateOnly), "cc_number": "************4242", "amount": "6.00", "reason_code": "10.4", "reason": "Fraud"}}}}, "prune-chargeback")
 		require.Equal(t, http.StatusOK, status, raw)
-		before, err := a.alpha.GetPayment(t.Context(), charge)
+		before, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Len(t, before.Refunds, 1)
 		chargeback := before.Refunds[0]
 		require.Equal(t, billing.PaymentChargeback, chargeback.Kind)
-		pendingBefore, err := a.alpha.GetPayment(t.Context(), pendingCharge)
+		pendingBefore, err := a.alpha.Payments().Get(t.Context(), pendingCharge)
 		require.NoError(t, err)
 		p.core.EditSale(absent.TransactionID, func(s *nmimock.Sale) { s.Hidden = true })
 		since, until := a.clock.Now().Add(-time.Hour), a.clock.Now().Add(time.Hour)
@@ -391,16 +391,16 @@ func TestProviderTime(t *testing.T) {
 		expected := plan.Payments + plan.Subscriptions
 		applied := nmiPrune(t, a, since, until, &expected)
 		require.Equal(t, plan.PaymentIDs, applied.PaymentIDs)
-		kept, err := a.alpha.GetPayment(t.Context(), reservation.ID)
+		kept, err := a.alpha.Payments().Get(t.Context(), reservation.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, kept.Status)
-		kept, err = a.alpha.GetPayment(t.Context(), chargeback.ID)
+		kept, err = a.alpha.Payments().Get(t.Context(), chargeback.ID)
 		require.NoError(t, err)
 		require.Equal(t, chargeback, *kept)
-		after, err := a.alpha.GetPayment(t.Context(), charge)
+		after, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, before.AmountRefunded, after.AmountRefunded)
-		pendingAfter, err := a.alpha.GetPayment(t.Context(), pendingCharge)
+		pendingAfter, err := a.alpha.Payments().Get(t.Context(), pendingCharge)
 		require.NoError(t, err)
 		require.Equal(t, pendingBefore.AmountRefunded, pendingAfter.AmountRefunded)
 		require.Equal(t, pendingBefore.Refunds, pendingAfter.Refunds)
@@ -419,7 +419,7 @@ func TestProviderTime(t *testing.T) {
 		rt := embedded.Graph(a.engine).Runtime
 		refresh := &riverjobs.ProviderRefreshWorker{DB: rt.DB, Config: rt.Config, Clock: a.clock, Merchants: rt.Merchants, Contacts: rt.Contacts,
 			StripeClients: rt.StripeClients, NMIClients: rt.NMIClients, Batch: 24 * time.Hour, Overlap: time.Hour, Log: slog.Default()}
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		psp, mid := psps.Items[0].ID.UUID(), a.alpha.MerchantID().UUID()
@@ -488,7 +488,7 @@ func TestProviderTime(t *testing.T) {
 		require.Len(t, bounded, runs, "each link ends at its end, and the chain's end at its own start")
 		require.Equal(t, started.Format(nmi.QueryTimeFormat), bounded[len(bounded)-1])
 		require.Equal(t, []string{started.Add(time.Second).Format(nmi.QueryTimeFormat)}, open, "then the tail through now")
-		receipts, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: sub.CustomerID})
+		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, receipts.Items, 1, "the settled sale, read in the link of its last change, is booked once")
 	})
@@ -600,7 +600,7 @@ func TestProviderTime(t *testing.T) {
 		}
 		since := now.Add(-4 * 24 * time.Hour)
 		// No fleet runs: the pull's job is run here, as a live account's.
-		imp, err := iw.api.CreatePSPImport(t.Context(), billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
+		imp, err := invoke[*billing.PSPImport](t.Context(), iw.api, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "ccbill"}, HistorySince: &since})
 		require.NoError(t, err)
 		im := embedded.Graph(iw.engine).Runtime.PSPImporter()
 		im.WireDataLink = liveDataLink
@@ -612,7 +612,7 @@ func TestProviderTime(t *testing.T) {
 		for err := pull.Work(t.Context(), job); err != nil; err = pull.Work(t.Context(), job) {
 			var snooze *rivertype.JobSnoozeError
 			require.ErrorAs(t, err, &snooze, "a paced pull waits; it does not fail")
-			view, err := iw.alpha.GetPSPImport(t.Context(), imp.ID)
+			view, err := invoke[*billing.PSPImport](t.Context(), iw.alpha, "GetPSPImport", imp.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.PSPImportPulling, view.Status)
 			if view.HistoryThrough != nil {
@@ -623,7 +623,7 @@ func TestProviderTime(t *testing.T) {
 			require.Less(t, passes, 20)
 			iw.clock.Advance(snooze.Duration)
 		}
-		view, err := iw.alpha.GetPSPImport(t.Context(), imp.ID)
+		view, err := invoke[*billing.PSPImport](t.Context(), iw.alpha, "GetPSPImport", imp.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.PSPImportPulled, view.Status)
 		require.True(t, view.PulledAt.Equal(*view.HistoryThrough), "the history is read through the pull")
@@ -758,7 +758,7 @@ func TestProviderTime(t *testing.T) {
 		})
 		dataLink.SetClock(a.clock.Now)
 		create := func(client *openrails.Client, subacc string) error {
-			_, err := client.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
+			_, err := invoke[*billing.PSP](t.Context(), client, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
 				PSPAccount:  billing.PSPAccount{ClientAccnum: account, ClientSubacc: subacc},
 				Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
 			return err
@@ -783,7 +783,7 @@ func TestProviderTime(t *testing.T) {
 			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
 		})
 		create := func(client *openrails.Client, subacc, username, password string) error {
-			_, err := client.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
+			_, err := invoke[*billing.PSP](t.Context(), client, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
 				PSPAccount:  billing.PSPAccount{ClientAccnum: account, ClientSubacc: subacc},
 				Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": username, "datalink_password": password}})
 			return err
@@ -814,7 +814,7 @@ func TestProviderTime(t *testing.T) {
 			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillDataLinkURL: dataLink.URL()}
 		})
 		create := func(password string) error {
-			_, err := a.alphaRemote.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
+			_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
 				PSPAccount:  billing.PSPAccount{ClientAccnum: fmt.Sprintf("%06d", 100000+rand.IntN(900000)), ClientSubacc: "0001"},
 				Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": password}})
 			return err
@@ -824,7 +824,7 @@ func TestProviderTime(t *testing.T) {
 		status, code := refusalCode(t, create("wrong"))
 		require.Equal(t, http.StatusBadRequest, status)
 		require.Equal(t, billing.CodePSPCredentialsRejected, code)
-		psps, err := a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		for _, psp := range psps.Items {
 			require.NotEqual(t, billing.RailCCBill, psp.Rail, "a refused login declares nothing")
@@ -840,7 +840,7 @@ func TestProviderTime(t *testing.T) {
 	t.Run("OR-J28-S13/a-ccbill-account-archived-or-in-the-other-money-class-is-declarable-by-another-merchant", func(t *testing.T) {
 		for name, release := range map[string]func(*testing.T, *authorityWorld, *billing.PSP){
 			"archived": func(t *testing.T, a *authorityWorld, psp *billing.PSP) {
-				_, err := a.alphaRemote.UpdatePSP(t.Context(), psp.ID, billing.UpdatePSPParams{Archived: true, AllowLast: true})
+				_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{Archived: true, AllowLast: true})
 				require.NoError(t, err)
 			},
 			"live": func(t *testing.T, a *authorityWorld, psp *billing.PSP) {
@@ -868,7 +868,7 @@ func TestProviderTime(t *testing.T) {
 				})
 				dataLink.SetClock(a.clock.Now)
 				create := func(client *openrails.Client, subacc string) (*billing.PSP, error) {
-					return client.CreatePSP(t.Context(), billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
+					return invoke[*billing.PSP](t.Context(), client, "CreatePSP", billing.CreatePSPParams{Key: "ccbill", Rail: billing.RailCCBill, Environment: billing.EnvironmentSandbox,
 						PSPAccount:  billing.PSPAccount{ClientAccnum: account, ClientSubacc: subacc},
 						Credentials: map[string]string{"salt": "critical-ccbill-salt", "datalink_username": "critical-datalink", "datalink_password": "critical-datalink-password"}})
 				}

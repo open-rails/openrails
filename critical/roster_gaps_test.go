@@ -64,17 +64,17 @@ func TestRosterGaps(t *testing.T) {
 		for _, s := range sales {
 			require.Equal(t, 1, c.count(t, "payments", "transaction_id = $2", s.TransactionID), "its charges are recorded")
 		}
-		check, err := c.a.alpha.CheckEntitlements(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
+		check, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: member, Entitlements: []string{"nmi:member"}})
 		require.NoError(t, err)
 		require.True(t, check.Entitlements["nmi:member"], "what NMI bills for is granted")
 		require.Equal(t, string(billing.SubscriptionActive), c.stored(t, held).Status, "the book's schedule is untouched")
 
 		require.Zero(t, c.count(t, "subscriptions", "rail_subscription_id = $2", stray), "a schedule on a vault no customer holds lands nowhere")
-		page, err := c.a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "life.customer.unlinked"})
+		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), c.a.alpha, "ListFindings", billing.FindingListParams{Type: "life.customer.unlinked"})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1, "one finding: its unknown vault")
 		require.Equal(t, "customer.unlinked", strings.SplitN(page.Items[0].CauseKey, ":", 2)[0])
-		records, err := c.a.alpha.ListFindingSubjects(t.Context(), page.Items[0].ID, billing.FindingSubjectListParams{})
+		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), c.a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{})
 		require.NoError(t, err)
 		require.Len(t, records.Items, 1, "one record per schedule")
 		require.Equal(t, "subscription:"+stray, records.Items[0].SubjectKey)
@@ -110,7 +110,7 @@ func TestRosterGaps(t *testing.T) {
 		// No charge of it yet: only the roster names it.
 		gap := c.p.core.AddSchedule(nmimock.Schedule{Vault: vault, Plan: "weekly", Amount: "10.00", Days: 7, Created: start, NextBilling: c.now.Add(5 * claimDay), Order: "gap-" + vault})
 		require.NoError(t, c.p.persist(t.Context()))
-		_, err := c.a.alpha.CreateProviderRead(t.Context(), billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Customers: []billing.CustomerID{held.customer}})
+		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Customers: []billing.CustomerID{held.customer}})
 		require.NoError(t, err)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, time.Minute, 100*time.Millisecond, "the Read now is read")
@@ -196,7 +196,7 @@ func readsDrained(t *testing.T, c *claimWorld, fleet *river.Client[pgx.Tx]) {
 // onlyPSP is alpha's one PSP.
 func onlyPSP(t *testing.T, alpha *openrails.Client) billing.PSPID {
 	t.Helper()
-	psps, err := alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
 	return psps.Items[0].ID

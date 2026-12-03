@@ -69,7 +69,7 @@ func hostPageRequest(t *testing.T, server *httptest.Server, method, path, token 
 func hostPayInvoice(t *testing.T, a *authorityWorld, key string, embedded bool) (*billing.Invoice, string) {
 	t.Helper()
 	price := hostProduct(t, a.alpha, key)
-	invoice, err := a.alpha.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}})
+	invoice, err := a.alpha.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID)), Lines: []billing.LineParams{{PriceID: price.ID}}, PayURL: &billing.InvoicePayURLParams{SuccessURL: alphaSite + "/done?invoice={INVOICE_ID}", Embedded: embedded}})
 	require.NoError(t, err)
 	require.NotNil(t, invoice.PayURL)
 	address, err := url.Parse(*invoice.PayURL)
@@ -101,7 +101,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, billing.InvoicePaid, found.Status)
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1000, p.effects(t)[0].Amount)
-		canonical, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		canonical, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 		require.Equal(t, found.Payment.PaymentID, canonical.Payment.PaymentID)
 	})
@@ -123,7 +123,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, 410, status, string(raw))
 		require.Contains(t, string(raw), "pay_url_expired")
 		require.Empty(t, p.effects(t))
-		money, err := a.alpha.ListPayments(t.Context(), billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
+		money, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
 		require.NoError(t, err)
 		require.Empty(t, money.Items)
 	})
@@ -164,11 +164,11 @@ func TestHostedCheckout(t *testing.T) {
 			CustomerID: customerOf(a.alice), Lines: []billing.LineParams{{PriceID: price.ID}},
 			PayURL: &billing.CheckoutPayURLParams{Embedded: true, SuccessURL: alphaSite + "/done?session={CHECKOUT_SESSION_ID}"},
 		}
-		first, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "merchant-checkout-link", create)
+		first, err := a.alphaRemote.Checkouts().Create(t.Context(), "merchant-checkout-link", create)
 		require.NoError(t, err)
 		require.NotNil(t, first.PayURL)
 		require.Equal(t, ptr(alphaSite+"/done?session="+first.ID.String()), first.SuccessURL)
-		retry, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "merchant-checkout-link", create)
+		retry, err := a.alphaRemote.Checkouts().Create(t.Context(), "merchant-checkout-link", create)
 		require.NoError(t, err)
 		require.Equal(t, first.PayURL, retry.PayURL)
 		address, err := url.Parse(*first.PayURL)
@@ -187,7 +187,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, first.ID, found.ID)
 		require.Nil(t, found.PayURL)
 		create.PayURL = nil
-		second, err := a.alphaRemote.CreateCheckoutSession(t.Context(), "another-checkout-link", create)
+		second, err := a.alphaRemote.Checkouts().Create(t.Context(), "another-checkout-link", create)
 		require.NoError(t, err)
 		invoice, invoiceSecret := hostPayInvoice(t, a, "separate-invoice-link", false)
 		for _, trial := range []struct{ path, secret string }{
@@ -220,7 +220,7 @@ func TestHostedCheckout(t *testing.T) {
 		price := hostProduct(t, a.alpha, "returns")
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		payURL := func(key, success string, cancel *string) error {
-			_, err := a.alphaRemote.CreateInvoice(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
+			_, err := a.alphaRemote.Invoices().Create(t.Context(), key, billing.CreateInvoiceParams{CustomerID: customer, Lines: []billing.LineParams{{PriceID: price.ID}},
 				PayURL: &billing.InvoicePayURLParams{SuccessURL: success, CancelURL: cancel}})
 			return err
 		}
@@ -280,7 +280,7 @@ func TestHostedCheckout(t *testing.T) {
 				require.False(t, strings.Contains(string(blob), private), "private fixture data appeared in shared assets/config")
 			}
 		}
-		_, err := a.alpha.GetInvoice(t.Context(), invoice.ID)
+		_, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
 	})
 }

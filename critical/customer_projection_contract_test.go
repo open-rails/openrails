@@ -20,17 +20,17 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		w := newStandaloneWorld(t, func(settings map[string]any) { schema = settings["Schema"].(string) })
 		customer := w.Merchants["alpha"].CustomerID
 		foreign := w.Merchants["beta"].CustomerID
-		_, err := w.beta.UpdateCustomer(t.Context(), foreign, billing.UpdateCustomerParams{})
+		_, err := w.beta.Customers().Update(t.Context(), foreign, billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 		settings := billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5_000_000}}}
-		_, err = w.alpha.UpdateCustomer(t.Context(), customer, settings)
+		_, err = w.alpha.Customers().Update(t.Context(), customer, settings)
 		require.NoError(t, err)
-		_, err = w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
 			CustomerID: customer, Currency: "USD", Amount: 12_000_000,
 			Source: "merchant", SourceID: "customer-read-transfer",
 		}})
 		require.NoError(t, err)
-		before, err := w.alpha.GetCustomer(t.Context(), customer)
+		before, err := w.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Equal(t, customer, before.ID)
 		require.Equal(t, settings.CreditLimits, before.Settings.CreditLimits)
@@ -46,7 +46,7 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, absent, "generic customer reads operate without hosted relationship storage")
 
-		after, err := w.alpha.GetCustomer(t.Context(), customer)
+		after, err := w.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err, "ordinary billing reads must not depend on platform account-link storage")
 		require.Equal(t, before.ID, after.ID)
 		require.Equal(t, before.Contact, after.Contact)
@@ -54,13 +54,13 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		require.Equal(t, before.DefaultPaymentMethodID, after.DefaultPaymentMethodID)
 		require.Len(t, after.Balances, 1)
 		require.EqualValues(t, 12_000_000, after.Balances[0].BalanceAmount)
-		page, err := w.alpha.ListCustomers(t.Context(), billing.CustomerListParams{IDs: []billing.CustomerID{customer, foreign}})
+		page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{IDs: []billing.CustomerID{customer, foreign}})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, customer, page.Items[0].ID)
 		require.Equal(t, before.Settings, page.Items[0].Settings)
 		require.EqualValues(t, 12_000_000, page.Items[0].Balances[0].BalanceAmount)
-		_, err = w.beta.GetCustomer(t.Context(), customer)
+		_, err = w.beta.Customers().Get(t.Context(), customer)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 		status, raw := w.request(t, http.MethodGet, "/v1/admin/customers/"+customer.String(), w.Merchants["alpha"].Key, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))

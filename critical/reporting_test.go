@@ -46,7 +46,7 @@ func dashboardAccountingZone(t *testing.T) {
 	q := billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day",
 		Range: &billing.MetricsRange{From: "2025-01-01T01:00:00Z", To: "2026-02-04T23:00:00Z"}}
 	widget := billing.DashboardWidget{ID: "cash", Title: "Cash", Viz: "line", Grid: billing.DashboardGrid{W: 6, H: 4}, Query: q}
-	_, err := a.alphaRemote.SetDashboard(t.Context(), billing.SetDashboardParams{Widgets: []billing.DashboardWidget{widget}})
+	_, err := invoke[*billing.Dashboard](t.Context(), a.alphaRemote, "SetDashboard", billing.SetDashboardParams{Widgets: []billing.DashboardWidget{widget}})
 	var refusal *billing.StatusError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, http.StatusBadRequest, refusal.Status)
@@ -58,7 +58,7 @@ func dashboardAccountingZone(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "range_too_many_buckets", field["code"])
 	require.Equal(t, "widgets[0].query.range", field["param"])
-	_, err = a.alphaRemote.QueryMetrics(t.Context(), q)
+	_, err = invoke[*billing.MetricsResult](t.Context(), a.alphaRemote, "QueryMetrics", q)
 	require.Equal(t, "range_too_many_buckets", metricRefusals(t, err)["range"]["code"])
 }
 
@@ -67,7 +67,7 @@ func dashboardAccountingZone(t *testing.T) {
 // refused. Authorizations are measured on attempts.
 func noNMIHistory(t *testing.T) {
 	w := newWorld(t)
-	schema, err := w.alpha.GetMetricsSchema(t.Context())
+	schema, err := invoke[*billing.MetricsSchema](t.Context(), w.alpha, "GetMetricsSchema")
 	require.NoError(t, err)
 	var measures, dimensions []string
 	for _, m := range schema.Measures {
@@ -82,7 +82,7 @@ func noNMIHistory(t *testing.T) {
 	for _, c := range schema.Caveats {
 		require.NotContains(t, c, "nmi_history")
 	}
-	_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"nmi_history_authorizations"}, Range: &billing.MetricsRange{Last: "90d"}})
+	_, err = invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"nmi_history_authorizations"}, Range: &billing.MetricsRange{Last: "90d"}})
 	require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"])
 }
 
@@ -93,7 +93,7 @@ func noNMIHistory(t *testing.T) {
 // refused.
 func noImportOnlyMetrics(t *testing.T) {
 	w := newWorld(t)
-	schema, err := w.alpha.GetMetricsSchema(t.Context())
+	schema, err := invoke[*billing.MetricsSchema](t.Context(), w.alpha, "GetMetricsSchema")
 	require.NoError(t, err)
 	measures, values := []string{}, map[string][]string{}
 	for _, m := range schema.Measures {
@@ -105,11 +105,11 @@ func noImportOnlyMetrics(t *testing.T) {
 	require.Contains(t, measures, "renewals_due")
 	for _, gone := range []string{"undated_renewals", "undated_renewal_mrr", "estimated_renewals_due", "unpriced_subscriptions", "unpriced_purchases"} {
 		require.NotContains(t, measures, gone)
-		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{gone}, Range: &billing.MetricsRange{Last: "30d"}})
+		_, err = invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{gone}, Range: &billing.MetricsRange{Last: "30d"}})
 		require.Equal(t, "unknown_measure", metricRefusals(t, err)["measures[0]"]["code"], gone)
 	}
 	require.NotContains(t, values, "evidence")
-	_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"evidence"}, Range: &billing.MetricsRange{Last: "30d"}})
+	_, err = invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"evidence"}, Range: &billing.MetricsRange{Last: "30d"}})
 	require.Equal(t, "unknown_dimension", metricRefusals(t, err)["by[0]"]["code"])
 	require.Contains(t, values["movement"], "new")
 	require.NotContains(t, values["movement"], "opening")
@@ -118,7 +118,7 @@ func noImportOnlyMetrics(t *testing.T) {
 	require.NotContains(t, billing.MRRRiskReasons(), billing.MRRRiskReason("renewal_declined"))
 	for dim, value := range map[string]string{"movement": "opening", "risk_reason": "renewal_declined"} {
 		measure := map[string]string{"movement": "mrr_movements", "risk_reason": "mrr_at_risk"}[dim]
-		_, err = w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"},
+		_, err = invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{measure}, Range: &billing.MetricsRange{Last: "30d"},
 			Filters: map[string][]string{dim: {value}}})
 		require.Equal(t, "invalid_filter_value", metricRefusals(t, err)["filters."+dim]["code"], dim)
 	}
@@ -130,7 +130,7 @@ func noImportOnlyMetrics(t *testing.T) {
 // not group by.
 func orderRefusals(t *testing.T) {
 	w := newWorld(t)
-	_, err := w.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"outcome"},
+	_, err := invoke[*billing.MetricsResult](t.Context(), w.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"rebills"}, By: []string{"outcome"},
 		Range: &billing.MetricsRange{Last: "30d"}, Order: []billing.MetricsOrder{
 			{Measure: "rebills", Dimension: "outcome"}, {Measure: "rebills", Dir: "up"}, {Measure: "purchases"}, {Dimension: "currency"},
 		}})
@@ -149,12 +149,12 @@ func truncatedRows(t *testing.T) {
 	a, p := newPaymentWorld(t)
 	sellOnce(t, a, p, "truncated-series", "USD", 10_000_000)
 	query := billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day", Range: &billing.MetricsRange{Last: "30d"}}
-	whole, err := a.alphaRemote.QueryMetrics(t.Context(), query)
+	whole, err := invoke[*billing.MetricsResult](t.Context(), a.alphaRemote, "QueryMetrics", query)
 	require.NoError(t, err)
 	require.False(t, whole.Truncated)
 	require.Greater(t, len(whole.Rows), 10, "a zero-filled day series")
 	query.Limit = ptr(10)
-	cut, err := a.alphaRemote.QueryMetrics(t.Context(), query)
+	cut, err := invoke[*billing.MetricsResult](t.Context(), a.alphaRemote, "QueryMetrics", query)
 	require.NoError(t, err)
 	require.Len(t, cut.Rows, 10)
 	require.True(t, cut.Truncated, "the rows past the limit are reported, never dropped silently")
@@ -188,7 +188,7 @@ func midnightTransition(t *testing.T) {
 	require.Equal(t, int64(10_000_000), cash[at(time.Date(2026, 9, 6, 1, 0, 0, 0, after))])
 
 	// Measures read from rollups kept per UTC date say so.
-	schema, err := a.alpha.GetMetricsSchema(t.Context())
+	schema, err := invoke[*billing.MetricsSchema](t.Context(), a.alpha, "GetMetricsSchema")
 	require.NoError(t, err)
 	utc := map[string]bool{}
 	for _, m := range schema.Measures {
@@ -216,7 +216,7 @@ func accountingDays(t *testing.T) {
 	q := billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day",
 		Range:   &billing.MetricsRange{From: day.Format("2006-01-02"), To: day.AddDate(0, 0, 1).Format("2006-01-02")},
 		Filters: map[string][]string{"currency": {"USD"}}}
-	result, err := a.alpha.QueryMetrics(t.Context(), q)
+	result, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", q)
 	require.NoError(t, err)
 	require.Equal(t, "Pacific/Honolulu", result.Timezone)
 	require.True(t, result.Range.From.Equal(day), "the range starts at the local midnight, %s", result.Range.From)
@@ -251,7 +251,7 @@ func consolidatedMeasures(t *testing.T) {
 	a, p := m.a, m.p
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	refunded := m.buy(t, "j53-refunded")
-	refund, err := a.alpha.RefundPayment(t.Context(), "j53-refund", refunded, billing.RefundPaymentParams{Amount: 30_000_000, Reason: "Part back"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "j53-refund", refunded, billing.RefundPaymentParams{Amount: 30_000_000, Reason: "Part back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	disputed := m.buy(t, "j53-disputed")
@@ -260,7 +260,7 @@ func consolidatedMeasures(t *testing.T) {
 	m.notice(t, "evt_j53_dispute", "charge.dispute.created", dispute)
 	dispute["status"] = "won"
 	m.notice(t, "evt_j53_dispute_won", "charge.dispute.closed", dispute)
-	read, err := a.alpha.GetPayment(t.Context(), disputed)
+	read, err := a.alpha.Payments().Get(t.Context(), disputed)
 	require.NoError(t, err)
 	require.Len(t, read.Refunds, 2, "the chargeback and the won dispute are recorded")
 	recovered := m.decline(t, "j53-recovered")
@@ -294,7 +294,7 @@ func consolidatedMeasures(t *testing.T) {
 
 	// attempts by outcome are approved_attempts and failed_attempts: what
 	// the attempt list reads.
-	listed, err := a.alpha.ListPaymentAttempts(t.Context(), billing.PaymentAttemptListParams{PageRequest: billing.PageRequest{Limit: 100}, CustomerID: m.customer})
+	listed, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{PageRequest: billing.PageRequest{Limit: 100}, CustomerID: m.customer})
 	require.NoError(t, err)
 	require.Empty(t, listed.Next)
 	answered := map[string]int64{}
@@ -331,7 +331,7 @@ func consolidatedMeasures(t *testing.T) {
 	require.InDelta(t, 0.0, fraction(t, lost["dunning_recovery_rate"]), 1e-12)
 
 	// A measure or dimension the registry does not serve is refused.
-	_, err = a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"net_revenue"},
+	_, err = invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"net_revenue"},
 		Filters: map[string][]string{"attempt_kind": {"renewal"}}, Range: &billing.MetricsRange{Last: "30d"}})
 	refusals := metricRefusals(t, err)
 	require.Equal(t, "unknown_measure", refusals["measures[0]"]["code"])
@@ -361,7 +361,7 @@ func healthOverview(t *testing.T) {
 	buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
 
-	board, err := a.alpha.GetDashboard(t.Context())
+	board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, board.IsDefault)
 	require.Equal(t, &billing.DashboardProfile{Subscriptions: true, CardPayments: true, Checkouts: true}, board.Profile)
@@ -398,7 +398,7 @@ func healthOverview(t *testing.T) {
 
 	// An empty merchant's overview is its sections' tiles and nothing else,
 	// and every one of them answers.
-	empty, err := a.beta.GetDashboard(t.Context())
+	empty, err := invoke[*billing.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.True(t, empty.IsDefault)
 	require.Equal(t, &billing.DashboardProfile{}, empty.Profile)
@@ -412,12 +412,12 @@ func healthOverview(t *testing.T) {
 	for bits := range 32 {
 		profile := billing.DashboardProfile{Subscriptions: bits&1 != 0, CardPayments: bits&2 != 0, Usage: bits&4 != 0, Credits: bits&8 != 0, Checkouts: bits&16 != 0}
 		for _, basis := range []billing.AccountingBasis{billing.AccountingCash, billing.AccountingAccrual} {
-			saved, err := a.beta.SetDashboard(t.Context(), billing.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile, basis)})
+			saved, err := invoke[*billing.Dashboard](t.Context(), a.beta, "SetDashboard", billing.SetDashboardParams{Widgets: dashboard.DefaultWidgets(profile, basis)})
 			require.NoError(t, err, "%+v %s", profile, basis)
 			require.False(t, saved.IsDefault)
 		}
 	}
-	saved, err := a.beta.GetDashboard(t.Context())
+	saved, err := invoke[*billing.Dashboard](t.Context(), a.beta, "GetDashboard")
 	require.NoError(t, err)
 	require.Nil(t, saved.Profile)
 	require.Len(t, saved.Widgets, len(dashboard.DefaultWidgets(all, billing.AccountingAccrual)))
@@ -426,7 +426,7 @@ func healthOverview(t *testing.T) {
 	// Nothing saves a removed measure.
 	stale := billing.DashboardWidget{ID: "net", Title: "Net revenue", Viz: "stat", Grid: billing.DashboardGrid{W: 3, H: 2},
 		Query: billing.QueryMetricsParams{Measures: []string{"net_revenue"}, Range: &billing.MetricsRange{Last: "30d"}}}
-	_, err = a.beta.SetDashboard(t.Context(), billing.SetDashboardParams{Widgets: []billing.DashboardWidget{stale}})
+	_, err = invoke[*billing.Dashboard](t.Context(), a.beta, "SetDashboard", billing.SetDashboardParams{Widgets: []billing.DashboardWidget{stale}})
 	var refusal *billing.StatusError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, billing.CodeDashboardInvalid, refusal.Code)
@@ -440,7 +440,7 @@ var cashWidgets = []string{"kpi-cash", "cash-by-kind", "cash-by-psp"}
 // by time. It returns each widget's rows.
 func overviewAnswers(t *testing.T, client *openrails.Client, widgets []billing.DashboardWidget, currency string) map[string][]map[string]any {
 	t.Helper()
-	schema, err := client.GetMetricsSchema(t.Context())
+	schema, err := invoke[*billing.MetricsSchema](t.Context(), client, "GetMetricsSchema")
 	require.NoError(t, err)
 	dims := map[string][]string{}
 	for _, m := range schema.Measures {
@@ -492,9 +492,9 @@ func overviewAnswers(t *testing.T, client *openrails.Client, widgets []billing.D
 // sellOnce is alice buying one consumable in currency, paid by card.
 func sellOnce(t *testing.T, a *authorityWorld, p *providerLedger, key string, currency catalog.Currency, amount int64) {
 	t.Helper()
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{key + ":owned"}})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable, Entitlements: []string{key + ":owned"}})
 	require.NoError(t, err)
-	price, err := a.alpha.CreatePrice(t.Context(), billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: currency, Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: amount}})
 	require.NoError(t, err)
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(amount), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -509,7 +509,7 @@ func moneyPerCurrency(t *testing.T) {
 	a, p := newPaymentWorld(t)
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
-	_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
 		{CustomerID: sub.CustomerID, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "usd-credit"},
 		{CustomerID: sub.CustomerID, Currency: "EUR", Amount: 3_000_000, Source: "critical", SourceID: "eur-credit"},
 	})
@@ -517,7 +517,7 @@ func moneyPerCurrency(t *testing.T) {
 	window := &billing.MetricsRange{From: a.clock.Now().Add(-time.Hour).Format(time.RFC3339), To: a.clock.Now().Add(time.Hour).Format(time.RFC3339)}
 
 	// Without one currency named, every money measure is split by currency.
-	schema, err := a.alpha.GetMetricsSchema(t.Context())
+	schema, err := invoke[*billing.MetricsSchema](t.Context(), a.alpha, "GetMetricsSchema")
 	require.NoError(t, err)
 	var money []string
 	for _, m := range schema.Measures {
@@ -527,7 +527,7 @@ func moneyPerCurrency(t *testing.T) {
 			if m.Per != "" {
 				per = []string{m.Per}
 			}
-			result, err := a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{m.Name}, By: per, Range: window})
+			result, err := invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{m.Name}, By: per, Range: window})
 			require.NoError(t, err, m.Name)
 			require.Contains(t, result.Columns, billing.MetricsColumn{Name: "currency", Kind: "dimension"}, m.Name)
 		}
@@ -552,14 +552,14 @@ func moneyPerCurrency(t *testing.T) {
 	require.NotContains(t, euro, "currency")
 	require.Equal(t, int64(50_000_000), whole(t, euro["cash"]))
 	// Money beside a measure with no currency is refused, never summed.
-	_, err = a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"cash", "customers_at_depletion_risk"}, Range: window})
+	_, err = invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"cash", "customers_at_depletion_risk"}, Range: window})
 	require.Contains(t, metricRefusals(t, err), "measures")
 }
 
 // metricTable runs q and keys each row's cells by column name.
 func metricTable(t *testing.T, client *openrails.Client, q billing.QueryMetricsParams) []map[string]any {
 	t.Helper()
-	result, err := client.QueryMetrics(t.Context(), q)
+	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", q)
 	require.NoError(t, err, "%+v", q)
 	rows := make([]map[string]any, 0, len(result.Rows))
 	for _, row := range result.Rows {

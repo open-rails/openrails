@@ -34,7 +34,7 @@ func TestCreditLotCounters(t *testing.T) {
 // the transactions naming it, and its view against them.
 func lotMatchesTransactions(t *testing.T, w *world, id billing.CreditGrantID) billing.CreditGrant {
 	t.Helper()
-	lot, err := w.alpha.GetCreditGrant(t.Context(), id)
+	lot, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", id)
 	require.NoError(t, err)
 	var units, remaining, logged int64
 	var emptied bool
@@ -57,7 +57,7 @@ func lotViewEqualsTransactions(t *testing.T) {
 	a := m.a
 	w := a.world
 	payment := m.buy(t, "lot-counters")
-	purchased, err := a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: m.customer, Currency: "USD"})
+	purchased, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: m.customer, Currency: "USD"})
 	require.NoError(t, err)
 	require.Len(t, purchased.Items, 1)
 	pack := purchased.Items[0]
@@ -67,10 +67,10 @@ func lotViewEqualsTransactions(t *testing.T) {
 	require.Equal(t, catalog.Currency("USD"), *pack.PaidCurrency)
 	require.Equal(t, payment.String(), *pack.SourceID, "a bought lot names its payment")
 
-	expiring, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 3_000_000,
+	expiring, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 3_000_000,
 		Source: "critical", SourceID: "expiring", ExpiresAt: ptr(a.clock.Now().Add(2 * time.Minute))}})
 	require.NoError(t, err)
-	otherGrant, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 4_000_000,
+	otherGrant, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 4_000_000,
 		Source: "critical", SourceID: "otherGrant", FundingSource: billing.CreditGrantFundingPromotion}})
 	require.NoError(t, err)
 	require.Equal(t, billing.CreditFundingPromotion, otherGrant[0].FundingSource)
@@ -83,7 +83,7 @@ func lotViewEqualsTransactions(t *testing.T) {
 	}
 
 	// Spend: the soonest-expiring lot pays.
-	compute, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
+	compute, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "compute", billing.SetMeterParams{
 		EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum,
@@ -93,7 +93,7 @@ func lotViewEqualsTransactions(t *testing.T) {
 	spend(t, a.alpha, m.customer, "spend", 2_000_000)
 	// A deposit posts nothing: the usage stays pending.
 	a.clock.Advance(time.Second)
-	topUp, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
+	topUp, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, m.customer, 31_000_000, 2_000_000, 33_000_000)
 	lot := lotMatchesTransactions(t, w, expiring[0].ID)
@@ -161,11 +161,11 @@ func refundedPackRaisesNoGrantFinding(t *testing.T) {
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-	refund, err := a.alpha.RefundPayment(t.Context(), "pack-return", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "pack-return", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, Reason: "Return the pack"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
-	lots, err := a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: m.customer, Currency: "USD"})
+	lots, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: m.customer, Currency: "USD"})
 	require.NoError(t, err)
 	require.Len(t, lots.Items, 1)
 	require.Equal(t, billing.CreditGrantRefunded, lotMatchesTransactions(t, a.world, lots.Items[0].ID).State)
@@ -176,7 +176,7 @@ func refundedPackRaisesNoGrantFinding(t *testing.T) {
 	customer := m.customer.UUID()
 	_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID(), Customer: &customer})
 	require.NoError(t, err)
-	findings, err := a.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: "derive.grant.excess"})
+	findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant.excess"})
 	require.NoError(t, err)
 	require.Empty(t, findings.Items, "a refunded pack is no live grant of a refunded payment")
 }
@@ -190,7 +190,7 @@ func lapsedLotsExpireWhatTheyHold(t *testing.T) {
 	meterForCapture(t, w)
 	customer := billing.CustomerID(uuid.New())
 	grant := func(id string, amount int64, expires *time.Time) billing.CreditGrantID {
-		lots, err := w.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id, ExpiresAt: expires}})
+		lots, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id, ExpiresAt: expires}})
 		require.NoError(t, err)
 		return lots[0].ID
 	}
@@ -221,7 +221,7 @@ func lapsedLotsExpireWhatTheyHold(t *testing.T) {
 // The invoice is paid, and the change is a lot bought at face.
 func usageInvoiceChangeIsBought(t *testing.T) {
 	a, p, customer := usageBillingWorld(t, false)
-	product, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "fractional-compute", DisplayName: "Fractional compute"})
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "fractional-compute", DisplayName: "Fractional compute"})
 	require.NoError(t, err)
 	_, err = setMeterAndPrice(t.Context(), a.alpha, "fraction", billing.SetMeterParams{EventType: "fraction", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind: catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit,
 		PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_234_567, DivideBy: 1}}}}, Currency: "USD"},
@@ -235,14 +235,14 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	a.clock.Advance(12 * time.Hour)
 	runUsageDue(t, fleet)
 	require.Eventually(t, func() bool {
-		rows, err := a.alpha.ListInvoices(t.Context(), billing.InvoiceListParams{CustomerID: customer})
+		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.EqualValues(t, 3_703_701, invoice.Total)
 	require.Zero(t, invoice.Usage.AmountDue)
 	p.money(t, 1, 371)
-	lots, err := a.alpha.ListCreditGrants(t.Context(), billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
+	lots, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
 	require.NoError(t, err)
 	require.Len(t, lots.Items, 1)
 	change := lots.Items[0]

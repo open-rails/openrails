@@ -29,14 +29,14 @@ func declinedRenewal(t *testing.T, code string) (*authorityWorld, *providerLedge
 	retry := func(codes ...func()) {
 		for _, set := range codes {
 			set()
-			cur, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+			cur, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.NotNil(t, cur.Dunning)
 			require.NotNil(t, cur.Dunning.NextRetryAt)
 			a.clock.Advance(cur.Dunning.NextRetryAt.Sub(a.clock.Now()))
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
 			require.Eventually(t, func() bool {
-				next, err := a.alpha.GetSubscription(t.Context(), sub.ID)
+				next, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && (next.Status != billing.SubscriptionPastDue || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 			}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
 		}

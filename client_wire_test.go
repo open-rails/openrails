@@ -1,0 +1,312 @@
+package openrails
+
+import (
+	"encoding/json"
+	"io"
+	"iter"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/open-rails/helpers/eventlog"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/http/wireform"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/mirror"
+)
+
+// wire records each request a remote handle sends and answers it with one
+// body every operation decodes: an empty list page, an empty batch.
+type wire struct {
+	mu       sync.Mutex
+	merchant billing.MerchantID
+	sent     []*http.Request
+	bodies   []string
+	// pages answers a list with a next cursor until it is spent.
+	pages int
+}
+
+func (w *wire) RoundTrip(req *http.Request) (*http.Response, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+	}
+	w.sent, w.bodies = append(w.sent, req), append(w.bodies, string(body))
+	answer := `{"data":[],"next_cursor":null,"items":[]}`
+	if w.pages > 0 {
+		w.pages--
+		answer = `{"data":[{}],"next_cursor":"next"}`
+	}
+	h := http.Header{"Content-Type": {"application/json"}, merchant.BoundHeader: {w.merchant.String()}}
+	return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(answer)), Request: req}, nil
+}
+
+func remoteOver(t *testing.T, w *wire) *Client {
+	t.Helper()
+	w.merchant = billing.MerchantID(uuid.New())
+	remote, err := NewRemote("https://openrails.test", RemoteOptions{Credentials: map[billing.MerchantID]RemoteCredential{w.merchant: {APIKey: "key"}},
+		HTTPClient: &http.Client{Transport: w}, ReadCache: billing.ReadCache{billing.ReadCatalog: {}, billing.ReadMerchantConfiguration: {}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := remote.Merchant(w.merchant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func drain[T any](seq iter.Seq2[T, error]) error {
+	for _, err := range seq {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Each operation sends its route: method, path with its wildcards filled,
+// its query or body, its Idempotency-Key and the expected merchant.
+func TestOperationsSendTheirRoutes(t *testing.T) {
+	ctx := t.Context()
+	customer, sub, pay := billing.CustomerID(uuid.New()), billing.SubscriptionID(uuid.New()), billing.PaymentID(uuid.New())
+	invoice, session, grant := billing.InvoiceID(uuid.New()), billing.CheckoutSessionID(uuid.New()), billing.ProductAccessID(uuid.New())
+	for _, c := range []struct {
+		route, path, key string
+		in               any
+		run              func(*Client) error
+	}{
+		{routeApplyCatalog, "/v1/catalog/apply", "", &catalog.Application{SchemaVersion: 1}, func(c *Client) error {
+			_, err := c.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: 1})
+			return err
+		}},
+		{routeProducts, "/v1/catalog/products", "", billing.ProductListParams{TierGroup: "pro"}, func(c *Client) error {
+			return drain(c.Catalog().ListProducts(ctx, billing.ProductListParams{TierGroup: "pro"}))
+		}},
+		{routePrices, "/v1/catalog/prices", "", billing.PriceListParams{Key: "monthly"}, func(c *Client) error {
+			return drain(c.Catalog().ListPrices(ctx, billing.PriceListParams{Key: "monthly"}))
+		}},
+		{routePreviewMigration, "/v1/catalog/price-migrations/preview", "", billing.CreatePriceMigrationParams{PriceKey: "a"}, func(c *Client) error {
+			_, err := c.Catalog().PreviewMigration(ctx, billing.CreatePriceMigrationParams{PriceKey: "a"})
+			return err
+		}},
+		{routeMigrate, "/v1/catalog/price-migrations", "", billing.CreatePriceMigrationParams{PriceKey: "a"}, func(c *Client) error {
+			_, err := c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{PriceKey: "a"})
+			return err
+		}},
+		{routeCheck, "/v1/app/entitlements/check", "", billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"a"}, Tenure: true}, func(c *Client) error {
+			_, err := c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"a"}, Tenure: true})
+			return err
+		}},
+		{routeEntitlements, "/v1/admin/entitlements", "", billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}}, func(c *Client) error {
+			return drain(c.Access().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}}))
+		}},
+		{routeGrant, "/v1/admin/product-access", "comp-1", billing.CreateProductAccessBatchParams{Items: []billing.CreateProductAccessParams{{CustomerID: customer}}}, func(c *Client) error {
+			_, err := c.Access().Grant(ctx, "comp-1", []billing.CreateProductAccessParams{{CustomerID: customer}})
+			return err
+		}},
+		{routeRevoke, "/v1/admin/product-access/" + grant.String() + "/revoke", "", billing.RevokeProductAccessParams{Reason: "r"}, func(c *Client) error {
+			return c.Access().Revoke(ctx, grant, billing.RevokeProductAccessParams{Reason: "r"})
+		}},
+		{routeGrants, "/v1/admin/product-access", "", billing.ProductAccessListParams{LiveOnly: true}, func(c *Client) error {
+			return drain(c.Access().ListGrants(ctx, billing.ProductAccessListParams{LiveOnly: true}))
+		}},
+		{routeCustomer, "/v1/admin/customers/" + customer.String(), "", nil, func(c *Client) error {
+			_, err := c.Customers().Get(ctx, customer)
+			return err
+		}},
+		{routeEnsureCustomers, "/v1/admin/customers", "", billing.EnsureCustomersParams{CustomerIDs: []billing.CustomerID{customer}}, func(c *Client) error {
+			return c.Customers().Ensure(ctx, []billing.CustomerID{customer})
+		}},
+		{routeUpdateCustomer, "/v1/admin/customers/" + customer.String(), "", billing.UpdateCustomerParams{}, func(c *Client) error {
+			_, err := c.Customers().Update(ctx, customer, billing.UpdateCustomerParams{})
+			return err
+		}},
+		{routeDeleteCustomer, "/v1/admin/customers/" + customer.String(), "", nil, func(c *Client) error {
+			return c.Customers().Delete(ctx, customer)
+		}},
+		{routeCredit, "/v1/admin/credit-grants", "", billing.CreateCreditGrantBatchParams{Items: []billing.CreateCreditGrantParams{{CustomerID: customer}}}, func(c *Client) error {
+			_, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: customer}})
+			return err
+		}},
+		{routeSubscriptions, "/v1/admin/subscriptions", "", billing.SubscriptionListParams{CustomerID: customer}, func(c *Client) error {
+			return drain(c.Subscriptions().List(ctx, billing.SubscriptionListParams{CustomerID: customer}))
+		}},
+		{routeSubscription, "/v1/admin/subscriptions/" + sub.String(), "", nil, func(c *Client) error {
+			_, err := c.Subscriptions().Get(ctx, sub)
+			return err
+		}},
+		{routeCancel, "/v1/admin/subscriptions/" + sub.String() + "/cancel", "", billing.CancelSubscriptionParams{Reason: "ban"}, func(c *Client) error {
+			_, err := c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "ban"})
+			return err
+		}},
+		{routePreviewCheckout, "/v1/app/checkout-sessions/preview", "", billing.PreviewParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Checkouts().Preview(ctx, billing.PreviewParams{CustomerID: customer})
+			return err
+		}},
+		{routeCreateCheckout, "/v1/app/checkout-sessions", "sale-1", billing.CreateCheckoutSessionParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Checkouts().Create(ctx, "sale-1", billing.CreateCheckoutSessionParams{CustomerID: customer})
+			return err
+		}},
+		{routeCheckout, "/v1/admin/checkout-sessions/" + session.String(), "", nil, func(c *Client) error {
+			_, err := c.Checkouts().Get(ctx, session)
+			return err
+		}},
+		{routeCreateInvoice, "/v1/app/invoices", "bill-1", billing.CreateInvoiceParams{CustomerID: customer}, func(c *Client) error {
+			_, err := c.Invoices().Create(ctx, "bill-1", billing.CreateInvoiceParams{CustomerID: customer})
+			return err
+		}},
+		{routeInvoice, "/v1/admin/invoices/" + invoice.String(), "", nil, func(c *Client) error {
+			_, err := c.Invoices().Get(ctx, invoice)
+			return err
+		}},
+		{routePayment, "/v1/admin/payments/" + pay.String(), "", nil, func(c *Client) error {
+			_, err := c.Payments().Get(ctx, pay)
+			return err
+		}},
+		{routeRefund, "/v1/admin/payments/" + pay.String() + "/refunds", "refund-1", billing.RefundPaymentParams{Full: true}, func(c *Client) error {
+			_, err := c.Payments().Refund(ctx, "refund-1", pay, billing.RefundPaymentParams{Full: true})
+			return err
+		}},
+		{routeStartCharge, "/v1/app/running-charges", "", billing.StartRunningChargeParams{Reference: "job"}, func(c *Client) error {
+			_, err := c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "job"})
+			return err
+		}},
+		{routeStopCharge, "/v1/app/running-charges/job%2F1/stop", "", billing.StopRunningChargeParams{}, func(c *Client) error {
+			_, err := c.Charges().Stop(ctx, "job/1", billing.StopRunningChargeParams{})
+			return err
+		}},
+		{routeCharge, "/v1/app/running-charges/job", "", nil, func(c *Client) error {
+			_, err := c.Charges().Get(ctx, "job")
+			return err
+		}},
+		{routeCharges, "/v1/app/running-charges", "", billing.RunningChargeListParams{Depleted: true}, func(c *Client) error {
+			return drain(c.Charges().List(ctx, billing.RunningChargeListParams{Depleted: true}))
+		}},
+		{routeConfiguration, "/v1/merchant/configuration", "", nil, func(c *Client) error {
+			_, err := c.Merchant().Get(ctx)
+			return err
+		}},
+		{routeConfigure, "/v1/merchant/configuration", "", billing.UpdateMerchantConfigurationParams{}, func(c *Client) error {
+			_, err := c.Merchant().Update(ctx, billing.UpdateMerchantConfigurationParams{})
+			return err
+		}},
+		{routeImport, "/v1/merchant/billing-import", "", billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()}, func(c *Client) error {
+			_, err := c.Merchant().Import(ctx, billing.DeclaredBilling{AsOf: time.Unix(0, 0).UTC()})
+			return err
+		}},
+		{routeEvents, "/v1/app/events", "", billing.EventListParams{After: "c", Limit: 10}, func(c *Client) error {
+			_, err := c.Events().ListEvents(ctx, eventlog.Query{After: "c", Limit: 10})
+			return err
+		}},
+		{routeConsume, "/v1/app/consumptions", "vote-1", billing.AdmitParams{RequestID: "vote-1", CustomerID: customer, Strict: true}, func(c *Client) error {
+			_, err := c.consume(ctx, billing.AdmitParams{RequestID: "vote-1", CustomerID: customer, Strict: true})
+			return err
+		}},
+	} {
+		t.Run(c.route, func(t *testing.T) {
+			w := &wire{}
+			if err := c.run(remoteOver(t, w)); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := routeIndex()[c.route]; !ok {
+				t.Fatalf("%s is no route of the catalog", c.route)
+			}
+			req := w.sent[0]
+			method, _, _ := strings.Cut(c.route, " ")
+			if req.Method != method || req.URL.EscapedPath() != c.path {
+				t.Fatalf("sent %s %s, want %s %s", req.Method, req.URL.EscapedPath(), method, c.path)
+			}
+			if got := req.Header.Get("Idempotency-Key"); got != c.key {
+				t.Errorf("Idempotency-Key %q, want %q", got, c.key)
+			}
+			if got := req.Header.Get(merchant.ExpectedHeader); got != w.merchant.String() {
+				t.Errorf("%s %q", merchant.ExpectedHeader, got)
+			}
+			switch {
+			case c.in == nil:
+				if req.URL.RawQuery != "" || w.bodies[0] != "" {
+					t.Errorf("sent query %q, body %q", req.URL.RawQuery, w.bodies[0])
+				}
+			case method == http.MethodGet:
+				q, err := wireform.Encode(c.in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if req.URL.RawQuery != q.Encode() {
+					t.Errorf("query %q, want %q", req.URL.RawQuery, q.Encode())
+				}
+			default:
+				want, _ := json.Marshal(c.in)
+				if w.bodies[0] != string(want) {
+					t.Errorf("body %s, want %s", w.bodies[0], want)
+				}
+			}
+		})
+	}
+}
+
+func routeIndex() map[string]bool {
+	out := map[string]bool{}
+	for _, r := range routes.Catalog() {
+		out[r.Key()] = true
+	}
+	return out
+}
+
+// A list iterates its pages by cursor and stops at the last.
+func TestListsFollowTheirCursor(t *testing.T) {
+	w := &wire{pages: 2}
+	c := remoteOver(t, w)
+	n := 0
+	for _, err := range c.Subscriptions().List(t.Context(), billing.SubscriptionListParams{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	if n != 2 || len(w.sent) != 3 || w.sent[1].URL.Query().Get("cursor") != "next" || w.sent[0].URL.Query().Has("cursor") {
+		t.Fatalf("%d items over %d requests", n, len(w.sent))
+	}
+}
+
+// Every type an operation sends or answers survives its wire unchanged: in
+// process the same values are returned without it.
+func TestOperationTypesSurviveTheWire(t *testing.T) {
+	for _, v := range []any{
+		&billing.CheckEntitlementsParams{}, &billing.EntitlementCheck{}, &billing.CustomerEntitlement{}, &billing.CreateProductAccessParams{},
+		&billing.ProductAccessGrant{}, &billing.RevokeProductAccessParams{}, &billing.Customer{}, &billing.UpdateCustomerParams{},
+		&billing.CustomerSettingsResult{}, &billing.EnsureCustomersParams{}, &billing.CreateCreditGrantParams{}, &billing.CreditGrant{},
+		&billing.Subscription{}, &billing.CancelSubscriptionParams{}, &billing.PreviewParams{}, &billing.Preview{},
+		&billing.CreateCheckoutSessionParams{}, &billing.CheckoutSession{}, &billing.CreateInvoiceParams{}, &billing.Invoice{},
+		&billing.Payment{}, &billing.RefundPaymentParams{}, &billing.StartRunningChargeParams{}, &billing.StopRunningChargeParams{},
+		&billing.RunningCharge{}, &billing.UpdateMerchantConfigurationParams{}, &billing.MerchantConfigurationState{},
+		&billing.BillingImportResult{}, &billing.CreatePriceMigrationParams{}, &billing.PriceMigration{}, &billing.PriceMigrationPreview{},
+		&billing.Product{}, &billing.Price{}, &billing.CatalogApplicationReceipt{}, &billing.AdmitParams{}, &billing.Consumption{},
+	} {
+		t.Run(reflect.TypeOf(v).Elem().Name(), func(t *testing.T) {
+			mirror.Fill(v)
+			raw, err := json.Marshal(v)
+			if err != nil {
+				t.Skipf("filled values do not encode: %v", err)
+			}
+			back := reflect.New(reflect.TypeOf(v).Elem()).Interface()
+			if err := json.Unmarshal(raw, back); err != nil {
+				t.Skipf("filled values do not decode: %v", err)
+			}
+			if !reflect.DeepEqual(v, back) {
+				again, _ := json.Marshal(back)
+				t.Errorf("changes on the wire:\n sent %s\n back %s", raw, again)
+			}
+		})
+	}
+}

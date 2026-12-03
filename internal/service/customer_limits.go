@@ -250,12 +250,12 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err != nil {
 			return err
 		}
-		units, read := map[string]int64{}, false
+		units, read := map[string]int64{}, []string{}
 		for key, m := range meters {
 			if m.EventType != usage.EventType {
 				continue
 			}
-			read = true
+			read = append(read, key)
 			n, err := limits.MeterUnits(m, usage)
 			if err != nil {
 				return err
@@ -264,8 +264,17 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 				units[key] = n
 			}
 		}
-		if !read {
+		if len(read) == 0 {
 			return apperr.Invalidf("the catalog declares no meter reading event type %q", usage.EventType).WithParam("usage.event_type")
+		}
+		for _, meter := range read {
+			priced, err := q.MeterHasMeteredPrice(ctx, gen.MeterHasMeteredPriceParams{MerchantID: mid.UUID(), MeterKey: meter})
+			if err != nil {
+				return err
+			}
+			if priced {
+				return apperr.New(http.StatusConflict, billing.CodeMeterPriced, fmt.Sprintf("a metered price prices meter %q: admit its usage through a Gate without Strict", meter)).WithParam("usage.event_type")
+			}
 		}
 		if err := lockCustomer(ctx, q, mid.UUID(), customer); err != nil {
 			return err
@@ -293,15 +302,6 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 			}
 			out, err = consumption(ctx, reader, defs, p.CustomerID, prior[0].ID, took, prior[0].CreatedAt, prior[0].ReversedAt)
 			return err
-		}
-		for meter := range units {
-			priced, err := q.MeterHasMeteredPrice(ctx, gen.MeterHasMeteredPriceParams{MerchantID: mid.UUID(), MeterKey: meter})
-			if err != nil {
-				return err
-			}
-			if priced {
-				return apperr.New(http.StatusConflict, billing.CodeMeterPriced, fmt.Sprintf("a metered price prices meter %q: admit its usage through a Gate without Strict", meter)).WithParam("usage.event_type")
-			}
 		}
 		out = &billing.Consumption{CustomerID: p.CustomerID, Units: units, Limits: []billing.CustomerLimit{}}
 		if len(units) == 0 {

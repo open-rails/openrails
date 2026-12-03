@@ -55,7 +55,7 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	subscriptionState(t, n.a, n.sub.ID, "past_due")
 	for range 12 {
-		cur, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		cur, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		if cur.Status == billing.SubscriptionCanceled {
 			return
@@ -66,7 +66,7 @@ func (n *nmiEnds) dunToEnd(t *testing.T, fleet *river.Client[pgx.Tx]) {
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		wakeOperations(t, fleet)
 		require.Eventually(t, func() bool {
-			next, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+			next, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 			return err == nil && (next.Status == billing.SubscriptionCanceled || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 		}, 20*time.Second, 20*time.Millisecond, "the retry is counted")
 	}
@@ -110,7 +110,7 @@ func (n *nmiEnds) restart(t *testing.T, fleet *river.Client[pgx.Tx], connected b
 // newCard saves alice a new NMI card and puts the subscription on it.
 func (n *nmiEnds) newCard(t *testing.T) {
 	t.Helper()
-	psps, err := n.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), n.a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	status, raw := n.a.request(t, http.MethodPost, "/v1/me/payment-methods", n.a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psps.Items[0].ID,
 		Token: n.p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1881", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
@@ -211,7 +211,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		// The PSP's credentials go: its catch-up cannot read it, and it is
 		// stale from then.
 		fleet = n.restart(t, fleet, false)
-		psps, err := n.a.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), n.a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		_, err = fleet.Insert(t.Context(), reconcile.CatchUpArgs{MerchantID: n.a.alpha.MerchantID().UUID(), PSPID: psps.Items[0].ID.UUID()}, nil)
 		require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		n.a.clock.Advance(24 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		settleOperations(t, fleet)
-		held, err := n.a.alpha.GetSubscription(t.Context(), n.sub.ID)
+		held, err := n.a.alpha.Subscriptions().Get(t.Context(), n.sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("awaiting_method"), held.Status, "nothing ends on a record that stops short of the decision")
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access stays")

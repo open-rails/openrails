@@ -57,7 +57,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 				"public_api_key": "public-" + name, "secrets": map[string]string{"api_key": "private-" + name},
 			}})
 			require.NoError(t, err)
-			_, err = client.UpdateMerchantConfiguration(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr(name)})
+			_, err = client.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr(name)})
 			require.NoError(t, err)
 		}
 		status, raw := a.request(t, http.MethodGet, "/v1/merchant/custodians", a.alphaKey.Secret, nil)
@@ -97,7 +97,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		require.True(t, saved.Credentials["api_key"].Configured)
 		require.NotContains(t, string(raw), "private-owned")
 		request := billing.SetCustodianParams{ExpectedRevision: 1, Kind: "basis_theory", Environment: "test", AccountID: "00000000-0000-4000-8000-000000000011"}
-		before, err := a.alphaRemote.ListCustodians(t.Context())
+		before, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
 		require.NoError(t, err)
 		require.Len(t, before.Items, 2)
 		for _, check := range []struct {
@@ -132,7 +132,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 			t.Run(check.name, func(t *testing.T) {
 				in := request
 				check.change(&in)
-				_, err := check.merchant.SetCustodian(t.Context(), check.key, in)
+				_, err := invoke[*billing.Custodian](t.Context(), check.merchant, "SetCustodian", check.key, in)
 				var refusal *billing.StatusError
 				require.ErrorAs(t, err, &refusal)
 				require.Equal(t, check.status, refusal.Status)
@@ -142,7 +142,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 			})
 		}
 		require.Zero(t, redirected.Load(), "provider redirects cannot forward a private key to another endpoint")
-		after, err := a.alphaRemote.ListCustodians(t.Context())
+		after, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
 		require.NoError(t, err)
 		require.Equal(t, before, after)
 		for _, check := range []struct {
@@ -154,7 +154,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 			require.Nil(t, unwritten, "refused account claims do not write credential documents")
 		}
 		request.Credentials = map[string]string{"api_key": "private-rotated"}
-		rotated, err := a.alphaRemote.SetCustodian(t.Context(), "owned", request)
+		rotated, err := invoke[*billing.Custodian](t.Context(), a.alphaRemote, "SetCustodian", "owned", request)
 		require.NoError(t, err)
 		require.Equal(t, saved.AccountID, rotated.AccountID)
 		require.EqualValues(t, 2, rotated.Revision)

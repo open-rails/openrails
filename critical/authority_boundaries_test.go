@@ -23,20 +23,20 @@ import (
 func TestAuthorityBoundaries(t *testing.T) {
 	t.Run("OR-J01-S01/merchant-and-root-authority-read-owned-state", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		product, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "owned", DisplayName: "Owned product"})
+		product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "owned", DisplayName: "Owned product"})
 		require.NoError(t, err)
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
 		root := a.remote(t, a.alpha.MerchantID(), a.aliceToken)
-		read, err := root.GetProduct(t.Context(), product.ID)
+		read, err := invoke[*billing.Product](t.Context(), root, "GetProduct", product.ID)
 		require.NoError(t, err)
 		require.Equal(t, product.ID, read.ID)
 		require.Equal(t, "Owned product", read.DisplayName)
-		merchant, err := a.alphaRemote.GetProduct(t.Context(), product.ID)
+		merchant, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", product.ID)
 		require.NoError(t, err)
 		require.Equal(t, read, merchant)
 		// An admin write's authority is its permission: a stale session updates a customer.
 		stale := a.remote(t, a.alpha.MerchantID(), authtest.StaleSession(t, a.auth, a.aliceToken))
-		_, err = stale.UpdateCustomer(t.Context(), billing.CustomerID(uuid.New()), billing.UpdateCustomerParams{})
+		_, err = stale.Customers().Update(t.Context(), billing.CustomerID(uuid.New()), billing.UpdateCustomerParams{})
 		require.NoError(t, err)
 	})
 	t.Run("OR-J01-S02/missing-and-malformed-credential-create-nothing", func(t *testing.T) {
@@ -77,7 +77,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.NotZero(t, mandatory, "the reviewed contract must include the protected core")
 		require.GreaterOrEqual(t, checked, mandatory, "every mandatory protected operation must be exercised")
 		t.Logf("exercised missing and malformed credentials on %d reviewed mounted operations (%d mandatory core operations)", checked, mandatory)
-		products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
 		require.Empty(t, products.Items)
 	})
@@ -91,15 +91,15 @@ func TestAuthorityBoundaries(t *testing.T) {
 		status, raw := a.request(t, "GET", "/v1/me", expired, nil)
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
 		require.Contains(t, string(raw), `"code":"credential_expired"`)
-		_, err := a.alphaRemote.ListProducts(t.Context(), billing.ProductListParams{})
+		_, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err, "credential must work before revocation")
 		require.NoError(t, a.auth.RevokeAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, a.alphaKey.APIKey.ID))
-		_, err = a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "after-revoke", DisplayName: "Refused"})
+		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "after-revoke", DisplayName: "Refused"})
 		var refusal *billing.StatusError
 		require.ErrorAs(t, err, &refusal)
 		require.Equal(t, 401, refusal.Status)
 		require.Equal(t, billing.CodeCredentialRevoked, refusal.Code)
-		products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
 		require.Empty(t, products.Items)
 	})
@@ -107,7 +107,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		a := newAuthorityWorld(t)
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(a.alice.ID), iam.RootPersona().OwnerRole())
 		root := a.remote(t, a.alpha.MerchantID(), a.aliceToken)
-		_, err := root.CreateProduct(t.Context(), billing.CreateProductParams{Key: "valid-control", DisplayName: "Valid"})
+		_, err := invoke[*billing.Product](t.Context(), root, "CreateProduct", billing.CreateProductParams{Key: "valid-control", DisplayName: "Valid"})
 		require.NoError(t, err)
 		mutations := []struct {
 			name   string
@@ -132,7 +132,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		parts[2] = base64.RawURLEncoding.EncodeToString(signature)
 		status, raw := a.request(t, "POST", "/v1/catalog/products", strings.Join(parts, "."), billing.CreateProductParams{Key: "bad-signature", DisplayName: "Refused"})
 		require.Equal(t, http.StatusUnauthorized, status, string(raw))
-		products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1)
 		require.Equal(t, "valid-control", products.Items[0].Key)
@@ -140,7 +140,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 	t.Run("OR-J01-S05/correct-permission-in-wrong-merchant", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		wrong := a.remote(t, a.alpha.MerchantID(), a.betaKey.Secret)
-		_, err := wrong.CreateProduct(t.Context(), billing.CreateProductParams{Key: "misdirected", DisplayName: "Refused"})
+		_, err := invoke[*billing.Product](t.Context(), wrong, "CreateProduct", billing.CreateProductParams{Key: "misdirected", DisplayName: "Refused"})
 		var mismatch *openrails.BoundMerchantError
 		require.ErrorAs(t, err, &mismatch)
 		require.Equal(t, a.alpha.MerchantID(), mismatch.Merchant)
@@ -149,44 +149,44 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.Equal(t, 412, status, string(raw))
 		require.Contains(t, string(raw), `"code":"merchant_mismatch"`)
 		for _, client := range []*openrails.Client{a.alpha, a.beta} {
-			page, err := client.ListProducts(t.Context(), billing.ProductListParams{})
+			page, err := invoke[*billing.ListPage[billing.Product]](t.Context(), client, "ListProducts", billing.ProductListParams{})
 			require.NoError(t, err)
 			require.Empty(t, page.Items)
 		}
-		_, err = a.betaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "correct-control", DisplayName: "Beta"})
+		_, err = invoke[*billing.Product](t.Context(), a.betaRemote, "CreateProduct", billing.CreateProductParams{Key: "correct-control", DisplayName: "Beta"})
 		require.NoError(t, err)
 	})
 	t.Run("OR-J01-S07/foreign-resource-detail-list-batch-and-cursor", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		for _, key := range []string{"alpha-secret-one", "alpha-secret-two"} {
-			_, err := a.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: key, DisplayName: "Alpha private"})
+			_, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: "Alpha private"})
 			require.NoError(t, err)
 		}
-		alpha, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{PageRequest: billing.PageRequest{Limit: 1}})
+		alpha, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{PageRequest: billing.PageRequest{Limit: 1}})
 		require.NoError(t, err)
 		require.Len(t, alpha.Items, 1)
 		require.NotEmpty(t, alpha.Next)
-		beta, err := a.beta.CreateProduct(t.Context(), billing.CreateProductParams{Key: "beta-control", DisplayName: "Beta"})
+		beta, err := invoke[*billing.Product](t.Context(), a.beta, "CreateProduct", billing.CreateProductParams{Key: "beta-control", DisplayName: "Beta"})
 		require.NoError(t, err)
-		_, err = a.betaRemote.GetProduct(t.Context(), alpha.Items[0].ID)
+		_, err = invoke[*billing.Product](t.Context(), a.betaRemote, "GetProduct", alpha.Items[0].ID)
 		require.ErrorIs(t, err, billing.ErrNotFound)
-		batch, err := a.betaRemote.ListProducts(t.Context(), billing.ProductListParams{IDs: []billing.ProductID{alpha.Items[0].ID, beta.ID}})
+		batch, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.betaRemote, "ListProducts", billing.ProductListParams{IDs: []billing.ProductID{alpha.Items[0].ID, beta.ID}})
 		require.NoError(t, err)
 		require.Len(t, batch.Items, 1)
 		require.Equal(t, beta.ID, batch.Items[0].ID)
-		page, err := a.betaRemote.ListProducts(t.Context(), billing.ProductListParams{PageRequest: billing.PageRequest{Cursor: alpha.Next}})
+		page, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.betaRemote, "ListProducts", billing.ProductListParams{PageRequest: billing.PageRequest{Cursor: alpha.Next}})
 		require.NoError(t, err)
 		for _, item := range page.Items {
 			require.Equal(t, beta.ID, item.ID)
 		}
-		all, err := a.betaRemote.ListProducts(t.Context(), billing.ProductListParams{})
+		all, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.betaRemote, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
 		require.Len(t, all.Items, 1)
 		require.Equal(t, beta.ID, all.Items[0].ID)
 	})
 	t.Run("OR-J01-S08/real-authority-storage-failure-denies-mutations", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		_, err := a.alphaRemote.CreateProduct(t.Context(), billing.CreateProductParams{Key: "before-outage", DisplayName: "Control"})
+		_, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "before-outage", DisplayName: "Control"})
 		require.NoError(t, err)
 		// A new credential has never been resolved. The earlier valid call is
 		// a positive control for this real issuer and route before its storage fails.
@@ -196,7 +196,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		// cloned this DSN; closing only the input pool would not create an outage.
 		a.storage.cut()
 		status, raw := a.request(t, "POST", "/v1/catalog/products", cold.Secret, billing.CreateProductParams{Key: "outage-write", DisplayName: "Refused"})
-		products, err := a.alpha.ListProducts(t.Context(), billing.ProductListParams{})
+		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{})
 		require.NoError(t, err)
 		require.Len(t, products.Items, 1, "an authority outage must not authorize a mutation")
 		require.Equal(t, "before-outage", products.Items[0].Key)

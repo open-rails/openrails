@@ -329,9 +329,9 @@ func TestHostDeps(t *testing.T) {
 			require.Empty(t, pool.Config().ConnString())
 			w.deps.Postgres = pool
 		})
-		product, err := w.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "settings-pool", DisplayName: "Settings pool"})
+		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "settings-pool", DisplayName: "Settings pool"})
 		require.NoError(t, err)
-		got, err := w.alpha.GetProduct(t.Context(), product.ID)
+		got, err := invoke[*billing.Product](t.Context(), w.alpha, "GetProduct", product.ID)
 		require.NoError(t, err)
 		require.Equal(t, "Settings pool", got.DisplayName)
 		require.NoError(t, configurationState(t, w.engine))
@@ -384,7 +384,7 @@ func TestHostDeps(t *testing.T) {
 		state := configurationState(t, w.engine)
 		require.ErrorContains(t, state, "vault: Config names a Vault mount but Deps.Vault is nil")
 		require.ErrorContains(t, state, "vault.merchant_configuration")
-		_, err := w.alpha.ListPSPs(t.Context(), billing.PSPListParams{})
+		_, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.alpha, "ListPSPs", billing.PSPListParams{})
 		var refused *billing.StatusError
 		require.ErrorAs(t, err, &refused, "Vault holds the configuration, and no file stands in for it")
 		require.Equal(t, http.StatusServiceUnavailable, refused.Status)
@@ -465,7 +465,7 @@ func TestHostDeps(t *testing.T) {
 			declared.DisplayName = merchant.DisplayName
 			setCfgMerchant(&w.cfg, "alpha", declared)
 		})
-		state, err := a.alpha.GetMerchantConfiguration(t.Context())
+		state, err := a.alpha.Merchant().Get(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, "Alpha Embedded", state.DisplayName)
 		// A typo of a PSP key refuses the document.
@@ -491,7 +491,7 @@ func TestHostDeps(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
 		require.Eventually(t, func() bool {
-			page, err := w.alpha.ListFindings(t.Context(), billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
+			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
 			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
 		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
 		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")

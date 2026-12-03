@@ -113,7 +113,7 @@ func TestMerchantHost(t *testing.T) {
 		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": alpha.ID, "ID": alpha.ID.String()}, &deletion)
 		require.False(t, deletion.Deleted)
 		require.Equal(t, billing.UnusedMerchantRefusedUsed, deletion.Refusal)
-		before, err := w.alpha.GetPrice(t.Context(), price.ID)
+		before, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 10_000_000, before.UnitAmount)
 		w.command(t, map[string]any{"Op": "host-delete-unused", "Merchant": beta.ID, "ID": alpha.ID.String()}, &deletion)
@@ -135,7 +135,7 @@ func TestMerchantHost(t *testing.T) {
 		var restored billing.Merchant
 		w.command(t, map[string]any{"Op": "host-restore", "Merchant": alpha.ID}, &restored)
 		require.Equal(t, billing.MerchantActive, restored.Status)
-		after, err := w.alpha.GetPrice(t.Context(), price.ID)
+		after, err := invoke[*billing.Price](t.Context(), w.alpha, "GetPrice", price.ID)
 		require.NoError(t, err)
 		require.Equal(t, before.ID, after.ID)
 		require.Equal(t, before.UnitAmount, after.UnitAmount)
@@ -153,17 +153,17 @@ func TestMerchantHost(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, "its customer still reaches it: %s", raw)
 		// Canceled, its customer still holds the access they paid for: the
 		// deletion waits for it.
-		_, err = a.alpha.CancelSubscription(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "merchant winding down"})
+		_, err = a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "merchant winding down"})
 		require.NoError(t, err)
 		_, err = directory.SoftDelete(t.Context(), id)
 		require.ErrorIs(t, err, billing.ErrConflict)
 		require.ErrorContains(t, err, "paid access still running")
 		// Its access ended, it deletes.
-		access, err := a.alpha.ListProductAccess(t.Context(), billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
+		access, err := invoke[*billing.ListPage[billing.ProductAccessGrant]](t.Context(), a.alpha, "ListProductAccess", billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{sub.CustomerID}})
 		require.NoError(t, err)
 		for _, w := range access.Items {
 			if w.Status == "active" {
-				require.NoError(t, a.alpha.RevokeProductAccess(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
+				require.NoError(t, a.alpha.Access().Revoke(t.Context(), w.ID, billing.RevokeProductAccessParams{Reason: "merchant winding down"}))
 			}
 		}
 		deleted, err := directory.SoftDelete(t.Context(), id)
@@ -564,7 +564,7 @@ products:
 	})
 	t.Run("OR-J32-S05/cli-purge-queues-its-vault-cleanup", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
-		psp, err := a.alphaRemote.CreatePSP(t.Context(), pspInput())
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)
 		merchant := a.alpha.MerchantID().UUID()
 		customer, method, checkout := uuid.New(), uuid.New(), uuid.New()

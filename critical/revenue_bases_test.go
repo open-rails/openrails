@@ -54,7 +54,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	m.notice(t, "evt_bases_won", "charge.dispute.closed", m.p.core.ChargeDispute("dp_bases", m.charge, "won", "fraudulent"))
 	require.False(t, runPass(t, fleet))
 	a.clock.Advance(2 * 24 * time.Hour)
-	refund, err := a.alpha.RefundPayment(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
+	refund, err := a.alpha.Payments().Refund(t.Context(), "bases-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	require.False(t, runPass(t, fleet))
@@ -95,7 +95,7 @@ func subscriptionsOnBothBases(t *testing.T) {
 	require.Equal(t, map[string]int64{"subscription_revenue": 20_000_000, "one_time_revenue": 3_000_000},
 		keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"account"}, Range: window}), "cash", "account"),
 		"both bases split by the revenue account the money funds")
-	_, err = a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window, Filters: map[string][]string{"cash_kind": {"fee"}}})
+	_, err = invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"cash"}, Range: window, Filters: map[string][]string{"cash_kind": {"fee"}}})
 	require.Equal(t, "invalid_filter_value", metricRefusals(t, err)["filters.cash_kind"]["code"], "cash has no fee kind")
 
 	// Deferred revenue as each month ends (the months ahead as of now), each
@@ -197,7 +197,7 @@ func accountingBasis(t *testing.T) {
 		}
 		return chart
 	}
-	cash, err := a.alpha.GetDashboard(t.Context())
+	cash, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
 	require.NoError(t, err)
 	require.Equal(t, []string{"cash", "recognized_revenue"}, leads(cash))
 	require.Equal(t, len(dashboard.DefaultWidgets(*cash.Profile, billing.AccountingCash)), len(cash.Widgets))
@@ -210,13 +210,13 @@ func accountingBasis(t *testing.T) {
 	require.EqualValues(t, 10_000_000, whole(t, only(t, both)["cash"]))
 	require.EqualValues(t, 10_000_000, whole(t, only(t, both)["recognized_revenue"]), "a consumable is earned when paid")
 
-	_, err = a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: "1d"}})
+	_, err = invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: "1d"}})
 	refused := metricRefusals(t, err)
 	require.Equal(t, "dimension_required", refused["by"]["code"], "%v", refused)
-	_, err = a.alpha.QueryMetrics(t.Context(), billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: "1d"},
+	_, err = invoke[*billing.MetricsResult](t.Context(), a.alpha, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"balance"}, Range: &billing.MetricsRange{Last: "1d"},
 		Filters: map[string][]string{"account": {"deferred_revenue", "usage_receivable"}}})
 	require.Equal(t, "dimension_required", metricRefusals(t, err)["by"]["code"])
-	schema, err := a.alpha.GetMetricsSchema(t.Context())
+	schema, err := invoke[*billing.MetricsSchema](t.Context(), a.alpha, "GetMetricsSchema")
 	require.NoError(t, err)
 	per := map[string]string{}
 	for _, m := range schema.Measures {
