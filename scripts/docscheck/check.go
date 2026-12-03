@@ -544,7 +544,7 @@ func checkIdent(idx *Index, file, text string, sc subject, bad func(class, forma
 }
 
 // pageSubject is the root type a page is about where no heading names one:
-// client.md lists *Client's methods by what they do.
+// client.md's sections each name a group type; the rest is about *Client.
 var pageSubject = map[string]string{"docs/client.md": "Client"}
 
 // otherOwner are method names a page with a subject may write bare for

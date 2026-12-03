@@ -33,23 +33,23 @@ var rules = map[string]string{
 	"enum-field":     "4: a string field named after an enum has the enum's type",
 	"currency-field": "4: a currency field is a catalog.Currency",
 	"ctx-first":      "5: a context.Context parameter comes first",
-	"verb":           "5: a *Client method taking a context starts with a verb of verbs",
-	"string-param":   "5: a positional string of a *Client method is a key, reference, requestID(s) or idempotencyKey",
-	"list-page":      "6: a *Client List method returns a *billing.ListPage",
+	"verb":           "5: a *Client or group method taking a context starts with a verb of verbs",
+	"string-param":   "5: a positional string of a *Client or group method is a key, reference, requestID(s) or idempotencyKey",
+	"list-page":      "6: a *Client or group List method returns an iter.Seq2[T, error]",
 	"json-dash":      "7: no exported field is tagged json:\"-\"",
 	"error-code":     "8: each billing.ErrorCodes() entry has a billing.ErrorCode constant",
 }
 
-// verbs is the closed list a *Client method name starts with.
+// verbs is the closed list a *Client or group method name starts with.
 var verbs = []string{
-	"Get", "List", "Create", "Update", "Delete", "Set", "Ensure", "Verify",
-	"Acknowledge", "Adjust", "Admit", "Apply", "Approve", "Cancel", "Capture", "Change", "Check",
-	"Clear", "Consume", "Deny", "Dismiss", "Erase", "Expire", "Export", "Extend", "Import", "Link", "Mark", "Preview",
-	"Query", "Record", "Refund", "Reinstate", "Release", "Reset", "Resolve", "Resume", "Reverse", "Revoke",
-	"Snooze", "Start", "Stop", "Sync", "Void", "Waive",
+	"Get", "List", "Create", "Update", "Delete", "Ensure",
+	"Apply", "Cancel", "Check", "Credit", "Grant", "Import", "Migrate", "Preview", "Refund", "Revoke", "Start", "Stop",
 }
 
-// stringParams are the names a *Client method's positional string may have.
+// groups are the *Client's operation groups, each a type of its own.
+var groups = []string{"Client", "Catalog", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "Payments", "Charges", "Merchant"}
+
+// stringParams are the names a *Client or group method's positional string may have.
 var stringParams = []string{"key", "reference", "requestID", "requestIDs", "idempotencyKey"}
 
 // An exception allows the findings of rule whose identifier matches pattern
@@ -72,7 +72,6 @@ var exceptions = []exception{
 	{"enum-field", "billing.ChangeEvidence.Read", "how a provider record was read, not a billing.Read"},
 	{"enum-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects and vocabulary"},
 	{"currency-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects, whose currencies are lowercase"},
-	{"list-page", "openrails.Client.ListEvents", "the shared eventlog protocol's page, not a cursor list"},
 }
 
 // Lint returns the surface's findings, sorted "rule identifier" lines, less
@@ -95,8 +94,10 @@ func (s *Surface) Lint() ([]string, error) {
 	for _, p := range s.pkgs {
 		switch p.Name {
 		case "openrails":
-			if obj, ok := p.Types.Scope().Lookup("Client").(*types.TypeName); ok {
-				l.client(obj)
+			for _, name := range groups {
+				if obj, ok := p.Types.Scope().Lookup(name).(*types.TypeName); ok {
+					l.client(obj)
+				}
 			}
 		case "billing":
 			l.errorCodes(p.Types)
@@ -273,7 +274,7 @@ func (l *linter) ctxFirst(id string, sig *types.Signature) {
 
 var leadingWord = regexp.MustCompile(`^[A-Z][a-z]*`)
 
-// client checks the methods of the *Client.
+// client checks the methods of the *Client or a group.
 func (l *linter) client(obj *types.TypeName) {
 	for sel := range types.NewMethodSet(types.NewPointer(obj.Type())).Methods() {
 		m := sel.Obj().(*types.Func)
@@ -281,7 +282,7 @@ func (l *linter) client(obj *types.TypeName) {
 		if !m.Exported() || sig.Params().Len() == 0 || !isContext(sig.Params().At(0).Type()) {
 			continue
 		}
-		id := "openrails.Client." + m.Name()
+		id := "openrails." + obj.Name() + "." + m.Name()
 		if !slices.Contains(verbs, leadingWord.FindString(m.Name())) {
 			l.add("verb", id)
 		}
@@ -299,23 +300,22 @@ func (l *linter) client(obj *types.TypeName) {
 				l.add("string-param", id+"."+name)
 			}
 		}
-		if strings.HasPrefix(m.Name(), "List") && !listPage(sig.Results()) {
+		if strings.HasPrefix(m.Name(), "List") && !listSeq(sig.Results()) {
 			l.add("list-page", id)
 		}
 	}
 }
 
-// listPage reports results (*billing.ListPage[T], error).
-func listPage(r *types.Tuple) bool {
-	if r.Len() != 2 || !types.Identical(r.At(1).Type(), types.Universe.Lookup("error").Type()) {
+// listSeq reports results (iter.Seq2[T, error]).
+func listSeq(r *types.Tuple) bool {
+	if r.Len() != 1 {
 		return false
 	}
-	p, ok := r.At(0).Type().(*types.Pointer)
-	if !ok {
+	n, ok := r.At(0).Type().(*types.Named)
+	if !ok || n.Obj().Pkg() == nil || n.Obj().Pkg().Path() != "iter" || n.Obj().Name() != "Seq2" || n.TypeArgs().Len() != 2 {
 		return false
 	}
-	n, ok := p.Elem().(*types.Named)
-	return ok && n.Obj().Name() == "ListPage" && n.Obj().Pkg().Path() == importPath("billing")
+	return types.Identical(n.TypeArgs().At(1), types.Universe.Lookup("error").Type())
 }
 
 func (l *linter) field(f field, enums []string) {
