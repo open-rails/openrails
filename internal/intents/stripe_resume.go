@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,9 +37,9 @@ type StripeResumePayload struct {
 }
 
 // StripeResumeIdempotencyKey: one remote resume per cancellation undone,
-// named by when the locked row was canceled.
+// named by when the locked row was canceled, in stored microseconds.
 func StripeResumeIdempotencyKey(subscriptionID uuid.UUID, canceledAt time.Time) string {
-	return TypeStripeResumeSubscription + ":" + subscriptionID.String() + ":" + canceledAt.UTC().Format(time.RFC3339Nano)
+	return TypeStripeResumeSubscription + ":" + subscriptionID.String() + ":" + strconv.FormatInt(canceledAt.UnixMicro(), 10)
 }
 
 // StripeResumeHandler reads, then resumes, through the cancel's Stripe reads
@@ -159,7 +160,7 @@ func awaitEarlierStripeWrite(ctx context.Context, d *db.DB, intent gen.BillingPr
 		return Relevance{}, fmt.Errorf("read earlier Stripe operations of the subscription: %w", err)
 	}
 	if waiting {
-		return WaitUntil("an earlier Stripe cancel or resume of the subscription is unresolved", timeutil.FirstClock(clock).Now().UTC().Add(stripeInvoiceWait)), nil
+		return WaitUntil("an earlier Stripe cancel or resume of the subscription is unresolved", timeutil.FirstClock(clock).Now().Add(stripeInvoiceWait)), nil
 	}
 	return StillRelevant(), nil
 }

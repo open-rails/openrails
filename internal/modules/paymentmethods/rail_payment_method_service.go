@@ -61,12 +61,7 @@ type subscriptionReader interface {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *RailPaymentMethodService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *RailPaymentMethodService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 func (s *RailPaymentMethodService) SetMerchantSecretStore(store merchants.MerchantSecretReader) {
 	if s == nil {

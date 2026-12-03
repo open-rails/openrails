@@ -282,7 +282,7 @@ func (h *StripeTierChangeIntentHandler) refusedOutcome(ctx context.Context, in g
 // fence records the step's submission marker; false means another executor
 // owns the submission and this attempt must reconcile instead of sending.
 func (h *StripeTierChangeIntentHandler) fence(r *stripeStepRun, name string) (*stripeTierChangeStep, intents.Outcome, bool) {
-	step := &stripeTierChangeStep{SubmittedAt: h.Purchases.now().UTC()}
+	step := &stripeTierChangeStep{SubmittedAt: h.Purchases.now()}
 	claimed, err := r.store.RecordProgressIfAbsent(r.ctx, r.in.ID, name, step)
 	if err != nil {
 		return nil, intents.Parked("persist " + name + " submission: " + err.Error()), false
@@ -528,7 +528,7 @@ func (h *StripeTierChangeIntentHandler) finalizeUpgrade(ctx context.Context, in 
 		return fmt.Errorf("price change receipt for %s carries no billing period", receipt.ID)
 	}
 	database := h.Purchases.SubscriptionService.Database()
-	now := h.Purchases.now().UTC()
+	now := h.Purchases.now()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		bound := database.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(bound)
@@ -573,7 +573,7 @@ func (h *StripeTierChangeIntentHandler) finalizeUpgrade(ctx context.Context, in 
 
 func (h *StripeTierChangeIntentHandler) finalizeDowngrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, outcome intents.Outcome) error {
 	database := h.Purchases.SubscriptionService.Database()
-	now := h.Purchases.now().UTC()
+	now := h.Purchases.now()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		bound := database.NewWithPgxTx(tx)
 		repo := subscriptions.NewSubscriptionRepo(bound)

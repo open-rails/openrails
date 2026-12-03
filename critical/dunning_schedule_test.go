@@ -130,7 +130,7 @@ func TestDunningSchedule(t *testing.T) {
 				}
 				read()
 				require.NotNil(t, grace)
-				require.True(t, grace.Equal(a.clock.Now()))
+				require.True(t, grace.Equal(a.clock.Now().Truncate(time.Microsecond)))
 				require.Nil(t, advice)
 				require.Equal(t, "held", *wait)
 				heldVersion := version

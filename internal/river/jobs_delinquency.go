@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const KindDelinquency = "openrails.delinquency"
@@ -29,12 +30,7 @@ type DelinquencyWorker struct {
 	Log   *slog.Logger
 }
 
-func (w DelinquencyWorker) now() time.Time {
-	if w.Clock != nil {
-		return w.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (w DelinquencyWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
 func (w DelinquencyWorker) Pass(ctx context.Context) error {
 	if w.DB == nil {

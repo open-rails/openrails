@@ -16,7 +16,7 @@ func (s *MoneyService) ExpireCreditLotsInTx(ctx context.Context, txDB *db.DB, cu
 	if err != nil {
 		return err
 	}
-	svc := s.WithDatabase(txDB).at(instant(at))
+	svc := s.WithDatabase(txDB).at(at)
 	_, err = svc.creditLots(txDB.Gen(ctx), mid.UUID()).ExpireLapsed(ctx, customer.UUID(), currency)
 	return err
 }

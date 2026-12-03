@@ -153,12 +153,7 @@ func (s *CollectionService) SetSolanaMintDecimals(mints solanamodule.MintDecimal
 	s.solanaMints = mints
 }
 
-func (s *CollectionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *CollectionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 func (s *CollectionService) SetClock(c clockwork.Clock) {
 	s.clock = timeutil.FirstClock(c)

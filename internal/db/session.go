@@ -17,7 +17,7 @@ func (d *DB) SessionConfig() *pgxpool.Config {
 	if d == nil || d.direct == nil {
 		return nil
 	}
-	return d.direct.Copy()
+	return pgsession.InUTC(d.direct.Copy())
 }
 
 // ConnectSession dials a dedicated connection for a session-scoped operation
@@ -35,9 +35,9 @@ func (d *DB) ConnectSession(ctx context.Context) (*pgx.Conn, error) {
 // when the pool is a transaction pooler, else the pool's.
 func (d *DB) SessionDialConfig() *pgxpool.Config {
 	if d.direct != nil {
-		return d.direct.Copy()
+		return pgsession.InUTC(d.direct.Copy())
 	}
-	return d.pool.Config()
+	return pgsession.InUTC(d.pool.Config())
 }
 
 // MigrationPool supplies direct sessions to the migrator without changing
@@ -46,7 +46,7 @@ func (d *DB) MigrationPool(ctx context.Context) (*pgxpool.Pool, func(), error) {
 	if d.direct == nil {
 		return d.pool, func() {}, nil
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, d.direct.Copy()) //openrails:connection the migrator's direct sessions, from the host's settings
+	pool, err := pgxpool.NewWithConfig(ctx, pgsession.InUTC(d.direct.Copy())) //openrails:connection the migrator's direct sessions, from the host's settings
 	if err != nil {
 		return nil, nil, err
 	}
@@ -55,4 +55,23 @@ func (d *DB) MigrationPool(ctx context.Context) (*pgxpool.Pool, func(), error) {
 		return nil, nil, fmt.Errorf("direct Postgres session database: %w", err)
 	}
 	return pool, pool.Close, nil
+}
+
+// RequireUTC refuses a pool whose sessions are not in UTC: OpenRails' SQL
+// reads days, weeks and rendered instants in the session's zone. A zone at a
+// zero offset in January and July (UTC, Etc/UTC, GMT) is UTC.
+func (d *DB) RequireUTC(ctx context.Context) error {
+	if d == nil || d.pool == nil {
+		return nil
+	}
+	var zone string
+	var utc bool
+	if err := d.pool.QueryRow(ctx, `SELECT current_setting('TimeZone'),
+		extract(timezone FROM timestamptz '2026-01-15 12:00Z') = 0 AND extract(timezone FROM timestamptz '2026-07-15 12:00Z') = 0`).Scan(&zone, &utc); err != nil {
+		return fmt.Errorf("read the database pool's time zone: %w", err)
+	}
+	if !utc {
+		return fmt.Errorf("the database pool's sessions are in time zone %s; OpenRails needs UTC: set timezone=UTC in its connection string or the database's default", zone)
+	}
+	return nil
 }

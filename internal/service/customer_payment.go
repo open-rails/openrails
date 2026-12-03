@@ -198,7 +198,7 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer billing.Cus
 	if err != nil {
 		return nil, err
 	}
-	if !caseEnd.After(s.now().UTC()) {
+	if !caseEnd.After(s.now()) {
 		out.BlockedReason = "subscription_not_retryable"
 		return out, nil
 	}

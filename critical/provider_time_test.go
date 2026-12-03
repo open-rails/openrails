@@ -270,8 +270,7 @@ func TestProviderTime(t *testing.T) {
 	})
 
 	t.Run("OR-J28-S12/an-nmi-chargeback-of-a-sale-120-days-old-is-applied", func(t *testing.T) {
-		// The sale is made 120 days before the world's present, which stays
-		// behind the database's own: a payment is never dated in its future.
+		// The sale is made 120 days before the world's present.
 		a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-120 * 24 * time.Hour) })
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
@@ -716,8 +715,7 @@ func TestProviderTime(t *testing.T) {
 		w := newWorld(t, func(w *world) {
 			declareCCBillAccount(w, account, dataLink.URL())
 			w.posture = "full"
-			// The world runs a day behind the database's clock, which dates
-			// no payment in its future.
+			// The world runs a day behind the wall clock.
 			w.clock.Advance(-24 * time.Hour)
 		})
 		armWorldDestructive(t, w, true)

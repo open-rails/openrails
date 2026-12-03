@@ -803,7 +803,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 		if unit.IsUnitCode(b.currency) {
 			// Each line's money is its spends', per currency the lots were
 			// paid in, from its completion.
-			paid := b.completed.UTC().Truncate(time.Microsecond)
+			paid := b.completed
 			for _, l := range b.lines {
 				if l.starts == nil {
 					continue
@@ -871,7 +871,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 				amount = -amount
 			}
 			bill.Payments[i].Reversals = append(bill.Payments[i].Reversals, revenue.Reversal{ID: p.id.String(), Kind: revenue.ReversalKind(p.kind),
-				At: p.at.UTC().Truncate(time.Microsecond), Recorded: p.recorded, Amount: amount, Reverses: p.reverses, Released: released[p.id]})
+				At: p.at, Recorded: p.recorded, Amount: amount, Reverses: p.reverses, Released: released[p.id]})
 		}
 		applied := bill.Apply()
 		if len(applied.Postings) > 0 {

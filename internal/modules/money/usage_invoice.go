@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -328,9 +329,12 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 			return ErrPaymentExceedsDue
 		}
 		now := s.now()
-		paidAt := now
+		var paidAt time.Time
 		if in.PaidAt != nil {
-			paidAt = in.PaidAt.UTC().Truncate(time.Microsecond)
+			paidAt = *in.PaidAt
+		}
+		if paidAt, e = payments.OccurredAt(paidAt, now); e != nil {
+			return e
 		}
 		// The remittance is recorded, then pays the owed at its unique key.
 		id := uuidutil.NewV7()

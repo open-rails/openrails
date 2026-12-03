@@ -601,7 +601,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 						require.Equal(t, http.StatusOK, status, string(raw))
 						canceled = subscriptionState(t, a, sub.ID, "canceled")
 						if !tc.periodEndFirst {
-							require.Equal(t, a.clock.Now(), *canceled.EndedAt)
+							require.Equal(t, a.clock.Now().Truncate(time.Microsecond), *canceled.EndedAt)
 						}
 						access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 						require.NoError(t, err)
@@ -619,7 +619,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				}))
 				remove()
 				require.Equal(t, intents.StatusSucceeded, row.Status)
-				require.Equal(t, a.clock.Now().UTC().Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
+				require.Equal(t, a.clock.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
 				require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 				current := subscriptionState(t, a, sub.ID, "canceled")
 				require.Equal(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)

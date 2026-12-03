@@ -120,9 +120,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.EqualValues(t, 30_000_000, read.AmountRefunded)
 	})
 	t.Run("OR-J20-S03/lost-refund-response-resolves-original-provider-refund", func(t *testing.T) {
-		// The world runs behind the database's clock: passing Stripe's
-		// window must not date a refund in its future (payments_not_future_check).
-		a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-40 * time.Hour) })
+		a, p, invoice := purchasedSale(t)
 		payment := *invoice.Payment.PaymentID
 		p.mu.Lock()
 		p.lostRefundResponse = true
@@ -196,9 +194,7 @@ func TestRefundRecovery(t *testing.T) {
 	t.Run("OR-J20-S71/a-stripe-refund-unseen-past-the-replay-window-is-named-and-closed-by-the-operator", func(t *testing.T) {
 		for _, profile := range []string{"refunded-in-the-dashboard", "never-sent"} {
 			t.Run(profile, func(t *testing.T) {
-				// The world runs behind the database's clock: passing Stripe's
-				// window must not date a refund in its future (payments_not_future_check).
-				a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-40 * time.Hour) })
+				a, p, invoice := purchasedSale(t)
 				payment := *invoice.Payment.PaymentID
 				var charge string
 				for _, effect := range p.effects(t) {
@@ -291,9 +287,7 @@ func TestRefundRecovery(t *testing.T) {
 			})
 		}
 		t.Run("another-refunds-receipt", func(t *testing.T) {
-			// The world runs behind the database's clock: passing Stripe's
-			// window must not date a refund in its future (payments_not_future_check).
-			a, p, invoice := purchasedSale(t, func(w *world) { w.clock.Advance(-40 * time.Hour) })
+			a, p, invoice := purchasedSale(t)
 			payment := *invoice.Payment.PaymentID
 			refundOf := func(key string, want billing.PaymentStatus) {
 				t.Helper()

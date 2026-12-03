@@ -67,7 +67,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		for _, row := range settings {
 			settingsByKey[key{row.CustomerID, row.Currency}] = row
 		}
-		now := instant(s.now())
+		now := s.now()
 		for _, c := range currencies {
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}

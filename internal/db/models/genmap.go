@@ -258,10 +258,9 @@ func SubscriptionFromGen(s gen.BillingSubscription) (*Subscription, error) {
 			Hours: int(*s.TermsCadenceHours), Months: int(*s.TermsCadenceMonths)}
 	}
 	if s.PendingPriceID != nil {
-		// Its CHECK sets every pending column or none, but the seats. UTC, as
-		// accepted renewal terms decoded from JSON hold its CreatedAt.
+		// Its CHECK sets every pending column or none, but the seats.
 		m.Pending = &ScheduledChange{FromPriceID: *s.PendingFromPriceID, PriceID: *s.PendingPriceID, Quantity: DerefIntPtr(s.PendingQuantity),
-			EffectiveAt: s.PendingEffectiveAt.UTC(), Source: billing.ScheduledChangeChange, CreatedAt: s.PendingAt.UTC()}
+			EffectiveAt: *s.PendingEffectiveAt, Source: billing.ScheduledChangeChange, CreatedAt: *s.PendingAt}
 	}
 	m.RememberLifecycle()
 	return m, nil

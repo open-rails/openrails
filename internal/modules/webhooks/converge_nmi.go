@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // NMIConvergeService fetch-and-converges one NMI subscription: it probes
@@ -51,12 +52,7 @@ type NMIConvergeService struct {
 	Log     *slog.Logger
 }
 
-func (s *NMIConvergeService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *NMIConvergeService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 // Converge resolves the reference to a local subscription and converges it to
 // fetched provider truth. Returns the affected customer id (uuid.Nil when
@@ -73,7 +69,7 @@ func (s *NMIConvergeService) Converge(ctx context.Context, reference string) (uu
 	if rail == "" {
 		return uuid.Nil, fmt.Errorf("nmi converge: rail is required")
 	}
-	now := s.now().UTC()
+	now := s.now()
 
 	sub, err := resolveNMISubscriptionByReference(ctx, rail, s.SubscriptionService, reference)
 	if err != nil {

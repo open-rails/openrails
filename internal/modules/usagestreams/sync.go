@@ -233,7 +233,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		if err := setLockTimeout(ctx, q, lockBudget); err != nil {
 			return err
 		}
-		now := s.Now().UTC().Truncate(time.Microsecond)
+		now := s.Now()
 		d := s.DB.NewWithPgxTx(tx)
 		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, began: began, settled: money.NewUsageSettlement(s.DB.EventStore()),
 			money: s.Money.WithDatabase(d), failed: func(u billing.UsageItem) []money.FailedUsageWindow {

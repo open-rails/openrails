@@ -70,12 +70,7 @@ func (s *AdminSubscriptionService) Clock() clockwork.Clock {
 }
 
 // now returns the service clock's time, or time.Now() without one.
-func (s *AdminSubscriptionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *AdminSubscriptionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // AdminSubscriptionResponse represents a subscription with enriched admin data
 type AdminSubscriptionResponse struct {

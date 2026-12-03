@@ -256,7 +256,7 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 				} else {
 					revoked++
 					require.NotNil(t, revokedAt)
-					require.True(t, a.clock.Now().Equal(*revokedAt))
+					require.True(t, a.clock.Now().Truncate(time.Microsecond).Equal(*revokedAt))
 				}
 			}
 			require.NoError(t, rows.Err())

@@ -25,7 +25,7 @@ import (
 // reported (notice.providerStopped) needs none. It returns whether the row
 // changed; its customer event facts are persisted in the same transaction.
 func (s *CCBillWebhookService) ccbillMirrorTransition(ctx context.Context, d *db.DB, sub *models.Subscription, ev lifecycle.Event, notice ccbillNotice) (bool, error) {
-	now := s.now().UTC()
+	now := s.now()
 	before := *sub
 	effects, err := subscriptions.Transition(sub, ev, now)
 	if err != nil {
@@ -106,7 +106,7 @@ func (s *CCBillWebhookService) recordNotices(ctx context.Context, d *db.DB, note
 			continue
 		}
 		n.ID = uuidutil.DerivedV7(uuidutil.TimeOf(n.Data.SubscriptionID.UUID()), db.PSPIDFromContext(ctx), s.Data.EventType+":"+s.stableDedupeEventKey()+":"+n.CustomerID.String()+":"+string(n.EventType)+":"+n.Data.SubscriptionID.String())
-		n.CreatedAt = s.now().UTC()
+		n.CreatedAt = s.now()
 		if err := subscriptions.NewNotificationService(d).CreateIfAbsent(ctx, n); err != nil {
 			return fmt.Errorf("record CCBill notification: %w", err)
 		}

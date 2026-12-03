@@ -213,7 +213,7 @@ func (s *ConfirmTierChangeService) Confirm(ctx context.Context, in ConfirmTierCh
 	// Mirror in one DB transaction: a failure leaves no partial state for the
 	// idempotency guard to mistake for a completed switch.
 
-	now := s.now().UTC()
+	now := s.now()
 	if landedAt := payment.landedAt(); landedAt != nil {
 		now = *landedAt
 	}

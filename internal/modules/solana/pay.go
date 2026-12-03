@@ -32,12 +32,7 @@ func NewSolanaPayService(db *db.DB, clocks ...clockwork.Clock) *SolanaPayService
 	return &SolanaPayService{db: db, clock: timeutil.FirstClock(clocks...)}
 }
 
-func (s *SolanaPayService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *SolanaPayService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // RequireMintInfo reads a mint's current program, fee and hook through an
 // armed reader.

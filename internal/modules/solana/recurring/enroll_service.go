@@ -127,7 +127,7 @@ func (s *EnrollService) Verify(ctx context.Context, in EnrollInput) (*Enrollment
 		return nil, fmt.Errorf("recurring: enroll: period hours overflow: %w", err)
 	}
 	// The period starts when the first payment landed.
-	start := s.now().UTC()
+	start := s.now()
 	if landedAt != nil {
 		start = landedAt.UTC()
 	}

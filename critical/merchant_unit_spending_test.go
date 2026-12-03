@@ -803,8 +803,7 @@ func unitRefundByLot(t *testing.T) {
 }
 
 func unitReversalsAsSettled(t *testing.T) {
-	// R1 settles 20 minutes on: a payment is never dated ahead of the
-	// database's clock, so the clock starts an hour back.
+	// R1 settles 20 minutes on; the clock starts an hour back.
 	s, p := unitPaymentWorld(t, time.Hour)
 	a := s.a
 	gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
@@ -1165,8 +1164,7 @@ func unitPass(t *testing.T, s *unitShop, gold int64) billing.InvoiceID {
 }
 
 func unitPackChargeback(t *testing.T) {
-	// A reversal is a payment, never dated ahead of the database's clock: the
-	// clock starts far enough back to advance through the pass.
+	// The clock starts far enough back to advance through the pass.
 	s, p := unitPaymentWorld(t, 40*24*time.Hour)
 	a := s.a
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
@@ -1203,8 +1201,7 @@ func unitPackChargeback(t *testing.T) {
 }
 
 func unitPackRefund(t *testing.T) {
-	// A reversal is a payment, never dated ahead of the database's clock: the
-	// clock starts far enough back to advance through the pass.
+	// The clock starts far enough back to advance through the pass.
 	s, p := unitPaymentWorld(t, 20*24*time.Hour)
 	a := s.a
 	dollars := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
@@ -1230,8 +1227,7 @@ func unitPackRefund(t *testing.T) {
 }
 
 func unitChargebackSplit(t *testing.T) {
-	// A reversal is a payment, never dated ahead of the database's clock: the
-	// clock starts far enough back to advance through the pass.
+	// The clock starts far enough back to advance through the pass.
 	s, p := unitPaymentWorld(t, 20*24*time.Hour)
 	a := s.a
 	imageMeter(t, a)

@@ -224,7 +224,7 @@ func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.C
 	if err != nil {
 		return SavedCard{}, ErrCardCaptureUnavailable
 	}
-	now := s.now().UTC().Truncate(time.Microsecond)
+	now := s.now()
 	state.CustomerID, state.RequestFingerprint = customer, fingerprint
 	state.ExpiresAt = now.Add(defaultCollectionTTL)
 	if vendorSession.ExpiresAt.Before(state.ExpiresAt) {
@@ -426,7 +426,7 @@ func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UU
 		canonical.VendorMethodID, canonical.AcceptedTokenHash, canonical.SecretCiphertext = instrument.ID, tokenHash, ""
 		raw, _ := json.Marshal(canonical)
 		brand, last4, month, year := models.ParseCard(instrument.Data.Card.Brand, instrument.Data.Card.Last4, instrument.MaskedExpiry()).Columns()
-		changed, err := q.CompleteCapturedPaymentMethod(c, gen.CompleteCapturedPaymentMethodParams{ID: id, MerchantID: owner.UUID(), Replacement: replacement, Capture: raw, VendorCustomerID: canonical.VendorCustomerID, VendorMethodID: instrument.ID, CardBrand: brand, CardLast4: last4, CardExpMonth: month, CardExpYear: year, Now: s.now().UTC()})
+		changed, err := q.CompleteCapturedPaymentMethod(c, gen.CompleteCapturedPaymentMethodParams{ID: id, MerchantID: owner.UUID(), Replacement: replacement, Capture: raw, VendorCustomerID: canonical.VendorCustomerID, VendorMethodID: instrument.ID, CardBrand: brand, CardLast4: last4, CardExpMonth: month, CardExpYear: year, Now: s.now()})
 		if err != nil {
 			return err
 		}

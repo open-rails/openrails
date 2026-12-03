@@ -173,7 +173,7 @@ func (s *Service) send(ctx context.Context, m messageForDelivery, last bool) err
 		From: config.EmailAddress{Name: profile.DisplayName, Address: profile.FromEmail}, To: to.Address,
 		Subject: content.Subject, Text: content.Text, HTML: content.HTML,
 	})
-	now := s.Clock.Now().UTC()
+	now := s.Clock.Now()
 	if sendErr == nil {
 		if err := s.settle(ctx, m, settled{status: statusSent, attempts: attempts, sentAt: &now}); err != nil {
 			return err
@@ -281,7 +281,7 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 // False when it does not send, as when another send claimed or ended it
 // since m was read.
 func (s *Service) claim(ctx context.Context, m messageForDelivery, recipient string) (bool, error) {
-	now := s.Clock.Now().UTC()
+	now := s.Clock.Now()
 	claimed, waits := false, false
 	err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		store := db.MessageReceipts(gen.New(tx))
@@ -327,7 +327,7 @@ func (s *Service) settle(ctx context.Context, m messageForDelivery, v settled) e
 	defer cancel()
 	q := s.DB.Gen(ctx)
 	m.Attempts = v.attempts
-	next := delivery.Settlement{Status: v.status, ErrorCode: v.code, SentAt: v.sentAt, Now: s.Clock.Now().UTC()}
+	next := delivery.Settlement{Status: v.status, ErrorCode: v.code, SentAt: v.sentAt, Now: s.Clock.Now()}
 	_, err := db.MessageReceipts(q).Settle(ctx, q.DBTX(), m.Receipt, next)
 	return err
 }

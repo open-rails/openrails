@@ -41,6 +41,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -71,12 +72,7 @@ type StripeWebhookService struct {
 	Log      *slog.Logger
 }
 
-func (s *StripeWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *StripeWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 type stripeEvent struct {
 	ID         string          `json:"id"`
@@ -1364,7 +1360,7 @@ func (s *StripeWebhookService) reactivateStripeSubscriptionAfterWonDispute(ctx c
 		s.Log.InfoContext(ctx, "Stripe dispute won; subscription was not canceled by this dispute and stays canceled", "subscription_id", sub.ID, "dispute_id", disputeID)
 		return nil
 	}
-	now := s.now().UTC()
+	now := s.now()
 	var paidThrough time.Time
 	if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 		paidThrough = sub.CurrentPeriodEndsAt.UTC()

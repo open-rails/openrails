@@ -27,9 +27,8 @@ func purchasedMembership(t *testing.T, intervalHours ...int) (*authorityWorld, *
 
 func purchasedMembershipWith(t *testing.T, hours int, configure ...func(*world)) (*authorityWorld, *providerLedger, *billing.Subscription) {
 	t.Helper()
-	// Keep accelerated business periods in the past: PostgreSQL correctly
-	// refuses payment observations dated in its future. AuthKit sign-in uses
-	// its actual clock and remains independent of these financial periods.
+	// Accelerated business periods run in the past. AuthKit sign-in uses its
+	// actual clock and remains independent of these financial periods.
 	configure = append([]func(*world){func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) }}, configure...)
 	a, provider := newPaymentWorld(t, configure...)
 	sub := buyMembership(t, a, a.alpha, provider, hours)

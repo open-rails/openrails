@@ -91,12 +91,7 @@ func (s *PurchaseService) Clock() clockwork.Clock {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *PurchaseService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *PurchaseService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // NewPurchaseService creates a new PurchaseService
 func NewPurchaseService(logger *slog.Logger,
@@ -533,7 +528,7 @@ func (s *PurchaseService) processTierChangeStripe(
 	case state.PriceID != currentStripePriceID:
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeProviderConflict, Message: "stripe bills a different price than the local subscription; reconcile before changing tier"}
 	}
-	now := s.now().UTC()
+	now := s.now()
 	payload := StripeTierChangePayload{
 		Staff:          staffChange(req),
 		RequestedPrice: strings.TrimSpace(req.PriceID), UserID: user.ID, SubscriptionID: existingSub.ID,

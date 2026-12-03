@@ -122,14 +122,14 @@ func (h *HyperSwitchMethodDeleteHandler) admit(ctx context.Context, store *Store
 		if err != nil {
 			return errors.Join(paymentmethods.ErrPaymentMethodProviderUnavailable, err)
 		}
-		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: models.CustodianHyperSwitch, CustodianID: pm.CustodianID, IntentType: TypeHyperSwitchMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now().UTC(), Inline: true, Payload: HyperSwitchMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, DetachOnly: aliases.Total > 1, Instrument: charge.FreezeCustody(current), Binding: binding, Environment: account.Environment}})
+		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: models.CustodianHyperSwitch, CustodianID: pm.CustodianID, IntentType: TypeHyperSwitchMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now(), Inline: true, Payload: HyperSwitchMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, DetachOnly: aliases.Total > 1, Instrument: charge.FreezeCustody(current), Binding: binding, Environment: account.Environment}})
 		if err != nil {
 			return err
 		}
 		if _, err := DecodeHyperSwitchMethodDelete(operation); err != nil {
 			return err
 		}
-		return removalEnds(ctx, q, mid.UUID(), pm.ID, h.Clock.Now().UTC())
+		return removalEnds(ctx, q, mid.UUID(), pm.ID, h.Clock.Now())
 	})
 	return operation, err
 }

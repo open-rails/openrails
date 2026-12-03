@@ -103,7 +103,7 @@ func (h *InvoiceCollectionHandler) Type() string { return TypeInvoiceCollection 
 func (h *InvoiceCollectionHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
-func (h *InvoiceCollectionHandler) now() time.Time { return h.Clock.Now().UTC() }
+func (h *InvoiceCollectionHandler) now() time.Time { return h.Clock.Now() }
 
 // PrunePolicy keeps the frozen payload: a client retry key replays against
 // the operation's identity (invoice, customer, payment method) after success.

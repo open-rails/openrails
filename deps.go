@@ -93,7 +93,8 @@ type Deps struct {
 	// Test seams, refused beside a live PSP. StripeTransport and
 	// NMITransport replace the provider wires; FXTransport replaces the FX
 	// source's, which each process reads its rates from into memory; Clock
-	// drives renewal dates, retries, entitlement windows and FX rate freshness;
+	// drives renewal dates, retries, entitlement windows, FX rate freshness
+	// and the River jobs scheduled on it, and reads in UTC at microseconds;
 	// ProviderEndpoints sends the provider clients to loopback fakes.
 	StripeTransport http.RoundTripper
 	// BasisTheoryTransport substitutes the Basis Theory wire; test custody only.

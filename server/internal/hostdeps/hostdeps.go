@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/pgsession"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
@@ -208,6 +209,7 @@ func openPool(ctx context.Context, logger *slog.Logger, dsn string, pooled, retr
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
+	pgsession.InUTC(pc)
 	pc.MaxConns, pc.MaxConnLifetime, pc.MaxConnIdleTime = maxConns, maxConnLifetime, maxConnIdleTime
 	if pooled {
 		pc.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
@@ -238,6 +240,7 @@ func Session(cfg *hostconfig.Config) (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse database.session_url: %w", err)
 	}
+	pgsession.InUTC(pc)
 	pc.MaxConns, pc.MaxConnLifetime, pc.MaxConnIdleTime = maxConns, maxConnLifetime, maxConnIdleTime
 	return pc, nil
 }

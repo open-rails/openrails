@@ -48,15 +48,10 @@ func (s *EntitlementService) Clock() clockwork.Clock {
 	return s.clock
 }
 
-func (s *EntitlementService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *EntitlementService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 func (s *EntitlementService) access(q *gen.Queries, merchantID uuid.UUID) *Access {
-	return NewAccess(q, merchantID, func() time.Time { return s.now().UTC() })
+	return NewAccess(q, merchantID, func() time.Time { return s.now() })
 }
 
 // GetAccessByID reads one window.
@@ -218,7 +213,7 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 	if p.Quantity != nil && (*p.Quantity < 1 || p.SourceType != models.AccessSourceSubscription && p.SourceType != models.AccessSourceGrace) {
 		return nil, fmt.Errorf("only a per-seat subscription's access has seats")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	merchantID, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -370,7 +365,7 @@ func (s *EntitlementService) BoundSubscriptionAccess(ctx context.Context, subscr
 	if s == nil || s.db == nil {
 		return fmt.Errorf("entitlement service not initialized")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	return s.withTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		mid, err := merchant.Require(ctx)
@@ -406,7 +401,7 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 	if s == nil || s.db == nil {
 		return fmt.Errorf("entitlement service not initialized")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	return s.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		mid, err := merchant.Require(ctx)
@@ -437,7 +432,7 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 }
 
 func (s *EntitlementService) RevokeSourcesForSubscription(ctx context.Context, userID string, subscriptionID uuid.UUID, reason models.AccessRevokeReason, sourceTypes ...models.AccessSourceType) error {
-	return s.RevokeSourcesForSubscriptionAsOf(ctx, userID, subscriptionID, s.now().UTC(), reason, sourceTypes...)
+	return s.RevokeSourcesForSubscriptionAsOf(ctx, userID, subscriptionID, s.now(), reason, sourceTypes...)
 }
 
 // RevokeSourcesForSubscriptionAsOf revokes a subscription's windows of the
@@ -510,7 +505,7 @@ func (s *EntitlementService) RevokeAccess(ctx context.Context, p RevokeAccessPar
 	if p.AccessID != nil && (p.UserID != "" || p.ProductID != uuid.Nil) {
 		return fmt.Errorf("provide either accessID or (userID, product), not both")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	if p.AsOf != nil {
 		now = p.AsOf.UTC()
 	}

@@ -131,7 +131,7 @@ func (s *Service) ResetCustomerLimit(ctx context.Context, customer billing.Custo
 		if err := lockCustomer(ctx, q, mid.UUID(), customer.UUID()); err != nil {
 			return err
 		}
-		now := s.now().UTC().Truncate(time.Microsecond)
+		now := s.now()
 		reader, err := s.limitReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, mid.UUID(), customer.UUID(), now)
 		if err != nil {
 			return err
@@ -291,7 +291,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 		if err := lockCustomer(ctx, q, mid.UUID(), customer); err != nil {
 			return err
 		}
-		now := s.now().UTC().Truncate(time.Microsecond)
+		now := s.now()
 		reader, err := s.exactReader(ctx, tx, q, mid.UUID(), customer, now)
 		if err != nil {
 			return err
@@ -362,7 +362,7 @@ func (s *Service) ReverseConsumption(ctx context.Context, id billing.Consumption
 		if err := lockCustomer(ctx, q, mid.UUID(), found[0].CustomerID); err != nil {
 			return err
 		}
-		now := s.now().UTC().Truncate(time.Microsecond)
+		now := s.now()
 		if _, err := q.ReverseConsumption(ctx, gen.ReverseConsumptionParams{MerchantID: mid.UUID(), ID: id.UUID(), ReversedAt: now}); err != nil {
 			return err
 		}

@@ -34,12 +34,7 @@ type SolanaTransactionService struct {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *SolanaTransactionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *SolanaTransactionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // NewSolanaTransactionService creates a new transaction service.
 func NewSolanaTransactionService(db *db.DB, rpc *solanarpc.RPCClient, cfg *billing.Config, price *catalog.PriceService, fxProvider *fx.Rates, clocks ...clockwork.Clock) *SolanaTransactionService {

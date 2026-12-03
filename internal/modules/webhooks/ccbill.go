@@ -44,6 +44,7 @@ import (
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 type CCBillWebhookService struct {
@@ -67,12 +68,7 @@ type CCBillWebhookService struct {
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *CCBillWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *CCBillWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 // parseCCBillDateUsingTimestamp parses a date-only field (nextRenewalDate,
 // nextRetryDate) as the END of that day, so no access gap opens.
@@ -770,7 +766,7 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return billingErr
 		}
 
-		now := s.now().UTC()
+		now := s.now()
 		purchasedAt := ccbillEventPurchasedAt(data.Timestamp)
 		periodEnd, err := parseCCBillDateUsingTimestamp(data.NextRenewalDate)
 		if err != nil || purchasedAt == nil || periodEnd == nil || !periodEnd.After(*purchasedAt) {
@@ -915,7 +911,7 @@ func (s *CCBillWebhookService) updateAccessForUpgrade(
 	if oldPrice.ProductID == newPrice.ProductID {
 		return nil
 	}
-	now := s.now().UTC()
+	now := s.now()
 	st := models.AccessSourceSubscription
 	sid := subscription.ID.String()
 	if err := entitlementService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
@@ -1082,7 +1078,7 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			s.Log.InfoContext(ctx, "CCBill UserReactivation on a live subscription; access follows payments", "subscription_id", sub.ID, "status", sub.Status)
 			return nil
 		}
-		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now().UTC()}, ccbillNotice{})
+		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now()}, ccbillNotice{})
 		if errors.Is(err, lifecycle.ErrIllegal) {
 			return raiseCCBillFinding(ctx, d, sub, ccbillReactivationUnappliedFinding,
 				"CCBill reactivated a membership with no paid period left. Access returns with CCBill's next RenewalSuccess; confirm the charge in CCBill.",
@@ -1239,7 +1235,7 @@ func (s *CCBillWebhookService) handleVoid(ctx context.Context) error {
 				if voided.Status != models.StatusCanceled {
 					voided.SetCancelReason("CCBill void processed")
 				}
-				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now().UTC()},
+				_, err := s.ccbillMirrorTransition(ctx, txdb, voided, lifecycle.Cancel{Kind: lifecycle.CancelMerchant, Immediate: true, At: s.now()},
 					ccbillNotice{revoke: models.AccessRevokeAdmin, ended: subscriptions.PremiumEndReasonRail})
 				if err != nil {
 					return fmt.Errorf("cancel voided subscription %s: %w", voided.ID, err)
@@ -1362,7 +1358,7 @@ func (s *CCBillWebhookService) handleChargeback(ctx context.Context) error {
 		if sub.Status != models.StatusCanceled {
 			sub.SetCancelReason(fmt.Sprintf("CHARGEBACK: %s", chargebackReason))
 		}
-		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now().UTC()},
+		_, err = s.ccbillMirrorTransition(ctx, txdb, sub, lifecycle.Cancel{Kind: lifecycle.CancelChargeback, Immediate: true, At: s.now()},
 			ccbillNotice{revoke: models.AccessRevokeChargeback, ended: subscriptions.PremiumEndReasonChargeback})
 		if err != nil {
 			return fmt.Errorf("cancel charged-back subscription %s: %w", sub.ID, err)
@@ -1691,7 +1687,7 @@ func (s *CCBillWebhookService) handleRenewalFailure(ctx context.Context) error {
 			}
 			return fmt.Errorf("subscription not found: %w", err)
 		}
-		now := s.now().UTC()
+		now := s.now()
 		at := ccbillEventPurchasedAt(data.Timestamp)
 		if at == nil {
 			return errors.New("CCBill decline requires its actual receipt time")
@@ -1791,7 +1787,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	if data.SubscriptionID == "" {
 		return fmt.Errorf("missing required field: subscriptionId")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	canceled := now
 	if at := ccbillEventPurchasedAt(data.Timestamp); at != nil && !at.After(now) {
 		canceled = at.UTC()
@@ -1837,7 +1833,7 @@ func (s *CCBillWebhookService) handleExpiration(ctx context.Context) error {
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
 		return err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	return s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
 		if sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.After(now) {
 			s.Log.WarnContext(ctx, "Ignoring CCBill expiration inside a paid period", "subscription_id", sub.ID, "current_period_ends_at", sub.CurrentPeriodEndsAt)

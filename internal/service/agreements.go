@@ -254,7 +254,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 	if err != nil {
 		return nil, err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	currencies, err := s.rt.DB.Gen(ctx).ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
 	if err != nil {
 		return nil, err
@@ -379,7 +379,7 @@ func (s *Service) recordAgreementRevoked(ctx context.Context, q *gen.Queries, m 
 // before the mandate, in the order a settlement recording an agreement takes
 // them (mandates.RecordStored).
 func (s *Service) endAgreement(ctx context.Context, m gen.BillingMandate, currency *catalog.Currency, also func(context.Context, *gen.Queries) error) error {
-	now := s.now().UTC()
+	now := s.now()
 	return s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if also != nil {

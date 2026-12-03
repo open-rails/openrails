@@ -64,7 +64,7 @@ func (s *Service) customers(ctx context.Context, mid billing.MerchantID, rows []
 			return nil, err
 		}
 		out[i] = billing.Customer{
-			ID: billing.CustomerID(row.ID), CreatedAt: row.CreatedAt.UTC(),
+			ID: billing.CustomerID(row.ID), CreatedAt: row.CreatedAt,
 			Settings: settings[row.ID], Balances: m.Balances, DefaultPaymentMethodID: (*billing.PaymentMethodID)(row.DefaultPaymentMethodID), TrustLevels: trust[row.ID],
 		}
 		if contact, ok := found[row.ID]; ok {

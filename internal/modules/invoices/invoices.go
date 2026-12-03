@@ -102,7 +102,7 @@ func New(database *db.DB, memberships *subscriptions.SubscriptionLifecycleServic
 }
 
 func (s *Service) now() time.Time {
-	return s.Clock.Now().UTC().Truncate(time.Microsecond)
+	return s.Clock.Now()
 }
 
 // Invoice is one stored invoice with its lines.

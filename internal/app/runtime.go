@@ -28,6 +28,7 @@ import (
 	redis "github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
@@ -117,6 +118,8 @@ type Runtime struct {
 	TrustedProxies *iputil.TrustedProxies
 
 	Clock clockwork.Clock
+	// riverTime is River's clock beside a host's test clock; nil, River's own.
+	riverTime rivertype.TimeGenerator
 	// Contacts is who customers are: the host's directory (embedded
 	// Deps.UserInfo) with the kept copy behind it, else the kept copy that
 	// imports and verified token claims fill.
@@ -480,7 +483,7 @@ func (r *Runtime) InitRiverWith(ctx context.Context, adjust func(*river.Config))
 	}
 	// Behind a transaction pooler River works through the pool and listens
 	// on a direct session.
-	cfg := &river.Config{Logger: logx.River(r.Log)}
+	cfg := &river.Config{Logger: logx.River(r.Log), Test: river.TestConfig{Time: r.riverTime}}
 	if adjust != nil {
 		adjust(cfg)
 	}
@@ -588,7 +591,7 @@ func (r *Runtime) Fleet() *river.Client[pgx.Tx] {
 // tables there.
 func (r *Runtime) BindRiverProducer(ctx context.Context) error {
 	schema := r.riverSchema()
-	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: logx.River(r.Log)})
+	producer, err := river.NewClient(riverpgxv5.New(r.DB.Pool()), &river.Config{Schema: schema, SkipUnknownJobCheck: true, Logger: logx.River(r.Log), Test: river.TestConfig{Time: r.riverTime}})
 	if err != nil {
 		return fmt.Errorf("River producer: %w", err)
 	}

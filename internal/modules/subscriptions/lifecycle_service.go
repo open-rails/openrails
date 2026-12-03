@@ -169,12 +169,7 @@ func (s *SubscriptionLifecycleService) ProviderCancelScheduler() ProviderCancelS
 }
 
 // now returns the current time from the service's clock
-func (s *SubscriptionLifecycleService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *SubscriptionLifecycleService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // CreateMembership creates a new subscription and grants associated roles
 func (s *SubscriptionLifecycleService) CreateMembership(ctx context.Context, params *CreateMembershipParams) (*models.Subscription, error) {
@@ -537,7 +532,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 			}
 		}
 		if params.InitialPaymentReversal != "" {
-			at := s.now().UTC()
+			at := s.now()
 			kind := models.CancelTypeMerchant
 			if params.InitialPaymentReversal == "dispute" {
 				kind = models.CancelTypeChargeback
@@ -588,7 +583,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		// A membership created with an ALREADY-elapsed period (stale import /
 		// backfill shapes) grants no access window — the period is over.
 		elapsed := false
-		if end := subscriptionAccessEnd(subscription, &periodStartsAt); params.Prepared == nil && end != nil && !end.After(s.now().UTC()) {
+		if end := subscriptionAccessEnd(subscription, &periodStartsAt); params.Prepared == nil && end != nil && !end.After(s.now()) {
 			s.Log.WarnContext(ctx, "Membership period already elapsed; creating lifecycle records without granting access", "subscription_id", subscription.ID, "period_end", periodEndsAt)
 			elapsed = true
 		}
@@ -768,7 +763,7 @@ func (s *SubscriptionLifecycleService) RecordConfirmedChargeWithoutRenewal(ctx c
 			}
 			metadata["refund_review"] = "confirmed charge on a canceled subscription"
 		}
-		now := s.now().UTC()
+		now := s.now()
 		payment := &models.Payment{
 			ID: uuidutil.NewV7(), CustomerID: subscription.CustomerID, SubscriptionID: &subscription.ID,
 			Rail: params.Rail, PspID: new(renewalPaymentPSPID(params, subscription)), TransactionID: params.TransactionID,
@@ -870,7 +865,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 				copy.ProviderBill = &reviewed
 				recordParams = &copy
 			}
-			recorded, err := renewalBill(ctx, db, recordParams, subscription, nil, s.now().UTC())
+			recorded, err := renewalBill(ctx, db, recordParams, subscription, nil, s.now())
 			if err != nil {
 				return err
 			}
@@ -1013,7 +1008,7 @@ func (s *SubscriptionLifecycleService) RenewMembership(ctx context.Context, para
 		// flag can instead mean credits or out-of-band settlement; an event
 		// reference in TransactionID must not manufacture a gateway capture.
 		if params.ProviderBill == nil && params.TransactionID != "" && acceptedPayment == nil {
-			now := s.now().UTC()
+			now := s.now()
 			if !params.AmountProvided && params.Amount <= 0 {
 				// No charged amount supplied: record the catalog list price, with
 				// a warning (expected, not confirmed).
@@ -1150,7 +1145,7 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 	if err != nil {
 		return nil, fmt.Errorf("resume membership: load subscription: %w", err)
 	}
-	now := s.now().UTC()
+	now := s.now()
 	var resumed *models.Subscription
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
@@ -1273,7 +1268,7 @@ func (s *SubscriptionLifecycleService) ReactivateMembership(ctx context.Context,
 		return nil, fmt.Errorf("rail subscription id is required")
 	}
 
-	now := s.now().UTC()
+	now := s.now()
 	if params.CurrentPeriodEndsAt == nil || params.CurrentPeriodEndsAt.IsZero() || !params.CurrentPeriodEndsAt.After(now) {
 		return nil, fmt.Errorf("reactivation requires a future paid-through period end")
 	}
@@ -1465,10 +1460,8 @@ func (s *SubscriptionLifecycleService) CancelMembershipTx(ctx context.Context, t
 
 	// An immediate revoke truncates the paid period to now; a period-end
 	// cancel keeps paid access until the term ends and forfeits only renewal
-	// grace. ApplyLocalCancellation owns the shared local-state core. now is
-	// at the microsecond the row stores: compared at nanoseconds, a cancel in
-	// the microsecond the period starts saved a period that ends as it starts.
-	now := s.now().Truncate(time.Microsecond)
+	// grace. ApplyLocalCancellation owns the shared local-state core.
+	now := s.now()
 	endAt := now
 	if params.RevokeAccess {
 		if subscription.CurrentPeriodEndsAt == nil || subscription.CurrentPeriodEndsAt.After(now) {

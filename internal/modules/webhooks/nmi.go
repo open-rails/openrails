@@ -108,12 +108,7 @@ func (s *NMIWebhookService) recordNMIChargeback(ctx context.Context, rail string
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *NMIWebhookService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *NMIWebhookService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 func (s *NMIWebhookService) normalizedRail() (string, error) {
 	rail := strings.TrimSpace(strings.ToLower(s.Rail))

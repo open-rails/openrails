@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // Recorder writes webhook-health rows. The merchant and the source (the PSP
@@ -30,10 +31,10 @@ type Recorder struct {
 }
 
 func (r *Recorder) now() time.Time {
-	if r != nil && r.Clock != nil {
-		return r.Clock.Now().UTC()
+	if r == nil {
+		return timeutil.FirstClock().Now()
 	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
+	return timeutil.FirstClock(r.Clock).Now()
 }
 
 // Accepted stamps the verified-accepted watermark. Call ONLY after

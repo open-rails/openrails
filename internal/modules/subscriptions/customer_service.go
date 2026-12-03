@@ -98,12 +98,7 @@ func (s *CustomerSubscriptionService) Clock() clockwork.Clock {
 }
 
 // now returns the service clock's time, or time.Now() without one.
-func (s *CustomerSubscriptionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *CustomerSubscriptionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // CustomerSubscriptionResponse is a customer's subscription with the catalog rows
 // its wire projection needs. The HTTP layer serves it as billing.Subscription.
@@ -201,7 +196,7 @@ func (s *CustomerSubscriptionService) ListCustomerSubscriptions(ctx context.Cont
 // enrichSubscriptionResponses loads every current and scheduled price, with its
 // product, in one batch; access uses one batch of current entitlement windows.
 func (s *CustomerSubscriptionService) enrichSubscriptionResponses(ctx context.Context, responses []*CustomerSubscriptionResponse) error {
-	at := s.now().UTC()
+	at := s.now()
 	if s.EntitlementService != nil && len(responses) > 0 {
 		ids := make([]uuid.UUID, 0, len(responses))
 		for _, response := range responses {

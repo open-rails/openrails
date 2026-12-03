@@ -166,7 +166,7 @@ func AdminCancelSubscription(r *httprequest.Request) {
 // resume restores a resumable subscription, writing the refusal when it is
 // not resumable or the resume fails. origin is who asked.
 func resume(r *httprequest.Request, sub *models.Subscription, origin intents.Origin) bool {
-	now := r.Clock.Now().UTC()
+	now := r.Clock.Now()
 	if !subscriptions.Resumable(sub, now) {
 		switch {
 		case sub.Status != models.StatusCanceled:
@@ -250,7 +250,7 @@ func resumeStripe(ctx context.Context, r *httprequest.Request, sub *models.Subsc
 			row, err := store.Enqueue(ctx, intents.EnqueueParams{
 				MerchantID: resumed.MerchantID, Provider: string(models.RailStripe), IntentType: intents.TypeStripeResumeSubscription,
 				SubscriptionID: &resumed.ID, PspID: resumed.PspID, Payload: intents.StripeResumePayload{RailSubscriptionID: resumed.RailSubscriptionID},
-				IdempotencyKey: intents.StripeResumeIdempotencyKey(resumed.ID, canceledAt), NextAttemptAt: r.Clock.Now().UTC(), Origin: origin, OriginReason: "subscription resumed", Inline: true,
+				IdempotencyKey: intents.StripeResumeIdempotencyKey(resumed.ID, canceledAt), NextAttemptAt: r.Clock.Now(), Origin: origin, OriginReason: "subscription resumed", Inline: true,
 			})
 			operation = row.ID
 			return err
@@ -309,7 +309,7 @@ func resumeNMI(ctx context.Context, r *httprequest.Request, sub *models.Subscrip
 		// have reached NMI refuses the resume; one that has not is superseded
 		// and the marker cleared with the reactivation.
 		Guard: func(ctx context.Context, d *db.DB, locked *models.Subscription) error {
-			if !subscriptions.Resumable(locked, r.Clock.Now().UTC()) {
+			if !subscriptions.Resumable(locked, r.Clock.Now()) {
 				return subscriptions.ErrNotResumable
 			}
 			underway, err := d.Gen(ctx).SubscriptionNMIDeleteUnderway(ctx, gen.SubscriptionNMIDeleteUnderwayParams{MerchantID: locked.MerchantID, SubscriptionID: locked.ID, RailSubscriptionID: locked.RailSubscriptionID})

@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -91,12 +92,7 @@ func (r *Runner) transitionContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, successorCommitContextKey{}, r.OnSuccessorCommitted)
 }
 
-func (r *Runner) now() time.Time {
-	if r.Clock != nil {
-		return r.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (r *Runner) now() time.Time { return timeutil.FirstClock(r.Clock).Now() }
 
 func (r *Runner) lease() time.Duration {
 	if r.Lease > 0 {

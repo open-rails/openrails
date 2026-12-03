@@ -139,7 +139,7 @@ func (s *PurchaseService) processEngineUpgrade(ctx context.Context, req *Subscri
 	if err != nil {
 		return nil, err
 	}
-	terms, err := engineUpgradeQuote(c.sub, c.charged, c.currentPrice, c.price, c.product, c.quantity, paid, s.now().UTC().Truncate(time.Microsecond))
+	terms, err := engineUpgradeQuote(c.sub, c.charged, c.currentPrice, c.price, c.product, c.quantity, paid, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (s *PurchaseService) processEngineUpgrade(ctx context.Context, req *Subscri
 // addEngineSeats charges more seats now. Seats that cost nothing (the period
 // is ending) are added without a charge.
 func (s *PurchaseService) addEngineSeats(ctx context.Context, req *SubscriptionChangeRequest, user *CustomerIdentity, c *changeTarget) (*TierChangeResponse, error) {
-	terms, err := seatIncreaseQuote(c.sub, c.charged, c.currentPrice, c.product, c.quantity, s.now().UTC().Truncate(time.Microsecond))
+	terms, err := seatIncreaseQuote(c.sub, c.charged, c.currentPrice, c.product, c.quantity, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +444,7 @@ func (s *PurchaseService) previewEngineUpgrade(ctx context.Context, resp *TierCh
 	if err != nil {
 		return nil, err
 	}
-	terms, err := engineUpgradeQuote(c.sub, c.charged, c.currentPrice, c.price, c.product, c.quantity, paid, s.now().UTC().Truncate(time.Microsecond))
+	terms, err := engineUpgradeQuote(c.sub, c.charged, c.currentPrice, c.price, c.product, c.quantity, paid, s.now())
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +456,7 @@ func (s *PurchaseService) previewEngineUpgrade(ctx context.Context, resp *TierCh
 
 // previewEngineSeats quotes exactly what addEngineSeats charges.
 func (s *PurchaseService) previewEngineSeats(resp *TierChangePreviewResponse, c *changeTarget) (*TierChangePreviewResponse, error) {
-	terms, err := seatIncreaseQuote(c.sub, c.charged, c.currentPrice, c.product, c.quantity, s.now().UTC().Truncate(time.Microsecond))
+	terms, err := seatIncreaseQuote(c.sub, c.charged, c.currentPrice, c.product, c.quantity, s.now())
 	if err != nil {
 		return nil, err
 	}

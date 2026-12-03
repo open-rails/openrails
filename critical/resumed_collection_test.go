@@ -19,7 +19,7 @@ import (
 )
 
 // newResumedEnds is newNMIEnds on a clock far enough back that a pause of
-// months still ends in the past: PostgreSQL refuses a payment dated ahead.
+// months still ends in the past.
 func newResumedEnds(t *testing.T, configure ...func(*world)) *nmiEnds {
 	t.Helper()
 	a, p := newNMIWorld(t, append([]func(*world){func(w *world) { w.clock.Advance(-210 * 24 * time.Hour) }}, configure...)...)

@@ -43,7 +43,7 @@ func NewManualRebillHandler(d *db.DB, cfg *billing.Config, resolver railresolve.
 }
 func (h *ManualRebillHandler) Type() string                         { return subscriptions.TypeManualRebill }
 func (h *ManualRebillHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
-func (h *ManualRebillHandler) now() time.Time                       { return h.Clock.Now().UTC() }
+func (h *ManualRebillHandler) now() time.Time                       { return h.Clock.Now() }
 func (h *ManualRebillHandler) PrunePolicy() (bool, bool)            { return true, true }
 func (h *ManualRebillHandler) CommitsTerminalOutcome() bool         { return true }
 

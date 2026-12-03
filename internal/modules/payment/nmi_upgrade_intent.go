@@ -199,7 +199,7 @@ func (h *NMIUpgradeIntentHandler) advance(ctx context.Context, in gen.BillingPro
 		} else if refusal != "" {
 			return h.terminal(ctx, in, intents.Terminal(refusal+"; nothing was charged"))
 		}
-		progress.Proration = &nmiUpgradeStep{SubmittedAt: h.Purchases.now().UTC()}
+		progress.Proration = &nmiUpgradeStep{SubmittedAt: h.Purchases.now()}
 		claimed, err := store.RecordProgressIfAbsent(ctx, in.ID, "proration", progress.Proration)
 		if err != nil {
 			return intents.Ambiguous("persist proration submission: " + err.Error())

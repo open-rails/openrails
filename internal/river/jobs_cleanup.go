@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/opsmetric"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const KindCleanupExpiredData = "openrails.cleanup_expired_data"
@@ -172,10 +173,7 @@ func (w CleanupExpiredDataWorker) Work(ctx context.Context, job *river.Job[Clean
 // sweep runs one job of a pass and returns where the next continues, if a
 // full batch left merchants behind.
 func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (*uuid.UUID, error) {
-	clock := w.Clock
-	if clock == nil {
-		clock = clockwork.NewRealClock() //openrails:clock default when no clock is supplied
-	}
+	clock := timeutil.FirstClock(w.Clock)
 
 	config := w.Config
 	if err := config.validate(); err != nil {

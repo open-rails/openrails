@@ -188,7 +188,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		return nil, eventstore.Required("usage")
 	}
 	merchantID := mid.UUID()
-	now := instant(s.now())
+	now := s.now()
 	b := &UsageIntake{fx: rates, quotes: map[[2]string]float64{}, settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
 		events: make([]*eventstore.UsageEvent, len(items)), prints: map[string]ratingCard{}, opens: map[uuid.UUID][]limitOpening{}, opened: map[uuid.UUID]bool{}, now: now}
 	from, to := now.Add(-retention.UsageIngestWindow), now.Add(retention.UsageClockSkew)

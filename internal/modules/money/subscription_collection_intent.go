@@ -61,7 +61,7 @@ func (*SubscriptionCollectionHandler) CommitsTerminalOutcome() bool { return tru
 func (*SubscriptionCollectionHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
-func (h *SubscriptionCollectionHandler) now() time.Time { return h.Clock.Now().UTC() }
+func (h *SubscriptionCollectionHandler) now() time.Time { return h.Clock.Now() }
 
 func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	current, err := intents.NewStore(h.DB).Get(ctx, in.ID)

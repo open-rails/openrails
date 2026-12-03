@@ -101,8 +101,7 @@ func lotViewEqualsTransactions(t *testing.T) {
 	require.EqualValues(t, 3_000_000, lot.RemainingAmount)
 
 	// Expiry: the usage before the lapse posts first and draws the lot; what
-	// is left of it leaves it. The clock stays within the five minutes
-	// payments may be dated ahead of the database's, for the chargeback below.
+	// is left of it leaves it.
 	a.clock.Advance(3 * time.Minute)
 	require.False(t, runPass(t, quietFleet(t, w)), "the pass's look at the lapsed lot expires it")
 	lot = lotMatchesTransactions(t, w, expiring[0].ID)

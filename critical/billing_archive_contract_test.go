@@ -280,7 +280,7 @@ func TestBillingArchive(t *testing.T) {
 			return err
 		}))
 		require.Equal(t, intents.StatusFailedTerminal, row.Status)
-		require.Equal(t, a.clock.Now().UTC().Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
+		require.Equal(t, a.clock.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
 		require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })

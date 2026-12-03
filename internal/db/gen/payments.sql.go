@@ -58,7 +58,7 @@ INSERT INTO billing.payments (
     $5::text, $6::bigint, $7,
     $8::text, $9, $10,
     $11,
-    COALESCE(NULLIF($12::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    $12::timestamptz,
     COALESCE(NULLIF($13::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     $14, $15, $16,
     $17::uuid, $18, $19,
@@ -93,8 +93,7 @@ type CreatePaymentParams struct {
 }
 
 // billing.payments: money that moved. A charge is written once it settled
-// (status NULL); a reversal names its status. A zero occurred_at or created_at
-// means now.
+// (status NULL); a reversal names its status. A zero created_at means now.
 func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (int64, error) {
 	result, err := q.db.Exec(ctx, createPayment,
 		arg.ID,
@@ -138,7 +137,7 @@ INSERT INTO billing.payments (
     $5::text, $6::bigint, $7,
     $8::text, $9, $10,
     $11,
-    COALESCE(NULLIF($12::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    $12::timestamptz,
     COALESCE(NULLIF($13::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
     $14, $15, $16,
     $17::uuid, $18, $19,

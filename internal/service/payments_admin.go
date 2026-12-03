@@ -303,7 +303,7 @@ func (s *Service) prepareRefund(ctx context.Context, txDB *db.DB, paymentService
 		Payload: intents.RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID,
 			AmountCents: amountCents, Currency: payment.Currency, Reason: strings.TrimSpace(req.Reason), RevokeAccess: req.RevokeAccess,
 			ProviderTarget: providerTarget},
-		IdempotencyKey: intentKey, NextAttemptAt: s.rt.Clock.Now().UTC(),
+		IdempotencyKey: intentKey, NextAttemptAt: s.rt.Clock.Now(),
 		Origin: intents.OriginAdmin, OriginReason: "admin refund request", Inline: true,
 	})
 	if err != nil {

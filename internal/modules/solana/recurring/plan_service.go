@@ -368,7 +368,7 @@ func (s *PlanService) PublishPlan(ctx context.Context, in PublishPlanInput) (*Pl
 	var destinations, pullers [4]solanago.PublicKey
 	destinations[0] = treasury
 
-	createdAt := s.now().UTC().Unix()
+	createdAt := s.now().Unix()
 	ix, err := subscriptions.BuildCreatePlan(subscriptions.CreatePlanParams{
 		Merchant:     merchant,
 		PlanPDA:      planPDA,

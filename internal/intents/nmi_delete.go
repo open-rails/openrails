@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeNMIDeleteSubscription is the deferred NMI delete_subscription intent.
@@ -88,12 +89,7 @@ func (h *NMIDeleteHandler) Type() string { return TypeNMIDeleteSubscription }
 
 func (h *NMIDeleteHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
 
-func (h *NMIDeleteHandler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (h *NMIDeleteHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 // CheckRelevance: the deferred delete applies while the subscription is still
 // canceled with a pending deferred delete. This execution-time re-check is the

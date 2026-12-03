@@ -6,6 +6,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/shared/apperr"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // SEC-29: a rotated-out webhook signing secret verifies only until an explicit
@@ -31,10 +32,10 @@ func (s *Service) WithClock(clock clockwork.Clock) *Service {
 }
 
 func (s *Service) now() time.Time {
-	if s == nil || s.clock == nil {
-		return time.Now().UTC()
+	if s == nil {
+		return timeutil.FirstClock().Now()
 	}
-	return s.clock.Now().UTC()
+	return timeutil.FirstClock(s.clock).Now()
 }
 
 // overlapOpen reports whether the PSP's rotated-out webhook secret still

@@ -148,7 +148,7 @@ type Service struct {
 func New(d *db.DB, clocks ...clockwork.Clock) *Service {
 	return &Service{db: d, clock: timeutil.FirstClock(clocks...)}
 }
-func (s *Service) now() time.Time { return s.clock.Now().UTC() }
+func (s *Service) now() time.Time { return s.clock.Now() }
 func intValue(p *int64) int64 {
 	if p == nil {
 		return 0

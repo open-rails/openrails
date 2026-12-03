@@ -86,7 +86,7 @@ func (s *Service) replaceEntitlements(ctx context.Context, pairs []catalogwire.E
 		slices.Sort(changes[id].Removed)
 		announced[i] = changes[id]
 	}
-	if err := announceKeyChanges(ctx, q, mid.UUID(), s.now().UTC(), announced); err != nil {
+	if err := announceKeyChanges(ctx, q, mid.UUID(), s.now(), announced); err != nil {
 		return err
 	}
 	slices.SortFunc(announced, func(a, b *billing.EntitlementChange) int { return strings.Compare(a.ProductKey, b.ProductKey) })

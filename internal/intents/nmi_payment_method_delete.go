@@ -453,7 +453,7 @@ func (h *NMIPaymentMethodDeleteHandler) complete(ctx context.Context, in gen.Bil
 		if err != nil {
 			return err
 		}
-		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: raw, Now: h.Clock.Now().UTC()})
+		n, err := q.CompleteCustodianMethodDelete(ctx, gen.CompleteCustodianMethodDeleteParams{MerchantID: in.MerchantID, ID: in.ID, Evidence: raw, Now: h.Clock.Now()})
 		if err != nil {
 			return err
 		}
@@ -555,7 +555,7 @@ func (h *NMIPaymentMethodDeleteHandler) admit(ctx context.Context, store *Store,
 			RailMethodRef:   pm.RailMethodRef,
 		},
 		IdempotencyKey: MethodDeleteKey(pm.ID),
-		NextAttemptAt:  h.Clock.Now().UTC(),
+		NextAttemptAt:  h.Clock.Now(),
 		Origin:         origin,
 		Actor:          actor,
 		OriginReason:   "user payment-method delete",

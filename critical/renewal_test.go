@@ -168,7 +168,7 @@ func TestRenewal(t *testing.T) {
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(row, "submitted_at"))
 		require.NoError(t, err)
-		require.Equal(t, a.clock.Now(), submitted)
+		require.Equal(t, a.clock.Now().Truncate(time.Microsecond), submitted)
 		require.Greater(t, submitted.Sub(row.CreatedAt), 16*time.Hour)
 		a.clock.Advance(time.Minute)
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {

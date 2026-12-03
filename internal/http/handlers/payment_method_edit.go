@@ -39,7 +39,7 @@ func UpdatePaymentMethod(r *httprequest.Request) {
 	}
 	if body.ExpMonth != nil {
 		month, year := *body.ExpMonth, *body.ExpYear
-		now := r.Clock.Now().UTC()
+		now := r.Clock.Now()
 		if month < 1 || month > 12 || year < 2000 || year > 2199 || year < now.Year() || year == now.Year() && month < int(now.Month()) {
 			r.APIError(api.Coded(billing.CodeInvalidParam, "exp_month and exp_year must name a month not yet past").WithParam("exp_month"))
 			return

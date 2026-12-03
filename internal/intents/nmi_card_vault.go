@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeNMICardVault vaults a card the server itself received (card_entry:
@@ -95,12 +96,7 @@ func (h *NMICardVaultHandler) CheckRelevance(context.Context, gen.BillingProvide
 	return StillRelevant(), nil
 }
 
-func (h *NMICardVaultHandler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (h *NMICardVaultHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 // reenterCard ends a vaulting that cannot be established or repeated.
 func reenterCard(reason string) Outcome {

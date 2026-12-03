@@ -642,7 +642,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := s.db.NewWithPgxTx(tx)
 		q := d.Gen(ctx)
-		now := s.now().UTC().Truncate(time.Microsecond)
+		now := s.now()
 		attempt, err := s.lockPayable(ctx, d, mid.UUID(), document, now)
 		if err != nil {
 			return err

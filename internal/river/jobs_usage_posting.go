@@ -40,7 +40,7 @@ func (w UsagePostingWorker) DueBy(ctx context.Context, at time.Time) (bool, erro
 }
 
 func (w UsagePostingWorker) Pass(ctx context.Context) error {
-	now := w.Money.Clock().Now().UTC()
+	now := w.Money.Clock().Now()
 	args := gen.ListDueUsagePostingsParams{DueAt: now, RowLimit: usagePostingBatch}
 	failed := failures.New("usage postings")
 	for {

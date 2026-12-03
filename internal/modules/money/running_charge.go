@@ -103,7 +103,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, err.Error()).WithParam("currency")
 	}
 	txSvc := s.WithDatabase(txDB)
-	now := instant(txSvc.now())
+	now := txSvc.now()
 	startedAt, err := validateRunningChargeStart(in, now)
 	if err != nil {
 		return nil, false, err
@@ -260,7 +260,7 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 	if row, err = q.GetRunningChargeByReference(ctx, byReference); err != nil {
 		return nil, err
 	}
-	now := instant(txSvc.now())
+	now := txSvc.now()
 	if row.StoppedAt != nil {
 		if in.StoppedAt != nil && !row.StoppedAt.Equal(instant(*in.StoppedAt)) {
 			return nil, runningChargeTermsChanged(reference, "stopped_at", *row.StoppedAt, *in.StoppedAt)
@@ -327,7 +327,7 @@ func (s *MoneyService) GetRunningCharge(ctx context.Context, reference string) (
 		if err != nil {
 			return err
 		}
-		out, err = runningChargeFromRow(row, instant(s.now()))
+		out, err = runningChargeFromRow(row, s.now())
 		return err
 	})
 	return out, err
@@ -377,7 +377,7 @@ func (s *MoneyService) ListRunningCharges(ctx context.Context, params billing.Ru
 		return page, err
 	}
 	args.MerchantID = merchantID.UUID()
-	now := instant(s.now())
+	now := s.now()
 	var rows []gen.BillingRunningCharge
 	if err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		if !params.Depleted {
@@ -467,12 +467,12 @@ func runningChargeFromRow(row gen.BillingRunningCharge, now time.Time) (*billing
 	out := &billing.RunningCharge{
 		ID: billing.RunningChargeID(row.ID), Reference: row.Reference, CustomerID: billing.CustomerID(row.CustomerID),
 		Currency: catalog.Currency(row.Currency), RatePerHour: row.RatePerHour, State: billing.RunningChargeRunning,
-		StartedAt: row.StartedAt.UTC(), ChargedAmount: row.PostedAmount, PostedAmount: row.PostedAmount, AsOf: now,
+		StartedAt: row.StartedAt, ChargedAmount: row.PostedAmount, PostedAmount: row.PostedAmount, AsOf: now,
 		OverdraftAmount: row.OverdraftAmount, Resource: row.Resource,
-		CreatedAt: row.CreatedAt.UTC(), UpdatedAt: row.UpdatedAt.UTC(),
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 	if row.StoppedAt != nil {
-		stoppedAt := row.StoppedAt.UTC()
+		stoppedAt := *row.StoppedAt
 		out.State, out.StoppedAt, out.AsOf = billing.RunningChargeStopped, &stoppedAt, stoppedAt
 		total, err := balance.RunningChargeTotal(row.RatePerHour, row.StartedAt, stoppedAt)
 		out.ChargedAmount = total

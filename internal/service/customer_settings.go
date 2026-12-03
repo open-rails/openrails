@@ -75,7 +75,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: change.customer, MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		now := s.rt.Clock.Now().UTC()
+		now := s.rt.Clock.Now()
 		apply := func() error { return change.apply(ctx, q, mid.UUID(), now) }
 		if len(change.trustLevels) > 0 || change.setPolicy {
 			// The customer's delinquency policy follows its billing policy.

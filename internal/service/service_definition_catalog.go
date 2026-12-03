@@ -323,7 +323,7 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		if err != nil {
 			return nil, err
 		}
-		if err := announceKeyChanges(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), s.now().UTC(), []*billing.EntitlementChange{&change}); err != nil {
+		if err := announceKeyChanges(ctx, s.catalogDatabase().Gen(ctx), mid.UUID(), s.now(), []*billing.EntitlementChange{&change}); err != nil {
 			return nil, err
 		}
 		if s.catalogKeyChanges != nil {

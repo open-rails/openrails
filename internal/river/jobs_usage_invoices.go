@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // usagePage bounds one job's due accounts, and its due collections; a full
@@ -42,12 +43,7 @@ type UsageInvoiceWorker struct {
 
 func (UsageInvoiceWorker) Kind() string { return money.KindUsageInvoices }
 
-func (w UsageInvoiceWorker) now() time.Time {
-	if w.Clock != nil {
-		return w.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (w UsageInvoiceWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
 // DueBy reports a usage account the pass would bill, or a collection it would
 // queue, at at.

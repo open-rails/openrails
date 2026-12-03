@@ -197,7 +197,7 @@ func (b *Book) Post(ctx context.Context, t Transaction) (gen.BillingBalanceTrans
 	if err := b.LockCustomer(ctx, t.Customer); err != nil {
 		return gen.BillingBalanceTransaction{}, false, err
 	}
-	at := b.now().UTC().Truncate(time.Microsecond)
+	at := b.now()
 	occurred := at
 	if !t.At.IsZero() {
 		occurred = t.At.UTC().Truncate(time.Microsecond)

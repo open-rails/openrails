@@ -46,9 +46,8 @@ func newCreditShop(t *testing.T, configure ...func(*world)) *creditShop {
 	return &creditShop{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID))}
 }
 
-// newPostingShop is a credit shop whose usage posts as its day ends: the
-// clock starts a week back, so a payment is never dated ahead of the
-// database's clock.
+// newPostingShop is a credit shop whose usage posts as its day ends, its
+// clock a week back.
 func newPostingShop(t *testing.T) *creditShop {
 	t.Helper()
 	return newCreditShop(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })

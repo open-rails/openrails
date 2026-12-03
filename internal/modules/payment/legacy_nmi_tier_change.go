@@ -132,7 +132,7 @@ func (s *PurchaseService) nmiCalendarAnchor(ctx context.Context, sub *models.Sub
 }
 
 func (s *PurchaseService) previewProviderNMITierChange(ctx context.Context, resp *TierChangePreviewResponse, sub *models.Subscription, current, target *models.Price, product *models.Product, downgrade bool) (*TierChangePreviewResponse, error) {
-	now := s.now().UTC()
+	now := s.now()
 	if err := providerNMITierAdmissible(sub, current, target, now); err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if sub.CustomerID != customerID {
 		return nil, errors.New("tier change subscription belongs to another customer")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	downgrade := action == "downgrade"
 	if err := providerNMITierAdmissible(sub, current, newPrice, now); err != nil {
 		return nil, err

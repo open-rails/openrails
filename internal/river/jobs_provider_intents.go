@@ -19,14 +19,10 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-func workerNow(c clockwork.Clock) time.Time {
-	if c != nil {
-		return c.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func workerNow(c clockwork.Clock) time.Time { return timeutil.FirstClock(c).Now() }
 
 // ProviderOperationWorker keeps one durable River job alive until the accepted
 // financial operation is terminal. River owns waking/retrying; the ledger owns

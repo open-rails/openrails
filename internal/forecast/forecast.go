@@ -60,7 +60,7 @@ type Forecaster struct {
 	Log   *slog.Logger
 }
 
-func (f *Forecaster) now() time.Time { return f.Clock.Now().UTC() }
+func (f *Forecaster) now() time.Time { return f.Clock.Now() }
 
 // assumed are the controls a forecast assumes.
 var assumed = controls.Controls{Writes: controls.Full, DestructiveArmed: true, BookArmed: true}

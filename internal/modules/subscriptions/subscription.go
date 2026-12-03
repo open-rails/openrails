@@ -65,12 +65,7 @@ type SubscriptionService struct {
 var ErrActiveSubscriptionExists = errors.New("active or pending subscription already exists for this product")
 
 // now returns the service clock's time, or time.Now() without one.
-func (s *SubscriptionService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *SubscriptionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 func (s *SubscriptionService) SetClock(c clockwork.Clock) {
 	s.clock = timeutil.FirstClock(c)
@@ -164,7 +159,7 @@ func (s *SubscriptionService) Create(ctx context.Context, subscription *models.S
 	// A new row's change is dated by the service clock, as an update's is:
 	// its MRR and risk take their instant from updated_at.
 	if subscription.UpdatedAt.IsZero() {
-		subscription.UpdatedAt = s.now().UTC()
+		subscription.UpdatedAt = s.now()
 	}
 	if err := s.subscriptionRepo.Create(ctx, subscription); err != nil {
 		var pgErr *pgconn.PgError

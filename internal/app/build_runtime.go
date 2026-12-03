@@ -70,6 +70,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -176,6 +177,9 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	database, chain := overrides.DB, overrides.Migrations
 	if database == nil {
 		return nil, fmt.Errorf("the database is required")
+	}
+	if err := database.RequireUTC(ctx); err != nil {
+		return nil, err
 	}
 	database.SetBusinessClock(clock.Now)
 	// OpenRails' and River's tables, before anything else touches the database.
@@ -340,6 +344,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		RedisClient:    redisClient,
 		Config:         cfg,
 		Clock:          clock,
+		riverTime:      riverTime(overrides.Clock),
 
 		ProviderEndpoints: endpoints,
 		// One proxy-aware client-IP resolver, built once from config
@@ -547,11 +552,10 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	return runtime, nil
 }
 
+// runtimeClock is the business clock every service reads: the host's test
+// clock when it passed one, else the real clock.
 func runtimeClock(overrides *runtimeOverrides) clockwork.Clock {
-	if overrides != nil && overrides.Clock != nil {
-		return overrides.Clock
-	}
-	return clockwork.NewRealClock()
+	return timeutil.FirstClock(overrides.Clock)
 }
 
 // nilRedis reports a missing client, including a nil pointer a host passed

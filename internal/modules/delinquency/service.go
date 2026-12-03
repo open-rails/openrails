@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // A change to a usage invoice announces, in its transaction, the transition
@@ -137,15 +138,10 @@ type Service struct {
 
 // NewService builds the delinquency service over a merchant-scoped DB.
 func NewService(database *db.DB, clock clockwork.Clock) *Service {
-	return &Service{db: database, clock: clock}
+	return &Service{db: database, clock: timeutil.FirstClock(clock)}
 }
 
-func (s *Service) now() time.Time {
-	if s == nil || s.clock == nil {
-		return time.Now().UTC() //openrails:clock default when no clock is supplied
-	}
-	return s.clock.Now().UTC()
-}
+func (s *Service) now() time.Time { return s.clock.Now() }
 
 // IsDelinquent is the admission gate's question, computed from the
 // customer's usage invoices now: one indexed read, and its policy only when

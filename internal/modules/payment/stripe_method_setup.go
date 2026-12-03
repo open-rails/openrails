@@ -135,7 +135,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 	if err != nil {
 		return SavedCard{}, err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	method := &models.PaymentMethod{ID: id, CustomerID: account.customer, PspID: &account.psp, Rail: models.RailStripe,
 		RailCustomerRef: account.params.CustomerRef, RailMethodRef: token, Card: *read.Card, Fingerprint: read.Fingerprint, CreatedAt: now, UpdatedAt: now}
 	switch setup.Status {
@@ -191,7 +191,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	if row.Status != paymentmethods.StatusRequiresAction || row.Rail != string(models.RailStripe) || row.PspID == nil {
 		return SavedCard{Method: method}, nil
 	}
-	if now := s.now().UTC(); setupLapsed(row, now) {
+	if now := s.now(); setupLapsed(row, now) {
 		// Waited past its cutoff: removed, as the expiry pass removes it.
 		if _, err := d.Gen(ctx).AbandonPaymentMethodSetup(ctx, gen.AbandonPaymentMethodSetupParams{MerchantID: mid.UUID(), ID: row.ID, Now: now}); err != nil {
 			return SavedCard{}, err
@@ -214,7 +214,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	if err != nil {
 		return SavedCard{}, err
 	}
-	now := s.now().UTC()
+	now := s.now()
 	switch {
 	case found && setup.Status == "requires_action":
 		return SavedCard{Method: method, NextAction: stripeSetupAction(account.psp, setup)}, nil

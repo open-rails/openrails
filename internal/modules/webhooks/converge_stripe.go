@@ -29,6 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // StripeConvergeService fetch-and-converges one Stripe subscription: it GETs
@@ -56,12 +57,7 @@ type StripeConvergeService struct {
 	Log                          *slog.Logger
 }
 
-func (s *StripeConvergeService) now() time.Time {
-	if s.Clock != nil {
-		return s.Clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *StripeConvergeService) now() time.Time { return timeutil.FirstClock(s.Clock).Now() }
 
 // Converge fetches provider truth for one Stripe subscription and converges
 // the local row to it. Idempotent; any error is retryable (the job backs off
@@ -75,7 +71,7 @@ func (s *StripeConvergeService) Converge(ctx context.Context, railSubID string) 
 	if s.Prober == nil {
 		return uuid.Nil, fmt.Errorf("stripe converge: prober not configured")
 	}
-	now := s.now().UTC()
+	now := s.now()
 	reader := s.Prober
 
 	// Only Stripe's resource_missing is Found=false; any other refusal (a

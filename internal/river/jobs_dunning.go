@@ -35,6 +35,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 	"github.com/open-rails/openrails/internal/shared/normalize"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -107,17 +108,12 @@ func (w *DunningWorker) storeArmsNMI(ctx context.Context, sub *models.Subscripti
 }
 
 // now returns the current time from the worker's clock
-func (w *DunningWorker) now() time.Time {
-	if w.Clock != nil {
-		return w.Clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (w *DunningWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
 // Pass runs the due work, queues the catch-up of each stale PSP, then asks
 // the provider about overdue renewals of the PSPs that are not stale.
 func (w *DunningWorker) Pass(ctx context.Context) error {
-	now := w.now().UTC()
+	now := w.now()
 	return errors.Join(w.due(ctx), queueCatchUps(ctx, w.DB, now), w.overdueRenewals(ctx, now))
 }
 
@@ -442,7 +438,7 @@ func (w *DunningWorker) pspReadable(ctx context.Context, mid, psp uuid.UUID) boo
 	case reconcile.PSPArmed:
 		return true
 	case reconcile.PSPUnarmed:
-		if err := reconcile.RecordPSPRead(ctx, w.DB, mid, psp, w.now().UTC(), reconcile.ErrPSPNotArmed); err != nil {
+		if err := reconcile.RecordPSPRead(ctx, w.DB, mid, psp, w.now(), reconcile.ErrPSPNotArmed); err != nil {
 			w.Log.WarnContext(ctx, "overdue renewals: could not record the unreadable PSP", logx.Err(err), "psp_id", psp)
 		}
 	}

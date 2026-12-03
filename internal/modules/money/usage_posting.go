@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/retention"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // Usage and running charges reach the balance in postings; until then a
@@ -99,7 +100,7 @@ func dayStart(z *time.Location, t time.Time) time.Time {
 // at is the service on a clock stopped at now.
 func (s *MoneyService) at(now time.Time) *MoneyService {
 	svc := *s
-	svc.clock = clockwork.NewFakeClockAt(now)
+	svc.clock = timeutil.FirstClock(clockwork.NewFakeClockAt(now))
 	return &svc
 }
 
@@ -160,7 +161,7 @@ func (s *MoneyService) postUsageTx(ctx context.Context, q *gen.Queries, merchant
 	if err != nil {
 		return false, err
 	}
-	now := instant(s.now())
+	now := s.now()
 	everything := cut.IsZero()
 	if horizon := now.Add(retention.UsageClockSkew); everything || cut.After(horizon) {
 		cut, everything = horizon, true
@@ -275,7 +276,7 @@ func (s *MoneyService) takeRunningCharge(ctx context.Context, q *gen.Queries, r 
 	if amount < 0 {
 		return c, fmt.Errorf("running charge %s: posting through %s is behind its posted amount", c.ID, end)
 	}
-	row, err := q.PostRunningCharge(ctx, gen.PostRunningChargeParams{MerchantID: c.MerchantID, ID: c.ID, Through: end, PostedAmount: total, Now: instant(s.now())})
+	row, err := q.PostRunningCharge(ctx, gen.PostRunningChargeParams{MerchantID: c.MerchantID, ID: c.ID, Through: end, PostedAmount: total, Now: s.now()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, fmt.Errorf("running charge %s changed under the customer lock", c.ID)
 	}
@@ -450,7 +451,7 @@ func (r *receipt) shareForgiven(p periodNet, amount int64) {
 // whose price fell takes back what it forgave before it credits, and what
 // the lots cannot take is forgiven.
 func (s *MoneyService) postReceipt(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency, reason string, r *receipt) error {
-	now := instant(s.now())
+	now := s.now()
 	posting := *s
 	posting.clock = clockwork.NewFakeClockAt(now)
 	accrued := r.through

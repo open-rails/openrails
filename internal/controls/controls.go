@@ -144,7 +144,7 @@ func Load(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (Controls, 
 	}
 	c := Controls{Writes: writes, RebillsHeld: row.RebillsHeld, DestructiveArmed: row.DestructiveArmed, FirstPullCompletedAt: row.FirstPullCompletedAt, BookArmed: row.BookArmed, ReplicasDisagree: row.ReplicasDisagree}
 	if row.ChangedBy != nil && row.Reason != nil && row.ChangedAt != nil {
-		c.ChangedBy, c.Reason, c.ChangedAt = *row.ChangedBy, *row.Reason, row.ChangedAt.UTC()
+		c.ChangedBy, c.Reason, c.ChangedAt = *row.ChangedBy, *row.Reason, *row.ChangedAt
 	}
 	return c, nil
 }

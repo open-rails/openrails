@@ -25,6 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // resolvedTierChange holds the server-resolved facts both tier-change endpoints
@@ -216,11 +217,9 @@ func parseResolvedPlanTerms(cfg map[string]string) (solanaResolvedPlanTerms, boo
 // pin time), falling back to wall-clock.
 func nowOrDefault(r *httprequest.Request) time.Time {
 	if r.State != nil && r.State.CollectionService != nil {
-		if c := r.State.CollectionService.Clock(); c != nil {
-			return c.Now()
-		}
+		return timeutil.FirstClock(r.State.CollectionService.Clock()).Now()
 	}
-	return time.Now() //openrails:clock default when no clock is supplied
+	return r.Clock.Now()
 }
 
 // solanaTierChange is change on the Solana rail: one atomic on-chain

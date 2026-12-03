@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // BasisTheoryWebhookHandler folds Basis Theory custody events into instrument
@@ -135,12 +136,7 @@ func custodianScopeIDs(ctx context.Context) (uuid.UUID, uuid.UUID, error) {
 	return mid.UUID(), cid, err
 }
 
-func (s *basisTheoryWebhookService) now() time.Time {
-	if s.d.Clock != nil {
-		return s.d.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (s *basisTheoryWebhookService) now() time.Time { return timeutil.FirstClock(s.d.Clock).Now() }
 
 func (s *basisTheoryWebhookService) gen(ctx context.Context) *gen.Queries {
 	return s.d.DB.Gen(ctx)

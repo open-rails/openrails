@@ -1,6 +1,6 @@
 // Package pgsession dials a PostgreSQL session of its own from a pool
 // configuration, for what a transaction pooler cannot carry: LISTEN and
-// session advisory locks.
+// session advisory locks; and pins the sessions OpenRails opens to UTC.
 package pgsession
 
 import (
@@ -31,4 +31,14 @@ func Dial(ctx context.Context, cfg *pgxpool.Config) (*pgx.Conn, error) {
 		}
 	}
 	return conn, nil
+}
+
+// InUTC pins cfg's sessions to UTC, the zone OpenRails' SQL reads days, weeks
+// and rendered instants in. It returns cfg.
+func InUTC(cfg *pgxpool.Config) *pgxpool.Config {
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
+	return cfg
 }

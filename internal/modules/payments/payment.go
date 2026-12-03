@@ -59,12 +59,7 @@ func SetMethodCard(ctx context.Context, q *gen.Queries, merchantID, methodID uui
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
-func (s *PaymentService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now()
-	}
-	return time.Now() //openrails:clock default when no clock is supplied
-}
+func (s *PaymentService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 func NewPaymentService(db *db.DB, clocks ...clockwork.Clock) *PaymentService {
 	return &PaymentService{db: db, clock: timeutil.FirstClock(clocks...)}

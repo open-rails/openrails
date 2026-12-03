@@ -121,7 +121,7 @@ func (s *Service) RecordConfigLoad(ctx context.Context, id billing.MerchantID, p
 }
 
 func (s *Service) reloadProvenance() history.Provenance {
-	p := history.Provenance{At: s.now().UTC(), Actor: billing.LogActorFile, Source: billing.LogSourceReload}
+	p := history.Provenance{At: s.now(), Actor: billing.LogActorFile, Source: billing.LogSourceReload}
 	if s.config != nil && s.config.Writable() {
 		p.Actor = billing.LogActorVault
 	}

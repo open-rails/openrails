@@ -95,14 +95,14 @@ func (h *PlatformMethodDeleteHandler) admit(ctx context.Context, store *Store, p
 		if !ok || tenant == "" || strings.Contains(tenant, "/") {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
 		}
-		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: pm.Custodian, CustodianID: pm.CustodianID, IntentType: TypePlatformMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now().UTC(), Inline: true, Payload: PlatformMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, Instrument: charge.FreezeCustody(current), TenantID: tenant, Environment: account.Environment}})
+		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: pm.Custodian, CustodianID: pm.CustodianID, IntentType: TypePlatformMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now(), Inline: true, Payload: PlatformMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, Instrument: charge.FreezeCustody(current), TenantID: tenant, Environment: account.Environment}})
 		if err != nil {
 			return err
 		}
 		if _, err := DecodePlatformMethodDelete(operation); err != nil {
 			return err
 		}
-		return removalEnds(ctx, q, mid.UUID(), pm.ID, h.Clock.Now().UTC())
+		return removalEnds(ctx, q, mid.UUID(), pm.ID, h.Clock.Now())
 	})
 	return operation, err
 }

@@ -92,12 +92,7 @@ func (s *MoneyService) Clock() clockwork.Clock {
 	return s.clock
 }
 
-func (s *MoneyService) now() time.Time {
-	if s.clock != nil {
-		return s.clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (s *MoneyService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
 // ErrCustomerRequired is returned when a money operation cannot resolve a
 // customer: customer_id comes from the caller and is never synthesized.
@@ -608,7 +603,7 @@ func (s *MoneyService) deriveBalance(ctx context.Context, q *gen.Queries, tenant
 	if err != nil {
 		return nil, err
 	}
-	now := instant(s.now())
+	now := s.now()
 	out := &models.MoneyBalance{MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now}
 	if !found {
 		return out, nil

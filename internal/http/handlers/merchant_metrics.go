@@ -37,7 +37,7 @@ func MerchantMetricsQuery(r *httprequest.Request) {
 			return
 		}
 		var plan *metrics.Plan
-		plan, verr = metrics.ValidateIn(q, r.Clock.Now().UTC(), zone)
+		plan, verr = metrics.ValidateIn(q, r.Clock.Now(), zone)
 		if verr == nil {
 			if plan.ReadsUsage() {
 				if err := r.State.RequireEventStore("a usage measure"); err != nil {
@@ -127,7 +127,7 @@ func MerchantMetricsBatch(r *httprequest.Request) {
 		}
 		line(out)
 	}
-	err := svc.Batch(r.Request.Context(), r.Clock.Now().UTC(), params.Page, params.Queries, allow, settled, answer)
+	err := svc.Batch(r.Request.Context(), r.Clock.Now(), params.Page, params.Queries, allow, settled, answer)
 	var invalid *metrics.ValidationError
 	switch {
 	case err == nil:
@@ -151,7 +151,7 @@ func MerchantRevenueReport(r *httprequest.Request) {
 	if !r.BindQuery(&params) {
 		return
 	}
-	report, err := svc.RevenueReport(r.Request.Context(), params.Month, r.Clock.Now().UTC())
+	report, err := svc.RevenueReport(r.Request.Context(), params.Month, r.Clock.Now())
 	if errors.Is(err, metrics.ErrRevenueMonth) || errors.Is(err, metrics.ErrRevenueMonthAhead) {
 		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeInvalidParam, err.Error()).WithParam("month"))
 		return

@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const (
@@ -122,12 +123,7 @@ type ProviderRefreshWorker struct {
 
 func (ProviderRefreshWorker) Kind() string { return KindProviderRefreshRequested }
 
-func (w *ProviderRefreshWorker) now() time.Time {
-	if w.Clock != nil {
-		return w.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (w *ProviderRefreshWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
 // PacedProviderRefreshArgs continues a merchant's refresh for one PSP whose
 // provider paces its reads (a live CCBill account): the merchant's refresh

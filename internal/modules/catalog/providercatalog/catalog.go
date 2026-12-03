@@ -106,7 +106,7 @@ type Catalogs struct {
 
 // Now is the catalogs' clock: a caller takes it before reading the provider
 // and flags what it read at that instant.
-func (c *Catalogs) Now() time.Time { return timeutil.FirstClock(c.Clock).Now().UTC() }
+func (c *Catalogs) Now() time.Time { return timeutil.FirstClock(c.Clock).Now() }
 
 // Reader builds read-only clients from the PSP's credentials.
 func (c *Catalogs) Reader(ctx context.Context, psp merchants.PSPScope) (Reader, error) {

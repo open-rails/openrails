@@ -6,6 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/open-rails/openrails/internal/pgsession"
 )
 
 // CommitGuard runs inside a transaction just before it commits; an error
@@ -49,7 +51,7 @@ func (d *DB) SeparatePool(ctx context.Context, maxConns int32) (*DB, error) {
 	if d == nil || d.pool == nil {
 		return nil, fmt.Errorf("db: a separate pool needs a pool-backed DB")
 	}
-	cfg := d.pool.Config()
+	cfg := pgsession.InUTC(d.pool.Config())
 	cfg.MaxConns = maxConns
 	cfg.MinConns = 0
 	pool, err := pgxpool.NewWithConfig(ctx, cfg) //openrails:connection a copy of the host's pool settings, for work that must not queue behind it

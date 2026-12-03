@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeNMIPaymentSourceUpdate is the durable NMI payment-source swap:
@@ -109,12 +110,7 @@ func (h *NMIPaymentSourceUpdateHandler) Backoff(attempts int32) time.Duration {
 	return h.Policy.Delay(attempts)
 }
 
-func (h *NMIPaymentSourceUpdateHandler) now() time.Time {
-	if h.Clock != nil {
-		return h.Clock.Now().UTC()
-	}
-	return time.Now().UTC() //openrails:clock default when no clock is supplied
-}
+func (h *NMIPaymentSourceUpdateHandler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
 func decodeNMIPaymentSourceUpdatePayload(intent gen.BillingProviderIntent) (NMIPaymentSourceUpdatePayload, error) {
 	var p NMIPaymentSourceUpdatePayload

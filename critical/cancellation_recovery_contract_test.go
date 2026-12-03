@@ -34,7 +34,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// A merchant's terminal cancel is due immediately; the queue keeps the
 		// provider-delete obligation while destructive actions are disarmed.
 		require.NotNil(t, canceled.DeletionScheduledAt)
-		require.Equal(t, a.clock.Now(), *canceled.DeletionScheduledAt)
+		require.Equal(t, a.clock.Now().Truncate(time.Microsecond), *canceled.DeletionScheduledAt)
 		require.True(t, p.core.ScheduleLive(*sub.RailSubscriptionID))
 		_, err = invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 		require.Error(t, err, "account deletion cannot resume during its previously paid period")

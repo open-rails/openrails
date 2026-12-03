@@ -28,6 +28,7 @@ import (
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/retry"
 	riverjobs "github.com/open-rails/openrails/internal/river"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // StartProviderPosture verifies, in the background, every PSP credential set
@@ -436,12 +437,7 @@ func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool,
 }
 
 // now is the runtime's clock.
-func (r *Runtime) now() time.Time {
-	if r.Clock != nil {
-		return r.Clock.Now().UTC()
-	}
-	return time.Now().UTC()
-}
+func (r *Runtime) now() time.Time { return timeutil.FirstClock(r.Clock).Now() }
 
 // errState is err as a logged state.
 func errState(err error) string {

@@ -44,8 +44,7 @@ func TestPSPImportHistory(t *testing.T) {
 		return subs[0]
 	}
 	t.Run("OR-J38-S14/stripe-ended-subscriptions-land-at-their-own-dates-for-their-reason", func(t *testing.T) {
-		// The world starts in the past: a payment is never dated ahead of the
-		// database's clock.
+		// The world starts in the past.
 		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-250 * 24 * time.Hour) }, "stripe")
 		iw.api = iw.alpha
 		iw.stripe.AddProduct("prod_basic", "Basic")

@@ -188,7 +188,7 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 	// endpoint a successor replaced. Registering and patching is additive and
 	// always runs, so Stripe can always reach us.
 	gate := destructive.New(w.DB)
-	now := w.Clock.Now().UTC()
+	now := w.Clock.Now()
 	var pass stripeWebhookPass
 	err := w.DB.RunInMerchantScope(ctx, mid, "stripe webhook reconcile", func(ctx context.Context) error {
 		psp, found, err := w.Merchants.PSPScopeByID(ctx, mid, pspID)

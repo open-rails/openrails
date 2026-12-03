@@ -180,8 +180,7 @@ func TestCCBillRecovery(t *testing.T) {
 		product, prices := ccbillOptions(t, a.alpha, ccbillOption{key: "option-1495", option: "0000000101", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-19", option: "0000000102", amount: 19_000_000, days: 30}, ccbillOption{key: "option-19-quarterly", option: "0000000103", amount: 19_000_000, days: 90})
 		alice := customerOf(a.alice)
-		// The import, and CCBill's first renewal after it, a cycle ago: a
-		// payment is never dated ahead of the database's clock.
+		// The import, and CCBill's first renewal after it, a cycle ago.
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		first := now.Add(-30 * ccbillDay)
 		// Legacy stored the product, never the price.

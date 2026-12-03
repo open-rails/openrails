@@ -141,7 +141,7 @@ func TestTrustTiers(t *testing.T) {
 		s := tieredSales(t, usdTier("patient", 0, 7))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 0)
 		s.buy(t, "days-1")
-		// Payments come first: none is dated ahead of the database's clock.
+		// Payments come first.
 		first := *requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000).FirstPaidAt
 		advanceTo(s.a.world, first.Add(7*24*time.Hour-time.Minute))
 		requireTrust(t, s, alice(s), freeTier, billing.TrustLevelDefault, 10_000_000)
