@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -108,6 +109,29 @@ type Store struct {
 	database   string
 	id         uuid.UUID
 	eventsKept int
+	down       atomic.Bool
+	downCh     chan struct{}
+}
+
+// Availability is the last health probe's view of the attached store.
+func (s *Store) Availability() error {
+	if s.down.Load() {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// DownSignal notifies a health monitor when a live store operation observes an
+// outage so recovery probing starts immediately.
+func (s *Store) DownSignal() <-chan struct{} { return s.downCh }
+
+func (s *Store) markDown() {
+	if !s.down.Swap(true) && s.downCh != nil {
+		select {
+		case s.downCh <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // DefaultEventsKeptDays is how long raw usage events are kept after
@@ -155,7 +179,7 @@ func Open(ctx context.Context, conn driver.Conn, database string, opts Options) 
 	if opts.EventsKeptDays < 0 {
 		return nil, fmt.Errorf("eventstore: raw usage events must be kept at least a day, not %d", opts.EventsKeptDays)
 	}
-	s := &Store{conn: conn, database: database, eventsKept: cmp.Or(opts.EventsKeptDays, DefaultEventsKeptDays)}
+	s := &Store{conn: conn, database: database, eventsKept: cmp.Or(opts.EventsKeptDays, DefaultEventsKeptDays), downCh: make(chan struct{}, 1)}
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)

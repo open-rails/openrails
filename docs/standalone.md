@@ -640,7 +640,7 @@ Usage needs an event store on ClickHouse; money stays in PostgreSQL. Every usage
 
 Without an event store (`clickhouse.url` empty, or the default one unreachable at boot) the server runs subscriptions, purchases, checkout, entitlements, credit packs and balances, running charges, usage invoices, customer messages and revenue; the usage routes stay mounted and answer 409 `event_store_required`, catalog documents and edits declaring metered prices are refused, and so are the settings only usage reads (rated-spend limits, failed-usage grace and cutoffs). Meters, limits and strict admissions (`AdmitParams.Strict`) work on PostgreSQL alone. Metered prices already stored stay dormant: they are named in one log line at boot and in a `config.invalid` incident. Their configuration is preserved. A database that recorded an event store starts without ClickHouse too, but its usage not yet posted is only there: the balances of customers with usage or running charges to post answer 409 `event_store_required`, and their postings fail and stay queued until the store is back, then post once (OR-J24-S52). Replicas starting together take turns migrating ClickHouse under a PostgreSQL advisory lock.
 
-The first boot with ClickHouse records the store's identity in PostgreSQL. A later boot against a ClickHouse with another identity, an empty or different one, is refused: restore the event store's backup instead. Where none exists, `openrails usage attach` records the configured ClickHouse as the store: the new store starts without the old one's history, limit counts and usage not yet posted, which is lost, and each period that posted usage raises `usage.store_behind_postings` until the new store's totals pass what posted. While ClickHouse is out of reach, syncs answer 503 `service_unavailable` (gates spend their offline share), and so do the balances of customers with usage to post and their postings, which retry; every other balance reads and moves as before.
+The first boot with ClickHouse records the store's identity in PostgreSQL. A later boot against a ClickHouse with another identity, an empty or different one, is refused: restore the event store's backup instead. Where none exists, `openrails usage attach` records the configured ClickHouse as the store: usage not yet posted stays and posts, and the new store starts without the old one's history and limit counts. After startup, a ClickHouse outage pauses usage requests with 503 `service_unavailable`. Balances can still move and pending usage still posts from PostgreSQL. Background probes retry with capped backoff and check the store's identity before resuming usage. Pending event deliveries wait for recovery.
 
 ## Scaling and Redis
 
@@ -649,10 +649,11 @@ plus `run-worker` processes if you want workers apart, and embedded engines in o
 
 - **Shared through PostgreSQL:** every record, OpenRails' River queue (`<schema>_river`) and its leader
   election and unique jobs, idempotency claims, webhook deduplication and charge admission.
+- **PostgreSQL outages:** the standalone server waits at startup and retries its connections with backoff. After startup, `/health/ready` returns 503 while PostgreSQL is unreachable, and `/health/live` still reports that the process is running. Failed TCP dials and startup refusals during PostgreSQL recovery share reconnect backoff. River logs a warning across queues at most every 30 seconds.
 - **Shared through Redis:** the abuse state above. A declared Redis that stops
-  answering costs sharing, not service: each instance falls back to memory
-  (for cached reports too), logs, counts `openrails_abuse_state_fallbacks_total` and reports Redis
-  degraded; what it counted meanwhile still counts when Redis returns. Use a
+  answering costs sharing, not service: each instance falls back to memory,
+  logs, counts `openrails_abuse_state_fallbacks_total` and reports Redis
+  degraded; what it counted meanwhile still counts when Redis returns. Report caching also uses process memory during an outage. AuthKit's shared proof replay checks require Redis when configured. Use a
   trusted Redis 6.2+ with synchronized clocks across failover nodes.
 - **Identical everywhere:** schemas, merchant configuration (the same manifest, or Vault mount; an embedded host beside it declares each merchant's entry, without the manifest-only `remote_application`, as a document it parses with `ParseMerchantDocument`),
   `rate_limits`, `captcha`, `trusted_proxies`

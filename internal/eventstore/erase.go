@@ -16,7 +16,7 @@ var usageTables = []string{"usage_events", "usage_periods", "usage_history", "li
 // exec runs a statement that names the context's merchant, waiting for a
 // mutation to finish.
 func (s *Store) mutate(ctx context.Context, what, stmt string) error {
-	return fail(what, s.conn.Exec(ctx, s.resolve(stmt)+" SETTINGS mutations_sync = 2"))
+	return s.fail(ctx, what, s.conn.Exec(ctx, s.resolve(stmt)+" SETTINGS mutations_sync = 2"))
 }
 
 // EraseCustomer clears the invoker and metadata of a customer's usage
@@ -24,6 +24,9 @@ func (s *Store) mutate(ctx context.Context, what, stmt string) error {
 // invoker, so they keep the customer's usage as it is. The update is
 // idempotent: a run stopped part way is run again to the same end.
 func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) error {
+	if err := s.Availability(); err != nil {
+		return err
+	}
 	mid, err := s.merchant(ctx)
 	if err != nil {
 		return err
@@ -33,7 +36,7 @@ func (s *Store) EraseCustomer(ctx context.Context, customer billing.CustomerID) 
 	stmt := "INSERT INTO {database}.usage_events SELECT * REPLACE ('' AS invoker, '' AS metadata, toUInt8(1) AS redacted) " +
 		"FROM (SELECT * FROM {database}.usage_events FINAL WHERE " + personal + ")"
 	if err := s.conn.Exec(ctx, s.resolve(stmt)); err != nil {
-		return fail("record usage erasure", err)
+		return s.fail(ctx, "record usage erasure", err)
 	}
 	return s.mutate(ctx, "erase usage events", "ALTER TABLE {database}.usage_events UPDATE invoker = '', metadata = '' WHERE "+personal)
 }
