@@ -1510,3 +1510,113 @@ func TestGateCarriesAFullBatchInAFirstViewSync(t *testing.T) {
 		t.Fatal("no sync answered the first view")
 	})
 }
+
+func TestGateCapturePreservesCaptureUsageResource(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	cust := billing.CustomerID(uuid.New())
+
+	t.Run("capture resource populates when admit resource is empty", func(t *testing.T) {
+		tk := &Ticket{
+			params:     billing.AdmitParams{CustomerID: cust, Invoker: cust.String(), InvokerType: "customer", Currency: "USD", RequestID: "r1"},
+			admittedAt: now,
+		}
+		item := captureItem(tk, billing.CaptureUsage{EventType: "work", Resource: "doc_123", Source: "admit", SourceID: "r1"}, now)
+		if item.Resource == nil || *item.Resource != "doc_123" {
+			t.Fatalf("item.Resource = %v, want doc_123", item.Resource)
+		}
+	})
+
+	t.Run("capture resource overrides admit resource", func(t *testing.T) {
+		tk := &Ticket{
+			params:     billing.AdmitParams{CustomerID: cust, Invoker: cust.String(), InvokerType: "customer", Currency: "USD", RequestID: "r2", Resource: "admit_res"},
+			admittedAt: now,
+		}
+		item := captureItem(tk, billing.CaptureUsage{EventType: "work", Resource: "capture_res", Source: "admit", SourceID: "r2"}, now)
+		if item.Resource == nil || *item.Resource != "capture_res" {
+			t.Fatalf("item.Resource = %v, want capture_res", item.Resource)
+		}
+	})
+
+	t.Run("empty capture resource falls back to admit resource", func(t *testing.T) {
+		tk := &Ticket{
+			params:     billing.AdmitParams{CustomerID: cust, Invoker: cust.String(), InvokerType: "customer", Currency: "USD", RequestID: "r3", Resource: "admit_res"},
+			admittedAt: now,
+		}
+		item := captureItem(tk, billing.CaptureUsage{EventType: "work", Source: "admit", SourceID: "r3"}, now)
+		if item.Resource == nil || *item.Resource != "admit_res" {
+			t.Fatalf("item.Resource = %v, want admit_res", item.Resource)
+		}
+	})
+}
+
+func TestGateEvictNeverStrandsAdmittedHolds(t *testing.T) {
+	f := newFakeViews(map[string]fakeLimit{"quota": {capacity: 1000}})
+	f.pool(t, 1)
+	g := newTestGate(t, f, GateDeps{})
+	defer closeGate(t, g)
+
+	customer := billing.CustomerID(uuid.New())
+	warm(t, g, customer)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		stale := time.Now().Add(-(viewKeep + time.Hour))
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				g.g.vmu.RLock()
+				if c := g.g.views[customer]; c != nil {
+					c.mu.Lock()
+					if v := c.currencies["USD"]; v != nil {
+						v.used = stale
+					}
+					c.mu.Unlock()
+				}
+				g.g.vmu.RUnlock()
+				g.g.evict()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+
+	for i := range 200 {
+		tk, err := g.Admit(t.Context(), work(customer, fmt.Sprintf("race-%d", i), 10))
+		if err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("admit %d: %v", i, err)
+		}
+		if !tk.Allowed() {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("admit %d refused: %+v", i, tk.Refusal())
+		}
+		// While tk holds open usage, its view must not have been evicted out
+		// from under it.
+		g.g.vmu.RLock()
+		c := g.g.views[customer]
+		var cur *custView
+		if c != nil {
+			cur = c.currencies["USD"]
+		}
+		g.g.vmu.RUnlock()
+		if cur != tk.view {
+			_ = tk.Release(t.Context())
+			close(stop)
+			wg.Wait()
+			t.Fatalf("admit %d: admitted ticket's view was evicted while holding open usage", i)
+		}
+		if err := tk.Release(t.Context()); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("release %d: %v", i, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+}
