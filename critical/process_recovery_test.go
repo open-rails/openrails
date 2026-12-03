@@ -439,10 +439,12 @@ func TestProcessRecovery(t *testing.T) {
 			child.kill(t)
 			release()
 			a.clock.Advance(20 * time.Minute)
+			lapseClaims(t, a.world)
 			restarted := startWorkerProcess(t, a.world, p)
 			// Two real queue workers compete for the same retained operation after
-			// its owner died and its financial lease expired. No store/runner is
-			// substituted and no database state is repaired by the fixture.
+			// its owner died and its financial lease lapsed on the database's
+			// clock. No store/runner is substituted and no financial state is
+			// repaired by the fixture.
 			var recoveredJobs []int64
 			for range 2 {
 				job, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})

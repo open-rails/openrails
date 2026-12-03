@@ -821,6 +821,13 @@ func nmiEngineMembership(t *testing.T, configure ...func(*world)) (*authorityWor
 func nmiEngineMembershipFor(t *testing.T, accessHours int, configure ...func(*world)) (*authorityWorld, *nmiJournal, *billing.Subscription) {
 	t.Helper()
 	a, p := newNMIWorld(t, configure...)
+	return a, p, nmiEngineMembershipOn(t, a, p, accessHours)
+}
+
+// nmiEngineMembershipOn buys alice the weekly OpenRails membership on NMI in
+// a world, its access lasting accessHours of each period.
+func nmiEngineMembershipOn(t *testing.T, a *authorityWorld, p *nmiJournal, accessHours int) *billing.Subscription {
+	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-engine-membership", DisplayName: "NMI engine membership", Entitlements: []string{"nmi:engine"}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "nmi-engine-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(accessHours)}})
@@ -835,7 +842,7 @@ func nmiEngineMembershipFor(t *testing.T, accessHours int, configure ...func(*wo
 	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 	require.NoError(t, err)
 	require.Equal(t, "engine", string(sub.CollectionPolicy))
-	return a, p, sub
+	return sub
 }
 
 // transactionLookup matches the Query API's read of one transaction by id.
