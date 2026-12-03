@@ -8,10 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
@@ -209,7 +208,7 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Equal(t, a.alice.Email, deref(log[0].Recipient))
 		require.Len(t, mail.to(a.alice.Email), 1)
 	})
-	t.Run("OR-J07-S13/token-claims-never-undo-a-directory-push-or-an-erasure", func(t *testing.T) {
+	t.Run("OR-J07-S13/token-claims-never-undo-an-imports-report-or-an-erasure", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
@@ -234,13 +233,16 @@ func TestCustomerDirectory(t *testing.T) {
 		contact = signedIn(a.aliceToken)
 		require.Equal(t, a.alice.Email, deref(contact.Email), "undated claims replace undated claims")
 		require.Equal(t, a.alice.Username, deref(contact.Username))
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), alice, "alice-directory", "alice@directory.invalid")
+		declareContact(t, a.alpha, alice, "alice-directory", "alice@directory.invalid")
 		contact = signedIn(a.aliceToken)
 		require.Equal(t, "alice@directory.invalid", deref(contact.Email), "undated claims never replace an import's dated report")
 		require.Equal(t, "alice-directory", deref(contact.Username))
 		require.NoError(t, a.alpha.EraseCustomer(t.Context(), alice))
 		contact = signedIn(a.aliceToken)
 		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "claims restore no erased contact: %+v", contact)
+		declareContact(t, a.alpha, alice, "alice-again", "alice@again.invalid")
+		contact = signedIn(a.aliceToken)
+		require.True(t, contact == nil || contact.Email == nil && contact.Username == nil, "nor does a later import: %+v", contact)
 		paidExternally(t, a, alice, messageSale(t, a), "erased-claims-receipt")
 		startFleet(t, a.world)
 		log := settledMessages(t, a.world, alice, 1)
@@ -373,8 +375,8 @@ func TestCustomerDirectory(t *testing.T) {
 			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "declared-" + id.String()}})
 			require.NoError(t, err)
 		}
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), alice, "stale-"+tag, "stale-"+tag+"@declared.invalid")
+		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		declareContact(t, a.alpha, alice, "stale-"+tag, "stale-"+tag+"@declared.invalid")
 		for _, client := range []*openrails.Client{a.alpha, a.alphaRemote} {
 			named, err := client.GetCustomer(t.Context(), carol)
 			require.NoError(t, err)
@@ -428,7 +430,7 @@ func TestCustomerDirectory(t *testing.T) {
 			_, err := client.UpdateCustomer(t.Context(), alice, settings)
 			require.NoError(t, err)
 		}
-		declareContact(t, w.pool, w.schema, w.Merchants["beta"].ID, alice, record, record+"@beta.invalid")
+		declareContact(t, w.beta, alice, record, record+"@beta.invalid")
 		declared, err := w.beta.GetCustomer(t.Context(), alice)
 		require.NoError(t, err)
 		require.NotNil(t, declared.Contact, "beta's own declaration names its customer")
@@ -479,13 +481,13 @@ func TestCustomerDirectory(t *testing.T) {
 
 }
 
-// declareContact keeps a merchant's declared contact for its customer, as a
-// book's declared customer lands it; an empty value is none.
-func declareContact(t *testing.T, pool *pgxpool.Pool, schema string, merchant billing.MerchantID, customer billing.CustomerID, username, email string) {
+// declareContact lands the contact a book declares for customer
+// (ImportBilling, DeclaredCustomer.Contact), ensuring the customer; an empty
+// value keeps the kept one.
+func declareContact(t *testing.T, client *openrails.Client, customer billing.CustomerID, username, email string) {
 	t.Helper()
-	result, err := pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{schema, "customers"}.Sanitize()+
-		" SET contact_email = NULLIF($3, ''), contact_user_name = NULLIF($4, ''), contact_directory_updated_at = now(), contact_updated_at = now() WHERE merchant_id = $1 AND id = $2",
-		merchant.UUID(), customer.UUID(), email, username)
+	res, err := client.ImportBilling(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(),
+		Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: username, Email: email}}}})
 	require.NoError(t, err)
-	require.EqualValues(t, 1, result.RowsAffected())
+	require.Empty(t, res.Reasons, "the book lands the contact")
 }

@@ -90,8 +90,8 @@ var excludedColumns = map[string]string{
 // credential watermarks, or explicitly excluded raw/operational
 // data. A new unclassified column fails closed even when currently empty.
 var omittedColumns = map[string]string{
-	// Sign-ins and the directory's copy belong to the source deployment.
-	// The customer signs in and the directory provisions again at the destination.
+	// Sign-ins and the kept contacts belong to the source deployment. At the
+	// destination the customer signs in again and an import declares them.
 	"customers": "signed_in_at contact_email contact_display_name contact_user_name contact_directory_updated_at contact_updated_at",
 	// How many transactions a daily read answered is the source's own read;
 	// the destination's first daily read counts its own.

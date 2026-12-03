@@ -1995,7 +1995,7 @@ test("console-erasure-hold-says-what-clearing-it-erases-and-who-may", async ({
   await hold.getByRole("button", { name: "Clear hold" }).click()
   const clear = page.getByRole("dialog")
   await expect(clear).toContainText(
-    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers."
+    "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers."
   )
   await expect(clear).not.toContainText("Refunds, revokes and cancels")
   await clear.getByLabel("Reason (required)").fill("Reviewed the erasures")

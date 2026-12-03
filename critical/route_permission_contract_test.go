@@ -415,10 +415,7 @@ func TestDirectoryAuthority(t *testing.T) {
 	t.Run("OR-J07-S18/a-hosts-erase-customer-erases-its-contact-and-message-log", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
-		customer := billing.CustomerID(uuid.New())
-		_, err := a.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{})
-		require.NoError(t, err)
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), customer, "kept", "kept@directory.invalid")
+		customer := keptCustomer(t, a, "kept")
 		paidExternally(t, a, customer, messageSale(t, a), "host-erased-receipt")
 		startFleet(t, a.world)
 		log := settledMessages(t, a.world, customer, 1)
@@ -453,19 +450,17 @@ func TestDirectoryAuthority(t *testing.T) {
 		// A customer the merchant has no record of has nothing to erase.
 		require.NoError(t, a.alpha.EraseCustomer(t.Context(), billing.CustomerID(uuid.New())))
 
-		// Over HTTP, customer support's manage permission erases a contact
-		// that came back; the configuration's alone is refused.
-		_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
-			" SET contact_email = 'again@directory.invalid', contact_directory_updated_at = NULL, contact_updated_at = now() WHERE merchant_id = $1 AND id = $2",
-			a.alpha.MerchantID().UUID(), customer.UUID())
-		require.NoError(t, err)
-		status, raw := a.request(t, "POST", "/v1/admin/customers/"+customer.String()+"/erase", roleKey(t, a, "config-erasure", billing.MerchantConfigManage), nil)
+		// Over HTTP, customer support's manage permission erases a customer;
+		// the configuration's alone is refused.
+		other := keptCustomer(t, a, "erased-over-http")
+		status, raw := a.request(t, "POST", "/v1/admin/customers/"+other.String()+"/erase", roleKey(t, a, "config-erasure", billing.MerchantConfigManage), nil)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
 		remote := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
-		require.NoError(t, remote.EraseCustomer(t.Context(), customer))
-		contactErased()
-		invoiceKept()
+		require.NoError(t, remote.EraseCustomer(t.Context(), other))
+		read, err := a.alpha.GetCustomer(t.Context(), other)
+		require.NoError(t, err)
+		require.Nil(t, read.Contact)
 	})
 	t.Run("OR-J07-S22/a-retried-erasure-answers-the-waiting-one", func(t *testing.T) {
 		a, _ := newPaymentWorld(t, func(w *world) { w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 } })
@@ -488,31 +483,59 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Equal(t, 1, erasures, "a retry is the same erasure and spends no more of the budget")
 		require.Equal(t, "reserved", state)
 	})
-	t.Run("OR-J07-S09/a-waiting-erasure-takes-the-contact-at-once", func(t *testing.T) {
-		mail := &alertMailbox{}
-		a, _ := newPaymentWorld(t, func(w *world) {
+	t.Run("OR-J07-S09/a-held-erasure-erases-nothing-until-it-runs", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) {
 			w.deps.UserInfo = nil
-			w.deps.Email = mail
-			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 2 }
 		})
 		startFleet(t, a.world)
 		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
-		spent, held := keptCustomer(t, a, "spent"), keptCustomer(t, a, "held")
-		// The first erasure spends the budget of one; the second waits under
-		// the erasure hold, and its contact is gone at once.
-		for _, id := range []billing.CustomerID{spent, held} {
+		names := make([]string, 4)
+		customers := make([]billing.CustomerID, 4)
+		for i := range customers {
+			names[i] = "bulk-" + uuid.NewString()[:8]
+			customers[i] = keptCustomer(t, a, names[i])
+		}
+		contact := func(id billing.CustomerID) *billing.CustomerContact {
+			t.Helper()
+			read, err := a.alpha.GetCustomer(t.Context(), id)
+			require.NoError(t, err)
+			return read.Contact
+		}
+		// A bulk erasure past the budget of two: two run, the third trips the
+		// erasure hold and the fourth waits behind it.
+		for _, id := range customers {
 			require.NoError(t, support.EraseCustomer(t.Context(), id))
 		}
-		read, err := a.alpha.GetCustomer(t.Context(), held)
+		for _, id := range customers[:2] {
+			require.Nil(t, contact(id), "an erasure within the budget runs")
+		}
+		kept := func(why string) {
+			t.Helper()
+			for i, id := range customers[2:] {
+				name, kept := names[2+i], contact(id)
+				require.NotNil(t, kept, why)
+				require.Equal(t, name+"@directory.invalid", deref(kept.Email), why)
+				found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: name})
+				require.NoError(t, err)
+				require.Len(t, found.Items, 1, why)
+			}
+		}
+		kept("a held erasure erases nothing")
+		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
-		require.Nil(t, read.Contact, "a waiting erasure takes the contact at once")
-		found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: "held"})
-		require.NoError(t, err)
-		require.Empty(t, found.Items)
-		paidExternally(t, a, held, messageSale(t, a), "held-receipt")
-		log := settledMessages(t, a.world, held, 1)
-		require.Equal(t, billing.MessageNoContact, log[0].Status, "the message has no recipient")
-		require.Empty(t, mail.to("held@directory.invalid"))
+		require.Len(t, holds.Items, 1)
+		clear := "/v1/merchant/erasure-holds/" + holds.Items[0].ID.String() + "/clear"
+		status, raw := a.request(t, "POST", clear, consoleStaff(t, a, "support-only", billing.MerchantCustomerManage), billing.ClearDestructiveHoldParams{Reason: "mine to release"})
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		kept("nor after a refused clear")
+
+		// Cleared, the held erasures run and take the contacts.
+		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw = a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Eventually(t, func() bool { return contact(customers[2]) == nil && contact(customers[3]) == nil }, 30*time.Second, 100*time.Millisecond,
+			"the held erasures run once the hold is cleared")
 	})
 	t.Run("OR-J07-S08/erasures-keep-their-own-budget-and-are-never-lost", func(t *testing.T) {
 		// A root operator holding the unlock and the configuration's root
@@ -526,10 +549,9 @@ func TestDirectoryAuthority(t *testing.T) {
 		})
 		fleet := quietFleet(t, a.world)
 		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
-		users, names := make([]billing.CustomerID, 5), make([]string, 5)
+		users := make([]billing.CustomerID, 5)
 		for i := range users {
-			names[i] = "user-" + uuid.NewString()[:8]
-			users[i] = keptCustomer(t, a, names[i])
+			users[i] = keptCustomer(t, a, "user-"+uuid.NewString()[:8])
 		}
 		erasure := func(target billing.CustomerID) (issuer, actor, state string) {
 			t.Helper()
@@ -562,15 +584,12 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, drains.Jobs, 2, "each started erasure queues its own drain")
 
-		// The third waits: its contact goes at once, and the merchant's
-		// erasure hold opens.
+		// The third waits, its contact kept, and the merchant's erasure hold
+		// opens.
 		require.NoError(t, support.EraseCustomer(t.Context(), users[2]))
 		_, _, state := erasure(users[2])
 		require.Equal(t, "reserved", state)
-		require.Nil(t, contact(users[2]), "a waiting erasure takes the contact at once")
-		found, err := a.alpha.ListCustomers(t.Context(), billing.CustomerListParams{Search: names[2]})
-		require.NoError(t, err)
-		require.Empty(t, found.Items, "a waiting erasure's contact is found by no search")
+		require.NotNil(t, contact(users[2]), "a waiting erasure erases nothing yet")
 		holds, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{})
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 1)
@@ -608,16 +627,18 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, holds.Items, 2)
 
-		// A person holding merchant:customer:manage alone clears the erasure
-		// hold, and a configuration-only one cannot; the waiting erasures then
-		// run, though the merchant's trip stays open.
+		// A person holding both merchant:config:manage and
+		// merchant:customer:manage clears the erasure hold; one holding either
+		// alone cannot. The waiting erasures then run, though the merchant's
+		// trip stays open.
 		clear := "/v1/merchant/erasure-holds/" + hold.ID.String() + "/clear"
-		configOnly := consoleStaff(t, a, "config-person", billing.MerchantConfigManage)
-		status, raw := a.request(t, "POST", clear, configOnly, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
-		require.Equal(t, http.StatusForbidden, status, string(raw))
-		require.Contains(t, string(raw), `"code":"permission_required"`)
-		supportPerson := consoleStaff(t, a, "support-person", billing.MerchantCustomerManage)
-		status, raw = a.request(t, "POST", clear, supportPerson, billing.ClearDestructiveHoldParams{Reason: "the customers asked"})
+		for _, alone := range []billing.Permission{billing.MerchantConfigManage, billing.MerchantCustomerManage} {
+			status, raw := a.request(t, "POST", clear, consoleStaff(t, a, roleName("alone", alone), alone), billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+			require.Equal(t, http.StatusForbidden, status, string(raw))
+			require.Contains(t, string(raw), `"code":"permission_required"`)
+		}
+		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw := a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "the customers asked"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Eventually(t, func() bool {
 			_, _, second := erasure(users[2])
@@ -625,6 +646,7 @@ func TestDirectoryAuthority(t *testing.T) {
 			return second == "succeeded" && third == "succeeded"
 		}, 30*time.Second, 100*time.Millisecond, "the queue drains once the hold is cleared")
 		require.Nil(t, contact(users[2]))
+		require.Nil(t, contact(users[3]))
 		_, ranAs, _ := erasure(users[3])
 		require.Equal(t, otherActor, ranAs)
 		stored, err := a.alpha.ListDestructiveHolds(t.Context(), billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
@@ -660,9 +682,7 @@ func TestDirectoryAuthority(t *testing.T) {
 func keptCustomer(t *testing.T, a *authorityWorld, name string) billing.CustomerID {
 	t.Helper()
 	id := billing.CustomerID(uuid.New())
-	_, err := a.alpha.UpdateCustomer(t.Context(), id, billing.UpdateCustomerParams{})
-	require.NoError(t, err)
-	declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), id, name, name+"@directory.invalid")
+	declareContact(t, a.alpha, id, name, name+"@directory.invalid")
 	return id
 }
 

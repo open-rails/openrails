@@ -1358,7 +1358,7 @@ func (c *Client) ListDestructiveHolds(ctx context.Context, params billing.Destru
 // after review, recording who and why; a reset restarts the scope's windows.
 // It needs a person other than the one whose action opened it: for the
 // merchant's trip one holding merchant:config:manage, for its
-// contact-erasure hold merchant:customer:manage, for any
+// contact-erasure hold merchant:customer:manage too, for any
 // root:admin-rate-limits:unlock, which alone resets a deployment trip, from
 // any merchant while it is open. Over HTTP a self-acting human's own
 // credential; in process the handle ActingFor names them, once the host has
@@ -1373,7 +1373,8 @@ func (c *Client) ClearDestructiveHold(ctx context.Context, id billing.Destructiv
 
 // ClearErasureHold clears the merchant's contact-erasure hold after review,
 // recording who and why; its waiting erasures then run. It needs a person
-// holding merchant:customer:manage: over HTTP a self-acting human's own
+// other than the one whose erasure opened it, holding merchant:config:manage
+// and merchant:customer:manage: over HTTP a self-acting human's own
 // credential; in process the handle ActingFor names them.
 func (c *Client) ClearErasureHold(ctx context.Context, id billing.DestructiveHoldID, params billing.ClearDestructiveHoldParams) (*billing.DestructiveHold, error) {
 	var out billing.DestructiveHold

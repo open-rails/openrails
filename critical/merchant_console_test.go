@@ -518,8 +518,8 @@ products:
 			_, err := a.alpha.CreateCreditGrants(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
 			require.NoError(t, err)
 		}
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), dave, "", "dave-"+tag+"@declared.invalid")
+		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		declareContact(t, a.alpha, dave, "", "dave-"+tag+"@declared.invalid")
 		staff := consoleStaff(t, a, "console-support", billing.MerchantCustomerRead, billing.MerchantConfigRead, billing.MerchantCatalogRead)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff},
 			"named":      []string{deref(alice.Contact.Username), "carol-" + tag, "dave-" + tag + "@declared.invalid"},
@@ -543,7 +543,7 @@ products:
 		}
 		_, err = a.alpha.CreateCreditGrants(t.Context(), grants)
 		require.NoError(t, err)
-		declareContact(t, a.pool, a.schema, a.alpha.MerchantID(), carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
+		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
 		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers?members=true", a.alphaKey.Secret, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var members billing.ListPage[billing.Customer]
@@ -858,8 +858,8 @@ products:
 		})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		tag := uuid.NewString()[:8]
-		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), unpriced.customer, "unpriced-"+tag, "")
-		declareContact(t, c.a.pool, c.a.schema, c.a.alpha.MerchantID(), quit.customer, "quit-"+tag, "")
+		declareContact(t, c.a.alpha, unpriced.customer, "unpriced-"+tag, "")
+		declareContact(t, c.a.alpha, quit.customer, "quit-"+tag, "")
 
 		// The API names each one's product, state and terms.
 		listed := func(query string) []map[string]any {

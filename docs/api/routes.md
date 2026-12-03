@@ -215,7 +215,7 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/merchant/messages/test` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CreateTestMessageParams` | 200 `TestMessage` |  |
 | GET | `/v1/merchant/destructive-holds` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<DestructiveHold>` |  |
 | POST | `/v1/merchant/destructive-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` |  |
-| POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
+| POST | `/v1/merchant/erasure-holds/{id}/clear` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ClearDestructiveHoldParams` | 200 `DestructiveHold` | person |
 | PUT | `/v1/merchant/dashboard` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SetDashboardParams` | 200 `Dashboard` |  |
 | GET | `/v1/merchant/findings` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `ListPage<Finding>` |  |
 | GET | `/v1/merchant/findings/summary` | merchant | `merchant:config:read`<br>`root:config:read` | — | 200 `FindingSummary` |  |

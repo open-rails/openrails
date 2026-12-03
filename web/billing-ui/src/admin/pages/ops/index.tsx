@@ -767,10 +767,9 @@ function DestructiveHolds({ canUpdate }: { canUpdate: boolean }) {
                 <AdminMessage id={"Held since"} /> {formatDate(hold.opened_at)}
               </p>
             </div>
-            {/* Every hold clears through the hold route, whose gate needs
-                configuration's manage even for an erasure hold (the erasure
-                route needs customer support's manage alone): only the hold
-                route also takes the root unlock. */}
+            {/* Every hold clears through the hold route, which also takes
+                the root unlock; an erasure hold needs customer support's
+                manage beside configuration's, on either route. */}
             {canUpdate && (
               <Button variant="outline" onClick={() => setClearing(hold)}>
                 <AdminMessage id={"Clear hold"} />
@@ -829,7 +828,7 @@ function ClearHoldDialog({
             <AdminMessage
               id={
                 hold.scope === "erasure"
-                  ? "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers."
+                  ? "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers."
                   : "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it."
               }
             />

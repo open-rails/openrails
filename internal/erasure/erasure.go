@@ -2,11 +2,11 @@
 //
 // An erasure is a destructive command, destructive.EraseContact, admitted to
 // the merchant's erasure scope (destructive.AdmitErasure): it names who
-// asked. The kept contact goes at once either way: a later report can restore
-// it, so that part is reversible. What cannot be undone, the customer's
-// notification facts, message log, checkouts' attribution and usage's invoker
-// and metadata, runs at once within the scope's budget, and otherwise waits
-// for the queue (Drain).
+// asked. None of it can be undone: imports refuse an erased contact and
+// claims are undated. So nothing goes before it runs: within the scope's
+// budget at once, otherwise once its hold is cleared and the queue drains
+// (Drain). It then takes the kept contact, notification facts, message log,
+// checkouts' attribution and usage's invoker and metadata together.
 package erasure
 
 import (
@@ -55,11 +55,8 @@ func Customer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid bill
 	if err != nil {
 		return err
 	}
-	switch action.State {
-	case destructive.StateStarted, destructive.StateUncertain:
+	if action.State == destructive.StateStarted || action.State == destructive.StateUncertain {
 		return run(ctx, d, a, action)
-	case destructive.StateReserved:
-		return d.Gen(ctx).EraseCustomerContact(ctx, contactOf(action, customer))
 	}
 	return nil
 }
@@ -73,7 +70,8 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 	ctx = merchant.WithID(ctx, billing.MerchantID(action.MerchantID))
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		if err := q.EraseCustomerContact(ctx, contactOf(action, customer)); err != nil {
+		// Dated by its arrival, so an older report cannot restore it.
+		if err := q.EraseCustomerContact(ctx, gen.EraseCustomerContactParams{MerchantID: action.MerchantID, CustomerID: customer, ErasedAt: action.AdmittedAt}); err != nil {
 			return err
 		}
 		if err := db.MessageReceipts(q).DeleteSubject(ctx, tx, action.MerchantID, customer); err != nil {
@@ -90,12 +88,6 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		}
 		return eventlog.EraseCustomer(ctx, q, action.MerchantID, customer)
 	})
-}
-
-// contactOf clears the kept contact, dated by the erasure's arrival so an
-// older report cannot restore it.
-func contactOf(action destructive.Action, customer uuid.UUID) gen.EraseCustomerContactParams {
-	return gen.EraseCustomerContactParams{MerchantID: action.MerchantID, CustomerID: customer, ErasedAt: action.AdmittedAt}
 }
 
 // Drain runs the merchant's waiting erasures as far as its erasure scope's

@@ -1440,7 +1440,7 @@
     {
       "id": "OR-J07-S09",
       "journey": "J07",
-      "name": "A waiting erasure takes the contact at once: no read, search or message names it"
+      "name": "A held erasure erases nothing until it runs: a bulk erasure past the budget keeps each held customer's contact while the hold stands or a clear is refused, and takes it once the hold is cleared"
     },
     {
       "id": "OR-J01-S12",

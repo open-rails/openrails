@@ -20,14 +20,15 @@ var opsRoutes = []Route{
 		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; " +
 			"a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the " +
-			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage, " +
+			"merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage too, " +
 			"for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own " +
 			"credential; in process the handle ActingFor names them, once the host has authenticated them."},
-	{Method: POST, Path: "/v1/merchant/erasure-holds/{id}/clear", Group: MerchantConfig, Permission: needAdminUpdate, Auth: AuthMerchant, Name: "ClearErasureHold", Level: LevelUpdate, Person: true,
+	{Method: POST, Path: "/v1/merchant/erasure-holds/{id}/clear", Group: MerchantConfig, Auth: AuthMerchant, Name: "ClearErasureHold", Level: LevelUpdate, Person: true,
 		Request: billing.ClearDestructiveHoldParams{}, Responses: []Reply{{200, billing.DestructiveHold{}}}, Errors: codes("invalid_param", "permission_required", "resource_not_found", "resource_conflict", "service_unavailable"), Bind: erasureClear,
 		Args: []any{billing.DestructiveHoldID{}},
 		Doc: "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; " +
-			"its waiting erasures then run. It needs a person holding merchant:customer:manage: over HTTP a " +
+			"its waiting erasures then run. It needs a person other than the one whose erasure opened it, holding " +
+			"merchant:config:manage and merchant:customer:manage: over HTTP a " +
 			"self-acting human's own credential; in process the handle ActingFor names them."},
 
 	{Method: GET, Path: "/v1/admin/access", Group: Access, Auth: AuthSignedIn, Name: "GetAdminAccess",

@@ -1076,8 +1076,8 @@ export const billingAdminMessages = {
   "Clear this hold?": "Clear this hold?",
   "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.":
     "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.",
-  "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers.":
-    "The waiting contact erasures run: each permanently deletes its customer's message log and notification history. Clearing it here needs permission to manage both the configuration and customers.",
+  "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers.":
+    "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers.",
   "Reason (required)": "Reason (required)",
   "Hold cleared": "Hold cleared",
   "Clearing…": "Clearing…",

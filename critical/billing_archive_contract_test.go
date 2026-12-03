@@ -187,12 +187,12 @@ func TestBillingArchive(t *testing.T) {
 		lines := []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(15))}, {Currency: "USD", Amount: ptr(int64(0))}}
 		_, err = source.alpha.UpdateCustomer(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: lines})
 		require.NoError(t, err)
-		declareContact(t, source.pool, source.schema, source.alpha.MerchantID(), customer, "archive-contact", "archive-contact@directory.invalid")
 		price := hostProduct(t, source.alpha, "archive-item")
 		product, err := source.alpha.CreateProduct(t.Context(), billing.CreateProductParams{Key: "archive-comp", DisplayName: "Archive comp", Entitlements: []string{"archive:comp"}})
 		require.NoError(t, err)
 		start := source.clock.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
-		book := billing.DeclaredBilling{AsOf: start, AdminGrants: []billing.DeclaredAdminGrant{{Customer: customer, Product: product.ID, SourceID: "archive-import", StartsAt: start, EndsAt: ptr(start.Add(time.Hour))}}}
+		book := billing.DeclaredBilling{AsOf: start, AdminGrants: []billing.DeclaredAdminGrant{{Customer: customer, Product: product.ID, SourceID: "archive-import", StartsAt: start, EndsAt: ptr(start.Add(time.Hour))}},
+			Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: "archive-contact", Email: "archive-contact@directory.invalid"}}}}
 		_, err = source.alpha.ImportBilling(t.Context(), book)
 		require.NoError(t, err)
 		book.AsOf = start.Add(time.Hour)
