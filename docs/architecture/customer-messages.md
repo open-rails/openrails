@@ -26,7 +26,7 @@ The job (`notificationinbox.Deliver`) reads its fact from the log (`GetNoticeFac
 
 ## Interfaces
 
-- Go: `Client.ListCustomerMessages`, `PreviewMessage`, `CreateTestMessage`; `Deps.Notifications` (`openrails.NotificationChannels`, `openrails.Notifications`), `Deps.Email`, `Deps.MessageRenderer`; `billing.MerchantProfile.NotificationURL`; `billing.NotificationsConfig`.
+- HTTP: `GET /v1/admin/customers/{customer_id}/messages`, `POST /v1/merchant/messages/preview`, `POST /v1/merchant/messages/test`; Go: `Deps.Notifications` (`openrails.NotificationChannels`, `openrails.Notifications`), `Deps.Email`, `Deps.MessageRenderer`; `billing.MerchantProfile.NotificationURL`; `billing.NotificationsConfig`.
 - HTTP: `GET /v1/admin/customers/{customer_id}/messages` (`merchant:customer:read`), `POST /v1/merchant/messages/preview` (`merchant:config:read`), `POST /v1/merchant/messages/test` (`merchant:config:manage`).
 - Configuration: the merchant's `messages` document and `alert_email`, its document's `notifications`, `email_smtp`.
 - Jobs: `openrails.customer_message`, `openrails.customer_notice`, `openrails.cleanup_expired_data`.
@@ -62,7 +62,7 @@ Every route here is one catalog entry (`internal/http/routes/messages.go`) that 
 The baseline declares `delivery_receipts` itself: the columns, constraints and indexes User Intelligence's store declares, with OpenRails' keys to `merchants` and `customers` and its `email` channel check. It holds no inbox state.
 
 Checks:
-- `go run ./scripts/contracts` finds `client_gen.go`, `api/openapi.json`, `api/go.txt` and the route tables current.
+- `go run ./scripts/contracts` finds `api/openapi.json`, `api/go.txt` and the route tables current.
 - `TestBaselineHoldsDeliveryReceipts` fails when the baseline's `delivery_receipts` lacks a column, constraint or index the store declares, or its status check differs from the store's statuses.
 - OR-J39-S16 reads the message log in process and remotely alike.
 

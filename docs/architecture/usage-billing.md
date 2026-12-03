@@ -30,16 +30,16 @@ Usage billing decides what usage costs and bills it in arrears. Usage reporting,
 
 ## Interfaces
 
-- **Intake**: `SyncUsage` ([entitlements and limits](entitlements.md)).
+- **Intake**: `POST /v1/app/usage/sync` ([entitlements and limits](entitlements.md)).
 - **Running charges** (`merchant:usage:manage`, reads `merchant:usage:read`):
-  `StartRunningCharge` (`POST /v1/app/running-charges`), `StopRunningCharge`,
-  `GetRunningCharge`, `ListRunningCharges`; `GetBalance`
+  `Charges.Start` (`POST /v1/app/running-charges`), `Charges.Stop`,
+  `Charges.Get`, `Charges.List`; `GET /v1/admin/customers/{customer_id}/balance`
   ([running charges](../client.md#usage-and-running-charges)); in a host transaction
-  (`LocalClient`) `StartRunningChargeTx`, `StopRunningChargeTx`.
-- **Catalog** uses `ListMeters`, `GetMeter` and `SetMeter` for measurement. Create or archive a metered Price with `CreatePrice` and `UpdatePrice`, or declare both objects in one catalog document.
-- **Staff**: `UpdateCustomer` (`usage_billing`); `WaiveInvoiceBalance`,
-  `MarkInvoiceUncollectible`, `RecordExternalPayment`; `GetUsage`,
-  `GetUsageSeries` (the customer's reads).
+  (`Client.WithTx`) `Charges.Start`, `Charges.Stop`.
+- **Catalog** uses `GET /v1/catalog/meters`, `GET /v1/catalog/meters/{key}` and `PUT /v1/catalog/meters/{key}` for measurement. Create or archive a metered Price with `POST /v1/catalog/prices` and `PATCH /v1/catalog/prices/{id}`, or declare both objects in one catalog document.
+- **Staff**: `Customers.Update` (`usage_billing`); `POST /v1/admin/invoices/{id}/waive-balance`,
+  `POST /v1/admin/invoices/{id}/mark-uncollectible`, `POST /v1/admin/payments`; `GET /v1/admin/customers/{customer_id}/usage`,
+  `GET /v1/admin/customers/{customer_id}/usage/series` (the customer's reads).
 - **Customer**: `GET /v1/me/usage` (totals on any zone's days) and `GET /v1/me/usage/series` (by hour, day, week or month in any zone; at most `billing.MaxUsageBuckets` buckets), both from history by event type or meter (`UsageHistory`), by invoker from raw events within 90 days; `/v1/me/balance/transactions`.
 - **Metrics and events**: `usage_units` and `usage_charged` by `charge` (charged, forgiven; forgiveness by metered price, with no invoker) (`POST /v1/metrics/query`); `delinquency.*`; customer facts `invoice_due`, `invoice_overdue`, `invoice_collection_stopped`.
 - **Configuration**: merchant `usage_billing` (its terms turn usage billing on), `billing_period_boundary`
@@ -74,7 +74,7 @@ Checks:
 ### 4. Access control and tenant isolation
 Running-charge routes declare the `merchant:usage:manage` or `merchant:usage:read`
 pair; `/v1/me/usage` and `/v1/me/usage/series` read the signed-in customer, and
-their staff twins (`GetUsage`, `GetUsageSeries`) need `merchant:customer:read`
+their staff twins (`GET /v1/admin/customers/{customer_id}/usage`, `GET /v1/admin/customers/{customer_id}/usage/series`) need `merchant:customer:read`
 (OR-J24-S80). The merchant comes from the
 credential (`merchant.Require`) and every table is keyed by `merchant_id`. The
 cross-merchant due scans run each row in its own merchant scope.
@@ -90,11 +90,11 @@ The running-charge types are in `api/go.txt`, the routes in the route catalog an
 v1.0.0 a release may still break them.
 Checks:
 - `go run ./scripts/contracts` leaves the snapshots unchanged.
-- `LocalClient`'s only running-charge methods in `api/go.txt` are the two `…Tx`
+- `Client.WithTx`'s only running-charge methods in `api/go.txt` are the two `…Tx`
   forms above.
 
 ### 6. Data lifecycle
-Classes, in each table comment and `internal/retention/tables.go`: permanent `usage_receipts`, `usage_card_prints` and `running_charges`; rows `usage_totals`, deleted by the cleanup job a day after their period's late usage window closes, once none of its rows is unposted (`DeleteClosedUsageTotals`); state `money_accounts` and the meter and rate-card tables. The event store's tables expire by TTL (`retention.EventStoreTTLs`): raw events 90 days (the owner's choice), limit windows a day after they end (usage settled later counts toward no window that ended, OR-J24-S83). Usage history has no TTL: it is kept, names no invoker, and a merchant purge deletes its rows (OR-J24-S78). A merchant archive carries every table as the store holds it (OR-J24-S54). A customer's erasure clears its invoker and metadata in its raw events under its lock and leaves history as it is; a run stopped part way converges when run again (`EraseCustomer`, OR-J24-S53, OR-J24-S63). A merchant purge deletes the merchant's usage there in a job queued with it (`openrails.merchant_usage_purge`, OR-J32-S07).
+Classes, in each table comment and `internal/retention/tables.go`: permanent `usage_receipts`, `usage_card_prints` and `running_charges`; rows `usage_totals`, deleted by the cleanup job a day after their period's late usage window closes, once none of its rows is unposted (`DeleteClosedUsageTotals`); state `money_accounts` and the meter and rate-card tables. The event store's tables expire by TTL (`retention.EventStoreTTLs`): raw events 90 days (the owner's choice), limit windows a day after they end (usage settled later counts toward no window that ended, OR-J24-S83). Usage history has no TTL: it is kept, names no invoker, and a merchant purge deletes its rows (OR-J24-S78). A merchant archive carries every table as the store holds it (OR-J24-S54). A customer's erasure clears its invoker and metadata in its raw events under its lock and leaves history as it is; a run stopped part way converges when run again (`Customers.Delete`, OR-J24-S53, OR-J24-S63). A merchant purge deletes the merchant's usage there in a job queued with it (`openrails.merchant_usage_purge`, OR-J32-S07).
 Checks:
 - The table comments and `internal/retention/tables.go` agree on each class (`TestTablesMatchSchema`).
 

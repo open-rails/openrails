@@ -51,9 +51,9 @@ The credit expiry pass selects due lots by their own expiry times and posts the 
 
 ## Interfaces
 
-- Go: `Client.CreateCreditGrants`, `ListCreditGrants`, `GetCreditGrant`,
-  `GetBalance`, `ListBalanceTransactions`; spending through
-  a gate's usage (`SyncUsage`) and running charges.
+- Go: `Customers.Credit`, `Customers.Get` (`billing.Balance` per currency); HTTP: `GET /v1/admin/credit-grants`, `GET /v1/admin/credit-grants/{id}`,
+  `GET /v1/admin/customers/{customer_id}/balance`, `GET /v1/admin/customers/{customer_id}/balance/transactions`; spending through
+  a gate's usage (`POST /v1/app/usage/sync`) and running charges.
 - HTTP: `POST /v1/admin/credit-grants` (`merchant:customer:manage`); `GET /v1/admin/credit-grants`,
   `GET /v1/admin/credit-grants/{id}` (`merchant:customer:read`); the customer's
   `GET /v1/me/balance/transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
@@ -98,7 +98,7 @@ Staff routes need `merchant:customer:read` or `manage`, usage syncs `merchant:us
 
 Checks:
 - Each query in `internal/db/queries/credit_lots.sql` and `purchased_credits.sql` filters `merchant_id`.
-- `GetCreditGrant` resolves a grant by merchant and id, so another merchant's id is
+- `GET /v1/admin/credit-grants/{id}` resolves a grant by merchant and id, so another merchant's id is
   `credit_grant_not_found`.
 - OR-J22-S01 reads the customer through another merchant and sees nothing.
 
@@ -127,10 +127,10 @@ Checks:
 - `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.
 
 ### 8. Abuse protection
-Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `UpdateCustomer`, `ResetCustomerLimit`, `CreateCreditGrants` and `CreateProductAccess`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.
+Customer credit purchases use checkout sessions and pass the purchase rate limit and card-testing checks. `middleware.AdminOperationGrant` meters each invoker by item: `billing.MaxBatchItems` (100) a minute, one full batch, shared by `Customers.Update`, `POST /v1/admin/customers/{customer_id}/limit-resets`, `Customers.Credit` and `Access.Grant`; going over locks the invoker out for an hour. An application acting as itself is not metered. Usage syncs are server-to-server; they, the customer's balance reads and its low-balance line are in no bucket.
 
 Checks:
-- `CreateCreditGrants` carries `Limit: middleware.AdminOperationGrant` in
+- `POST /v1/admin/credit-grants` carries `Limit: middleware.AdminOperationGrant` in
   `internal/http/routes/credits.go`.
 - Only staff grant credits through the admin route.
 

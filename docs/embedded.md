@@ -157,10 +157,10 @@ and closes none.
 
 Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickHouse.Database` naming its database. Money stays in PostgreSQL. Whether `Deps.ClickHouse` is set decides what is served; no setting does.
 
-- **With ClickHouse:** usage reporting (`SyncUsage` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
-- **With PostgreSQL only:** subscriptions, one-time purchases, carts and checkout, entitlements, meters, limits and exact consumptions (`Consume`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
+- **With ClickHouse:** usage reporting (`POST /v1/app/usage/sync` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
+- **With PostgreSQL only:** subscriptions, one-time purchases, carts and checkout, entitlements, meters, limits and strict admissions (`AdmitParams.Strict`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
 
-Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `ApplyCatalog` refuses a document declaring metered prices, and `UpdateMerchantConfiguration` refuses the settings only usage reads. `NewGate` over the engine returns `billing.ErrEventStoreRequired`. Metered prices already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
+Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `Catalog.Apply` refuses a document declaring metered prices, and `Merchant.Update` refuses the settings only usage reads. `NewGate` over the engine returns `billing.ErrEventStoreRequired`. Metered prices already stored stay dormant: `New` names them in one log line and a `consistency.dormant_usage` finding. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
 
 `New` creates or upgrades the ClickHouse database as it does PostgreSQL's schemas, and records the store's identity in PostgreSQL when one first attaches. It refuses a ClickHouse with another identity, an empty or different one, under a database that has used one, and refuses to start without ClickHouse while PostgreSQL holds usage the balances have not taken (`billing.ErrEventStoreRequired`, naming the merchants): only the store can post it. You open and close the connection.
 
@@ -176,20 +176,7 @@ sign-ins are its customers and staff, and an optional tenant `Binding`.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
   declared merchant is created on first boot and keeps its UUID;
   `Engine.DeclaredMerchant(slug)` returns it.
-- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, in your own setup command or admin, with the merchant's `Client.UpdateMerchantControls` (a `Reason` is recorded with the change; `ActingFor` names the person deciding), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
-
-  ```go guide:merchant-writes
-  controls, err := shop.UpdateMerchantControls(ctx, billing.UpdateMerchantControlsParams{
-  	Writes:      catalog.Value(billing.ProviderWritesFull), // OpenRails may charge, refund and cancel at the PSPs
-  	RebillsHeld: catalog.Value(false),                      // renewals and retries run
-  	Reason:      reason,                                    // recorded in the merchant's configuration history
-  })
-  if err != nil {
-  	return err
-  }
-  _, err = fmt.Fprintf(out, "writes %s, rebills held %t\n", controls.Writes, controls.RebillsHeld)
-  return err
-  ```
+- **Writes.** A merchant is created readonly, its rebills held: OpenRails sends nothing to its providers until writes are turned on. Turn them on once, with `openrails merchant writes full` and `openrails merchant rebills release` against the engine's database, or in the console's merchant controls (`PATCH /v1/merchant/controls`, a person or the in-process host, with a `Reason`), never at every boot: an operator's later readonly brake must hold across restarts. A merchant that existed before this default kept its writes on upgrade ([merchant controls](standalone.md#merchant-controls)).
 - **`Issuer`** binds sign-ins: a request whose credential comes from that
   issuer acts at that merchant (one merchant per issuer per engine). Several
   merchants on one issuer bind through the credential's scope instead
@@ -360,11 +347,7 @@ one merchant, declare your issuer; with several, mint sessions bound to the stor
 
 ## Calling the engine
 
-`Engine.Merchant(id)` returns the merchant's `*Client`; `Engine.DeclaredMerchant(slug)`
-gives a declared merchant's id. The handle acts as the host application at that
-merchant and checks no permission: authorize your own request first. It reads
-the directory on each call, so a merchant provisioned while running is served at
-once and a deleted one is `merchant_unresolved`.
+`Engine.Merchant(id)` returns the merchant's `*Client`; `Engine.DeclaredMerchant(slug)` gives a declared merchant's id. The handle acts as the host application at that merchant and holds every permission there: authorize your own request first. Each operation runs its route's checks (the merchant live, its rules, operation limits, the event store) and then calls OpenRails' service directly, with no JSON and no HTTP; its refusal is the `*billing.StatusError` the route would answer. It reads the directory on each call, so a merchant provisioned while running is served at once and a deleted one is `merchant_unresolved`.
 
 - `Client.ActingFor(invoker)` returns a handle whose calls act for a signed-in
   person: the destructive-action breaker and the provider records name them.
@@ -373,13 +356,12 @@ once and a deleted one is `merchant_unresolved`.
 - `NewGate(client, deps)` admits usage in process over the same handle
   ([the Gate](client.md#limits-and-the-gate)).
 
-`Engine.LocalMerchant(id)` returns a `*LocalClient` for what only the engine in
-your process can do: commit with your own rows. `StartRunningChargeTx` and
-`StopRunningChargeTx` take a `pgx.Tx` from your pool, so a crash leaves both
-your row and the billing change, or neither:
+### Transactions
+
+`Client.WithTx(tx)` returns a handle whose `Charges.Start` and `Charges.Stop` join `tx`, a transaction from your pool on the engine's database, so a crash leaves both your row and the billing change, or neither; every other call on it is refused:
 
 ```go guide:embedded-tx
-local, err := bill.LocalMerchant(merchant)
+shop, err := bill.Merchant(merchant)
 if err != nil {
 	return err
 }
@@ -388,7 +370,11 @@ if err != nil {
 	return err
 }
 defer func() { _ = tx.Rollback(ctx) }()
-if _, err := local.StartRunningChargeTx(ctx, tx, billing.StartRunningChargeParams{
+inTx, err := shop.WithTx(tx) // Charges().Start and Stop join tx; nothing else runs on it
+if err != nil {
+	return err
+}
+if _, err := inTx.Charges().Start(ctx, billing.StartRunningChargeParams{
 	Reference: jobID, CustomerID: customer, Currency: "USD", RatePerHour: 3_600_000,
 }); err != nil {
 	return err
@@ -399,15 +385,13 @@ if _, err := tx.Exec(ctx, `INSERT INTO app.jobs (id, customer_id) VALUES ($1, $2
 return tx.Commit(ctx)
 ```
 
-A fact either method records (a balance crossing, say) is numbered in your
+A fact either operation records (a balance crossing, say) is numbered in your
 transaction, so it holds the merchant's event log until you commit or roll
 back: every other billing transaction of that merchant that records a fact
-waits for it. Call these methods last, commit promptly, and run the
+waits for it. Call these operations last, commit promptly, and run the
 transaction at READ COMMITTED; at REPEATABLE READ or SERIALIZABLE it fails with
 a serialization error once another fact of the merchant commits after its
 snapshot.
-
-`LocalClient.Client()` returns the merchant's ordinary handle.
 
 ### Account inbox
 

@@ -183,7 +183,7 @@ products, err := catalog.ReadFile(path)
 if err != nil {
 	return err
 }
-receipt, err := shop.ApplyCatalog(ctx, products)
+receipt, err := shop.Catalog().Apply(ctx, products)
 if err != nil {
 	return err
 }
@@ -200,14 +200,17 @@ return nil
 puts the products it sells, priced as a buyer sees them, in its own page.
 
 ```go guide:buyer-prices
-listed, err := bill.ListProducts(c, billing.ProductListParams{Archived: new(false), ForSale: new(true), Keys: keys, PageRequest: billing.PageRequest{Limit: len(keys)}})
-if err != nil {
-	c.AbortWithStatus(http.StatusServiceUnavailable)
-	return
+var listed []billing.Product
+for product, err := range bill.Catalog().ListProducts(c, billing.ProductListParams{Archived: new(false), ForSale: new(true), Keys: keys}) {
+	if err != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	listed = append(listed, product)
 }
 // Each product's prices as a buyer sees them, for the page's BuyButtons.
 prices := map[string][]billing.Price{} // by product key
-for _, product := range listed.Items {
+for _, product := range listed {
 	prices[product.Key] = billing.BuyerPrices(product.Prices)
 }
 ```
@@ -239,7 +242,7 @@ customer, err := billing.ParseCustomerID(claims.UserID)
 if err != nil {
 	return nil, err
 }
-check, err := bill.CheckEntitlements(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
+check, err := bill.Access().Check(c, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: entitlements})
 if err != nil {
 	return nil, err
 }
@@ -324,10 +327,10 @@ data. A refused document is not served (the previous one keeps serving) and a
 `consistency.merchant_config.not_served` finding names the event type and error.
 
 **Preview, test and the log** ([client](client.md#customer-messages)):
-`PreviewMessage` (`POST /v1/merchant/messages/preview`) renders a type, or a
-candidate template, over sample data and your profile; `CreateTestMessage`
+`POST /v1/merchant/messages/preview` renders a type, or a
+candidate template, over sample data and your profile; `POST /v1/merchant/messages/test`
 (`POST /v1/merchant/messages/test`) sends that rendering to `alert_email` only,
-ten an hour; `ListCustomerMessages` (`GET /v1/admin/customers/{customer_id}/messages`)
+ten an hour; `GET /v1/admin/customers/{customer_id}/messages`
 is the delivery log, kept two years and with no body. Embedded,
 `Deps.MessageRenderer` renders any message in your code instead
 ([embedded](embedded.md#deps)).

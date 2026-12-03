@@ -182,7 +182,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 `PurgeMerchant` uses the engine's gated purge, `DeleteUnusedMerchant` refuses any
-activity, and the merchant handle's `ClearDestructiveHold` (`ActingFor` the
+activity, and the merchant handle's `POST /v1/merchant/destructive-holds/{id}/clear` (`ActingFor` the
 operator in process) needs a reason and a person other than the hold's opener. Gap:
 `DeleteMerchant`, `RestoreMerchant` and an operator's `RenameMerchant` record no
 actor; the caller audits them.

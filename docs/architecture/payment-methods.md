@@ -17,7 +17,7 @@ agreement, and keeps each card true to its vault.
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable only when `active` (`paymentmethods.Chargeable`). A card's state is its status: nothing else on the row stops a charge.
 - **Card change**: a card is changed in place. `card_changed_at` and `card_change_source` record its last change of number, expiry, brand, holder handle or network token and who reported it; `version` counts every change and advice (`updated`, `brand_changed`, `closed`, `contact_cardholder`, `gone`), and a decision computed on the card compares it.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection on the customer's default card, one per customer) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
-- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` (`ListSharedCards`) lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never a finding: separate accounts are not duplicates.
+- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never a finding: separate accounts are not duplicates.
 - **Lineage**: the ids of the transaction that stored the card (`initial_transaction_id`, `network_transaction_id`), written once and cited by later charges.
 
 ## How it works
@@ -94,10 +94,10 @@ When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new defau
 
 ### Removal
 
-`DeletePaymentMethod` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
+`DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
 operation or an in-flight charge uses the card. The customer's own removal is admitted against the
 destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
-`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`CancelProviderIntents`) or expired before it ran is admitted again and revived. Its type is the card's custodian's (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`, `custodians.Custodian.DeleteOperation`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on `merchant.readonly`; raising the writes runs it once, as the request it was, with no new request.
+`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`POST /v1/merchant/provider-intents/cancel`) or expired before it ran is admitted again and revived. Its type is the card's custodian's (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`, `custodians.Custodian.DeleteOperation`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on `merchant.readonly`; raising the writes runs it once, as the request it was, with no new request.
 
 An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its stuck finding names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 
@@ -112,7 +112,7 @@ Tables owned: `payment_methods`, `mandates`, `custodians`, `psp_customers`,
 
 ## Interfaces
 
-- **Go** (`*Client`): `ListPaymentMethods`, `DeletePaymentMethod`, `SetSubscriptionPaymentMethod`, `ListCustodians`, `SetCustodian`.
+- **HTTP**: `GET /v1/admin/customers/{customer_id}/payment-methods`, `DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}`, `PUT /v1/admin/subscriptions/{id}/payment-method`, `GET /v1/merchant/custodians`, `PUT /v1/merchant/custodians/{key}`.
 - **HTTP**: `/v1/me/payment-methods` (GET, POST), `/v1/me/payment-methods/{id}`
   (PATCH, DELETE), `POST /v1/me/payment-methods/{id}/confirm`,
   `PUT /v1/me/default-payment-method`, `GET /v1/me/agreements`,

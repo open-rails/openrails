@@ -56,10 +56,9 @@ through `host-four`; these are placeholders, not customer or repository names.
 - The root package is the interface: `openrails.New` (in process) returns the `*Engine`
   (workers, routes, every declared merchant), and `engine.Merchant(id)` the `*Client` bound
   to one merchant; over HTTP, `openrails.NewRemote` (a credential per merchant id) and
-  `Remote.Merchant(id)` return the same `*Client`. Flat methods (`Get/List/Create/Update/Delete/Set/Ensure`,
-  or an action verb from the closed list in `internal/apisurface/lint.go`), `ctx` first,
-  request structs, typed IDs (`billing.CustomerID`, `billing.PSPID`, …), typed enums and
-  `catalog.Currency`. A positional `string` is only a host-chosen `key`, `reference`,
+  `Remote.Merchant(id)` return the same `*Client`. Methods use the verbs of the closed
+  list in `internal/apisurface/lint.go`, `ctx` first, request structs, typed IDs
+  (`billing.CustomerID`, `billing.PSPID`, …), typed enums and `catalog.Currency`. A positional `string` is only a host-chosen `key`, `reference`,
   `requestID(s)` or `idempotencyKey`. Types live in `billing`; the catalog document in `catalog`. Everything
   else is `internal/`. `Config` is plain data; anything that reaches outside the process
   is in `Deps`.
@@ -69,11 +68,11 @@ through `host-four`; these are placeholders, not customer or repository names.
   an optional section is a value, on once set. The binary's file decodes one tree into
   `server.Config` (engine keys inline) and its own connection keys; a key neither reads
   refuses boot. No mirror config types or converters.
-- The Go client is the admin API, generated into `client_gen.go` from the route catalog
-  (`Name`, `Doc`, `Args`, `Query`, `Cache`): one `*Client` method per admin, catalog-edit and
-  merchant-config route. `HandWritten` routes and the methods no route has live in
-  `client_handwritten.go`; any other exported method fails generation. Customer
-  self-service (`/v1/me`) is for browsers through `web/billing-ui`.
+- The Go client is hand-written and task-shaped: grouped accessors (`shop.Subscriptions().Cancel`),
+  lists as `iter.Seq2`, not a method per route. Each operation names its route and runs that
+  route's checks and service function in both modes: a direct call in process
+  (`engine.Do`, `routes.HostGate`), HTTP remote. A route with no operation is HTTP-only.
+  Customer self-service (`/v1/me`) is for browsers through `web/billing-ui`.
 - Every route is declared once in the route catalog (`internal/http/routes`, one file
   per resource) with its tier, level (an admin route: read or write) or permission,
   request, responses and error codes. The catalog mounts the route and generates

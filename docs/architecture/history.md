@@ -1,24 +1,24 @@
 # History
 
-Append-only history of what changed, who changed it and how: configuration history (`merchant_config_changes`), every change to the catalog, to a merchant's configuration documents and to its controls. A provider write's record is its `provider_intents` row: what was sent, where, who asked, when it executed and the provider's answer ([payment providers](payment-providers.md#writes-the-provider-write-ledger)). A subscription's history reads those rows beside its own transitions. What each system records is on its page: [catalog](catalog.md), [merchant configuration](merchant-configuration.md), [payment providers](payment-providers.md). Integration guide: [`ListChanges`](../client.md#merchant-configuration-and-psps).
+Append-only history of what changed, who changed it and how: configuration history (`merchant_config_changes`), every change to the catalog, to a merchant's configuration documents and to its controls. A provider write's record is its `provider_intents` row: what was sent, where, who asked, when it executed and the provider's answer ([payment providers](payment-providers.md#writes-the-provider-write-ledger)). A subscription's history reads those rows beside its own transitions. What each system records is on its page: [catalog](catalog.md), [merchant configuration](merchant-configuration.md), [payment providers](payment-providers.md). Integration guide: [`GET /v1/merchant/changes`](../client.md#merchant-configuration-and-psps).
 
 ## Concepts
 
 - **Entry** (`billing.LogEntry`, id `log_`): when (`occurred_at`), the actor (`billing.LogActor`: `staff:<invoker>` as the route gate admitted it, `customer:<invoker>`, or `system`, `file` and `vault` where no person acted), the source (`billing.LogSource`: `api`, `console`, `customer`, `catalog_apply`, `cli`, `reload`, `job`, `webhook`, `provider_read`), the object (`billing.LogObjectType` and its id), the action (`billing.LogAction`), a versioned payload (`history.Version`), and an optional reason, request id and operation id.
 - **Configuration history** (`merchant_config_changes`): products, price keys, meters and limits (`create`, `update`, `archive`, `unarchive`, `delete`, `key_add`, `key_remove`, `key_rename`, `move`), the merchant, messages, PSP and custodian documents, each changed field before and after, and the merchant's controls (`controls`: writes, rebills, destructive arming; `controls.Set`).
-- **Subscription history** (`GetSubscriptionHistory`): a subscription's transitions, billing changes and payment attempts, and one entry per provider write for it (`provider_operation`), at its creation, as it stands now: its kind, status, executed time and last failure, with who asked.
+- **Subscription history** (`GET /v1/admin/subscriptions/{id}/history`): a subscription's transitions, billing changes and payment attempts, and one entry per provider write for it (`provider_operation`), at its creation, as it stands now: its kind, status, executed time and last failure, with who asked.
 
 ## How it works
 
 **Writing.** `history.Record` writes entries in the caller's transaction, so an entry commits and rolls back with the change it records; the catalog's commit (`catalogHistory`) and configuration writes (`RecordConfigWrite`) use it. Every entry names its actor and source. A credential never enters the history: its field reads `"changed"` (`history.Changed`).
 
-A price change that moves its key adds `move: {price_id, archived}` to its fields payload. A movement with no other price change has a standalone `move` entry with `version`, `revision`, `price_id` and `archived`. `ListPriceHistory` reads both payloads.
+A price change that moves its key adds `move: {price_id, archived}` to its fields payload. A movement with no other price change has a standalone `move` entry with `version`, `revision`, `price_id` and `archived`. `GET /v1/catalog/prices/{id}/history` reads both payloads.
 
-**Reading.** `ListChanges` (`GET /v1/merchant/changes`, `history.List`) pages one merchant's configuration history newest first, by object and time (`billing.LogListParams`). `ListPriceHistory` (`GET /v1/catalog/prices/{id}/history`) reads a price key's moves (`billing.PriceKeyMovement`). `GetSubscriptionHistory` (`GET /v1/admin/subscriptions/{id}/history`) merges a subscription's transitions, payment attempts, billing changes and provider writes; its `terms` changes are kept permanently, beyond the 761 days its coverage states. `openrails intents --merchant M --status all --format json` lists the provider writes with who asked, when each executed and the provider's answer.
+**Reading.** `GET /v1/merchant/changes` (`history.List`) pages one merchant's configuration history newest first, by object and time (`billing.LogListParams`). `GET /v1/catalog/prices/{id}/history` reads a price key's moves (`billing.PriceKeyMovement`). `GET /v1/admin/subscriptions/{id}/history` merges a subscription's transitions, payment attempts, billing changes and provider writes; its `terms` changes are kept permanently, beyond the 761 days its coverage states. `openrails intents --merchant M --status all --format json` lists the provider writes with who asked, when each executed and the provider's answer.
 
 ## Interfaces
 
-- Go: `Client.ListChanges`, `ListPriceHistory`, `GetSubscriptionHistory`; `billing.LogEntry`, `LogListParams`, `LogActor`, `LogSource`, `LogObjectType`, `LogAction`.
+- HTTP: `GET /v1/merchant/changes`, `GET /v1/catalog/prices/{id}/history`, `GET /v1/admin/subscriptions/{id}/history`; Go types `billing.LogEntry`, `LogListParams`, `LogActor`, `LogSource`, `LogObjectType`, `LogAction`.
 - HTTP: `GET /v1/merchant/changes` (`merchant:config:read`), `GET /v1/catalog/prices/{id}/history` (`merchant:catalog:read`), `GET /v1/admin/subscriptions/{id}/history` (`merchant:customer:read`).
 - CLI: `openrails intents`.
 

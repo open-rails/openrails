@@ -126,7 +126,7 @@ money at a rail, so it is never refundable through OpenRails.
 
 ## Interfaces
 
-- Go: `Client.RefundPayment` (`billing.RefundPaymentParams`), `Client.GetPayment`, `Client.ListPayments`, `Client.ListDisputes`, `Client.GetDispute`, `Client.ListDisputePrograms`, `Client.RecordExternalPayment` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
+- Go: `Payments.Refund` (`billing.RefundPaymentParams`), `Payments.Get`; HTTP: `GET /v1/admin/payments`, `GET /v1/admin/disputes`, `GET /v1/admin/disputes/{id}`, `GET /v1/metrics/dispute-programs`, `POST /v1/admin/payments` (`billing.RecordExternalPaymentParams`). `billing.PaymentKind` is `charge`, `refund`, `chargeback` or `dispute_reversal`; a charge with reversals reads `refunded` or `partially_refunded` by their net, so a won dispute gives back what its chargeback took. Sentinels: `billing.ErrRefundUnsupported`, `billing.ErrRefundRailUnavailable`.
 - HTTP: `POST /v1/admin/payments/{id}/refunds` and `POST /v1/admin/payments`
   (`merchant:customer:manage`); `GET /v1/admin/payments` and
   `GET /v1/admin/payments/{id}`, `GET /v1/admin/disputes` and
@@ -205,7 +205,7 @@ Refund and external-payment routes need `merchant:customer:manage`, reads
 Checks:
 - OR-J20-S04: another merchant's refund of the payment is `ErrNotFound` and moves
   nothing.
-- `RefundPayment` is `Level: LevelUpdate` in `internal/http/routes/payments.go`.
+- `Payments.Refund` is `Level: LevelUpdate` in `internal/http/routes/payments.go`.
 - OR-J21-S03: a receipt cannot be relinked to another customer or merchant.
 
 ### 5. Contracts match the code
@@ -245,7 +245,7 @@ minute).
 Checks:
 - No customer route reaches `PaymentService.ReserveRefund` or
   `service.Service.RecordPayment`.
-- `RecordExternalPayment` refuses a `transaction_id` containing card data
+- `POST /v1/admin/payments` refuses a `transaction_id` containing card data
   (`cardguard.ContainsPAN`).
 
 ### 9. Destructive-action safeguards

@@ -20,7 +20,7 @@ OpenRails is a billing engine, not an accounting system. Money's record is `paym
 
 ## Interfaces
 
-- Go: `Client.GetBalance` (`billing.Balance`) and `Client.ListBalanceTransactions` (`billing.BalanceTransaction`; a usage deduction carries `Usage`) read balances; `Client.ListCreditGrants` and `Client.GetCreditGrant` read lots; `Client.GetRevenueReport` (`billing.RevenueReport`) reads a month's figures.
+- Go: `Customers.Get` (`billing.Balance` per currency); HTTP: `GET /v1/admin/customers/{customer_id}/balance` and `GET /v1/admin/customers/{customer_id}/balance/transactions` (`billing.BalanceTransaction`; a usage deduction carries `Usage`) read balances; `GET /v1/admin/credit-grants` and `GET /v1/admin/credit-grants/{id}` read lots; `GET /v1/metrics/revenue-report` (`billing.RevenueReport`) reads a month's figures.
 - HTTP: `GET /v1/admin/customers/{customer_id}/balance` and `GET /v1/admin/customers/{customer_id}/balance/transactions` (`merchant:customer:read`); the customer's `GET /v1/me` and `GET /v1/me/balance/transactions`; `GET /v1/metrics/revenue-report` (`merchant:metrics:read`).
 - Metrics: `recognized_revenue`, `scheduled_revenue`, `balance`, `credits_sold`, `cash` ([reporting](reporting.md#measures)).
 - Jobs: the `openrails.credit_expiry` scan of `openrails.billing_pass` ([River jobs](../river-jobs.md)).

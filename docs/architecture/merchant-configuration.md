@@ -105,12 +105,12 @@ Every change to a merchant, messages, PSP or custodian document is appended to `
 
 ### PSPs, custodians and card vaults
 
-- `CreatePSP` probes credentials with the provider before storing anything
+- `POST /v1/merchant/psps` probes credentials with the provider before storing anything
   (`probePaymentProviderCredentials`, bounded by `providerCredentialProbeTimeout`).
-  `UpdatePSP` changes settings, rotates or archives against `expected_revision`;
+  `PATCH /v1/merchant/psps/{id}` changes settings, rotates or archives against `expected_revision`;
   archiving a rail's last active PSP is `409 psp_last_active` unless `allow_last`.
 - A card PSP's `custodian` is where it stores the cards it takes: its own vault (absent), a declared custodian of its environment, or `platform`, the deployment's hosted vault (`PlatformCustodyRefusal`: none for the posture or an identity naming another tenant is `platform_vault_unavailable`, live and test PSPs in it `platform_vault_mixed_class`). `billing.PSP.CardStorageOptions` lists what each PSP may name. Custody: [payment methods](payment-methods.md).
-- A PSP's `takes_new_payments` (absent: on) decides whether routing sends new checkouts to it; off, its subscriptions still renew, and refunds and webhooks still work. `CreatePSP` writes it off, so a PSP added at runtime takes nothing until `UpdatePSP` turns it on.
+- A PSP's `takes_new_payments` (absent: on) decides whether routing sends new checkouts to it; off, its subscriptions still renew, and refunds and webhooks still work. `POST /v1/merchant/psps` writes it off, so a PSP added at runtime takes nothing until `PATCH /v1/merchant/psps/{id}` turns it on.
 
 ### Webhook routing
 
@@ -145,7 +145,7 @@ answers `503`, so the provider retries.
 
 ## Interfaces
 
-- Go: `Client.GetMerchantConfiguration`, `UpdateMerchantConfiguration`, the alert webhook, PSP and custodian methods, `ExportBillingArchive`, `ImportBillingArchive`; `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
+- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the alert webhook, PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
 - HTTP (`RouteGroups.MerchantConfig`): `/v1/merchant/configuration`,
   `/v1/merchant/alert-webhooks`, `/v1/merchant/psps`, `/v1/merchant/custodians`,
   `/v1/merchant/billing-archive`. No route creates or deletes a merchant.
@@ -207,8 +207,8 @@ Checks:
 
 ### 5. Contracts match the code
 The client methods are in `api/go.txt`. Declarations and documents parse strictly.
-Import reads only `archivewire.Version`. The CLI calls the same `ExportBillingArchive`
-and `ImportBillingArchive` in process and over HTTP.
+Import reads only `archivewire.Version`. The CLI calls the same `GET /v1/merchant/billing-archive`
+and `POST /v1/merchant/billing-archive` in process and over HTTP.
 
 Checks:
 - `go run ./scripts/contracts` covers these methods and routes.

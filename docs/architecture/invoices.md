@@ -12,7 +12,7 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 ## How it works
 
-**Issue.** `CreateInvoice` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Card collection begins when the customer pays it. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
+**Issue.** `Invoices.Create` quotes requested lines and freezes the total under the customer lock. Repeating its creation key returns the same bill. Card collection begins when the customer pays it. An invoice in a merchant's own unit can draw from the customer's balance as it is issued.
 
 **Collect.** The customer pays the bill in person on the merchant's site or through an invoice pay link. The payment carries the amount the customer saw and its own idempotency key. After a lost response the application can read the attempt by that key. A challenge asks the customer to authenticate or use a provider's page or wallet before confirming. OpenRails uses provider evidence to finish the attempt. An open bill holds nothing: its payment's start and its settlement follow the [ownership](checkout.md#ownership) rules, and money that lands after the customer owns every line closes the bill `void` holding it for refund.
 
@@ -33,7 +33,7 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 | Staff | `GET /v1/admin/invoices`, `GET /v1/admin/invoices/{id}`, `POST /v1/admin/payments` |
 | Wallet | `GET/POST /v1/invoices/{id}/solana-pay` |
 
-- Go methods include `PreviewInvoice`, `CreateInvoice`, `VoidInvoice`, `GetInvoiceCollection`, `ListInvoices`, `GetInvoice` and `RecordExternalPayment`.
+- Go: `Invoices.Create`, `Invoices.Get`; HTTP also `POST /v1/app/invoices/preview`, `POST /v1/app/invoices/{id}/void`, `GET /v1/app/invoices/{id}/collection`, `GET /v1/admin/invoices` and `POST /v1/admin/payments`.
 - See the [integration guide](../client.md#invoices-and-checkout) and [provider intents](../standalone.md#provider-intents).
 
 ## Guarantees
@@ -136,10 +136,10 @@ Checks:
 - `payURLPayment` checks the hosted link's decline limit before payment.
 
 ### 9. Destructive-action safeguards
-`VoidInvoice` closes an issued bill without moving money. `RecordExternalPayment` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
+`POST /v1/app/invoices/{id}/void` closes an issued bill without moving money. `POST /v1/admin/payments` records money received elsewhere, is limited per staff member and uses `transaction_id` for retries. [Dunning](dunning.md) covers usage waivers and write-offs.
 
 Checks:
-- The `RecordExternalPayment` route declares `Limit: middleware.AdminOperationOffChannel`.
+- The `POST /v1/admin/payments` route declares `Limit: middleware.AdminOperationOffChannel`.
 - `RecordRemittance` replays a repeated `transaction_id` and refuses changed terms.
 
 ## Tests

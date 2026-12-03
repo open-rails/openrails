@@ -83,7 +83,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 
 ## Interfaces
 
-- Go: one `Client` method per staff route below (`ListSubscriptions`, `ChangeSubscription`, …).
+- Go: `Subscriptions.List`, `Subscriptions.Get`, `Subscriptions.Cancel`; every other staff route below is HTTP-only (`POST /v1/admin/subscriptions/{id}/change`, …).
 - `/v1/admin/subscriptions`: `GET`, `GET /{id}`, `GET /{id}/history`,
   `GET /{id}/change/options`, `PUT /{id}/payment-method`, `POST` on
   `/{id}/cancel`, `/{id}/resume`, `/{id}/change`, `/{id}/change/preview`.
@@ -143,7 +143,7 @@ are CHECK constraints.
 
 Checks:
 - `go run ./scripts/contracts` shows no removed or changed line here.
-- Each staff route has one generated `Client` method (`client_gen.go`); `/v1/me` routes have none.
+- `Subscriptions.List`, `Get` and `Cancel` are the Go operations; the other staff routes and the `/v1/me` routes are HTTP-only.
 
 ### 6. Data lifecycle
 
