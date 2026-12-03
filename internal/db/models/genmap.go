@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -42,15 +41,6 @@ func PointerToJSONB[T any](value *T) ([]byte, error) {
 		return nil, nil
 	}
 	return json.Marshal(value)
-}
-
-// UpdateTimestamp keeps a zero UpdatedAt from clobbering the column with
-// 0001-01-01 on full-row updates.
-func UpdateTimestamp(t time.Time) time.Time {
-	if t.IsZero() {
-		return time.Now()
-	}
-	return t
 }
 
 func DerefStr(s *string) string {

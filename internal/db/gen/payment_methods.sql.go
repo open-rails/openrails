@@ -320,68 +320,6 @@ func (q *Queries) GetPSPVault(ctx context.Context, arg GetPSPVaultParams) (Billi
 	return i, err
 }
 
-const getPaymentMethodByCustodianRef = `-- name: GetPaymentMethodByCustodianRef :one
-SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
-WHERE pm.merchant_id = $1::uuid
-  AND pm.customer_id = $2::uuid
-  AND pm.psp_id IS NULL
-  AND pm.custodian_id = $3::uuid
-  AND pm.rail_method_ref = $4::text
-ORDER BY pm.created_at, pm.id
-LIMIT 1
-`
-
-type GetPaymentMethodByCustodianRefParams struct {
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	CustodianID   uuid.UUID
-	RailMethodRef string
-}
-
-// A customer's card in a neutral vault by its token there.
-func (q *Queries) GetPaymentMethodByCustodianRef(ctx context.Context, arg GetPaymentMethodByCustodianRefParams) (BillingPaymentMethod, error) {
-	row := q.db.QueryRow(ctx, getPaymentMethodByCustodianRef,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.CustodianID,
-		arg.RailMethodRef,
-	)
-	var i BillingPaymentMethod
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.Rail,
-		&i.PspID,
-		&i.Custodian,
-		&i.CustodianID,
-		&i.RailCustomerRef,
-		&i.RailMethodRef,
-		&i.CardBrand,
-		&i.CardLast4,
-		&i.CardExpMonth,
-		&i.CardExpYear,
-		&i.BillingDetails,
-		&i.Fingerprint,
-		&i.NetworkTokenID,
-		&i.NetworkTokenStatus,
-		&i.NetworkTokenPar,
-		&i.ChargeVia,
-		&i.AccountUpdaterCheckedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Status,
-		&i.ReplacedByID,
-		&i.ContactCardholderAt,
-		&i.SetupRef,
-		&i.Capture,
-		&i.CardChangedAt,
-		&i.CardChangeSource,
-		&i.Version,
-	)
-	return i, err
-}
-
 const getPaymentMethodByFingerprint = `-- name: GetPaymentMethodByFingerprint :one
 SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1
@@ -1419,57 +1357,6 @@ func (q *Queries) SetPaymentMethodCard(ctx context.Context, arg SetPaymentMethod
 		arg.UpdatedAt,
 		arg.MerchantID,
 		arg.ID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const updatePaymentMethod = `-- name: UpdatePaymentMethod :execrows
-UPDATE billing.payment_methods SET
-    customer_id = $2,
-    rail = $3,
-    rail_customer_ref = NULLIF($4::text, ''),
-    rail_method_ref = NULLIF($5::text, ''),
-    card_brand = $6::text,
-    card_last4 = $7::text,
-    card_exp_month = $8::smallint,
-    card_exp_year = $9::smallint,
-    billing_details = $10::jsonb,
-    updated_at = $11
-WHERE payment_methods.merchant_id = $12::uuid AND id = $1
-`
-
-type UpdatePaymentMethodParams struct {
-	ID              uuid.UUID
-	CustomerID      uuid.UUID
-	Rail            string
-	RailCustomerRef string
-	RailMethodRef   string
-	CardBrand       *string
-	CardLast4       *string
-	CardExpMonth    *int16
-	CardExpYear     *int16
-	BillingDetails  []byte
-	UpdatedAt       time.Time
-	MerchantID      uuid.UUID
-}
-
-func (q *Queries) UpdatePaymentMethod(ctx context.Context, arg UpdatePaymentMethodParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updatePaymentMethod,
-		arg.ID,
-		arg.CustomerID,
-		arg.Rail,
-		arg.RailCustomerRef,
-		arg.RailMethodRef,
-		arg.CardBrand,
-		arg.CardLast4,
-		arg.CardExpMonth,
-		arg.CardExpYear,
-		arg.BillingDetails,
-		arg.UpdatedAt,
-		arg.MerchantID,
 	)
 	if err != nil {
 		return 0, err

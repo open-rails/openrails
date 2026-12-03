@@ -252,22 +252,6 @@ func (r *PaymentMethodRepo) GetByID(ctx context.Context, id uuid.UUID) (*models.
 	return pm, nil
 }
 
-func (r *PaymentMethodRepo) GetByUserID(ctx context.Context, userID string) ([]*models.PaymentMethod, error) {
-	tid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	tsid, err := db.ResolveCustomerID(userID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := r.db.Gen(ctx).ListPaymentMethodsByCustomer(ctx, gen.ListPaymentMethodsByCustomerParams{MerchantID: tid.UUID(), CustomerID: tsid})
-	if err != nil {
-		return nil, err
-	}
-	return models.PaymentMethodsFromGen(rows)
-}
-
 // ListPage is one page of a customer's methods, newest first.
 func (r *PaymentMethodRepo) ListPage(ctx context.Context, customerID uuid.UUID, page billing.PageRequest) (billing.ListPage[*models.PaymentMethod], error) {
 	if customerID == uuid.Nil {
@@ -319,14 +303,6 @@ func (r *PaymentMethodRepo) ListByIDs(ctx context.Context, customerID uuid.UUID,
 	return methods, r.attachPaymentMethodSubscriptions(ctx, methods)
 }
 
-func (r *PaymentMethodRepo) GetByPSPMethodRef(ctx context.Context, rail, methodRef string) (*models.PaymentMethod, error) {
-	pspID, err := db.RequirePSPID(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return r.GetByRailMethodRefForPSP(ctx, rail, pspID, methodRef)
-}
-
 func (r *PaymentMethodRepo) GetByRailMethodRefForPSP(ctx context.Context, rail string, pspID uuid.UUID, methodRef string) (*models.PaymentMethod, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -347,56 +323,6 @@ func (r *PaymentMethodRepo) GetByRailMethodRefForPSP(ctx context.Context, rail s
 		return nil, err
 	}
 	return models.PaymentMethodFromGen(row)
-}
-
-// GetByCustodianRef finds a customer's custodian-held card by its custodian
-// token.
-func (r *PaymentMethodRepo) GetByCustodianRef(ctx context.Context, custodianID, customerID uuid.UUID, methodRef string) (*models.PaymentMethod, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	row, err := r.db.Gen(ctx).GetPaymentMethodByCustodianRef(ctx, gen.GetPaymentMethodByCustodianRefParams{MerchantID: mid.UUID(), CustomerID: customerID, CustodianID: custodianID, RailMethodRef: methodRef})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrPaymentMethodNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return models.PaymentMethodFromGen(row)
-}
-
-func (r *PaymentMethodRepo) Update(ctx context.Context, method *models.PaymentMethod) error {
-	queryMerchant, queryScopeErr := merchant.Require(ctx)
-	if queryScopeErr != nil {
-		return queryScopeErr
-	}
-
-	details, err := models.BillingDetailsColumn(method.BillingDetails)
-	if err != nil {
-		return err
-	}
-	brand, last4, month, year := method.Card.Columns()
-	rows, err := r.db.Gen(ctx).UpdatePaymentMethod(ctx, gen.UpdatePaymentMethodParams{MerchantID: queryMerchant.UUID(),
-		ID:              method.ID,
-		CustomerID:      method.CustomerID,
-		Rail:            string(method.Rail),
-		RailCustomerRef: method.RailCustomerRef,
-		RailMethodRef:   method.RailMethodRef,
-		CardBrand:       brand,
-		CardLast4:       last4,
-		CardExpMonth:    month,
-		CardExpYear:     year,
-		BillingDetails:  details,
-		UpdatedAt:       models.UpdateTimestamp(method.UpdatedAt),
-	})
-	if err != nil {
-		return err
-	}
-	if rows < 1 {
-		return ErrPaymentMethodNotFound
-	}
-	return nil
 }
 
 // ValidatePaymentMethodOperation reads payment method id, refusing it unless
@@ -443,10 +369,6 @@ func (r *PaymentMethodRepo) ExistsForUser(ctx context.Context, id uuid.UUID, use
 		return false, err
 	}
 	return count > 0, nil
-}
-
-func (r *PaymentMethodRepo) WithTx(txdb *db.DB) *PaymentMethodRepo {
-	return NewPaymentMethodRepo(txdb)
 }
 
 // LatestCharges returns the last-charge health of each method, keyed by id,

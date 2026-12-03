@@ -117,19 +117,6 @@ func resolveCustomer(customer *billing.CustomerID, invokerID string) (billing.Cu
 	return resolved, nil
 }
 
-func (s *MoneyService) GetBalance(ctx context.Context, invokerID, currency string) (*models.MoneyBalance, error) {
-	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("money service not initialized")
-	}
-	// Reads are scoped by merchant + customer; without an explicit customer the
-	// invoker's own UUID is the customer.
-	customer, err := resolveCustomer(nil, invokerID)
-	if err != nil {
-		return nil, err
-	}
-	return s.GetBalanceForCustomer(ctx, customer, currency)
-}
-
 // GetBalanceForCustomer reads a balance scoped explicitly by customer, e.g. a team
 // customer rather than the invoker's own. No invoker is needed.
 func (s *MoneyService) GetBalanceForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyBalance, error) {
