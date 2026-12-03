@@ -199,7 +199,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | `operator_findings` |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 14 | `consumptions`, `customers`, `disputes`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 16 | `checkout_session_lines`, `checkout_sessions`, `consumptions`, `customers`, `disputes`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |

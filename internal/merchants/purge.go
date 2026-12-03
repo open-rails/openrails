@@ -43,6 +43,7 @@ var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"provider_intents",
 	"product_access", "consumptions", "disputes", "payments", "subscriptions",
+	"checkout_session_lines", "checkout_sessions",
 	// money_accounts: its settings and earned tier; the balance stays.
 	"money_accounts", "payment_methods", "psp_customers",
 	// The kept copy of the merchant's customers' contacts.
@@ -75,6 +76,10 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
 		return q.CountMerchantRowsSubscriptions(ctx, id)
+	case "checkout_session_lines":
+		return q.CountMerchantRowsCheckoutSessionLines(ctx, id)
+	case "checkout_sessions":
+		return q.CountMerchantRowsCheckoutSessions(ctx, id)
 	case "product_access":
 		return q.CountMerchantRowsProductAccess(ctx, id)
 	case "payments":
@@ -103,7 +108,7 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 }
 
 // purgeMerchantRows dispatches to the table's generated purge query.
-func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID) error {
+func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uuid.UUID, expected int) error {
 	switch table {
 	case "eventlog_events":
 		if err := q.LockEventLogStream(ctx, id); err != nil {
@@ -115,12 +120,28 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	case "usage_deliveries":
 		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
-		if err := q.ClearAbandonedCheckoutPaymentMethods(ctx, id); err != nil {
-			return err
-		}
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
 		return q.PurgeMerchantRowsSubscriptions(ctx, id)
+	case "checkout_session_lines":
+		if err := q.LockMerchantCheckoutSessionsForPurge(ctx, id); err != nil {
+			return err
+		}
+		deleted, err := q.PurgeMerchantRowsCheckoutSessionLines(ctx, id)
+		if err != nil {
+			return err
+		}
+		return checkCheckoutPurgeCount(deleted, expected)
+	case "checkout_sessions":
+		deleted, err := q.PurgeMerchantRowsCheckoutSessions(ctx, id)
+		if err != nil {
+			return err
+		}
+		scrubbed, err := q.ScrubMerchantCheckoutSessions(ctx, id)
+		if err != nil {
+			return err
+		}
+		return checkCheckoutPurgeCount(deleted+scrubbed, expected)
 	case "product_access":
 		return q.PurgeMerchantRowsProductAccess(ctx, id)
 	case "payments":
@@ -148,6 +169,13 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	}
 }
 
+func checkCheckoutPurgeCount(affected int64, expected int) error {
+	if affected != int64(expected) {
+		return fmt.Errorf("checkout inventory changed from %d rows to %d; take a fresh purge inventory", expected, affected)
+	}
+	return nil
+}
+
 // notCaptured builds the honest list. Some entries are quantified from the
 // inventory itself so the sentence names a number the operator can check.
 func notCaptured(counts map[string]int, secrets int) []string {
@@ -168,6 +196,11 @@ func notCaptured(counts map[string]int, secrets int) []string {
 				"instruments themselves stay at the PSP and are NOT revoked — after this you no longer "+
 				"know which vault tokens exist to be revoked. Only the end user deletes their own "+
 				"instrument; a purge must not be used as a way to.", n))
+	}
+	if n := counts["checkout_sessions"]; n > 0 {
+		out = append(out, fmt.Sprintf(
+			"CHECKOUTS (%d sessions, %d lines to delete). The purge deletes unreferenced sessions and their lines, "+
+				"and clears personal checkout data from sessions kept with invoice history.", n, counts["checkout_session_lines"]))
 	}
 	if n := counts["provider_intents"]; n > 0 {
 		out = append(out, fmt.Sprintf(
@@ -247,9 +280,8 @@ func (s *Service) TakePurgeInventory(ctx context.Context, id billing.MerchantID)
 	return inv, nil
 }
 
-// countMerchantOwnedRows returns per-table counts and the total. Counts are
-// deliberately unfiltered by deleted_at: a purge hard-deletes soft-deleted rows
-// too, so they are part of the blast radius.
+// countMerchantOwnedRows counts the rows each table's purge operation changes.
+// Tables that are hard-deleted include their soft-deleted rows.
 func (s *Service) countMerchantOwnedRows(ctx context.Context, id billing.MerchantID, tables []string) (map[string]int, int, error) {
 	counts := make(map[string]int, len(tables))
 	total := 0
@@ -288,7 +320,7 @@ type ErrPurgeNotConfirmed struct {
 
 func (e *ErrPurgeNotConfirmed) Error() string {
 	return fmt.Sprintf(
-		"refusing to purge merchant %s: this destroys %d rows across every merchant-owned table and is NOT reversible — "+
+		"refusing to purge merchant %s: this deletes or scrubs %d rows and is NOT reversible — "+
 			"the purge inventory is not a backup, and only Postgres PITR can bring the merchant back. "+
 			"To proceed, take a fresh inventory and pass its ID, ConfirmPhrase=%q and ExpectRows=%d",
 		e.Slug, e.TotalRows, e.Want, e.TotalRows)
@@ -467,7 +499,7 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		}
 
 		for _, tbl := range tables {
-			if err := purgeMerchantRows(ctx, txq, tbl, id.UUID()); err != nil {
+			if err := purgeMerchantRows(ctx, txq, tbl, id.UUID(), counts[tbl]); err != nil {
 				return fmt.Errorf("merchants: purge %s: %w", tbl, err)
 			}
 		}
