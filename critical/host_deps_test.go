@@ -24,10 +24,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,6 +86,71 @@ func TestHostDeps(t *testing.T) {
 			_ = response.Body.Close()
 			return response.StatusCode == http.StatusOK
 		}, 90*time.Second, 200*time.Millisecond, "run-server --no-workers is ready: %s", log)
+	})
+	t.Run("OR-J04-S126/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs", func(t *testing.T) {
+		w := newWorld(t)
+		dsn, err := url.Parse(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+		require.True(t, err == nil && dsn.Host != "", "the PostgreSQL fixture uses a URL")
+		target := dsn.Host
+		proxy := newStorageLink(t, target)
+		address := proxy.listener.Addr().String()
+		dsn.Host = address
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		serverURL, log, _ := runServer(t, w, keys, map[string]any{
+			"database":   map[string]string{"url": dsn.String(), "schema": w.schema},
+			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + w.schema},
+		})
+		client := &http.Client{Timeout: 5 * time.Second}
+		status := func(path string) int {
+			response, err := client.Get(serverURL + path)
+			if err != nil {
+				return 0
+			}
+			_ = response.Body.Close()
+			return response.StatusCode
+		}
+		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 90*time.Second, 200*time.Millisecond, "the server is ready: %s", log)
+
+		proxy.cut()
+		eventually(t, func() bool { return status("/health/ready") == http.StatusServiceUnavailable }, 15*time.Second, 200*time.Millisecond, "losing PostgreSQL fails readiness: %s", log)
+		require.Equal(t, http.StatusOK, status("/health/live"), "the process stays live")
+		// River polls each queue about once a second.
+		time.Sleep(4 * time.Second)
+		outage := log.String()
+		require.LessOrEqual(t, strings.Count(outage, "producer: Error fetching jobs"), 1, "the same outage is reported once across queues: %s", outage)
+		require.Equal(t, 1, strings.Count(outage, "PostgreSQL unavailable. River will retry"), outage)
+
+		newStorageLink(t, target, address)
+		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 45*time.Second, 200*time.Millisecond, "the server is ready again once PostgreSQL returns: %s", log)
+	})
+	t.Run("OR-J04-S127/while-redis-is-down-a-report-is-cached-in-the-process", func(t *testing.T) {
+		options, err := redis.ParseURL(os.Getenv("OPENRAILS_CRITICAL_REDIS_URL"))
+		require.NoError(t, err, "OPENRAILS_CRITICAL_REDIS_URL must name a disposable Redis")
+		link := newStorageLink(t, options.Addr)
+		options.Addr = link.listener.Addr().String()
+		a, _, sub := purchasedMembershipWith(t, 720, func(w *world) {
+			client := redis.NewClient(options)
+			t.Cleanup(func() { _ = client.Close() })
+			w.deps.Redis = client
+		})
+		abuse := embedded.Graph(a.engine).Runtime.AbuseState
+		eventually(t, func() bool { return abuse.RedisErr() == nil }, 30*time.Second, 50*time.Millisecond, "the engine reaches Redis")
+		link.cut()
+		eventually(t, func() bool { return abuse.RedisErr() != nil }, 30*time.Second, 200*time.Millisecond, "the engine notices Redis is gone")
+
+		ahead := &billing.MetricsRange{From: a.clock.Now().Format(time.RFC3339), To: sub.CurrentPeriodEndsAt.Add(time.Second).Format(time.RFC3339)}
+		scheduled := func() map[string]int64 {
+			return split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, By: []string{"movement"}, Range: ahead,
+				Filters: map[string][]string{"currency": {"USD"}}}), "movement", "scheduled_mrr")
+		}
+		require.Empty(t, scheduled())
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, scheduled(), "the read is served from this process's cache while Redis is down")
+		a.clock.Advance(metrics.CacheTTL)
+		require.Contains(t, scheduled(), "churn", "the cached read expires; the cancel schedules the churn")
 	})
 	t.Run("OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
 		w := newWorld(t)

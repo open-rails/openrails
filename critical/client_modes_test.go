@@ -222,7 +222,15 @@ func TestClientModes(t *testing.T) {
 			return md.c.Catalog().PreviewMigration(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.monthly, ToPriceID: m.yearly})
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.legacy[md.name], ToPriceID: m.yearly})
+			migration, err := md.c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.legacy[md.name], ToPriceID: m.yearly})
+			if migration != nil {
+				// Each mode migrates its own legacy price, which its warning
+				// names: the file archives it.
+				for i, warning := range migration.Warnings {
+					migration.Warnings[i] = strings.ReplaceAll(warning, "legacy-"+md.name, "legacy-*")
+				}
+			}
+			return migration, err
 		})
 
 		// Access. Alice holds the plan, so each comp queues after her paid month.

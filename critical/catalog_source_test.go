@@ -480,4 +480,42 @@ products:
 		require.Empty(t, again.EntitlementChanges)
 		require.Equal(t, after.Revision, productByKey(t, a.alphaRemote, "pass").Revision)
 	})
+	t.Run("OR-J05-S33/a-file-that-moves-a-meters-price-to-another-key-applies", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		ctx := t.Context()
+		catalogFrom(t, a.alpha, billing.CatalogSourceFile)
+		file := func(prices string) *catalog.Application {
+			return catalogFile(t, "schema_version: 1\nmeters:\n  calls: {event_type: call, aggregation: count}\nproducts:\n  api:\n    display_name: API\n    prices:\n"+prices)
+		}
+		metered := func(key, amount string, archived bool) string {
+			return "      " + key + ": {kind: metered, currency: USD, archived: " + fmt.Sprint(archived) + ", metered: {meter: calls, pricing: {model: per_unit, per_unit: {unit_amount: '" + amount + "'}}}}\n"
+		}
+		active := func() string {
+			t.Helper()
+			meter, err := invoke[*billing.Meter](ctx, a.alphaRemote, "GetMeter", "calls")
+			require.NoError(t, err)
+			require.NotNil(t, meter.PriceID)
+			price, err := invoke[*billing.Price](ctx, a.alphaRemote, "GetPrice", *meter.PriceID)
+			require.NoError(t, err)
+			return price.Key
+		}
+		_, err := a.alphaRemote.Catalog().Apply(ctx, file(metered("standard", "1", false)))
+		require.NoError(t, err)
+		require.Equal(t, "standard", active())
+
+		// A meter has one active price. The next file drops standard for
+		// discounted, which sorts first: standard leaves sale before discounted
+		// takes the meter.
+		moved, err := a.alphaRemote.Catalog().Apply(ctx, file(metered("discounted", "2", false)))
+		require.NoError(t, err)
+		require.Empty(t, moved.Failed)
+		require.Equal(t, "discounted", active())
+		require.True(t, priceByKey(t, a.alphaRemote, "api", "standard").Archived)
+
+		// And back, declaring discounted archived beside standard live again.
+		back, err := a.alphaRemote.Catalog().Apply(ctx, file(metered("discounted", "2", true)+metered("standard", "1", false)))
+		require.NoError(t, err)
+		require.Empty(t, back.Failed)
+		require.Equal(t, "standard", active())
+	})
 }

@@ -25,12 +25,13 @@ const memoryEntries = 1024
 
 // resultCache holds the results of plans reading the MRR facts or the live
 // revenue schedules (cached), by merchant
-// and plan, in Redis when configured and in process memory otherwise. Each
+// and plan, in Redis while it answers and in process memory otherwise. Each
 // key computes once at a time: in this process, and across processes while
 // one holds its Redis lock.
 type resultCache struct {
-	rdb redis.UniversalClient
-	now func() time.Time
+	rdb     redis.UniversalClient
+	redisUp func() bool
+	now     func() time.Time
 
 	mu      sync.Mutex
 	memory  map[string]cachedResult
@@ -48,10 +49,11 @@ type flight struct {
 	err  error
 }
 
-// Cache caches the results of the plans cached reports for CacheTTL, in rdb
-// when set; now is the clock the TTL runs on.
-func (s *Service) Cache(rdb redis.UniversalClient, now func() time.Time) {
-	s.cache = &resultCache{rdb: rdb, now: now, memory: map[string]cachedResult{}, pending: map[string]*flight{}}
+// Cache keeps the cached reports for CacheTTL on now's clock: in rdb while
+// redisUp, the runtime's last word on Redis, says it answers; in process
+// memory otherwise.
+func (s *Service) Cache(rdb redis.UniversalClient, now func() time.Time, redisUp func() bool) {
+	s.cache = &resultCache{rdb: rdb, redisUp: redisUp, now: now, memory: map[string]cachedResult{}, pending: map[string]*flight{}}
 }
 
 // cached reports a plan any of whose measures reads the MRR facts, the
@@ -105,15 +107,22 @@ func (c *resultCache) fresh(e cachedResult) bool {
 	return age >= 0 && age < CacheTTL
 }
 
+func (c *resultCache) redisAvailable() bool {
+	return c.rdb != nil && (c.redisUp == nil || c.redisUp())
+}
+
 // get is key's fresh result, if any.
 func (c *resultCache) get(ctx context.Context, key string) (*Result, bool) {
 	var e cachedResult
-	if c.rdb != nil {
+	if c.redisAvailable() {
 		raw, err := c.rdb.Get(ctx, key).Bytes()
-		if err != nil || json.Unmarshal(raw, &e) != nil {
-			return nil, false
+		if err == nil {
+			if err := json.Unmarshal(raw, &e); err != nil {
+				e = cachedResult{}
+			}
 		}
-	} else {
+	}
+	if e.Body == nil || !c.fresh(e) {
 		c.mu.Lock()
 		e = c.memory[key]
 		c.mu.Unlock()
@@ -139,11 +148,10 @@ func (c *resultCache) put(ctx context.Context, key string, res *Result) {
 		return
 	}
 	e := cachedResult{At: c.now(), Body: body}
-	if c.rdb != nil {
-		if raw, err := json.Marshal(e); err == nil {
-			_ = c.rdb.Set(ctx, key, raw, CacheTTL).Err()
+	if c.redisAvailable() {
+		if raw, err := json.Marshal(e); err == nil && c.rdb.Set(ctx, key, raw, CacheTTL).Err() == nil {
+			return
 		}
-		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -199,7 +207,7 @@ func (c *resultCache) do(ctx context.Context, key string, compute func(context.C
 
 // computeOnce computes key under its Redis lock when there is one.
 func (c *resultCache) computeOnce(ctx context.Context, key string, compute func(context.Context) (*Result, error)) (*Result, error) {
-	if c.rdb != nil {
+	if c.redisAvailable() {
 		lock := key + ":computing"
 		for {
 			taken, err := c.rdb.SetNX(ctx, lock, "1", CacheTTL).Result()

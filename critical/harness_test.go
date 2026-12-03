@@ -207,6 +207,15 @@ func catalogFromDashboard(t *testing.T, w *world) {
 	}
 }
 
+// catalogsFromDashboard makes every merchant of schema build its catalog by
+// route, as the fixture's own worlds do: for merchants a world did not
+// declare, an archive's target or another engine's schema.
+func catalogsFromDashboard(t *testing.T, pool *pgxpool.Pool, schema string) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{schema, "merchants"}.Sanitize()+" SET catalog_source = 'dashboard'")
+	require.NoError(t, err)
+}
+
 // declaredMerchants is the world's declared merchants. A declaration refused
 // (a slug declared twice) has no merchant.
 func declaredMerchants(w *world) []billing.MerchantID {

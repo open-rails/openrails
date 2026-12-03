@@ -160,10 +160,12 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		if err != nil {
 			return nil, err
 		}
-		if err := scoped.applyCatalogProducts(ctx, plan, receipt); err != nil {
+		// What leaves sale goes first: what takes its place, such as a
+		// meter's one active price, finds it free.
+		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
 			return nil, err
 		}
-		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
+		if err := scoped.applyCatalogProducts(ctx, plan, receipt); err != nil {
 			return nil, err
 		}
 		if err := scoped.applyCatalogLimits(ctx, plan.document, receipt); err != nil {
@@ -269,6 +271,7 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 		}
 		cursor = page.Next
 	}
+	written := map[string]*billing.Product{}
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
 		p := existing[key]
@@ -292,11 +295,22 @@ func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, re
 			}
 			continue
 		}
-		if err := s.applyCatalogPrices(ctx, p, decl.Prices, receipt); err != nil {
-			return err
-		}
-		if err := s.applyCatalogProviderPrices(ctx, p, decl.ProviderPrices, receipt); err != nil {
-			return err
+		written[key] = p
+	}
+	// Prices declared archived go first, as undeclared ones do.
+	for _, archived := range []bool{true, false} {
+		for _, key := range slices.Sorted(maps.Keys(written)) {
+			decl := params.Products[key]
+			ours := maps.Clone(decl.Prices)
+			maps.DeleteFunc(ours, func(_ string, p catalogwire.ApplyPrice) bool { return p.Archived.Value != archived })
+			providers := maps.Clone(decl.ProviderPrices)
+			maps.DeleteFunc(providers, func(_ string, p catalogwire.ApplyProviderPrice) bool { return p.Archived.Value != archived })
+			if err := s.applyCatalogPrices(ctx, written[key], ours, receipt); err != nil {
+				return err
+			}
+			if err := s.applyCatalogProviderPrices(ctx, written[key], providers, receipt); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -381,6 +395,9 @@ func productApplicationChanges(p *billing.Product, r UpdateProductRequest) bool 
 }
 
 func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Product, declarations map[string]catalogwire.ApplyPrice, receipt *billing.CatalogApplicationReceipt) error {
+	if len(declarations) == 0 {
+		return nil
+	}
 	prices, err := s.ListPricesByProduct(ctx, product.ID, false)
 	if err != nil {
 		return err

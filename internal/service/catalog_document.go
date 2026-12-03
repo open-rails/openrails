@@ -70,7 +70,7 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 	}
 	for obj, st := range state {
 		product := products[obj.key]
-		if obj.kind != billing.CatalogObjectPrice || product == nil {
+		if obj.kind != billing.CatalogObjectPrice || product == nil || string(st.fields["archived"]) == "true" {
 			continue
 		}
 		metered := string(st.fields["kind"]) == `"metered"`

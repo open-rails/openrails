@@ -58,6 +58,7 @@ func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*wor
 	target := newWorld(t, configure...)
 	id := source.alpha.MerchantID()
 	hostCLI(t, target, "billing", "prepare-target", "--merchant", id.String(), "--slug", "restored-source", "--unbound-merchants")
+	catalogsFromDashboard(t, target.pool, target.schema)
 	client, err := target.engine.Merchant(id)
 	require.NoError(t, err)
 	return target, client

@@ -113,6 +113,9 @@ func (s *Service) writeCatalogPrice(ctx context.Context, w priceWrite) (*models.
 			}
 			if existing.Archived != req.Archived {
 				if err := prices.SetArchived(ctx, priceID, req.Archived); err != nil {
+					if db.IsUniqueViolation(err) {
+						return priceConflict(err, product.Key, key, w)
+					}
 					return fmt.Errorf("reactivate price %s: %w", priceID, err)
 				}
 			}
