@@ -1514,20 +1514,6 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 }
 
-// Accepted stream usage awaiting ClickHouse. The row is deleted on acknowledgment. The stream may be pruned before delivery.
-type BillingUsageDelivery struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	StreamID    uuid.UUID
-	CustomerIds []uuid.UUID
-	Events      []byte
-	CreatedAt   time.Time
-	// When an attempt that may have reached ClickHouse first began: set, before its insert, by every attempt whose store answered its ping, and never cleared. An attempt refused before anything was sent leaves it.
-	AmbiguousSince *time.Time
-	// When it was parked: its first attempt that may have reached ClickHouse is older than the store keeps insert tokens (eventstore.ResendHorizon), so it is never inserted or resent, and stays for an operator.
-	ParkedAt *time.Time
-}
-
 // A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per usage stream; other gates count them against what is left. Retention: rows; each sync replaces its stream's rows, close clears them, and they go with the stream.
 type BillingUsageHold struct {
 	MerchantID uuid.UUID
@@ -1539,7 +1525,7 @@ type BillingUsageHold struct {
 	UpdatedAt  time.Time
 }
 
-// One reporter's (a usage gate's or a batch job's) numbered stream of usage: each item settles once, in order, and a resend answers its receipt. It is live 10 seconds after each sync, and its usage holds lapse with it. Retention: rows are deleted 61 days after last_sync_at.
+// One reporter's (a usage gate's or a batch job's) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync, and its usage holds lapse with it. Retention: rows are deleted 61 days after last_sync_at.
 type BillingUsageStream struct {
 	MerchantID uuid.UUID
 	// The UUID the client chose; ust_ on the wire.
@@ -1548,10 +1534,10 @@ type BillingUsageStream struct {
 	LastSyncAt time.Time
 	// The highest usage item number settled; items settle in order.
 	SettledThroughN int64
+	// When a sync of the stream last committed, by the database's clock. A gate sends its unsettled items from the next number on every sync, so each was first sent after it: an earlier copy in the event store is looked for no further back, and a stream unsettled longer than the store keeps raw events refuses its next items as usage_expired.
+	SettledAt time.Time
 	// Usage against a closed stream still settles.
 	ClosedAt *time.Time
-	// The latest settlements' receipts, oldest first.
-	Receipts []byte
 }
 
 // Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store's running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.

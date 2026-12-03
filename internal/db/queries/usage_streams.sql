@@ -9,9 +9,9 @@ FOR UPDATE;
 -- name: InsertUsageStream :one
 -- The first sync under a stream id creates it; a concurrent first sync
 -- inserts nothing and locks the row the other made.
-INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts)
+INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at)
 VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz,
-    sqlc.arg(settled_through_n)::bigint, '[]'::jsonb)
+    sqlc.arg(settled_through_n)::bigint, now())
 ON CONFLICT (merchant_id, id) DO NOTHING
 RETURNING *;
 
@@ -26,9 +26,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- the transaction's own clock, which a test's business clock leaves alone.
 SELECT (EXTRACT(EPOCH FROM clock_timestamp() - transaction_timestamp()) * 1000000)::bigint AS elapsed_micros;
 
--- name: UpdateUsageStreamSettlement :exec
+-- name: SettleUsageStream :exec
+-- A committing sync records how far the stream settled and when, by the
+-- database's clock: the event store's stamps are compared with it.
 UPDATE billing.usage_streams
-SET settled_through_n = sqlc.arg(settled_through_n)::bigint, receipts = sqlc.arg(receipts)::jsonb
+SET settled_through_n = sqlc.arg(settled_through_n)::bigint, settled_at = GREATEST(settled_at, now())
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
 -- name: CloseUsageStream :exec

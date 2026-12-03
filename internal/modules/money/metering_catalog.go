@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 var (
@@ -237,13 +236,6 @@ func usageMeterHasActivity(
 	store := db.EventStoreOf(queries)
 	if store == nil {
 		return false, nil
-	}
-	pending, err := queries.HasPendingUsageDeliveries(ctx, merchantID)
-	if err != nil {
-		return false, err
-	}
-	if pending {
-		return false, usagedelivery.ErrPending
 	}
 	hasActivity, err := store.UsageExists(ctx, eventTypes)
 	if err != nil {

@@ -24,7 +24,6 @@ var ownedTables = []string{
 	"idempotency_keys",
 	"usage_streams",
 	"usage_holds",
-	"usage_deliveries",
 	"limit_windows",
 	"maintenance_runs",
 	"mandates",

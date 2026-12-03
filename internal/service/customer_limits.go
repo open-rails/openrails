@@ -3,7 +3,6 @@ package service
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -180,35 +178,13 @@ func lockCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uu
 	return err
 }
 
-// exactReader is limitReader for a decision under the customer's lock: the
-// usage awaiting delivery to the event store is locked and read with it.
+// exactReader is limitReader for a decision under the customer's lock.
 func (s *Service) exactReader(ctx context.Context, tx pgx.Tx, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (limits.Customer, error) {
 	reader, err := s.limitReader(ctx, s.rt.DB.NewWithPgxTx(tx), q, merchantID, customerID, now)
 	if err != nil {
 		return reader, err
 	}
 	reader.Exact = true
-	if s.rt.EventStore == nil {
-		return reader, nil
-	}
-	rows, err := q.LockCustomerUsageDeliveries(ctx, gen.LockCustomerUsageDeliveriesParams{MerchantID: merchantID, CustomerID: customerID})
-	if err != nil {
-		return reader, err
-	}
-	for _, row := range rows {
-		var events []eventstore.UsageEvent
-		if err := json.Unmarshal(row.Events, &events); err != nil {
-			return reader, fmt.Errorf("decode usage delivery %s: %w", row.ID, err)
-		}
-		for _, event := range events {
-			if event.CustomerID.UUID() != customerID {
-				continue
-			}
-			for _, l := range event.Limits {
-				reader.Pending = append(reader.Pending, eventstore.LimitRow{CustomerID: event.CustomerID, Key: l.Key, WindowStartsAt: l.WindowStartsAt.UTC(), Units: l.Units})
-			}
-		}
-	}
 	return reader, nil
 }
 

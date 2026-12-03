@@ -307,14 +307,12 @@ func (s *MoneyService) RatedSpend(customer uuid.UUID, rates *fx.Rates) limits.Sp
 // consecutive edges, by currency. History prices whole quarter hours; a
 // quarter hour an edge falls inside is priced from its raw events, span by
 // span, while they are kept (Store.EventsKept). An older edge falls back to
-// its quarter hour's start. Usage awaiting delivery counts from its
-// envelopes.
+// its quarter hour's start.
 func (s *MoneyService) spendSpans(ctx context.Context, customer billing.CustomerID, edges []time.Time) (map[string][]int64, error) {
 	if len(edges) < 2 {
 		return nil, fmt.Errorf("rated spend needs a span: %d edges", len(edges))
 	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
+	if _, err := merchant.Require(ctx); err != nil {
 		return nil, err
 	}
 	store := s.db.EventStore()
@@ -347,17 +345,6 @@ func (s *MoneyService) spendSpans(ctx context.Context, customer billing.Customer
 		return nil, err
 	}
 	rows = append(rows, raw...)
-	// Usage awaiting delivery counts at its instants until the store takes it.
-	awaiting, err := awaitingUsage(ctx, s.db.Gen(ctx), mid.UUID(), []uuid.UUID{customer.UUID()})
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range awaiting[customer.UUID()] {
-		for _, c := range e.Charges {
-			rows = append(rows, eventstore.UsageBucket{CustomerID: e.CustomerID, BucketAt: e.OccurredAt.UTC(), Currency: e.Currency, EventType: e.EventType,
-				Meter: c.Meter, Cell: c.Cell, PriceID: c.PriceID, PeriodStartsAt: e.PeriodStartsAt.UTC(), Requests: 1, Quantity: c.Quantity, Stated: c.Stated})
-		}
-	}
 	if err := s.priceBuckets(ctx, store, f, rows); err != nil {
 		return nil, err
 	}

@@ -1,7 +1,6 @@
 package merchants
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // DestructiveRunKindMerchantPurge is the merchant purge's kind in the general
@@ -40,7 +38,6 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 // below (each table has a STATIC generated count/purge query — no runtime SQL
 // assembly). existingMerchantTables preserves this order.
 var merchantOwnedTables = []string{
-	"usage_deliveries",
 	"payment_attempts", "mandates",
 	"provider_intents",
 	"product_access", "consumptions", "disputes", "payments", "subscriptions",
@@ -72,8 +69,6 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 	switch table {
 	case "eventlog_events":
 		return q.CountMerchantNotificationFacts(ctx, id)
-	case "usage_deliveries":
-		return q.CountMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
 		return q.CountMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
@@ -121,8 +116,6 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 			return err
 		}
 		return q.PurgeMerchantNotificationFacts(ctx, id)
-	case "usage_deliveries":
-		return q.PurgeMerchantUsageDeliveries(ctx, id)
 	case "payment_methods":
 		return q.PurgeMerchantRowsPaymentMethods(ctx, id)
 	case "subscriptions":
@@ -624,16 +617,12 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 
 // postUsage posts the merchant's usage and running charges the balances have
 // not taken, whose money the purge keeps, issues each customer's draft usage
-// invoice, and answers the event store its usage is deleted from. Usage
-// awaiting delivery is not in the store yet: the purge waits for it.
+// invoice, and answers the event store its usage is deleted from.
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		store = db.EventStoreOf(q)
-		if pending, err := q.HasPendingUsageDeliveries(ctx, id.UUID()); err != nil || pending {
-			return cmp.Or(err, error(usagedelivery.ErrPending))
-		}
 		rows, err := q.ListMerchantUsagePostings(ctx, id.UUID())
 		if err != nil || len(rows) == 0 {
 			return err

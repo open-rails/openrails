@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage stream timing. None is a setting: the bound holds for any value, and only
@@ -301,8 +300,6 @@ func (h Holder) Units(ctx context.Context, key string, from, to time.Time) ([]ev
 	}
 	if h.Exact {
 		out = append(out, within(h.Pending)...)
-	} else if err := usagedelivery.RequireVisible(ctx, h.Q, h.MerchantID, []uuid.UUID{h.CustomerID}); err != nil {
-		return nil, err
 	}
 	stored, err := store.LimitUnits(ctx, billing.CustomerID(h.CustomerID), key, from, to)
 	if err != nil {

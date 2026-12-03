@@ -41,7 +41,6 @@ type storeUsage struct {
 	held    map[viewKey]int64
 	failed  map[viewKey]error
 	loaded  map[uuid.UUID][]eventstore.LimitRow
-	pending map[uuid.UUID]bool
 }
 
 // prefetch reads the money of every customer and currency the views name,
@@ -58,22 +57,9 @@ func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 		return nil
 	}
 	v := u.v
-	pending, err := v.q.PendingUsageDeliveryCustomers(ctx, gen.PendingUsageDeliveryCustomersParams{
-		MerchantID: v.run.merchant, CustomerIds: ids,
-	})
-	if err != nil {
-		return err
-	}
-	u.pending = make(map[uuid.UUID]bool, len(pending))
-	for _, customer := range pending {
-		u.pending[customer] = true
-	}
 	byCurrency := map[string][]uuid.UUID{}
 	var currencies []string
 	for _, k := range keys {
-		if u.pending[k.customer] {
-			continue
-		}
 		if _, ok := byCurrency[k.currency]; !ok {
 			currencies = append(currencies, k.currency)
 		}
@@ -150,7 +136,7 @@ func (u *storeUsage) rows(ctx context.Context, customer uuid.UUID) ([]eventstore
 	}
 	var customers []billing.CustomerID
 	for _, vp := range r.p.Views {
-		if !vp.CustomerID.IsZero() && !u.pending[vp.CustomerID.UUID()] && (r.Allows == nil || r.Allows(vp.CustomerID)) {
+		if !vp.CustomerID.IsZero() && (r.Allows == nil || r.Allows(vp.CustomerID)) {
 			customers = append(customers, vp.CustomerID)
 		}
 	}

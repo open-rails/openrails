@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"math/big"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -40,18 +39,10 @@ func TestMigrationsSplitIntoDatabaseQualifiedStatements(t *testing.T) {
 			fields := strings.Fields(stmt)
 			if len(fields) > 5 && fields[0] == "CREATE" && fields[1] == "TABLE" {
 				created[fields[5]] = true
-				// Every table intake writes keeps the token window Open asks.
-				if strings.Contains(stmt, "MergeTree") {
-					for _, w := range dedupWindows {
-						if m := w.set.FindStringSubmatch(stmt); m == nil || m[1] != strconv.FormatUint(w.least, 10) {
-							t.Errorf("%s does not set %s = %d", fields[5], w.name, w.least)
-						}
-					}
-				}
 			}
 		}
 	}
-	for _, name := range []string{"{database}.usage_intake", "{database}.usage_events", "{database}.usage_periods", "{database}.limit_usage", "{database}.usage_history"} {
+	for _, name := range []string{"{database}.usage_events", "{database}.usage_periods", "{database}.limit_usage", "{database}.usage_history"} {
 		if !created[name] {
 			t.Errorf("no CREATE TABLE %s in %v", name, created)
 		}
@@ -176,7 +167,7 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		conn := &fakeConn{id: storeID, batchErr: transportErr}
 		s := &Store{conn: conn, database: "billing", id: storeID, downCh: make(chan struct{}, 1)}
 
-		err := s.InsertUsage(ctx, "tok-1", []UsageEvent{sampleEvent})
+		err := s.InsertUsage(ctx, []UsageEvent{sampleEvent})
 		require.ErrorIs(t, err, ErrUnavailable)
 		require.ErrorIs(t, s.Availability(), ErrUnavailable)
 		select {
@@ -186,7 +177,7 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		}
 
 		// Subsequent live calls fast-fail without hitting ClickHouse.
-		require.ErrorIs(t, s.InsertUsage(ctx, "tok-2", []UsageEvent{sampleEvent}), ErrUnavailable)
+		require.ErrorIs(t, s.InsertUsage(ctx, []UsageEvent{sampleEvent}), ErrUnavailable)
 		_, err = s.UsageExists(ctx, []string{"compute"})
 		require.ErrorIs(t, err, ErrUnavailable)
 		require.ErrorIs(t, s.EraseCustomer(ctx, customer), ErrUnavailable)
@@ -198,7 +189,7 @@ func TestLiveOutageMarksStoreUnavailableUntilProbeRecovers(t *testing.T) {
 		conn.batchErr = nil
 		require.NoError(t, s.ProbeAvailability(t.Context()))
 		require.NoError(t, s.Availability())
-		require.NoError(t, s.InsertUsage(ctx, "tok-2", []UsageEvent{sampleEvent}))
+		require.NoError(t, s.InsertUsage(ctx, []UsageEvent{sampleEvent}))
 		require.Equal(t, 2, conn.batches)
 	})
 
