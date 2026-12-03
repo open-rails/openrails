@@ -353,12 +353,12 @@ func TestDestructiveBreaker(t *testing.T) {
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			held := nmiDeletes(t, a.world)
-			return heldOn(t, a.world, "nmi_delete_subscription", 1) == trip.ID && strings.Contains(*held[0].Reason, "quota")
+			return heldOn(t, a.world, "nmi_delete_subscription", 1) == trip.ID && strings.Contains(*held[0].Reason, trip.ID.String())
 		}, 20*time.Second, 100*time.Millisecond, "the trip holds the queued delete")
 		settleOperations(t, fleet)
 		require.True(t, p.core.ScheduleLive(schedule))
 		require.Zero(t, p.core.ScheduleDeletes(schedule))
-		require.EqualValues(t, 1, incidentByID(t, a.alpha, trip.ID).Evidence["operations"], "the trip counts what it holds")
+		require.Equal(t, json.Number("1"), incidentByID(t, a.alpha, trip.ID).Evidence["operations"], "the trip counts what it holds")
 
 		// The hour rolls back under quota, but the trip holds its day: nothing
 		// tries the delete again.
