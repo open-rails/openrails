@@ -6971,6 +6971,11 @@
       "id": "OR-J15-S302",
       "journey": "J15",
       "name": "A Stripe subscription paid and canceled before its first converge lands with its paid charge recorded once, then ends as Stripe ended it"
+    },
+    {
+      "id": "OR-J46-S301",
+      "journey": "J46",
+      "name": "A Stripe RDR case and its refund noticed on two replicas at once book one return of the money, the case taking Stripe's refund; a provider read listing that refund then books nothing and is not refused"
     }
   ]
 }

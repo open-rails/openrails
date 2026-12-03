@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -937,18 +938,26 @@ func (s *StripeWebhookService) recordStripeRefund(ctx context.Context, refund st
 			at = time.Unix(refund.Created, 0).UTC()
 		}
 		// An RDR resolution's refund a prevented case booked already is this
-		// refund, unless OpenRails asked for it: the case takes it once.
-		absorbed, err := s.disputes().RefundAbsorbed(ctx, s.DB, original.ID, refundID)
-		if err == nil && !absorbed && refund.Metadata[subscriptions.StripeRefundMetadataKey] == "" {
-			absorbed, err = s.disputes().AbsorbByPrevention(ctx, s.DB, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
-		}
-		if err != nil {
-			return err
-		}
-		if !absorbed {
-			if _, err := s.PaymentService.RefundObservedWithReason(ctx, original.ID, refundID, amount, stripeRefundReason(refund.Reason), at); err != nil {
+		// refund, unless OpenRails asked for it: the case takes it once. The
+		// case's notice decides under the same locks.
+		if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			d := s.DB.NewWithPgxTx(tx)
+			if err := lockChargeReversals(ctx, d, original); err != nil {
+				return err
+			}
+			absorbed, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, refundID)
+			if err == nil && !absorbed && refund.Metadata[subscriptions.StripeRefundMetadataKey] == "" {
+				absorbed, err = s.disputes().AbsorbByPrevention(ctx, d, original.ID, refundID, amount, currency, s.atOrNow(at).Add(rdrRefundLead))
+			}
+			if err != nil || absorbed {
+				return err
+			}
+			if _, err := payments.NewPaymentService(d, s.PaymentService.Clock()).RefundObservedWithReason(ctx, original.ID, refundID, amount, stripeRefundReason(refund.Reason), at); err != nil {
 				return fmt.Errorf("record stripe refund: %w", err)
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return s.PaymentService.ApplyRefundAccessPolicy(ctx, original.ID)
@@ -1084,22 +1093,51 @@ func stripeDisputeRepairKey(disputeID string) string {
 	return "stripe:dispute_reversal:" + disputeID
 }
 
-// rdrRefundLead is how long before its dispute object Stripe may make an RDR
-// resolution's refund. Stripe's ordering is unconfirmed; one refund is
-// booked whichever arrives first.
-const rdrRefundLead = 5 * time.Minute
+const rdrRefundLead = disputerules.RDRRefundLead
+
+// lockChargeReversals takes, in d's transaction, the locks every reversal of
+// original books under, in their order: its customer, its subscriptions,
+// the charge. A refund and an RDR case of one charge decide under them which
+// books the money's return.
+func lockChargeReversals(ctx context.Context, d *db.DB, original *models.Payment) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	q := d.Gen(ctx)
+	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: original.CustomerID}); err != nil {
+		return err
+	}
+	if _, err := q.LockPaymentSubscriptions(ctx, gen.LockPaymentSubscriptionsParams{MerchantID: mid.UUID(), PaymentID: original.ID}); err != nil {
+		return err
+	}
+	_, err = q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: mid.UUID(), PaymentID: original.ID})
+	return err
+}
 
 // preventionRefund books an RDR resolution's refund once. A Stripe refund of
 // the whole charge made no earlier than a few minutes before the case, which
 // OpenRails did not ask for and no case took yet, is the resolution's: the
 // case absorbs it rather than booking another.
 func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *models.Payment, rec disputes.Case, amount int64, currency string) error {
-	if existing, err := s.PaymentService.GetByPSPTransactionID(ctx, models.RailStripe, rec.ProviderRef); err == nil && existing != nil {
-		return s.disputes().Link(ctx, s.DB, rec, &existing.ID, nil)
+	// The refund's notice decides under the same locks, so one of the two
+	// books the return.
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := s.DB.NewWithPgxTx(tx)
+		if err := lockChargeReversals(ctx, d, original); err != nil {
+			return err
+		}
+		return s.preventionRefundLocked(ctx, d, payments.NewPaymentService(d, s.PaymentService.Clock()), original, rec, amount, currency)
+	})
+}
+
+func (s *StripeWebhookService) preventionRefundLocked(ctx context.Context, d *db.DB, svc *payments.PaymentService, original *models.Payment, rec disputes.Case, amount int64, currency string) error {
+	if existing, err := svc.GetByPSPTransactionID(ctx, models.RailStripe, rec.ProviderRef); err == nil && existing != nil {
+		return s.disputes().Link(ctx, d, rec, &existing.ID, nil)
 	} else if err != nil && !db.IsNotFound(err) {
 		return err
 	}
-	_, refunds, err := s.PaymentService.GetByIDWithDetails(ctx, original.ID)
+	_, refunds, err := svc.GetByIDWithDetails(ctx, original.ID)
 	if err != nil {
 		return err
 	}
@@ -1109,20 +1147,27 @@ func (s *StripeWebhookService) preventionRefund(ctx context.Context, original *m
 			!strings.HasPrefix(r.TransactionID, "re_") || refundInitiatedByOpenRails(r) {
 			continue
 		}
-		taken, err := s.disputes().RefundAbsorbed(ctx, s.DB, original.ID, r.TransactionID)
+		taken, err := s.disputes().RefundAbsorbed(ctx, d, original.ID, r.TransactionID)
 		if err != nil {
 			return err
 		}
 		if !taken {
-			return s.disputes().AbsorbRefund(ctx, s.DB, rec, r)
+			return s.disputes().AbsorbRefund(ctx, d, rec, r)
 		}
 	}
-	refund, err := s.PaymentService.RefundWithReason(ctx, original.ID, rec.ProviderRef, amount, billing.RefundDisputePrevention)
+	if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: PreventionRefundFailpointKind}); err != nil {
+		return err
+	}
+	refund, err := svc.RefundWithReason(ctx, original.ID, rec.ProviderRef, amount, billing.RefundDisputePrevention)
 	if err != nil {
 		return err
 	}
-	return s.disputes().Link(ctx, s.DB, rec, &refund.ID, nil)
+	return s.disputes().Link(ctx, d, rec, &refund.ID, nil)
 }
+
+// PreventionRefundFailpointKind names an RDR case's booking of its own
+// refund, after it found no Stripe refund to take.
+const PreventionRefundFailpointKind = "stripe_prevention_refund"
 
 func (s *StripeWebhookService) atOrNow(at time.Time) time.Time {
 	if at.IsZero() {

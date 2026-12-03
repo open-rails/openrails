@@ -3,8 +3,11 @@
 package critical_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -20,7 +23,9 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	balancebook "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/pspreads"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -203,4 +208,121 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.Len(t, subs, 1, "her subscription is recorded")
 		require.Equal(t, billing.SubscriptionCanceled, subs[0].Status, "as Stripe ended it")
 	})
+	t.Run("OR-J46-S301/an-rdr-case-and-its-refund-on-two-replicas-book-one-return-and-a-read-of-the-refund-books-none", func(t *testing.T) {
+		m := newDisputedMembership(t)
+		arrived, release := make(chan struct{}), make(chan struct{})
+		var once, released sync.Once
+		unblock := func() { released.Do(func() { close(release) }) }
+		defer unblock()
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforeComplete && site.Kind == webhooks.PreventionRefundFailpointKind {
+				once.Do(func() { close(arrived) })
+				<-release
+			}
+			return nil
+		}))
+		caseBody := stripeNotice(t, "evt_rdr_race", "charge.dispute.created", m.dispute("dp_rdr_race", "lost", "resolution", "subscription_canceled"))
+		refundBody := stripeNotice(t, "evt_rdr_race_refund", "refund.created", stripemock.Object{"id": "re_rdr_race", "object": "refund", "amount": int64(1000), "currency": "usd",
+			"charge": m.charge, "payment_intent": m.intent, "status": "succeeded", "reason": "fraudulent", "created": m.a.clock.Now().Unix(), "metadata": map[string]string{}})
+
+		// Replica one's notice of the RDR case found no Stripe refund to take
+		// and is about to book its own.
+		caseDone := deliverStripe(m.a, caseBody)
+		select {
+		case <-arrived:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the case's notice never reached its booking")
+		}
+		// Replica two's notice of Stripe's refund of the same charge either
+		// finishes or waits on the case's locks.
+		refundDone := deliverStripe(m.a, refundBody)
+		var refund *stripeAnswer
+		require.Eventually(t, func() bool {
+			select {
+			case answer := <-refundDone:
+				refund = &answer
+				return true
+			default:
+			}
+			return lockWaits(t, m.a.world) > 0
+		}, 20*time.Second, 20*time.Millisecond)
+		unblock()
+		for _, done := range []<-chan stripeAnswer{caseDone, refundDone} {
+			if done == refundDone && refund != nil {
+				continue
+			}
+			select {
+			case answer := <-done:
+				require.NoError(t, answer.err)
+				require.Equal(t, http.StatusOK, answer.status, answer.body)
+			case <-time.After(20 * time.Second):
+				t.Fatal("a notice did not finish")
+			}
+		}
+		if refund != nil {
+			require.NoError(t, refund.err)
+			require.Equal(t, http.StatusOK, refund.status, refund.body)
+		}
+		require.Len(t, m.reversals(t), 1, "one return of the money, whichever notice booked it")
+		require.Equal(t, "re_rdr_race", absorbedRefund(t, m.a, "dp_rdr_race"), "the case took Stripe's refund as its own")
+
+		// The provider read then lists Stripe's refund: it is the case's
+		// return, booked already.
+		paid, err := m.a.alpha.GetPayment(t.Context(), m.payment)
+		require.NoError(t, err)
+		require.NotNil(t, paid.PSPID)
+		psp, original := paid.PSPID.UUID(), m.payment.UUID()
+		var sub *uuid.UUID
+		if paid.SubscriptionID != nil {
+			id := paid.SubscriptionID.UUID()
+			sub = &id
+		}
+		rt := embedded.Graph(m.a.engine).Runtime
+		changed, err := (&reconcile.PGLocalWriter{DB: rt.DB, Now: m.a.clock.Now}).RecordRefund(merchant.WithID(t.Context(), m.a.alpha.MerchantID()), reconcile.RecordRefundAction{
+			PspID: &psp, Rail: "stripe", TransactionID: "re_rdr_race", AmountCents: 1000, Currency: "USD", PurchasedAt: m.a.clock.Now(),
+			RefundedPaymentID: &original, SubscriptionID: sub, CustomerID: paid.CustomerID.UUID(),
+			Metadata: map[string]any{"reconcile_refund_backfill": true, "provider": "stripe"}})
+		require.NoError(t, err, "the read neither books a second return nor stalls on one")
+		require.False(t, changed)
+		require.Len(t, m.reversals(t), 1)
+	})
+}
+
+type stripeAnswer struct {
+	status int
+	body   string
+	err    error
+}
+
+// deliverStripe posts a signed Stripe notice to the world's webhook route on
+// its own goroutine.
+func deliverStripe(a *authorityWorld, body []byte) <-chan stripeAnswer {
+	done := make(chan stripeAnswer, 1)
+	signature := stripeSignature(body, "whsec_critical_fixture")
+	go func() {
+		r, err := http.NewRequestWithContext(context.Background(), http.MethodPost, a.server.URL+"/v1/webhooks/stripe/acct_e2e", bytes.NewReader(body))
+		if err != nil {
+			done <- stripeAnswer{err: err}
+			return
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Stripe-Signature", signature)
+		res, err := a.server.Client().Do(r)
+		if err != nil {
+			done <- stripeAnswer{err: err}
+			return
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		done <- stripeAnswer{status: res.StatusCode, body: string(raw), err: err}
+	}()
+	return done
+}
+
+// lockWaits counts the world's statements waiting on a row or advisory lock.
+func lockWaits(t *testing.T, w *world) int {
+	t.Helper()
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND strpos(query, $1) > 0", w.schema).Scan(&n))
+	return n
 }

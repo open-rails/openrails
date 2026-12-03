@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -30,6 +31,11 @@ func StripeKind(status, caseType string) billing.DisputeKind {
 	}
 	return billing.DisputeUnknownKind
 }
+
+// RDRRefundLead is how long before its dispute object Stripe may make an RDR
+// resolution's refund. Stripe's ordering is unconfirmed; one refund is
+// booked whichever arrives first.
+const RDRRefundLead = 5 * time.Minute
 
 // StripePreventionRefunds reports whether a prevented Stripe dispute returned
 // the money: an RDR resolution does, a CE 3.0 block does not.
