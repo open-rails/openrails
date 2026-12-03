@@ -262,12 +262,13 @@ func TestUsageSeries(t *testing.T) {
 		from, to := calendarDayStart(day, time.UTC), calendarDayStart(day, time.UTC).AddDate(0, 0, 1)
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: from, To: to})
 		require.NoError(t, err)
-		require.Equal(t, compute(2, 80), report.Rows, "each item at the price it was taken at")
-		require.EqualValues(t, 20, report.Discount, "the fall is its own line")
+		require.Equal(t, compute(2, 60), report.Rows, "the day is priced as read: the price of its total")
+		require.Zero(t, report.Discount, "the fall within the day is netted in it")
 		require.Equal(t, posted, report.Rows[0].Amount-report.Discount, "the report less its discount is what posted")
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour, From: from, To: to})
 		require.NoError(t, err)
 		amount, _, discount := seriesTotal(series)
+		require.Equal(t, [2]int64{80, 20}, [2]int64{amount, discount}, "by hour the fall is the crossing hour's discount")
 		require.Equal(t, posted, amount-discount, "so is the series'")
 		for _, b := range series.Buckets {
 			if b.Discount != 0 {
@@ -302,11 +303,14 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S83/a-late-item-whose-limit-window-ended-settles-and-counts-toward-no-window", func(t *testing.T) {
 		w := newWorld(t)
-		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
 		usageMeter(t, w.alpha, 100)
+		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "weekly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
+			Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
+		require.NoError(t, err)
+		grantTierKeys(t, w.alpha, "free", "weekly")
 		customer, _ := fundedCustomer(t, w)
 		// A gate's item admitted eight days ago, its first sync lost, sent
-		// again now: its calendar spend window is over.
+		// again now: its calendar window is over.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := usageInput(customer, "late", 2)
 		late.OccurredAt, late.AdmittedAt = admitted, ptr(admitted)

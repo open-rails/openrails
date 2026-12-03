@@ -292,10 +292,10 @@ func storeWithoutDeduplication(t *testing.T) {
 	w.engine = nil
 	history := "`" + w.schema + "`.usage_history"
 	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 10"))
-	require.ErrorContains(t, openrailsNewErr(ctx, w.cfg, w.deps), "usage_history keeps non_replicated_deduplication_window = 10, at least 100000")
+	require.ErrorContains(t, openrailsNewErr(ctx, w.cfg, w.deps), "usage_history keeps non_replicated_deduplication_window = 10, at least 360000")
 	require.ErrorContains(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse), "usage_history keeps non_replicated_deduplication_window")
 
-	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 100000"))
+	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 360000"))
 	engine, err := openrails.New(ctx, w.cfg, w.deps)
 	require.NoError(t, err)
 	w.engine = engine

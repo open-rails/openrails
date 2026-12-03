@@ -78,13 +78,15 @@ func TestBalanceActions(t *testing.T) {
 		return billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item)}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
-		t.Run("usage-and-its-alert-commit-together-before-clickhouse", func(t *testing.T) {
+		t.Run("usage-awaiting-delivery-counts-and-alerts-before-clickhouse", func(t *testing.T) {
 			w := setup(t)
 			customer, _ := fundForBalance(t, w, 1000, nil)
 			request := usage(customer, "crossing-usage", 500)
 			failAfterCommit(t, request.StreamID)
 			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
 			require.Error(t, err)
+			// Its usage is not in the store yet: the balance and the check
+			// after the commit count it from its envelope.
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
 			pendingDelivery := func() bool {
@@ -93,7 +95,7 @@ func TestBalanceActions(t *testing.T) {
 					" WHERE merchant_id=$1 AND stream_id=$2)", w.alpha.MerchantID().UUID(), request.StreamID.UUID()).Scan(&pending))
 				return pending
 			}
-			require.True(t, pendingDelivery(), "the delivery commits with settlement and the alert")
+			require.True(t, pendingDelivery(), "the delivery commits with settlement")
 			settleUsage(t, w.alpha, request.StreamID, request.Usage...)
 			require.False(t, pendingDelivery(), "retry delivers the original envelope")
 			balance(t, w.alpha, customer, 500, 500, 1000)
@@ -147,18 +149,21 @@ func TestBalanceActions(t *testing.T) {
 		balance(t, w.alpha, customer, 601, 399, 1000)
 		checkLowActions(t, w, customer, 0)
 	})
-	t.Run("OR-J25-S42/an-alert-write-failure-rolls-back-the-deduction", func(t *testing.T) {
+	t.Run("OR-J25-S42/an-alert-write-failure-is-retried-and-told-once", func(t *testing.T) {
 		w := setup(t)
 		customer, _ := fundForBalance(t, w, 1000, nil)
 		restore := storageFault(t, w, w.schema, "eventlog_events", "NEW.source = 'notification' AND NEW.event_type = 'balance_low'")
+		// The usage settles; its balance is checked after it committed, and
+		// that check fails.
 		request := usage(customer, "crossing-while-failing", 500)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", request)
-		require.Error(t, err)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
-		checkLowActions(t, w, customer, 0)
-		restore()
 		settleUsage(t, w.alpha, request.StreamID, request.Usage...)
 		balance(t, w.alpha, customer, 500, 500, 1000)
+		checkLowActions(t, w, customer, 0)
+		// The check is a job queued with the usage, which runs once the
+		// write succeeds.
+		restore()
+		quietFleet(t, w)
+		eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 30*time.Second, 100*time.Millisecond, "the queued check tells the crossing")
 		checkLowActions(t, w, customer, 1)
 	})
 	t.Run("OR-J25-S43/expiry-without-pending-usage-needs-no-event-store", func(t *testing.T) {

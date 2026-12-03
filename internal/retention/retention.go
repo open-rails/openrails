@@ -54,10 +54,23 @@ const (
 	// LimitResets keeps a staff reset's window start 61 days: a retry with its
 	// source_id replays it.
 	LimitResets = 61 * Day
-	// UsageTotals keeps a pricing period's running totals a day past its late
-	// usage window: no usage enters the period after the window, and the day
-	// covers the syncs in flight at its close.
-	UsageTotals = UsageIngestWindow + Day
+	// UsageReadWindow is how long after its start a pricing period's usage
+	// is read: past its longest length, the ingest window and a margin for
+	// deliveries and postings that run late, no usage reaches it.
+	UsageReadWindow = MaxPricingPeriod + UsageIngestWindow + UsageLateMargin
+	// UsageTotals keeps a period's posted positions UsageTotalsMargin past
+	// its read window: a read on a clock behind the cleanup's never finds
+	// the store's total of a period without what posted of it.
+	UsageTotals = UsageReadWindow + UsageTotalsMargin
+	// UsageTotalsMargin is how far a reader's clock may trail the cleanup's.
+	UsageTotalsMargin = 2 * Day
+	// MaxPricingPeriod is the longest a pricing period runs: a month, two when
+	// a usage-billed customer's anchor moves mid-period, and never more
+	// however often it moves (the bill date is clamped to it).
+	MaxPricingPeriod = 62 * Day
+	// UsageLateMargin is how late a delivery or a posting of usage may run
+	// and still be read.
+	UsageLateMargin = 14 * Day
 	// Carts keeps a cart 30 days past its last change.
 	Carts = 30 * Day
 	// ResolvedIncidents keeps a resolved incident 12 months past its

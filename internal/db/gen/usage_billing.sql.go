@@ -55,7 +55,7 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
         THEN GREATEST(a.usage_period_starts_at, EXCLUDED.usage_period_starts_at) ELSE a.usage_period_starts_at END,
     usage_next_bill_at = COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at),
     usage_due_at = LEAST(a.usage_due_at, COALESCE(a.usage_next_bill_at, EXCLUDED.usage_next_bill_at))
-RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, low_alerted_at, depleted_alerted_at, created_at, updated_at
+RETURNING merchant_id, customer_id, currency, balance, owed, balance_opened_at, billing_mode, credit_limit_amount, assigned_tier, earned_tier, tier_next_at, tier_rules_generation, usage_billing_anchor, usage_next_bill_at, usage_period_starts_at, usage_minimum_invoice_amount, usage_due_at, usage_post_due_at, usage_post_checked_at, low_alerted_at, depleted_alerted_at, created_at, updated_at
 `
 
 type EnsureUsageBillingAccountParams struct {
@@ -99,6 +99,7 @@ func (q *Queries) EnsureUsageBillingAccount(ctx context.Context, arg EnsureUsage
 		&i.UsageMinimumInvoiceAmount,
 		&i.UsageDueAt,
 		&i.UsagePostDueAt,
+		&i.UsagePostCheckedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
 		&i.CreatedAt,
@@ -283,13 +284,11 @@ func (q *Queries) LockUsagePolicy(ctx context.Context, policyKey string) error {
 const markUsageAccountsDue = `-- name: MarkUsageAccountsDue :exec
 WITH s AS (
     SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold, m.owed,
-        GREATEST((SELECT COALESCE(sum(t.amount), 0) FROM billing.usage_totals t
-            WHERE t.merchant_id = m.merchant_id AND t.customer_id = m.customer_id AND t.currency = m.currency
-              AND t.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid) - GREATEST(m.balance, 0), 0) AS pending,
+        GREATEST(a.pending - GREATEST(m.balance, 0), 0) AS pending,
         (SELECT COALESCE(sum(i.total - i.amount_paid), 0) FROM billing.invoices i
             WHERE i.merchant_id = m.merchant_id AND i.customer_id = m.customer_id AND i.currency = m.currency
               AND i.origin = 'usage' AND i.status = 'draft') AS drafted
-    FROM jsonb_to_recordset($3::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint)
+    FROM jsonb_to_recordset($3::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint, pending bigint)
     JOIN billing.money_accounts m ON m.merchant_id = $4::uuid AND m.customer_id = a.customer_id AND m.currency = a.currency
 )
 UPDATE billing.money_accounts m SET usage_due_at = LEAST(m.usage_due_at, $1::timestamptz)
@@ -314,8 +313,8 @@ type MarkUsageAccountsDueParams struct {
 // unbilled to bill, or with unbilled charges and no bill date, is checked on
 // the next pass. Its arrears are what it owes and its pending usage beyond
 // its balance; what is unbilled, its draft usage invoice's due and that
-// pending usage. accounts holds each account's effective threshold, bound by
-// money.MarkUsageAccountsDue.
+// pending usage. accounts holds each account's effective threshold and
+// pending usage, bound by money.MarkUsageAccountsDue.
 func (q *Queries) MarkUsageAccountsDue(ctx context.Context, arg MarkUsageAccountsDueParams) error {
 	_, err := q.db.Exec(ctx, markUsageAccountsDue,
 		arg.Now,

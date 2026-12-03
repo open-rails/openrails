@@ -62,10 +62,10 @@ FROM {database}.usage_periods WHERE merchant_id = %s
 GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id
 ORDER BY customer_id, currency, period_starts_at, meter, cell, price_id`},
 	{ArchiveHistory, []string{"customer_id", "bucket_at", "currency", "event_type", "meter", "cell", "price_id", "period_starts_at",
-		"requests", "quantity", "stated", "amount", "discount", "failed_requests", "failed_amount", "forgiven"},
-		[]kind{kindUUID, kindTime, kindText, kindText, kindText, kindText, kindUUID, kindTime, kindInt, kindInt128, kindInt128, kindInt, kindInt, kindInt, kindInt, kindInt},
+		"requests", "quantity", "stated", "failed_requests", "failed_amount", "forgiven"},
+		[]kind{kindUUID, kindTime, kindText, kindText, kindText, kindText, kindUUID, kindTime, kindInt, kindInt128, kindInt128, kindInt, kindInt, kindInt},
 		`SELECT customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at, sum(requests), sum(quantity), sum(stated),
-       sum(amount), sum(discount), sum(failed_requests), sum(failed_amount), sum(forgiven)
+       sum(failed_requests), sum(failed_amount), sum(forgiven)
 FROM {database}.usage_history WHERE merchant_id = %s
 GROUP BY customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at
 ORDER BY customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at`},
@@ -104,7 +104,7 @@ type archivedEvent struct {
 
 const eventColumns = "event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, " +
 	"ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, " +
-	"`charges.amount`, `charges.discount`, redacted"
+	"redacted"
 
 // ExportUsage streams the context's merchant's usage to emit, table by
 // table in archive order.
@@ -115,7 +115,7 @@ func (s *Store) ExportUsage(ctx context.Context, emit func(table string, values 
 	}
 	rows, err := s.conn.Query(ctx, s.resolve(`SELECT event_id, customer_id, currency, event_type, invoker, invoker_type, toString(outcome), source, source_id,
        stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven,
-       charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, charges.amount, charges.discount
+       charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated
 FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer_id, occurred_at, event_id`))
 	if err != nil {
 		return fail("export usage", err)
@@ -124,16 +124,15 @@ FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer
 		var e archivedEvent
 		var meter, cell []string
 		var price []uuid.UUID
-		var quantity, stated, amount, discount []int64
+		var quantity, stated []int64
 		if err := rows.Scan(&e.EventID, &e.CustomerID, &e.Currency, &e.EventType, &e.Invoker, &e.InvokerType, &e.Outcome, &e.Source, &e.SourceID,
 			&e.StreamID, &e.N, &e.OccurredAt, &e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Dimensions, &e.Metadata, &e.Stated,
-			&e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &amount, &discount); err != nil {
+			&e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated); err != nil {
 			rows.Close()
 			return fail("export usage", err)
 		}
 		for i := range meter {
-			e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i],
-				Amount: amount[i], Discount: discount[i]})
+			e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
 		}
 		raw, err := json.Marshal(e)
 		if err != nil {
@@ -250,7 +249,7 @@ func (s *Store) ImportUsage(ctx context.Context, table string, rows [][]*string)
 			}
 			if err := batch.Append(merchant, e.EventID, e.CustomerID, e.Currency, e.EventType, e.Invoker, e.InvokerType, e.Outcome, e.Source, e.SourceID,
 				e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(), e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated,
-				e.Charged, e.Forgiven, c.meter, c.cell, c.price, c.quantity, c.stated, c.amount, c.discount, redacted); err != nil {
+				e.Charged, e.Forgiven, c.meter, c.cell, c.price, c.quantity, c.stated, redacted); err != nil {
 				return fail("restore usage", err)
 			}
 		}

@@ -21,7 +21,7 @@ func TestPeriodPosting(t *testing.T) {
 	t.Run("OR-J25-S45/usage-and-a-running-charge-post-at-the-periods-end-through-it-and-nothing-at-a-days-end", chargeAtPeriodEnd)
 	t.Run("OR-J25-S46/a-stop-posts-nothing-until-its-periods-end", stopPostsNothing)
 	t.Run("OR-J24-S88/an-invoice-nets-a-periods-volume-fall-against-new-usage", invoiceNetsAFall)
-	t.Run("OR-J48-S20/a-posting-in-a-unit-forgives-with-the-event-store-down", unitPostingWithoutStore)
+	t.Run("OR-J48-S20/a-posting-in-a-unit-waits-for-the-event-store-then-forgives-once", unitPostingWithoutStore)
 	t.Run("OR-J24-S89/a-periods-end-posts-its-own-usage-and-dates-its-owed-before-its-end", owedInItsPeriod)
 	t.Run("OR-J24-S90", func(t *testing.T) {
 		t.Run("a-fall-pays-a-later-rise-in-usd", func(t *testing.T) { fallPaysRise(t, "USD") })
@@ -63,6 +63,9 @@ func owedInItsPeriod(t *testing.T) {
 	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "first-minute", 3))...)
 	fleet := startFleet(t, w)
 	w.clock.advanceTo(boundary.Add(time.Minute))
+	postDays(t, fleet)
+	require.Zero(t, owed(t, w.alpha, customer), "the ended period waits out its grace")
+	w.clock.advanceTo(boundary.Add(time.Hour + time.Minute))
 	postDays(t, fleet)
 	require.EqualValues(t, 200, owed(t, w.alpha, customer), "the ended period posts; the new one's usage waits for its own end")
 
@@ -196,7 +199,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 
 	// The period's end posts its usage and the charge through it, on the
 	// period's invoice, paid from the lot.
-	w.clock.advanceTo(end.Add(3 * time.Minute))
+	w.clock.advanceTo(end.Add(time.Hour + 3*time.Minute))
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)
@@ -337,14 +340,19 @@ func unitPostingWithoutStore(t *testing.T) {
 	useImages(t, a, alice, "five", 5)
 	unitBalance(t, a.alpha, alice, "GOLD", -10, 20, 10)
 
-	// The period's end posting reads no store: it takes the 10 the lot holds
-	// and forgives the rest on the invoice's line.
+	// The period's end posting reads the store's total: while it is out of
+	// reach the posting fails and is retried, then it takes the 10 the lot
+	// holds and forgives the rest on the invoice's line, once.
 	conn.down.Store(true)
 	fleet := quietFleet(t, a.world)
 	nextDay(a.world)
-	runPass(t, fleet)
+	require.True(t, runPass(t, fleet), "the posting waits for the store")
+	require.Empty(t, periodUsageInvoices(t, a.alpha, alice))
+	conn.down.Store(false)
+	require.False(t, runPass(t, fleet))
+	require.False(t, runPass(t, fleet))
 	invoices := periodUsageInvoices(t, a.alpha, alice)
-	require.Len(t, invoices, 1, "the posting needs no event store")
+	require.Len(t, invoices, 1, "it posts once the store answers, and once")
 	unitBalance(t, a.alpha, alice, "GOLD", 0, 0, 0)
 	invoice := invoices[0]
 	require.Equal(t, [2]any{int64(10), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
@@ -353,7 +361,6 @@ func unitPostingWithoutStore(t *testing.T) {
 	require.Equal(t, [3]any{"images", int64(20), int64(10)}, [3]any{lines[0].meter, lines[0].amount, lines[0].forgiven})
 
 	// Forgiven usage shows by rate card, with no invoker.
-	conn.down.Store(false)
 	require.Equal(t, map[string]int64{"charged": 10, "forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now()))
 	require.Equal(t, map[string]int64{"image/charged": 10, "image/forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "rate_card"))
 	require.Equal(t, map[string]int64{alice.String() + "/charged": 20, "/charged": -10, "/forgiven": 10}, usageChargedBetween(t, a, alice, used, a.clock.Now(), "invoker"))

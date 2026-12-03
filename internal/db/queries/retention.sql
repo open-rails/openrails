@@ -98,8 +98,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE (sqlc.narg(after)::uuid IS NULL OR ut.merchant_id > sqlc.narg(after)::uuid)
-        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < sqlc.arg(usage_totals_cutoff)::timestamptz
+        AND ut.period_starts_at < sqlc.arg(usage_totals_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
 ) q
 ORDER BY q.mid
@@ -225,19 +224,15 @@ WHERE (s.merchant_id, s.id) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- A period's running totals once its late usage window closed: its posted
--- rows, unless a row of it is still unposted (its posting waits).
+-- A period's posted positions two days after it is last read
+-- (retention.UsageTotals after its start).
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.lapse_at, t.stream_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.lapse_at, e.stream_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-      AND e.period_ends_at < sqlc.arg(cutoff)::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.usage_totals u
-          WHERE u.merchant_id = e.merchant_id AND u.customer_id = e.customer_id AND u.currency = e.currency
-            AND u.period_starts_at = e.period_starts_at AND u.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid)
-    ORDER BY e.period_ends_at
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.period_starts_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.period_starts_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );

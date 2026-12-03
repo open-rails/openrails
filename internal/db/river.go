@@ -25,6 +25,7 @@ type RiverJobInserter interface {
 	InsertTx(context.Context, pgx.Tx, river.JobArgs, *river.InsertOpts) (*rivertype.JobInsertResult, error)
 	JobRetryTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
 	JobListTx(context.Context, pgx.Tx, *river.JobListParams) (*river.JobListResult, error)
+	JobDeleteTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
 }
 
 // runtimeBinding is what the runtime composer binds after the handle exists,
@@ -303,6 +304,17 @@ func InsertRiverJobWith(ctx context.Context, q *gen.Queries, args river.JobArgs,
 		return nil, err
 	}
 	return inserter.InsertTx(ctx, tx, args, opts)
+}
+
+// DeleteRiverJobWith deletes a job that is not running in the transaction q
+// runs in: work already done another way.
+func DeleteRiverJobWith(ctx context.Context, q *gen.Queries, id int64) error {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return err
+	}
+	_, err = inserter.JobDeleteTx(ctx, tx, id)
+	return err
 }
 
 // ListRiverJobsWith lists River's jobs in the transaction q runs in; it is

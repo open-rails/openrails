@@ -49,6 +49,19 @@ func (q *Queries) CountMerchantUsageCatalog(ctx context.Context, merchantID uuid
 	return metered_prices, err
 }
 
+const eventStoreRecorded = `-- name: EventStoreRecorded :one
+SELECT EXISTS (SELECT 1 FROM billing.book_identity WHERE singleton AND event_store_id IS NOT NULL)::boolean AS recorded
+`
+
+// Whether the database ever recorded an event store: only then can usage
+// have been stored.
+func (q *Queries) EventStoreRecorded(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, eventStoreRecorded)
+	var recorded bool
+	err := row.Scan(&recorded)
+	return recorded, err
+}
+
 const listUsageCatalogObjects = `-- name: ListUsageCatalogObjects :many
 SELECT merchant_id, count(*)::bigint AS objects
 FROM billing.prices WHERE kind = 'metered' AND NOT archived AND deleted_at IS NULL

@@ -18,12 +18,12 @@ ORDER BY currency;
 
 -- name: GetAdmissionCapacity :one
 -- Affordability snapshot in one point lookup: the customer's balance and
--- what it owes, pending usage, and its settings (no billing mode = prepaid,
--- no own credit line); the running charges' accrual is balance.Accrued's.
+-- what it owes, whether usage awaits posting, and its settings (no billing
+-- mode = prepaid, no own credit line); pending usage is the event store's,
+-- the running charges' accrual balance.Accrued's.
 SELECT
     a.balance,
-    COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = a.merchant_id AND p.customer_id = a.customer_id AND p.currency = a.currency), 0)::bigint AS pending,
+    (a.usage_post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the balance to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
@@ -40,8 +40,7 @@ WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(a.balance, 0)::bigint AS balance,
-    COALESCE((SELECT SUM(p.amount) FROM billing.usage_totals p
-              WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = c.id AND p.currency = sqlc.arg(currency)::text), 0)::bigint AS pending,
+    (a.usage_post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(a.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(a.credit_limit_amount, 0)::bigint AS credit_limit_amount,
     GREATEST(COALESCE(a.owed, 0), 0)::bigint AS outstanding_owed
@@ -140,11 +139,6 @@ LIMIT sqlc.arg(row_limit)::int;
 SELECT currency FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
 ORDER BY currency;
-
--- name: GetPendingUsage :one
--- A customer's usage not yet posted, at its provisional prices.
-SELECT COALESCE(SUM(p.amount), 0)::bigint AS pending FROM billing.usage_totals p
-WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = sqlc.arg(customer_id)::uuid AND p.currency = sqlc.arg(currency)::text;
 
 -- name: ListAccruingRunningCharges :many
 -- Customers' running charges in a currency with accrual not yet posted: what
