@@ -14103,8 +14103,15 @@
           "merchant_config"
         ],
         "operationId": "ListIncidents",
-        "description": "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.State names another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found). params.Scope deployment lists the deployment's own incidents instead, which needs the route's root: permission.",
+        "description": "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.State names another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found); params.NeedsPerson keeps the open ones that need a person, params.Acknowledged those a person did or did not acknowledge. params.Scope deployment lists the deployment's own incidents instead, which needs the route's root: permission.",
         "parameters": [
+          {
+            "name": "acknowledged",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
           {
             "name": "cursor",
             "in": "query",
@@ -14138,6 +14145,13 @@
             "in": "query",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "needs_person",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -14996,6 +15010,9 @@
           "metrics": {
             "type": "boolean"
           },
+          "deployment_incidents": {
+            "type": "boolean"
+          },
           "scope_id": {
             "type": "string"
           },
@@ -15057,6 +15074,7 @@
           "merchant_config",
           "pending_actions",
           "metrics",
+          "deployment_incidents",
           "scope_id",
           "catalog_source",
           "application_permissions"
@@ -21130,6 +21148,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -21143,7 +21167,8 @@
           "action",
           "acted_by",
           "acted_at",
-          "operation_ids"
+          "operation_ids",
+          "actions"
         ]
       },
       "Invoice": {

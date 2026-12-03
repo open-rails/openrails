@@ -329,6 +329,28 @@ func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.Billi
 	return d, true, nil
 }
 
+// itemOffers are the item actions a person may approve on item now: none
+// on a deployment's or a closed incident, or an item cleared or acted on;
+// one its recommendation must name only where it names it.
+func itemOffers(row gen.BillingIncident, item gen.BillingIncidentItem) []string {
+	out := []string{}
+	if row.MerchantID == nil || row.State != incidents.StateOpen || item.ClearedAt != nil || item.Action != nil {
+		return out
+	}
+	t, _ := incidents.Lookup(row.Type)
+	for _, action := range t.Actions {
+		act, built := itemActions[action]
+		if !built {
+			continue
+		}
+		if _, recommended := itemParams(row, item, action); act.recommended && !recommended {
+			continue
+		}
+		out = append(out, string(action))
+	}
+	return out
+}
+
 // itemParams are the params of the item's own recommendation for action:
 // its body's, or the incident's evidence for the item that is the incident's
 // subject itself and has no body. False when it recommends no such action:

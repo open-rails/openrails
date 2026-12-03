@@ -167,10 +167,12 @@ func ListIncidents(root RootCan) func(r *httprequest.Request) {
 		var rows []gen.BillingIncident
 		if mid == uuid.Nil {
 			rows, err = q.ListDeploymentIncidents(ctx, gen.ListDeploymentIncidentsParams{State: state, Type: typ, Severity: severity,
-				IncludeSnoozed: p.IncludeSnoozed, Now: now, AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
+				IncludeSnoozed: p.IncludeSnoozed, NeedsPerson: p.NeedsPerson, Acknowledged: p.Acknowledged, Now: now,
+				AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)})
 		} else {
 			params := gen.ListIncidentsParams{MerchantID: mid, State: state, Type: typ, Severity: severity,
-				IncludeSnoozed: p.IncludeSnoozed, Now: now, AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)}
+				IncludeSnoozed: p.IncludeSnoozed, NeedsPerson: p.NeedsPerson, Acknowledged: p.Acknowledged, Now: now,
+				AfterRank: afterRank, AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit)}
 			if !p.PSPID.IsZero() {
 				psp := p.PSPID.UUID()
 				params.PspID = &psp
@@ -247,7 +249,11 @@ func ListIncidentItems(root RootCan) func(r *httprequest.Request) {
 			return
 		}
 		page := pagination.Cut(rows, limit, func(i gen.BillingIncidentItem) any { return i.Key })
-		r.SuccessJSON(pagination.Map(page, incidents.ItemView))
+		r.SuccessJSON(pagination.Map(page, func(i gen.BillingIncidentItem) billing.IncidentItem {
+			v := incidents.ItemView(i)
+			v.Actions = itemOffers(row, i)
+			return v
+		}))
 	}
 }
 

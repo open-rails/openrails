@@ -642,8 +642,8 @@ func (r *Runtime) CheckoutOrigin() string {
 }
 func (r *Runtime) SetCheckoutOrigin(origin string) { r.checkoutOrigin.Store(&origin) }
 
-// SetConsoleURL prefixes the links incident notices carry with the console's
-// URL. Set it before the workers start.
+// SetConsoleURL prefixes the links incident notices carry with the URL the
+// console serves its billing pages at. Set it before the workers start.
 func (r *Runtime) SetConsoleURL(url string) {
 	url = strings.TrimRight(url, "/")
 	r.consoleURL.Store(&url)

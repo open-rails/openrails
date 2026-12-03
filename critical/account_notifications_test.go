@@ -1325,7 +1325,8 @@ func TestIncidentNotices(t *testing.T) {
 		require.Equal(t, incident.ID.String(), data["incident_id"])
 		require.Equal(t, incidents.RenewalStalled, data["type"])
 		require.Equal(t, incidents.RenewalRefused, data["subject"])
-		require.True(t, strings.HasSuffix(data["link"].(string), "/ops?incident="+incident.ID.String()), "it links the incident: %v", data["link"])
+		require.True(t, strings.HasSuffix(data["link"].(string), "/ops/incidents/"+incident.ID.String()+"#merchant="+a.alpha.MerchantID().String()),
+			"it links the incident's page in its merchant: %v", data["link"])
 		require.NotEmpty(t, data["actions"], "and names what a person may do")
 		require.Empty(t, accountNotices(t, box.store, a.alice.ID), "no customer is told")
 

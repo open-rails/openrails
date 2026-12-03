@@ -107,7 +107,8 @@ type Incident struct {
 // most severe first, then oldest; a snoozed one only with IncludeSnoozed.
 // Scope deployment lists the deployment's, which needs a root: permission.
 // Type is one incident type or a prefix ending in ".*" ("pull.*" lists what
-// PSP reads found).
+// PSP reads found). NeedsPerson keeps the open ones that need a person;
+// Acknowledged those a person did (true) or did not (false) acknowledge.
 //
 // IDs instead reads 1 to MaxBatchItems named incidents of the scope in one
 // page, open or closed; unknown ones are absent.
@@ -120,6 +121,8 @@ type IncidentListParams struct {
 	Type           string        `form:"type"`
 	PSPID          PSPID         `form:"psp_id"`
 	IncludeSnoozed bool          `form:"include_snoozed"`
+	NeedsPerson    bool          `form:"needs_person"`
+	Acknowledged   *bool         `form:"acknowledged"`
 }
 
 // IncidentItem is one record an incident is about: open until it clears.
@@ -140,6 +143,10 @@ type IncidentItem struct {
 	ActedBy    *string            `json:"acted_by"`
 	ActedAt    *time.Time         `json:"acted_at"`
 	Operations []ProviderIntentID `json:"operation_ids"`
+	// Actions are the incident's actions a person may approve on it now (an
+	// open item of a merchant's open incident, not yet acted on): those its
+	// own recommendation names, and those that take none.
+	Actions []string `json:"actions"`
 }
 
 // IncidentItemListParams pages an incident's items in key order: the open

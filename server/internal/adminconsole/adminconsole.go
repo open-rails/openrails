@@ -46,6 +46,10 @@ type Merchant struct {
 // Path is where the standalone server serves the console, apart from /v1.
 const Path = "/admin"
 
+// BillingPath is where the console serves its billing pages; it takes a
+// merchant to open as #merchant=<id>.
+const BillingPath = Path + "/billing"
+
 // ClientID is the console's public OAuth client at the server's AuthKit, the
 // token exchange's client.
 const ClientID = "openrails-console"
