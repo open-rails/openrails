@@ -1,7 +1,7 @@
 // Package forecast is what OpenRails would do for a merchant were its writes
 // full, its rebills released and its destructive actions armed, computed
-// without writing anything, and the provider operations waiting for its
-// controls: the pending actions a person approves or denies.
+// without writing anything, with the provider operations waiting for its
+// controls (a hold's incident releases or discards them).
 //
 // A forecast runs the passes' own selection and decision code. Each read runs
 // in a transaction that never commits, in which the merchant's controls are
@@ -39,11 +39,10 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/proposals"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
-// Forecaster computes forecasts and reads and decides pending actions.
+// Forecaster computes forecasts.
 type Forecaster struct {
 	DB *db.DB
 	// Dunning is the billing pass's due scan, as the fleet runs it.
@@ -53,8 +52,6 @@ type Forecaster struct {
 	// Runner is the intent runner whose gates a queued operation meets.
 	Runner   *intents.Runner
 	Messages *messages.Service
-	// Proposals decides the proposals a pending-actions decision names.
-	Proposals *proposals.Executor
 	// Clock is the deployment's: what is due is due by it.
 	Clock clockwork.Clock
 	Log   *slog.Logger
@@ -444,7 +441,7 @@ func (r *run) queued(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("forecast: queued operations: %w", err)
 		}
-		views := make([]billing.PendingAction, len(rows))
+		views := make([]billing.ForecastItem, len(rows))
 		methods := make([]*billing.ForecastPaymentMethod, len(rows))
 		if err := r.f.dry(ctx, func(ctx context.Context, d *db.DB) error {
 			for i, row := range rows {
@@ -452,7 +449,7 @@ func (r *run) queued(ctx context.Context) error {
 					continue
 				}
 				var err error
-				if views[i], err = viewOf(ctx, d, row, r.current); err != nil {
+				if views[i], err = queuedItem(ctx, d, row, r.current); err != nil {
 					return fmt.Errorf("operation %s: %w", row.ID, err)
 				}
 				t, err := termsOf(ctx, d, row)
@@ -480,14 +477,11 @@ func (r *run) queued(ctx context.Context) error {
 	}
 }
 
-func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent, view billing.PendingAction, method *billing.ForecastPaymentMethod) {
-	reason := row.IntentType
+func (r *run) queuedOne(ctx context.Context, row gen.BillingProviderIntent, item billing.ForecastItem, method *billing.ForecastPaymentMethod) {
+	item.Kind, item.Reason, item.At, item.PaymentMethod = row.IntentType, row.IntentType, row.NextAttemptAt.UTC(), method
 	if row.OriginReason != nil {
-		reason = *row.OriginReason
+		item.Reason = *row.OriginReason
 	}
-	id := view.ID
-	item := billing.ForecastItem{Category: view.Category, Kind: row.IntentType, Reason: reason, At: row.NextAttemptAt.UTC(), CustomerID: view.CustomerID,
-		SubscriptionID: view.SubscriptionID, PSPID: view.PSPID, Amount: view.Amount, Currency: view.Currency, PaymentMethod: method, Intent: &id, Blockers: view.Blockers}
 	rail := billing.Rail(row.Rail)
 	item.Rail = &rail
 	switch {

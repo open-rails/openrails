@@ -9,7 +9,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
 // Views are rows as the API answers them, with what their items say now
@@ -53,7 +52,10 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 		NeedsPerson: row.State == StateOpen && row.NeedsPerson, ItemKey: tally.LastKey, OpenItems: tally.OpenItems, ItemsDropped: row.ItemsDropped,
 		Episode: row.Episode, OpenedAt: row.OpenedAt, LastSeenAt: row.LastSeenAt, AcknowledgedAt: row.AcknowledgedAt, AcknowledgedBy: row.AcknowledgedBy,
 		Action: row.Action, Evidence: map[string]any{}, ResolvedAt: row.ResolvedAt, ResolvedBy: row.ResolvedBy, Reason: row.Reason, ExpiresAt: row.ExpiresAt,
-		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+		Actions: []string{}, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	for _, a := range t.Actions {
+		v.Actions = append(v.Actions, string(a))
+	}
 	if t.Hold != "" {
 		hold := string(t.Hold)
 		v.Hold = &hold
@@ -68,43 +70,21 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 	if len(row.Evidence) > 0 {
 		_ = json.Unmarshal(row.Evidence, &v.Evidence)
 	}
-	if parsed, ok := recommend.FromEvidence(v.Evidence); ok {
-		out := recommendation(parsed)
-		v.Recommendation = &out
-	}
-	if row.Source != nil {
-		source := billing.ProposalSource(*row.Source)
-		v.Source = &source
-	}
-	if len(row.Change) > 0 {
-		var change billing.ProposalChange
-		if json.Unmarshal(row.Change, &change) == nil {
-			v.Change = &change
-		}
-	}
 	if row.ImportID != nil {
 		imp := billing.PSPImportID(*row.ImportID)
 		v.Import = &imp
 	}
-	if row.ApprovalRunID != nil {
-		run := billing.RunID(*row.ApprovalRunID)
-		v.ApprovalRunID = &run
-	}
 	return v
-}
-
-func recommendation(r recommend.Recommendation) billing.IncidentRecommendation {
-	out := billing.IncidentRecommendation{Action: r.Action, Params: r.Params}
-	for _, alt := range r.Alternatives {
-		out.Alternatives = append(out.Alternatives, recommendation(alt))
-	}
-	return out
 }
 
 // ItemView is an item as the API answers it.
 func ItemView(row gen.BillingIncidentItem) billing.IncidentItem {
 	v := billing.IncidentItem{Key: row.Key, Body: map[string]any{}, FirstSeenAt: row.CreatedAt, LastSeenAt: row.LastSeenAt, ClearedAt: row.ClearedAt,
-		DismissedAt: row.DismissedAt, DismissedBy: row.DismissedBy}
+		DismissedAt: row.DismissedAt, DismissedBy: row.DismissedBy, Action: row.Action, ActedBy: row.ActedBy, ActedAt: row.ActedAt}
+	if row.IntentID != nil {
+		op := billing.ProviderIntentID(*row.IntentID)
+		v.Operation = &op
+	}
 	if len(row.Body) > 0 {
 		_ = json.Unmarshal(row.Body, &v.Body)
 	}

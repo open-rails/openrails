@@ -69,7 +69,7 @@ func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models
 	if err != nil {
 		return err
 	}
-	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, PSP: &sub.PspID, Source: string(billing.ProposalSourceVerification),
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, PSP: &sub.PspID,
 		Type: FindingProviderRecordAbsent, Subject: "subscription:" + sub.ID.String(), Action: providerAbsentAction(string(sub.Rail), sub.RailSubscriptionID), Evidence: evidence})
 	return err
 }

@@ -1,17 +1,17 @@
--- Reconciliation proposals, the engine's local-state reads, and the
--- enforce appliers' idempotent local writes. Statements that read
+-- The pull engine's incidents, its local-state reads, and the enforce
+-- appliers' idempotent local writes. Statements that read
 -- billing.current_merchant_id() need a merchant-pinned connection.
 
--- name: ListActionableProposalsForPSP :many
+-- name: ListActionablePullIncidents :many
 SELECT * FROM billing.incidents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
   AND type LIKE 'pull.%' AND state <> 'resolved'
 ORDER BY type, subject;
 
--- Proposals of the given state-roster types absent from the just-completed
--- run covering their PSP vanished on their own, a dismissed one too. Batched
--- by row_limit; each with its state before.
--- name: ResolveVanishedProposals :many
+-- pull.* incidents of the given state-roster types absent from the
+-- just-completed run covering their PSP vanished on their own, a dismissed
+-- one too. Batched by row_limit; each with its state before.
+-- name: ResolveVanishedPullIncidents :many
 UPDATE billing.incidents n
 SET state = 'resolved', resolved_at = now(), updated_at = now()
 FROM (
@@ -47,60 +47,13 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
           OR (pi.status IN ('in_flight', 'unknown_needs_verify') AND pi.created_at <= sqlc.arg(verify_cutoff)::timestamptz))
   );
 
--- name: ResolveIncidentRepaired :many
--- An open incident OpenRails repaired as it saw it: its repair is recorded
--- under evidence.resolution.
-UPDATE billing.incidents
-SET state = 'resolved',
-    evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', sqlc.narg(resolution_evidence)::jsonb, true),
-    resolved_at = now(),
-    updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND state = 'open'
-RETURNING *;
-
--- name: ResolveIncidentApproved :many
--- A person approved an open incident's recommendation and it executed: it
--- resolves as theirs, the execution under evidence.resolution.
-UPDATE billing.incidents
-SET state = 'resolved', reason = sqlc.narg(reason), resolved_by = sqlc.arg(resolved_by),
-    evidence = CASE
-        WHEN sqlc.narg(resolution_evidence)::jsonb IS NULL THEN evidence
-        ELSE jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', sqlc.narg(resolution_evidence)::jsonb, true)
-    END,
-    resolved_at = now(),
-    updated_at = now()
-WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND state = 'open'
-RETURNING *;
-
--- Partial failure: the execution error is appended to the reason; the
--- incident stays open (never half-resolved).
+-- A failed action: its error is appended to the reason; the incident stays
+-- open.
 -- name: AppendIncidentReason :execrows
 UPDATE billing.incidents
 SET reason = CASE WHEN reason IS NULL THEN sqlc.arg(note)::text ELSE reason || E'\n' || sqlc.arg(note)::text END,
     updated_at = now()
 WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND state = 'open';
-
--- Proposals: the pull.* plane, approved or dismissed by internal/proposals
--- only. Each id is locked and resolved in its own transaction.
-
--- name: LockProposal :one
-SELECT * FROM billing.incidents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND type LIKE 'pull.%'
-FOR UPDATE;
-
--- name: ProposalSubjectIsLocal :one
--- Whether anything of the merchant names a provider record a pull.* proposal
--- reports: a subscription on its PSP by the record's id, or the record's
--- customer reference on a payment method or PSP customer of that PSP.
-SELECT (EXISTS(SELECT 1 FROM billing.subscriptions s
-          WHERE s.merchant_id=f.merchant_id AND s.psp_id=f.psp_id AND s.rail=f.rail
-            AND s.rail_subscription_key=billing.rail_subscription_key(f.rail, f.subject))
-     OR EXISTS(SELECT 1 FROM billing.payment_methods pm
-          WHERE pm.merchant_id=f.merchant_id AND pm.psp_id=f.psp_id AND pm.rail_customer_ref=f.evidence->'remote'->>'customer_id')
-     OR EXISTS(SELECT 1 FROM billing.psp_customers pc
-          WHERE pc.merchant_id=f.merchant_id AND pc.psp_id=f.psp_id AND pc.remote_customer_ref=f.evidence->'remote'->>'customer_id'))::boolean
-FROM billing.incidents f
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.id = sqlc.arg(id)::uuid AND f.type LIKE 'pull.%';
 
 -- name: PSPForeignObjectCheck :one
 -- Whether the PSP moves real money, and whether anything of the merchant names a
@@ -131,64 +84,6 @@ SELECT p.live::boolean AS live,
     )::boolean AS named
 FROM billing.psps p
 WHERE p.merchant_id=sqlc.arg(merchant_id)::uuid AND p.id=sqlc.arg(psp_id)::uuid;
-
--- name: ResolveProposal :one
--- Closes a proposal: resolved (approved or superseded), or dismissed by a
--- person, or as foreign by no one (a dismissed proposal is raised again only
--- on other evidence, a foreign one never). The execution or the reason is
--- recorded under evidence.resolution. from_dismissed also admits one a
--- person dismissed (only foreign closes one). Returns it with its state
--- before.
-UPDATE billing.incidents n
-SET state = sqlc.arg(state)::text,
-    reason = sqlc.narg(reason),
-    resolved_by = sqlc.narg(resolved_by),
-    approval_run_id = sqlc.narg(approval_run_id)::uuid,
-    evidence = CASE
-        WHEN sqlc.narg(resolution_evidence)::jsonb IS NULL THEN n.evidence
-        ELSE jsonb_set(COALESCE(n.evidence, '{}'::jsonb), '{resolution}', sqlc.narg(resolution_evidence)::jsonb, true)
-    END,
-    resolved_at = sqlc.arg(now)::timestamptz,
-    updated_at = sqlc.arg(now)::timestamptz
-FROM (SELECT id, state FROM billing.incidents WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid FOR UPDATE) o
-WHERE n.id = o.id AND n.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND n.type LIKE 'pull.%'
-  AND (n.state = 'open' OR (sqlc.arg(from_dismissed)::boolean AND n.state = 'dismissed' AND n.resolved_by IS NOT NULL))
-RETURNING sqlc.embed(n), o.state AS previous_state;
-
--- name: ListProposals :many
--- Open pull.* proposals unless a state is named, most severe first, then
--- oldest; keyset-paged.
-SELECT f.*
-FROM billing.incidents f
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND f.type LIKE 'pull.%'
-  AND f.state = COALESCE(sqlc.narg(state)::text, 'open')
-  AND (sqlc.narg(psp_id)::uuid IS NULL OR f.psp_id = sqlc.narg(psp_id)::uuid)
-  AND (sqlc.narg(kind)::text IS NULL OR f.change->>'kind' = sqlc.narg(kind)::text)
-  AND (sqlc.narg(source)::text IS NULL OR f.source = sqlc.narg(source)::text)
-  AND (sqlc.narg(after_rank)::int IS NULL
-       OR (CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, f.created_at, f.id)
-          > (sqlc.narg(after_rank)::int, sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
-ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
-         f.created_at, f.id
-LIMIT sqlc.arg(row_limit)::int;
-
--- name: ProposalRailIDRecorded :one
--- A create or record proposal's basis is its rail id still unrecorded on the
--- proposal's PSP: a subscription's, or a payment's transaction.
-SELECT CASE WHEN sqlc.arg(subscription)::boolean
-    THEN EXISTS (SELECT 1 FROM billing.psps p JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id = p.id
-        WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(psp_id)::uuid
-          AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, sqlc.arg(rail_id)::text) AND s.deleted_at IS NULL)
-    ELSE EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
-        AND p.psp_id = sqlc.arg(psp_id)::uuid AND p.transaction_id = sqlc.arg(rail_id)::text AND p.deleted_at IS NULL)
-END::boolean AS recorded;
-
--- name: ProposalPaymentID :one
-SELECT id FROM billing.payments
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND transaction_id = sqlc.arg(transaction_id)::text AND deleted_at IS NULL;
 
 -- name: ReconcileListSubscriptionsByRails :many
 SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subscriptions.product_id,
@@ -261,7 +156,7 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.psp_id = sqlc.arg(psp_id
 ORDER BY p.created_at, p.id;
 
 -- name: ReconcileListConfirmedUnconfirmedCharges :many
--- Open pull.charge.unconfirmed proposals of the PSP whose payment a read has
+-- Open pull.charge.unconfirmed incidents of the PSP whose payment a read has
 -- since listed under its subscription.
 SELECT f.id FROM billing.incidents f
 JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.subject
@@ -518,7 +413,7 @@ ORDER BY id;
 -- name: ListRecentlyClosedLastAccessWindows :many
 SELECT DISTINCT ON (e.customer_id, e.product_id)
        e.id, e.customer_id, e.product_id,
-       LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) AS closed_at,
+       LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz))::timestamptz AS closed_at,
        e.source_type, e.source_id, e.payment_id, e.revoked_at, e.revoke_reason
 FROM billing.product_access e
 WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
@@ -683,8 +578,8 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.psp_id = sqlc.arg(psp_id
 ORDER BY 2
 LIMIT sqlc.arg(row_limit)::int;
 
--- Open unresolved-receipt proposals of the named subscriptions on one PSP.
--- name: ListUnresolvedReceiptProposals :many
+-- Open unresolved receipts of the named subscriptions on one PSP.
+-- name: ListUnresolvedReceipts :many
 SELECT id, substr(subject, 9)::text AS transaction_id, (evidence->>'subscription_id')::text AS subscription_id
 FROM billing.incidents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = 'pull.bill.unresolved' AND psp_id = sqlc.arg(psp_id)::uuid

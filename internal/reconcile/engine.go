@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jonboulle/clockwork"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -209,7 +208,6 @@ type RunResult struct {
 type MutationRecord struct {
 	Phase        string         `json:"phase"`
 	Provider     Provider       `json:"provider"`
-	FindingID    uuid.UUID      `json:"finding_id,omitempty"`
 	FindingType  FindingType    `json:"finding_type,omitempty"`
 	SubjectKey   string         `json:"subject_key,omitempty"`
 	Table        string         `json:"table"`
@@ -572,7 +570,7 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	for i := range findings {
 		finding := &findings[i]
 		if err := recoveryErrors[finding.SubjectKey]; err != nil && finding.Type == FindingChargeMissingLocal {
-			finding.Apply, finding.Change = nil, nil
+			finding.Apply = nil
 			finding.Status, finding.RequiresAdmin = FindingStatusRequiresReview, true
 			finding.RecommendedAction = "invoice receipt remains unresolved: " + err.Error()
 		}
@@ -580,7 +578,6 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 	findings, deferredCharges := e.deferOperationCharges(ctx, provider, binding.ID, fetcher, snap, findings)
 	findings = confirmPaymentMethodFindings(ctx, e.Log, provider, fetcher, local, findings)
 	findings = confirmRosterAbsences(ctx, e.Log, provider, fetcher, findings)
-	newChangeBuilder(buildLocalIndex(local), local, now).attach(findings)
 	bindApplyActions(findings, binding.ID)
 	findings = e.classifyProvenance(ctx, binding.ID, snap, findings)
 
@@ -619,28 +616,21 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 		findings = append(findings, cancellationCapFinding(provider, plannedCancels, endable, len(snap.Subscriptions), capReason))
 	}
 
-	// Persist findings (stable identity: upsert by (tenant, provider, type,
-	// subject_key)).
+	// An enforcing pass applies the local corrections that adopt what the
+	// provider states where it finds them: applied, they raise nothing and an
+	// earlier sighting resolves. Everything else is raised (stable identity:
+	// upsert by (tenant, provider, type, subject_key)): what needs a person,
+	// what this pass withholds, and what failed to apply or found nothing to.
 	records := make([]FindingRecord, 0, len(findings))
 	var planned []MutationRecord
 	var appliedChanges []MutationRecord
-	applyByID := map[uuid.UUID]*Finding{}
-	for i := range findings {
-		f := &findings[i]
-		f.PSPID = binding.ID
-		if strings.HasPrefix(string(f.Type), "pull.") {
-			f.Source = billing.ProposalSourcePull
-		}
+	var toApply []*Finding
+	persist := func(f *Finding) error {
 		rec, err := e.Store.UpsertFinding(ctx, runID, *f)
 		if err != nil {
-			return rep, records, planned, appliedChanges, fmt.Errorf("persist finding %s/%s: %w", f.Type, f.SubjectKey, err)
+			return fmt.Errorf("persist finding %s/%s: %w", f.Type, f.SubjectKey, err)
 		}
 		records = append(records, rec)
-		if f.Apply != nil {
-			planned = append(planned, mutationRecordsForFinding(provider, rec.ID, f, nil, "planned")...)
-		}
-		rep.FindingsByType[string(f.Type)]++
-		rep.FindingsBySeverity[string(f.Severity)]++
 		if rec.New() {
 			rep.NewFindings++
 		} else {
@@ -650,26 +640,42 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			rep.RequiresReview++
 			rep.AdminRequired++
 		}
-		if f.Apply != nil && rec.Status == FindingStatusReconcileRequired && params.Mutations.allows(f) {
-			applyByID[rec.ID] = f
-		} else if f.Apply != nil && rec.Status == FindingStatusReconcileRequired {
+		return nil
+	}
+	for i := range findings {
+		f := &findings[i]
+		f.PSPID = binding.ID
+		rep.FindingsByType[string(f.Type)]++
+		rep.FindingsBySeverity[string(f.Severity)]++
+		correction := f.Apply != nil && f.Status == FindingStatusReconcileRequired
+		if f.Apply != nil {
+			planned = append(planned, mutationRecordsForFinding(provider, f, nil, "planned")...)
+		}
+		switch {
+		case correction && !params.Mutations.allows(f):
 			rep.WithheldChanges++
+		case correction && capExceeded:
+			rep.ApplySkipped++
+		case correction && params.Mode == ModeEnforce:
+			toApply = append(toApply, f)
+			continue
+		}
+		if err := persist(f); err != nil {
+			return rep, records, planned, appliedChanges, err
 		}
 	}
 
 	if capExceeded {
 		rep.Aborted = true
-		rep.ApplySkipped += len(applyByID)
 		e.Log.ErrorContext(ctx, "reconcile: cancellation cap exceeded; applied nothing and halted this merchant's pass", "provider", provider, "planned_cancellations", plannedCancels, "local_endable", endable, "remote_live", len(snap.Subscriptions))
 		return rep, records, planned, appliedChanges, errors.New(capReason)
 	}
 
-	// Enforce: apply the idempotent local writes. Apply failures don't abort
-	// the provider: each is reported and the finding stays reconcile_required
-	// for the next run.
+	// Enforce: apply the idempotent local writes. An apply failure doesn't
+	// abort the provider: it is reported and raised for the next run.
 	if params.Mode == ModeEnforce {
 		// Record the coverage proof and predicted row count before an enforcing pass writes.
-		destRunID, runErr := e.openDestructiveRun(ctx, provider, binding, snap, countStateOverwrites(applyByID))
+		destRunID, runErr := e.openDestructiveRun(ctx, provider, binding, snap, countStateOverwrites(toApply))
 		if runErr != nil {
 			return rep, records, planned, appliedChanges, runErr
 		}
@@ -678,32 +684,28 @@ func (e *Engine) runProvider(ctx context.Context, runID uuid.UUID, provider Prov
 			rep.DestructiveRunID = destRunID.String()
 		}
 
-		for i := range records {
-			rec := &records[i]
-			f, ok := applyByID[rec.ID]
-			if !ok {
-				continue
-			}
+		for _, f := range toApply {
 			evidence, didApply, err := e.applyFinding(ctx, f)
 			if err != nil {
 				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: %v", f.Type, f.SubjectKey, err))
-				continue
-			}
-			if !didApply {
+			} else if !didApply {
 				rep.ApplySkipped++
+			}
+			if err != nil || !didApply {
+				if err := persist(f); err != nil {
+					return rep, records, planned, appliedChanges, err
+				}
 				continue
 			}
 			if destRunID != uuid.Nil && f.Apply.Decide != nil {
 				runAffected["subscriptions"]++
 			}
-			appliedChanges = append(appliedChanges, mutationRecordsForFinding(provider, rec.ID, f, evidence, "applied")...)
-			// The finding and the run's applied changes record it.
-			e.Log.DebugContext(ctx, "reconcile: enforce applied local fix", "finding_id", rec.ID, "type", f.Type, "subject_key", f.SubjectKey, "provider", provider, "evidence", evidence)
-			if err := e.Store.MarkFindingAutoFixed(ctx, rec.ID, evidence); err != nil {
-				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: mark auto_fixed: %v", f.Type, f.SubjectKey, err))
+			appliedChanges = append(appliedChanges, mutationRecordsForFinding(provider, f, evidence, "applied")...)
+			e.Log.DebugContext(ctx, "reconcile: enforce applied local fix", "type", f.Type, "subject_key", f.SubjectKey, "provider", provider, "evidence", evidence)
+			if err := e.Store.ResolveFinding(ctx, *f); err != nil {
+				rep.ApplyErrors = append(rep.ApplyErrors, fmt.Sprintf("%s/%s: resolve: %v", f.Type, f.SubjectKey, err))
 				continue
 			}
-			rec.Status = FindingStatusAutoFixed
 			rep.AutoFixed++
 		}
 
@@ -819,9 +821,9 @@ func narrowToReversals(snap *RemoteSnapshot) {
 // (backfill a payment, record a refund, adopt a vault entry, materialize a
 // missing subscription) are additive inserts: they destroy nothing, so they
 // do not by themselves make a pass destructive.
-func countStateOverwrites(applyByID map[uuid.UUID]*Finding) int {
+func countStateOverwrites(findings []*Finding) int {
 	n := 0
-	for _, f := range applyByID {
+	for _, f := range findings {
 		if f.Apply != nil && f.Apply.Decide != nil {
 			n++
 		}
@@ -863,9 +865,6 @@ func (e *Engine) openDestructiveRun(ctx context.Context, provider Provider, bind
 func bindApplyActions(findings []Finding, psp uuid.UUID) {
 	pspID := &psp
 	for i := range findings {
-		if c := findings[i].Change; c != nil {
-			bindChange(&c.Apply, psp)
-		}
 		a := findings[i].Apply
 		if a == nil {
 			continue
@@ -881,23 +880,6 @@ func bindApplyActions(findings []Finding, psp uuid.UUID) {
 			if a.Materialize.Backfill != nil {
 				a.Materialize.Backfill.PspID = pspID
 			}
-		}
-	}
-}
-
-// bindChange stamps the pull's PSP onto the mirror rows a proposal creates.
-func bindChange(a *ChangeApply, psp uuid.UUID) {
-	pspID := &psp
-	if a.BackfillPayment != nil {
-		a.BackfillPayment.PspID = pspID
-	}
-	if a.RecordRefund != nil {
-		a.RecordRefund.PspID = pspID
-	}
-	if a.Materialize != nil {
-		a.Materialize.PspID = psp
-		if a.Materialize.Backfill != nil {
-			a.Materialize.Backfill.PspID = pspID
 		}
 	}
 }

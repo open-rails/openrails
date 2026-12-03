@@ -50,12 +50,12 @@ var opsRoutes = []Route{
 	{Method: GET, Path: "/v1/merchant/incidents", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListIncidents", Level: LevelRead,
 		Doc: "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.State names " +
 			"another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one " +
-			"incident type or a prefix ending in \".*\" (\"pull.*\" lists the proposals). params.Scope deployment lists the " +
+			"incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found). params.Scope deployment lists the " +
 			"deployment's own incidents instead, which needs the route's root: permission.",
 		Query: billing.IncidentListParams{}, Responses: []Reply{{200, billing.ListPage[billing.Incident]{}}}, Errors: codes("invalid_cursor", "invalid_param", "permission_required", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.ListIncidents(e.rootCan)) }},
 	{Method: GET, Path: "/v1/merchant/incidents/{id}", Group: MerchantConfig, Auth: AuthMerchant, Name: "GetIncident", Level: LevelRead,
-		Doc:       "GetIncident returns one incident with its evidence, who fixes it and its recommendation: the merchant's, or with the route's root: permission the deployment's.",
+		Doc:       "GetIncident returns one incident with its evidence, who fixes it and the actions it offers: the merchant's, or with the route's root: permission the deployment's.",
 		Responses: []Reply{{200, billing.Incident{}}}, Errors: codes("invalid_param", "resource_not_found", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.GetIncident(e.rootCan)) }},
 	{Method: GET, Path: "/v1/merchant/incidents/{id}/items", Group: MerchantConfig, Auth: AuthMerchant, Name: "ListIncidentItems", Level: LevelRead,
@@ -73,20 +73,30 @@ var opsRoutes = []Route{
 	{Method: POST, Path: "/v1/merchant/incidents/{id}/dismiss", Group: MerchantConfig, Auth: AuthMerchant, Name: "DismissIncident", Level: LevelUpdate,
 		Doc: "DismissIncident accepts an open incident, saying why (params.Reason): it is told no more, and resolves when its items " +
 			"clear. params.Item dismisses that one item instead, never raised again: the one way to discard a kept provider fact.",
-		Request: billing.DismissIncidentParams{}, Responses: []Reply{{200, billing.Incident{}}}, Errors: codes("incident_is_proposal", "incident_not_actionable", "invalid_param", "permission_required", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Request: billing.DismissIncidentParams{}, Responses: []Reply{{200, billing.Incident{}}}, Errors: codes("incident_not_actionable", "invalid_param", "permission_required", "resource_conflict", "resource_not_found", "service_unavailable"),
 		Bind: func(e *Env) router.Handler { return h(handlers.DismissIncident(e.rootCan)) }},
 	{Method: POST, Path: "/v1/merchant/incidents/{id}/resolve", Group: MerchantConfig, Auth: AuthMerchant, Name: "ResolveIncident", Level: LevelUpdate,
 		Doc: "ResolveIncident resolves an open or dismissed incident, or one of its items (params.Item): a person handled its cause. " +
-			"params.Approve first runs its recommendation (or the item's); approving a refund, cancellation or product-access " +
-			"recommendation also needs what that action's own route needs: merchant:customer:manage. An incident of kept provider " +
-			"facts is never resolved whole: fixing its cause places them. A hold whose cause clears it is not resolved here; " +
-			"resolving a breaker trip or an erasure hold (params.Reason required) releases what it held, restarts its windows or " +
-			"budget, and needs a person other than the one whose action opened it: for the merchant's trip one holding " +
+			"An incident of kept provider facts is never resolved whole: fixing its cause places them. A hold whose cause clears it is " +
+			"not resolved here; resolving a breaker trip or an erasure hold (params.Reason required) releases what it held, restarts " +
+			"its windows or budget, and needs a person other than the one whose action opened it: for the merchant's trip one holding " +
 			"merchant:config:manage, for its erasure hold merchant:customer:manage too, for any root:admin-rate-limits:unlock, " +
 			"which alone resolves the deployment's trip. Over HTTP a self-acting human's own credential; in process the handle " +
 			"ActingFor names them.",
-		Request: billing.ResolveIncidentParams{}, Responses: []Reply{{200, billing.IncidentResolution{}}}, Errors: codes("authorization_unavailable", "idempotency_key_reused", "incident_action_failed", "incident_is_proposal", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "person_required", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
-		Bind: func(e *Env) router.Handler { return h(handlers.ResolveIncident(e.rootCan, e.staffCan, e.holdCan)) }},
+		Request: billing.ResolveIncidentParams{}, Responses: []Reply{{200, billing.Incident{}}}, Errors: codes("authorization_unavailable", "incident_not_actionable", "invalid_param", "permission_required", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Bind: func(e *Env) router.Handler { return h(handlers.ResolveIncident(e.rootCan, e.holdCan)) }},
+	{Method: POST, Path: "/v1/merchant/incidents/{id}/actions/{action}", Group: MerchantConfig, Auth: AuthMerchant, Name: "ActOnIncident", Level: LevelUpdate, Person: true,
+		Doc: "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, " +
+			"cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one " +
+			"open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held (every one " +
+			"it holds unless params.Operations names some) and discard_held on the operations a hold holds, and need " +
+			"merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a " +
+			"schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs " +
+			"through provider_intents, admitted as the person's destructive action; each item records who approved it and clears " +
+			"once its work completes. Only a person signed in, or the in-process host, approves.",
+		Request: billing.IncidentActionParams{}, Responses: []Reply{{200, billing.IncidentActionResult{}}},
+		Errors: codes("authorization_unavailable", "idempotency_key_reused", "incident_action_failed", "incident_facts_moved", "incident_not_actionable", "invalid_param", "payment_not_found", "payment_not_refundable", "permission_required", "person_required", "rate_limit_exceeded", "rebill_terms_committed", "refund_failed", "refund_rail_unavailable", "refund_unsupported", "resource_conflict", "resource_not_found", "service_unavailable"),
+		Bind:   func(e *Env) router.Handler { return h(handlers.ActOnIncident(e.rootCan, e.permCan, e.staffCan)) }},
 	{Method: POST, Path: "/v1/merchant/provider-intents/cancel", Group: MerchantConfig, Auth: AuthMerchant, Name: "CancelProviderIntents", Level: LevelUpdate, Person: true,
 		Doc: "CancelProviderIntents cancels the merchant's queued provider operations that never ran: those IDs, " +
 			"Type and OriginReason name together (at least one), pending or waiting to retry. One in flight, unknown or " +

@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -143,9 +144,10 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 		// An engine charge after cancellation is its collection's; this
 		// names the provider's.
 		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {
-			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String()})
-			action := "Review this confirmed charge after cancellation and refund it if appropriate; billing and access remain canceled."
-			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel, Source: string(billing.ProposalSourcePull),
+			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String(),
+				recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Map()})
+			action := "Review this confirmed charge after cancellation and refund it if appropriate (refund_charge); billing and access remain canceled."
+			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel,
 				Subject: "payment:" + result.Payment.ID.String(), Action: action, Evidence: evidence}); err != nil {
 				return result, err
 			}

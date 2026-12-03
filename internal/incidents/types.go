@@ -102,8 +102,10 @@ const (
 	UsageDeliveryParked = "usage.delivery_parked"
 )
 
-// The proposals: a PSP read's or a verification's change, approved or
-// dismissed through internal/proposals.
+// What a PSP read found that it could not apply itself: the pull engine's
+// findings (internal/reconcile), one incident per record. A local correction
+// that adopts what the PSP states is applied where it is found and raises
+// nothing; what is left needs a person.
 const (
 	PullBillUnresolved        = "pull.bill.unresolved"
 	PullCancellationCapped    = "pull.cancellation.capped"
@@ -128,7 +130,6 @@ const (
 	operator    = "The merchant's operator: "
 	deployment  = "The deployment's operator: "
 	engineering = "Engineering: "
-	approver    = "A person with merchant:pending-actions:manage: "
 )
 
 var registry = []Type{
@@ -141,8 +142,8 @@ var registry = []Type{
 	{Name: ProviderUnapplied, Label: "Provider facts OpenRails could not apply", Severity: Medium, Resolver: ByPerson,
 		Fix: operator + "apply each at the provider or in OpenRails by hand, then resolve it, or dismiss it with why."},
 	{Name: HoldControls, Label: "Work waits for the merchant's controls", Severity: High, Resolver: ByCondition, Hold: HoldsControl, Exclusive: true,
-		Fix:     operator + "raise the control the incident names (writes, rebills or destructive arming) once the waiting work should run.",
-		Actions: []Action{ActionReleaseHeld}},
+		Fix:     operator + "raise the control the incident names (writes, rebills or destructive arming) once the waiting work should run, or release (release_held) or discard (discard_held) the operations it holds.",
+		Actions: []Action{ActionReleaseHeld, ActionDiscardHeld}},
 	{Name: HoldBreaker, Label: "Destructive actions tripped their breaker", Severity: Critical, Resolver: ByTimeout, Hold: HoldsDestructive, Deployment: true, Everywhere: true,
 		Fix: operator + "review the destructive actions that tripped it; it ends a day after the trip, or when another authorized person resolves it. The deployment's: its operator."},
 	{Name: HoldErasures, Label: "Contact erasures over their budget wait", Severity: High, Resolver: ByPerson, Hold: HoldsErasures,
@@ -170,7 +171,7 @@ var registry = []Type{
 	{Name: CardUpdater, Label: "Card updates refused or unapplied", Severity: Medium, Resolver: ByRecovery,
 		Fix: operator + "grant the vault's account updater, or review the update the incident names, then resolve it."},
 	{Name: OperationUnsettled, Label: "Provider operations OpenRails cannot settle", Severity: High, Resolver: ByCondition,
-		Fix:     operator + "check each operation at the provider; a stuck one runs or is canceled, an unknown one settles from the provider's answer.",
+		Fix:     operator + "check each operation at the provider; a stuck one runs or is canceled (cancel_operation), an unknown one settles from the provider's answer.",
 		Actions: []Action{ActionCancelOperation}},
 	{Name: RenewalStalled, Label: "Renewals not billing", Severity: High, Resolver: ByCondition,
 		Fix: operator + "lift what holds the renewals the incident names, or check the provider for the rebill that did not happen."},
@@ -179,19 +180,19 @@ var registry = []Type{
 	{Name: ImportReview, Label: "Imported subscriptions to review", Severity: Medium, Resolver: ByCondition, Exclusive: true,
 		Fix: operator + "review the import's records: place what no read can, decide each conflict, then apply."},
 	{Name: ChargeUnexpected, Label: "Customer charged other than owed", Severity: High, Resolver: ByPerson,
-		Fix:     operator + "refund the excess or keep it on the customer's balance, then resolve it.",
+		Fix:     operator + "refund the charge (refund_charge), or keep it on the customer's balance and dismiss the item saying why.",
 		Actions: []Action{ActionRefundCharge}},
 	{Name: BillingDuplicate, Label: "Customer billed twice", Severity: Critical, Resolver: ByCondition,
-		Fix:     operator + "cancel the duplicate and refund it (resolve approving the recommendation).",
-		Actions: []Action{ActionCancelAndRefund}},
+		Fix:     operator + "cancel the duplicate and refund it (cancel_and_refund), refund an extra charge (refund_charge), or dismiss the item saying why.",
+		Actions: []Action{ActionCancelAndRefund, ActionRefundCharge}},
 	{Name: AccessMissing, Label: "Paid without access", Severity: Critical, Resolver: ByCondition,
-		Fix:     operator + "grant the access paid for; OpenRails repairs what it can prove and leaves the rest here.",
+		Fix:     operator + "grant the access paid for (grant_access); OpenRails repairs what it can prove and leaves the rest here.",
 		Actions: []Action{ActionGrantAccess}},
 	{Name: AccessUnjustified, Label: "Access without a paid source", Severity: High, Resolver: ByCondition,
-		Fix:     operator + "revoke the access, or legitimize it with a grant; OpenRails repairs what it can prove.",
-		Actions: []Action{ActionRevokeAccess}},
+		Fix:     operator + "revoke the access (revoke_access), or legitimize it with a grant (grant_access); OpenRails repairs what it can prove.",
+		Actions: []Action{ActionRevokeAccess, ActionGrantAccess}},
 	{Name: AccessRefunded, Label: "Refunded payment's access not revoked", Severity: Medium, Resolver: ByPerson,
-		Fix:     operator + "revoke the access the refund paid for, or keep it, then resolve it.",
+		Fix:     operator + "revoke the access the refund paid for (revoke_access), or keep it and dismiss it saying why.",
 		Actions: []Action{ActionRevokeAccess}},
 	{Name: DisputesReview, Label: "Disputes need attention", Severity: High, Resolver: ByCondition,
 		Fix: operator + "review the customer's disputes, answer the waiting protections, or act on the PSP's dispute rate."},
@@ -203,42 +204,43 @@ var registry = []Type{
 		Fix:     operator + "check whether the event store already holds the envelope's usage, then deliver or discard the envelope; its usage is billed once delivered.",
 		Actions: []Action{ActionDeliverEnvelope, ActionDiscardEnvelope}},
 
-	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve recording it, or dismiss it."},
-	{Name: PullCancellationCapped, Label: "Pass stopped at its cancellation budget", Severity: Critical, Resolver: ByPerson, Proposal: true,
-		Fix: approver + "approve the cancellations, or dismiss them."},
-	{Name: PullChargeAfterCancel, Label: "Provider charged after cancellation", Severity: Critical, Resolver: ByPerson, Proposal: true,
-		Fix:     approver + "approve refunding the charge and canceling the provider's schedule, or dismiss it.",
-		Actions: []Action{ActionRefundCharge, ActionCancelProviderSchedule}},
-	{Name: PullChargeMissing, Label: "Provider charge not recorded", Severity: High, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve recording the charge, or dismiss it."},
-	{Name: PullChargeUnconfirmed, Label: "CCBill rebill unconfirmed", Severity: High, Resolver: ByCondition, Proposal: true,
+	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition,
+		Fix: operator + "find the schedule the provider receipt paid at the provider; it resolves when a read places it, or dismiss it saying why."},
+	{Name: PullCancellationCapped, Label: "Pass stopped at its cancellation budget", Severity: Critical, Resolver: ByPerson,
+		Fix: operator + "check the provider's roster: a pass that would cancel this many is more likely a broken read; once it is trusted, resolve it and the next pass applies within its budget."},
+	{Name: PullChargeAfterCancel, Label: "Provider charged after cancellation", Severity: Critical, Resolver: ByPerson,
+		Fix:     operator + "refund the charge (refund_charge), or dismiss it saying why.",
+		Actions: []Action{ActionRefundCharge}},
+	{Name: PullChargeMissing, Label: "Provider charge not recorded", Severity: High, Resolver: ByCondition,
+		Fix: operator + "fix what stops OpenRails recording the charge (the incident names it): its customer, its price or its operation; a read then records it."},
+	{Name: PullChargeUnconfirmed, Label: "CCBill rebill unconfirmed", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the rebill at CCBill; a read that lists it resolves it."},
-	{Name: PullDisputeChargeback, Label: "Chargeback on a live subscription", Severity: Critical, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve canceling the subscription, or dismiss it."},
-	{Name: PullPaymentMethodMismatch, Label: "Card differs at the provider", Severity: Medium, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve adopting the provider's card, or dismiss it."},
-	{Name: PullRefundMissing, Label: "Provider refund not recorded", Severity: High, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve recording the refund, or dismiss it."},
-	{Name: PullReversalUnlinked, Label: "Reversal of an unknown sale", Severity: High, Resolver: ByCondition, Proposal: true,
-		Fix: operator + "find the sale it reverses at the provider, then dismiss it."},
-	{Name: PullSubscriptionDead, Label: "Subscription ended at the provider", Severity: High, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve ending it here too, or dismiss it."},
-	{Name: PullSubscriptionDrift, Label: "Provider schedule bills other terms", Severity: High, Resolver: ByCondition, Proposal: true,
+	{Name: PullDisputeChargeback, Label: "Chargeback on a live subscription", Severity: Critical, Resolver: ByCondition,
+		Fix:     operator + "revoke the subscription's access (revoke_access), or fight the dispute at the provider and dismiss it saying why.",
+		Actions: []Action{ActionRevokeAccess}},
+	{Name: PullPaymentMethodMismatch, Label: "Card differs at the provider", Severity: Medium, Resolver: ByCondition,
+		Fix: operator + "check the card at the provider; a read that can adopt it does."},
+	{Name: PullRefundMissing, Label: "Provider refund not recorded", Severity: High, Resolver: ByCondition,
+		Fix: operator + "fix what stops OpenRails recording the refund (the incident names it); a read then records it."},
+	{Name: PullReversalUnlinked, Label: "Reversal of an unknown sale", Severity: High, Resolver: ByCondition,
+		Fix: operator + "find the sale it reverses at the provider, then dismiss it saying why."},
+	{Name: PullSubscriptionDead, Label: "Subscription ended at the provider", Severity: High, Resolver: ByCondition,
+		Fix: operator + "check the subscription at the provider; a read that can end it here does."},
+	{Name: PullSubscriptionDrift, Label: "Provider schedule bills other terms", Severity: High, Resolver: ByCondition,
 		Fix: operator + "correct the provider's schedule or the price, then dismiss it."},
-	{Name: PullSubscriptionDuplicate, Label: "Customer billed twice at the provider", Severity: High, Resolver: ByCondition, Proposal: true,
+	{Name: PullSubscriptionDuplicate, Label: "Customer billed twice at the provider", Severity: High, Resolver: ByCondition,
 		Fix: operator + "cancel and refund the duplicate at the provider, then dismiss it."},
-	{Name: PullSubscriptionStale, Label: "Cancellation withheld on old evidence", Severity: High, Resolver: ByPerson, Proposal: true,
-		Fix: approver + "approve the withheld cancellation, or dismiss it."},
-	{Name: PullSubscriptionMismatch, Label: "Subscription status differs at the provider", Severity: Medium, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve adopting the provider's status, or dismiss it."},
-	{Name: PullSubscriptionMissing, Label: "Provider bills an unknown subscription", Severity: Critical, Resolver: ByCondition, Proposal: true,
-		Fix: approver + "approve creating it, or dismiss it."},
-	{Name: PullOrphanedSchedule, Label: "Provider schedule outlives its subscription", Severity: Medium, Resolver: ByCondition, Proposal: true,
-		Fix:     approver + "approve canceling the provider's schedule, or dismiss it.",
+	{Name: PullSubscriptionStale, Label: "Cancellation withheld on old evidence", Severity: High, Resolver: ByPerson,
+		Fix: operator + "check the subscription at the provider: a read with fresh evidence ends it, or dismiss it saying why."},
+	{Name: PullSubscriptionMismatch, Label: "Subscription status differs at the provider", Severity: Medium, Resolver: ByCondition,
+		Fix: operator + "cancel at the provider what the incident names, or check its status there; a read that can adopt it does."},
+	{Name: PullSubscriptionMissing, Label: "Provider bills an unknown subscription", Severity: Critical, Resolver: ByCondition,
+		Fix: operator + "give the provider subscription a customer and price OpenRails can place, or end it at the provider; a read then records it."},
+	{Name: PullOrphanedSchedule, Label: "Provider schedule outlives its subscription", Severity: Medium, Resolver: ByCondition,
+		Fix:     operator + "stop the provider's schedule (cancel_provider_schedule), or dismiss it saying why.",
 		Actions: []Action{ActionCancelProviderSchedule}},
-	{Name: PullProviderAbsent, Label: "Provider has no such subscription", Severity: High, Resolver: ByPerson, Proposal: true,
-		Fix: approver + "approve ending it, or dismiss it."},
+	{Name: PullProviderAbsent, Label: "Provider has no such subscription", Severity: High, Resolver: ByPerson,
+		Fix: operator + "check the subscription at the provider: end it here by hand, or dismiss it saying why."},
 }
 
 // The controls a hold.controls incident is about, its subject.

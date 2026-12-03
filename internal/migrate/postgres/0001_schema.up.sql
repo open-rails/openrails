@@ -1243,7 +1243,7 @@ COMMENT ON COLUMN billing.subscriptions.deletion_scheduled_at IS 'Set while the 
 COMMENT ON COLUMN billing.subscriptions.psp_id IS 'The PSP account the subscription is on: a provider-run one''s, which runs its renewals; an OpenRails-run one''s, which its renewals charge through, the account its recurring agreement''s references belong to (a card a PSP''s own vault holds is that PSP''s). Its customer''s next card storing moves an OpenRails-run one on a merchant-vault card to the merchant''s preferred PSP that can charge it, with its open renewal invoices. Required.';
 COMMENT ON COLUMN billing.subscriptions.tier_change_receipt IS 'On a Solana subscription a confirmed plan change replaced: the change''s transaction signature, target price, new subscription and the answer the customer got (models.SolanaTierChangeReceipt), answered again to a retried confirmation of the same transaction. NULL otherwise.';
 COMMENT ON COLUMN billing.subscriptions.provider_order_ref IS 'On an NMI schedule OpenRails enrolled: the order its first sale carried (intents.NMIEnrollmentOrder), by which an NMI event that names the order and not yet the schedule finds it. NULL for every other subscription.';
-COMMENT ON COLUMN billing.subscriptions.row_version IS 'Moves when a column UpdateSubscriptionAt writes back changes: every such write adds one, and a full-row write and a reconcile proposal (its basis) are refused once it has moved past their read; a staff cancel''s command is keyed by it (a re-cancel after a resume is a new command) and runs while the lifecycle staff read stands. The cancel and expiry notices are keyed by the version their decision wrote. The pending change and the terms are not written back and their readers re-check them under the row lock; provider_read_at, checkout_session_id, rail_state, tier_change_receipt and a respelling of the same provider id decide nothing: those writes leave it.';
+COMMENT ON COLUMN billing.subscriptions.row_version IS 'Moves when a column UpdateSubscriptionAt writes back changes: every such write adds one, and a full-row write is refused once it has moved past its read; a staff cancel''s command is keyed by it (a re-cancel after a resume is a new command) and runs while the lifecycle staff read stands. The cancel and expiry notices are keyed by the version their decision wrote. The pending change and the terms are not written back and their readers re-check them under the row lock; provider_read_at, checkout_session_id, rail_state, tier_change_receipt and a respelling of the same provider id decide nothing: those writes leave it.';
 COMMENT ON COLUMN billing.subscriptions.deleted_at IS 'Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.';
 COMMENT ON COLUMN billing.subscriptions.access_duration_hours_snapshot IS 'Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.';
 COMMENT ON COLUMN billing.subscriptions.quantity IS 'Seats of a per-seat price: renewals bill the unit price times this. NULL unless the price is sold per seat; only an engine-owned NMI or Stripe subscription has seats.';
@@ -1255,7 +1255,7 @@ COMMENT ON COLUMN billing.subscriptions.provider_ended_at IS 'When OpenRails end
 COMMENT ON COLUMN billing.subscriptions.started_at IS 'When it began: as its provider states it, else the earliest evidence OpenRails holds (its period, a charge, its cancel decision, its end, its record). NULL only while no read of its provider has settled it (an import awaiting its first read).';
 COMMENT ON COLUMN billing.subscriptions.current_period_starts_at IS 'When the current period began; NULL with current_period_ends_at set when no source recorded it (an import knows the paid-through, not the paid cycle''s start). Its cycle is its price''s.';
 COMMENT ON COLUMN billing.subscriptions.ended_at IS 'When it ended or ends: as its provider or book states it, else the last evidence that it was live (a charge of it, its cancel decision, its start). NULL on a canceled row only while no read of its provider has settled it.';
-COMMENT ON COLUMN billing.subscriptions.provider_read_at IS 'When a read of its provider last settled the subscription: a webhook''s or verification''s converge, a pull''s decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).';
+COMMENT ON COLUMN billing.subscriptions.provider_read_at IS 'When a read of its provider last settled the subscription: a webhook''s or verification''s converge, or a pull''s decision. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).';
 COMMENT ON COLUMN billing.subscriptions.terms_source IS 'With the other terms_ columns, the recurring terms a provider-run subscription''s provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider''s record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.';
 COMMENT ON COLUMN billing.subscriptions.rail_state IS 'What its rail needs beyond rail_subscription_id: a Solana subscription''s subscriber wallet (subscriber_wallet) and its plan''s creation time when it subscribed (plan_created_at, which a plan recreated at the same address no longer matches). Its plan, owner, treasury and mint are its price''s Solana binding; its rail_subscription_id is the subscription''s program account.';
 COMMENT ON COLUMN billing.subscriptions.pending_price_id IS 'With the other pending_ columns, a customer''s or staff''s price or seat change waiting for the subscription''s first renewal on or after pending_effective_at (pending_quantity NULL keeps the seats), scheduled at pending_at. It applies only while the subscription still bills pending_from_price_id. Scheduling, canceling and applying it are pending_change subscription changes. A price migration''s moves are its rule''s, never here.';
@@ -3110,10 +3110,6 @@ CREATE TABLE billing.incidents (
     snoozed_until timestamptz,
     snoozed_by text CHECK (snoozed_by <> ''),
     last_seen_run uuid,
-    change jsonb,
-    source text CHECK (source IN ('pull', 'verification')),
-    evidence_digest text CHECK (evidence_digest ~ '^[0-9a-f]{64}$'),
-    approval_run_id uuid,
     import_id uuid,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -3121,18 +3117,12 @@ CREATE TABLE billing.incidents (
     CONSTRAINT incidents_merchant_id_id_key UNIQUE (merchant_id, id),
     CONSTRAINT incidents_identity_key UNIQUE NULLS NOT DISTINCT (merchant_id, type, psp_id, subject),
     CONSTRAINT incidents_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
-    CONSTRAINT incidents_approval_run_id_fkey FOREIGN KEY (merchant_id, approval_run_id) REFERENCES billing.maintenance_runs (merchant_id, id) ON DELETE RESTRICT,
     CONSTRAINT incidents_import_id_fkey FOREIGN KEY (merchant_id, import_id) REFERENCES billing.imports (merchant_id, id) ON DELETE SET NULL (import_id),
     CONSTRAINT incidents_psp_check CHECK ((rail IS NULL) = (psp_id IS NULL) AND (psp_id IS NULL OR merchant_id IS NOT NULL)),
     CONSTRAINT incidents_resolved_check CHECK ((state = 'open') = (resolved_at IS NULL)),
     CONSTRAINT incidents_acknowledged_check CHECK ((acknowledged_at IS NULL) = (acknowledged_by IS NULL)),
     CONSTRAINT incidents_snoozed_check CHECK ((snoozed_until IS NULL) = (snoozed_by IS NULL)),
-    CONSTRAINT incidents_proposal_check CHECK ((type LIKE 'pull.%') = (source IS NOT NULL)
-        AND (change IS NULL OR (type LIKE 'pull.%' AND jsonb_typeof(change) = 'object'
-            AND (change ->> 'kind') IN ('create_subscription', 'record_charge', 'record_refund', 'adopt_subscription', 'cancel_subscription', 'update_card', 'revoke_access', 'refund_charge_after_cancel', 'cancel_provider_schedule', 'collect_skipped_renewal', 'correct_subscription')))
-        AND (change IS NULL) = (evidence_digest IS NULL)
-        AND (approval_run_id IS NULL OR state = 'resolved')),
-    CONSTRAINT incidents_deployment_check CHECK (merchant_id IS NOT NULL OR (change IS NULL AND import_id IS NULL AND approval_run_id IS NULL))
+    CONSTRAINT incidents_deployment_check CHECK (merchant_id IS NOT NULL OR import_id IS NULL)
 );
 COMMENT ON TABLE billing.incidents IS 'Problems that need a person, or that OpenRails is repairing: one row per problem type and subject (a cause, a PSP, a configuration key...), each opening an episode, closing when its last item clears or someone resolves or dismisses it. A merchant''s, or the deployment''s when merchant_id is NULL. Retention: resolved incidents are deleted 12 months (366 days) after they were resolved and last seen.';
 COMMENT ON COLUMN billing.incidents.type IS 'The problem type (internal/incidents registry): its severity, who resolves it, and the holds and actions it declares.';
@@ -3142,14 +3132,10 @@ COMMENT ON COLUMN billing.incidents.needs_person IS 'Whether the episode waits o
 COMMENT ON COLUMN billing.incidents.action IS 'What to do about it, in the raiser''s words.';
 COMMENT ON COLUMN billing.incidents.evidence IS 'The latest evidence: provider, local, remote, intent, resolution; never a person''s details or card data.';
 COMMENT ON COLUMN billing.incidents.resolved_by IS 'Who resolved or dismissed it; NULL when OpenRails did.';
-COMMENT ON COLUMN billing.incidents.reason IS 'Why a person resolved or dismissed it; a failed approval''s error.';
+COMMENT ON COLUMN billing.incidents.reason IS 'Why a person resolved or dismissed it; a failed action''s error.';
 COMMENT ON COLUMN billing.incidents.expires_at IS 'When an episode its type resolves by timeout ends by itself (a breaker trip, a day after it tripped), unless a person resolves it sooner.';
 COMMENT ON COLUMN billing.incidents.snoozed_until IS 'Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.';
-COMMENT ON COLUMN billing.incidents.last_seen_run IS 'The PSP read that last raised a pull.* proposal: a complete read resolves those it did not raise.';
-COMMENT ON COLUMN billing.incidents.change IS 'A pull.* proposal''s change, what approving it executes; NULL when only dismissing resolves it.';
-COMMENT ON COLUMN billing.incidents.source IS 'What raised a pull.* proposal: a PSP read (pull) or a by-id read of an uncertain record (verification).';
-COMMENT ON COLUMN billing.incidents.evidence_digest IS 'SHA-256 of the change''s kind and evidence; a dismissed proposal opens again only with another digest.';
-COMMENT ON COLUMN billing.incidents.approval_run_id IS 'The approval run that applied the proposal.';
+COMMENT ON COLUMN billing.incidents.last_seen_run IS 'The PSP read that last raised a pull.* incident: a complete read resolves those it did not raise.';
 COMMENT ON COLUMN billing.incidents.import_id IS 'The import an import.review incident names; NULL once it is deleted.';
 
 -- Lookups by type lead with it: a deployment's incident has no merchant.
@@ -3158,12 +3144,11 @@ CREATE INDEX incidents_open_idx ON billing.incidents (merchant_id, type, psp_id)
     WHERE state = 'open';
 CREATE INDEX incidents_deployment_idx ON billing.incidents (type, id)
     WHERE merchant_id IS NULL;
-CREATE INDEX incidents_approval_run_id_idx ON billing.incidents (merchant_id, approval_run_id)
-    WHERE approval_run_id IS NOT NULL;
 CREATE INDEX incidents_import_id_idx ON billing.incidents (merchant_id, import_id)
     WHERE import_id IS NOT NULL;
--- Proposals a read still holds: open, or dismissed until a read stops listing them.
-CREATE INDEX incidents_proposals_idx ON billing.incidents (merchant_id, psp_id, source)
+-- What PSP reads found that a read still holds: open, or dismissed until a
+-- read stops listing it.
+CREATE INDEX incidents_pull_idx ON billing.incidents (merchant_id, psp_id, type)
     WHERE type LIKE 'pull.%' AND state <> 'resolved';
 CREATE INDEX incidents_resolved_idx ON billing.incidents (merchant_id, GREATEST(resolved_at, last_seen_at))
     WHERE state = 'resolved';
@@ -3179,23 +3164,33 @@ CREATE TABLE billing.incident_items (
     cleared_at timestamptz,
     dismissed_at timestamptz,
     dismissed_by text CHECK (dismissed_by <> ''),
+    action text CHECK (action ~ '^[a-z][a-z_]*$'),
+    acted_by text CHECK (acted_by <> ''),
+    acted_at timestamptz,
+    intent_id uuid,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (incident_id, key),
     CONSTRAINT incident_items_incident_fkey FOREIGN KEY (incident_id, type) REFERENCES billing.incidents (id, type) ON DELETE CASCADE,
     CONSTRAINT incident_items_merchant_fkey FOREIGN KEY (merchant_id, incident_id) REFERENCES billing.incidents (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT incident_items_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL))
+    CONSTRAINT incident_items_intent_fkey FOREIGN KEY (merchant_id, intent_id) REFERENCES billing.provider_intents (merchant_id, id) ON DELETE SET NULL (intent_id),
+    CONSTRAINT incident_items_dismissed_check CHECK ((dismissed_at IS NULL) = (dismissed_by IS NULL) AND (dismissed_at IS NULL OR cleared_at IS NOT NULL)),
+    CONSTRAINT incident_items_acted_check CHECK ((action IS NULL) = (acted_by IS NULL) AND (action IS NULL) = (acted_at IS NULL) AND (intent_id IS NULL OR action IS NOT NULL))
 );
 COMMENT ON TABLE billing.incident_items IS 'The records (subscriptions, payments, operations, provider facts...) an incident is about, each open until it clears; the incident resolves when its last item clears. A body is redacted: provider ids, codes and amounts, never a person''s details or card data. An orphan''s item keeps the provider fact its cause holds (blocks.Keep). Retention: deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing.';
 COMMENT ON COLUMN billing.incident_items.type IS 'The incident''s type, for lookups of an item by type.';
 COMMENT ON COLUMN billing.incident_items.key IS 'The record, in the raiser''s words: a subscription, payment, operation or provider object.';
 COMMENT ON COLUMN billing.incident_items.dismissed_at IS 'When a person dismissed the item: it stays cleared, and its key seen again raises nothing.';
+COMMENT ON COLUMN billing.incident_items.action IS 'The incident action a person approved on the item (refund_charge, cancel_provider_schedule...), with who and when.';
+COMMENT ON COLUMN billing.incident_items.intent_id IS 'The provider operation the approved action queued: the item clears when it succeeds.';
 CREATE INDEX incident_items_open_idx ON billing.incident_items (type, key)
     WHERE cleared_at IS NULL;
 CREATE INDEX incident_items_open_incident_idx ON billing.incident_items (incident_id)
     WHERE cleared_at IS NULL;
 CREATE INDEX incident_items_dismissed_idx ON billing.incident_items (type, key)
     WHERE dismissed_at IS NOT NULL;
+CREATE INDEX incident_items_intent_idx ON billing.incident_items (merchant_id, intent_id)
+    WHERE intent_id IS NOT NULL AND cleared_at IS NULL;
 -- The kept bodies of orphan items, by age, for their retention.
 CREATE INDEX incident_items_kept_idx ON billing.incident_items (merchant_id, last_seen_at)
     WHERE body ? 'event' OR body ? 'transaction';

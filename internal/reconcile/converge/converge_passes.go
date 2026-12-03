@@ -480,9 +480,6 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 	repo := subscriptions.NewNotificationService(p.e.DB)
 	for i := range closed {
 		c := closed[i]
-		if c.ClosedAt == nil {
-			continue // WHERE guarantees a bound; guard the pointer anyway
-		}
 		closedAt := c.ClosedAt.UTC()
 		already, err := q.PremiumEndedNotificationExistsSince(ctx, gen.PremiumEndedNotificationExistsSinceParams{
 			MerchantID: scope.Merchant.UUID(), CustomerID: c.CustomerID, ProductID: billing.ProductID(c.ProductID).String(), Since: closedAt,
@@ -765,9 +762,11 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 		"customer_id": d.CustomerID.String(), "product_id": productID, "product_key": d.ProductKey,
 		"grant_count": d.Count, "purchases": json.RawMessage(purchasesJSON),
 	}
-	if !subID.IsZero() || !refundPay.IsZero() {
-		rec := recommend.CancelAndRefundRec(subID, refundPay)
-		ev[recommend.EvidenceKey] = rec.Map()
+	switch {
+	case !subID.IsZero():
+		ev[recommend.EvidenceKey] = recommend.CancelAndRefundRec(subID, refundPay).Map()
+	case !refundPay.IsZero():
+		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, 0, billing.RefundDuplicate).Map()
 	}
 	return ConvergeFinding{
 		Kind:              KindDuplicateOwner,

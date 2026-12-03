@@ -310,7 +310,7 @@ func controlAction(control string) string {
 	case incidents.ControlReadonly:
 		return "Provider operations wait for the merchant's readonly writes: raise them (`openrails merchant writes limited` for what a person asked for, `full` for all) once it is safe; they then run at once."
 	case incidents.ControlLimited:
-		return "Operations OpenRails initiates wait for the merchant's limited writes: set them full (`openrails merchant writes full`), or approve each pending action, once it is safe; they then run at once."
+		return "Operations OpenRails initiates wait for the merchant's limited writes: set them full (`openrails merchant writes full`), or release them (release_held), once it is safe; they then run at once."
 	case incidents.ControlRebills:
 		return "Charges OpenRails initiates wait while the merchant's rebills are held: release them (`openrails merchant rebills release`) once it is safe; they then run at once."
 	}

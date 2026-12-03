@@ -336,14 +336,14 @@ func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.U
 	for i, a := range accepted {
 		ids[i] = billing.SubscriptionID(a.sub.ID).String()
 	}
-	rows, err := q.ListUnresolvedReceiptProposals(ctx, gen.ListUnresolvedReceiptProposalsParams{MerchantID: accepted[0].sub.MerchantID, PspID: psp, SubscriptionIds: ids, RowLimit: unresolvedReceiptLimit})
+	rows, err := q.ListUnresolvedReceipts(ctx, gen.ListUnresolvedReceiptsParams{MerchantID: accepted[0].sub.MerchantID, PspID: psp, SubscriptionIds: ids, RowLimit: unresolvedReceiptLimit})
 	if err != nil {
 		return res, fmt.Errorf("list unresolved receipts: %w", err)
 	}
 	if len(rows) == unresolvedReceiptLimit {
 		return res, fmt.Errorf("more than %d unresolved receipts across %d subscriptions", unresolvedReceiptLimit, len(accepted))
 	}
-	receipts := map[string][]gen.ListUnresolvedReceiptProposalsRow{}
+	receipts := map[string][]gen.ListUnresolvedReceiptsRow{}
 	txnIDs := make([]string, 0, len(rows))
 	for _, r := range rows {
 		receipts[r.SubscriptionID] = append(receipts[r.SubscriptionID], r)
@@ -375,7 +375,7 @@ func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.U
 
 // replaySubscriptionReceipts places one subscription's receipts oldest first;
 // one no accepted bill holds stays a finding and the rest land.
-func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a acceptedSchedule, rows []gen.ListUnresolvedReceiptProposalsRow, read map[string]RemoteTransaction, now time.Time) (int, error) {
+func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a acceptedSchedule, rows []gen.ListUnresolvedReceiptsRow, read map[string]RemoteTransaction, now time.Time) (int, error) {
 	q := w.DB.Gen(ctx)
 	var txns []RemoteTransaction
 	for _, r := range rows {

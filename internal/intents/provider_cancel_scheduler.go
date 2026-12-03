@@ -121,6 +121,22 @@ func ProviderCancelType(sub *models.Subscription) (string, bool) {
 	return "", false
 }
 
+// ProviderCancelKey is the idempotency key ScheduleProviderCancel queues
+// sub's provider cancel under in ctx; false when no provider schedule bills
+// it.
+func ProviderCancelKey(ctx context.Context, sub *models.Subscription) (string, bool) {
+	t, ok := ProviderCancelType(sub)
+	switch t {
+	case TypeNMIDeleteSubscription:
+		return cancelActionKey(ctx, NMIDeleteIdempotencyKey(sub.ID, sub.PspID, sub.RailSubscriptionID)), ok
+	case TypeCCBillCancelSubscription:
+		return cancelActionKey(ctx, CCBillCancelIdempotencyKey(sub.ID)), ok
+	case TypeStripeCancelSubscription:
+		return cancelActionKey(ctx, StripeCancelIdempotencyKey(sub.ID, sub.CanceledAt)), ok
+	}
+	return "", false
+}
+
 // enqueue writes one remote-cancel intent, addressed to the PSP account that
 // holds the subscription.
 func (s *ProviderCancelScheduler) enqueue(ctx context.Context, sub *models.Subscription, intentType, key string, payload any, due time.Time) error {

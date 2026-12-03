@@ -38,13 +38,13 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id IS NOT DISTINCT FROM sqlc.narg(mer
 -- name: InsertIncident :one
 -- A new incident's first episode; nothing when a racing raise inserted it.
 INSERT INTO billing.incidents (merchant_id, type, rail, psp_id, subject, severity, state, needs_person,
-    action, evidence, expires_at, last_seen_run, change, source, evidence_digest, import_id)
+    action, evidence, expires_at, last_seen_run, import_id)
 VALUES (sqlc.narg(merchant_id)::uuid, sqlc.arg(type)::text,
     -- An incident on a PSP carries its rail (the psps FK checks they agree).
     (SELECT p.rail FROM billing.psps p WHERE p.merchant_id = sqlc.narg(merchant_id)::uuid AND p.id = sqlc.narg(psp_id)::uuid),
     sqlc.narg(psp_id)::uuid, sqlc.arg(subject)::text, sqlc.arg(severity)::text, 'open', sqlc.arg(needs_person)::boolean,
-    sqlc.narg(action)::text, sqlc.narg(evidence)::jsonb, sqlc.narg(expires_at)::timestamptz, sqlc.narg(last_seen_run)::uuid, sqlc.narg(change)::jsonb,
-    sqlc.narg(source)::text, sqlc.narg(evidence_digest)::text, sqlc.narg(import_id)::uuid)
+    sqlc.narg(action)::text, sqlc.narg(evidence)::jsonb, sqlc.narg(expires_at)::timestamptz, sqlc.narg(last_seen_run)::uuid,
+    sqlc.narg(import_id)::uuid)
 ON CONFLICT ON CONSTRAINT incidents_identity_key DO NOTHING
 RETURNING *;
 
@@ -62,7 +62,6 @@ UPDATE billing.incidents SET
     reason = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE reason END,
     expires_at = CASE WHEN sqlc.arg(reopen)::boolean THEN sqlc.narg(expires_at)::timestamptz ELSE expires_at END,
     items_dropped = CASE WHEN sqlc.arg(reopen)::boolean THEN 0 ELSE items_dropped END,
-    approval_run_id = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE approval_run_id END,
     acknowledged_at = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE acknowledged_at END,
     acknowledged_by = CASE WHEN sqlc.arg(reopen)::boolean THEN NULL ELSE acknowledged_by END,
     snoozed_until = CASE WHEN sqlc.arg(reopen)::boolean OR sqlc.arg(graver)::boolean THEN NULL ELSE snoozed_until END,
@@ -71,9 +70,6 @@ UPDATE billing.incidents SET
     needs_person = sqlc.arg(needs_person)::boolean,
     action = CASE WHEN sqlc.arg(keep)::boolean THEN action ELSE sqlc.narg(action)::text END,
     evidence = CASE WHEN sqlc.arg(keep)::boolean THEN evidence ELSE sqlc.narg(evidence)::jsonb END,
-    change = CASE WHEN sqlc.arg(keep)::boolean THEN change ELSE sqlc.narg(change)::jsonb END,
-    evidence_digest = CASE WHEN sqlc.arg(keep)::boolean THEN evidence_digest ELSE sqlc.narg(evidence_digest)::text END,
-    source = COALESCE(sqlc.narg(source)::text, source),
     import_id = COALESCE(sqlc.narg(import_id)::uuid, import_id),
     last_seen_run = COALESCE(sqlc.narg(last_seen_run)::uuid, last_seen_run),
     last_seen_at = now(),
@@ -357,3 +353,18 @@ WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.type = 'import.review' A
       WHERE r.merchant_id = i.merchant_id AND r.kind = 'subscription' AND r.object_id IS NOT NULL
         AND 'subscription:' || r.object_id::text = i.key
         AND r.state = CASE WHEN left(n.subject, 9) = 'conflict:' THEN 'conflict' ELSE 'unresolved' END);
+
+-- name: ActOnIncidentItem :one
+-- A person approved an action on an open item of a locked incident: who,
+-- when, and the provider operation it queued (none when it completed).
+UPDATE billing.incident_items
+SET action = sqlc.arg(action)::text, acted_by = sqlc.arg(actor)::text, acted_at = now(),
+    intent_id = sqlc.narg(intent_id)::uuid, updated_at = now()
+WHERE incident_id = sqlc.arg(incident_id)::uuid AND key = sqlc.arg(key)::text AND cleared_at IS NULL
+  AND merchant_id = sqlc.arg(merchant_id)::uuid
+RETURNING *;
+
+-- name: ListItemsOfIntent :many
+-- The open items whose approved action queued a provider operation.
+SELECT * FROM billing.incident_items
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_id = sqlc.arg(intent_id)::uuid AND cleared_at IS NULL;

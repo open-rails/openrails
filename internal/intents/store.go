@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents/wake"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -581,7 +582,12 @@ func (s *Store) MarkSucceeded(ctx context.Context, in gen.BillingProviderIntent,
 		return scopeErr
 	}
 	err := s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
-		return oneTerminal(local.db.Gen(ctx).MarkProviderIntentSucceeded(ctx, gen.MarkProviderIntentSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev, ClaimToken: in.ClaimToken}))
+		q := local.db.Gen(ctx)
+		if err := oneTerminal(q.MarkProviderIntentSucceeded(ctx, gen.MarkProviderIntentSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
+			return err
+		}
+		// An incident item whose approved action queued it clears now.
+		return incidents.WorkDone(ctx, q, scopeMerchantID.UUID(), id)
 	}, destructive.OutcomeSucceeded)
 	if errors.Is(err, errTerminalNotCommitted) {
 		return s.fenced(ctx, in, StatusSucceeded, "", evidence, err)

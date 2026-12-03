@@ -105,6 +105,40 @@ func (q *Queries) HoldResetAt(ctx context.Context, arg HoldResetAtParams) (time.
 	return reset_at, err
 }
 
+const listHeldOperations = `-- name: ListHeldOperations :many
+SELECT id FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND blocked_by = $2::uuid
+ORDER BY id
+LIMIT $3::int
+`
+
+type ListHeldOperationsParams struct {
+	MerchantID uuid.UUID
+	IncidentID uuid.UUID
+	RowLimit   int32
+}
+
+// The operations parked on a holding incident, oldest first.
+func (q *Queries) ListHeldOperations(ctx context.Context, arg ListHeldOperationsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listHeldOperations, arg.MerchantID, arg.IncidentID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenControlHolds = `-- name: ListOpenControlHolds :many
 SELECT id, merchant_id::uuid AS merchant_id, subject FROM billing.incidents
 WHERE state = 'open' AND type = 'hold.controls' AND subject = ANY($1::text[]) AND merchant_id IS NOT NULL
@@ -140,7 +174,7 @@ func (q *Queries) ListOpenControlHolds(ctx context.Context, subjects []string) (
 }
 
 const listOpenHoldingIncidents = `-- name: ListOpenHoldingIncidents :many
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE state = 'open' AND type = ANY($1::text[]) AND id > $2::uuid
 ORDER BY id
 LIMIT $3::int
@@ -188,10 +222,6 @@ func (q *Queries) ListOpenHoldingIncidents(ctx context.Context, arg ListOpenHold
 			&i.SnoozedUntil,
 			&i.SnoozedBy,
 			&i.LastSeenRun,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
 			&i.ImportID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -208,7 +238,7 @@ func (q *Queries) ListOpenHoldingIncidents(ctx context.Context, arg ListOpenHold
 
 const listOpenHolds = `-- name: ListOpenHolds :many
 
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE state = 'open' AND (
     (merchant_id = $1::uuid AND type = ANY($2::text[]))
     OR (merchant_id IS NULL AND type = ANY($3::text[])))
@@ -260,10 +290,6 @@ func (q *Queries) ListOpenHolds(ctx context.Context, arg ListOpenHoldsParams) ([
 			&i.SnoozedUntil,
 			&i.SnoozedBy,
 			&i.LastSeenRun,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
 			&i.ImportID,
 			&i.CreatedAt,
 			&i.UpdatedAt,

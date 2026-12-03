@@ -120,14 +120,14 @@ func raisePageMismatch(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	} else {
 		id = billing.InvoiceID(*attempt.InvoiceID).String()
 	}
-	action := fmt.Sprintf("Stripe Checkout Session %s took %s for %s %s, whose total is %s. Payment %s is recorded and paid nothing; the customer can pay the total again. Approve to refund it, or dismiss once you have settled it with the customer.",
+	action := fmt.Sprintf("Stripe Checkout Session %s took %s for %s %s, whose total is %s. Payment %s is recorded and paid nothing; the customer can pay the total again. Refund it (refund_charge), or dismiss it once you have settled it with the customer.",
 		sessionID, moneyutil.FormatAmount(payment.Amount, payment.Currency), kind, id, moneyutil.FormatAmount(*attempt.Amount, *attempt.Currency), pay)
 	evidence := map[string]any{
 		"payment_id": pay.String(), key: id, "customer_id": payment.CustomerID.String(),
 		"stripe_checkout_session_id": sessionID, "transaction_id": payment.TransactionID,
 		"amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
 		"expected_amount": strconv.FormatInt(*attempt.Amount, 10), "expected_currency": *attempt.Currency,
-		recommend.EvidenceKey: recommend.CancelAndRefundRec(billing.SubscriptionID{}, pay).Map(),
+		recommend.EvidenceKey: recommend.RefundChargeRec(pay, 0, billing.RefundOther).Map(),
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {

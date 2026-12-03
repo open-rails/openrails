@@ -24,16 +24,15 @@ import (
 // re-decision after a concurrent write) is held. Any other caller is a pass of
 // one, held by the destructive switch; one cancel is always within budget. The
 // switch is read again for every cancel, so turning it off stops a running
-// pass. An approved proposal carries its own admission. A held cancel parks
+// pass. A held cancel parks
 // a live row `unverified`, access kept, for the next read once the gate
 // allows it.
 
 type cancelPassKey struct{}
 
 type cancelPass struct {
-	held     bool
-	reason   string
-	admitted bool
+	held   bool
+	reason string
 }
 
 // GateCancelPass evaluates one pull-plane pass's planned cancels for a PSP and
@@ -46,12 +45,6 @@ func GateCancelPass(ctx context.Context, database *db.DB, mid billing.MerchantID
 		pass = evaluateCancelPass(ctx, database, mid, provider, pspID, planned)
 	}
 	return context.WithValue(ctx, cancelPassKey{}, pass)
-}
-
-// WithAdmittedCancels marks ctx as an operator command already admitted: its
-// cancels apply without another gate.
-func WithAdmittedCancels(ctx context.Context) context.Context {
-	return context.WithValue(ctx, cancelPassKey{}, cancelPass{admitted: true})
 }
 
 // CancelsHeld reports whether the pass bound to ctx holds its cancels.
@@ -87,7 +80,7 @@ func evaluateCancelPass(ctx context.Context, database *db.DB, mid billing.Mercha
 // cancelHeld is ApplyDecision's brake on one cancel.
 func cancelHeld(ctx context.Context, database *db.DB, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
 	pass, _ := ctx.Value(cancelPassKey{}).(cancelPass)
-	if !pass.held && !pass.admitted {
+	if !pass.held {
 		if v := destructive.New(database).Check(ctx, sub.MerchantID); !v.Allowed {
 			pass = cancelPass{held: true, reason: v.Reason}
 		}

@@ -11,7 +11,8 @@ import (
 	"testing"
 )
 
-// Every type names who fixes it and how, and a proposal is a pull.* type.
+// Every type names who fixes it and how, and each action it offers is
+// approved by a permission pair of one resource's manage level.
 func TestRegistryIsComplete(t *testing.T) {
 	seen := map[string]bool{}
 	for _, typ := range Types() {
@@ -22,8 +23,12 @@ func TestRegistryIsComplete(t *testing.T) {
 		if typ.Label == "" || typ.Fix == "" || !typ.Severity.Valid() || typ.Resolver == "" {
 			t.Errorf("%s lacks a label, fix, severity or resolver", typ.Name)
 		}
-		if typ.Proposal != strings.HasPrefix(typ.Name, "pull.") {
-			t.Errorf("%s: a proposal is exactly a pull.* type", typ.Name)
+		for _, a := range typ.Actions {
+			spec, ok := Spec(a)
+			m, r := string(spec.Merchant), string(spec.Root)
+			if !ok || !strings.HasPrefix(m, "merchant:") || "root:"+strings.TrimPrefix(m, "merchant:") != r || !strings.HasSuffix(m, ":manage") {
+				t.Errorf("%s offers %s, approved by %s/%s: want a merchant:/root: manage pair", typ.Name, a, m, r)
+			}
 		}
 	}
 }
@@ -76,13 +81,13 @@ func TestEveryRaisedTypeIsRegistered(t *testing.T) {
 			return err
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
-			// A proposal type is declared where its pass raises it.
+			// A pull.* type is declared where its pass raises it.
 			if vs, ok := n.(*ast.ValueSpec); ok {
 				for _, v := range vs.Values {
 					if lit, ok := v.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 						if s, _ := strconv.Unquote(lit.Value); strings.HasPrefix(s, "pull.") && !strings.Contains(s, "*") {
 							if _, ok := Lookup(s); !ok {
-								t.Errorf("%s declares unregistered proposal type %q", fset.Position(lit.Pos()), s)
+								t.Errorf("%s declares unregistered pull type %q", fset.Position(lit.Pos()), s)
 							}
 						}
 					}

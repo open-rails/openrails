@@ -92,7 +92,7 @@ func StripeCharge(ctx context.Context, d *db.DB, charge, intent string) (*models
 
 // RecordPulledDisputes records every case a pull read on psp, whatever its
 // kind, as its webhook would have: a chargeback's reversal stays the pull's
-// proposal to apply.
+// to apply.
 func (s *Service) RecordPulledDisputes(ctx context.Context, psp uuid.UUID, provider reconcile.Provider, cases []json.RawMessage) error {
 	if s == nil || provider != reconcile.ProviderStripe {
 		return nil

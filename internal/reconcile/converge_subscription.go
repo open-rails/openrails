@@ -318,11 +318,11 @@ func applyDecisionSideEffects(ctx context.Context, database *db.DB, sub *models.
 	return backfilled, railCustomer, nil
 }
 
-// refundChargesAfterCancel proposes the refund of each mirrored provider
+// refundChargesAfterCancel raises the refund of each mirrored provider
 // charge that landed after sub was canceled for good (a provider stop that
 // has not taken effect, or a member's cancel the provider ignored), and
 // makes sure a member's schedule is stopped. Nothing is refunded
-// automatically: a person decides each proposal. Idempotent per charge.
+// automatically: a person decides each (refund_charge). Idempotent per charge.
 func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, txns []RemoteTransaction, now time.Time) error {
 	cancelType := ""
 	if sub.CancelType != nil {
@@ -333,7 +333,7 @@ func refundChargesAfterCancel(ctx context.Context, database *db.DB, sub *models.
 		if !t.Success || !chargeAttempt(t.Type) || t.TransactionID == "" || !chargedAfterCancel(string(sub.Status), cancelType, sub.CanceledAt, t.OccurredAt) {
 			continue
 		}
-		if err := ProposeRefundAfterCancel(ctx, database, sub, t.TransactionID, now); err != nil {
+		if err := RaiseRefundAfterCancel(ctx, database, sub, t.TransactionID); err != nil {
 			return err
 		}
 		charged = true

@@ -126,7 +126,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 );
 
 -- An incident still being seen is kept however long ago it was resolved: a
--- dismissed proposal that persists must not come back as new.
+-- dismissed one that persists must not come back as new.
 -- name: DeleteResolvedIncidentsBefore :execrows
 DELETE FROM billing.incidents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid

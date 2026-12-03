@@ -266,7 +266,10 @@ const (
 
 // Incident, merchant configuration and PSP codes.
 const (
-	CodeIncidentNotActionable    ErrorCode = "incident_not_actionable"
+	CodeIncidentNotActionable ErrorCode = "incident_not_actionable"
+	// CodePersonRequired: only a person acting in person, or the in-process
+	// host, takes this action; an API key or service token does not.
+	CodePersonRequired           ErrorCode = "person_required"
 	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
 	CodePSPNotFound              ErrorCode = "psp_not_found"
 	CodePSPExists                ErrorCode = "psp_exists"
@@ -494,12 +497,9 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
 	// Incidents.
-	{CodeIncidentNotActionable, 422, invalid, "The incident carries no recommendation to approve, holds kept provider facts that only fixing their cause places (dismiss one with why), or holds work that its cause clearing releases."},
-	{CodeIncidentActionFailed, 502, fault, "Running the incident's recommendation failed; the incident stays open with the error as its reason."},
-	{CodeIncidentIsProposal, 409, invalid, "The incident is a pull.* proposal: it is approved or dismissed as a proposal."},
-	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},
-	{CodeProviderWritesHeld, 409, invalid, "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."},
-	{CodeExpectedCountMismatch, 409, invalid, "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."},
+	{CodeIncidentNotActionable, 422, invalid, "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases."},
+	{CodeIncidentActionFailed, 502, fault, "Running the incident's action failed; the incident stays open with the error as its reason."},
+	{CodeIncidentFactsMoved, 409, invalid, "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it."},
 
 	// Merchant configuration and PSPs.
 	{CodePSPNotFound, 404, invalid, "The PSP does not exist."},

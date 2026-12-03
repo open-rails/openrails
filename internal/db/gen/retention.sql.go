@@ -250,7 +250,7 @@ type DeleteResolvedIncidentsBeforeParams struct {
 }
 
 // An incident still being seen is kept however long ago it was resolved: a
-// dismissed proposal that persists must not come back as new.
+// dismissed one that persists must not come back as new.
 func (q *Queries) DeleteResolvedIncidentsBefore(ctx context.Context, arg DeleteResolvedIncidentsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteResolvedIncidentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -337,7 +337,7 @@ func (q *Queries) DeleteWebhookHealthDaysBefore(ctx context.Context, arg DeleteW
 }
 
 const listExpiredKeptFacts = `-- name: ListExpiredKeptFacts :many
-SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, created_at, updated_at FROM billing.incident_items
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_id, created_at, updated_at FROM billing.incident_items
 WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
   AND last_seen_at < $2::timestamptz
 ORDER BY last_seen_at
@@ -371,6 +371,10 @@ func (q *Queries) ListExpiredKeptFacts(ctx context.Context, arg ListExpiredKeptF
 			&i.ClearedAt,
 			&i.DismissedAt,
 			&i.DismissedBy,
+			&i.Action,
+			&i.ActedBy,
+			&i.ActedAt,
+			&i.IntentID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

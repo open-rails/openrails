@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -18,15 +17,13 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
-	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // Incidents are the merchant's problems, and with a root: permission the
 // deployment's: these endpoints list them and their items and let a person
-// acknowledge, snooze, dismiss (with why) or resolve one. Resolving with
-// Approve runs its structured recommendation first. A pull.* incident is a
-// proposal, approved or dismissed as one.
+// acknowledge, snooze, dismiss (with why), resolve one, or approve one of its
+// actions (ActOnIncident).
 
 // RootCan answers whether the request's caller holds the root: twin of its
 // route's permission, in the root scope: the deployment's incidents are its
@@ -347,15 +344,10 @@ func DismissIncident(root RootCan) func(r *httprequest.Request) {
 	}
 }
 
-// personResolvable refuses what a person does not close here: a proposal (its
-// own routes) and a hold (its cause clearing, or a reset: resolveHold).
+// personResolvable refuses what a person does not close here: a hold (its
+// cause clearing, or a reset: resolveHold).
 func personResolvable(r *httprequest.Request, row gen.BillingIncident) bool {
-	t, _ := incidents.Lookup(row.Type)
-	switch {
-	case t.Proposal:
-		r.ErrorCode(billing.CodeIncidentIsProposal, "a pull.* incident is a proposal: approve or dismiss it as one")
-		return false
-	case t.Hold != "":
+	if t, _ := incidents.Lookup(row.Type); t.Hold != "" {
 		r.ErrorCode(billing.CodeIncidentNotActionable, "it holds work until its cause clears: "+t.Fix)
 		return false
 	}
@@ -372,11 +364,10 @@ func resetHold(row gen.BillingIncident) bool {
 }
 
 // ResolveIncident handles POST /v1/merchant/incidents/{id}/resolve: a person
-// handled the cause of the open (or dismissed) incident, or of one item. With
-// approve, the recommendation of the incident or item runs first; it also
-// needs what that action's own routes need, asked of can. A breaker trip or
-// an erasure hold resolves only as its reset, for one hold allows.
-func ResolveIncident(root RootCan, can StaffCan, hold HoldCan) func(r *httprequest.Request) {
+// handled the cause of the open (or dismissed) incident, or of one item. A
+// breaker trip or an erasure hold resolves only as its reset, for one hold
+// allows.
+func ResolveIncident(root RootCan, hold HoldCan) func(r *httprequest.Request) {
 	return func(r *httprequest.Request) {
 		var req billing.ResolveIncidentParams
 		if !r.BindJSON(&req) {
@@ -399,162 +390,32 @@ func ResolveIncident(root RootCan, can StaffCan, hold HoldCan) func(r *httpreque
 			r.ErrorCode(billing.CodeIncidentNotActionable, "its items are provider facts no read restores: fix their cause, or dismiss one item saying why")
 			return
 		}
-		if row.State == incidents.StateResolved || req.Approve && row.State != incidents.StateOpen {
+		if row.State == incidents.StateResolved {
 			r.ErrorCode(billing.CodeResourceConflict, "the incident is "+row.State)
 			return
 		}
 		ctx, actor := r.Request.Context(), resolveActorIdentity(r)
 		reason, item := strings.TrimSpace(req.Reason), strings.TrimSpace(req.Item)
 		q := r.State.DB.Gen(ctx)
-		var execution map[string]any
-		if req.Approve {
-			var ok bool
-			if execution, item, ok = approve(r, row, mid, item, reason, req.OverrideParams, can); !ok {
+		if item != "" {
+			err := incidents.ClearItemByPerson(ctx, q, mid, row.ID, item, actor, reason)
+			if errors.Is(err, pgx.ErrNoRows) {
+				r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item).WithParam("item"))
 				return
 			}
-		}
-		var err error
-		switch {
-		case item != "":
-			err = incidents.ClearItemByPerson(ctx, q, mid, row.ID, item, actor, reason)
-			if errors.Is(err, pgx.ErrNoRows) {
-				if execution == nil {
-					r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item).WithParam("item"))
-					return
-				}
-				// The approved work cleared its item itself.
-				err = nil
-			}
-		case execution != nil:
-			err = resolveApproved(ctx, q, mid, row.ID, actor, reason, execution)
-		default:
-			_, err = incidents.Close(ctx, q, mid, row.ID, incidents.StateResolved, actor, reason)
-			if errors.Is(err, pgx.ErrNoRows) {
-				r.ErrorCode(billing.CodeResourceConflict, "the incident is no longer open")
+			if err != nil {
+				r.InternalError("resolve incident failed", err)
 				return
 			}
-		}
-		if err != nil {
+		} else if _, err := incidents.Close(ctx, q, mid, row.ID, incidents.StateResolved, actor, reason); errors.Is(err, pgx.ErrNoRows) {
+			r.ErrorCode(billing.CodeResourceConflict, "the incident is no longer open")
+			return
+		} else if err != nil {
 			r.InternalError("resolve incident failed", err)
 			return
 		}
-		updated, err := q.GetIncident(ctx, gen.GetIncidentParams{ID: row.ID, MerchantID: scopeOf(mid)})
-		if err != nil {
-			r.InternalError("incident resolved but failed to reload", err)
-			return
-		}
-		out, err := views(ctx, q, []gen.BillingIncident{updated}, incidentNow(r))
-		if err != nil {
-			r.InternalError("incident resolved but failed to reload", err)
-			return
-		}
-		if execution == nil {
-			execution = map[string]any{}
-		}
-		r.SuccessJSON(billing.IncidentResolution{Incident: out[0], Execution: execution})
+		answerIncident(r, row.ID, mid)
 	}
-}
-
-// resolveApproved resolves an open incident whose recommendation executed,
-// recording the execution under evidence.resolution.
-func resolveApproved(ctx context.Context, q *gen.Queries, mid, id uuid.UUID, actor, reason string, execution map[string]any) error {
-	raw, err := json.Marshal(execution)
-	if err != nil {
-		return err
-	}
-	rows, err := q.ResolveIncidentApproved(ctx, gen.ResolveIncidentApprovedParams{ID: id, MerchantID: mid, ResolvedBy: &actor, Reason: optional(reason), ResolutionEvidence: raw})
-	if err != nil {
-		return err
-	}
-	closed := make([]incidents.Closed, 0, len(rows))
-	for _, r := range rows {
-		closed = append(closed, incidents.Closed{Incident: r, Before: incidents.StateOpen})
-	}
-	return incidents.Closing(ctx, q, closed)
-}
-
-// approve runs the recommendation of the incident's item (the one it holds
-// open, unless named), with overrides merged into its params, after asking
-// can for what the action's own routes need. A failed run leaves the
-// incident open with the error as its reason. It answers what completed and
-// the item; on a refusal it has answered.
-func approve(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, item, reason string, overrideParams json.RawMessage, can StaffCan) (map[string]any, string, bool) {
-	ctx := r.Request.Context()
-	q := r.State.DB.Gen(ctx)
-	if mid == uuid.Nil {
-		r.ErrorCode(billing.CodeIncidentNotActionable, "a deployment's incident carries no recommendation to approve")
-		return nil, item, false
-	}
-	evidence := map[string]any{}
-	body := row.Evidence
-	if item == "" {
-		open, err := q.ListIncidentItems(ctx, gen.ListIncidentItemsParams{IncidentID: row.ID, RowLimit: 2})
-		if err != nil {
-			r.InternalError("load incident items failed", err)
-			return nil, item, false
-		}
-		if len(open) > 1 {
-			r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds several items: name the one to approve").WithParam("item"))
-			return nil, item, false
-		}
-		if len(open) == 1 {
-			item, body = open[0].Key, open[0].Body
-		}
-	} else {
-		it, err := q.GetOpenIncidentItem(ctx, gen.GetOpenIncidentItemParams{IncidentID: row.ID, Key: item})
-		if errors.Is(err, pgx.ErrNoRows) {
-			r.APIError(api.Coded(billing.CodeInvalidParam, "the incident holds no open item "+item).WithParam("item"))
-			return nil, item, false
-		}
-		if err != nil {
-			r.InternalError("load incident item failed", err)
-			return nil, item, false
-		}
-		body = it.Body
-	}
-	if len(body) > 0 {
-		_ = json.Unmarshal(body, &evidence)
-	}
-	rec, hasRec := recommend.FromEvidence(evidence)
-	if !hasRec {
-		r.ErrorCode(billing.CodeIncidentNotActionable, "")
-		return nil, item, false
-	}
-	keys, known := IncidentActionRoutes[rec.Action]
-	if !known {
-		r.ErrorCode(billing.CodeIncidentNotActionable, "the recommendation names an action this version does not authorize")
-		return nil, item, false
-	}
-	if err := staffCanAll(r, can, keys, 1); err != nil {
-		refuseStaffCan(r, err)
-		return nil, item, false
-	}
-	overrides, err := recommend.DecodeParams(overrideParams)
-	var params map[string]any
-	if err == nil {
-		params, err = recommend.ApplyOverrides(rec.Params, overrides)
-	}
-	if err != nil {
-		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid override_params: "+err.Error()).WithParam("override_params"))
-		return nil, item, false
-	}
-	execution, execErr := executeIncidentAction(r, row, item, rec.Action, params, reason)
-	if execErr != nil {
-		// A partial failure: the incident stays open, the error (and what
-		// completed) appended to its reason.
-		note := "approve by " + resolveActorIdentity(r) + " failed: " + execErr.Error()
-		if len(execution) > 0 {
-			note += " (completed: " + compactJSON(execution) + ")"
-		}
-		if _, nerr := q.AppendIncidentReason(ctx, gen.AppendIncidentReasonParams{ID: row.ID, MerchantID: mid, Note: note}); nerr != nil {
-			r.InternalError("execution failed and the failure note could not be recorded", errors.Join(execErr, nerr))
-			return nil, item, false
-		}
-		setRetryAfter(r, execErr)
-		r.APIError(incidentActionRefusal(execErr))
-		return nil, item, false
-	}
-	return execution, item, true
 }
 
 // answerIncident answers the incident as it now stands.
@@ -597,8 +458,8 @@ func resolveActorIdentity(r *httprequest.Request) string {
 func resolveHold(r *httprequest.Request, row gen.BillingIncident, req billing.ResolveIncidentParams) {
 	reason := strings.TrimSpace(req.Reason)
 	switch {
-	case req.Approve || strings.TrimSpace(req.Item) != "":
-		r.APIError(api.Coded(billing.CodeInvalidParam, "a hold resolves whole, approving nothing").WithParam("item"))
+	case strings.TrimSpace(req.Item) != "":
+		r.APIError(api.Coded(billing.CodeInvalidParam, "a hold resolves whole").WithParam("item"))
 		return
 	case reason == "" || len(reason) > 2000:
 		r.APIError(api.Coded(billing.CodeInvalidParam, "resolving a hold says why (at most 2000 bytes)").WithParam("reason"))
@@ -635,5 +496,5 @@ func resolveHold(r *httprequest.Request, row gen.BillingIncident, req billing.Re
 		r.InternalError("hold resolved but failed to reload", err)
 		return
 	}
-	r.SuccessJSON(billing.IncidentResolution{Incident: out[0], Execution: map[string]any{}})
+	r.SuccessJSON(out[0])
 }

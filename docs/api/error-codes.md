@@ -50,20 +50,18 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `database_busy` | 503 | `api_error` | No database connection is available; retry shortly. |
 | `default_payment_method_invalid` | 400 | `invalid_request_error` | The card cannot be the customer's default. |
 | `default_payment_method_required` | 400 | `invalid_request_error` | The customer has no default card. |
-| `destructive_actions_held` | 409 | `invalid_request_error` | The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open. |
 | `embed_origins_required` | 400 | `invalid_request_error` | An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins. |
 | `entitlement_required` | 403 | `invalid_request_error` | A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks. |
 | `event_cursor_expired` | 410 | `invalid_request_error` | The event cursor is no longer retained; resynchronize current state. |
 | `event_store_required` | 409 | `invalid_request_error` | The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off. |
-| `expected_count_mismatch` | 409 | `invalid_request_error` | A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again. |
 | `host_event_not_found` | 404 | `invalid_request_error` | The host event does not exist. |
 | `host_principal_invalid` | 401 | `authentication_error` | The in-process host principal is bound to no merchant, or names an invalid invoker. |
 | `idempotency_key_in_use` | 409 | `invalid_request_error` | The request first sent with this Idempotency-Key is still running; retry once it finishes. |
 | `idempotency_key_required` | 400 | `invalid_request_error` | The operation needs an Idempotency-Key header. |
 | `idempotency_key_reused` | 422 | `invalid_request_error` | The idempotency key already committed with different terms. |
-| `incident_action_failed` | 502 | `api_error` | Running the incident's recommendation failed; the incident stays open with the error as its reason. |
-| `incident_is_proposal` | 409 | `invalid_request_error` | The incident is a pull.* proposal: it is approved or dismissed as a proposal. |
-| `incident_not_actionable` | 422 | `invalid_request_error` | The incident carries no recommendation to approve, holds kept provider facts that only fixing their cause places (dismiss one with why), or holds work that its cause clearing releases. |
+| `incident_action_failed` | 502 | `api_error` | Running the incident's action failed; the incident stays open with the error as its reason. |
+| `incident_facts_moved` | 409 | `invalid_request_error` | Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it. |
+| `incident_not_actionable` | 422 | `invalid_request_error` | The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases. |
 | `insufficient_credits` | 402 | `card_error` | The customer's credit balance does not cover the operation. |
 | `insufficient_funds` | 402 | `card_error` | The payment instrument lacks funds. |
 | `internal_error` | 500 | `api_error` | OpenRails failed; request_id identifies the failure in its logs. |
@@ -134,7 +132,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `provider_outcome_unknown` | 409 | `api_error` | The provider did not confirm the outcome; read the resource before retrying. |
 | `provider_price_unreadable` | 502 | `api_error` | The provider did not answer for its prices or a price's terms; retry. |
 | `provider_writes_disabled` | 503 | `api_error` | Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture. |
-| `provider_writes_held` | 409 | `invalid_request_error` | The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open. |
 | `psp_claim_requires_proof` | 403 | `authorization_error` | Claiming a provider account needs credentials that prove control of it. |
 | `psp_credentials_rejected` | 400 | `invalid_request_error` | The provider rejected the credentials, or answered that they are not in the PSP's declared environment. |
 | `psp_environment_refused` | 409 | `invalid_request_error` | A live PSP is refused where the deployment wires fake providers. |

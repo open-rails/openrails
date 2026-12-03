@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -148,11 +147,6 @@ type Finding struct {
 	// finding is advisory-only (requires_review types, intent-annotated drift).
 	// Never persisted.
 	Apply *ApplyAction `json:"-"`
-
-	// Change is the proposal approving the finding applies; nil when only
-	// dismissing resolves it. Source is what raised a pull.* finding.
-	Change *Change
-	Source billing.ProposalSource
 }
 
 // ApplyAction is one idempotent local write the enforce mode performs for a

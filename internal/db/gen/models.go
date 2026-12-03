@@ -493,7 +493,7 @@ type BillingIncident struct {
 	ResolvedAt   *time.Time
 	// Who resolved or dismissed it; NULL when OpenRails did.
 	ResolvedBy *string
-	// Why a person resolved or dismissed it; a failed approval's error.
+	// Why a person resolved or dismissed it; a failed action's error.
 	Reason *string
 	// When an episode its type resolves by timeout ends by itself (a breaker trip, a day after it tripped), unless a person resolves it sooner.
 	ExpiresAt      *time.Time
@@ -502,16 +502,8 @@ type BillingIncident struct {
 	// Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.
 	SnoozedUntil *time.Time
 	SnoozedBy    *string
-	// The PSP read that last raised a pull.* proposal: a complete read resolves those it did not raise.
+	// The PSP read that last raised a pull.* incident: a complete read resolves those it did not raise.
 	LastSeenRun *uuid.UUID
-	// A pull.* proposal's change, what approving it executes; NULL when only dismissing resolves it.
-	Change []byte
-	// What raised a pull.* proposal: a PSP read (pull) or a by-id read of an uncertain record (verification).
-	Source *string
-	// SHA-256 of the change's kind and evidence; a dismissed proposal opens again only with another digest.
-	EvidenceDigest *string
-	// The approval run that applied the proposal.
-	ApprovalRunID *uuid.UUID
 	// The import an import.review incident names; NULL once it is deleted.
 	ImportID  *uuid.UUID
 	CreatedAt time.Time
@@ -532,8 +524,14 @@ type BillingIncidentItem struct {
 	// When a person dismissed the item: it stays cleared, and its key seen again raises nothing.
 	DismissedAt *time.Time
 	DismissedBy *string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// The incident action a person approved on the item (refund_charge, cancel_provider_schedule...), with who and when.
+	Action  *string
+	ActedBy *string
+	ActedAt *time.Time
+	// The provider operation the approved action queued: the item clears when it succeeds.
+	IntentID  *uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a period's usage): its total in one currency, frozen once issued (a draft usage invoice's grows as its period's usage posts), and its payment state. Retention: permanent, never pruned.
@@ -1426,7 +1424,7 @@ type BillingSubscription struct {
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt *time.Time
-	// Moves when a column UpdateSubscriptionAt writes back changes: every such write adds one, and a full-row write and a reconcile proposal (its basis) are refused once it has moved past their read; a staff cancel's command is keyed by it (a re-cancel after a resume is a new command) and runs while the lifecycle staff read stands. The cancel and expiry notices are keyed by the version their decision wrote. The pending change and the terms are not written back and their readers re-check them under the row lock; provider_read_at, checkout_session_id, rail_state, tier_change_receipt and a respelling of the same provider id decide nothing: those writes leave it.
+	// Moves when a column UpdateSubscriptionAt writes back changes: every such write adds one, and a full-row write is refused once it has moved past its read; a staff cancel's command is keyed by it (a re-cancel after a resume is a new command) and runs while the lifecycle staff read stands. The cancel and expiry notices are keyed by the version their decision wrote. The pending change and the terms are not written back and their readers re-check them under the row lock; provider_read_at, checkout_session_id, rail_state, tier_change_receipt and a respelling of the same provider id decide nothing: those writes leave it.
 	RowVersion int64
 	// Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.
 	AccessDurationHoursSnapshot *int32
@@ -1442,7 +1440,7 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
+	// When a read of its provider last settled the subscription: a webhook's or verification's converge, or a pull's decision. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 	// With the other terms_ columns, the recurring terms a provider-run subscription's provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider's record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.
 	TermsSource        *string

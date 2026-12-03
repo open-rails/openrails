@@ -186,15 +186,12 @@ func actions(row gen.BillingIncident) []map[string]string {
 		return map[string]string{"name": name, "method": "POST", "path": "/v1/merchant/incidents/" + id + "/" + verb}
 	}
 	t, _ := Lookup(row.Type)
-	if t.Proposal {
-		return []map[string]string{
-			{"name": "approve", "method": "POST", "path": "/v1/merchant/pending-actions/proposals/approve"},
-			{"name": "dismiss", "method": "POST", "path": "/v1/merchant/pending-actions/proposals/dismiss"},
-		}
-	}
 	out := []map[string]string{route("acknowledge", "acknowledge"), route("snooze", "snooze"), route("dismiss", "dismiss")}
 	if !t.Kept {
 		out = append(out, route("resolve", "resolve"))
+	}
+	for _, a := range t.Actions {
+		out = append(out, route(string(a), "actions/"+string(a)))
 	}
 	return out
 }

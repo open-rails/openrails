@@ -53,7 +53,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if r.Verifier == nil {
 		r.Verifier = &reconcile.Verifier{
 			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes, Notifications: r.NotificationService,
-			Builder: reconcile.MerchantFetcherBuilder{StripeClients: r.StripeClients, Config: r.Config, Endpoints: r.ProviderEndpoints, Merchants: r.Merchants, DB: r.DB, NMIClients: r.NMIClients, DataLinkPacing: r.DataLinkPacing(), Log: r.Log},
+			Builder: r.PullClients(),
 			Log:     r.Log,
 		}
 		r.Verifier.Start()
@@ -526,4 +526,13 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 		Log: r.Log,
 	}
 	return refresh, &riverjobs.PacedProviderRefreshWorker{Refresh: refresh}
+}
+
+// PullClients arms the merchant's read-only provider clients: what a pull,
+// a PSP read and an incident action's re-check read the provider with.
+func (r *Runtime) PullClients() reconcile.MerchantFetcherBuilder {
+	if r.Verifier != nil {
+		return r.Verifier.Builder
+	}
+	return reconcile.MerchantFetcherBuilder{StripeClients: r.StripeClients, Config: r.Config, Endpoints: r.ProviderEndpoints, Merchants: r.Merchants, DB: r.DB, NMIClients: r.NMIClients, DataLinkPacing: r.DataLinkPacing(), Log: r.Log}
 }

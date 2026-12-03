@@ -702,6 +702,33 @@ func (e *Env) staffCan(r *httprequest.Request, routeKey string, items int64) err
 	return nil
 }
 
+// permCan answers whether the request's admitted staff member holds a
+// permission pair at the merchant this route admitted it for, acting in
+// person (handlers.PermCan): what an incident action needs besides its
+// route. A name the Authenticator does not know is held by no one.
+func (e *Env) permCan(r *httprequest.Request, merchantName, rootName billing.Permission) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !admitted || !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	pair := Pair{merchantName, rootName}
+	switch allowed, err := holds(ctx, v, root, staff.Merchant, asked(e.Auth, pair)); {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, "this also needs "+string(merchantName)+" or "+string(rootName))
+	case !inPerson(staff.Identity):
+		return billingauth.Refusal(billing.CodePersonRequired)
+	}
+	return nil
+}
+
 // rootCan answers whether the request's admitted caller holds its route's
 // root: permission in the Authenticator's root scope (handlers.RootCan): the
 // deployment's incidents are a root's alone. The in-process host does.

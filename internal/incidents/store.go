@@ -44,12 +44,8 @@ type Incident struct {
 	// Expires is when a new episode of a type resolved by timeout ends by
 	// itself.
 	Expires *time.Time
-	// Run is the PSP read that raised a proposal.
+	// Run is the PSP read that raised it, a pull.* finding.
 	Run *uuid.UUID
-	// A pull.* proposal's change, what raised it and its evidence digest.
-	Change         []byte
-	Source         string
-	EvidenceDigest string
 	// Import is the import an import.review incident names.
 	Import *uuid.UUID
 }
@@ -89,9 +85,8 @@ func DefaultKey(in Incident) string {
 
 // Raise opens, or sees again, in's incident with its items, in q's
 // transaction (its own when q holds none). A resolved incident opens a new
-// episode; a dismissed one stays dismissed while it is seen (a proposal
-// opens again with other evidence); one that grows graver wakes from its
-// snooze. An incident whose items all cleared resolves. A dismissed kept
+// episode; a dismissed one stays dismissed while it is seen; one that grows
+// graver wakes from its snooze. An incident whose items all cleared resolves. A dismissed kept
 // item (Type.Kept) stores what it is seen with, its incident open or not,
 // and opens nothing. It returns the
 // incident as it now stands, or none (uuid.Nil id) when only cleared items
@@ -103,9 +98,6 @@ func Raise(ctx context.Context, q *gen.Queries, in Incident, items ...Item) (row
 	}
 	if in.Merchant == uuid.Nil && !t.Deployment {
 		return row, fmt.Errorf("incident type %s is a merchant's", in.Type)
-	}
-	if t.Proposal != (in.Source != "") {
-		return row, fmt.Errorf("incident type %s: a proposal, and only a proposal, names its source", in.Type)
 	}
 	if len(items) == 0 {
 		items = []Item{{Key: DefaultKey(in), Body: in.Evidence}}
@@ -182,7 +174,7 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 	if !exists {
 		after, err = q.InsertIncident(ctx, gen.InsertIncidentParams{MerchantID: m, Type: t.Name, PspID: in.PSP, Subject: in.Subject,
 			Severity: string(severity), NeedsPerson: !in.Repairing, Action: text(in.Action), Evidence: Redact(in.Evidence), ExpiresAt: in.Expires,
-			LastSeenRun: in.Run, Change: in.Change, Source: text(in.Source), EvidenceDigest: text(in.EvidenceDigest), ImportID: in.Import})
+			LastSeenRun: in.Run, ImportID: in.Import})
 		if errors.Is(err, pgx.ErrNoRows) {
 			// A racing raise inserted it: see it again, locked.
 			return raise(ctx, q, t, in, severity, items, keys)
@@ -237,17 +229,8 @@ func raise(ctx context.Context, q *gen.Queries, t Type, in Incident, severity Se
 // see updates a locked incident seen again; seeing only cleared items
 // changes neither its severity nor whether it needs a person.
 func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident, severity Severity, open bool) (gen.BillingIncident, error) {
-	reopen, keep := false, false
-	switch f.State {
-	case StateResolved:
-		reopen = true
-	case StateDismissed:
-		// Dismissed stays so while seen, but a proposal a person dismissed
-		// opens again on other evidence (never one dismissed as foreign).
-		otherEvidence := in.EvidenceDigest != "" && (f.EvidenceDigest == nil || *f.EvidenceDigest != in.EvidenceDigest)
-		reopen = f.ResolvedBy != nil && otherEvidence
-		keep = !reopen
-	}
+	// Dismissed stays so while seen.
+	reopen, keep := f.State == StateResolved, f.State == StateDismissed
 	needs := !in.Repairing
 	graver := false
 	if !reopen && f.State == StateOpen {
@@ -262,8 +245,7 @@ func see(ctx context.Context, q *gen.Queries, f gen.BillingIncident, in Incident
 		severity, needs, graver = Severity(f.Severity), f.NeedsPerson && !reopen, false
 	}
 	row, err := q.SeeIncident(ctx, gen.SeeIncidentParams{ID: f.ID, Reopen: reopen, Graver: graver, Severity: string(severity), NeedsPerson: needs,
-		Keep: keep, Action: text(in.Action), Evidence: Redact(in.Evidence), ExpiresAt: in.Expires, Change: in.Change, EvidenceDigest: text(in.EvidenceDigest),
-		Source: text(in.Source), ImportID: in.Import, LastSeenRun: in.Run})
+		Keep: keep, Action: text(in.Action), Evidence: Redact(in.Evidence), ExpiresAt: in.Expires, ImportID: in.Import, LastSeenRun: in.Run})
 	if err != nil {
 		return row, fmt.Errorf("see %s incident: %w", f.Type, err)
 	}
@@ -448,12 +430,6 @@ func Resolve(ctx context.Context, q *gen.Queries, merchant uuid.UUID, typ string
 		return Closing(ctx, q, closed)
 	})
 	return n, err
-}
-
-// Dismissed tells of a proposal a statement just dismissed: it keeps its
-// items, and resolves when they clear.
-func Dismissed(ctx context.Context, q *gen.Queries, c Closed) error {
-	return changed(ctx, q, previous(c.Incident, c.Before), c.Incident)
 }
 
 // ResolveBy is Resolve recording who resolved it and why: a person, or

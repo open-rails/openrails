@@ -4,23 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// FindingRecord is a pull finding as its incident holds it: one proposal,
-// in the status the engine reads (requires_review, reconcile_required,
-// ignored when dismissed, fixed when resolved).
+// FindingRecord is a pull finding as its incident holds it, in the status
+// the engine reads (requires_review, reconcile_required, ignored when
+// dismissed, fixed when resolved).
 type FindingRecord struct {
 	ID             uuid.UUID
 	MerchantID     uuid.UUID
@@ -37,11 +34,8 @@ type FindingRecord struct {
 	LastSeenRun    *uuid.UUID
 	LastSeenAt     time.Time
 	ResolvedAt     *time.Time
-	// Resolution is "foreign" for a proposal dismissed by no one.
-	Resolution string
-	CreatedAt  time.Time
-	PSPID      *uuid.UUID
-	Change     *Change
+	CreatedAt      time.Time
+	PSPID          *uuid.UUID
 }
 
 // New reports a finding the raise that answered it created: first seen now.
@@ -54,7 +48,7 @@ func (r FindingRecord) Quiet() bool {
 	return quiet
 }
 
-// FindingRecordFromRow reads a proposal incident.
+// FindingRecordFromRow reads a pull.* incident.
 func FindingRecordFromRow(row gen.BillingIncident) FindingRecord {
 	evidence := unmarshalEvidence(row.Evidence)
 	provider, _ := evidence["provider"].(string)
@@ -76,14 +70,8 @@ func FindingRecordFromRow(row gen.BillingIncident) FindingRecord {
 		}
 	case incidents.StateDismissed:
 		rec.Status = FindingStatusIgnored
-		if row.ResolvedBy == nil {
-			rec.Resolution = "foreign"
-		}
 	default:
 		rec.Status = FindingStatusFixed
-	}
-	if change, err := DecodeChange(row.Change); err == nil {
-		rec.Change = change
 	}
 	return rec
 }
@@ -158,13 +146,8 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 	if f.PSPID != uuid.Nil {
 		pspID = &f.PSPID
 	}
-	proposal, err := proposalColumns(f)
-	if err != nil {
-		return FindingRecord{}, err
-	}
 	in := incidents.Incident{Merchant: tid.UUID(), Type: string(f.Type), PSP: pspID, Subject: f.SubjectKey, Severity: incidents.Severity(f.Severity),
-		Repairing: f.Status == FindingStatusReconcileRequired || f.Quiet, Action: f.RecommendedAction, Evidence: findingEvidence(f), Run: &runID,
-		Change: proposal.change, Source: proposal.source, EvidenceDigest: proposal.digest}
+		Repairing: f.Status == FindingStatusReconcileRequired || f.Quiet, Action: f.RecommendedAction, Evidence: findingEvidence(f), Run: &runID}
 	row, err := incidents.Raise(ctx, s.DB.Gen(ctx), in, incidents.Item{Key: f.SubjectKey, Cleared: f.Status == FindingStatusAutoFixed})
 	if err != nil {
 		return FindingRecord{}, err
@@ -172,53 +155,17 @@ func (s *PGStore) UpsertFinding(ctx context.Context, runID uuid.UUID, f Finding)
 	return FindingRecordFromRow(row), nil
 }
 
-// raiseProposal raises f, a proposal found outside a run, as its incident in
-// the transaction q runs in.
-func raiseProposal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f Finding) error {
-	proposal, err := proposalColumns(f)
-	if err != nil {
-		return err
-	}
+// raiseFinding raises f, found outside a run, as its incident in the
+// transaction q runs in.
+func raiseFinding(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, f Finding) error {
 	var psp *uuid.UUID
 	if f.PSPID != uuid.Nil {
 		psp = &f.PSPID
 	}
 	in := incidents.Incident{Merchant: merchantID, Type: string(f.Type), PSP: psp, Subject: f.SubjectKey, Severity: incidents.Severity(f.Severity),
-		Repairing: f.Status == FindingStatusReconcileRequired || f.Quiet, Action: f.RecommendedAction, Evidence: findingEvidence(f),
-		Change: proposal.change, Source: proposal.source, EvidenceDigest: proposal.digest}
-	_, err = incidents.Raise(ctx, q, in)
+		Repairing: f.Status == FindingStatusReconcileRequired || f.Quiet, Action: f.RecommendedAction, Evidence: findingEvidence(f)}
+	_, err := incidents.Raise(ctx, q, in)
 	return err
-}
-
-type proposalCols struct {
-	change []byte
-	source string
-	digest string
-}
-
-// proposalColumns are a finding's proposal columns: a pull.* finding names
-// its source (the pull plane unless it says otherwise) and carries its change
-// with the change's evidence digest.
-func proposalColumns(f Finding) (proposalCols, error) {
-	var out proposalCols
-	if !strings.HasPrefix(string(f.Type), "pull.") {
-		return out, nil
-	}
-	source := string(f.Source)
-	if source == "" {
-		source = string(billing.ProposalSourcePull)
-	}
-	out.source = source
-	if f.Change == nil {
-		return out, nil
-	}
-	raw, err := json.Marshal(f.Change)
-	if err != nil {
-		return out, fmt.Errorf("encode change: %w", err)
-	}
-	digest := f.Change.Digest()
-	out.change, out.digest = raw, digest
-	return out, nil
 }
 
 func (s *PGStore) ListActionablePullFindings(ctx context.Context, pspID uuid.UUID) ([]FindingRecord, error) {
@@ -226,7 +173,7 @@ func (s *PGStore) ListActionablePullFindings(ctx context.Context, pspID uuid.UUI
 	if scopeErr != nil {
 		return nil, scopeErr
 	}
-	rows, err := s.DB.Gen(ctx).ListActionableProposalsForPSP(ctx, gen.ListActionableProposalsForPSPParams{MerchantID: scopeMerchantID.UUID(), PspID: pspID})
+	rows, err := s.DB.Gen(ctx).ListActionablePullIncidents(ctx, gen.ListActionablePullIncidentsParams{MerchantID: scopeMerchantID.UUID(), PspID: pspID})
 	if err != nil {
 		return nil, err
 	}
@@ -242,8 +189,8 @@ func (s *PGStore) ListActionablePullFindings(ctx context.Context, pspID uuid.UUI
 // incidents table for its length.
 const autoResolveBatch = 1000
 
-// AutoResolveVanished resolves the PSP's open or dismissed proposals of types
-// this run did not raise.
+// AutoResolveVanished resolves the PSP's open or dismissed pull.* incidents
+// of types this run did not raise.
 func (s *PGStore) AutoResolveVanished(ctx context.Context, pspID uuid.UUID, runID uuid.UUID, types []FindingType) (int64, error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
@@ -257,7 +204,7 @@ func (s *PGStore) AutoResolveVanished(ctx context.Context, pspID uuid.UUID, runI
 	for {
 		var n int64
 		err := db.Atomic(ctx, s.DB.Gen(ctx), func(q *gen.Queries) error {
-			rows, err := q.ResolveVanishedProposals(ctx, gen.ResolveVanishedProposalsParams{MerchantID: tid.UUID(), PspID: pspID,
+			rows, err := q.ResolveVanishedPullIncidents(ctx, gen.ResolveVanishedPullIncidentsParams{MerchantID: tid.UUID(), PspID: pspID,
 				RunID: &runID, Types: names, RowLimit: autoResolveBatch})
 			if err != nil {
 				return err
@@ -291,23 +238,15 @@ func (s *PGStore) MarkFindingVanished(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
-func (s *PGStore) MarkFindingAutoFixed(ctx context.Context, id uuid.UUID, resolutionEvidence map[string]any) error {
-	scopeMerchantID, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil {
-		return scopeErr
+// ResolveFinding resolves the incident an earlier pass raised for f, once
+// this pass applied it.
+func (s *PGStore) ResolveFinding(ctx context.Context, f Finding) error {
+	tid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
 	}
-	return db.Atomic(ctx, s.DB.Gen(ctx), func(q *gen.Queries) error {
-		rows, err := q.ResolveIncidentRepaired(ctx, gen.ResolveIncidentRepairedParams{MerchantID: scopeMerchantID.UUID(), ID: id,
-			ResolutionEvidence: marshalEvidence(resolutionEvidence)})
-		if err != nil {
-			return err
-		}
-		closed := make([]incidents.Closed, 0, len(rows))
-		for _, r := range rows {
-			closed = append(closed, incidents.Closed{Incident: r, Before: incidents.StateOpen})
-		}
-		return incidents.Closing(ctx, q, closed)
-	})
+	_, err = incidents.Resolve(ctx, s.DB.Gen(ctx), tid.UUID(), string(f.Type), &f.PSPID, f.SubjectKey)
+	return err
 }
 
 func (s *PGStore) now() time.Time {

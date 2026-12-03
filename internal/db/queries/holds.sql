@@ -97,3 +97,10 @@ SELECT coalesce(max(resolved_at), 'epoch'::timestamptz)::timestamptz AS reset_at
 WHERE type = sqlc.arg(type)::text AND subject = sqlc.arg(subject)::text
   AND merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid AND psp_id IS NULL
   AND state = 'resolved' AND resolved_by IS NOT NULL;
+
+-- name: ListHeldOperations :many
+-- The operations parked on a holding incident, oldest first.
+SELECT id FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND blocked_by = sqlc.arg(incident_id)::uuid
+ORDER BY id
+LIMIT sqlc.arg(row_limit)::int;

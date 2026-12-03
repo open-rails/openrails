@@ -17,21 +17,22 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
 // One rule for a provider's charge after a subscription ended, on every rail
 // and path: a member's own cancel (or the merchant's, a chargeback, an
 // upgrade) stands, so the charge is recorded on the canceled subscription,
-// grants nothing, and its refund is a proposal a person decides; a member's
+// grants nothing, and its refund is a person's (refund_charge); a member's
 // schedule is stopped. Any other end (no recorded reason, a failed payment,
 // a lapse) is refuted by an approved charge on that same provider
 // subscription, which restores it (lifecycle RenewalPaid, a claim's revival).
 
-// ProposeRefundAfterCancel raises the refund of the recorded charge
-// transactionID, collected on sub after it was canceled for good, as a
-// proposal a person decides through pending actions; nothing is refunded
-// automatically. A charge not recorded yet raises nothing.
-func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, transactionID string, now time.Time) error {
+// RaiseRefundAfterCancel raises the recorded charge transactionID, collected
+// on sub after it was canceled for good, as the incident whose refund a
+// person approves (refund_charge); nothing is refunded automatically. A
+// charge not recorded yet, or refunded, raises nothing.
+func RaiseRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, transactionID string) error {
 	q := database.Gen(ctx)
 	rail := string(sub.Rail)
 	payment, err := q.GetPaymentByPSPTransactionID(ctx, gen.GetPaymentByPSPTransactionIDParams{MerchantID: sub.MerchantID, PspID: &sub.PspID,
@@ -52,26 +53,20 @@ func ProposeRefundAfterCancel(ctx context.Context, database *db.DB, sub *models.
 	}
 	remote := map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
 		"paid_at": payment.OccurredAt.UTC().Format(time.RFC3339)}
+	local := map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String(), "cancel_type": cancelType,
+		recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(payment.ID), 0, billing.RefundChargedAfterCancel).Map()}
 	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingChargeAfterCancel, SubjectKey: "payment:" + payment.ID.String(),
-		Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true, Source: billing.ProposalSourceVerification, RemoteEvidence: remote,
-		RecommendedAction: fmt.Sprintf("the provider charged subscription %s after it was canceled (%s): the cancel stands and the charge grants nothing; approving queues its full refund",
+		Severity: SeverityCritical, Status: FindingStatusRequiresReview, RequiresAdmin: true, RemoteEvidence: remote, LocalEvidence: local,
+		RecommendedAction: fmt.Sprintf("the provider charged subscription %s after it was canceled (%s): the cancel stands and the charge grants nothing; refund_charge refunds it in full",
 			billing.SubscriptionID(sub.ID), cancelType)}
-	rv := sub.RowVersion
-	customer := billing.CustomerID(sub.CustomerID)
-	f.Change = &Change{ProposalChange: billing.ProposalChange{Kind: billing.ChangeRefundChargeAfterCancel, Subject: transactionSubject(transactionID), CustomerID: &customer,
-		From:    map[string]any{"status": string(sub.Status), "cancel_type": cancelType, "canceled_at": timeOrNil(sub.CanceledAt)},
-		To:      map[string]any{"refund": map[string]any{"transaction_id": transactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency}},
-		Effects: billing.ChangeEffects{MovesMoney: true}, Basis: billing.ChangeBasis{RowVersion: &rv}, ObservedAt: now.UTC(),
-		Evidence: billing.ChangeEvidence{Read: "by_id", Provider: remote}},
-		Apply: ChangeApply{RefundCharge: &RefundChargeAction{SubscriptionID: sub.ID, Rail: rail, TransactionID: transactionID}}}
-	return raiseProposal(ctx, q, sub.MerchantID, f)
+	return raiseFinding(ctx, q, sub.MerchantID, f)
 }
 
-// ProposeRefundsAfterCancel raises the refund proposal of every charge
+// RaiseRefundsAfterCancel raises the refund incident of every charge
 // recorded on sub after it was canceled for good, and makes sure a member's
 // schedule is stopped: for a rail whose charges are recorded by its own
 // bills (Stripe). Idempotent per charge.
-func ProposeRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
+func RaiseRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
 	if sub.Status != models.StatusCanceled || sub.CanceledAt == nil || sub.CancelType == nil ||
 		!chargedAfterCancel(string(sub.Status), string(*sub.CancelType), sub.CanceledAt, sub.CanceledAt.Add(time.Microsecond)) {
 		return nil
@@ -86,7 +81,7 @@ func ProposeRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models
 		if r.Status != "succeeded" || !r.OccurredAt.After(*sub.CanceledAt) {
 			continue
 		}
-		if err := ProposeRefundAfterCancel(ctx, database, sub, r.TransactionID, now); err != nil {
+		if err := RaiseRefundAfterCancel(ctx, database, sub, r.TransactionID); err != nil {
 			return err
 		}
 		charged = true
@@ -100,7 +95,7 @@ func ProposeRefundsAfterCancel(ctx context.Context, database *db.DB, sub *models
 // StopMemberCanceled makes sure the provider stops billing a schedule its
 // member canceled: the stop is queued (the merchant's write posture gates
 // it). When the customer's product slot is another live subscription's, the
-// stop is a proposal instead.
+// stop is a person's instead (cancel_provider_schedule).
 func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscription, now time.Time) error {
 	if sub.CancelType == nil || *sub.CancelType != models.CancelTypeUser || sub.Status != models.StatusCanceled {
 		return nil
@@ -113,25 +108,18 @@ func StopMemberCanceled(ctx context.Context, database *db.DB, sub *models.Subscr
 			ScheduleProviderCancel(ctx, sub, now)
 	})
 	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return proposeScheduleStop(ctx, database.Gen(ctx), sub, now)
+		return raiseScheduleStop(ctx, database.Gen(ctx), sub)
 	}
 	return err
 }
 
-// proposeScheduleStop raises the stop of a member's canceled schedule as a
-// proposal, when it cannot be queued at once.
-func proposeScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscription, now time.Time) error {
-	remote := map[string]any{"rail_subscription_id": sub.RailSubscriptionID}
+// raiseScheduleStop raises the stop of a member's canceled schedule as a
+// person's, when it cannot be queued at once.
+func raiseScheduleStop(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
 	f := Finding{Provider: Provider(sub.Rail), PSPID: sub.PspID, Type: FindingOrphanedSchedule, SubjectKey: sub.ID.String(),
-		Severity: SeverityHigh, Status: FindingStatusAdminRequired, RequiresAdmin: true, RemoteEvidence: remote, Source: billing.ProposalSourceVerification,
-		RecommendedAction: "the member canceled this subscription and its provider charged it since; approving stops the schedule at the provider."}
-	rv := sub.RowVersion
-	customer := billing.CustomerID(sub.CustomerID)
-	f.Change = &Change{ProposalChange: billing.ProposalChange{Kind: billing.ChangeCancelProviderSchedule, Subject: subscriptionSubject(sub.ID), CustomerID: &customer,
-		From:    map[string]any{"status": string(sub.Status), "current_period_ends_at": timeOrNil(sub.CurrentPeriodEndsAt)},
-		To:      map[string]any{"provider_schedule": "canceled"},
-		Effects: billing.ChangeEffects{ProviderWrite: true}, Basis: billing.ChangeBasis{RowVersion: &rv}, ObservedAt: now.UTC(),
-		Evidence: billing.ChangeEvidence{Read: "by_id", Provider: remote}},
-		Apply: ChangeApply{CancelSchedule: &CancelScheduleAction{SubscriptionID: sub.ID}}}
-	return raiseProposal(ctx, q, sub.MerchantID, f)
+		Severity: SeverityHigh, Status: FindingStatusAdminRequired, RequiresAdmin: true,
+		RemoteEvidence:    map[string]any{"rail_subscription_id": sub.RailSubscriptionID},
+		LocalEvidence:     map[string]any{"subscription_id": billing.SubscriptionID(sub.ID).String()},
+		RecommendedAction: "the member canceled this subscription and its provider charged it since; cancel_provider_schedule stops the schedule at the provider."}
+	return raiseFinding(ctx, q, sub.MerchantID, f)
 }

@@ -25,8 +25,8 @@ type AppendIncidentReasonParams struct {
 	MerchantID uuid.UUID
 }
 
-// Partial failure: the execution error is appended to the reason; the
-// incident stays open (never half-resolved).
+// A failed action: its error is appended to the reason; the incident stays
+// open.
 func (q *Queries) AppendIncidentReason(ctx context.Context, arg AppendIncidentReasonParams) (int64, error) {
 	result, err := q.db.Exec(ctx, appendIncidentReason, arg.Note, arg.ID, arg.MerchantID)
 	if err != nil {
@@ -182,24 +182,24 @@ func (q *Queries) ListAbandonedProviderIntents(ctx context.Context, arg ListAban
 	return items, nil
 }
 
-const listActionableProposalsForPSP = `-- name: ListActionableProposalsForPSP :many
+const listActionablePullIncidents = `-- name: ListActionablePullIncidents :many
 
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND type LIKE 'pull.%' AND state <> 'resolved'
 ORDER BY type, subject
 `
 
-type ListActionableProposalsForPSPParams struct {
+type ListActionablePullIncidentsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 }
 
-// Reconciliation proposals, the engine's local-state reads, and the
-// enforce appliers' idempotent local writes. Statements that read
+// The pull engine's incidents, its local-state reads, and the enforce
+// appliers' idempotent local writes. Statements that read
 // billing.current_merchant_id() need a merchant-pinned connection.
-func (q *Queries) ListActionableProposalsForPSP(ctx context.Context, arg ListActionableProposalsForPSPParams) ([]BillingIncident, error) {
-	rows, err := q.db.Query(ctx, listActionableProposalsForPSP, arg.MerchantID, arg.PspID)
+func (q *Queries) ListActionablePullIncidents(ctx context.Context, arg ListActionablePullIncidentsParams) ([]BillingIncident, error) {
+	rows, err := q.db.Query(ctx, listActionablePullIncidents, arg.MerchantID, arg.PspID)
 	if err != nil {
 		return nil, err
 	}
@@ -232,10 +232,6 @@ func (q *Queries) ListActionableProposalsForPSP(ctx context.Context, arg ListAct
 			&i.SnoozedUntil,
 			&i.SnoozedBy,
 			&i.LastSeenRun,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
 			&i.ImportID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -378,7 +374,7 @@ func (q *Queries) ListActiveSubsMissingAccessProjection(ctx context.Context, arg
 }
 
 const listClearedItems = `-- name: ListClearedItems :many
-SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.created_at, i.updated_at FROM billing.incident_items i
+SELECT i.incident_id, i.merchant_id, i.type, i.key, i.body, i.last_seen_at, i.cleared_at, i.dismissed_at, i.dismissed_by, i.action, i.acted_by, i.acted_at, i.intent_id, i.created_at, i.updated_at FROM billing.incident_items i
 JOIN billing.incidents n ON n.id = i.incident_id
  WHERE i.merchant_id = $1::uuid
    AND (i.type || chr(31) || n.subject) LIKE ANY($2::text[])
@@ -427,6 +423,10 @@ func (q *Queries) ListClearedItems(ctx context.Context, arg ListClearedItemsPara
 			&i.ClearedAt,
 			&i.DismissedAt,
 			&i.DismissedBy,
+			&i.Action,
+			&i.ActedBy,
+			&i.ActedAt,
+			&i.IntentID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -714,103 +714,10 @@ func (q *Queries) ListOverdueRenewals(ctx context.Context, arg ListOverdueRenewa
 	return items, nil
 }
 
-const listProposals = `-- name: ListProposals :many
-SELECT f.id, f.merchant_id, f.type, f.rail, f.psp_id, f.subject, f.severity, f.state, f.needs_person, f.episode, f.action, f.evidence, f.items_dropped, f.opened_at, f.last_seen_at, f.resolved_at, f.resolved_by, f.reason, f.expires_at, f.acknowledged_at, f.acknowledged_by, f.snoozed_until, f.snoozed_by, f.last_seen_run, f.change, f.source, f.evidence_digest, f.approval_run_id, f.import_id, f.created_at, f.updated_at
-FROM billing.incidents f
-WHERE f.merchant_id = $1::uuid
-  AND f.type LIKE 'pull.%'
-  AND f.state = COALESCE($2::text, 'open')
-  AND ($3::uuid IS NULL OR f.psp_id = $3::uuid)
-  AND ($4::text IS NULL OR f.change->>'kind' = $4::text)
-  AND ($5::text IS NULL OR f.source = $5::text)
-  AND ($6::int IS NULL
-       OR (CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, f.created_at, f.id)
-          > ($6::int, $7::timestamptz, $8::uuid))
-ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
-         f.created_at, f.id
-LIMIT $9::int
-`
-
-type ListProposalsParams struct {
-	MerchantID uuid.UUID
-	State      *string
-	PspID      *uuid.UUID
-	Kind       *string
-	Source     *string
-	AfterRank  *int32
-	AfterAt    *time.Time
-	AfterID    *uuid.UUID
-	RowLimit   int32
-}
-
-// Open pull.* proposals unless a state is named, most severe first, then
-// oldest; keyset-paged.
-func (q *Queries) ListProposals(ctx context.Context, arg ListProposalsParams) ([]BillingIncident, error) {
-	rows, err := q.db.Query(ctx, listProposals,
-		arg.MerchantID,
-		arg.State,
-		arg.PspID,
-		arg.Kind,
-		arg.Source,
-		arg.AfterRank,
-		arg.AfterAt,
-		arg.AfterID,
-		arg.RowLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingIncident
-	for rows.Next() {
-		var i BillingIncident
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Type,
-			&i.Rail,
-			&i.PspID,
-			&i.Subject,
-			&i.Severity,
-			&i.State,
-			&i.NeedsPerson,
-			&i.Episode,
-			&i.Action,
-			&i.Evidence,
-			&i.ItemsDropped,
-			&i.OpenedAt,
-			&i.LastSeenAt,
-			&i.ResolvedAt,
-			&i.ResolvedBy,
-			&i.Reason,
-			&i.ExpiresAt,
-			&i.AcknowledgedAt,
-			&i.AcknowledgedBy,
-			&i.SnoozedUntil,
-			&i.SnoozedBy,
-			&i.LastSeenRun,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
-			&i.ImportID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRecentlyClosedLastAccessWindows = `-- name: ListRecentlyClosedLastAccessWindows :many
 SELECT DISTINCT ON (e.customer_id, e.product_id)
        e.id, e.customer_id, e.product_id,
-       LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) AS closed_at,
+       LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz))::timestamptz AS closed_at,
        e.source_type, e.source_id, e.payment_id, e.revoked_at, e.revoke_reason
 FROM billing.product_access e
 WHERE e.merchant_id = $1::uuid
@@ -852,7 +759,7 @@ type ListRecentlyClosedLastAccessWindowsRow struct {
 	ID           uuid.UUID
 	CustomerID   uuid.UUID
 	ProductID    uuid.UUID
-	ClosedAt     *time.Time
+	ClosedAt     time.Time
 	SourceType   string
 	SourceID     string
 	PaymentID    *uuid.UUID
@@ -959,7 +866,7 @@ func (q *Queries) ListRecordedSubscriptionCharges(ctx context.Context, arg ListR
 }
 
 const listRecoveredAbandonedIntentItems = `-- name: ListRecoveredAbandonedIntentItems :many
-SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.created_at, s.updated_at FROM billing.incident_items s
+SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_id, s.created_at, s.updated_at FROM billing.incident_items s
 JOIN billing.incidents n ON n.id = s.incident_id
 WHERE s.merchant_id = $1::uuid
   AND s.type = 'operation.unsettled' AND n.subject = 'abandoned'
@@ -1000,6 +907,10 @@ func (q *Queries) ListRecoveredAbandonedIntentItems(ctx context.Context, arg Lis
 			&i.ClearedAt,
 			&i.DismissedAt,
 			&i.DismissedBy,
+			&i.Action,
+			&i.ActedBy,
+			&i.ActedAt,
+			&i.IntentID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1014,7 +925,7 @@ func (q *Queries) ListRecoveredAbandonedIntentItems(ctx context.Context, arg Lis
 }
 
 const listRecoveredStuckIntentItems = `-- name: ListRecoveredStuckIntentItems :many
-SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.created_at, s.updated_at FROM billing.incident_items s
+SELECT s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_id, s.created_at, s.updated_at FROM billing.incident_items s
 JOIN billing.incidents n ON n.id = s.incident_id
 WHERE s.merchant_id = $1::uuid
   AND s.type = 'operation.unsettled' AND n.subject = 'stuck'
@@ -1058,6 +969,10 @@ func (q *Queries) ListRecoveredStuckIntentItems(ctx context.Context, arg ListRec
 			&i.ClearedAt,
 			&i.DismissedAt,
 			&i.DismissedBy,
+			&i.Action,
+			&i.ActedBy,
+			&i.ActedAt,
+			&i.IntentID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1109,7 +1024,7 @@ func (q *Queries) ListSubscriptionVaultRefs(ctx context.Context, arg ListSubscri
 	return items, nil
 }
 
-const listUnresolvedReceiptProposals = `-- name: ListUnresolvedReceiptProposals :many
+const listUnresolvedReceipts = `-- name: ListUnresolvedReceipts :many
 SELECT id, substr(subject, 9)::text AS transaction_id, (evidence->>'subscription_id')::text AS subscription_id
 FROM billing.incidents
 WHERE merchant_id = $1::uuid AND type = 'pull.bill.unresolved' AND psp_id = $2::uuid
@@ -1119,22 +1034,22 @@ ORDER BY subject
 LIMIT $4::int
 `
 
-type ListUnresolvedReceiptProposalsParams struct {
+type ListUnresolvedReceiptsParams struct {
 	MerchantID      uuid.UUID
 	PspID           uuid.UUID
 	SubscriptionIds []string
 	RowLimit        int32
 }
 
-type ListUnresolvedReceiptProposalsRow struct {
+type ListUnresolvedReceiptsRow struct {
 	ID             uuid.UUID
 	TransactionID  string
 	SubscriptionID string
 }
 
-// Open unresolved-receipt proposals of the named subscriptions on one PSP.
-func (q *Queries) ListUnresolvedReceiptProposals(ctx context.Context, arg ListUnresolvedReceiptProposalsParams) ([]ListUnresolvedReceiptProposalsRow, error) {
-	rows, err := q.db.Query(ctx, listUnresolvedReceiptProposals,
+// Open unresolved receipts of the named subscriptions on one PSP.
+func (q *Queries) ListUnresolvedReceipts(ctx context.Context, arg ListUnresolvedReceiptsParams) ([]ListUnresolvedReceiptsRow, error) {
+	rows, err := q.db.Query(ctx, listUnresolvedReceipts,
 		arg.MerchantID,
 		arg.PspID,
 		arg.SubscriptionIds,
@@ -1144,9 +1059,9 @@ func (q *Queries) ListUnresolvedReceiptProposals(ctx context.Context, arg ListUn
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListUnresolvedReceiptProposalsRow
+	var items []ListUnresolvedReceiptsRow
 	for rows.Next() {
-		var i ListUnresolvedReceiptProposalsRow
+		var i ListUnresolvedReceiptsRow
 		if err := rows.Scan(&i.ID, &i.TransactionID, &i.SubscriptionID); err != nil {
 			return nil, err
 		}
@@ -1282,59 +1197,6 @@ func (q *Queries) ListUnverifiedSubscriptions(ctx context.Context, arg ListUnver
 	return items, nil
 }
 
-const lockProposal = `-- name: LockProposal :one
-
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at FROM billing.incidents
-WHERE merchant_id = $1::uuid AND id = $2::uuid AND type LIKE 'pull.%'
-FOR UPDATE
-`
-
-type LockProposalParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// Proposals: the pull.* plane, approved or dismissed by internal/proposals
-// only. Each id is locked and resolved in its own transaction.
-func (q *Queries) LockProposal(ctx context.Context, arg LockProposalParams) (BillingIncident, error) {
-	row := q.db.QueryRow(ctx, lockProposal, arg.MerchantID, arg.ID)
-	var i BillingIncident
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.Type,
-		&i.Rail,
-		&i.PspID,
-		&i.Subject,
-		&i.Severity,
-		&i.State,
-		&i.NeedsPerson,
-		&i.Episode,
-		&i.Action,
-		&i.Evidence,
-		&i.ItemsDropped,
-		&i.OpenedAt,
-		&i.LastSeenAt,
-		&i.ResolvedAt,
-		&i.ResolvedBy,
-		&i.Reason,
-		&i.ExpiresAt,
-		&i.AcknowledgedAt,
-		&i.AcknowledgedBy,
-		&i.SnoozedUntil,
-		&i.SnoozedBy,
-		&i.LastSeenRun,
-		&i.Change,
-		&i.Source,
-		&i.EvidenceDigest,
-		&i.ApprovalRunID,
-		&i.ImportID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const pSPForeignObjectCheck = `-- name: PSPForeignObjectCheck :one
 SELECT p.live::boolean AS live,
     (EXISTS(SELECT 1 FROM billing.subscriptions s
@@ -1394,83 +1256,6 @@ func (q *Queries) PSPForeignObjectCheck(ctx context.Context, arg PSPForeignObjec
 	var i PSPForeignObjectCheckRow
 	err := row.Scan(&i.Live, &i.Named)
 	return i, err
-}
-
-const proposalPaymentID = `-- name: ProposalPaymentID :one
-SELECT id FROM billing.payments
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-  AND transaction_id = $3::text AND deleted_at IS NULL
-`
-
-type ProposalPaymentIDParams struct {
-	MerchantID    uuid.UUID
-	PspID         uuid.UUID
-	TransactionID string
-}
-
-func (q *Queries) ProposalPaymentID(ctx context.Context, arg ProposalPaymentIDParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, proposalPaymentID, arg.MerchantID, arg.PspID, arg.TransactionID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
-const proposalRailIDRecorded = `-- name: ProposalRailIDRecorded :one
-SELECT CASE WHEN $1::boolean
-    THEN EXISTS (SELECT 1 FROM billing.psps p JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id = p.id
-        WHERE p.merchant_id = $2::uuid AND p.id = $3::uuid
-          AND s.rail_subscription_key = billing.rail_subscription_key(p.rail, $4::text) AND s.deleted_at IS NULL)
-    ELSE EXISTS (SELECT 1 FROM billing.payments p WHERE p.merchant_id = $2::uuid
-        AND p.psp_id = $3::uuid AND p.transaction_id = $4::text AND p.deleted_at IS NULL)
-END::boolean AS recorded
-`
-
-type ProposalRailIDRecordedParams struct {
-	Subscription bool
-	MerchantID   uuid.UUID
-	PspID        uuid.UUID
-	RailID       string
-}
-
-// A create or record proposal's basis is its rail id still unrecorded on the
-// proposal's PSP: a subscription's, or a payment's transaction.
-func (q *Queries) ProposalRailIDRecorded(ctx context.Context, arg ProposalRailIDRecordedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, proposalRailIDRecorded,
-		arg.Subscription,
-		arg.MerchantID,
-		arg.PspID,
-		arg.RailID,
-	)
-	var recorded bool
-	err := row.Scan(&recorded)
-	return recorded, err
-}
-
-const proposalSubjectIsLocal = `-- name: ProposalSubjectIsLocal :one
-SELECT (EXISTS(SELECT 1 FROM billing.subscriptions s
-          WHERE s.merchant_id=f.merchant_id AND s.psp_id=f.psp_id AND s.rail=f.rail
-            AND s.rail_subscription_key=billing.rail_subscription_key(f.rail, f.subject))
-     OR EXISTS(SELECT 1 FROM billing.payment_methods pm
-          WHERE pm.merchant_id=f.merchant_id AND pm.psp_id=f.psp_id AND pm.rail_customer_ref=f.evidence->'remote'->>'customer_id')
-     OR EXISTS(SELECT 1 FROM billing.psp_customers pc
-          WHERE pc.merchant_id=f.merchant_id AND pc.psp_id=f.psp_id AND pc.remote_customer_ref=f.evidence->'remote'->>'customer_id'))::boolean
-FROM billing.incidents f
-WHERE f.merchant_id = $1::uuid AND f.id = $2::uuid AND f.type LIKE 'pull.%'
-`
-
-type ProposalSubjectIsLocalParams struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-}
-
-// Whether anything of the merchant names a provider record a pull.* proposal
-// reports: a subscription on its PSP by the record's id, or the record's
-// customer reference on a payment method or PSP customer of that PSP.
-func (q *Queries) ProposalSubjectIsLocal(ctx context.Context, arg ProposalSubjectIsLocalParams) (bool, error) {
-	row := q.db.QueryRow(ctx, proposalSubjectIsLocal, arg.MerchantID, arg.ID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const reconcileAdoptPaymentMethod = `-- name: ReconcileAdoptPaymentMethod :execrows
@@ -1560,7 +1345,7 @@ type ReconcileListConfirmedUnconfirmedChargesParams struct {
 	PspID      uuid.UUID
 }
 
-// Open pull.charge.unconfirmed proposals of the PSP whose payment a read has
+// Open pull.charge.unconfirmed incidents of the PSP whose payment a read has
 // since listed under its subscription.
 func (q *Queries) ReconcileListConfirmedUnconfirmedCharges(ctx context.Context, arg ReconcileListConfirmedUnconfirmedChargesParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, reconcileListConfirmedUnconfirmedCharges, arg.MerchantID, arg.PspID)
@@ -2124,250 +1909,7 @@ func (q *Queries) ReconcilePSPHasExecutingOperations(ctx context.Context, arg Re
 	return column_1, err
 }
 
-const resolveIncidentApproved = `-- name: ResolveIncidentApproved :many
-UPDATE billing.incidents
-SET state = 'resolved', reason = $1, resolved_by = $2,
-    evidence = CASE
-        WHEN $3::jsonb IS NULL THEN evidence
-        ELSE jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', $3::jsonb, true)
-    END,
-    resolved_at = now(),
-    updated_at = now()
-WHERE id = $4::uuid AND merchant_id = $5::uuid AND state = 'open'
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
-`
-
-type ResolveIncidentApprovedParams struct {
-	Reason             *string
-	ResolvedBy         *string
-	ResolutionEvidence []byte
-	ID                 uuid.UUID
-	MerchantID         uuid.UUID
-}
-
-// A person approved an open incident's recommendation and it executed: it
-// resolves as theirs, the execution under evidence.resolution.
-func (q *Queries) ResolveIncidentApproved(ctx context.Context, arg ResolveIncidentApprovedParams) ([]BillingIncident, error) {
-	rows, err := q.db.Query(ctx, resolveIncidentApproved,
-		arg.Reason,
-		arg.ResolvedBy,
-		arg.ResolutionEvidence,
-		arg.ID,
-		arg.MerchantID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingIncident
-	for rows.Next() {
-		var i BillingIncident
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Type,
-			&i.Rail,
-			&i.PspID,
-			&i.Subject,
-			&i.Severity,
-			&i.State,
-			&i.NeedsPerson,
-			&i.Episode,
-			&i.Action,
-			&i.Evidence,
-			&i.ItemsDropped,
-			&i.OpenedAt,
-			&i.LastSeenAt,
-			&i.ResolvedAt,
-			&i.ResolvedBy,
-			&i.Reason,
-			&i.ExpiresAt,
-			&i.AcknowledgedAt,
-			&i.AcknowledgedBy,
-			&i.SnoozedUntil,
-			&i.SnoozedBy,
-			&i.LastSeenRun,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
-			&i.ImportID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const resolveIncidentRepaired = `-- name: ResolveIncidentRepaired :many
-UPDATE billing.incidents
-SET state = 'resolved',
-    evidence = jsonb_set(COALESCE(evidence, '{}'::jsonb), '{resolution}', $1::jsonb, true),
-    resolved_at = now(),
-    updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND state = 'open'
-RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, change, source, evidence_digest, approval_run_id, import_id, created_at, updated_at
-`
-
-type ResolveIncidentRepairedParams struct {
-	ResolutionEvidence []byte
-	MerchantID         uuid.UUID
-	ID                 uuid.UUID
-}
-
-// An open incident OpenRails repaired as it saw it: its repair is recorded
-// under evidence.resolution.
-func (q *Queries) ResolveIncidentRepaired(ctx context.Context, arg ResolveIncidentRepairedParams) ([]BillingIncident, error) {
-	rows, err := q.db.Query(ctx, resolveIncidentRepaired, arg.ResolutionEvidence, arg.MerchantID, arg.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingIncident
-	for rows.Next() {
-		var i BillingIncident
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.Type,
-			&i.Rail,
-			&i.PspID,
-			&i.Subject,
-			&i.Severity,
-			&i.State,
-			&i.NeedsPerson,
-			&i.Episode,
-			&i.Action,
-			&i.Evidence,
-			&i.ItemsDropped,
-			&i.OpenedAt,
-			&i.LastSeenAt,
-			&i.ResolvedAt,
-			&i.ResolvedBy,
-			&i.Reason,
-			&i.ExpiresAt,
-			&i.AcknowledgedAt,
-			&i.AcknowledgedBy,
-			&i.SnoozedUntil,
-			&i.SnoozedBy,
-			&i.LastSeenRun,
-			&i.Change,
-			&i.Source,
-			&i.EvidenceDigest,
-			&i.ApprovalRunID,
-			&i.ImportID,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const resolveProposal = `-- name: ResolveProposal :one
-UPDATE billing.incidents n
-SET state = $1::text,
-    reason = $2,
-    resolved_by = $3,
-    approval_run_id = $4::uuid,
-    evidence = CASE
-        WHEN $5::jsonb IS NULL THEN n.evidence
-        ELSE jsonb_set(COALESCE(n.evidence, '{}'::jsonb), '{resolution}', $5::jsonb, true)
-    END,
-    resolved_at = $6::timestamptz,
-    updated_at = $6::timestamptz
-FROM (SELECT id, state FROM billing.incidents WHERE merchant_id = $7::uuid AND id = $9::uuid FOR UPDATE) o
-WHERE n.id = o.id AND n.merchant_id = $7::uuid
-  AND n.type LIKE 'pull.%'
-  AND (n.state = 'open' OR ($8::boolean AND n.state = 'dismissed' AND n.resolved_by IS NOT NULL))
-RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
-`
-
-type ResolveProposalParams struct {
-	State              string
-	Reason             *string
-	ResolvedBy         *string
-	ApprovalRunID      *uuid.UUID
-	ResolutionEvidence []byte
-	Now                time.Time
-	MerchantID         uuid.UUID
-	FromDismissed      bool
-	ID                 uuid.UUID
-}
-
-type ResolveProposalRow struct {
-	BillingIncident BillingIncident
-	PreviousState   string
-}
-
-// Closes a proposal: resolved (approved or superseded), or dismissed by a
-// person, or as foreign by no one (a dismissed proposal is raised again only
-// on other evidence, a foreign one never). The execution or the reason is
-// recorded under evidence.resolution. from_dismissed also admits one a
-// person dismissed (only foreign closes one). Returns it with its state
-// before.
-func (q *Queries) ResolveProposal(ctx context.Context, arg ResolveProposalParams) (ResolveProposalRow, error) {
-	row := q.db.QueryRow(ctx, resolveProposal,
-		arg.State,
-		arg.Reason,
-		arg.ResolvedBy,
-		arg.ApprovalRunID,
-		arg.ResolutionEvidence,
-		arg.Now,
-		arg.MerchantID,
-		arg.FromDismissed,
-		arg.ID,
-	)
-	var i ResolveProposalRow
-	err := row.Scan(
-		&i.BillingIncident.ID,
-		&i.BillingIncident.MerchantID,
-		&i.BillingIncident.Type,
-		&i.BillingIncident.Rail,
-		&i.BillingIncident.PspID,
-		&i.BillingIncident.Subject,
-		&i.BillingIncident.Severity,
-		&i.BillingIncident.State,
-		&i.BillingIncident.NeedsPerson,
-		&i.BillingIncident.Episode,
-		&i.BillingIncident.Action,
-		&i.BillingIncident.Evidence,
-		&i.BillingIncident.ItemsDropped,
-		&i.BillingIncident.OpenedAt,
-		&i.BillingIncident.LastSeenAt,
-		&i.BillingIncident.ResolvedAt,
-		&i.BillingIncident.ResolvedBy,
-		&i.BillingIncident.Reason,
-		&i.BillingIncident.ExpiresAt,
-		&i.BillingIncident.AcknowledgedAt,
-		&i.BillingIncident.AcknowledgedBy,
-		&i.BillingIncident.SnoozedUntil,
-		&i.BillingIncident.SnoozedBy,
-		&i.BillingIncident.LastSeenRun,
-		&i.BillingIncident.Change,
-		&i.BillingIncident.Source,
-		&i.BillingIncident.EvidenceDigest,
-		&i.BillingIncident.ApprovalRunID,
-		&i.BillingIncident.ImportID,
-		&i.BillingIncident.CreatedAt,
-		&i.BillingIncident.UpdatedAt,
-		&i.PreviousState,
-	)
-	return i, err
-}
-
-const resolveVanishedProposals = `-- name: ResolveVanishedProposals :many
+const resolveVanishedPullIncidents = `-- name: ResolveVanishedPullIncidents :many
 UPDATE billing.incidents n
 SET state = 'resolved', resolved_at = now(), updated_at = now()
 FROM (
@@ -2382,10 +1924,10 @@ FROM (
     FOR UPDATE
 ) o
 WHERE n.id = o.id
-RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.change, n.source, n.evidence_digest, n.approval_run_id, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
+RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
 `
 
-type ResolveVanishedProposalsParams struct {
+type ResolveVanishedPullIncidentsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	RunID      *uuid.UUID
@@ -2393,16 +1935,16 @@ type ResolveVanishedProposalsParams struct {
 	RowLimit   int32
 }
 
-type ResolveVanishedProposalsRow struct {
+type ResolveVanishedPullIncidentsRow struct {
 	BillingIncident BillingIncident
 	PreviousState   string
 }
 
-// Proposals of the given state-roster types absent from the just-completed
-// run covering their PSP vanished on their own, a dismissed one too. Batched
-// by row_limit; each with its state before.
-func (q *Queries) ResolveVanishedProposals(ctx context.Context, arg ResolveVanishedProposalsParams) ([]ResolveVanishedProposalsRow, error) {
-	rows, err := q.db.Query(ctx, resolveVanishedProposals,
+// pull.* incidents of the given state-roster types absent from the
+// just-completed run covering their PSP vanished on their own, a dismissed
+// one too. Batched by row_limit; each with its state before.
+func (q *Queries) ResolveVanishedPullIncidents(ctx context.Context, arg ResolveVanishedPullIncidentsParams) ([]ResolveVanishedPullIncidentsRow, error) {
+	rows, err := q.db.Query(ctx, resolveVanishedPullIncidents,
 		arg.MerchantID,
 		arg.PspID,
 		arg.RunID,
@@ -2413,9 +1955,9 @@ func (q *Queries) ResolveVanishedProposals(ctx context.Context, arg ResolveVanis
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ResolveVanishedProposalsRow
+	var items []ResolveVanishedPullIncidentsRow
 	for rows.Next() {
-		var i ResolveVanishedProposalsRow
+		var i ResolveVanishedPullIncidentsRow
 		if err := rows.Scan(
 			&i.BillingIncident.ID,
 			&i.BillingIncident.MerchantID,
@@ -2441,10 +1983,6 @@ func (q *Queries) ResolveVanishedProposals(ctx context.Context, arg ResolveVanis
 			&i.BillingIncident.SnoozedUntil,
 			&i.BillingIncident.SnoozedBy,
 			&i.BillingIncident.LastSeenRun,
-			&i.BillingIncident.Change,
-			&i.BillingIncident.Source,
-			&i.BillingIncident.EvidenceDigest,
-			&i.BillingIncident.ApprovalRunID,
 			&i.BillingIncident.ImportID,
 			&i.BillingIncident.CreatedAt,
 			&i.BillingIncident.UpdatedAt,

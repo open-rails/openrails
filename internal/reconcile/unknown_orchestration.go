@@ -194,7 +194,7 @@ func receiptSubject(transactionID string) string { return "receipt:" + transacti
 func recordUnresolvedReceipt(ctx context.Context, q *gen.Queries, sub *models.Subscription, e *UnresolvedReceiptError) error {
 	evidence, _ := json.Marshal(map[string]any{"transaction_id": e.TransactionID, "subscription_id": billing.SubscriptionID(sub.ID).String(), "error": e.Err.Error()})
 	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, PSP: &sub.PspID, Type: FindingBillUnresolved,
-		Source: string(billing.ProposalSourcePull), Subject: receiptSubject(e.TransactionID), Evidence: evidence,
+		Subject: receiptSubject(e.TransactionID), Evidence: evidence,
 		Action: "Resolve the accepted provider bill or cycle evidence, then replay this observation. No collection or entitlement was inferred."})
 	return err
 }
@@ -210,7 +210,7 @@ func chargeAttempt(t TransactionType) bool {
 func recordUnlinkedReversalFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, sub *models.Subscription, t RemoteTransaction) {
 	action := fmt.Sprintf("a %s of %s (transaction %s) was reported for subscription %s without its original sale; record it against the sale it reverses", t.Type, t.formatAmount(), t.TransactionID, billing.SubscriptionID(sub.ID).String())
 	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: string(FindingReversalUnlinked),
-		Subject: string(sub.Rail) + ":" + t.TransactionID, Action: action, Source: string(billing.ProposalSourceVerification)}); err != nil {
+		Subject: string(sub.Rail) + ":" + t.TransactionID, Action: action}); err != nil {
 		logger.ErrorContext(ctx, "reconcile backfill: could not persist the unlinked reversal finding", logx.Err(err), "transaction_id", t.TransactionID)
 	}
 }
@@ -229,7 +229,7 @@ func evidenceStaleAction(reason string) string {
 func recordEvidenceStaleFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, merchantID billing.MerchantID, provider Provider, subscriptionID, reason string) {
 	action := evidenceStaleAction(reason)
 	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID.UUID(), Type: string(FindingEvidenceStale),
-		Subject: evidenceStaleSubjectKey(provider, subscriptionID), Action: action, Source: string(billing.ProposalSourceVerification)}); err != nil {
+		Subject: evidenceStaleSubjectKey(provider, subscriptionID), Action: action}); err != nil {
 		logger.ErrorContext(ctx, "reconcile: could not persist the evidence-staleness finding (the floor still held; the row is parked `unknown`)", logx.Err(err), "merchant_id", merchantID.String(), "rail", string(provider), "subscription_id", subscriptionID)
 	}
 }
@@ -246,7 +246,7 @@ func evidenceStaleSubjectKey(provider Provider, subscriptionID string) string {
 // into an unsafe one.
 func recordGuardFinding(ctx context.Context, logger *slog.Logger, q *gen.Queries, merchantID billing.MerchantID, provider Provider, subject, reason string) {
 	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID.UUID(), Type: string(FindingCancellationCapped),
-		Subject: string(provider) + ":unknown_cohort:" + subject, Action: reason, Source: string(billing.ProposalSourceVerification)}); err != nil {
+		Subject: string(provider) + ":unknown_cohort:" + subject, Action: reason}); err != nil {
 		logger.ErrorContext(ctx, "reconcile unknown: could not persist the guard finding (the guard still held; investigate the roster)", logx.Err(err), "merchant_id", merchantID.String(), "rail", string(provider), "guard", subject)
 	}
 }

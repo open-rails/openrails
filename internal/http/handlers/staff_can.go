@@ -18,6 +18,12 @@ import (
 // that runs another route's effect itself takes one.
 type StaffCan func(r *httprequest.Request, routeKey string, items int64) error
 
+// PermCan asks whether the caller holds a permission pair, its merchant:
+// name at the merchant the route authorized or its root: name in the root
+// scope, and acts in person: what an incident action needs besides its
+// route. nil is yes.
+type PermCan func(r *httprequest.Request, merchant, root billing.Permission) error
+
 // staffCanAll asks can for each route key; the first refusal is the answer.
 func staffCanAll(r *httprequest.Request, can StaffCan, keys []string, items int64) error {
 	for _, key := range keys {
@@ -44,4 +50,13 @@ func refuseStaffCan(r *httprequest.Request, err error) {
 		r.Log.WarnContext(r.Request.Context(), "a staff action could not ask for the guard of the route whose effect it runs", logx.Err(err))
 		r.ErrorCode(billing.CodeAuthorizationUnavailable, "")
 	}
+}
+
+// personActor names the person deciding: the staff member, or the person the
+// in-process host acts for (the host itself when it names none).
+func personActor(r *httprequest.Request) string {
+	if staff, ok := r.Staff(); ok {
+		return billingauth.InvokerKey(staff.Identity)
+	}
+	return "unknown"
 }

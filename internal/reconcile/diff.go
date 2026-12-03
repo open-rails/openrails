@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -490,8 +491,6 @@ type diffOptions struct {
 	// decider invocation this diff makes: a cancel resting on older evidence
 	// is withheld and the row parks as `unknown`.
 	EvidenceFloor time.Time
-	// changes builds the proposals this diff raises.
-	changes *changeBuilder
 	// Dunning is the merchant's dunning policy, which decides the window of a
 	// subscription OpenRails duns; unset is the built-in one.
 	Dunning collection.Policy
@@ -515,14 +514,13 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 	}
 
 	var findings []Finding
-	opts.changes = newChangeBuilder(idx, local, now)
 
 	if caps.Subscriptions {
 		findings = append(findings, diffSubscriptions(provider, snap, idx, ridx, traits, now, opts)...)
 		findings = append(findings, diffDuplicates(provider, idx, ridx)...)
 	}
 	if caps.Transactions {
-		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, now, opts.changes, opts.Materialize)...)
+		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, now, opts.Materialize)...)
 	}
 	if caps.Vault {
 		findings = append(findings, diffPaymentMethods(provider, local, ridx, traits)...)
@@ -532,8 +530,6 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 	// requires_review finding, raised here over the finished set so it covers
 	// every decider invocation this diff makes.
 	findings = append(findings, evidenceFlooredFindings(provider, findings)...)
-	// Every difference approving can apply is a proposal.
-	opts.changes.attach(findings)
 
 	sort.SliceStable(findings, func(i, j int) bool {
 		if findings[i].Type != findings[j].Type {
@@ -760,9 +756,6 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 	}
 
 	if !opts.Materialize {
-		if opts.changes != nil {
-			f.Change = opts.changes.createSubscription(&f, action)
-		}
 		return f
 	}
 	f.Status = FindingStatusReconcileRequired
@@ -1006,11 +999,10 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 			f.Status = FindingStatusReconcileRequired
 			f.RequiresAdmin = false
 			f.RecommendedAction = deletionIntentAction
-		case s.CollectionPolicy != models.CollectionPolicyProvider && opts.changes != nil:
-			// OpenRails owns this schedule: approving cancels it at the rail.
+		case s.CollectionPolicy != models.CollectionPolicyProvider:
+			// OpenRails owns this schedule: a person stops it at the rail.
 			f.Type = FindingOrphanedSchedule
-			f.RecommendedAction = "subscription ended locally but its OpenRails-owned schedule still bills at the rail; approving queues the provider cancel"
-			f.Change = opts.changes.cancelSchedule(&f, s)
+			f.RecommendedAction = "subscription ended locally but its OpenRails-owned schedule still bills at the rail; cancel_provider_schedule stops it"
 		case ccbillLapseInDoubt(provider, s, now):
 			// Possibly a forged CCBill callback; alert only.
 			f.Severity = SeverityCritical
@@ -1238,7 +1230,7 @@ func diffDuplicates(provider Provider, idx *localIndex, ridx *remoteIndex) []Fin
 
 // diffTransactions covers PS-4 (missing charge), PS-5 (unrecorded refund) and
 // PS-6 (chargeback vs live subscription).
-func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time, changes *changeBuilder, materialize bool) []Finding {
+func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time, materialize bool) []Finding {
 	caps := snap.Capabilities
 	var findings []Finding
 
@@ -1297,7 +1289,7 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 			if !t.positive() {
 				continue
 			}
-			findings = append(findings, makePS4(provider, t, corr, now, changes, materialize)...)
+			findings = append(findings, makePS4(provider, t, corr, now, materialize)...)
 
 		case TransactionTypeRefund:
 			if !caps.Refunds || !t.Success || t.TransactionID == "" {
@@ -1311,7 +1303,7 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 			if !caps.Chargebacks {
 				continue
 			}
-			if f, ok := makePS6(provider, t, corr, paymentsByTxnID, changes); ok {
+			if f, ok := makePS6(provider, t, corr, paymentsByTxnID); ok {
 				findings = append(findings, f)
 			}
 		}
@@ -1333,7 +1325,7 @@ func chargedAfterCancel(status, cancelType string, canceledAt *time.Time, at tim
 	return false
 }
 
-func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time.Time, changes *changeBuilder, materialize bool) []Finding {
+func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time.Time, materialize bool) []Finding {
 	sub, how, ambiguous := corr.subForTxn(provider, t)
 	f := Finding{
 		Provider:       provider,
@@ -1400,11 +1392,11 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 			action.Metadata["refund_review"] = "charged after cancellation"
 			f.Severity = SeverityCritical
 			// A charge this pass does not record waits for a person, and
-			// alerts; a recorded one raises its refund proposal (BackfillPayment).
+			// alerts; a recorded one raises its refund (BackfillPayment).
 			if !materialize {
 				f.Status = FindingStatusRequiresReview
 			}
-			f.RecommendedAction += "; the charge landed after the subscription was canceled: its refund is a proposal of its own once it is recorded"
+			f.RecommendedAction += "; the charge landed after the subscription was canceled: once it is recorded, its refund is a person's (refund_charge)"
 		}
 		// Restore the paid access promise independently of its billing cadence;
 		// a provider default without its verified service end grants nothing.
@@ -1644,7 +1636,7 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 	return f, true
 }
 
-func makePS6(provider Provider, t *RemoteTransaction, corr *correlator, paymentsByTxnID map[string]*LocalPayment, changes *changeBuilder) (Finding, bool) {
+func makePS6(provider Provider, t *RemoteTransaction, corr *correlator, paymentsByTxnID map[string]*LocalPayment) (Finding, bool) {
 	if provider == ProviderStripe {
 		var dispute struct {
 			Status string `json:"status"`
@@ -1679,11 +1671,9 @@ func makePS6(provider Provider, t *RemoteTransaction, corr *correlator, payments
 		RequiresAdmin:     true,
 		LocalEvidence:     localEv,
 		RemoteEvidence:    remoteTxnEvidence(t),
-		RecommendedAction: "chargeback received while the subscription is still active; approving revokes its access, or fight the dispute at the provider and dismiss",
+		RecommendedAction: "chargeback received while the subscription is still active; revoke_access ends its access, or fight the dispute at the provider and dismiss",
 	}
-	if changes != nil {
-		f.Change = changes.revokeAccess(&f, sub)
-	}
+	f.LocalEvidence[recommend.EvidenceKey] = recommend.RevokeSubscriptionAccessRec(billing.SubscriptionID(sub.ID), billing.CustomerID(sub.CustomerID)).Map()
 	return f, true
 }
 
@@ -1762,4 +1752,13 @@ func operationRef(memoLocalID string) string {
 		return billing.ProviderIntentID(u).String()
 	}
 	return memoLocalID
+}
+
+// mappedPrice is the one local price a provider plan maps to, nil when none
+// or several do.
+func mappedPrice(planIdx map[string][]planLink, plan string) *LocalPrice {
+	if links := planIdx[strings.TrimSpace(plan)]; len(links) == 1 && strings.TrimSpace(plan) != "" {
+		return links[0].price
+	}
+	return nil
 }

@@ -15,8 +15,9 @@ const (
 // shows them. Catalog and MerchantConfig distinguish read from manage, as
 // Admin does for customer support. Admin is read-only without
 // MerchantCustomerManage or RootCustomerManage. PendingActions is the
-// forecast and the pending actions, served with MerchantConfig: update
-// approves and denies them. ScopeID is the merchant's own scope's id.
+// forecast and what a hold holds, served with MerchantConfig: update releases
+// or discards it (a hold's release_held and discard_held actions). ScopeID is
+// the merchant's own scope's id.
 type AdminAccess struct {
 	Admin          AccessLevel `json:"admin"`
 	Catalog        AccessLevel `json:"catalog"`

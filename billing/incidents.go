@@ -1,7 +1,6 @@
 package billing
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,12 +81,12 @@ type Incident struct {
 	SnoozedUntil   *time.Time     `json:"snoozed_until"`
 	Action         *string        `json:"action"`
 	Evidence       map[string]any `json:"evidence"`
-	// Recommendation is the fix resolving with Approve runs; nil when it has
-	// none.
-	Recommendation *IncidentRecommendation `json:"recommendation"`
-	ResolvedAt     *time.Time              `json:"resolved_at"`
-	ResolvedBy     *string                 `json:"resolved_by"`
-	// Reason is why a person resolved or dismissed it, or why an approval
+	// Actions are what a person may approve on it
+	// (POST /v1/merchant/incidents/{id}/actions/{action}).
+	Actions    []string   `json:"actions"`
+	ResolvedAt *time.Time `json:"resolved_at"`
+	ResolvedBy *string    `json:"resolved_by"`
+	// Reason is why a person resolved or dismissed it, or why an action
 	// failed.
 	Reason *string `json:"reason"`
 	// Hold is the class of work an open incident of its type holds (writes,
@@ -98,31 +97,17 @@ type Incident struct {
 	// ExpiresAt is when an episode its type resolves by timeout ends by
 	// itself (a breaker trip, a day after it tripped).
 	ExpiresAt *time.Time `json:"expires_at"`
-	// Source, Change and ApprovalRunID are a pull.* proposal's: what raised
-	// it, the change approving it applies (nil when only dismissing resolves
-	// it), and the approval run that applied it. Import is the import that
-	// last raised it.
-	Source        *ProposalSource `json:"source"`
-	Import        *PSPImportID    `json:"import_id"`
-	Change        *ProposalChange `json:"change"`
-	ApprovalRunID *RunID          `json:"approval_run_id"`
-	CreatedAt     time.Time       `json:"created_at"`
-	UpdatedAt     time.Time       `json:"updated_at"`
-}
-
-// IncidentRecommendation is an action resolving an incident with Approve
-// runs, with the alternatives an operator may pick instead.
-type IncidentRecommendation struct {
-	Action       string                   `json:"action"`
-	Params       map[string]any           `json:"params"`
-	Alternatives []IncidentRecommendation `json:"alternatives"`
+	// Import is the import that last raised it.
+	Import    *PSPImportID `json:"import_id"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
 }
 
 // IncidentListParams pages incidents: open ones unless State names another,
 // most severe first, then oldest; a snoozed one only with IncludeSnoozed.
 // Scope deployment lists the deployment's, which needs a root: permission.
-// Type is one incident type or a prefix ending in ".*" ("pull.*" lists the
-// proposals).
+// Type is one incident type or a prefix ending in ".*" ("pull.*" lists what
+// PSP reads found).
 //
 // IDs instead reads 1 to MaxBatchItems named incidents of the scope in one
 // page, open or closed; unknown ones are absent.
@@ -148,6 +133,13 @@ type IncidentItem struct {
 	// not raised again.
 	DismissedAt *time.Time `json:"dismissed_at"`
 	DismissedBy *string    `json:"dismissed_by"`
+	// Action is the action a person approved on it (ActedBy, ActedAt);
+	// Operation the provider operation it queued, on whose success the item
+	// clears.
+	Action    *string           `json:"action"`
+	ActedBy   *string           `json:"acted_by"`
+	ActedAt   *time.Time        `json:"acted_at"`
+	Operation *ProviderIntentID `json:"operation_id"`
 }
 
 // IncidentItemListParams pages an incident's items in key order: the open
@@ -172,18 +164,51 @@ type DismissIncidentParams struct {
 }
 
 // ResolveIncidentParams resolves an open (or dismissed) incident: a person
-// handled its cause. Item instead clears that one item. Approve first runs
-// the recommendation of the incident, or of Item, with OverrideParams merged
-// into its params.
+// handled its cause. Item instead clears that one item.
 type ResolveIncidentParams struct {
-	Reason         string          `json:"reason"`
-	Item           string          `json:"item,omitzero"`
-	Approve        bool            `json:"approve,omitzero"`
-	OverrideParams json.RawMessage `json:"override_params,omitzero"`
+	Reason string `json:"reason"`
+	Item   string `json:"item,omitzero"`
 }
 
-// IncidentResolution is a resolved incident and what approving it did.
-type IncidentResolution struct {
-	Incident  Incident       `json:"incident"`
-	Execution map[string]any `json:"execution"`
+// IncidentActionParams approves one of an incident's actions, saying why.
+// Items names the items it acts on (none: the incident's one open item);
+// Operations the operations a hold holds, for release_held (none: every one)
+// and discard_held.
+type IncidentActionParams struct {
+	Reason     string             `json:"reason"`
+	Items      []string           `json:"items,omitzero"`
+	Operations []ProviderIntentID `json:"operations,omitzero"`
 }
+
+// IncidentActionResult is the incident after an approved action and what
+// the action did: one entry per item or operation, in the order named.
+type IncidentActionResult struct {
+	Incident Incident             `json:"incident"`
+	Done     []IncidentActionDone `json:"done"`
+}
+
+// IncidentActionDone is what an action did to one item or operation: Key is
+// the item's key or the operation's id; Outcome completed (its item
+// cleared), queued (its item clears when Operation succeeds) or skipped
+// (Detail says why); Execution what it did.
+type IncidentActionDone struct {
+	Key       string                `json:"key"`
+	Outcome   IncidentActionOutcome `json:"outcome"`
+	Operation *ProviderIntentID     `json:"operation_id"`
+	Detail    *string               `json:"detail"`
+	Execution map[string]any        `json:"execution"`
+}
+
+// IncidentActionOutcome is what an action did to one item or operation.
+type IncidentActionOutcome string
+
+const (
+	IncidentActionCompleted IncidentActionOutcome = "completed"
+	IncidentActionQueued    IncidentActionOutcome = "queued"
+	IncidentActionSkipped   IncidentActionOutcome = "skipped"
+)
+
+// CodeIncidentFactsMoved: an action's re-check found the facts its incident
+// states no longer hold (a charge already refunded at the PSP, a schedule
+// already stopped); nothing was sent.
+const CodeIncidentFactsMoved ErrorCode = "incident_facts_moved"

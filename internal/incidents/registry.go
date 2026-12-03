@@ -13,6 +13,8 @@ package incidents
 
 import (
 	"slices"
+
+	"github.com/open-rails/openrails/billing"
 )
 
 // Severity is how grave an incident is.
@@ -85,21 +87,85 @@ const (
 	HoldsSolanaPlan Hold = "solana_plan"
 )
 
-// Action is a change a person may approve on an incident. Declared only:
-// approving one is not built yet.
+// Action is a change a person may approve on an incident: "Do X? or
+// dismiss". Approving one re-checks what the incident states (re-reading the
+// PSP where it acts on one) and refuses when the facts moved, runs its
+// provider work through provider_intents, records who approved it on each
+// item, and clears the item once that work completes.
 type Action string
 
 const (
-	ActionReleaseHeld            Action = "release_held"
-	ActionCancelOperation        Action = "cancel_operation"
-	ActionRefundCharge           Action = "refund_charge"
+	// ActionRefundCharge refunds an item's charge: its payment, the amount
+	// the item names or the whole charge.
+	ActionRefundCharge Action = "refund_charge"
+	// ActionCancelAndRefund cancels an item's subscription (its provider
+	// schedule stops) and refunds the charges the item names.
+	ActionCancelAndRefund Action = "cancel_and_refund"
+	// ActionCancelProviderSchedule stops the provider schedule of an item's
+	// ended subscription.
 	ActionCancelProviderSchedule Action = "cancel_provider_schedule"
-	ActionCancelAndRefund        Action = "cancel_and_refund"
-	ActionGrantAccess            Action = "grant_access"
-	ActionRevokeAccess           Action = "revoke_access"
-	ActionDeliverEnvelope        Action = "deliver_envelope"
-	ActionDiscardEnvelope        Action = "discard_envelope"
+	// ActionRevokeAccess ends the access an item names: a product access
+	// window (as of a time it names), or what its subscription grants.
+	ActionRevokeAccess Action = "revoke_access"
+	// ActionGrantAccess grants the product an item names free.
+	ActionGrantAccess Action = "grant_access"
+	// ActionCancelOperation cancels the provider operations the items name
+	// that never reached their provider.
+	ActionCancelOperation Action = "cancel_operation"
+	// ActionReleaseHeld makes the system operations a hold holds (those
+	// named, else all) the approver's requests: what holds only the system's
+	// work then lets them run.
+	ActionReleaseHeld Action = "release_held"
+	// ActionDiscardHeld cancels the named operations a hold holds.
+	ActionDiscardHeld Action = "discard_held"
+	// ActionDeliverEnvelope and ActionDiscardEnvelope are a parked usage
+	// envelope's; not built: the delivery exposes no person's deliver or
+	// discard yet.
+	ActionDeliverEnvelope Action = "deliver_envelope"
+	ActionDiscardEnvelope Action = "discard_envelope"
 )
+
+// Target is what an action acts on.
+type Target int
+
+const (
+	// OnItems: the incident's items it names, or its one open item.
+	OnItems Target = iota
+	// OnOperations: the operations its hold holds, by id.
+	OnOperations
+)
+
+// ActionSpec is what approving an action needs, besides the incident
+// route's own permission, and what it acts on.
+type ActionSpec struct {
+	Merchant billing.Permission
+	Root     billing.Permission
+	On       Target
+	// Named: it acts only on the items or operations the call names.
+	Named bool
+}
+
+var actionSpecs = map[Action]ActionSpec{
+	ActionRefundCharge:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
+	ActionCancelAndRefund:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
+	ActionCancelProviderSchedule: {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
+	ActionRevokeAccess:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
+	ActionGrantAccess:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
+	ActionCancelOperation:        {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnItems, false},
+	ActionReleaseHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations, false},
+	ActionDiscardHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations, true},
+	ActionDeliverEnvelope:        {billing.MerchantConfigManage, billing.RootConfigManage, OnItems, false},
+	ActionDiscardEnvelope:        {billing.MerchantConfigManage, billing.RootConfigManage, OnItems, false},
+}
+
+// Spec is action's spec; false for an unknown action.
+func Spec(action Action) (ActionSpec, bool) {
+	s, ok := actionSpecs[action]
+	return s, ok
+}
+
+// Offers reports whether a type offers action.
+func (t Type) Offers(action Action) bool { return slices.Contains(t.Actions, action) }
 
 // Type is what an incident type is.
 type Type struct {
@@ -118,10 +184,8 @@ type Type struct {
 	// Everywhere: the deployment's incident of it holds every merchant's
 	// work, not only the merchant's own.
 	Everywhere bool
-	Actions    []Action
-	// Proposal: a pull.* change approved or dismissed through
-	// internal/proposals, never resolved directly.
-	Proposal bool
+	// Actions are what a person may approve on it.
+	Actions []Action
 	// Kept: its items are provider facts no read restores (orphans,
 	// blocks.Keep). It is never resolved whole; a person discards an item
 	// only by dismissing it with why.
@@ -142,6 +206,11 @@ var byName = func() map[string]Type {
 		}
 		if !t.Severity.Valid() || t.Label == "" || t.Fix == "" || t.Resolver == "" {
 			panic("incidents: " + t.Name + " needs a severity, label, fix and resolver")
+		}
+		for _, a := range t.Actions {
+			if _, ok := actionSpecs[a]; !ok {
+				panic("incidents: " + t.Name + " offers unknown action " + string(a))
+			}
 		}
 		m[t.Name] = t
 	}
@@ -170,17 +239,6 @@ func Holding() (merchant, everywhere []string) {
 		}
 	}
 	return merchant, everywhere
-}
-
-// Proposals lists the proposal types.
-func Proposals() []string {
-	var out []string
-	for _, t := range registry {
-		if t.Proposal {
-			out = append(out, t.Name)
-		}
-	}
-	return out
 }
 
 // Label is a type's label, or its name when unregistered.

@@ -67,7 +67,7 @@ func (im *Importer) Link(ctx context.Context, id billing.PSPImportID, p billing.
 }
 
 // superseded refuses to link or apply an import once a later import of its
-// PSP pulled: that one read the provider since, and its proposals are the
+// PSP pulled: that one read the provider since, and its findings are the
 // current ones.
 func superseded(ctx context.Context, q *gen.Queries, row gen.BillingImport) error {
 	later, err := q.GetPSPImportSuccessor(ctx, gen.GetPSPImportSuccessorParams{MerchantID: row.MerchantID, PspID: pspOf(row), CreatedAt: row.CreatedAt})

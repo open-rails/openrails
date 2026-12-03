@@ -2,7 +2,7 @@
 
 # Routes
 
-Every route of the HTTP API (199), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
+Every route of the HTTP API (194), from the API root: a standalone server serves them at `/`, an embedded host beneath its mount (usually `/billing`). Request and response names are the schemas of [`api/openapi.json`](../../api/openapi.json), which also lists each route's query parameters and error codes. Error codes are in [error-codes.md](error-codes.md).
 
 **Tier** is what the route checks before its handler: `public` (nothing), `customer`, `merchant` (a credential the host's Auth admits for the route's permission, on the request's merchant), `signed_in` (any person or application the host's Auth admits, on the request's merchant), `application` (an application the host's Auth admits, never a person, on the request's merchant), `provider_signature`. Every route of a tier that checks a permission names one; the route catalog refuses one that does not.
 
@@ -214,15 +214,10 @@ The merchant's own configuration, with `RouteGroups.MerchantConfig`.
 | POST | `/v1/merchant/incidents/{id}/acknowledge` | merchant | `merchant:config:manage`<br>`root:config:manage` | — | 200 `Incident` |  |
 | POST | `/v1/merchant/incidents/{id}/snooze` | merchant | `merchant:config:manage`<br>`root:config:manage` | `SnoozeIncidentParams` | 200 `Incident` |  |
 | POST | `/v1/merchant/incidents/{id}/dismiss` | merchant | `merchant:config:manage`<br>`root:config:manage` | `DismissIncidentParams` | 200 `Incident` |  |
-| POST | `/v1/merchant/incidents/{id}/resolve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ResolveIncidentParams` | 200 `IncidentResolution` |  |
+| POST | `/v1/merchant/incidents/{id}/resolve` | merchant | `merchant:config:manage`<br>`root:config:manage` | `ResolveIncidentParams` | 200 `Incident` |  |
+| POST | `/v1/merchant/incidents/{id}/actions/{action}` | merchant | `merchant:config:manage`<br>`root:config:manage` | `IncidentActionParams` | 200 `IncidentActionResult` | person |
 | POST | `/v1/merchant/provider-intents/cancel` | merchant | `merchant:config:manage`<br>`root:config:manage` | `CancelProviderIntentsParams` | 200 `ProviderIntentCancelResult` | person |
 | GET | `/v1/merchant/forecast` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `Forecast` |  |
-| GET | `/v1/merchant/pending-actions` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<PendingAction>` |  |
-| POST | `/v1/merchant/pending-actions/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
-| POST | `/v1/merchant/pending-actions/deny` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `PendingActionDecisionParams` | 200 `PendingActionDecision` | person |
-| GET | `/v1/merchant/pending-actions/proposals` | merchant | `merchant:pending-actions:read`<br>`root:pending-actions:read` | — | 200 `ListPage<Incident>` |  |
-| POST | `/v1/merchant/pending-actions/proposals/approve` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `ApproveProposalsParams` | 200 `ProposalResults` | person; `Idempotency-Key` |
-| POST | `/v1/merchant/pending-actions/proposals/dismiss` | merchant | `merchant:pending-actions:manage`<br>`root:pending-actions:manage` | `DismissProposalsParams` | 200 `ProposalResults` | person |
 
 ## Business metrics
 

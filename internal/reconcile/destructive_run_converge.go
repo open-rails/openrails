@@ -15,8 +15,8 @@ import (
 )
 
 // DestructiveRunKindApproval is an approval run's key in
-// billing.maintenance_runs, the ledger `--prune` writes to: one approve call
-// of proposals, or an enforcing pull pass.
+// billing.maintenance_runs, the ledger `--prune` writes to: an enforcing
+// pull pass.
 const DestructiveRunKindApproval = "approval"
 
 // OpenDestructiveRunParams is one approval run's header.
