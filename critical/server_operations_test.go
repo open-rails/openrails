@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/auth"
+	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
@@ -163,6 +164,37 @@ func TestServerOperations(t *testing.T) {
 		code, status = w.serverCall(t, "server-list-psps", "beta", "", billing.PSPListParams{}, nil)
 		require.Equal(t, billing.CodeMerchantUnresolved, code)
 		require.Equal(t, http.StatusForbidden, status)
+	})
+
+	t.Run("OR-J32-S24/a-merchant-whose-first-request-applies-its-catalog-loads-its-configuration-first", func(t *testing.T) {
+		w, _, vault := newServerOpsWorld(t)
+		// The host provisions a merchant and another process writes its
+		// document: the server has never loaded its configuration.
+		m := hostProvision(t, w, "first-apply")
+		revision := vault.Put(t, "openrails/merchants/"+m.MerchantID.String()+"/merchant", map[string]any{
+			"display_name":            "First Apply",
+			"billing_policies":        []billing.BillingPolicy{{Name: "starter"}, {Name: "graduated"}},
+			"billing_policy_bindings": []billing.BillingPolicyBinding{{PolicyName: "starter"}, {PolicyName: "graduated", Tier: "graduated"}},
+			"trust_tiers":             []billing.TrustTier{usdTier("graduated", 10_000_000, 0)},
+		})
+		var key iam.APIKeyCreated
+		w.command(t, map[string]any{"Op": "host-key", "Merchant": m.MerchantID}, &key)
+
+		// The first load publishes the trust rules on the merchant's row,
+		// which the apply holds while it reads the configuration.
+		document := json.RawMessage(`{"schema_version":1,"products":{"pass":{"display_name":"Pass","prices":{"once":{"kind":"fixed","fixed":{"amount":"5 USD"}}}}}}`)
+		status, raw := w.request(t, http.MethodPost, "/v1/catalog/apply", key.Secret, document)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		var receipt billing.CatalogApplicationReceipt
+		require.NoError(t, json.Unmarshal(raw, &receipt))
+		require.Len(t, receipt.Changes, 2, "the product and its price")
+
+		var active int64
+		var digest *string
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT tier_rules_revision, tier_rules_digest FROM "+pgx.Identifier{w.schema, "merchants"}.Sanitize()+" WHERE id = $1",
+			m.MerchantID.UUID()).Scan(&active, &digest))
+		require.EqualValues(t, revision, active, "the document's trust rules are active")
+		require.NotNil(t, digest)
 	})
 
 	t.Run("OR-J32-S22/a-hosted-products-wallet-reads-and-removes-a-customers-cards-and-reads-its-invoice-receipt", func(t *testing.T) {

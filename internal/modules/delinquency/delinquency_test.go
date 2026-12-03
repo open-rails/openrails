@@ -75,6 +75,9 @@ func (unreadable) MerchantNotifications(context.Context, billing.MerchantID) (*b
 func (unreadable) MerchantEventNotices(context.Context, billing.MerchantID) (*billing.EventNoticesConfig, error) {
 	return nil, errors.New("vault sealed")
 }
+func (unreadable) LoadMerchantConfig(context.Context, billing.MerchantID) error {
+	return errors.New("vault sealed")
+}
 
 // A policy that cannot be read never fails a usage invoice's change: the
 // payment or void commits. A change that cannot clear its customer (one not
