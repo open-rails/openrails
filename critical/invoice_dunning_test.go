@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -86,11 +86,13 @@ func TestInvoiceDunning(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 
 		// At the renewal, usage reaches the credit line: both bills are due on
-		// one pass, and the processor answers both "try again".
+		// one pass, and the issuer answers both "re-enter transaction" (ISO 19)
+		// behind NMI's catch-all 200, which only the Query API names.
 		a.clock.Advance(due.Sub(a.clock.Now()))
 		oneUsage(t, a.alpha, usageInput(customer, "at-the-renewal", 3))
 		a.clock.Advance(time.Second)
-		p.core.SetDecline("4242", "400")
+		p.core.SetDecline("4242", "200")
+		p.core.SetIssuerCode("4242", "19")
 		fleet := startFleet(t, a.world)
 		cases := func(ctx context.Context) (renewal, usage invoiceCase, err error) {
 			var rid, uid uuid.UUID
@@ -135,6 +137,7 @@ func TestInvoiceDunning(t *testing.T) {
 		// budget and space the next retry 12 hours from it.
 		a.clock.Advance(renewal.next.Sub(a.clock.Now()))
 		p.core.SetDecline("4242", "202")
+		p.core.SetIssuerCode("4242", "")
 		declined := a.clock.Now()
 		renewal, usage = pass(1, 1, "one pass retries both and both charge the decline")
 		for _, c := range []invoiceCase{renewal, usage} {
@@ -267,23 +270,39 @@ func TestInvoiceDunning(t *testing.T) {
 	})
 
 	t.Run("OR-J16-S206/a-ccbill-past-due-row-is-asked-by-id-once-its-provider-grace-passes", func(t *testing.T) {
-		var roster atomic.Int32
 		var feed *callbackEvidenceFeed
 		var paid time.Time
+		// CCBill's subscription management answers the read by id.
+		sms := ccbillmock.New()
+		t.Cleanup(sms.Close)
+		asks := func() int {
+			n := 0
+			for _, call := range sms.Calls() {
+				if call.Form.Get("action") == "viewSubscriptionStatus" {
+					n++
+				}
+			}
+			return n
+		}
 		a := ccbillWebhookWorld(t, func(w *world) {
 			w.posture = "full"
 			now := w.clock.Now().UTC().Truncate(time.Second)
 			paid = now.Add(24 * time.Hour)
-			// DataLink lists the member active through CCBill's next rebill.
+			// DataLink lists the member active through CCBill's next rebill, and
+			// its record by id says the same, under either form of its number.
 			feed = newCallbackEvidenceFeed(t, ccbillProvider, true, paid.Add(720*time.Hour))
-			counted := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-				if r.ParseForm() == nil && r.Form.Get("transactionTypes") == "ACTIVEMEMBERS" {
-					roster.Add(1)
+			for _, id := range []string{ccbillStored, ccbillProvider} {
+				sms.SetStatus(ccbillmock.Status{SubscriptionID: id, Status: 2, Recurring: true, Signup: paid.Add(-720 * time.Hour), Expires: paid.Add(720 * time.Hour)})
+			}
+			datalink := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/utils/subscriptionManagement.cgi" {
+					sms.ServeHTTP(out, r)
+					return
 				}
 				feed.Config.Handler.ServeHTTP(out, r)
 			}))
-			t.Cleanup(counted.Close)
-			declareCCBillAccount(w, "945280", counted.URL)
+			t.Cleanup(datalink.Close)
+			declareCCBillAccount(w, "945280", datalink.URL)
 			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 		})
 		price := ccbillMemberPrice(t, a.alpha)
@@ -315,9 +334,9 @@ func TestInvoiceDunning(t *testing.T) {
 			pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace)
 		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
-		asked := roster.Load()
+		asked := asks()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return roster.Load() > asked }, 20*time.Second, 20*time.Millisecond,
+		require.Eventually(t, func() bool { return asks() > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from CCBill is a question to it, by id")
 		require.Eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)

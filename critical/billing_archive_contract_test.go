@@ -25,10 +25,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/open-rails/authkit/authtest"
+	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/cardguard"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -548,21 +551,31 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, &stalled.ID, kept.Refunds[0].CheckoutSessionID)
 	})
 	t.Run("OR-J31-S20/a-ccbill-flexform-sale-moves-with-the-book-and-its-attempt", func(t *testing.T) {
-		// Alice buys a membership on a CCBill FlexForm, and CCBill reports
-		// the sale.
+		// A buyer pays a membership on a CCBill FlexForm, and CCBill reports
+		// the sale. The page's signature, a SHA-256 digest of the username,
+		// holds a Luhn-valid 13-digit run: an identifier, not a card.
 		a := ccbillWebhookWorld(t, func(w *world) { w.posture = "full" })
+		u, err := a.auth.CreateUser(t.Context(), iam.NewUser{Email: "flexformbuyer411@example.com", Username: "flexformbuyer411", Password: authtest.Password, EmailVerified: true})
+		require.NoError(t, err)
+		buyer := authtest.User{User: u, Email: "flexformbuyer411@example.com", Password: authtest.Password}
 		price := ccbillMemberPrice(t, a.alpha)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", signIn(t, a.auth, buyer).AccessToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}},
 			ExpectedTotal: ptr(int64(10_000_000)), Payment: &billing.PaymentParams{ReturnURL: alphaSite + "/paid"}}, map[string]string{"Idempotency-Key": "archived-ccbill"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
-		status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, ccbillReservation(t, raw), "0778899001122334491", "0812233445566778861"))
+		require.NotNil(t, session.Payment.NextAction)
+		page, err := url.Parse(*session.Payment.NextAction.URL)
+		require.NoError(t, err)
+		require.True(t, cardguard.ContainsPAN(page.Query().Get("signature")), "the signature holds a card-like run")
+		sale := ccbillLateSale(a, ccbillReservation(t, raw), "0778899001122334491", "0812233445566778861")
+		sale["username"] = buyer.Username
+		status, body := ccbillNotice(t, a, "NewSaleSuccess", sale)
 		require.Equal(t, http.StatusOK, status, body)
 		complete, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionComplete, complete.Status)
 		require.NotNil(t, complete.InvoiceID)
-		member := onlySubscription(t, a.alpha, customerOf(a.alice))
+		member := onlySubscription(t, a.alpha, customerOf(buyer))
 		require.Equal(t, billing.RailCCBill, member.Rail)
 
 		// The collection holds the FlexForm it opened and what it sold.
@@ -576,7 +589,7 @@ func TestBillingArchive(t *testing.T) {
 		state, ok := paid["rail_state"].(map[string]any)
 		require.True(t, ok, "%v", paid)
 		require.Equal(t, "critical-flex", state["flex_id"])
-		require.Equal(t, a.alice.Username, state["username"])
+		require.Equal(t, buyer.Username, state["username"])
 		require.Equal(t, "720", state["interval_hours"])
 		require.Contains(t, state, "recurring_billing_option_id")
 		require.Contains(t, state, "price_id")
@@ -592,7 +605,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, billing.CheckoutSessionComplete, restored.Status)
 		require.Equal(t, complete.InvoiceID, restored.InvoiceID)
 		require.Equal(t, complete.Payment.PaymentID, restored.Payment.PaymentID)
-		kept := onlySubscription(t, client, customerOf(a.alice))
+		kept := onlySubscription(t, client, customerOf(buyer))
 		require.Equal(t, member.ID, kept.ID)
 		require.Equal(t, billing.RailCCBill, kept.Rail)
 	})

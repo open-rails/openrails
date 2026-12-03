@@ -3,7 +3,10 @@ package contract
 import (
 	"encoding/json"
 	"maps"
+	"strings"
 	"testing"
+
+	"github.com/open-rails/openrails/internal/cardguard"
 )
 
 // A CCBill FlexForm collection keeps the page it opened, the FlexForm and
@@ -32,7 +35,16 @@ func TestCCBillCollectionState(t *testing.T) {
 			"customer_id": "01a211d7-a76c-7291-9740-dfd33f683598", "psp_id": "01a211d7-a76c-7291-9740-dfd33f683599",
 			"rail": "ccbill", "intent_type": "ccbill_flexform", "status": "succeeded", "rail_state": raw})
 	}
-	for _, set := range []map[string]any{nil, {"recurring_billing_option_id": "8765"}, {"interval_hours": "1"}} {
+	// The page's signature is a SHA-256 digest; this one holds a Luhn-valid
+	// 13-digit run (6624932193858).
+	const digest = "6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50"
+	if !cardguard.ContainsPAN(digest) {
+		t.Fatal("the digest no longer holds a card-like run")
+	}
+	signed := func(query string) map[string]any {
+		return map[string]any{"checkout_url": "https://sandbox-api.ccbill.com/wap-frontflex/flexforms/critical-flex?clientAccnum=999999&" + query}
+	}
+	for _, set := range []map[string]any{nil, {"recurring_billing_option_id": "8765"}, {"interval_hours": "1"}, signed("signature=" + digest + "&username=alice")} {
 		if err := ValidateValues(profile(t, "provider_intents"), attempt(state(set))); err != nil {
 			t.Errorf("%v: %v", set, err)
 		}
@@ -52,9 +64,20 @@ func TestCCBillCollectionState(t *testing.T) {
 		{"username": "4111111111111111"},
 		{"recurring_billing_option_id": "sk_live_example"},
 		{"email": "alice@example.com"},
+		// Only a digest signature is exempt, and only it.
+		signed("signature=4111111111111111"),
+		signed("signature=" + digest + "&username=4111111111111111"),
+		signed("signature=" + digest + "&signature=" + digest),
+		signed("signature=" + digest + "&x=%zz4111111111111111"),
+		{"checkout_url": "https://checkout.example/pay?card=4111111111111111"},
 	} {
 		if ValidateValues(profile(t, "provider_intents"), attempt(state(set))) == nil {
 			t.Errorf("accepted %v", set)
 		}
+	}
+	// A refusal names the key, never the value.
+	err := ValidateValues(profile(t, "provider_intents"), attempt(state(signed("username=4111111111111111"))))
+	if err == nil || !strings.Contains(err.Error(), `at "checkout_url"`) || strings.Contains(err.Error(), "4111") {
+		t.Errorf("refusal: %v", err)
 	}
 }

@@ -171,7 +171,7 @@ func ValidateValues(p Profile, values []*string) error {
 				}
 			}
 			if err := validateJSON(field, v); err != nil {
-				return bad()
+				return fmt.Errorf("%w: %w", bad(), err)
 			}
 		}
 		switch p.Name + "." + c.Name {

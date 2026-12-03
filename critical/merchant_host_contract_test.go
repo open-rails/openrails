@@ -675,20 +675,20 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		// The store refuses the deletion from one of its tables.
+		// The store refuses the deletion from a table it deletes before usage_history.
 		store := "`" + a.schema + "`"
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage TO "+store+".limit_usage_away"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_periods TO "+store+".usage_periods_away"))
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
 			"the purge commits; the store's deletion is its job's")
 		require.NotZero(t, rows("usage_history"), "the store kept the merchant's usage")
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_periods_away TO "+store+".usage_periods"))
 
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
 		require.Eventually(t, func() bool {
-			return rows("usage_events", "limit_usage", "usage_history") == 0
+			return rows("usage_events", "usage_periods", "usage_history", "limit_usage") == 0
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
