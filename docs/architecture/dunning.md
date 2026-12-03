@@ -22,7 +22,7 @@ Guides: [dunning](../client.md#subscriptions), [spend limits](../client.md#limit
 ## How it works
 
 **Classifying.** `decline.ClassifyEvidence` looks up the code. An NMI code that names no cause (200, 260, 300), an unknown code or none is read by its response text (`internal/decline/texts.go`): a bracketed code in it (`[253] Pick up card - SF`) counts as the code, else a text rule names the reason ("Issuer Declined MCC" is `transaction_not_allowed`: the issuer refuses this merchant's category, so the card waits for another). A specific code always wins. Live answers, OpenRails' retries and schedule charges a pull reads all pass the text. The issuer's own
-code (NMI's `processor_response_code`, which a subscription collection's
+code (NMI's `processor_response_code`, which a subscription or invoice collection's
 decline reads from the Query API, or Stripe's `network_decline_code`) names the
 cause of a generic decline, but never makes it terminal. A CVV mismatch
 overrides the code, and a ZIP mismatch replaces a generic decline. A Stripe
