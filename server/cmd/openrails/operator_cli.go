@@ -255,12 +255,13 @@ func newWorkersCmd() *cobra.Command {
 func newAdminLockoutsCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "admin-lockouts", Short: "Administrators locked out of administrative operations"}
 	cmd.AddCommand(&cobra.Command{
-		Use:   "unlock <user-id>",
+		Use:   "unlock <issuer>|<subject>",
 		Short: "End a person's lockout and reset their operation counters (needs Redis: without it a lockout lives in the serving process)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := uuid.Parse(strings.TrimSpace(args[0])); err != nil {
-				return fmt.Errorf("a user id: %w", err)
+			actor, err := middleware.ParseAdminActor(args[0])
+			if err != nil {
+				return err
 			}
 			h := hostconfig.FromContext(cmd.Context())
 			if h.Redis == nil {
@@ -273,10 +274,10 @@ func newAdminLockoutsCmd() *cobra.Command {
 			client := redis.NewClient(opts)
 			defer client.Close()
 			limiter := middleware.NewAdminOperationLimiter(slog.Default(), abusestate.New(slog.Default(), client))
-			if err := limiter.Unlock(cmd.Context(), args[0], "operator"); err != nil {
+			if err := limiter.Unlock(cmd.Context(), actor, "operator"); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "unlocked %s\n", args[0])
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "unlocked %s\n", actor)
 			return err
 		},
 	})

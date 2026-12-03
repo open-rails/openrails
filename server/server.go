@@ -137,14 +137,29 @@ func (c Config) WithDefaults() Config {
 
 // registrationGuard runs controlplane.RegistrationGuard inside a host's own
 // Wrap.
-func registrationGuard(host func(iam.Route, http.Handler) http.Handler) func(iam.Route, http.Handler) http.Handler {
+func registrationGuard(host func(iam.Route, http.Handler) http.Handler, issuer controlplane.RemoteAppIssuer) func(iam.Route, http.Handler) http.Handler {
+	guard := controlplane.RegistrationGuard(issuer)
 	return func(route iam.Route, next http.Handler) http.Handler {
-		next = controlplane.RegistrationGuard(route, next)
+		next = guard(route, next)
 		if host != nil {
 			next = host(route, next)
 		}
 		return next
 	}
+}
+
+func (s *Server) remoteAppIssuer(ctx context.Context, groupID, appID string) (string, error) {
+	if s.cp == nil {
+		return "", errors.New("control plane unavailable")
+	}
+	app, err := s.cp.Core().RemoteApplication(ctx, iam.AppByID(appID))
+	if err != nil {
+		return "", err
+	}
+	if groupID != "" && app.GroupID != groupID {
+		return "", iam.ErrRemoteApplicationNotFound
+	}
+	return app.Issuer, nil
 }
 
 // Addr is c's public listener, host:port.
@@ -291,7 +306,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if akDeps.Email == nil && deps.Engine.Email != nil {
 		akDeps.Email = deps.Engine.Email
 	}
-	akDeps.Wrap = registrationGuard(akDeps.Wrap)
+	akDeps.Wrap = registrationGuard(akDeps.Wrap, s.remoteAppIssuer)
 	if akDeps.GroupName == nil {
 		akDeps.GroupName = s.merchantName
 	}

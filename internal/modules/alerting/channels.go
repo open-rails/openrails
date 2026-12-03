@@ -34,6 +34,8 @@ func newDeliverer(database *db.DB, email *MailSender, outbound httpx.Policy) *de
 	}
 }
 
+const maxAlertResponseDrain = 4 << 10
+
 // post POSTs body once with its idempotency key and returns the status.
 func (d *deliverer) post(ctx context.Context, url string, body []byte, key string) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
@@ -47,7 +49,7 @@ func (d *deliverer) post(ctx context.Context, url string, body []byte, key strin
 		return 0, err
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAlertResponseDrain))
 		_ = resp.Body.Close()
 	}()
 	return resp.StatusCode, nil

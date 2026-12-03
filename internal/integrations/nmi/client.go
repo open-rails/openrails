@@ -345,7 +345,11 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		return "", errors.Join(ErrNotDispatched, ErrProviderReadOnly)
 	}
 
-	body = c.tagged(ctx, requestType, body)
+	var grew bool
+	body, grew = c.tagged(ctx, requestType, body)
+	if grew {
+		defer func() { clear(body[:cap(body)]) }()
+	}
 	// Local validation and arming precede pacing; pacing precedes the
 	// request's own deadline.
 	if err := c.requireArmed(ctx, c.DirectPostURL); err != nil {
@@ -415,18 +419,22 @@ func (c *NMIClient) rateLimited(ctx context.Context, pace *pacer, header http.He
 var createsObject = map[string]bool{"sale": true, "auth": true, "credit": true, "validate": true, "offline": true,
 	"refund": true, "add_customer": true}
 
-// tagged appends the book id to a request that creates an object. The result
-// may share body's array, which a caller holding a card wipes whole; one that
-// had to grow is wiped here.
-func (c *NMIClient) tagged(ctx context.Context, requestType string, body []byte) []byte {
+// tagged appends the book id to a request that creates an object. grew reports
+// whether append allocated a new backing array so sendDirectBody wipes it.
+func (c *NMIClient) tagged(ctx context.Context, requestType string, body []byte) ([]byte, bool) {
 	if !createsObject[requestType] || bytes.Contains(body, []byte(booktag.NMIField+"=")) {
-		return body
+		return body, false
 	}
 	id := booktag.For(c.accountMerchantID).ID(ctx)
 	if id == "" {
-		return body
+		return body, false
 	}
-	return append(body, "&"+booktag.NMIField+"="+url.QueryEscape(id)...)
+	var oldPtr *byte
+	if cap(body) > 0 {
+		oldPtr = &body[:1][0]
+	}
+	out := append(body, "&"+booktag.NMIField+"="+url.QueryEscape(id)...)
+	return out, len(out) > 0 && &out[0] != oldPtr
 }
 
 // sendQueryRequest posts to the Query API: a POST on the wire but a read, so

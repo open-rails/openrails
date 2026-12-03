@@ -190,22 +190,22 @@ func (l *AdminOperationLimiter) AdmitStaff(ctx context.Context, staff billingaut
 	return nil
 }
 
-// Unlock clears the active lockout and current counters for userID. The actor
-// is recorded separately because root operators may unlock another admin.
-func (l *AdminOperationLimiter) Unlock(ctx context.Context, userID, actorID string) error {
+// Unlock clears the active lockout and current counters for actor
+// ("<issuer>|<subject>"). The operator is recorded separately because root
+// operators may unlock another admin.
+func (l *AdminOperationLimiter) Unlock(ctx context.Context, actor, unlockedBy string) error {
 	if l == nil {
 		return nil
 	}
-	canonicalUserID, err := canonicalAdminUserID(userID)
+	canonicalActor, err := ParseAdminActor(actor)
 	if err != nil {
 		return fmt.Errorf("admin rate limit unlock: %w", err)
 	}
-	userID = canonicalUserID
 	// Memory is cleared regardless; an error is a Redis that was not.
-	err = l.state.Release(ctx, adminRateLimitLockKey(userID))
+	err = l.state.Release(ctx, adminRateLimitLockKey(canonicalActor))
 	for operation, windows := range adminRateLimitPolicies {
 		for _, window := range windows {
-			if e := l.state.ResetCounts(ctx, window.duration, adminRateLimitCounterKey(userID, operation, window)); err == nil {
+			if e := l.state.ResetCounts(ctx, window.duration, adminRateLimitCounterKey(canonicalActor, operation, window)); err == nil {
 				err = e
 			}
 		}
@@ -213,7 +213,7 @@ func (l *AdminOperationLimiter) Unlock(ctx context.Context, userID, actorID stri
 	if err != nil {
 		return fmt.Errorf("admin rate limit unlock: %w", err)
 	}
-	l.emit(ctx, AdminRateLimitEvent{Kind: "unlocked", UserID: userID, ActorID: actorID})
+	l.emit(ctx, AdminRateLimitEvent{Kind: "unlocked", UserID: canonicalActor, ActorID: unlockedBy})
 	return nil
 }
 
@@ -233,9 +233,6 @@ func requestItems(r *request.Request) int64 {
 }
 
 func (l *AdminOperationLimiter) evaluate(ctx context.Context, userID string, operation AdminOperation, weight int64) adminRateLimitDecision {
-	if canonicalUserID, err := canonicalAdminUserID(userID); err == nil {
-		userID = canonicalUserID
-	}
 	windows := adminRateLimitPolicies[operation]
 	if len(windows) == 0 {
 		return adminRateLimitDecision{allowed: true}
@@ -306,19 +303,29 @@ func adminRateLimitLockKey(userID string) string {
 	return fmt.Sprintf("admin-rl:{%s}:lock", userID)
 }
 
-// adminActorKey is an invoker's limiter key: its UUID, or for another
-// issuer's opaque id, the pair.
+// adminActorKey is an invoker's limiter key: issuer|subject, with UUID
+// subjects canonicalized. Issuer is never dropped so two issuers cannot
+// collide on the same subject UUID.
 func adminActorKey(issuer, subject string) string {
-	if id, err := canonicalAdminUserID(subject); err == nil {
-		return id
+	issuer = strings.TrimSpace(issuer)
+	subject = strings.TrimSpace(subject)
+	if id, err := uuid.Parse(subject); err == nil {
+		subject = id.String()
+	}
+	if issuer == "" {
+		return subject
 	}
 	return issuer + "|" + subject
 }
 
-func canonicalAdminUserID(userID string) (string, error) {
-	id, err := uuid.Parse(strings.TrimSpace(userID))
-	if err != nil {
-		return "", fmt.Errorf("invalid user id")
+// ParseAdminActor validates and canonicalizes an issuer-qualified actor key
+// ("<issuer>|<subject>") as logged by the limiter and accepted by Unlock.
+func ParseAdminActor(actor string) (string, error) {
+	issuer, subject, ok := strings.Cut(strings.TrimSpace(actor), "|")
+	issuer = strings.TrimSpace(issuer)
+	subject = strings.TrimSpace(subject)
+	if !ok || issuer == "" || subject == "" {
+		return "", fmt.Errorf("invalid admin actor %q: want <issuer>|<subject>", actor)
 	}
-	return id.String(), nil
+	return adminActorKey(issuer, subject), nil
 }
