@@ -552,8 +552,10 @@
       "TestCreditExpiry/OR-J22-S03/usage-before-a-lapse-spends-the-lot-before-it-expires"
     ],
     "OR-J22-S04": [
-      "TestCreditAtomicity/OR-J22-S04/batch-conflict-rolls-back-ledger-and-events",
-      "TestLedgerMaintenance/OR-J22-S04/concurrent-credit-replay-and-manual-balance-diagnostic"
+      "TestCreditAtomicity/OR-J22-S04/batch-conflict-rolls-back-ledger-and-events"
+    ],
+    "OR-J22-S302": [
+      "TestLedgerMaintenance/OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic"
     ],
     "OR-J23-S04": [
       "TestHostTransactions/OR-J23-S04/host-transaction-owns-financial-commit"
@@ -815,13 +817,15 @@
       "TestBillingArchive/OR-J31-S01/empty-target-restore-preserves-ledger-and-resets-destination-stream"
     ],
     "OR-J31-S02": [
-      "TestBillingArchive/OR-J31-S02/wrong-merchant-corrupt-and-occupied-target-refuse-atomically",
-      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit",
-      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/valid",
-      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/unfinished",
-      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/balance",
-      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/lot",
-      "TestLedgerMaintenance/OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/changed-after-finish"
+      "TestBillingArchive/OR-J31-S02/wrong-merchant-corrupt-and-occupied-target-refuse-atomically"
+    ],
+    "OR-J31-S24": [
+      "TestLedgerMaintenance/OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit",
+      "TestLedgerMaintenance/OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/valid",
+      "TestLedgerMaintenance/OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/unfinished",
+      "TestLedgerMaintenance/OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/balance",
+      "TestLedgerMaintenance/OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/lot",
+      "TestLedgerMaintenance/OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit/changed-after-finish"
     ],
     "OR-J31-S03": [
       "TestBillingArchive/OR-J31-S03/restored-custody-cannot-charge-before-explicit-arm"
@@ -978,8 +982,10 @@
       "TestSolanaPulls/OR-J37-S09/low-cranker-gas-after-a-signed-pull-is-a-finding-until-funded"
     ],
     "OR-J01-S09": [
-      "TestCustomerBindingContracts/OR-J01-S09/host-mapping-preserves-source-and-owned-customer-views",
-      "TestCustomerBindingContracts/OR-J01-S09/standalone-mapping-remains-independent-of-hosted-account-owner"
+      "TestCustomerBindingContracts/OR-J01-S09/host-mapping-preserves-source-and-owned-customer-views"
+    ],
+    "OR-J01-S63": [
+      "TestCustomerBindingContracts/OR-J01-S63/standalone-mapping-remains-independent-of-hosted-account-owner"
     ],
     "OR-J01-S10": [
       "TestCustomerBindingContracts/OR-J01-S10/mapped-customer-keeps-next-action-idempotency-and-original-step-up"
@@ -1143,15 +1149,19 @@
     ],
     "OR-J12-S08": [
       "TestStoredCardRefresh/OR-J12-S08/merchant-owned-vault",
-      "TestStoredCardRefresh/OR-J12-S08/hosted-isolated-vault",
-      "TestStoredCardRefresh/OR-J12-S08/expiry-only-update"
+      "TestStoredCardRefresh/OR-J12-S08/hosted-isolated-vault"
+    ],
+    "OR-J12-S203": [
+      "TestStoredCardRefresh/OR-J12-S203/expiry-only-update"
     ],
     "OR-J12-S09": [
       "TestStoredCardRefresh/OR-J12-S09/unchanged-vault-card-asks-the-customer"
     ],
     "OR-J12-S10": [
-      "TestStoredCardRefresh/OR-J12-S10/ahead-of-renewal-pass-picks-due-cards-of-armed-vaults",
-      "TestStoredCardRefresh/OR-J12-S10/throttled-vault-is-retried-without-checking-the-card"
+      "TestStoredCardRefresh/OR-J12-S10/ahead-of-renewal-pass-picks-due-cards-of-armed-vaults"
+    ],
+    "OR-J12-S204": [
+      "TestStoredCardRefresh/OR-J12-S204/throttled-vault-is-retried-without-checking-the-card"
     ],
     "OR-J12-S11": [
       "TestStoredCardRefresh/OR-J12-S11/psp-held-card-declined-as-expired-asks-the-customer"
@@ -1518,8 +1528,10 @@
       "TestCardGuard/OR-J12-S23/an-ipv6-client-is-limited-by-its-64-not-by-each-address"
     ],
     "OR-J12-S24": [
-      "TestCardStoragePerPSP/OR-J12-S24/a-psp-stores-new-cards-where-it-names-and-a-change-moves-none",
-      "TestCardStoragePerPSP/OR-J12-S24/without-a-hosted-vault-a-psp-cannot-name-it"
+      "TestCardStoragePerPSP/OR-J12-S24/a-psp-stores-new-cards-where-it-names-and-a-change-moves-none"
+    ],
+    "OR-J12-S205": [
+      "TestCardStoragePerPSP/OR-J12-S205/without-a-hosted-vault-a-psp-cannot-name-it"
     ],
     "OR-J38-S36": [
       "TestCardGuard/OR-J38-S36/ccbill-references-import-and-export-unchanged"
@@ -1791,8 +1803,10 @@
       "TestPublicSDK/OR-J04-S75/the-generated-client-gets-the-servers-own-refusals"
     ],
     "OR-J04-S76": [
-      "TestLogging/OR-J04-S76/every-logger-the-engine-reaches-is-the-hosts",
-      "TestLogging/OR-J04-S76/the-standalone-server-boots-with-every-logger-set"
+      "TestLogging/OR-J04-S76/every-logger-the-engine-reaches-is-the-hosts"
+    ],
+    "OR-J04-S123": [
+      "TestLogging/OR-J04-S123/the-standalone-server-boots-with-every-logger-set"
     ],
     "OR-J04-S77": [
       "TestHostDeps/OR-J04-S77/a-vault-merchant-document-with-an-unknown-key-loads-without-it"

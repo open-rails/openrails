@@ -190,7 +190,7 @@ SQL scalar as a string and checks ledger totals at export and at commit.
 Checks:
 - `internal/modules/merchantconfig/usage_billing.go` refuses negative amounts and a
   minimum invoice above the credit limit.
-- OR-J31-S01 (totals kept) and OR-J31-S02 (`restore-ledger-is-validated-at-commit`).
+- OR-J31-S01 (totals kept) and OR-J31-S24 (a restore whose ledger disagrees is refused at commit).
 
 ### 4. Access control and tenant isolation
 `MerchantConfig` routes need `merchant:config:read` or `merchant:config:manage` (or the

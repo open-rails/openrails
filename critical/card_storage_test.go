@@ -103,7 +103,7 @@ func TestCardStoragePerPSP(t *testing.T) {
 		require.Equal(t, []string{"", "owned", billing.PlatformCustodian}, listed.Items[0].CardStorageOptions)
 	})
 
-	t.Run("OR-J12-S24/without-a-hosted-vault-a-psp-cannot-name-it", func(t *testing.T) {
+	t.Run("OR-J12-S205/without-a-hosted-vault-a-psp-cannot-name-it", func(t *testing.T) {
 		a, _ := storageWorld(t, false)
 		_, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP(billing.PlatformCustodian))
 		requireCode(t, err, billing.CodePlatformVaultUnavailable)

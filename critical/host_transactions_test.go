@@ -40,59 +40,56 @@ func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, 
 }
 
 func TestHostTransactions(t *testing.T) {
-	for _, scenario := range []struct {
-		id     string
-		commit bool
-	}{{"OR-J23-S04", true}, {"OR-J23-S05", false}} {
-		t.Run(scenario.id+"/host-transaction-owns-financial-commit", func(t *testing.T) {
-			w := newWorld(t)
-			customer := billing.CustomerID(uuid.New())
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "host-funding"}})
+	hostTransaction := func(t *testing.T, commit bool) {
+		w := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "host-funding"}})
+		require.NoError(t, err)
+		hostSchema := "host_" + w.schema
+		_, err = w.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{hostSchema, "work"}.Sanitize()+" (id text PRIMARY KEY)")
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+" CASCADE")
 			require.NoError(t, err)
-			hostSchema := "host_" + w.schema
-			_, err = w.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{hostSchema, "work"}.Sanitize()+" (id text PRIMARY KEY)")
-			require.NoError(t, err)
-			t.Cleanup(func() {
-				_, err := w.pool.Exec(context.Background(), "DROP SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+" CASCADE")
-				require.NoError(t, err)
-			})
-			before, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Limit: 100})
-			require.NoError(t, err)
-			tx, err := w.pool.Begin(t.Context())
-			require.NoError(t, err)
-			defer tx.Rollback(context.Background()) //nolint:errcheck
-			_, err = tx.Exec(t.Context(), "SET LOCAL search_path TO "+pgx.Identifier{hostSchema}.Sanitize())
-			require.NoError(t, err)
-			_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('before-library-call')")
-			require.NoError(t, err)
-			started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
-			require.NoError(t, err)
-			require.Equal(t, "host-work", started.Reference)
-			// This is the host's own table. Library calls must restore the caller's
-			// transaction search path and must never commit it implicitly.
-			_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('after-library-call')")
-			require.NoError(t, err)
-			if scenario.commit {
-				require.NoError(t, tx.Commit(t.Context()))
-			} else {
-				require.NoError(t, tx.Rollback(t.Context()))
-			}
-			var hostRows int
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{hostSchema, "work"}.Sanitize()).Scan(&hostRows))
-			if scenario.commit {
-				require.Equal(t, 2, hostRows)
-				// The charge committed with the host's work.
-				charge, err := w.alpha.Charges().Get(t.Context(), "host-work")
-				require.NoError(t, err)
-				require.Nil(t, charge.StoppedAt)
-			} else {
-				require.Zero(t, hostRows)
-				_, err := w.alpha.Charges().Get(t.Context(), "host-work")
-				require.ErrorIs(t, err, billing.ErrNotFound)
-				events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
-				require.NoError(t, err)
-				require.Empty(t, events.Events)
-			}
 		})
+		before, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Limit: 100})
+		require.NoError(t, err)
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer tx.Rollback(context.Background()) //nolint:errcheck
+		_, err = tx.Exec(t.Context(), "SET LOCAL search_path TO "+pgx.Identifier{hostSchema}.Sanitize())
+		require.NoError(t, err)
+		_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('before-library-call')")
+		require.NoError(t, err)
+		started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		require.NoError(t, err)
+		require.Equal(t, "host-work", started.Reference)
+		// This is the host's own table. Library calls must restore the caller's
+		// transaction search path and must never commit it implicitly.
+		_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('after-library-call')")
+		require.NoError(t, err)
+		if commit {
+			require.NoError(t, tx.Commit(t.Context()))
+		} else {
+			require.NoError(t, tx.Rollback(t.Context()))
+		}
+		var hostRows int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{hostSchema, "work"}.Sanitize()).Scan(&hostRows))
+		if commit {
+			require.Equal(t, 2, hostRows)
+			// The charge committed with the host's work.
+			charge, err := w.alpha.Charges().Get(t.Context(), "host-work")
+			require.NoError(t, err)
+			require.Nil(t, charge.StoppedAt)
+		} else {
+			require.Zero(t, hostRows)
+			_, err := w.alpha.Charges().Get(t.Context(), "host-work")
+			require.ErrorIs(t, err, billing.ErrNotFound)
+			events, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{After: before.NextCursor, Limit: 100})
+			require.NoError(t, err)
+			require.Empty(t, events.Events)
+		}
 	}
+	t.Run("OR-J23-S04/host-transaction-owns-financial-commit", func(t *testing.T) { hostTransaction(t, true) })
+	t.Run("OR-J23-S05/host-transaction-owns-financial-commit", func(t *testing.T) { hostTransaction(t, false) })
 }

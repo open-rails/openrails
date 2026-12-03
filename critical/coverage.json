@@ -820,7 +820,7 @@
     {
       "id": "OR-J22-S04",
       "journey": "J22",
-      "name": "Credit balances and financial events roll back together; a concurrent replay leaves one grant and balance-audit names a balance that disagrees with its transactions"
+      "name": "Credit balances and financial events roll back together"
     },
     {
       "id": "OR-J23-S04",
@@ -1240,7 +1240,7 @@
     {
       "id": "OR-J31-S02",
       "journey": "J31",
-      "name": "A billing restore whose balance or credit lot disagrees with its balance transactions, or that is unfinished, is refused at commit and leaves the destination usable"
+      "name": "A billing restore into the wrong merchant, from a corrupt archive or onto an occupied target is refused atomically"
     },
     {
       "id": "OR-J31-S03",
@@ -1316,6 +1316,11 @@
       "id": "OR-J31-S23",
       "journey": "J31",
       "name": "An archive upload holds no merchant lock until the whole archive has arrived: the import spools and verifies it, then restores it in one transaction"
+    },
+    {
+      "id": "OR-J31-S24",
+      "journey": "J31",
+      "name": "A billing restore whose balance or credit lot disagrees with its balance transactions, or that is unfinished, is refused at commit and leaves the destination usable"
     },
     {
       "id": "OR-J32-S01",
@@ -1631,6 +1636,11 @@
       "id": "OR-J01-S61",
       "journey": "J01",
       "name": "The standalone console's Team is the merchant's people and keys with no role editor, a person is invited with one preset role, and the server's own people are Server operators under a Server section with Add a merchant, said plainly"
+    },
+    {
+      "id": "OR-J01-S63",
+      "journey": "J01",
+      "name": "A standalone customer mapping remains independent of the hosted account owner"
     },
     {
       "id": "OR-J22-S05",
@@ -2060,7 +2070,7 @@
     {
       "id": "OR-J12-S08",
       "journey": "J12",
-      "name": "Expired vault card is updated at its Account Updater, as a new token or a new expiry, and its renewal retries on it"
+      "name": "Expired vault card is updated at its Account Updater as a new token and its renewal retries on it"
     },
     {
       "id": "OR-J12-S09",
@@ -2070,7 +2080,7 @@
     {
       "id": "OR-J12-S10",
       "journey": "J12",
-      "name": "Ahead-of-renewal refresh asks armed vaults about due cards only, including cards awaiting a method, and retries a throttled vault without marking cards checked"
+      "name": "Ahead-of-renewal refresh asks armed vaults about due cards only, including cards awaiting a method"
     },
     {
       "id": "OR-J12-S11",
@@ -3090,7 +3100,7 @@
     {
       "id": "OR-J04-S76",
       "journey": "J04",
-      "name": "Every logger the engine and the standalone server reach is set, the default logger is untouched, and a refusal is logged with its route, request and merchant"
+      "name": "Every logger the engine reaches is the host's, the default logger is untouched, and a refusal is logged with its route, request and merchant"
     },
     {
       "id": "OR-J04-S77",
@@ -7168,6 +7178,11 @@
       "name": "A spend replayed at its key after the lot it drew emptied is that spend: it draws no other lot, and the balance moves once"
     },
     {
+      "id": "OR-J22-S302",
+      "journey": "J22",
+      "name": "A concurrent credit replay leaves one grant and balance-audit names a balance that disagrees with its transactions"
+    },
+    {
       "id": "OR-J15-S302",
       "journey": "J15",
       "name": "A Stripe subscription paid and canceled before its first converge lands with its paid charge recorded once, then ends as Stripe ended it"
@@ -7191,6 +7206,21 @@
       "id": "OR-J12-S202",
       "journey": "J12",
       "name": "A second card change of an NMI subscription while the first is held at NMI is refused resource_conflict: one schedule update reaches NMI, and NMI and the subscription agree on the first change's card"
+    },
+    {
+      "id": "OR-J12-S203",
+      "journey": "J12",
+      "name": "An Account Updater answer of a new expiry updates the vault card"
+    },
+    {
+      "id": "OR-J12-S204",
+      "journey": "J12",
+      "name": "A throttled vault is retried without marking its cards checked"
+    },
+    {
+      "id": "OR-J12-S205",
+      "journey": "J12",
+      "name": "Without a hosted vault a PSP cannot name it"
     },
     {
       "id": "OR-J16-S201",
@@ -7281,6 +7311,11 @@
       "id": "OR-J04-S122",
       "journey": "J04",
       "name": "A standalone server whose boot manifest declares a merchant differently from the embedded hosts beside it holds that merchant's writes once the difference settles: the finding is critical, the hosts' probes fail and the due renewal is not charged; a merchant all declare alike writes on"
+    },
+    {
+      "id": "OR-J04-S123",
+      "journey": "J04",
+      "name": "The standalone server boots with every logger set"
     },
     {
       "id": "OR-J16-S212",

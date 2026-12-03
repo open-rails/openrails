@@ -372,131 +372,128 @@ func TestProcessRecovery(t *testing.T) {
 		renewalSettled(t, a, p, sub, due)
 		require.Len(t, p.core.Submitted("/v1/payment_intents"), 2, "settled operation replay must not submit a third debit")
 	})
-	for _, scenario := range []struct {
-		id       string
-		accepted bool
-	}{{"OR-J29-S01", false}, {"OR-J29-S04", true}} {
-		t.Run(scenario.id, func(t *testing.T) {
-			a, p, sub := purchasedMembership(t)
-			due := *sub.CurrentPeriodEndsAt
-			a.clock.Advance(due.Sub(a.clock.Now()))
-			var arrived <-chan struct{}
-			var release func()
-			if scenario.accepted {
-				gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
-				p.mu.Lock()
-				p.responseGate = gate
-				p.mu.Unlock()
-				arrived, release = gate.arrived, gate.unblock
-			} else {
-				// Hold the mandatory history read BEFORE the adapter submits a
-				// payment POST. The process dies with an accepted operation and
-				// no submitted provider mutation, not merely a lost POST response.
-				gate := p.core.Hold(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/payment_intents" }, stripemock.HoldRequest)
-				arrived, release = gate.Arrived(), gate.Release
+	inFlightRenewal := func(t *testing.T, accepted bool) {
+		a, p, sub := purchasedMembership(t)
+		due := *sub.CurrentPeriodEndsAt
+		a.clock.Advance(due.Sub(a.clock.Now()))
+		var arrived <-chan struct{}
+		var release func()
+		if accepted {
+			gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
+			p.mu.Lock()
+			p.responseGate = gate
+			p.mu.Unlock()
+			arrived, release = gate.arrived, gate.unblock
+		} else {
+			// Hold the mandatory history read BEFORE the adapter submits a
+			// payment POST. The process dies with an accepted operation and
+			// no submitted provider mutation, not merely a lost POST response.
+			gate := p.core.Hold(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/payment_intents" }, stripemock.HoldRequest)
+			arrived, release = gate.Arrived(), gate.Release
+		}
+		defer release()
+		queue := hostFleet(t, a.world)
+		prior, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
+		require.NoError(t, err)
+		priorIntents := map[string]bool{}
+		for _, job := range prior.Jobs {
+			var args map[string]string
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+			priorIntents[args["intent_id"]] = true
+		}
+		child := startWorkerProcess(t, a.world, p)
+		_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
+		require.NoError(t, err)
+		select {
+		case <-arrived:
+		case <-time.After(15 * time.Second):
+			t.Fatal("worker never reached external protocol barrier")
+		}
+		jobs, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
+		require.NoError(t, err)
+		var running []*rivertype.JobRow
+		intents := map[string]bool{}
+		for _, job := range jobs.Jobs {
+			var args map[string]string
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+			if job.State == rivertype.JobStateRunning && !priorIntents[args["intent_id"]] {
+				running = append(running, job)
+				intents[args["intent_id"]] = true
 			}
-			defer release()
-			queue := hostFleet(t, a.world)
-			prior, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
+		}
+		// Several host wakeups may target one financial operation. The
+		// operation's persisted lease, not queue-job cardinality, owns money.
+		require.NotEmpty(t, running, "accepted renewal must have a durable executing host job")
+		require.Len(t, intents, 1, "all current wakeups must refer to one accepted financial operation")
+		operation := running[0]
+		if accepted {
+			require.Len(t, p.effects(t), 2)
+		} else {
+			require.Len(t, p.effects(t), 1)
+			require.Len(t, p.core.Submitted("/v1/payment_intents"), 1, "only the original enrollment was submitted before process death")
+		}
+		child.kill(t)
+		release()
+		a.clock.Advance(20 * time.Minute)
+		lapseClaims(t, a.world)
+		restarted := startWorkerProcess(t, a.world, p)
+		// Two real queue workers compete for the same retained operation after
+		// its owner died and its financial lease lapsed on the database's
+		// clock. No store/runner is substituted and no financial state is
+		// repaired by the fixture.
+		var recoveredJobs []int64
+		for range 2 {
+			job, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
-			priorIntents := map[string]bool{}
-			for _, job := range prior.Jobs {
-				var args map[string]string
-				require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
-				priorIntents[args["intent_id"]] = true
-			}
-			child := startWorkerProcess(t, a.world, p)
-			_, err = queue.Insert(t.Context(), registeredJob{KindName: "openrails.billing_pass"}, &river.InsertOpts{Queue: queueBilling})
-			require.NoError(t, err)
-			select {
-			case <-arrived:
-			case <-time.After(15 * time.Second):
-				t.Fatal("worker never reached external protocol barrier")
-			}
-			jobs, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
-			require.NoError(t, err)
-			var running []*rivertype.JobRow
-			intents := map[string]bool{}
-			for _, job := range jobs.Jobs {
-				var args map[string]string
-				require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
-				if job.State == rivertype.JobStateRunning && !priorIntents[args["intent_id"]] {
-					running = append(running, job)
-					intents[args["intent_id"]] = true
-				}
-			}
-			// Several host wakeups may target one financial operation. The
-			// operation's persisted lease, not queue-job cardinality, owns money.
-			require.NotEmpty(t, running, "accepted renewal must have a durable executing host job")
-			require.Len(t, intents, 1, "all current wakeups must refer to one accepted financial operation")
-			operation := running[0]
-			if scenario.accepted {
-				require.Len(t, p.effects(t), 2)
-			} else {
-				require.Len(t, p.effects(t), 1)
-				require.Len(t, p.core.Submitted("/v1/payment_intents"), 1, "only the original enrollment was submitted before process death")
-			}
-			child.kill(t)
-			release()
-			a.clock.Advance(20 * time.Minute)
-			lapseClaims(t, a.world)
-			restarted := startWorkerProcess(t, a.world, p)
-			// Two real queue workers compete for the same retained operation after
-			// its owner died and its financial lease lapsed on the database's
-			// clock. No store/runner is substituted and no financial state is
-			// repaired by the fixture.
-			var recoveredJobs []int64
-			for range 2 {
-				job, err := queue.Insert(t.Context(), replayedOperation{Payload: operation.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
-				require.NoError(t, err)
-				recoveredJobs = append(recoveredJobs, job.Job.ID)
-			}
-			if !scenario.accepted {
-				// Each competing wakeup must first finish its observation or
-				// durably snooze. Empty authoritative history schedules a safe
-				// resend; its backoff remains enforced by the declared clock.
-				require.Eventually(t, func() bool {
-					for _, id := range recoveredJobs {
-						job, err := queue.JobGet(t.Context(), id)
-						if err != nil || (!jobWaits(job) && job.State != rivertype.JobStateCompleted) {
-							return false
-						}
-					}
-					return true
-				}, 15*time.Second, 20*time.Millisecond)
-				require.Len(t, p.effects(t), 1, "no debit before safe resend is eligible")
-				a.clock.Advance(time.Hour)
-				restarted.advance(t, a.clock.Now())
-				pending, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
-				require.NoError(t, err)
-				for _, job := range pending.Jobs {
-					var args map[string]string
-					require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
-					if intents[args["intent_id"]] && jobWaits(job) {
-						_, err = queue.JobRetry(t.Context(), job.ID)
-						require.NoError(t, err)
-					}
-				}
-			}
-			renewalSettled(t, a, p, sub, due)
-			for _, id := range recoveredJobs {
-				// A wakeup that read the operation while its competitor still
-				// held the claim snoozes; drive it now, as its scheduled time would.
-				require.Eventually(t, func() bool {
+			recoveredJobs = append(recoveredJobs, job.Job.ID)
+		}
+		if !accepted {
+			// Each competing wakeup must first finish its observation or
+			// durably snooze. Empty authoritative history schedules a safe
+			// resend; its backoff remains enforced by the declared clock.
+			require.Eventually(t, func() bool {
+				for _, id := range recoveredJobs {
 					job, err := queue.JobGet(t.Context(), id)
-					if err == nil && jobWaits(job) {
-						_, _ = queue.JobRetry(t.Context(), id)
+					if err != nil || (!jobWaits(job) && job.State != rivertype.JobStateCompleted) {
+						return false
 					}
-					return err == nil && job.State == rivertype.JobStateCompleted
-				}, 20*time.Second, 20*time.Millisecond, "both competing recovery jobs must run and converge")
+				}
+				return true
+			}, 15*time.Second, 20*time.Millisecond)
+			require.Len(t, p.effects(t), 1, "no debit before safe resend is eligible")
+			a.clock.Advance(time.Hour)
+			restarted.advance(t, a.clock.Now())
+			pending, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
+			require.NoError(t, err)
+			for _, job := range pending.Jobs {
+				var args map[string]string
+				require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+				if intents[args["intent_id"]] && jobWaits(job) {
+					_, err = queue.JobRetry(t.Context(), job.ID)
+					require.NoError(t, err)
+				}
 			}
-			calls := p.core.Submitted("/v1/payment_intents")
-			require.GreaterOrEqual(t, len(calls), 2)
-			acceptedKey := calls[1].IdempotencyKey
-			require.NotEmpty(t, acceptedKey)
-			for _, call := range calls[1:] {
-				require.Equal(t, acceptedKey, call.IdempotencyKey)
-			}
-		})
+		}
+		renewalSettled(t, a, p, sub, due)
+		for _, id := range recoveredJobs {
+			// A wakeup that read the operation while its competitor still
+			// held the claim snoozes; drive it now, as its scheduled time would.
+			require.Eventually(t, func() bool {
+				job, err := queue.JobGet(t.Context(), id)
+				if err == nil && jobWaits(job) {
+					_, _ = queue.JobRetry(t.Context(), id)
+				}
+				return err == nil && job.State == rivertype.JobStateCompleted
+			}, 20*time.Second, 20*time.Millisecond, "both competing recovery jobs must run and converge")
+		}
+		calls := p.core.Submitted("/v1/payment_intents")
+		require.GreaterOrEqual(t, len(calls), 2)
+		acceptedKey := calls[1].IdempotencyKey
+		require.NotEmpty(t, acceptedKey)
+		for _, call := range calls[1:] {
+			require.Equal(t, acceptedKey, call.IdempotencyKey)
+		}
 	}
+	t.Run("OR-J29-S01", func(t *testing.T) { inFlightRenewal(t, false) })
+	t.Run("OR-J29-S04", func(t *testing.T) { inFlightRenewal(t, true) })
 }

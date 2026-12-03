@@ -207,7 +207,7 @@ func TestCustomerBindingContracts(t *testing.T) {
 		status, raw = a.request(t, http.MethodGet, request.URL.Path, a.bobToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, "retained mount obeys engine lifetime: "+string(raw))
 	})
-	t.Run("OR-J01-S09/standalone-mapping-remains-independent-of-hosted-account-owner", func(t *testing.T) {
+	t.Run("OR-J01-S63/standalone-mapping-remains-independent-of-hosted-account-owner", func(t *testing.T) {
 		w := newStandaloneWorld(t, func(settings map[string]any) { settings["MappedCustomers"] = true })
 		// A new merchant is readonly and takes no bill until its operator turns writes on.
 		require.Empty(t, w.hostResult(t, map[string]any{"Op": "host-writes", "Merchant": w.Merchants["alpha"].ID.String(), "ID": string(billing.ProviderWritesFull)}, nil))

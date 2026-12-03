@@ -141,8 +141,8 @@ Staff refunds run through `destructive.Refund`. A settled cash debit posts the m
 
 - J22: OR-J22-S01 pending usage posted at the day's end (`TestCredits`); OR-J22-S03, OR-J22-S06,
   OR-J22-S50 usage before a lapse, the lapse and a view after it (`TestCreditExpiry`);
-  OR-J22-S04 atomic batches and replay (`TestCreditAtomicity`,
-  `TestLedgerMaintenance`); OR-J22-S05 recurring credits (`TestRecurringCredits`);
+  OR-J22-S04 atomic batches (`TestCreditAtomicity`) and OR-J22-S302 replay
+  (`TestLedgerMaintenance`); OR-J22-S05 recurring credits (`TestRecurringCredits`);
   OR-J22-S07 to S09 and S51 refunds, chargebacks and won disputes of a mixed
   invoice, S52 a refund refused after the lapse, S55 a refused arrears refund
   still lapses, S56 a refund after expiry settles entirely in cash, and S57 a partial arrears refund leaves the remaining units to expire (`TestMixedInvoiceCreditRefunds`);

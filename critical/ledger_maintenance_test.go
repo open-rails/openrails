@@ -17,7 +17,7 @@ import (
 )
 
 func TestLedgerMaintenance(t *testing.T) {
-	t.Run("OR-J31-S02/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
+	t.Run("OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
 		for _, mode := range []string{"valid", "unfinished", "balance", "lot", "changed-after-finish"} {
 			t.Run(mode, func(t *testing.T) {
 				source := newWorld(t)
@@ -77,7 +77,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J22-S04/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
+	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
 		input := []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}

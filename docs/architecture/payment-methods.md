@@ -151,7 +151,7 @@ each Stripe account keeps its own customer.
 
 Checks:
 - OR-J12-S13: each Stripe account charges and saves on its own customer.
-- OR-J12-S08, S10: an updater answer changes the card; a throttled vault marks nothing checked.
+- OR-J12-S08, S203: an updater answer changes the card; OR-J12-S204: a throttled vault marks nothing checked.
 - OR-J12-S86: an updater's change sets the card, `card_changed_at`, its source and `version`; the same notice again changes nothing.
 - OR-J12-S87: an update-card proposal computed before a card change is superseded after it.
 - OR-J12-S88: a renewal collected after its card was updated is recovered by the updated card.

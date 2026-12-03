@@ -307,7 +307,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		})
 	}
 
-	t.Run("OR-J12-S08/expiry-only-update", func(t *testing.T) {
+	t.Run("OR-J12-S203/expiry-only-update", func(t *testing.T) {
 		v := newVaultCards(t, false, true)
 		method, sub, fleet, old := expiredRenewal(t, v, btReissue{code: basistheory.AUUpdatedExpDate,
 			card: basistheory.CardDetails{Brand: "visa", Last4: "1111", ExpirationMonth: 11, ExpirationYear: 2031}})
@@ -393,7 +393,7 @@ func TestStoredCardRefresh(t *testing.T) {
 		require.Zero(t, noticeCount(t, v.authorityWorld, "payment_method_update_required"), "a refresh ahead of renewal asks nobody")
 	})
 
-	t.Run("OR-J12-S10/throttled-vault-is-retried-without-checking-the-card", func(t *testing.T) {
+	t.Run("OR-J12-S204/throttled-vault-is-retried-without-checking-the-card", func(t *testing.T) {
 		v := newVaultCards(t, false, true)
 		card := v.saveCard(t, v.aliceToken, "4111111111111111", "visa", "1111")
 		sub := v.subscribe(t, v.aliceToken, "daily", 24, 23_000_000, card)

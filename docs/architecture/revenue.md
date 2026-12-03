@@ -93,5 +93,5 @@ Journeys J22 (credits), J40 (balances), J41 (revenue recognition) and J53 (reven
 - OR-J40-S10 to S18, S20 to S22, S28, S29, S42: credit money and usage owed in pinned micros (`TestCreditBooks`, `TestCreditBooksEdges`, `TestUsageReceivable`).
 - OR-J41-S01 to S05, S07 to S12, S14, S16, S18 to S20, S22, S24 to S31, S34 to S36: recognition, early ends and reversals in pinned micros (`TestRevenueRecognition`, `TestRevenueReversals`).
 - OR-J53-S10 to S12: revenue on both bases (`TestRevenueBases`); OR-J53-S15: a New York merchant's June and July reports (`TestRevenueReport`); OR-J53-S19: every measure plans by index and a past month stays (`TestRevenueOnRead`).
-- OR-J31-S02: a restore whose lot or balance disagrees with its transactions is refused (`TestLedgerMaintenance`).
+- OR-J31-S24: a restore whose lot or balance disagrees with its transactions is refused (`TestLedgerMaintenance`).
 - `sqlc vet` prepares the queries.

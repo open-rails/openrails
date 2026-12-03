@@ -336,24 +336,18 @@ func TestDuplicateSubscriptions(t *testing.T) {
 }
 
 func TestDuplicateSubscriptionMatches(t *testing.T) {
-	for _, c := range []struct {
-		name, match string
-		setup       dupSetup
-	}{
-		{"OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate", "customer", dupSetup{newSKU: true}},
-		{"OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate", "email", dupSetup{otherRecord: true}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			w := newDupWorldWith(t, c.setup)
-			found, records := w.duplicates(t, "")
-			require.Len(t, found, 1)
-			require.Len(t, records, 1, "one record names the later-begun schedule")
-			require.Equal(t, w.subject(), records[0].SubjectKey)
-			local := records[0].Evidence["local"].(map[string]any)
-			require.Equal(t, c.match, local["match"], "the record states how they match")
-			require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
-		})
+	duplicateMatch := func(t *testing.T, match string, setup dupSetup) {
+		w := newDupWorldWith(t, setup)
+		found, records := w.duplicates(t, "")
+		require.Len(t, found, 1)
+		require.Len(t, records, 1, "one record names the later-begun schedule")
+		require.Equal(t, w.subject(), records[0].SubjectKey)
+		local := records[0].Evidence["local"].(map[string]any)
+		require.Equal(t, match, local["match"], "the record states how they match")
+		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
 	}
+	t.Run("OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate", func(t *testing.T) { duplicateMatch(t, "customer", dupSetup{newSKU: true}) })
+	t.Run("OR-J15-S27/two-customer-records-sharing-an-email-are-a-likely-duplicate", func(t *testing.T) { duplicateMatch(t, "email", dupSetup{otherRecord: true}) })
 }
 
 func TestEmailDuplicates(t *testing.T) {

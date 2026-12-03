@@ -210,66 +210,60 @@ func boughtSeats(t *testing.T, seats int) (*authorityWorld, *providerLedger, *bi
 }
 
 func TestSubscriptionGrantRevocations(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		upgrade bool
-	}{
-		{"OR-J18-S08/upgrade-leaves-ended-paid-periods-unrevoked", true},
-		{"OR-J17-S16/admin-revoke-leaves-ended-paid-periods-unrevoked", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a, _, sub := purchasedMembership(t)
-			fleet := startFleet(t, a.world)
-			for range 2 {
-				sub = renewedAt(t, a, fleet, sub.ID, *sub.CurrentPeriodEndsAt, *sub.CurrentPeriodEndsAt)
-			}
-			require.NoError(t, fleet.Stop(t.Context()))
-			if tc.upgrade {
-				a.clock.Advance(12 * time.Hour)
-				price := upgradePrice(t, a, sub)
-				status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "past-period-upgrade"})
-				require.Equal(t, http.StatusOK, status, string(raw))
-				var changed billing.SubscriptionChange
-				require.NoError(t, json.Unmarshal(raw, &changed))
-				require.Equal(t, "succeeded", changed.Status, changed.Message)
+	endedPeriodsKept := func(t *testing.T, upgrade bool) {
+		a, _, sub := purchasedMembership(t)
+		fleet := startFleet(t, a.world)
+		for range 2 {
+			sub = renewedAt(t, a, fleet, sub.ID, *sub.CurrentPeriodEndsAt, *sub.CurrentPeriodEndsAt)
+		}
+		require.NoError(t, fleet.Stop(t.Context()))
+		if upgrade {
+			a.clock.Advance(12 * time.Hour)
+			price := upgradePrice(t, a, sub)
+			status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "past-period-upgrade"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var changed billing.SubscriptionChange
+			require.NoError(t, json.Unmarshal(raw, &changed))
+			require.Equal(t, "succeeded", changed.Status, changed.Message)
+		} else {
+			// The last ended period ends exactly at the revoke instant.
+			canceled, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "End membership access immediately", RevokeAccess: true})
+			require.NoError(t, err)
+			require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+		}
+		database, err := producerDB(a.pool, a.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+		rows, err := a.pool.Query(ctx, "SELECT granted_ends_at, revoked_at, deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
+			" WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND source_id=$3", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String())
+		require.NoError(t, err)
+		ended, revoked := 0, 0
+		for rows.Next() {
+			var granted, revokedAt, deletedAt *time.Time
+			require.NoError(t, rows.Scan(&granted, &revokedAt, &deletedAt))
+			require.NotNil(t, granted)
+			require.Nil(t, deletedAt, "every paid period keeps its window")
+			if !granted.After(a.clock.Now()) {
+				ended++
+				require.Nil(t, revokedAt, "an ended paid period stays unrevoked")
 			} else {
-				// The last ended period ends exactly at the revoke instant.
-				canceled, err := a.alpha.Subscriptions().Cancel(t.Context(), sub.ID, billing.CancelSubscriptionParams{Reason: "End membership access immediately", RevokeAccess: true})
-				require.NoError(t, err)
-				require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
+				revoked++
+				require.NotNil(t, revokedAt)
+				require.True(t, a.clock.Now().Truncate(time.Microsecond).Equal(*revokedAt))
 			}
-			database, err := producerDB(a.pool, a.schema)
-			require.NoError(t, err)
-			ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
-			rows, err := a.pool.Query(ctx, "SELECT granted_ends_at, revoked_at, deleted_at FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+
-				" WHERE merchant_id=$1 AND customer_id=$2 AND source_type='subscription' AND source_id=$3", a.alpha.MerchantID().UUID(), sub.CustomerID.UUID(), sub.ID.UUID().String())
-			require.NoError(t, err)
-			ended, revoked := 0, 0
-			for rows.Next() {
-				var granted, revokedAt, deletedAt *time.Time
-				require.NoError(t, rows.Scan(&granted, &revokedAt, &deletedAt))
-				require.NotNil(t, granted)
-				require.Nil(t, deletedAt, "every paid period keeps its window")
-				if !granted.After(a.clock.Now()) {
-					ended++
-					require.Nil(t, revokedAt, "an ended paid period stays unrevoked")
-				} else {
-					revoked++
-					require.NotNil(t, revokedAt)
-					require.True(t, a.clock.Now().Truncate(time.Microsecond).Equal(*revokedAt))
-				}
-			}
-			require.NoError(t, rows.Err())
-			require.Equal(t, 2, ended)
-			require.Equal(t, 1, revoked)
-			access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
-			require.NoError(t, err)
-			require.False(t, access.Entitlements["membership:paid"])
-			_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID()})
-			require.NoError(t, err)
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
-			require.NoError(t, err)
-			require.Empty(t, findings.Items)
-		})
+		}
+		require.NoError(t, rows.Err())
+		require.Equal(t, 2, ended)
+		require.Equal(t, 1, revoked)
+		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
+		require.NoError(t, err)
+		require.False(t, access.Entitlements["membership:paid"])
+		_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID()})
+		require.NoError(t, err)
+		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
+		require.NoError(t, err)
+		require.Empty(t, findings.Items)
 	}
+	t.Run("OR-J18-S08/upgrade-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, true) })
+	t.Run("OR-J17-S16/admin-revoke-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, false) })
 }
