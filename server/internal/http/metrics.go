@@ -20,10 +20,11 @@ func (s *Server) MetricsHandler() http.Handler {
 	return mux
 }
 
-// UnlockAdminLockout ends userID's administrative-operation lockout and
-// resets its counters; actor is recorded as who unlocked it.
-func (s *Server) UnlockAdminLockout(ctx context.Context, userID, actor string) error {
-	return s.adminLimiter.Unlock(ctx, userID, actor)
+// UnlockAdminLockout ends admin's ("<issuer>|<subject>") administrative-
+// operation lockout and resets its counters; actor is recorded as who
+// unlocked it.
+func (s *Server) UnlockAdminLockout(ctx context.Context, admin, actor string) error {
+	return s.adminLimiter.Unlock(ctx, admin, actor)
 }
 
 // serveMetrics serves /metrics: one gauge per dependency Ready reports,

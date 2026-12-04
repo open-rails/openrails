@@ -232,6 +232,9 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		if err = json.Unmarshal(cmd.Body, &in); err == nil {
 			result, err = srv.WalletPaymentReceipt(t.Context(), mid, in.Invoice, in.Key)
 		}
+	case "unlock-admin":
+		err = srv.UnlockAdminLockout(t.Context(), cmd.ID)
+		result = err == nil
 	case "advance":
 		var duration time.Duration
 		duration, err = time.ParseDuration(cmd.ID)

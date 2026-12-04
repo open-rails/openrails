@@ -335,8 +335,10 @@ ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- An operator's cancel of intents that are not executing and never reached
--- their provider: pending or failed_retryable, no submission fence, never a
--- collection.
+-- their provider: pending or failed_retryable, past none of fences (the marks
+-- a type writes before its provider call), never a collection: a renewal's,
+-- or one bound to an invoice or checkout session. A Solana plan change's
+-- transaction is in the wallet from its start: only one proven never to land.
 -- name: CancelProviderIntents :many
 -- canceled_* is the person's cancel, which a revive keeps.
 UPDATE billing.provider_intents
@@ -350,9 +352,21 @@ SET status = 'superseded',
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status IN ('pending', 'failed_retryable')
-  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
   AND intent_type <> 'subscription_collection'
+  AND num_nonnulls(invoice_id, checkout_session_id) = 0
+  AND (intent_type <> 'solana_tier_change' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
+
+-- The pending reservations of the refunds a cancel superseded: never sent,
+-- what they held is refundable again.
+-- name: ReleaseCanceledRefundReservations :execrows
+UPDATE billing.payments r SET status = 'failed'
+FROM billing.provider_intents i
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = ANY(sqlc.arg(ids)::uuid[]) AND i.status = 'superseded'
+  AND r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
+  AND r.id::text = i.payload->>'reservation_id'
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL;
 
 -- Supersedes every live intent of one type for one subscription (e.g. a
 -- resume superseding the pending deferred delete). in_flight rows are left to

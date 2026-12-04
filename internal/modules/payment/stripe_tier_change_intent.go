@@ -71,9 +71,10 @@ type StripeTierChangePayload struct {
 	PaymentBehavior string `json:"payment_behavior,omitempty"`
 	// PeriodStart/PeriodEnd: the fresh period an upgrade opens; the current
 	// period a downgrade keeps until the switch.
-	PeriodStart      time.Time `json:"period_start"`
-	PeriodEnd        time.Time `json:"period_end"`
-	BillingCycleDays *int      `json:"billing_cycle_days,omitempty"`
+	PeriodStart           time.Time `json:"period_start"`
+	PeriodEnd             time.Time `json:"period_end"`
+	BillingCycleDays      *int      `json:"billing_cycle_days,omitempty"`
+	BillingIntervalMonths *int      `json:"billing_interval_months,omitempty"`
 }
 
 func (p StripeTierChangePayload) validate() error {
@@ -428,7 +429,8 @@ func (h *StripeTierChangeIntentHandler) submitPhases(r *stripeStepRun, step *str
 	created := r.progress.Schedule.Schedule
 	phase := currentPhase(created, r.p)
 	state, err := r.stripe.SetSchedulePhases(r.ctx, subscriptions.StripeSchedulePhasesParams{
-		ScheduleID: created.ID, Key: r.in.ID.String(), Current: phase, NewPriceID: r.p.StripePriceID, BillingCycleDays: r.p.BillingCycleDays,
+		ScheduleID: created.ID, Key: r.in.ID.String(), Current: phase, NewPriceID: r.p.StripePriceID,
+		BillingCycleDays: r.p.BillingCycleDays, BillingIntervalMonths: r.p.BillingIntervalMonths,
 	})
 	return h.classify(r, stripeStepPhases, step, err, func() error {
 		if err := state.MatchesPhases(r.p.StripeSubscriptionID, r.in.ID.String(), r.p.OldStripePriceID, r.p.StripePriceID, phase.EndDate); err != nil {

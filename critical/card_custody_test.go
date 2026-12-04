@@ -147,6 +147,9 @@ func TestCardCustody(t *testing.T) {
 		sales := journal.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("type") == "sale" })
 		require.Len(t, sales, 1)
 		require.Equal(t, "critical-nmi-key-backup", sales[0].Form.Get("security_key"), "the second gateway took the charge")
+		var book uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT book_id FROM "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" WHERE singleton").Scan(&book))
+		require.Equal(t, book.String(), sales[0].Form.Get("merchant_defined_field_20"), "the proxied sale carries the book, as a direct one does")
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: card.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)

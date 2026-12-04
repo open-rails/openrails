@@ -74,6 +74,11 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 		for _, l := range lines {
 			amount += l.Amount
 		}
+		if amount <= 0 {
+			// Owned lines that cost nothing leave nothing to refund; a part of
+			// 0 would be queueRefund's whole payment.
+			return nil
+		}
 		reason = "paid for lines the customer already owned"
 		action = "A payment settled lines the customer already owned; the other lines were delivered."
 	}

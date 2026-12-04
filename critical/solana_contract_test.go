@@ -1019,6 +1019,44 @@ func TestSolanaContracts(t *testing.T) {
 		s.paid(t, invoice, first)
 		require.NotContains(t, s.unbookedTransfers(t), first)
 	})
+	t.Run("OR-J37-S92/a-watch-no-read-can-finish-past-its-end-stops-and-is-raised", func(t *testing.T) {
+		t.Run("reads-failing-for-a-day", func(t *testing.T) {
+			s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+			invoice := s.invoice(t, false)
+			s.walletTransaction(t, invoice)
+			id, ends := s.watchOf(t, invoice)
+			// Every history read fails, as a node fallen behind answers.
+			s.wire.refuse("getSignaturesForAddress")
+			startFleet(t, s.world)
+			// Past its end the watch reads on through a failure that may pass.
+			s.advance(t, ends.Add(time.Hour).Sub(s.clock.Now()))
+			reads := s.wire.count("getSignaturesForAddress")
+			eventually(t, func() bool {
+				s.advance(t, time.Minute)
+				return s.wire.count("getSignaturesForAddress") > reads
+			}, 20*time.Second, 100*time.Millisecond, "the failing read is tried again")
+			require.True(t, s.watching(t, id))
+			// A day past its end it stops and is raised.
+			s.unwatched(t, invoice, id, ends.Add(watchReadGrace), "read_failing")
+		})
+		t.Run("a-node-without-the-history", func(t *testing.T) {
+			s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+			invoice := s.invoice(t, false)
+			memo := solanaMemo(t, s.walletTransaction(t, invoice))
+			id, ends := s.watchOf(t, invoice)
+			ref := invoice.Payment.NextAction.Payload["reference"]
+			short := s.payReference(t, invoice, memo, 9_000_000, s.clock.Now())
+			startFleet(t, s.world)
+			eventually(t, func() bool {
+				s.advance(t, time.Second)
+				return s.scannedThrough(t, ref) == short
+			}, 20*time.Second, 100*time.Millisecond, "the short transfer is read")
+			// The node answering has pruned the history: no read past the
+			// transfer can be proven whole, past the end at once.
+			s.node.Forget(short, 1_000_000)
+			s.unwatched(t, invoice, id, ends.Add(time.Minute), "history_gap")
+		})
+	})
 	t.Run("OR-J37-S86/an-expired-quote-offers-its-transaction-again-until-it-can-no-longer-land", func(t *testing.T) {
 		s := newSolanaWorld(t, false)
 		invoice := s.invoice(t, false)
@@ -1055,6 +1093,59 @@ func (s *solanaWorld) paidByPoll(t *testing.T, invoice billing.Invoice) {
 		current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 		return err == nil && current.Status == billing.InvoicePaid
 	}, 20*time.Second, 100*time.Millisecond, "the poller credits the transfer")
+}
+
+// watchReadGrace is how long past its end a watch whose reads keep failing
+// is read.
+const watchReadGrace = 24 * time.Hour
+
+// watchOf is the invoice's Solana Pay collection and when its watch ends.
+func (s *solanaWorld) watchOf(t *testing.T, invoice billing.Invoice) (uuid.UUID, time.Time) {
+	t.Helper()
+	var id uuid.UUID
+	var ends string
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id, rail_state ->> 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" WHERE reference = $1", invoice.Payment.NextAction.Payload["reference"]).Scan(&id, &ends))
+	at, err := time.Parse(time.RFC3339Nano, ends)
+	require.NoError(t, err)
+	return id, at
+}
+
+// watching reports a collection whose reference the poller still reads.
+func (s *solanaWorld) watching(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	var on bool
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT rail_state ? 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" WHERE id = $1", id).Scan(&on))
+	return on
+}
+
+// unwatched moves the clock to at and waits for the collection's watch to stop
+// as unreadable for why: raised for a person, the collection and its bill as
+// they were.
+func (s *solanaWorld) unwatched(t *testing.T, invoice billing.Invoice, id uuid.UUID, at time.Time, why string) {
+	t.Helper()
+	operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+	collection := func() (status string, settled *string) {
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT status, transaction_id FROM "+operations+" WHERE id = $1", id).Scan(&status, &settled))
+		return status, settled
+	}
+	status, settled := collection()
+	s.advance(t, at.Sub(s.clock.Now()))
+	eventually(t, func() bool {
+		s.advance(t, time.Minute)
+		return !s.watching(t, id)
+	}, 20*time.Second, 100*time.Millisecond, "the watch stops")
+	var reason string
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT body ->> 'reason' FROM "+pgx.Identifier{s.schema, "incident_items"}.Sanitize()+
+		" WHERE type = 'operation.unsettled' AND key = $1 AND cleared_at IS NULL", id.String()).Scan(&reason))
+	require.Equal(t, why, reason, "a person is told to read the chain")
+	after, afterSettled := collection()
+	require.Equal(t, status, after, "no evidence, no action: the collection is not closed by it")
+	require.Equal(t, settled, afterSettled)
+	current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, billing.InvoicePaid, current.Status)
 }
 
 // rescan makes the reference's watch forget how far it read, due now.

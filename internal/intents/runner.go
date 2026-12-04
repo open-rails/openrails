@@ -812,6 +812,11 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	if ManualPaymentMethodDelete(row) && !manualDeleteAllowed(ctx, id) {
 		return row, ErrManualPaymentMethodDeleteRequired
 	}
+	// Bound before the claim: a failure leaves nothing claimed.
+	ctx = merchant.WithID(ctx, billing.MerchantID(row.MerchantID))
+	if ctx, err = r.bindIntentAction(ctx, row); err != nil {
+		return row, err
+	}
 	in, ok, err := r.Store.ClaimUnknownByID(ctx, id, r.lease())
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
@@ -819,13 +824,8 @@ func (r *Runner) VerifyByID(ctx context.Context, id uuid.UUID) (gen.BillingProvi
 	if !ok {
 		return r.Store.Get(ctx, id)
 	}
-	ctx = merchant.WithID(ctx, billing.MerchantID(in.MerchantID))
 	ctx = pinIntentAddress(ctx, in)
 	ctx = history.WithAttribution(ctx, intentHistoryAttribution(in, "verification"))
-	ctx, err = r.bindIntentAction(ctx, in)
-	if err != nil {
-		return in, err
-	}
 	h := r.Registry.Lookup(in.IntentType)
 	out := Ambiguous("no verifier registered")
 	logger := r.Log.With("intent_id", in.ID)

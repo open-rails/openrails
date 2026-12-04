@@ -46,6 +46,8 @@ type LocalSubscription struct {
 	CustomerID                    uuid.UUID
 	PriceID                       *uuid.UUID
 	PriceCurrency                 string // PriceID's currency; denominates charges a rail reports without one
+	CycleHours                    int    // PriceID's fixed billing cycle in hours, when set
+	CycleMonths                   int    // PriceID's calendar billing cycle in months, when set
 	ProductID                     uuid.UUID
 	Status                        string
 	Rail                          string
@@ -235,6 +237,11 @@ func (l *PGLocalStateLoader) LoadCustomers(ctx context.Context, provider Provide
 			TierChangePending:   row.TierChangePending,
 
 			AcceptedScheduleSource: row.AcceptedScheduleSource,
+		}
+		if row.PriceBillingIntervalMonths != nil && *row.PriceBillingIntervalMonths > 0 {
+			s.CycleMonths = int(*row.PriceBillingIntervalMonths)
+		} else if row.PriceBillingIntervalHours != nil && *row.PriceBillingIntervalHours > 0 {
+			s.CycleHours = int(*row.PriceBillingIntervalHours)
 		}
 		if row.CancelType != nil {
 			s.CancelType = *row.CancelType

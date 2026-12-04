@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -738,7 +739,7 @@ func (c billingCycle) known() bool { return c.hours > 0 || c.months > 0 }
 // add moves t by n cycles.
 func (c billingCycle) add(t time.Time, n int) time.Time {
 	if c.months > 0 {
-		return t.AddDate(0, n*c.months, 0)
+		return calendarutil.AddMonths(t, n*c.months)
 	}
 	return t.Add(time.Duration(n*c.hours) * time.Hour)
 }

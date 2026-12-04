@@ -126,8 +126,10 @@ SET status = 'superseded',
     updated_at = now()
 WHERE provider_intents.merchant_id = $4::uuid AND id = ANY($5::uuid[])
   AND status IN ('pending', 'failed_retryable')
-  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| $6::text[])
   AND intent_type <> 'subscription_collection'
+  AND num_nonnulls(invoice_id, checkout_session_id) = 0
+  AND (intent_type <> 'solana_tier_change' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token
 `
 
@@ -137,11 +139,14 @@ type CancelProviderIntentsParams struct {
 	CancelReason string
 	MerchantID   uuid.UUID
 	Ids          []uuid.UUID
+	Fences       []string
 }
 
 // An operator's cancel of intents that are not executing and never reached
-// their provider: pending or failed_retryable, no submission fence, never a
-// collection.
+// their provider: pending or failed_retryable, past none of fences (the marks
+// a type writes before its provider call), never a collection: a renewal's,
+// or one bound to an invoice or checkout session. A Solana plan change's
+// transaction is in the wallet from its start: only one proven never to land.
 // canceled_* is the person's cancel, which a revive keeps.
 func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderIntentsParams) ([]BillingProviderIntent, error) {
 	rows, err := q.db.Query(ctx, cancelProviderIntents,
@@ -150,6 +155,7 @@ func (q *Queries) CancelProviderIntents(ctx context.Context, arg CancelProviderI
 		arg.CancelReason,
 		arg.MerchantID,
 		arg.Ids,
+		arg.Fences,
 	)
 	if err != nil {
 		return nil, err
@@ -3222,6 +3228,30 @@ type RecoverAbandonedProviderIntentByIDParams struct {
 // A lapsed claim's token retires with it: its executor writes nothing more.
 func (q *Queries) RecoverAbandonedProviderIntentByID(ctx context.Context, arg RecoverAbandonedProviderIntentByIDParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recoverAbandonedProviderIntentByID, arg.Now, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const releaseCanceledRefundReservations = `-- name: ReleaseCanceledRefundReservations :execrows
+UPDATE billing.payments r SET status = 'failed'
+FROM billing.provider_intents i
+WHERE i.merchant_id = $1::uuid AND i.id = ANY($2::uuid[]) AND i.status = 'superseded'
+  AND r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
+  AND r.id::text = i.payload->>'reservation_id'
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL
+`
+
+type ReleaseCanceledRefundReservationsParams struct {
+	MerchantID uuid.UUID
+	Ids        []uuid.UUID
+}
+
+// The pending reservations of the refunds a cancel superseded: never sent,
+// what they held is refundable again.
+func (q *Queries) ReleaseCanceledRefundReservations(ctx context.Context, arg ReleaseCanceledRefundReservationsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseCanceledRefundReservations, arg.MerchantID, arg.Ids)
 	if err != nil {
 		return 0, err
 	}

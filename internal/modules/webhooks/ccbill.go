@@ -30,7 +30,6 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -691,7 +690,6 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := db.NewWithPgxTx(s.Log, tx)
 		priceService := catalog.NewPriceService(txdb)
-		entitlementService := entitlements.NewEntitlementService(txdb, s.Clock)
 		subRepo := subscriptions.NewSubscriptionRepo(txdb, s.Clock)
 
 		subscription, err := subscriptions.NewSubscriptionRepo(txdb).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), originalSubscriptionID)
@@ -826,9 +824,8 @@ func (s *CCBillWebhookService) handleUpgradeSuccess(ctx context.Context) error {
 			return fmt.Errorf("record accepted CCBill upgrade schedule: %w", err)
 		}
 
-		if err := s.updateAccessForUpgrade(ctx, entitlementService, priceService, subscription, oldPriceID, newPrice.ID); err != nil {
-			s.Log.ErrorContext(ctx, "failed to update product access for subscription upgrade", logx.Err(err))
-			// Don't fail the webhook - access issues shouldn't block subscription updates
+		if err := s.updateAccessForUpgrade(ctx, txdb, priceService, subscription, oldPriceID, newPrice); err != nil {
+			return fmt.Errorf("move access to the upgraded product: %w", err)
 		}
 
 		{
@@ -875,54 +872,19 @@ func ccbillUpgradeBill(sub *models.Subscription, price *models.Price, event *CCB
 			AccessDurationHours: price.AccessDurationHours, ProviderAccessDefault: price.ProviderAccessDefault}}}
 }
 
-// updateAccessForUpgrade moves the subscription's access from the old product
-// to the new one: the old product's window closes now and the new product is
-// granted for the rest of the period. A price change within one product keeps
-// its window.
-func (s *CCBillWebhookService) updateAccessForUpgrade(
-	ctx context.Context,
-	entitlementService *entitlements.EntitlementService,
-	priceService *catalog.PriceService,
-	subscription *models.Subscription,
-	oldPriceID uuid.UUID,
-	newPriceID uuid.UUID,
-) error {
+// updateAccessForUpgrade moves the subscription's access to the upgraded
+// product as every in-place tier change does: its windows and grace close now
+// and the new product opens for the rest of the paid period. A price change
+// within one product keeps its window.
+func (s *CCBillWebhookService) updateAccessForUpgrade(ctx context.Context, d *db.DB, priceService *catalog.PriceService, subscription *models.Subscription, oldPriceID uuid.UUID, newPrice *models.Price) error {
 	oldPrice, err := priceService.GetByID(ctx, oldPriceID)
 	if err != nil {
 		return fmt.Errorf("failed to get old price: %w", err)
 	}
-	newPrice, err := priceService.GetByID(ctx, newPriceID)
-	if err != nil {
-		return fmt.Errorf("failed to get new price: %w", err)
-	}
 	if oldPrice.ProductID == newPrice.ProductID {
 		return nil
 	}
-	now := s.now()
-	st := models.AccessSourceSubscription
-	sid := subscription.ID.String()
-	if err := entitlementService.RevokeAccess(ctx, entitlements.RevokeAccessParams{
-		UserID: subscription.CustomerID.String(), ProductID: oldPrice.ProductID,
-		SourceType: &st, SourceID: &sid, Reason: models.AccessRevokeDowngrade,
-	}); err != nil {
-		return fmt.Errorf("revoke old product access: %w", err)
-	}
-	exists, err := entitlementService.AccessExistsBySource(ctx, st, sid, newPrice.ProductID)
-	if err != nil || exists {
-		return err
-	}
-	params := entitlements.PushAccessParams{
-		UserID: subscription.CustomerID.String(), CustomerID: subscription.CustomerID, ProductID: newPrice.ProductID,
-		NotBefore: &now, Indefinite: true, SourceType: st, SourceID: sid, Quantity: subscription.Quantity,
-	}
-	if subscription.CurrentPeriodEndsAt != nil && subscription.CurrentPeriodEndsAt.After(now) {
-		end := subscription.CurrentPeriodEndsAt.UTC()
-		params.Indefinite, params.EndsAt = false, &end
-	}
-	if _, err := entitlementService.PushAccess(ctx, params); err != nil {
-		return fmt.Errorf("grant new product access: %w", err)
-	}
-	return nil
+	return s.lifecycleIn(d).SwitchTierAccess(ctx, d, subscription, s.now())
 }
 
 func (s *CCBillWebhookService) handleUpgradeFailure(ctx context.Context) error {
