@@ -91,10 +91,11 @@ type Hold struct {
 type HoldKey struct{ Limit, Unit string }
 
 // ReadRequest asks where one customer stands: the holds of every live
-// stream but Except, and the level of each throttle at its capacity.
+// stream but those in Except, and the level of each throttle at its
+// capacity.
 type ReadRequest struct {
 	Merchant, Customer uuid.UUID
-	Except             uuid.UUID
+	Except             []uuid.UUID
 	Throttles          []Throttle
 	Capacities         []int64
 }

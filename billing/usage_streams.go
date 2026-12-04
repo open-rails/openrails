@@ -39,6 +39,7 @@ const (
 	MaxSyncBodyBytes  = 8 << 20
 	MaxSyncViews      = 1000
 	MaxSyncHolds      = 10_000
+	MaxSyncPeers      = 256
 )
 
 // MaxUsageMetadataBytes bounds a usage item's metadata, as compact JSON: a
@@ -65,6 +66,10 @@ type SyncUsageParams struct {
 	// first send stores without looking. A resend not marked so is settled
 	// anew: what it decides may differ from the copy the store counts.
 	Resend bool `json:"resend,omitempty"`
+	// Peers are the live streams of gates sharing this one's view (an app's
+	// replicas, GateDeps.Redis): its views leave out their holds as they
+	// leave out its own, which the shared view counts itself.
+	Peers []UsageStreamID `json:"peers,omitempty"`
 }
 
 // UsageHold is a gate's upper-bound claim on one customer's balance, declared
@@ -189,7 +194,8 @@ type UsageItemRefusal struct {
 // View is where one customer stands on every limit its requests in Currency
 // may claim, as of AsOf: balance, each declared limit it is granted in the
 // currency or a named unit, and the spend windows of the limit sets the sync
-// resolved. It reserves nothing.
+// resolved. It reserves nothing. AsOf is when its read began: it counts
+// everything committed before, the sync's own usage among it.
 type View struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`

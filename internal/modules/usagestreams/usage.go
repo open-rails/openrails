@@ -97,7 +97,7 @@ func (u *storeUsage) readHolds(ctx context.Context, keys []viewKey) {
 	}
 	reqs := make([]admissionstate.ReadRequest, len(customers))
 	for i, c := range customers {
-		reqs[i] = admissionstate.ReadRequest{Merchant: v.run.merchant, Customer: c, Except: v.run.stream.ID}
+		reqs[i] = admissionstate.ReadRequest{Merchant: v.run.merchant, Customer: c, Except: v.run.except()}
 	}
 	reads, err := u.admission.Read(ctx, v.run.now, reqs)
 	if err != nil {

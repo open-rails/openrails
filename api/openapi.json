@@ -29396,6 +29396,12 @@
           },
           "resend": {
             "type": "boolean"
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

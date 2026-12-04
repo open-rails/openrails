@@ -6,6 +6,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/gateview"
 	"github.com/open-rails/openrails/internal/modules/limits"
 )
 
@@ -59,8 +60,8 @@ type lineState struct {
 	key, unit, meter string
 	line             billing.ViewLimit
 	// asOf is when the sync that answered the line was sent, by the gate's
-	// clock.
-	asOf time.Time
+	// clock; answeredAt the view's own instant, by OpenRails'.
+	asOf, answeredAt time.Time
 	// cur is the line's window as answered (no bounds: one that never ends);
 	// next the window after it, once the gate decided in it, or a session the
 	// gate opened.
@@ -91,6 +92,8 @@ type take struct {
 	span        *span
 	cost        int64
 	limit, unit string
+	// key is the line's in the shared view, when it decided the take.
+	key string
 }
 
 func takeOf(l *lineState, s *span, cost int64) take {
@@ -217,6 +220,8 @@ type decision struct {
 	verdict verdict
 	refusal *billing.Refusal
 	takes   []take
+	// shared are the lines the shared view decides, after the view.
+	shared []sharedClaim
 }
 
 // decide takes a request's costs from every limit its set claims, or from
@@ -227,7 +232,11 @@ type decision struct {
 // intervals. Offline, a limit fits only within the gate's share of it, of a
 // view answered about when the outage began. A stale view decides one
 // request (probe) and holds the rest for a sync.
-func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, down outage) decision {
+//
+// With a shared view a take in a line's answered window is keyed there.
+// Claiming, the view takes it without deciding it and the shared view
+// decides; otherwise the shared view is told of it.
+func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, down outage, sh *sharedDecide) decision {
 	offline := down.on()
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -253,6 +262,17 @@ func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, do
 		c := costs[i]
 		awp := l.line.Overrun == catalog.OverrunAdmitWhilePositive
 		takes[i] = takeOf(l, s, c)
+		if sh != nil && s == l.cur {
+			takes[i].key = sharedKey(sh.sv, sh.customer, l, s)
+			if sh.claim {
+				claim := sharedClaim{Claim: gateview.Claim{Key: takes[i].key, Cost: c, WhilePositive: awp, Answer: sharedAnswer(l, s.remaining)}, line: l, span: s}
+				if l.key == catalog.BalanceLimit {
+					claim.Credit = set.CreditLine
+				}
+				out.shared = append(out.shared, claim)
+				continue
+			}
+		}
 		r := l.room(s, now, set.CreditLine)
 		if awp && r <= 0 || !awp && r < c {
 			if out.verdict != verdictRefuse {
@@ -286,6 +306,9 @@ func (v *custView) decide(set billing.LimitSet, costs []int64, now time.Time, do
 	out.takes = takes
 	for _, t := range out.takes {
 		t.span.open = satAdd(t.span.open, t.cost)
+		if !sh.claiming() {
+			sh.sv.Move(t.key, t.cost)
+		}
 	}
 	return out
 }
@@ -360,7 +383,7 @@ func (v *custView) apply(view billing.View, sent time.Time) {
 			// A session the gate opened that no settlement has opened yet.
 			l.next.remaining = nl.Remaining
 		}
-		l.cur, l.line, l.asOf = cur, nl, sent
+		l.cur, l.line, l.asOf, l.answeredAt = cur, nl, sent, view.AsOf
 		for _, s := range []*span{cur, l.next} {
 			if s != nil {
 				s.base, s.avail = s.held(), l.room(s, sent, 0)
