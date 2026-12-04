@@ -91,7 +91,7 @@ func (s *MoneyService) viewPendingUsage(ctx context.Context, q *gen.Queries, mer
 	if vp == nil || len(customers) == 0 {
 		return s.pendingUsage(ctx, q, merchantID, currency, customers)
 	}
-	now := time.Now()
+	now := time.Now() //openrails:clock ages the replica's in-memory copy (freshness, last use) by wall time; the read takes the engine clock
 	usages := make(map[uuid.UUID]*customerUsage, len(customers))
 	var cold []uuid.UUID
 	vp.mu.Lock()
@@ -275,7 +275,7 @@ func (vp *viewPending) run() {
 	for {
 		time.Sleep(viewPendingRefresh)
 		due := map[pendingKey][]uuid.UUID{}
-		now := time.Now()
+		now := time.Now() //openrails:clock paces the in-memory copy's background reads and idle eviction by wall time
 		vp.mu.Lock()
 		for k, e := range vp.accounts {
 			g := pendingKey{merchant: k.merchant, currency: k.currency}
@@ -313,7 +313,7 @@ func (vp *viewPending) refresh(merchantID uuid.UUID, currency string, customers 
 	ctx, cancel := context.WithTimeout(merchant.WithID(context.Background(), billing.MerchantID(merchantID)), viewPendingBudget)
 	defer cancel()
 	s := vp.root
-	readAt := time.Now()
+	readAt := time.Now() //openrails:clock stamps when the in-memory copy's background read began, for its wall-time freshness
 	vp.mu.Lock()
 	seq := vp.startReading(merchantID, currency, customers)
 	vp.mu.Unlock()
