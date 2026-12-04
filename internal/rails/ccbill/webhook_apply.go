@@ -35,6 +35,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
+	"github.com/open-rails/openrails/internal/subscriptionlog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -991,8 +992,10 @@ func (s *CCBillWebhookService) handleUserReactivation(ctx context.Context) error
 			return fmt.Errorf("load subscription for reactivation: %w", err)
 		}
 		if sub.Status != models.StatusCanceled {
+			// Its cancel may still be on its way (CCBill retries a failed
+			// post): the reactivation is kept so that cancel is told stale.
 			s.Log.InfoContext(ctx, "CCBill UserReactivation on a live subscription; access follows payments", "subscription_id", sub.ID, "status", sub.Status)
-			return nil
+			return subscriptionlog.Reactivated(ctx, d.Gen(ctx), sub.MerchantID, sub.ID, s.now(), subscriptionlog.By(ctx, ccbillReactivated))
 		}
 		changed, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.Resume{At: s.now()}, ccbillNotice{})
 		if errors.Is(err, lifecycle.ErrIllegal) {
@@ -1738,8 +1741,8 @@ func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB
 // rebill was due. Any other is of unknown reason, never voluntary: CCBill
 // documents no member reason, so none is read as one. CCBill already stopped
 // billing, so no remote cancel is queued. A cancel CCBill dates before a
-// resume or a charge OpenRails already holds is stale (CCBill retried it
-// late): it is answered and changes nothing.
+// reactivation or a charge OpenRails already holds is stale (CCBill retried
+// it late): it is answered and changes nothing.
 func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	var data webhooks.CCBillCancellationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
@@ -1796,9 +1799,13 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	})
 }
 
+// ccbillReactivated is the change-log decision of a CCBill UserReactivation
+// that found its membership live; one that found it canceled is its resume.
+const ccbillReactivated = "ccbill_reactivation"
+
 // ccbillLiveAfter names what OpenRails holds that shows sub live after a
-// cancel CCBill dates at: a charge CCBill dates after it, or a resume (a
-// UserReactivation of the canceled row) recorded after it. "" when neither.
+// cancel CCBill dates at: a charge CCBill dates after it, or a reactivation
+// or resume recorded after it. "" when neither.
 func (s *CCBillWebhookService) ccbillLiveAfter(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (string, error) {
 	q := d.Gen(ctx)
 	charge, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{MerchantID: sub.MerchantID, SubscriptionID: &sub.ID})
@@ -1808,12 +1815,12 @@ func (s *CCBillWebhookService) ccbillLiveAfter(ctx context.Context, d *db.DB, su
 	case err != nil && !db.IsNotFound(err):
 		return "", fmt.Errorf("read latest CCBill charge of %s: %w", sub.ID, err)
 	}
-	resumed, err := q.SubscriptionDecidedAfter(ctx, gen.SubscriptionDecidedAfterParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Decisions: []string{lifecycle.Name(lifecycle.Resume{})}, After: at})
+	reactivated, err := q.SubscriptionDecidedAfter(ctx, gen.SubscriptionDecidedAfterParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Decisions: []string{ccbillReactivated, lifecycle.Name(lifecycle.Resume{})}, After: at})
 	if err != nil {
-		return "", fmt.Errorf("read resume of %s: %w", sub.ID, err)
+		return "", fmt.Errorf("read reactivation of %s: %w", sub.ID, err)
 	}
-	if resumed {
-		return "resume", nil
+	if reactivated {
+		return "reactivation", nil
 	}
 	return "", nil
 }

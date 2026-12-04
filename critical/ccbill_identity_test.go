@@ -710,12 +710,13 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, billing.IncidentResolved, closed.State, "the rebill resolves the reactivation's incident")
 	})
 
-	t.Run("OR-J38-S163/a-ccbill-cancellation-older-than-a-rebill-or-resume-it-arrives-after-cancels-nothing", func(t *testing.T) {
+	t.Run("OR-J38-S163/a-ccbill-cancellation-older-than-a-reactivation-or-rebill-it-arrives-after-cancels-nothing", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		price := ccbillMemberPrice(t, a.alpha)
-		carol, dave := customerOf(a.bob), customerOf(authtest.NewUser(t, a.auth))
+		bob, carol, dave := customerOf(a.bob), customerOf(authtest.NewUser(t, a.auth)), customerOf(authtest.NewUser(t, a.auth))
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		land := importLegacyCCBill(t, a, now)
+		land(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", now.Add(5*24*time.Hour)))
 		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", now.Add(-25*time.Hour)))
 		land(legacyCCBillMember(dave, price, "556677889900112233", "0812233445566778805", now.Add(5*24*time.Hour)))
 		cancel := func(sub string, at time.Time) {
@@ -732,9 +733,16 @@ func TestCCBillIdentity(t *testing.T) {
 			require.Zero(t, recoveryCount(t, a.world, "provider_intents", "subscription_id = $2", sub.ID.UUID()), "nothing is canceled at CCBill")
 		}
 
+		// Bob cancels an hour ago and that post fails; his reactivation
+		// finds his membership live, and CCBill retries his cancel after it.
+		status, body := ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0912233445566778802"})
+		require.Equal(t, http.StatusOK, status, body)
+		cancel("0223344556677889900", now.Add(-time.Hour))
+		kept(bob, "a cancel older than the reactivation it arrives after cancels nothing")
+
 		// Carol cancels two hours ago and that post fails; CCBill rebills
 		// her an hour ago, and retries her cancel after the rebill.
-		status, body := ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0912233445566778803",
+		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0912233445566778803",
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Add(-time.Hour).Format(time.DateTime), "nextRenewalDate": now.Add(720 * time.Hour).Format(time.DateOnly),
 			"cardType": "VISA", "last4": "1111"})
 		require.Equal(t, http.StatusOK, status, body)
@@ -750,12 +758,18 @@ func TestCCBillIdentity(t *testing.T) {
 		cancel("0556677889900112233", now.Add(-90*time.Minute))
 		kept(dave, "a cancel older than the resume it arrives after cancels nothing")
 
-		// A cancel dated after the resume is the member's newer word.
+		// A cancel dated after the reactivation or resume is the member's
+		// newer word.
 		a.clock.advanceTo(a.clock.Now().Add(time.Minute))
-		cancel("0556677889900112233", a.clock.Now().UTC().Truncate(time.Second))
-		ended := onlySubscription(t, a.alpha, dave)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "a newer cancel still cancels")
-		require.Equal(t, "user", string(*ended.CancelType))
+		for _, member := range []struct {
+			customer billing.CustomerID
+			sub      string
+		}{{bob, "0223344556677889900"}, {dave, "0556677889900112233"}} {
+			cancel(member.sub, a.clock.Now().UTC().Truncate(time.Second))
+			ended := onlySubscription(t, a.alpha, member.customer)
+			require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "a newer cancel still cancels")
+			require.Equal(t, "user", string(*ended.CancelType))
+		}
 	})
 
 	t.Run("OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books", func(t *testing.T) {
