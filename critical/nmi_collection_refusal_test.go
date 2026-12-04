@@ -20,9 +20,11 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -72,7 +74,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 				// run once the fleet's start-up pass ends, and the invoice is
 				// open again once none of their collections is running.
 				operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					passes, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.billing_pass").States(rivertype.JobStateCompleted, rivertype.JobStateDiscarded).First(1))
 					if err != nil || len(passes.Jobs) == 0 {
 						return false
@@ -99,7 +101,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 					_, err := a.pool.Exec(t.Context(), "DROP TRIGGER refuse_collection_finish ON "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize())
 					require.NoError(t, err)
 					a.clock.Advance(time.Hour)
-					require.Eventually(t, func() bool {
+					eventually(t, func() bool {
 						wakeJobs(t, fleet, "openrails.provider_operation")
 						err := a.pool.QueryRow(t.Context(), "SELECT status,result_evidence FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND intent_type=$2 ORDER BY created_at,id LIMIT 1", a.alpha.MerchantID().UUID(), intents.TypeInvoiceCollection).Scan(&state, &evidence)
 						return err == nil && state == intents.StatusFailedTerminal
@@ -116,7 +118,7 @@ func TestNMICollectionRefusal(t *testing.T) {
 				require.EqualValues(t, 30_000_000, invoice.Usage.AmountDue)
 				restore()
 				runUsageDue(t, fleet)
-				require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
+				eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 				runUsageDue(t, fleet)
 				p.money(t, 1, 3000)
 			})
@@ -135,7 +137,7 @@ func subscriptionCollections(t *testing.T, a *authorityWorld, id billing.Subscri
 // executeEngineRenewal admits and executes the due obligation through its normal runner.
 func executeEngineRenewal(t *testing.T, a *authorityWorld, sub *billing.Subscription) gen.BillingProviderIntent {
 	t.Helper()
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	rt := embedded.Graph(a.engine).Runtime
 	var row gen.BillingProviderIntent
 	require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -179,9 +181,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				if code != 461 {
 					require.NotNil(t, current.Dunning.NextRetryAt)
 				}
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-				require.NoError(t, err)
-				require.Empty(t, findings.Items)
+				require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""))
 				require.Equal(t, 1, calls)
 				p.money(t, 1, 1000)
 			})
@@ -204,36 +204,36 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Equal(t, code, refusal.ResponseCode)
 				current := subscriptionState(t, a, sub.ID, "active")
 				require.Nil(t, current.Dunning)
-				require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+				sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
 				p.money(t, 1, 1000)
 
-				// Include the refusal in the health pass's half-open window.
+				// Include the refusal in the rules' half-open window.
 				a.clock.Advance(time.Second)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
-				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
-				severity, evidenceKey := "high", "renewal_refusal_codes"
+				runRegistered(t, fleet, "openrails.signal_rules", 1)
+				rule, severity := "renewals_refused:", "high"
 				if code == 410 || code == 411 {
-					severity, evidenceKey = "critical", "credential_codes"
+					rule, severity = "credentials_refused:", "critical"
 				}
-				require.Equal(t, severity, findings.Items[0].Severity)
-				require.Equal(t, []any{fmt.Sprint(code)}, findings.Items[0].Evidence["local"].(map[string]any)[evidenceKey])
-				require.EqualValues(t, 26*60, findings.Items[0].Evidence["local"].(map[string]any)["window_minutes"])
+				failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "", "")
+				require.Len(t, failing, 1, "one rule holds for the refusal")
+				require.True(t, strings.HasPrefix(failing[0].Subject, rule), failing[0].Subject)
+				require.Equal(t, severity, failing[0].Severity)
+				require.EqualValues(t, 1, failing[0].Evidence["count"])
+				require.Equal(t, map[string]any{fmt.Sprint(code): float64(1)}, failing[0].Evidence["codes"], "the code says what to fix")
+				require.EqualValues(t, 26*60, failing[0].Evidence["window_minutes"])
 				a.clock.Advance(25 * time.Hour)
-				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1, "the refusal stays open through the longest wait between sends")
-				require.Equal(t, severity, findings.Items[0].Severity)
-				require.Equal(t, []any{fmt.Sprint(code)}, findings.Items[0].Evidence["local"].(map[string]any)[evidenceKey])
-				require.Contains(t, *findings.Items[0].RecommendedAction, "in the last 26 hours")
+				runRegistered(t, fleet, "openrails.signal_rules", 1)
+				failing = incidentsOf(t, a.alpha, incidents.PaymentsFailing, rule, "")
+				require.Len(t, failing, 1, "the refusal stays open through the longest wait between sends")
+				require.Equal(t, severity, failing[0].Severity)
+				require.Contains(t, *failing[0].Action, "in the last 26 hours")
+				require.Contains(t, *failing[0].Action, fmt.Sprint(code)+" ")
 				require.NoError(t, fleet.StopAndCancel(t.Context()))
 
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
@@ -263,7 +263,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Equal(t, 1, next.Attempt)
 				require.Equal(t, accepted.OrderReference, next.OrderReference)
 				current = subscriptionState(t, a, sub.ID, "active")
-				require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
+				sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
 				require.True(t, current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt))
 				require.Nil(t, current.Dunning)
 				p.money(t, 2, 2000)
@@ -286,7 +286,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=410&responsetext=Invalid+merchant+configuration"))}, nil
 			})
 			require.NotNil(t, current.Dunning.NextRetryAt)
-			advanceTo(a.world, *current.Dunning.NextRetryAt)
+			a.clock.advanceTo(*current.Dunning.NextRetryAt)
 			rt := embedded.Graph(a.engine).Runtime
 			require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 				var err error
@@ -327,7 +327,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			p.core.Intercept(nmiSaleRequest, func(r *http.Request, serve func() *http.Response) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("response=3&response_code=440&responsetext=Invalid+transaction+information"))}, nil
 			})
-			payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "customer-retry-440")
+			payMyRenewal(t, a, invoice, chargedCard(t, a, sub), "customer-retry-440")
 			attempts, err := invoke[*billing.ListPage[billing.PaymentAttempt]](t.Context(), a.alpha, "ListPaymentAttempts", billing.PaymentAttemptListParams{SubscriptionID: sub.ID, Kind: []string{"customer_retry"}})
 			require.NoError(t, err)
 			require.Len(t, attempts.Items, 1)
@@ -342,12 +342,12 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			fleet.PeriodicJobs().Clear()
 			require.NoError(t, a.engine.Start(t.Context()))
 			require.NoError(t, fleet.Start(t.Context()))
-			runRegistered(t, fleet, "openrails.merchant_health", 1)
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.payments.system_errors"})
-			require.NoError(t, err)
-			require.Len(t, findings.Items, 1)
-			require.Equal(t, "high", findings.Items[0].Severity)
-			require.Equal(t, []any{"440"}, findings.Items[0].Evidence["local"].(map[string]any)["renewal_refusal_codes"])
+			runRegistered(t, fleet, "openrails.signal_rules", 1)
+			failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "renewals_refused:", "")
+			require.Len(t, failing, 1)
+			require.Equal(t, "high", failing[0].Severity)
+			require.EqualValues(t, 1, failing[0].Evidence["count"])
+			require.Equal(t, map[string]any{"440": float64(1)}, failing[0].Evidence["codes"])
 		})
 		t.Run("lost-answer-440", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
@@ -400,7 +400,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "the next pass waits for the backoff")
 			a.clock.Advance(time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.Status == "active" && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt) && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 			}, 20*time.Second, 20*time.Millisecond)
@@ -444,7 +444,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			payload, err := subscriptions.DecodeSubscriptionCollectionPayload(row)
 			require.NoError(t, err)
 			require.Equal(t, 1, payload.Attempt)
-			require.Equal(t, *sub.CurrentPeriodEndsAt, payload.PreviousPeriodEnd)
+			sameInstant(t, *sub.CurrentPeriodEndsAt, payload.PreviousPeriodEnd)
 			a.clock.Advance(intents.LostSubmissionSettle)
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
@@ -462,7 +462,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Equal(t, intents.StatusFailedTerminal, row.Status)
 			require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 			require.Equal(t, "not_executed", intents.EvidenceString(row, "not_executed_code"))
-			advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(25*time.Hour+time.Second))
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25*time.Hour + time.Second))
 			require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "proven nonexecution restores the held-renewal allowance")
 			current := subscriptionState(t, a, sub.ID, "active")
 			require.Nil(t, current.Dunning)
@@ -491,25 +491,25 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		advanceTo(a.world, due.Add(time.Hour))
+		a.clock.advanceTo(due.Add(time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		require.Equal(t, 1, subscriptionCollections(t, a, sub.ID), "the next pass sends nothing")
 		require.EqualValues(t, 1, sends.Load())
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "access holds through the allowance")
 
 		// After its backoff the renewal is sent again, and refused again.
-		advanceTo(a.world, due.Add(intents.MerchantRefusalBackoff.Base+time.Second))
+		a.clock.advanceTo(due.Add(intents.MerchantRefusalBackoff.Base + time.Second))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var settled int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status=$2", sub.ID.UUID(), intents.StatusFailedTerminal).Scan(&settled))
 			return settled == 2
 		}, 20*time.Second, 20*time.Millisecond)
 		require.EqualValues(t, 2, sends.Load())
 
-		advanceTo(a.world, due.Add(allowance-time.Minute))
+		a.clock.advanceTo(due.Add(allowance - time.Minute))
 		require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
-		advanceTo(a.world, due.Add(allowance+time.Second))
+		a.clock.advanceTo(due.Add(allowance + time.Second))
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "suspend ends a held renewal's access at its allowance")
 		current := subscriptionState(t, a, sub.ID, "active")
 		require.Nil(t, current.Dunning)
@@ -605,10 +605,9 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			row, err = rt.IntentRunner().VerifyByID(ctx, row.ID)
 			return err
 		}))
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Contains(t, *findings.Items[0].RecommendedAction, "openrails intents resolve --intent "+row.ID.String())
+		unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, "")
+		require.Len(t, unsettled, 1)
+		require.Contains(t, *unsettled[0].Action, "openrails intents resolve --intent "+row.ID.String())
 		candidate, found, err := intents.LoadCollectionCandidate(row)
 		require.NoError(t, err)
 		require.True(t, found)
@@ -647,10 +646,8 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
-		findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved", Status: "fixed"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
+		require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, billing.IncidentResolved), 1)
 		require.Contains(t, string(row.ResultEvidence), `"operator_resolution"`)
 		p.money(t, 2, 2000)
 	})
@@ -721,7 +718,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 				}, 20*time.Second, 20*time.Millisecond)
@@ -813,7 +810,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		}))
 		require.Len(t, p.effects(t), 1)
 	})
-	t.Run("OR-J14-S17/a-vanished-vault-raises-one-finding-and-keeps-retrying", func(t *testing.T) {
+	t.Run("OR-J14-S17/a-vanished-vault-raises-one-incident-and-keeps-retrying", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		methods, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", sub.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
@@ -828,7 +825,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		rt := embedded.Graph(a.engine).Runtime
 		methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
-		var findingID billing.FindingID
+		var incidentID billing.IncidentID
 		for run := 0; run < 3; run++ {
 			if run > 0 {
 				a.clock.Advance(intents.ParkRetryInterval + time.Second)
@@ -843,20 +840,20 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID()).Scan(&cardStatus))
 			require.Equal(t, "active", cardStatus)
 			subscriptionState(t, a, sub.ID, "active")
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.vault_missing"})
-			require.NoError(t, err)
-			require.Len(t, findings.Items, 1)
-			finding := findings.Items[0]
+			missing := incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, "")
+			require.Len(t, missing, 1)
+			incident := missing[0]
 			if run == 0 {
-				findingID = finding.ID
+				incidentID = incident.ID
 			}
-			require.Equal(t, findingID, finding.ID)
-			require.Equal(t, billing.FindingStatus("requires_review"), finding.Status)
-			require.Equal(t, "high", finding.Severity)
-			require.Equal(t, row.ID.String(), finding.SubjectKey)
-			require.NotNil(t, finding.PSPID, "the finding groups under the PSP whose key reads the card missing")
-			require.Equal(t, sub.PSPID, *finding.PSPID)
-			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, finding.Evidence, "the finding carries ids only")
+			require.Equal(t, incidentID, incident.ID)
+			require.Equal(t, billing.IncidentOpen, incident.State)
+			require.True(t, incident.NeedsPerson)
+			require.Equal(t, "high", incident.Severity)
+			require.Equal(t, row.ID.String(), incident.ItemKey)
+			require.NotNil(t, incident.PSPID, "the incident groups under the PSP whose key reads the card missing")
+			require.Equal(t, sub.PSPID, *incident.PSPID)
+			require.Equal(t, map[string]any{"operation_id": row.ID.String(), "subscription_id": sub.ID.UUID().String(), "payment_method_id": method.ID.UUID().String(), "psp_id": sub.PSPID.UUID().String()}, incident.Evidence, "the incident carries ids only")
 		}
 		p.core.ClearIntercepts()
 		a.clock.Advance(intents.ParkRetryInterval + time.Second)
@@ -865,15 +862,12 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			return err
 		}))
 		require.Equal(t, intents.StatusSucceeded, row.Status)
-		open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.vault_missing"})
-		require.NoError(t, err)
-		require.Empty(t, open.Items)
-		fixed, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.renewal.vault_missing", Status: "fixed"})
-		require.NoError(t, err)
-		require.Len(t, fixed.Items, 1)
-		require.Equal(t, findingID, fixed.Items[0].ID)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, ""))
+		resolved := incidentsOf(t, a.alpha, incidents.CardMissing, money.RenewalVaultMissing, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.Equal(t, incidentID, resolved[0].ID)
 	})
-	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-finding", func(t *testing.T) {
+	t.Run("OR-J14-S18/an-unconfirmed-vault-read-raises-no-incident", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			status int
@@ -898,9 +892,9 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				methodTable := pgx.Identifier{a.schema, "payment_methods"}.Sanitize()
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methodTable+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), methods.Items[0].ID.UUID()).Scan(&cardStatus))
 				require.Equal(t, "active", cardStatus)
-				var findings int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+" WHERE merchant_id=$1 AND finding_type='life.renewal.vault_missing'", a.alpha.MerchantID().UUID()).Scan(&findings))
-				require.Zero(t, findings)
+				var raised int
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "incidents"}.Sanitize()+" WHERE merchant_id=$1 AND type=$2 AND subject=$3", a.alpha.MerchantID().UUID(), incidents.CardMissing, money.RenewalVaultMissing).Scan(&raised))
+				require.Zero(t, raised)
 			})
 		}
 	})
@@ -955,7 +949,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 		p.core.SetDecline("4242", "")
 		p.core.LoseSales(1)
-		advanceTo(a.world, *current.Dunning.NextRetryAt)
+		a.clock.advanceTo(*current.Dunning.NextRetryAt)
 		rt := embedded.Graph(a.engine).Runtime
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 		require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
@@ -998,7 +992,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 		p.money(t, 1, 1000)
 	})
-	t.Run("OR-J04-S95/an-unresolved-renewal-finding-survives-a-grace-write-failure", func(t *testing.T) {
+	t.Run("OR-J04-S95/an-unresolved-renewal-incident-survives-a-grace-write-failure", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t, suspendHeld)
 		p.core.LoseSales(1)
 		row := executeEngineRenewal(t, a, sub)
@@ -1016,10 +1010,9 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 		require.Empty(t, intents.EvidenceString(row, "unresolved_renewal_grace_at"))
 		require.NotNil(t, row.LastFailureReason)
 		require.Contains(t, *row.LastFailureReason, "critical grace write fault")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, row.ID.String(), findings.Items[0].SubjectKey)
+		unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, "")
+		require.Len(t, unsettled, 1)
+		require.Equal(t, row.ID.String(), unsettled[0].ItemKey)
 		p.money(t, 1, 1000)
 	})
 	t.Run("OR-J04-S93/a-successful-renewal-keeps-its-access-write-count", func(t *testing.T) {
@@ -1094,7 +1087,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 					}))
 					require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 					require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "an unanswered sent charge restores access")
-					advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(18*time.Hour))
+					a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(18 * time.Hour))
 					require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "a sent charge outlasts the suspend allowance")
 					counts := func() int {
 						var n int
@@ -1123,7 +1116,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 					} else {
 						require.Equal(t, intents.StatusSucceeded, row.Status)
 						current := subscriptionState(t, a, sub.ID, "active")
-						require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
+						sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodStartsAt)
 					}
 					require.Equal(t, !suspendDunning, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"), "the answer applies payment or dunning access rules")
 				})
@@ -1158,7 +1151,7 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 				}))
 				require.Equal(t, intents.StatusFailedTerminal, row.Status)
 				require.Equal(t, !late, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
-				advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(19*time.Hour))
+				a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(19 * time.Hour))
 				require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				subscriptionState(t, a, sub.ID, "active")
 			})
@@ -1170,13 +1163,13 @@ func TestSubmittedRenewalGrace(t *testing.T) {
 				a, p, sub := nmiEngineMembership(t, suspendHeld)
 				if held {
 					setControl(t, a.world, "rebills_held", true, a.alpha.MerchantID())
-					advanceTo(a.world, *sub.CurrentPeriodEndsAt)
+					a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 				} else {
 					p.core.QueryUnavailable(true)
 					row := executeEngineRenewal(t, a, sub)
 					require.Empty(t, intents.EvidenceString(row, "submitted_at"))
 				}
-				advanceTo(a.world, sub.CurrentPeriodEndsAt.Add(16*time.Hour+47*time.Minute))
+				a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(16*time.Hour + 47*time.Minute))
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
 				a.clock.Advance(2 * time.Minute)
 				require.False(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))

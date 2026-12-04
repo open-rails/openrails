@@ -459,7 +459,7 @@ func MigrationMoves(ctx context.Context, d *db.DB, subs []*models.Subscription) 
 		if target == nil {
 			return nil, fmt.Errorf("price migration %s: target price is gone", m.ID)
 		}
-		class, blocked := moveOf(prices[sub.PriceID], target, sub.Rail, sub.CollectionPolicy, strings.TrimSpace(sub.RailSubscriptionID) != "", row.PushStatus)
+		class, blocked := moveOf(prices[sub.PriceID].ForPSP(sub.PspID), target.ForPSP(sub.PspID), sub.Rail, sub.CollectionPolicy, strings.TrimSpace(sub.RailSubscriptionID) != "", row.PushStatus)
 		out[sub.ID] = &Move{Migration: m, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, Target: target, EffectiveAt: moveInstant(m),
 			Pushed: class == movePush && row.PushStatus == "succeeded", Blocked: blocked}
 	}
@@ -607,8 +607,9 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		if err != nil {
 			return err
 		}
+		now := s.now()
 		params := gen.CreatePriceMigrationParams{MerchantID: mid.UUID(), ToPriceID: plan.target.ID, UnitMrr: unit, EffectiveAt: plan.effectiveAt,
-			NoticeEndsAt: plan.noticeEnds(s.now(), days), AcknowledgedShortNotice: plan.acknowledge}
+			NoticeEndsAt: plan.noticeEnds(now, days), AcknowledgedShortNotice: plan.acknowledge, Now: now}
 		if plan.fromPrice != nil {
 			params.FromPriceID = &plan.fromPrice.ID
 		} else {
@@ -622,7 +623,7 @@ func (s *PriceMigrationService) Create(ctx context.Context, p billing.CreatePric
 		// No push or renewal ever reaches a CCBill or Solana subscriber: its
 		// outcome is known now.
 		by := history.FromContext(ctx)
-		if _, err := q.RecordRailBlockedMigrationMoves(ctx, gen.RecordRailBlockedMigrationMovesParams{MerchantID: mid.UUID(), ID: row.ID, OccurredAt: s.now(),
+		if _, err := q.RecordRailBlockedMigrationMoves(ctx, gen.RecordRailBlockedMigrationMovesParams{MerchantID: mid.UUID(), ID: row.ID, OccurredAt: now,
 			Origin: optional(by.Origin), Actor: optional(by.Actor), Executor: optional(by.Executor)}); err != nil {
 			return fmt.Errorf("price migration: record its rail-blocked moves: %w", err)
 		}

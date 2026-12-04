@@ -10,6 +10,7 @@ import (
 	"time"
 
 	safecast "github.com/ccoveille/go-safecast/v2"
+	"github.com/gagliardetto/solana-go/rpc"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -20,9 +21,9 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -69,6 +70,7 @@ const (
 	crankDunned                           // recoverable decline → FailMembership + rescheduled
 	crankGhostExpired                     // ghost plan: never pulled
 	crankNotDue                           // not yet: the chain's clock is short of the period end, or a plan change is pending
+	crankRetry                            // reverted for an operational reason: pull again, never dun
 )
 
 // crankOutcome is crankOne's classified result. signature is set on success
@@ -92,6 +94,17 @@ type crankOutcome struct {
 // retryNoted is the reason each pull last warned it retries for.
 var retryNoted logx.States
 
+// retryLevelFor logs a pull's retry once per reason: a warning when it
+// changes, debug while it repeats.
+func retryLevelFor(key uuid.UUID) func(string) slog.Level {
+	return func(why string) slog.Level {
+		if retryNoted.Changed(key, why) {
+			return slog.LevelWarn
+		}
+		return slog.LevelDebug
+	}
+}
+
 func (h *Handler) crankOne(ctx context.Context, row *models.SolanaSubscription, plan resolvedPlan, memoLocalID uuid.UUID, presubmit func(signature string, terminal solanaint.ChainTerminal) error) (out crankOutcome, err error) {
 	merchantID := billing.MerchantID(row.MerchantID)
 	// A pull retried for one reason warns once; a resolved one forgets it.
@@ -99,12 +112,7 @@ func (h *Handler) crankOne(ctx context.Context, row *models.SolanaSubscription, 
 	if retryKey == uuid.Nil {
 		retryKey = row.SubscriptionID
 	}
-	retryLevel := func(why string) slog.Level {
-		if retryNoted.Changed(retryKey, why) {
-			return slog.LevelWarn
-		}
-		return slog.LevelDebug
-	}
+	retryLevel := retryLevelFor(retryKey)
 	defer func() {
 		if err == nil && out.kind != crankNotDue {
 			retryNoted.Clear(retryKey)
@@ -143,159 +151,176 @@ func (h *Handler) crankOne(ctx context.Context, row *models.SolanaSubscription, 
 		// delegate revoked (terminal); token InsufficientFunds (Custom:1) =
 		// recoverable; RPC/gas = operational.
 		cf := recurring.ClassifyCrankError(crankErr)
-		var chainAt *time.Time
-		if cf.Category != recurring.Operational {
-			failed, verdict := checkSolanaSignature(ctx, h.Chain, submitted)
-			if verdict != sigVerdictNotLanded {
-				return crankOutcome{}, fmt.Errorf("refused pull has no qualified nonexecution receipt: %w", crankErr)
-			}
-			raw, err := json.Marshal(failed.Meta.Err)
-			if err != nil {
-				return crankOutcome{}, fmt.Errorf("decode qualified pull failure: %w", err)
-			}
-			crankErr = fmt.Errorf("on-chain pull reverted: %s", raw)
-			cf = recurring.ClassifyCrankError(crankErr)
-			if failed.BlockTime != nil {
-				at := failed.BlockTime.Time().UTC()
-				chainAt = &at
-			}
-		}
-		llog := h.Log.With(logx.Err(crankErr), "subscription_pda", row.SubscriptionPDA, "decline_code", string(cf.Code), "onchain_code", cf.OnChainCode)
-		switch cf.Category {
-		case recurring.Operational:
+		if cf.Category == recurring.Operational {
 			// RPC/network, the cranker wallet out of SOL gas, or a dropped
 			// transaction: retry next run, NEVER dun — a shared outage would
 			// wrongly past-due a merchant's whole book. Leave next_pull_at
 			// unchanged so it stays due.
-			llog.Log(ctx, retryLevel("operational"), "Solana cranker: operational pull failure; retry next run (no dunning)")
+			h.Log.With(logx.Err(crankErr), "subscription_pda", row.SubscriptionPDA, "decline_code", string(cf.Code), "onchain_code", cf.OnChainCode).
+				Log(ctx, retryLevel("operational"), "Solana cranker: operational pull failure; retry next run (no dunning)")
 			return crankOutcome{}, crankErr
-		case recurring.AlreadyPaid:
-			if chainAt != nil && chainAt.Before(row.NextPullAt) {
-				// The chain's clock had not reached the period end: the paid
-				// period is the one recorded. Pull again once it has.
-				lag := row.NextPullAt.Sub(*chainAt)
-				llog.Log(ctx, retryLevel("before period end"), "Solana cranker: pull reached the chain before its period end; retrying", "chain_lag", lag.String())
-				return crankOutcome{kind: crankNotDue, reason: fmt.Sprintf("the chain's clock was %s short of the period end", lag),
-					retryAt: h.now().Add(lag + solanasubs.PullMargin)}, nil
-			}
-			// A refused duplicate pull proves no money moved in this attempt.
-			// It proves neither who paid the other transaction nor its accepted
-			// agreement. Preserve uncertainty, expose it, and never invent cash
-			// or move the paid period from the current catalog/clock.
-			reason := "period already paid on-chain without a qualified accepted receipt; review the original episode"
-			llog.WarnContext(ctx, reason)
-			sub, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, row.SubscriptionID)
-			if err != nil {
-				return crankOutcome{}, err
-			}
-			if err := h.Lifecycle.ApplyLocalUnknown(ctx, h.DB, sub); err != nil {
-				return crankOutcome{}, err
-			}
-			if err := alerting.RecordLedgerRepair(ctx, h.DB, h.now(), alerting.LedgerRepair{Provider: string(models.RailSolana),
-				Operation: "solana_pull_receipt_required", IdempotencyKey: memoLocalID.String(), SubscriptionID: &row.SubscriptionID,
-				Err: errors.New(reason), Metadata: map[string]any{"subscription_pda": row.SubscriptionPDA, "episode_at": row.NextPullAt}}); err != nil {
-				return crankOutcome{}, err
-			}
-			return crankOutcome{kind: crankUnqualifiedPaid, reason: reason, evidence: map[string]any{"needs_qualification": true, "not_executed": true, "decline_code": string(cf.Code)}}, nil
-
-		case recurring.Terminal:
-			// The subscriber canceled in their wallet (cancel_subscription, or
-			// the token delegate revoked): the paid period has ended, so cancel
-			// and stop, never dun.
-			// A plan change cancels the old subscription on chain too. While
-			// one awaits its chain outcome this refusal is no cancellation.
-			changing, err := solanasubs.PendingChanges(ctx, h.DB, row.SubscriptionID)
-			if err != nil {
-				return crankOutcome{}, fmt.Errorf("solana crank: read pending plan changes: %w", err)
-			}
-			if len(changing) > 0 {
-				llog.Log(ctx, retryLevel("plan change pending"), "Solana cranker: pull refused while a plan change is pending; waiting for its chain outcome")
-				return crankOutcome{kind: crankNotDue, reason: "a plan change of this subscription awaits its chain outcome",
-					retryAt: h.now().Add(pendingChangeRecheck)}, nil
-			}
-			llog.WarnContext(ctx, "Solana cranker: terminal pull failure (canceled on-chain); canceling subscription (no dunning)")
-			if err := h.recordPullAttempt(ctx, row, plan, memoLocalID, string(cf.Code), crankErr.Error()); err != nil {
-				return crankOutcome{}, err
-			}
-			subID := row.SubscriptionID
-			proc := models.RailSolana
-			reason := fmt.Sprintf("%s (%s)", crankErr.Error(), cf.Code)
-			if err := h.Lifecycle.CancelMembership(ctx, &subscriptions.CancelMembershipParams{
-				Rail:           &proc,
-				SubscriptionID: &subID,
-				CancelType:     models.CancelTypeUser,
-				Reason:         &reason,
-				RevokeAccess:   true,
-			}); err != nil {
-				return crankOutcome{}, fmt.Errorf("solana crank: cancel membership: %w", err)
-			}
-			return crankOutcome{
-				kind:     crankCanceled,
-				reason:   reason,
-				evidence: map[string]any{"decline_code": string(cf.Code)},
-			}, nil
-		default:
-			// Recoverable subscriber decline (insufficient USDC, etc.) ->
-			// dunning, on the membership's retry schedule.
-			llog.WarnContext(ctx, "Solana cranker: recoverable pull failure; routing to dunning")
-			reason := crankErr.Error()
-			code := string(cf.Code)
-			subID := row.SubscriptionID
-			if err := h.recordPullAttempt(ctx, row, plan, memoLocalID, code, reason); err != nil {
-				return crankOutcome{}, err
-			}
-			if plan.periodEnd == nil {
-				return crankOutcome{}, errors.New("Solana decline has no accepted paid boundary")
-			}
-			// A spent schedule ends the membership only while the operator's
-			// switch allows destructive actions; otherwise it waits past_due.
-			blocked := ""
-			if gate := destructive.New(h.DB).Check(ctx, row.MerchantID); !gate.Allowed {
-				blocked = gate.Reason
-			}
-			start := plan.periodEnd.UTC()
-			accepted := &subscriptions.RenewalTerms{Rail: models.RailSolana, PSPID: row.PspID, SubscriptionID: row.SubscriptionID,
-				CustomerID: plan.customerID, FromPriceID: plan.priceID, FromProductID: plan.productID, PriceID: plan.priceID,
-				ProductID: plan.productID, ProductName: plan.description, Amount: plan.fiatAmount, Currency: plan.currency,
-				Quantity: plan.quantity, AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, PeriodStart: start, PeriodEnd: start.Add(time.Duration(periodHours) * time.Hour)}
-			// The declined period's renewal invoice carries the dunning case;
-			// a later pull of it settles that invoice.
-			cycleHours, err := safecast.Convert[int](periodHours)
-			if err != nil {
-				return crankOutcome{}, fmt.Errorf("solana crank: period hours overflow: %w", err)
-			}
-			if _, err := invoices.OpenRenewal(ctx, h.DB.Gen(ctx), row.MerchantID, invoices.Renewal{SubscriptionID: subID, CustomerID: plan.customerID,
-				PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity, Amount: plan.fiatAmount, Currency: plan.currency,
-				PeriodStart: accepted.PeriodStart, PeriodEnd: accepted.PeriodEnd, BillingIntervalHours: &cycleHours, AccessDurationHours: plan.accessDurationHours}, h.now()); err != nil {
-				return crankOutcome{}, fmt.Errorf("solana crank: open the renewal invoice: %w", err)
-			}
-			if err := h.Lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{
-				Prepared:        accepted,
-				Rail:            models.RailSolana,
-				SubscriptionID:  &subID,
-				FailureReason:   &reason,
-				FailureCode:     &code,
-				FailureID:       memoLocalID,
-				AttemptRecorded: true,
-				TerminalBlocked: blocked,
-			}); err != nil {
-				return crankOutcome{}, fmt.Errorf("solana crank: fail membership: %w", err)
-			}
-			// The next pull is the case's next retry on the renewal invoice,
-			// which FailMembership set from the merchant's current policy. None
-			// means that failure ended it, or it waits past due for a person.
-			if err := solanasubs.SchedulePull(ctx, h.DB, subID); err != nil {
-				return crankOutcome{}, err
-			}
-			return crankOutcome{
-				kind:     crankDunned,
-				reason:   reason,
-				evidence: map[string]any{"decline_code": code},
-			}, nil
 		}
+		failed, verdict := checkSolanaSignature(ctx, h.Chain, submitted)
+		if verdict != sigVerdictNotLanded {
+			return crankOutcome{}, fmt.Errorf("refused pull has no qualified nonexecution receipt: %w", crankErr)
+		}
+		out, err := h.judgeRevert(ctx, row, plan, memoLocalID, failed, retryLevel)
+		if err == nil && out.kind == crankRetry {
+			return crankOutcome{}, errors.New(out.reason)
+		}
+		return out, err
 	}
 
 	return crankOutcome{kind: crankSucceeded, signature: sig}, nil
+}
+
+// judgeRevert applies what a finalized pull's revert proves. An operational
+// refusal is pulled again (crankRetry); one before the chain's period end, or
+// while a plan change is pending, waits (crankNotDue); a period already paid
+// without a qualified receipt becomes unknown; a subscription canceled on
+// chain ends; a subscriber's decline is dunned. crankOne judges a revert it
+// reads final at once; Execute and Verify judge one that became final later.
+func (h *Handler) judgeRevert(ctx context.Context, row *models.SolanaSubscription, plan resolvedPlan, memoLocalID uuid.UUID, failed *rpc.GetTransactionResult, retryLevel func(string) slog.Level) (crankOutcome, error) {
+	raw, err := json.Marshal(failed.Meta.Err)
+	if err != nil {
+		return crankOutcome{}, fmt.Errorf("decode qualified pull failure: %w", err)
+	}
+	crankErr := fmt.Errorf("on-chain pull reverted: %s", raw)
+	cf := recurring.ClassifyCrankError(crankErr)
+	var chainAt *time.Time
+	if failed.BlockTime != nil {
+		at := failed.BlockTime.Time().UTC()
+		chainAt = &at
+	}
+	llog := h.Log.With(logx.Err(crankErr), "subscription_pda", row.SubscriptionPDA, "decline_code", string(cf.Code), "onchain_code", cf.OnChainCode)
+	switch cf.Category {
+	case recurring.Operational:
+		llog.Log(ctx, retryLevel("operational"), "Solana cranker: operational pull failure; retry next run (no dunning)")
+		return crankOutcome{kind: crankRetry, reason: crankErr.Error()}, nil
+	case recurring.AlreadyPaid:
+		if chainAt != nil && chainAt.Before(row.NextPullAt) {
+			// The chain's clock had not reached the period end: the paid
+			// period is the one recorded. Pull again once it has.
+			lag := row.NextPullAt.Sub(*chainAt)
+			llog.Log(ctx, retryLevel("before period end"), "Solana cranker: pull reached the chain before its period end; retrying", "chain_lag", lag.String())
+			return crankOutcome{kind: crankNotDue, reason: fmt.Sprintf("the chain's clock was %s short of the period end", lag),
+				retryAt: h.now().Add(lag + solanasubs.PullMargin)}, nil
+		}
+		// A refused duplicate pull proves no money moved in this attempt.
+		// It proves neither who paid the other transaction nor its accepted
+		// agreement. Preserve uncertainty, expose it, and never invent cash
+		// or move the paid period from the current catalog/clock.
+		reason := "period already paid on-chain without a qualified accepted receipt; review the original episode"
+		llog.WarnContext(ctx, reason)
+		sub, err := subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, row.SubscriptionID)
+		if err != nil {
+			return crankOutcome{}, err
+		}
+		if err := h.Lifecycle.ApplyLocalUnknown(ctx, h.DB, sub); err != nil {
+			return crankOutcome{}, err
+		}
+		if err := incidents.RecordLedgerRepair(ctx, h.DB, h.now(), incidents.LedgerRepair{Provider: string(models.RailSolana),
+			Operation: "solana_pull_receipt_required", IdempotencyKey: memoLocalID.String(), SubscriptionID: &row.SubscriptionID,
+			Err: errors.New(reason), Metadata: map[string]any{"subscription_pda": row.SubscriptionPDA, "episode_at": row.NextPullAt}}); err != nil {
+			return crankOutcome{}, err
+		}
+		return crankOutcome{kind: crankUnqualifiedPaid, reason: reason, evidence: map[string]any{"needs_qualification": true, "not_executed": true, "decline_code": string(cf.Code)}}, nil
+
+	case recurring.Terminal:
+		// The subscriber canceled in their wallet (cancel_subscription, or
+		// the token delegate revoked): the paid period has ended, so cancel
+		// and stop, never dun.
+		// A plan change cancels the old subscription on chain too. While
+		// one awaits its chain outcome this refusal is no cancellation.
+		changing, err := solanasubs.PendingChanges(ctx, h.DB, row.SubscriptionID)
+		if err != nil {
+			return crankOutcome{}, fmt.Errorf("solana crank: read pending plan changes: %w", err)
+		}
+		if len(changing) > 0 {
+			llog.Log(ctx, retryLevel("plan change pending"), "Solana cranker: pull refused while a plan change is pending; waiting for its chain outcome")
+			return crankOutcome{kind: crankNotDue, reason: "a plan change of this subscription awaits its chain outcome",
+				retryAt: h.now().Add(pendingChangeRecheck)}, nil
+		}
+		llog.WarnContext(ctx, "Solana cranker: terminal pull failure (canceled on-chain); canceling subscription (no dunning)")
+		if err := h.recordPullAttempt(ctx, row, plan, memoLocalID, string(cf.Code), crankErr.Error()); err != nil {
+			return crankOutcome{}, err
+		}
+		subID := row.SubscriptionID
+		proc := models.RailSolana
+		reason := fmt.Sprintf("%s (%s)", crankErr.Error(), cf.Code)
+		if err := h.Lifecycle.CancelMembership(ctx, &subscriptions.CancelMembershipParams{
+			Rail:           &proc,
+			SubscriptionID: &subID,
+			CancelType:     models.CancelTypeUser,
+			Reason:         &reason,
+			RevokeAccess:   true,
+		}); err != nil {
+			return crankOutcome{}, fmt.Errorf("solana crank: cancel membership: %w", err)
+		}
+		return crankOutcome{
+			kind:     crankCanceled,
+			reason:   reason,
+			evidence: map[string]any{"decline_code": string(cf.Code)},
+		}, nil
+	default:
+		// Recoverable subscriber decline (insufficient USDC, etc.) ->
+		// dunning, on the membership's retry schedule.
+		llog.WarnContext(ctx, "Solana cranker: recoverable pull failure; routing to dunning")
+		reason := crankErr.Error()
+		code := string(cf.Code)
+		subID := row.SubscriptionID
+		if err := h.recordPullAttempt(ctx, row, plan, memoLocalID, code, reason); err != nil {
+			return crankOutcome{}, err
+		}
+		if plan.periodEnd == nil {
+			return crankOutcome{}, errors.New("Solana decline has no accepted paid boundary")
+		}
+		// A spent schedule ends the membership only while the operator's
+		// switch allows destructive actions; otherwise it waits past_due.
+		blocked := ""
+		if gate := destructive.New(h.DB).Check(ctx, row.MerchantID); !gate.Allowed {
+			blocked = gate.Reason
+		}
+		start := plan.periodEnd.UTC()
+		accepted := &subscriptions.RenewalTerms{Rail: models.RailSolana, PSPID: row.PspID, SubscriptionID: row.SubscriptionID,
+			CustomerID: plan.customerID, FromPriceID: plan.priceID, FromProductID: plan.productID, PriceID: plan.priceID,
+			ProductID: plan.productID, ProductName: plan.description, Amount: plan.fiatAmount, Currency: plan.currency,
+			Quantity: plan.quantity, AccessDurationHours: plan.accessDurationHours, ProviderAccessDefault: plan.providerAccessDefault, PeriodStart: start, PeriodEnd: start.Add(time.Duration(plan.periodHours) * time.Hour)}
+		// The declined period's renewal invoice carries the dunning case;
+		// a later pull of it settles that invoice.
+		cycleHours, err := safecast.Convert[int](plan.periodHours)
+		if err != nil {
+			return crankOutcome{}, fmt.Errorf("solana crank: period hours overflow: %w", err)
+		}
+		if _, err := invoices.OpenRenewal(ctx, h.DB.Gen(ctx), row.MerchantID, invoices.Renewal{SubscriptionID: subID, CustomerID: plan.customerID,
+			PriceID: plan.priceID, ProductID: plan.productID, Description: plan.description, Quantity: plan.quantity, Amount: plan.fiatAmount, Currency: plan.currency,
+			PeriodStart: accepted.PeriodStart, PeriodEnd: accepted.PeriodEnd, BillingIntervalHours: &cycleHours, AccessDurationHours: plan.accessDurationHours}, h.now()); err != nil {
+			return crankOutcome{}, fmt.Errorf("solana crank: open the renewal invoice: %w", err)
+		}
+		if err := h.Lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{
+			Prepared:        accepted,
+			Rail:            models.RailSolana,
+			SubscriptionID:  &subID,
+			FailureReason:   &reason,
+			FailureCode:     &code,
+			FailureID:       memoLocalID,
+			AttemptRecorded: true,
+			TerminalBlocked: blocked,
+		}); err != nil {
+			return crankOutcome{}, fmt.Errorf("solana crank: fail membership: %w", err)
+		}
+		// The next pull is the case's next retry on the renewal invoice,
+		// which FailMembership set from the merchant's current policy. None
+		// means that failure ended it, or it waits past due for a person.
+		if err := solanasubs.SchedulePull(ctx, h.DB, subID); err != nil {
+			return crankOutcome{}, err
+		}
+		return crankOutcome{
+			kind:     crankDunned,
+			reason:   reason,
+			evidence: map[string]any{"decline_code": code},
+		}, nil
+	}
 }
 
 // finalizePull is the renewal repair for a finalized on-chain pull: renew the

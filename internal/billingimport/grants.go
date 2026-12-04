@@ -3,6 +3,8 @@ package billingimport
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,8 +18,10 @@ import (
 // grants lands each comp by its source id, from its start (else the book's
 // as_of) to its end. A later book's window replaces it from now: the earlier
 // window ends now and the new one is granted from now, or, for a window that
-// has ended by now, none is. Naming only a source id and an end ends a comp
-// an earlier book landed.
+// has ended by now, none is and the comp's record is ended. Naming only a
+// source id and an end ends a comp an earlier book landed. The window a comp
+// holds, declared again, lands nothing, whatever ended its access since; once
+// a book ended the comp, a window declared again is granted from now.
 func (l *landing) grants(ctx context.Context) error {
 	if len(l.book.AdminGrants) == 0 {
 		return nil
@@ -47,12 +51,17 @@ func (l *landing) grants(ctx context.Context) error {
 		seen[g.SourceID] = true
 		endOnly := g.Customer.IsZero() && g.Product.IsZero()
 		var held *gen.BillingProductAccess
+		var heldWindow compWindow
+		heldEnded := false
 		if rec, ok := records[g.SourceID]; ok && rec.ObjectID != nil {
 			current, err := l.q.GetProductAccessRecord(ctx, gen.GetProductAccessRecordParams{MerchantID: l.merchant, ID: *rec.ObjectID})
 			if err != nil {
 				return fmt.Errorf("read comp %s: %w", g.SourceID, err)
 			}
-			held = &current
+			if heldWindow, ok = parseCompKey(g.SourceID, current.SourceID); !ok {
+				return fmt.Errorf("comp %s: window %s is not keyed as its comp", g.SourceID, current.ID)
+			}
+			held, heldEnded = &current, rec.State == stateEnded
 		}
 		switch {
 		case endOnly && g.EndsAt == nil:
@@ -64,7 +73,7 @@ func (l *landing) grants(ctx context.Context) error {
 			continue
 		case endOnly:
 			g.Customer, g.Product = billing.CustomerID(held.CustomerID), billing.ProductID(held.ProductID)
-			g.StartsAt = held.StartsAt
+			g.StartsAt = heldWindow.start
 		case g.Customer.IsZero() || g.Product.IsZero():
 			l.blocked(recordGrant, g.SourceID, billing.ImportReasonInvalid, "customer and product are required")
 			continue
@@ -75,15 +84,15 @@ func (l *landing) grants(ctx context.Context) error {
 			l.blocked(recordGrant, g.SourceID, billing.ImportReasonSourceMoved, "a comp's source_id cannot change its customer or product")
 			continue
 		}
-		start := l.book.AsOf.UTC().Truncate(time.Microsecond)
+		window := compWindow{start: l.book.AsOf.UTC().Truncate(time.Microsecond)}
 		if !g.StartsAt.IsZero() {
-			start = g.StartsAt.UTC().Truncate(time.Microsecond)
+			window.start = g.StartsAt.UTC().Truncate(time.Microsecond)
 		}
-		var end *time.Time
 		if g.EndsAt != nil {
 			at := g.EndsAt.UTC().Truncate(time.Microsecond)
-			end = &at
+			window.end = &at
 		}
+		start, end := window.start, window.end
 		empty := end != nil && !end.After(start)
 		o := outcome{kind: recordGrant, source: g.SourceID, customer: g.Customer.UUID(), state: stateLanded}
 		switch {
@@ -92,14 +101,14 @@ func (l *landing) grants(ctx context.Context) error {
 			l.res.Skipped = append(l.res.Skipped, g.SourceID)
 			continue
 		case held == nil:
-			granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), compKey(g.SourceID, start, end), start, end, "import", models.GrantReasonImport, nil)
+			granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), window.key(g.SourceID), start, end, "import", models.GrantReasonImport, nil)
 			if err != nil {
 				return fmt.Errorf("grant comp %s: %w", g.SourceID, err)
 			}
 			o.object = granted.ID
 			l.imported(o)
 			continue
-		case held.SourceID == compKey(g.SourceID, start, end):
+		case !heldEnded && window.same(heldWindow):
 			o.object = held.ID
 			l.skipped(o)
 			continue
@@ -111,20 +120,23 @@ func (l *landing) grants(ctx context.Context) error {
 			from = l.now
 		}
 		o.object = held.ID
-		ended, err := access.Bound(ctx, held.ID, l.now)
+		bounded, err := access.Bound(ctx, held.ID, l.now)
 		if err != nil {
 			return fmt.Errorf("end comp %s: %w", g.SourceID, err)
 		}
 		if end != nil && !end.After(from) {
-			if !ended {
+			o.state = stateEnded
+			if !bounded {
 				l.skipped(o)
 				continue
 			}
 			l.updated(o)
 			continue
 		}
-		// Keyed by the window the book declared, so its replay is a skip.
-		granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), compKey(g.SourceID, start, end), from, end, "import", models.GrantReasonImport, nil)
+		// The comp's next grant: its key is the comp's own, never one an
+		// earlier grant holds.
+		window.n = heldWindow.n + 1
+		granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), window.key(g.SourceID), from, end, "import", models.GrantReasonImport, nil)
 		if err != nil {
 			return fmt.Errorf("grant comp %s: %w", g.SourceID, err)
 		}
@@ -134,13 +146,63 @@ func (l *landing) grants(ctx context.Context) error {
 	return nil
 }
 
-// compKey keys one window of a comp: a changed window is another grant.
-func compKey(source string, start time.Time, end *time.Time) string {
-	key := fmt.Sprintf("import:comp:%s:%d", source, start.UnixMicro())
-	if end != nil {
-		key += fmt.Sprintf(":%d", end.UnixMicro())
+// compWindow is a comp's declared window, landed as its grant n (from 0).
+type compWindow struct {
+	start time.Time
+	end   *time.Time
+	n     int
+}
+
+// same reports whether w and v declare one window.
+func (w compWindow) same(v compWindow) bool {
+	if w.end == nil || v.end == nil {
+		return w.end == v.end && w.start.Equal(v.start)
+	}
+	return w.start.Equal(v.start) && w.end.Equal(*v.end)
+}
+
+// key keys grant n of the comp source: its window, and n from the second
+// grant on, so a window declared again after its grant ended is granted again.
+func (w compWindow) key(source string) string {
+	key := fmt.Sprintf("import:comp:%s:%d", source, w.start.UnixMicro())
+	if w.end != nil {
+		key += fmt.Sprintf(":%d", w.end.UnixMicro())
+	}
+	if w.n > 0 {
+		key += fmt.Sprintf("#%d", w.n)
 	}
 	return key
+}
+
+// parseCompKey reads back the window and grant number a comp's key names.
+func parseCompKey(source, key string) (compWindow, bool) {
+	var w compWindow
+	rest, ok := strings.CutPrefix(key, "import:comp:"+source+":")
+	if !ok {
+		return w, false
+	}
+	if body, n, numbered := strings.Cut(rest, "#"); numbered {
+		count, err := strconv.Atoi(n)
+		if err != nil || count < 1 {
+			return w, false
+		}
+		rest, w.n = body, count
+	}
+	startText, endText, bounded := strings.Cut(rest, ":")
+	start, err := strconv.ParseInt(startText, 10, 64)
+	if err != nil {
+		return w, false
+	}
+	w.start = time.UnixMicro(start).UTC()
+	if bounded {
+		end, err := strconv.ParseInt(endText, 10, 64)
+		if err != nil {
+			return w, false
+		}
+		at := time.UnixMicro(end).UTC()
+		w.end = &at
+	}
+	return w, true
 }
 
 // grantKey keys a purchase line's grant.

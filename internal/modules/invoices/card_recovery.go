@@ -17,10 +17,12 @@ import (
 // restoreInvoiceCard completes card storage after the invoice already granted its
 // paid access. The caller holds the customer and invoice locks. A later customer
 // decision, including a revoked agreement, takes precedence over this retry.
+// The restored subscriptions follow the default the card becomes, or keep it
+// as their own (adoptCard).
 func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Invoice, paid *Charge, now time.Time) error {
 	q := d.Gen(ctx)
 	repo := subscriptions.NewSubscriptionRepo(d)
-	restored := false
+	var restored []*models.Subscription
 	for _, line := range invoice.Lines {
 		if line.SubscriptionID == nil {
 			continue
@@ -43,7 +45,6 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 			Rail: paid.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: paid.lineage(), AcceptedAt: now}); err != nil {
 			return err
 		}
-		sub.PaymentMethodID = &paid.PaymentMethodID
 		if sub.CurrentPeriodEndsAt.After(now) {
 			if err := entitlements.NewEntitlementService(d, s.Clock).RevokeSourcesForSubscriptionAsOf(ctx, sub.CustomerID.String(), sub.ID, now, models.AccessRevokeDunning, models.AccessSourceGrace); err != nil {
 				return err
@@ -66,11 +67,27 @@ func (s *Service) restoreInvoiceCard(ctx context.Context, d *db.DB, invoice *Inv
 		if err := s.Memberships.EnsureRenewalGrace(ctx, d, sub); err != nil {
 			return err
 		}
-		restored = true
+		restored = append(restored, sub)
 	}
-	if paid.Reuse && (restored || invoice.PaymentMethodID == nil) {
-		return mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: paid.PaymentMethodID, PSPID: paid.PSPID,
-			Rail: paid.Rail, Lineage: *paid.lineage(), AcceptedAt: now})
+	if paid.Reuse && (len(restored) > 0 || invoice.PaymentMethodID == nil) {
+		if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: paid.PaymentMethodID, PSPID: paid.PSPID,
+			Rail: paid.Rail, Lineage: *paid.lineage(), AcceptedAt: now}); err != nil {
+			return err
+		}
+	}
+	if len(restored) == 0 {
+		return nil
+	}
+	own, err := s.adoptCard(ctx, d, invoice, paid)
+	if err != nil || !own {
+		return err
+	}
+	// Kept as their own: the adoption wrote nothing.
+	for _, sub := range restored {
+		sub.PaymentMethodID = &paid.PaymentMethodID
+		if err := repo.UpdateAt(ctx, sub, now); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -14,7 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // Default retry schedule, as offsets from the initial failure:
@@ -52,18 +52,18 @@ func (e *UnknownCycleError) Error() string {
 
 func (e *UnknownCycleError) Is(target error) bool { return target == ErrUnknownCycle }
 
-// FindingUnknownCycle is a collection that refused to run for want of a cycle.
-const FindingUnknownCycle = "life.cadence.unknown"
+// UnknownCycle is the config.invalid subject of collections that refused to
+// run for want of a cycle.
+const UnknownCycle = "cadence"
 
-// RecordUnknownCycle raises the operator finding for subject (a subscription
-// or usage invoice id) that collection refused because its cycle is unknown.
+// RecordUnknownCycle raises subject (a subscription or usage invoice id) on
+// the merchant's config.invalid incident of unknown cycles: collection
+// refused it because its cycle is unknown.
 func RecordUnknownCycle(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subject, consumer string, cause error) error {
 	evidence, _ := json.Marshal(map[string]any{"subject": subject, "consumer": consumer, "error": cause.Error()})
 	action := fmt.Sprintf("%s %s has no billing cycle, so collection refuses to charge, retry or end it (%v). Give its price a recurring cadence or resolve it by hand", consumer, subject, cause)
-	_, err := findings.Raise(ctx, q, findings.Observation{
-		MerchantID: merchantID, FindingType: FindingUnknownCycle, SubjectKey: subject,
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-	})
+	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ConfigInvalid, Subject: UnknownCycle,
+		Action: action, Evidence: evidence}, incidents.Item{Key: subject, Body: evidence})
 	return err
 }
 

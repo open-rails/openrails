@@ -88,6 +88,7 @@ func TestEventStore(t *testing.T) {
 
 func noStoreRefusals(t *testing.T) {
 	a := newAuthorityWorld(t, withoutEventStore)
+	catalogFromFile(t, a.world)
 	ctx := t.Context()
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	document, err := catalog.ParseApplicationYAML([]byte(usageCatalog))
@@ -213,7 +214,7 @@ func noStoreUsageInvoices(t *testing.T) {
 	fleet := startFleet(t, a.world)
 	a.clock.Advance(12 * time.Hour)
 	runUsageDue(t, fleet)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		rows, err := invoke[*billing.ListPage[billing.Invoice]](ctx, a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		return err == nil && len(rows.Items) == 1 && rows.Items[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
@@ -292,10 +293,10 @@ func storeWithoutDeduplication(t *testing.T) {
 	w.engine = nil
 	history := "`" + w.schema + "`.usage_history"
 	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 10"))
-	require.ErrorContains(t, openrailsNewErr(ctx, w.cfg, w.deps), "usage_history keeps non_replicated_deduplication_window = 10, at least 100000")
+	require.ErrorContains(t, openrailsNewErr(ctx, w.cfg, w.deps), "usage_history keeps non_replicated_deduplication_window = 10, at least 360000")
 	require.ErrorContains(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse), "usage_history keeps non_replicated_deduplication_window")
 
-	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 100000"))
+	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 360000"))
 	engine, err := openrails.New(ctx, w.cfg, w.deps)
 	require.NoError(t, err)
 	w.engine = engine
@@ -384,6 +385,8 @@ func concurrentStoreMigrations(t *testing.T) {
 		require.NoError(t, errs[i], "engine %d", i)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 	}
+	catalogsFromDashboard(t, w.pool, fresh)
+
 	migrations, err := eventstore.Migrations()
 	require.NoError(t, err)
 	var recorded, stores uint64

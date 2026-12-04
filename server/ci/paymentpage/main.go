@@ -12,7 +12,6 @@ package main
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -20,12 +19,14 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -77,6 +78,9 @@ type harness struct {
 	// payment is the checkout origin; other is a site the merchant did not
 	// register for its embedded pay URLs.
 	payment, other string
+	// courses is the catalog file the courses sold so far make.
+	coursesMu sync.Mutex
+	courses   map[string]catalog.ApplyProduct
 }
 
 func run(addr, assets, dsn string, lifetime time.Duration) error {
@@ -100,7 +104,7 @@ func run(addr, assets, dsn string, lifetime time.Duration) error {
 	if err != nil {
 		return err
 	}
-	signer, err := keys.SignerFromKey("paymentpage", private)
+	signer, err := keys.SignerFromKey("paymentpage", "", private)
 	if err != nil {
 		return err
 	}
@@ -130,7 +134,7 @@ func run(addr, assets, dsn string, lifetime time.Duration) error {
 		},
 	}, server.Deps{Engine: openrails.Deps{Postgres: pool, Clock: h.clock, CheckoutAssets: os.DirFS(assets),
 		ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: h.nmi.URL(), StripeAPIURL: h.stripe.URL()}},
-		Auth: authkit.Deps{KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totp}}})
+		Auth: authkit.Deps{KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totp}}})
 	if err != nil {
 		return err
 	}
@@ -233,15 +237,21 @@ func (h *harness) newInvoice(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusCreated, map[string]string{"invoice_id": invoice.ID.String(), "customer_id": customer.String(), "url": *invoice.PayURL})
 }
 
-// coursePrice applies a one-product catalog selling key at 12.50 USD: the
-// price's id.
+// coursePrice adds a course selling key at 12.50 USD to the catalog file and
+// applies it: the price's id.
 func (h *harness) coursePrice(ctx context.Context, key string) (billing.PriceID, error) {
-	doc := &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: map[string]catalog.ApplyProduct{key: {
+	h.coursesMu.Lock()
+	if h.courses == nil {
+		h.courses = map[string]catalog.ApplyProduct{}
+	}
+	h.courses[key] = catalog.ApplyProduct{
 		DisplayName: catalog.Value("Course " + key[5:]),
 		Prices: map[string]catalog.ApplyPrice{key: {Kind: catalog.PriceFixed, Currency: catalog.Value(catalog.Currency("USD")),
 			ApplyFixedPrice: &catalog.ApplyFixedPrice{UnitAmount: catalog.Value(int64(12_500_000))}}},
-	}}}
-	if _, err := h.shop.Catalog().Apply(ctx, doc); err != nil {
+	}
+	_, err := h.shop.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, Products: maps.Clone(h.courses)})
+	h.coursesMu.Unlock()
+	if err != nil {
 		return "", err
 	}
 	for product, err := range h.shop.Uncached().Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{key}}) {

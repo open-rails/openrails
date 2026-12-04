@@ -8,8 +8,9 @@ import (
 // an NMI plan) as the provider states it when listed. Retired: the provider
 // no longer sells it (inactive, or its product is); a provider price mapping
 // it is not for sale but keeps billing. Price is the live provider price
-// mapping it; null is unmapped. Finding is its open catalog.price.unmapped
-// finding, and Waiting the live provider subscriptions its records hold.
+// mapping it; null is unmapped. Incident is its open unmapped-price incident
+// (orphan.unplaced), and Waiting the live provider subscriptions its items
+// hold.
 type ProviderCatalogPrice struct {
 	Ref        string                `json:"ref"`
 	ProductRef *string               `json:"product_ref"`
@@ -17,7 +18,7 @@ type ProviderCatalogPrice struct {
 	Retired    bool                  `json:"retired"`
 	Terms      *ProviderCatalogTerms `json:"terms"`
 	Price      *PriceID              `json:"price"`
-	Finding    *FindingID            `json:"finding"`
+	Incident   *IncidentID           `json:"incident"`
 	Waiting    int                   `json:"waiting"`
 }
 

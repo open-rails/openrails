@@ -14,7 +14,10 @@ import {
 } from "#orck/admin/components/ui/dialog"
 import { Input } from "#orck/admin/components/ui/input"
 import { Label } from "#orck/admin/components/ui/label"
-import { useCatalogWrites } from "#orck/admin/lib/capabilities"
+import {
+  useCatalogFromFile,
+  useCatalogWrites,
+} from "#orck/admin/lib/capabilities"
 import { DIALOG_FORM } from "#orck/admin/lib/dialog-width"
 import type { PSP, Product } from "#orck/client/generated/wire"
 import {
@@ -28,17 +31,24 @@ export const CATALOG_MANAGE = "merchant:catalog:manage"
 // The rails whose catalog OpenRails reads.
 const CATALOG_RAILS = ["nmi", "stripe"]
 
-// MapButton opens the Map dialog; without catalog manage it is disabled and
-// names the permission it needs.
+// MapButton opens the Map dialog; without catalog manage, or with a catalog
+// that comes from a file, it is disabled and says why.
 export function MapButton({ onClick }: { onClick: () => void }) {
   const { text } = useAdminUI()
   const allowed = useCatalogWrites()
+  const fromFile = useCatalogFromFile()
   return (
     <Button
       size="sm"
       variant="outline"
       disabled={!allowed}
-      title={allowed ? undefined : `${text("Needs ")}${CATALOG_MANAGE}`}
+      title={
+        allowed
+          ? undefined
+          : fromFile
+            ? text("The catalog comes from a file")
+            : `${text("Needs ")}${CATALOG_MANAGE}`
+      }
       onClick={onClick}
     >
       <AdminMessage id="Map to product" />

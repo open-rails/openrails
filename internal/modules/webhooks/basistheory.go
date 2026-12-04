@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
@@ -163,8 +163,9 @@ func (s *basisTheoryWebhookService) apply(ctx context.Context, evt basistheory.E
 	}
 }
 
-// FindingCardGone: a card's vault reported it no longer holds the card.
-const FindingCardGone = "card.vault.card_gone"
+// CardGone is the card.missing subject of cards their vault reported it no
+// longer holds.
+const CardGone = "card_gone"
 
 // cardsGone removes the cards a token the vault reports deleted or expired
 // held: the vault no longer has the card, so nothing can charge it again.
@@ -197,8 +198,8 @@ func (s *basisTheoryWebhookService) cardsGone(ctx context.Context, evt basistheo
 				return err
 			}
 			evidence, _ := json.Marshal(map[string]any{"payment_method_id": id, "custodian_id": cid, "event": evt.Type})
-			_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{MerchantID: mid, FindingType: FindingCardGone,
-				SubjectKey: id.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+			_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid, Type: incidents.CardMissing, Subject: CardGone,
+				Action: action, Evidence: evidence}, incidents.Item{Key: id.String(), Body: evidence})
 			return err
 		})
 		if err != nil {

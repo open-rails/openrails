@@ -11,10 +11,9 @@
 // holds now. The first publishes new plans; every listed cranker pulls the
 // plans its key owns and pays the fees. A plan whose owner no listed cranker
 // holds (removed, or its Transit key rotated) is never signed for: its pulls
-// wait on solana.plan_owner and its life.block.solana_plan_owner finding
-// until a listed cranker holds that key again. openrails_solana_crankers and
-// life.solana.cranker_low_gas warn about missing owners and balances below
-// 0.05 SOL. Without a cranker, recurring Solana prices are refused at catalog
+// wait on its hold.solana_plan_owner incident until a listed cranker holds
+// that key again. openrails_solana_crankers and the solana.cranker incident
+// warn about missing owners and balances below 0.05 SOL. Without a cranker, recurring Solana prices are refused at catalog
 // apply and pulls park.
 //
 // Tokens are fixed by network: SOL and USDC on mainnet and devnet, SOL on

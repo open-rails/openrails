@@ -42,7 +42,7 @@ type solanaWorld struct {
 // from a reading of the clock it took a query earlier: a clock moved in
 // between leaves the sleeper armed past the new time.
 type timerSeam struct {
-	*clockwork.FakeClock
+	*businessClock
 	mu    sync.Mutex
 	armed time.Time
 	held  *heldArming
@@ -59,7 +59,7 @@ func (c *timerSeam) NewTimer(d time.Duration) clockwork.Timer {
 		close(held.arrived)
 		<-held.release
 	}
-	return c.FakeClock.NewTimer(d)
+	return c.businessClock.NewTimer(d)
 }
 
 // holdArming parks the next sleeper's arming, once none has armed for half a
@@ -67,7 +67,7 @@ func (c *timerSeam) NewTimer(d time.Duration) clockwork.Timer {
 // release.
 func (c *timerSeam) holdArming(t *testing.T, wake func()) func() {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		return !c.armed.IsZero() && time.Since(c.armed) > 500*time.Millisecond
@@ -238,8 +238,8 @@ type solanaFixtureOptions struct {
 	fx http.RoundTripper
 	// dunning is the merchant's dunning policy.
 	dunning *billing.DunningPolicy
-	// alerts receives the merchant's operator alerts.
-	alerts *alertMailbox
+	// hourly is the merchant's hourly destructive budget; 0 keeps the default.
+	hourly int64
 }
 
 func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOptions) *solanaWorld {
@@ -263,12 +263,10 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		require.NoError(t, s.node.Authority(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 123))
 	}
 	s.authorityWorld = newAuthorityWorld(t, func(w *world) {
-		// Keep every simulated renewal in the real database's past: its money
-		// schema independently rejects future provider receipts.
-		w.clock.Advance(-30 * 24 * time.Hour)
-		w.clock.Advance(w.clock.Now().Truncate(time.Second).Sub(w.clock.Now()))
+		// The chain dates a block to the second.
+		w.clock.advanceTo(w.clock.Now().Truncate(time.Second).Add(time.Second))
 		s.node.SetClock(w.clock.Now)
-		s.timers = &timerSeam{FakeClock: w.clock}
+		s.timers = &timerSeam{businessClock: w.clock}
 		w.deps.Clock = s.timers
 		w.posture = "full"
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
@@ -280,11 +278,10 @@ func newSolanaWorld(t *testing.T, recurring bool, options ...solanaFixtureOption
 		if option.dunning != nil {
 			m.MerchantSettings.DunningPolicy = option.dunning
 		}
-		if option.alerts != nil {
-			m.AlertEmail = ptr("ops@alpha.example")
-			w.deps.Email = option.alerts
-		}
 		setCfgMerchant(&w.cfg, "alpha", m)
+		if option.hourly > 0 {
+			merchantHourly(option.hourly)(w)
+		}
 		if recurring {
 			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 		}
@@ -369,7 +366,7 @@ func (s *solanaWorld) noAccess(t *testing.T, invoice billing.Invoice) {
 
 func (s *solanaWorld) paid(t *testing.T, invoice billing.Invoice, signature string) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 		return err == nil && current.Status == billing.InvoicePaid
 	}, 20*time.Second, 20*time.Millisecond)
@@ -439,7 +436,7 @@ func (s *solanaWorld) subscribe(t *testing.T) (billing.Invoice, *billing.Subscri
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionActive, sub.Status)
 	require.Equal(t, billing.RailSolana, sub.Rail)
-	require.Equal(t, s.clock.Now().Add(168*time.Hour).Truncate(time.Microsecond), *sub.CurrentPeriodEndsAt)
+	sameInstant(t, s.clock.Now().Add(168*time.Hour).Truncate(time.Microsecond), *sub.CurrentPeriodEndsAt)
 	require.EqualValues(t, 10_000_000, s.node.Balance(s.treasury.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 	require.EqualValues(t, 90_000_000, s.node.Balance(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint)))
 	return invoice, sub
@@ -447,7 +444,7 @@ func (s *solanaWorld) subscribe(t *testing.T) (billing.Invoice, *billing.Subscri
 
 func (s *solanaWorld) renewed(t *testing.T, sub *billing.Subscription, end time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(end)
 	}, 20*time.Second, 20*time.Millisecond)
@@ -514,7 +511,7 @@ func TestSolanaContracts(t *testing.T) {
 				require.NoError(t, err)
 				startFleet(t, s.world)
 				var current billing.CheckoutSession
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					s.advance(t, time.Second)
 					status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
 					return err == nil && status == http.StatusOK && json.Unmarshal(raw, &current) == nil && current.Payment.PaymentID != nil
@@ -553,7 +550,7 @@ func TestSolanaContracts(t *testing.T) {
 		startFleet(t, s.world)
 		path := "/v1/me/checkout-sessions/" + session.ID.String()
 		var settled billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			status, raw, err := s.do(t.Context(), http.MethodGet, path, s.aliceToken, nil)
 			return err == nil && status == http.StatusOK && json.Unmarshal(raw, &settled) == nil && settled.Status == billing.CheckoutSessionComplete
@@ -605,7 +602,7 @@ func TestSolanaContracts(t *testing.T) {
 			default:
 				s.advance(t, at.Sub(s.clock.Now()))
 			}
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				if s.clock.Now().Before(at.Add(time.Second)) {
 					s.advance(t, 100*time.Millisecond)
 				}
@@ -626,7 +623,7 @@ func TestSolanaContracts(t *testing.T) {
 		_, sub := s.subscribe(t)
 		due := *sub.CurrentPeriodEndsAt
 		// The period's pull is due its margin after the period end.
-		s.clock.Advance(due.Add(time.Minute).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(time.Minute))
 		queue := hostFleet(t, s.world)
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 		defer gate.unblock()
@@ -663,7 +660,7 @@ func TestSolanaContracts(t *testing.T) {
 			_, err := queue.Insert(t.Context(), replayedOperation{Payload: job.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
 		}
-		require.Eventually(t, func() bool { return s.wire.read(sig) }, 20*time.Second, 20*time.Millisecond, "replacement must know the exact signature written before the original send")
+		eventually(t, func() bool { return s.wire.read(sig) }, 20*time.Second, 20*time.Millisecond, "replacement must know the exact signature written before the original send")
 		// The read is seen on arrival. The verdict schedules the next read from
 		// the clock at the instant it is recorded, so it is recorded before the
 		// transaction lands and the clock moves.
@@ -684,7 +681,7 @@ func TestSolanaContracts(t *testing.T) {
 				t.Logf("pull operation job %d: state=%s attempt=%d scheduled_at=%s", job.ID, job.State, job.Attempt, job.ScheduledAt.UTC().Format(time.RFC3339))
 			}
 		})
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var unresolved bool
 			err := s.pool.QueryRow(t.Context(), "SELECT status = 'unknown_needs_verify' AND lease_expires_at IS NULL AND last_failure_reason = 'recorded pull signature still unresolved' FROM "+operations+" WHERE intent_type = 'solana_pull' ORDER BY created_at, id LIMIT 1").Scan(&unresolved)
 			return err == nil && unresolved
@@ -694,7 +691,7 @@ func TestSolanaContracts(t *testing.T) {
 		landed, err := s.node.Land(tx, landedAt)
 		require.NoError(t, err)
 		require.Equal(t, sig, landed.String())
-		s.clock.Advance(20 * time.Minute)
+		s.toNextRead(t)
 		replacement.advance(t, s.clock.Now())
 		for _, job := range jobs.Jobs {
 			for range 2 {
@@ -722,7 +719,7 @@ func TestSolanaContracts(t *testing.T) {
 			s.confirm(t, invoice, paid.Items[0].TransactionID)
 		}
 		due := *sub.CurrentPeriodEndsAt
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		fleet := startFleet(t, s.world)
 		// Two wakes of the period's pull run at once.
 		for _, job := range operationJobs(t, fleet) {
@@ -796,15 +793,15 @@ func TestSolanaContracts(t *testing.T) {
 				s.wire.mu.Lock()
 				s.wire.failure = fault
 				s.wire.mu.Unlock()
-				s.clock.Advance(sub.CurrentPeriodEndsAt.Add(pullMargin).Sub(s.clock.Now()))
+				s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(pullMargin))
 				before := s.wire.sends()
 				fleet := startFleet(t, s.world)
 				wakeOperations(t, fleet)
-				require.Eventually(t, func() bool { return s.wire.sends() > before }, 20*time.Second, 20*time.Millisecond, "the explicit external RPC refusal must actually occur")
+				eventually(t, func() bool { return s.wire.sends() > before }, 20*time.Second, 20*time.Millisecond, "the explicit external RPC refusal must actually occur")
 				settleOperations(t, fleet)
 				current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				require.NoError(t, err)
-				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+				same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 				require.NoError(t, err)
 				require.Len(t, payments.Items, 1)
@@ -861,7 +858,7 @@ func TestSolanaContracts(t *testing.T) {
 		require.NoError(t, err)
 		s.confirm(t, invoice, sig)
 		gate.unblock()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, invalid := range invalidSignatures {
 				if !s.wire.read(invalid) {
 					return false
@@ -873,7 +870,7 @@ func TestSolanaContracts(t *testing.T) {
 		// The in-flight history response did not contain the later payment.
 		// Let the injected business clock advance through normal rechecks;
 		// waiting in wall time alone leaves the next poll permanently in future.
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 			return err == nil && current.Status == billing.InvoicePaid
@@ -899,10 +896,10 @@ func TestSolanaContracts(t *testing.T) {
 		require.NoError(t, err)
 		s.clock.Advance(4 * time.Second)
 		s.confirm(t, invoice, sig)
-		require.Eventually(t, func() bool { return s.wire.historyReads(transfer.Reference) > beforeReads }, 10*time.Second, 20*time.Millisecond)
-		require.Never(t, func() bool {
+		eventually(t, func() bool { return s.wire.historyReads(transfer.Reference) > beforeReads }, 10*time.Second, 20*time.Millisecond)
+		holds(t, func() bool {
 			current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
-			return err == nil && current.Status == billing.InvoicePaid
+			return err != nil || current.Status != billing.InvoicePaid
 		}, 1200*time.Millisecond, 30*time.Millisecond, "a merely confirmed transfer must not settle before finality")
 		s.noAccess(t, invoice)
 		s.node.Finalize(sig)
@@ -953,7 +950,7 @@ func TestSolanaContracts(t *testing.T) {
 		// reference's whole history again and meets the credited transfer.
 		reads := s.wire.readCount(sig)
 		s.rescan(t, ref)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			return s.wire.readCount(sig) > reads && s.scannedThrough(t, ref) == sig
 		}, 20*time.Second, 100*time.Millisecond, "the transfer is read again and the walk completes")
@@ -970,40 +967,40 @@ func TestSolanaContracts(t *testing.T) {
 		s.clock.Advance(46 * time.Minute)
 		late := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
 		startFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			kept := s.unbookedTransfers(t)
 			return kept[short] == "underpaid" && kept[late] == "late"
-		}, 20*time.Second, 100*time.Millisecond, "each uncredited transfer is a record under it")
+		}, 20*time.Second, 100*time.Millisecond, "each uncredited transfer is an item under it")
 		s.noAccess(t, invoice)
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), s.alpha, "ListPayments", billing.PaymentListParams{CustomerID: invoice.CustomerID})
 		require.NoError(t, err)
 		require.Empty(t, payments.Items, "nothing is credited")
 
-		// The record keeps what a refund needs.
+		// The item keeps what a refund needs.
 		var evidence map[string]any
-		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT evidence -> 'metadata' FROM "+pgx.Identifier{s.schema, "operator_finding_records"}.Sanitize()+
-			" WHERE finding_type = 'consistency.ledger.unbooked' AND subject_key = $1", "solana-pay:"+short).Scan(&evidence))
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT body -> 'metadata' FROM "+pgx.Identifier{s.schema, "incident_items"}.Sanitize()+
+			" WHERE type = 'ledger.unbooked' AND key = $1", "solana-pay:"+short).Scan(&evidence))
 		require.Equal(t, "9000000", evidence["received_amount"])
 		require.Equal(t, "10000000", evidence["expected_amount"])
 		require.Equal(t, s.payer.PublicKey().String(), evidence["payer"])
 		require.Equal(t, s.treasury.PublicKey().String(), evidence["recipient"])
 		require.Equal(t, ref, evidence["reference"])
 
-		// A person refunds the short transfer and dismisses its record saying how.
-		findings := s.unbooked(t)
-		require.Len(t, findings, 1, "one finding holds every uncredited transfer")
-		_, err = invoke[*billing.FindingResolution](t.Context(), s.alpha, "ResolveFinding", findings[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: "solana-pay:" + short, Notes: "refunded 9 USDC to the payer"})
+		// A person refunds the short transfer and dismisses its item saying how.
+		unbooked := s.unbooked(t)
+		require.Len(t, unbooked, 1, "one incident holds every uncredited transfer")
+		_, err = invoke[*billing.Incident](t.Context(), s.alpha, "DismissIncident", unbooked[0].ID, billing.DismissIncidentParams{Item: "solana-pay:" + short, Reason: "refunded 9 USDC to the payer"})
 		require.NoError(t, err)
 
 		// Read again, neither transfer is raised again or credited.
 		reads := s.wire.readCount(short)
 		s.rescan(t, ref)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			return s.wire.readCount(short) > reads && s.scannedThrough(t, ref) == late
 		}, 20*time.Second, 100*time.Millisecond, "the history is read again")
-		require.Equal(t, map[string]string{late: "late"}, s.unbookedTransfers(t), "the dismissed record stays settled")
+		require.Equal(t, map[string]string{late: "late"}, s.unbookedTransfers(t), "the dismissed item stays settled")
 		s.noAccess(t, invoice)
 	})
 	t.Run("OR-J37-S82/a-second-transfer-to-a-paid-reference-is-kept-and-credits-nothing", func(t *testing.T) {
@@ -1015,12 +1012,50 @@ func TestSolanaContracts(t *testing.T) {
 		s.paidByPoll(t, invoice)
 		s.clock.Advance(time.Minute)
 		second := s.payReference(t, invoice, memo, 10_000_000, s.clock.Now())
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.advance(t, time.Second)
 			return s.unbookedTransfers(t)[second] == "already_paid"
 		}, 20*time.Second, 100*time.Millisecond, "the second transfer is a record under it")
 		s.paid(t, invoice, first)
 		require.NotContains(t, s.unbookedTransfers(t), first)
+	})
+	t.Run("OR-J37-S92/a-watch-no-read-can-finish-past-its-end-stops-and-is-raised", func(t *testing.T) {
+		t.Run("reads-failing-for-a-day", func(t *testing.T) {
+			s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+			invoice := s.invoice(t, false)
+			s.walletTransaction(t, invoice)
+			id, ends := s.watchOf(t, invoice)
+			// Every history read fails, as a node fallen behind answers.
+			s.wire.refuse("getSignaturesForAddress")
+			startFleet(t, s.world)
+			// Past its end the watch reads on through a failure that may pass.
+			s.advance(t, ends.Add(time.Hour).Sub(s.clock.Now()))
+			reads := s.wire.count("getSignaturesForAddress")
+			eventually(t, func() bool {
+				s.advance(t, time.Minute)
+				return s.wire.count("getSignaturesForAddress") > reads
+			}, 20*time.Second, 100*time.Millisecond, "the failing read is tried again")
+			require.True(t, s.watching(t, id))
+			// A day past its end it stops and is raised.
+			s.unwatched(t, invoice, id, ends.Add(watchReadGrace), "read_failing")
+		})
+		t.Run("a-node-without-the-history", func(t *testing.T) {
+			s := newSolanaWorld(t, false, solanaFixtureOptions{manualFleet: true})
+			invoice := s.invoice(t, false)
+			memo := solanaMemo(t, s.walletTransaction(t, invoice))
+			id, ends := s.watchOf(t, invoice)
+			ref := invoice.Payment.NextAction.Payload["reference"]
+			short := s.payReference(t, invoice, memo, 9_000_000, s.clock.Now())
+			startFleet(t, s.world)
+			eventually(t, func() bool {
+				s.advance(t, time.Second)
+				return s.scannedThrough(t, ref) == short
+			}, 20*time.Second, 100*time.Millisecond, "the short transfer is read")
+			// The node answering has pruned the history: no read past the
+			// transfer can be proven whole, past the end at once.
+			s.node.Forget(short, 1_000_000)
+			s.unwatched(t, invoice, id, ends.Add(time.Minute), "history_gap")
+		})
 	})
 	t.Run("OR-J37-S86/an-expired-quote-offers-its-transaction-again-until-it-can-no-longer-land", func(t *testing.T) {
 		s := newSolanaWorld(t, false)
@@ -1053,11 +1088,64 @@ func (s *solanaWorld) payReference(t *testing.T, invoice billing.Invoice, memo s
 // paidByPoll waits for the poller to settle the invoice.
 func (s *solanaWorld) paidByPoll(t *testing.T, invoice billing.Invoice) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		s.advance(t, time.Second)
 		current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
 		return err == nil && current.Status == billing.InvoicePaid
 	}, 20*time.Second, 100*time.Millisecond, "the poller credits the transfer")
+}
+
+// watchReadGrace is how long past its end a watch whose reads keep failing
+// is read.
+const watchReadGrace = 24 * time.Hour
+
+// watchOf is the invoice's Solana Pay collection and when its watch ends.
+func (s *solanaWorld) watchOf(t *testing.T, invoice billing.Invoice) (uuid.UUID, time.Time) {
+	t.Helper()
+	var id uuid.UUID
+	var ends string
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id, rail_state ->> 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" WHERE reference = $1", invoice.Payment.NextAction.Payload["reference"]).Scan(&id, &ends))
+	at, err := time.Parse(time.RFC3339Nano, ends)
+	require.NoError(t, err)
+	return id, at
+}
+
+// watching reports a collection whose reference the poller still reads.
+func (s *solanaWorld) watching(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	var on bool
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT rail_state ? 'watch_ends_at' FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+
+		" WHERE id = $1", id).Scan(&on))
+	return on
+}
+
+// unwatched moves the clock to at and waits for the collection's watch to stop
+// as unreadable for why: raised for a person, the collection and its bill as
+// they were.
+func (s *solanaWorld) unwatched(t *testing.T, invoice billing.Invoice, id uuid.UUID, at time.Time, why string) {
+	t.Helper()
+	operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+	collection := func() (status string, settled *string) {
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT status, transaction_id FROM "+operations+" WHERE id = $1", id).Scan(&status, &settled))
+		return status, settled
+	}
+	status, settled := collection()
+	s.advance(t, at.Sub(s.clock.Now()))
+	eventually(t, func() bool {
+		s.advance(t, time.Minute)
+		return !s.watching(t, id)
+	}, 20*time.Second, 100*time.Millisecond, "the watch stops")
+	var reason string
+	require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT body ->> 'reason' FROM "+pgx.Identifier{s.schema, "incident_items"}.Sanitize()+
+		" WHERE type = 'operation.unsettled' AND key = $1 AND cleared_at IS NULL", id.String()).Scan(&reason))
+	require.Equal(t, why, reason, "a person is told to read the chain")
+	after, afterSettled := collection()
+	require.Equal(t, status, after, "no evidence, no action: the collection is not closed by it")
+	require.Equal(t, settled, afterSettled)
+	current, err := s.alpha.Invoices().Get(t.Context(), invoice.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, billing.InvoicePaid, current.Status)
 }
 
 // rescan makes the reference's watch forget how far it read, due now.
@@ -1083,12 +1171,12 @@ func (s *solanaWorld) scannedThrough(t *testing.T, reference string) string {
 	return *seen
 }
 
-// unbookedTransfers are the open records of uncredited Solana transfers, by
+// unbookedTransfers are the open items of uncredited Solana transfers, by
 // signature, with why each was not credited.
 func (s *solanaWorld) unbookedTransfers(t *testing.T) map[string]string {
 	t.Helper()
-	rows, err := s.pool.Query(t.Context(), "SELECT substr(subject_key, length('solana-pay:') + 1), evidence -> 'metadata' ->> 'review_reason' FROM "+
-		pgx.Identifier{s.schema, "operator_finding_records"}.Sanitize()+" WHERE finding_type = 'consistency.ledger.unbooked' AND subject_key LIKE 'solana-pay:%' AND cleared_at IS NULL")
+	rows, err := s.pool.Query(t.Context(), "SELECT substr(key, length('solana-pay:') + 1), body -> 'metadata' ->> 'review_reason' FROM "+
+		pgx.Identifier{s.schema, "incident_items"}.Sanitize()+" WHERE type = 'ledger.unbooked' AND key LIKE 'solana-pay:%' AND cleared_at IS NULL")
 	require.NoError(t, err)
 	out := map[string]string{}
 	for rows.Next() {

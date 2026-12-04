@@ -42,7 +42,7 @@ func (s *Service) limitReader(ctx context.Context, database *db.DB, q *gen.Queri
 		currencies[string(level.Currency)] = level.TrustLevel
 	}
 	return limits.Customer{Q: q, Events: s.rt.EventStore, MerchantID: merchantID, CustomerID: customerID,
-		Tiers: tiers, CurrencyTiers: currencies, Now: now,
+		Tiers: tiers, CurrencyTiers: currencies, Now: now, Spend: money.RatedSpend(customerID, s.rt.FXProvider),
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return money.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
 		}}, nil
@@ -64,9 +64,10 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return out, err
 	}
-	database := s.rt.DB
-	err = database.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		q := database.Gen(ctx)
+	// One snapshot: a posting between a balance and its pending usage would
+	// count that usage in neither.
+	err = s.rt.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		database, q := s.rt.DB.NewWithPgxTx(tx), gen.New(tx)
 		reader, err := s.limitReader(ctx, database, q, mid.UUID(), customer.UUID(), s.now())
 		if err != nil {
 			return err
@@ -75,7 +76,7 @@ func (s *Service) ListCustomerLimits(ctx context.Context, customer billing.Custo
 		if err != nil {
 			return err
 		}
-		balances, err := s.moneyService().BalanceLimits(ctx, q, customer.UUID())
+		balances, err := s.moneyService().WithDatabase(database).BalanceLimits(ctx, q, customer.UUID())
 		if err != nil {
 			return err
 		}

@@ -10,15 +10,54 @@ DELETE FROM billing.mandates WHERE merchant_id = $1;
 -- name: CountMerchantRowsPaymentMethods :one
 SELECT count(*) FROM billing.payment_methods WHERE merchant_id = $1;
 
--- name: ClearAbandonedCheckoutPaymentMethods :exec
--- An abandoned session keeps its funnel history without pinning a card that
--- could no longer be charged through it.
-UPDATE billing.checkout_sessions
-SET payment_method_id = NULL
-WHERE merchant_id = $1 AND status = 'expired' AND payment_id IS NULL AND payment_method_id IS NOT NULL;
-
 -- name: PurgeMerchantRowsPaymentMethods :exec
 DELETE FROM billing.payment_methods WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsCheckoutSessions :one
+SELECT count(*) FROM billing.checkout_sessions WHERE merchant_id = $1;
+
+-- name: LockMerchantCheckoutSessionsForPurge :exec
+-- Hold parent locks while counting the deleted lines and removing their sessions.
+SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE;
+
+-- name: CountMerchantRowsCheckoutSessionLines :one
+-- The inventory counts only lines whose checkout will be deleted.
+SELECT count(*) FROM billing.checkout_session_lines l
+JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  );
+
+-- name: PurgeMerchantRowsCheckoutSessionLines :execrows
+DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
+WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  );
+
+-- name: PurgeMerchantRowsCheckoutSessions :execrows
+-- Invoice history can refer to a checkout in either direction. A checkout
+-- holding captured funds keeps the payment's existing retained-history guard.
+DELETE FROM billing.checkout_sessions s
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  );
+
+-- name: ScrubMerchantCheckoutSessions :execrows
+UPDATE billing.checkout_sessions
+SET payment_method_id = NULL, last_payment_error = NULL,
+    idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
+    pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
+    saved_payment_methods = NULL, embedded = NULL,
+    customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
+    billing_country = NULL, ip_country = NULL, language = NULL,
+    attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
+    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL,
+    attribution_affiliate = NULL
+WHERE merchant_id = $1;
 
 -- name: CountMerchantRowsSubscriptions :one
 SELECT count(*) FROM billing.subscriptions WHERE merchant_id = $1;
@@ -83,18 +122,59 @@ UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NUL
 WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
 
 -- name: CountMerchantRowsCustomerContacts :one
-SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL;
+SELECT count(*) FROM billing.customers
+WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL);
 
 -- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_directory_updated_at = NULL, contact_updated_at = NULL
-WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL;
+    contact_directory_updated_at = NULL, contact_updated_at = NULL, invoice_billing_contacts = NULL
+WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL);
+
+-- name: CountMerchantRowsInvoiceBillingContacts :one
+SELECT count(*) FROM billing.invoices
+WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+
+-- name: PurgeMerchantRowsInvoiceBillingContacts :exec
+UPDATE billing.invoices
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
+WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+
+-- name: CountMerchantRowsImportRecordContacts :one
+-- The imported records holding personal data: facts beyond their refs, a
+-- provider copy's contact or raw record, or evidence.
+SELECT count(*) FROM billing.import_records r
+WHERE r.merchant_id = $1 AND (r.facts, r.data) IS DISTINCT FROM (
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END);
+
+-- name: PurgeMerchantRowsImportRecordContacts :exec
+-- Each imported record keeps only its refs; its provider copy loses the
+-- contact and raw record, and its evidence goes.
+WITH scrubbed AS (
+  SELECT r.id,
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END AS facts,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END AS data
+  FROM billing.import_records r WHERE r.merchant_id = $1
+)
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+FROM scrubbed s
+WHERE r.merchant_id = $1 AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data);
 
 -- name: CountMerchantKeptProviderFacts :one
-SELECT count(*) FROM billing.operator_finding_records WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction');
+SELECT count(*) FROM billing.incident_items WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (body ? 'event' OR body ? 'transaction');
 
 -- name: PurgeMerchantKeptProviderFacts :exec
--- A purge drops the provider facts orphan records keep; their findings stay
+-- A purge drops the provider facts orphan items keep; their incidents stay
 -- with the tombstoned merchant.
-UPDATE billing.operator_finding_records SET evidence = evidence - 'event' - 'transaction', updated_at = now()
-WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction');
+UPDATE billing.incident_items SET body = body - 'event' - 'transaction', updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (body ? 'event' OR body ? 'transaction');

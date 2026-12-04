@@ -9,13 +9,13 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// boundary: the embedded library links other libraries' contracts only:
-// AuthKit's auth and userinfo, User Intelligence's notify (customer notices;
-// customer messages are helpers/message). Their runtimes belong to an
-// opting-in host or the server.
+// boundary: the embedded library links AuthKit's contracts only (auth and
+// userinfo) and nothing of User Intelligence: customer notices are
+// helpers/notify, customer messages helpers/message. AuthKit's runtime belongs
+// to an opting-in host or the server, User Intelligence to the host.
 var boundary = &analysis.Analyzer{
 	Name:      "boundary",
-	Doc:       "the embedded library links no AuthKit or User Intelligence runtime",
+	Doc:       "the embedded library links no AuthKit runtime and nothing of User Intelligence",
 	FactTypes: []analysis.Fact{new(linksRuntime)},
 	Run:       runBoundary,
 }
@@ -34,13 +34,13 @@ const (
 )
 
 // libraries are the modules the embedded library may link only the
-// contracts of.
+// contracts of, if any.
 var libraries = []struct {
 	name, module string
 	contracts    []string
 }{
 	{"AuthKit", authkit, []string{authkit + "/auth", authkit + "/auth/authtest", authkit + "/userinfo", authkit + "/userinfo/userinfotest"}},
-	{"User Intelligence", intelligence, []string{intelligence + "/notify", intelligence + "/notify/webhook"}},
+	{"User Intelligence", intelligence, nil},
 }
 
 // runtimeOf is the library whose runtime path is, or "".

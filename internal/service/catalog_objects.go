@@ -26,8 +26,8 @@ import (
 
 // A catalog object is what a document declares and an edit changes: a
 // product, one of its price keys (every version, ours or a provider's), a
-// meter or a limit. Each carries a revision and per-field ownership; a document applies
-// an object whole or skips it.
+// meter or a limit. Each carries a revision; a document applies an object
+// whole or fails it.
 type catalogObject struct {
 	kind     billing.CatalogObjectKind
 	key      string // product or meter key; a price's product key
@@ -104,7 +104,6 @@ type catalogObjectState struct {
 	productID uuid.UUID
 	priceID   uuid.UUID         // a price key's current version
 	publicID  billing.PriceID   // and its public id
-	versions  int               // a price key's versions
 	binding   map[string]string // a provider price's binding at its PSP
 }
 
@@ -189,13 +188,8 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		obj := priceObject(productKeys[p.ProductID], p.Key)
 		// Rows come oldest version first: the key's current version is its live
 		// one, or else its newest.
-		versions := 1
-		if prior := state[obj]; prior != nil {
-			versions = prior.versions + 1
-			if string(prior.fields["archived"]) == "false" {
-				prior.versions = versions
-				continue
-			}
+		if prior := state[obj]; prior != nil && string(prior.fields["archived"]) == "false" {
+			continue
 		}
 		if p.Kind == string(catalogwire.PriceMetered) {
 			var terms catalogwire.MeteredTerms
@@ -203,7 +197,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 				return nil, fmt.Errorf("price %q metered terms: %w", p.Key, err)
 			}
 			price := catalogwire.MeteredPrice{Meter: models.DerefStr(p.MeterKey), MeteredTerms: terms}
-			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), versions: versions,
+			state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID),
 				fields: map[string]json.RawMessage{"kind": catalogJSON(p.Kind), "currency": catalogJSON(models.DerefStr(p.Currency)), "archived": catalogJSON(p.Archived), "metered": catalogJSON(price)}}
 			continue
 		}
@@ -247,7 +241,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		if p.SellVia != nil {
 			sellVia = catalogJSON(p.SellVia)
 		}
-		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), versions: versions, binding: binding, hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
+		state[obj] = &catalogObjectState{revision: p.KeyRevision, productID: p.ProductID, priceID: p.ID, publicID: billing.PriceID(p.PublicID), binding: binding, hidden: catalogJSON(plans), fields: map[string]json.RawMessage{
 			"kind":                    catalogJSON(p.Kind),
 			"currency":                catalogJSON(models.DerefStr(p.Currency)),
 			"unit_amount":             catalogMoney(models.DerefInt64(p.Amount)),
@@ -314,124 +308,82 @@ func catalogMeterValues(m catalogrules.Meter) map[string]json.RawMessage {
 	}
 }
 
-// documentProductFields are the product fields a declaration names, valued
-// as the live state would hold them.
+// documentProductFields are a product declaration's fields, whole: an
+// omitted one at its default, valued as the live state holds them.
 func documentProductFields(key string, d catalogwire.ApplyProduct) (map[string]json.RawMessage, error) {
-	out := map[string]json.RawMessage{}
-	if d.DisplayName.Set {
-		out["display_name"] = catalogJSON(d.DisplayName.Value)
+	entitlements, err := syntax.NormalizeEntitlements(d.Entitlements.Value)
+	if err != nil {
+		return nil, apperr.Invalidf("product %q: %v", key, err)
 	}
-	if d.Description.Set {
-		out["description"] = catalogJSON(d.Description.Value)
+	entitlements = append([]string{}, entitlements...)
+	slices.Sort(entitlements)
+	required, err := syntax.NormalizeRequiredEntitlements(d.RequiredEntitlements.Value)
+	if err != nil {
+		return nil, apperr.Invalidf("product %q: %v", key, err)
 	}
-	if d.TierGroup.Set {
-		out["tier_group"] = catalogOptionalText(&d.TierGroup.Value)
-	}
-	if d.TierRank.Set {
-		out["tier_rank"] = catalogJSON(d.TierRank.Value)
-	}
-	if d.Archived.Set {
-		out["archived"] = catalogJSON(d.Archived.Value)
-	}
-	if d.Ownership.Set {
-		value := string(d.Ownership.Value)
-		out["ownership"] = catalogOptionalText(&value)
-	}
-	if d.Entitlements.Set {
-		keys, err := syntax.NormalizeEntitlements(d.Entitlements.Value)
+	credit := json.RawMessage("null")
+	if d.CreditGrant.Set && !d.CreditGrant.Null {
+		normalized, err := normalizeCreditGrant(&d.CreditGrant.Value)
 		if err != nil {
-			return nil, apperr.Invalidf("product %q: %v", key, err)
+			return nil, err
 		}
-		keys = append([]string{}, keys...)
-		slices.Sort(keys)
-		out["entitlements"] = catalogJSON(keys)
+		credit = catalogJSON(normalized)
 	}
-	if d.RequiredEntitlements.Set {
-		keys, err := syntax.NormalizeRequiredEntitlements(d.RequiredEntitlements.Value)
-		if err != nil {
-			return nil, apperr.Invalidf("product %q: %v", key, err)
-		}
-		out["required_entitlements"] = catalogJSON(append([]string{}, keys...))
-	}
-	if d.CreditGrant.Set {
-		out["credit_grant"] = json.RawMessage("null")
-		if !d.CreditGrant.Null {
-			normalized, err := normalizeCreditGrant(&d.CreditGrant.Value)
-			if err != nil {
-				return nil, err
-			}
-			out["credit_grant"] = catalogJSON(normalized)
-		}
-	}
-	return out, nil
+	ownership := string(d.Ownership.Value)
+	return map[string]json.RawMessage{
+		"display_name":          catalogJSON(d.DisplayName.Value),
+		"description":           catalogJSON(d.Description.Value),
+		"tier_group":            catalogOptionalText(&d.TierGroup.Value),
+		"tier_rank":             catalogJSON(d.TierRank.Value),
+		"archived":              catalogJSON(d.Archived.Value),
+		"ownership":             catalogOptionalText(&ownership),
+		"entitlements":          catalogJSON(entitlements),
+		"required_entitlements": catalogJSON(append([]string{}, required...)),
+		"credit_grant":          credit,
+	}, nil
 }
 
-// documentPriceFields are the fields a price declaration names.
+// optionalField is a field's value as stored: null when omitted or null.
+func optionalField[T any](f catalogwire.Field[T]) json.RawMessage {
+	if !f.Set || f.Null {
+		return json.RawMessage("null")
+	}
+	return catalogJSON(f.Value)
+}
+
+// documentPriceFields are a price declaration's fields, whole, as the live
+// state holds them: access an hourly recurring price does not declare
+// follows its billing interval.
 func documentPriceFields(d catalogwire.ApplyPrice) map[string]json.RawMessage {
+	currency := catalogJSON(moneyutil.NormalizeCurrency(string(d.Currency.Value)))
 	if d.Kind == catalogwire.PriceMetered || d.ApplyFixedPrice == nil {
-		out := map[string]json.RawMessage{"kind": catalogJSON(d.Kind)}
-		if d.Currency.Set {
-			out["currency"] = catalogJSON(moneyutil.NormalizeCurrency(string(d.Currency.Value)))
-		}
-		if d.Archived.Set {
-			out["archived"] = catalogJSON(d.Archived.Value)
-		}
-		if d.Metered != nil {
-			out["metered"] = catalogJSON(d.Metered)
-		}
-		return out
+		return map[string]json.RawMessage{"kind": catalogJSON(d.Kind), "currency": currency, "archived": catalogJSON(d.Archived.Value), "metered": catalogJSON(d.Metered)}
 	}
-	hours := func(f catalogwire.Field[int]) json.RawMessage {
-		if f.Null {
-			return json.RawMessage("null")
-		}
-		return catalogJSON(f.Value)
+	access := optionalField(d.AccessDurationHours)
+	if string(access) == "null" && d.BillingIntervalHours.Set && !d.BillingIntervalHours.Null {
+		access = catalogJSON(d.BillingIntervalHours.Value)
 	}
-	nullable := func(null bool, value any) json.RawMessage {
-		if null {
-			return json.RawMessage("null")
-		}
-		return catalogJSON(value)
-	}
-	values := map[string]json.RawMessage{
-		"currency":                catalogJSON(moneyutil.NormalizeCurrency(string(d.Currency.Value))),
+	return map[string]json.RawMessage{
+		"kind":                    catalogJSON(d.Kind),
+		"currency":                currency,
 		"unit_amount":             catalogMoney(d.UnitAmount.Value),
-		"access_duration_hours":   hours(d.AccessDurationHours),
-		"billing_interval_hours":  hours(d.BillingIntervalHours),
-		"billing_interval_months": hours(d.BillingIntervalMonths),
-		"customer_amount":         nullable(d.CustomerAmount.Null, d.CustomerAmount.Value),
-		"quantity":                nullable(d.Quantity.Null, d.Quantity.Value),
+		"access_duration_hours":   access,
+		"billing_interval_hours":  optionalField(d.BillingIntervalHours),
+		"billing_interval_months": optionalField(d.BillingIntervalMonths),
+		"customer_amount":         optionalField(d.CustomerAmount),
+		"quantity":                optionalField(d.Quantity),
 		"archived":                catalogJSON(d.Archived.Value),
-		"sell_via":                nullable(d.SellVia.Null, d.SellVia.Value),
+		"sell_via":                optionalField(d.SellVia),
 	}
-	named := map[string]bool{
-		"currency": d.Currency.Set, "unit_amount": d.UnitAmount.Set,
-		"access_duration_hours": d.AccessDurationHours.Set, "billing_interval_hours": d.BillingIntervalHours.Set, "billing_interval_months": d.BillingIntervalMonths.Set,
-		"customer_amount": d.CustomerAmount.Set, "quantity": d.Quantity.Set, "archived": d.Archived.Set,
-		"sell_via": d.SellVia.Set,
-	}
-	// Changing cadence units also clears the old unit. Include that clearing in comparisons.
-	if d.BillingIntervalHours.Set && !d.BillingIntervalMonths.Set {
-		values["billing_interval_months"], named["billing_interval_months"] = catalogJSON(nil), true
-	}
-	if d.BillingIntervalMonths.Set && !d.BillingIntervalMonths.Null && !d.BillingIntervalHours.Set {
-		values["billing_interval_hours"], named["billing_interval_hours"] = catalogJSON(nil), true
-	}
-	for field := range values {
-		if !named[field] {
-			delete(values, field)
-		}
-	}
-	return values
 }
 
-// documentProviderPriceFields are the fields a provider price declaration
-// names: its provider object, the terms read for it, and archived when set.
+// documentProviderPriceFields are a provider price declaration's fields: its
+// provider object and the terms read for it.
 func documentProviderPriceFields(d catalogwire.ApplyProviderPrice, prepared *providerPrice) map[string]json.RawMessage {
-	values := map[string]json.RawMessage{}
+	values := map[string]json.RawMessage{"archived": catalogJSON(d.Archived.Value)}
 	if prepared != nil {
 		req := prepared.request
-		values = map[string]json.RawMessage{
+		maps.Copy(values, map[string]json.RawMessage{
 			"provider":                catalogJSON(providerFieldValue(d.PSP, prepared.link)),
 			"currency":                catalogJSON(req.Currency),
 			"unit_amount":             catalogMoney(req.UnitAmount),
@@ -439,10 +391,7 @@ func documentProviderPriceFields(d catalogwire.ApplyProviderPrice, prepared *pro
 			"billing_interval_hours":  catalogJSON(req.BillingIntervalHours),
 			"billing_interval_months": catalogJSON(prepared.months),
 			"provider_access_default": catalogJSON(prepared.accessDefault),
-		}
-	}
-	if d.Archived.Set {
-		values["archived"] = catalogJSON(d.Archived.Value)
+		})
 	}
 	return values
 }
@@ -455,39 +404,25 @@ func providerFieldValue(psp string, link map[string]string) map[string]string {
 	return out
 }
 
-// documentMeterFields are the meter fields a declaration names, normalized as
+// documentMeterFields are a meter declaration's fields, whole, normalized as
 // the apply stores them.
 func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.RawMessage {
 	spec := catalogrules.Meter{Key: key, EventType: d.EventType.Value, ValueProperty: d.ValueProperty.Value, Aggregation: d.Aggregation.Value, Unit: d.Unit.Value, GroupBy: d.GroupBy.Value}
 	_ = catalogrules.ValidateMeter("meter", &spec)
-	values := catalogMeterValues(spec)
-	out := map[string]json.RawMessage{}
-	for field, set := range map[string]bool{"event_type": d.EventType.Set, "value_property": d.ValueProperty.Set, "aggregation": d.Aggregation.Set, "unit": d.Unit.Set, "group_by": d.GroupBy.Set} {
-		if set {
-			out[field] = values[field]
-		}
-	}
-	return out
+	return catalogMeterValues(spec)
 }
 
-// documentLimitFields are the limit fields a declaration names, normalized
-// as the apply stores them.
+// documentLimitFields are a limit declaration's fields, whole, with the
+// defaults the apply gives them.
 func documentLimitFields(key string, d catalogwire.ApplyLimit) (map[string]json.RawMessage, error) {
-	def := limits.Definition{Key: key, Meter: d.Meter.Value, Unit: d.Unit.Value,
-		Capacity: int64(d.Capacity.Value), Reset: d.Reset.Value, Overrun: d.Overrun.Value}
-	values := catalogLimitValues(def)
-	out := map[string]json.RawMessage{}
-	for field, set := range map[string]bool{"meter": d.Meter.Set, "capacity": d.Capacity.Set,
-		"unit": d.Unit.Set, "reset": d.Reset.Set, "overrun": d.Overrun.Set} {
-		if set {
-			out[field] = values[field]
-		}
+	def, err := declaredLimit(key, d)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return catalogLimitValues(def), nil
 }
 
-// emptyCatalogValue is a field nobody set: an object created without it holds
-// it unowned.
+// emptyCatalogValue is a field at its default: a document leaves it out.
 func emptyCatalogValue(raw json.RawMessage) bool {
 	switch string(raw) {
 	case "null", `""`, "[]", "{}", "false", "0":

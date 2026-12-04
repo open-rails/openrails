@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
@@ -20,10 +22,14 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// ApplyCatalog applies a catalog document as the apply manager. Nothing is
-// written to a provider's catalog: provider prices are read from their
-// provider, and the only provider write publishes the Solana plan a recurring
-// price of ours sells on, before local mutation. An object whose revision changed is skipped and reported in the receipt.
+// ApplyCatalog applies a catalog document: each object it declares is made
+// to match it, whole, and each live product and price key it does not
+// declare is archived. Nothing is written to a provider's catalog: provider
+// prices are read from their provider, and the only provider write publishes
+// the Solana plan a recurring price of ours sells on, before local mutation.
+// Objects apply independently: one that fails is named in the receipt's
+// Failed, and the call answers the receipt with a *CatalogApplyError. A
+// merchant whose catalog is the dashboard's refuses it.
 func (s *Service) ApplyCatalog(ctx context.Context, document catalogwire.Application) (*billing.CatalogApplicationReceipt, error) {
 	if err := document.Validate(); err != nil {
 		return nil, apperr.New(http.StatusBadRequest, billing.CodeInvalidRequestBody, err.Error())
@@ -75,20 +81,29 @@ func (s *Service) applyCatalog(ctx context.Context, params catalogwire.Applicati
 		return nil, err
 	}
 	id := fmt.Sprintf("sha256:%x", digest)
+	applier := *s
+	applier.catalog.applying = true
 	for attempt := 1; ; attempt++ {
-		prepared, err := s.prepareCatalogApplication(ctx, params)
+		prepared, err := applier.prepareCatalogApplication(ctx, params)
 		if err != nil {
 			return nil, err
 		}
-		receipt, err := catalogCommandOnce(ctx, s, "catalog/application", params, origin, applicationAdmissionPlan(prepared), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
+		receipt, err := catalogCommandOnce(ctx, &applier, "catalog/application", params, origin, applicationAdmissionPlan(prepared), func(ctx context.Context, s *Service) (*billing.CatalogApplicationReceipt, error) {
+			if err := s.publishSolanaPlans(ctx, prepared); err != nil {
+				return nil, err
+			}
 			return s.commitCatalogApplication(ctx, id, params, prepared)
 		})
-		if !errors.Is(err, errCatalogSnapshotMoved) {
-			return receipt, err
+		if errors.Is(err, errCatalogSnapshotMoved) {
+			if attempt == maxCatalogSnapshotAttempts {
+				return nil, apperr.New(409, billing.CodeCatalogRevisionConflict, "catalog kept changing during the declarative application; retry")
+			}
+			continue
 		}
-		if attempt == maxCatalogSnapshotAttempts {
-			return nil, apperr.New(409, billing.CodeCatalogRevisionConflict, "catalog kept changing during the declarative application; retry")
+		if err == nil && len(receipt.Failed) > 0 {
+			return receipt, &CatalogApplyError{Receipt: receipt}
 		}
+		return receipt, err
 	}
 }
 
@@ -99,10 +114,9 @@ var errCatalogSnapshotMoved = errors.New("catalog changed after preparation")
 const maxCatalogSnapshotAttempts = 3
 
 // commitCatalogApplication applies the declarations approved from the same
-// locked snapshot.
+// locked snapshot, each object in a savepoint of its own.
 func (s *Service) commitCatalogApplication(ctx context.Context, id string, document catalogwire.Application, prepared *catalogApplicationPreparation) (*billing.CatalogApplicationReceipt, error) {
 	return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (*billing.CatalogApplicationReceipt, error) {
-		scoped.catalog.applying = true
 		mid, err := merchant.Require(ctx)
 		if err != nil {
 			return nil, err
@@ -131,23 +145,33 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 		scoped.catalog.preparedLinks = prepared.links
 		scoped.catalog.preparedProviders = prepared.providers
 		receipt := &billing.CatalogApplicationReceipt{ApplicationID: id, BaseRevision: revision,
-			EntitlementChanges: []billing.EntitlementChange{}, Changes: []billing.CatalogChange{}, Conflicts: plan.conflicts, Warnings: prepared.warnings}
+			EntitlementChanges: []billing.EntitlementChange{}, Changes: []billing.CatalogChange{}, Failed: prepared.failed, Warnings: prepared.warnings}
 		scoped.catalog.applicationID = receipt.ApplicationID
 		scoped.catalog.keyChanges = &receipt.EntitlementChanges
-		if err := scoped.replaceEntitlements(ctx, plan.document.EntitlementReplacements, receipt); err != nil {
-			return nil, err
+		if pairs := plan.document.EntitlementReplacements; len(pairs) > 0 {
+			replacements := catalogObject{kind: billing.CatalogObjectEntitlementReplacements, key: "entitlement_replacements"}
+			if _, err := scoped.applyCatalogObject(ctx, receipt, replacements, func(ctx context.Context, s *Service) error {
+				return s.replaceEntitlements(ctx, pairs, receipt)
+			}); err != nil {
+				return nil, err
+			}
 		}
-		meters, err := scoped.applyCatalogMeters(ctx, plan.document.Meters)
+		meters, err := scoped.applyCatalogMeters(ctx, plan.document.Meters, receipt)
 		if err != nil {
 			return nil, err
 		}
-		if err := scoped.applyCatalogProducts(ctx, plan.document, receipt); err != nil {
+		// What leaves sale goes first: what takes its place, such as a
+		// meter's one active price, finds it free.
+		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
 			return nil, err
 		}
-		if err := scoped.applyCatalogLimits(ctx, plan.document); err != nil {
+		if err := scoped.applyCatalogProducts(ctx, plan, receipt); err != nil {
 			return nil, err
 		}
-		if err := scoped.applyCatalogGrants(ctx, plan.document); err != nil {
+		if err := scoped.applyCatalogLimits(ctx, plan.document, receipt); err != nil {
+			return nil, err
+		}
+		if err := scoped.applyCatalogGrants(ctx, plan.document, receipt); err != nil {
 			return nil, err
 		}
 		for _, meter := range meters {
@@ -182,9 +206,6 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 				return nil, err
 			}
 		}
-		if err := scoped.reportCatalogConflicts(ctx, receipt); err != nil {
-			return nil, err
-		}
 		if err := q.SetCatalogBatchMerchant(ctx, ""); err != nil {
 			return nil, err
 		}
@@ -192,7 +213,47 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 	})
 }
 
-func (s *Service) applyCatalogProducts(ctx context.Context, params catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
+// applyCatalogObject writes one object of a document in a savepoint of the
+// application's transaction. A write that refuses it (or would let two
+// recurring products grant one key) rolls back that object alone and fails
+// it in the receipt; the others apply. Any other error aborts the whole.
+func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.CatalogApplicationReceipt, obj catalogObject, write func(context.Context, *Service) error) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	keyChanges := len(*s.catalog.keyChanges)
+	inner := *s
+	err = s.catalog.tx.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		inner.catalog.tx = s.catalog.tx.NewWithPgxTx(tx)
+		q := inner.catalog.tx.Gen(ctx)
+		overlaps, err := q.ListRecurringBenefitOverlaps(ctx, mid.UUID())
+		if err != nil {
+			return err
+		}
+		if err := write(ctx, &inner); err != nil {
+			return err
+		}
+		return refuseNewBenefitOverlap(ctx, q, mid.UUID(), overlaps)
+	})
+	if err == nil {
+		s.catalog.renames = inner.catalog.renames
+		return true, nil
+	}
+	*s.catalog.keyChanges = (*s.catalog.keyChanges)[:keyChanges]
+	if !isRefusal(err) {
+		return false, err
+	}
+	receipt.Failed = append(receipt.Failed, catalogFailure(obj, err))
+	return false, nil
+}
+
+func catalogFailure(obj catalogObject, err error) billing.CatalogFailure {
+	return billing.CatalogFailure{Object: obj.kind, Key: obj.ownKey(), ProductKey: obj.productKey(), Message: err.Error()}
+}
+
+func (s *Service) applyCatalogProducts(ctx context.Context, plan catalogPlan, receipt *billing.CatalogApplicationReceipt) error {
+	params := plan.document
 	// Enumerate all pages without public active/tier filtering. The merchant lock
 	// makes the stable pagination snapshot safe while the eventual apply mutates it.
 	existing := map[string]*billing.Product{}
@@ -210,96 +271,116 @@ func (s *Service) applyCatalogProducts(ctx context.Context, params catalogwire.A
 		}
 		cursor = page.Next
 	}
+	written := map[string]*billing.Product{}
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
 		p := existing[key]
-		if p == nil {
-			if decl.Archived.Set && decl.Archived.Value && !decl.DisplayName.Set {
-				return apperr.Invalidf("cannot archive unknown product %q", key)
-			}
-			if !decl.DisplayName.Set || decl.DisplayName.Null {
-				return apperr.Invalidf("new product %q requires display_name", key)
-			}
-			req := billing.CreateProductParams{Key: key, DisplayName: decl.DisplayName.Value, Description: decl.Description.Value, Archived: decl.Archived.Value, TierRank: decl.TierRank.Value, Ownership: decl.Ownership.Value, Entitlements: decl.Entitlements.Value, RequiredEntitlements: decl.RequiredEntitlements.Value}
-			if decl.CreditGrant.Set && !decl.CreditGrant.Null {
-				req.CreditGrant = &decl.CreditGrant.Value
-			}
-			if decl.TierGroup.Set && !decl.TierGroup.Null {
-				req.TierGroup = &decl.TierGroup.Value
-			}
-			var err error
-			p, err = s.CreateProduct(ctx, req)
-			if err != nil {
+		if plan.fields[key] {
+			if _, err := s.applyCatalogObject(ctx, receipt, productObject(key), func(ctx context.Context, s *Service) error {
+				written, err := s.writeCatalogProduct(ctx, p, key, decl)
+				if err == nil {
+					p = written
+				}
+				return err
+			}); err != nil {
 				return err
 			}
-			receipt.ProductsChanged++
-		} else {
-			req := UpdateProductRequest{SkipRailSync: true, DeferCreditPriceValidation: true}
-			if decl.DisplayName.Set {
-				req.DisplayName = &decl.DisplayName.Value
-			}
-			if decl.Description.Set {
-				req.Description = &decl.Description.Value
-			}
-			if decl.TierRank.Set {
-				req.TierRank = &decl.TierRank.Value
-			}
-			if decl.Ownership.Set {
-				req.SetOwnership, req.Ownership = true, decl.Ownership.Value
-			}
-			if decl.Archived.Set {
-				req.Archived = &decl.Archived.Value
-			}
-			if decl.Entitlements.Set {
-				req.SetEntitlements = true
-				var err error
-				req.Entitlements, err = syntax.NormalizeEntitlements(decl.Entitlements.Value)
-				if err != nil {
-					return err
-				}
-			}
-			if decl.RequiredEntitlements.Set {
-				req.SetRequiredEntitlements = true
-				var err error
-				req.RequiredEntitlements, err = syntax.NormalizeRequiredEntitlements(decl.RequiredEntitlements.Value)
-				if err != nil {
-					return err
-				}
-			}
-			if decl.CreditGrant.Set {
-				req.SetCreditGrant = true
-				if !decl.CreditGrant.Null {
-					req.CreditGrant = &decl.CreditGrant.Value
-				}
-			}
-			if decl.TierGroup.Set {
-				req.SetTierGroup = true
-				if !decl.TierGroup.Null {
-					req.TierGroup = &decl.TierGroup.Value
-				}
-			}
-			if productApplicationChanges(p, req) {
-				var err error
-				p, err = s.patchProduct(ctx, p.ID, req)
-				if err != nil {
-					return err
-				}
-				receipt.ProductsChanged++
-			}
 		}
-		if err := s.applyCatalogPrices(ctx, p, decl.Prices, receipt); err != nil {
-			return err
+		if p == nil {
+			for _, name := range slices.Sorted(maps.Keys(decl.Prices)) {
+				receipt.Failed = append(receipt.Failed, catalogFailure(priceObject(key, name), fmt.Errorf("its product %q did not apply", key)))
+			}
+			for _, name := range slices.Sorted(maps.Keys(decl.ProviderPrices)) {
+				receipt.Failed = append(receipt.Failed, catalogFailure(priceObject(key, name), fmt.Errorf("its product %q did not apply", key)))
+			}
+			continue
 		}
-		if err := s.applyCatalogProviderPrices(ctx, p, decl.ProviderPrices, receipt); err != nil {
-			return err
-		}
-		if !p.Archived {
-			if err := s.validateProductCreditUpdate(ctx, p.ID, p.CreditGrant); err != nil {
+		written[key] = p
+	}
+	// Prices declared archived go first, as undeclared ones do.
+	for _, archived := range []bool{true, false} {
+		for _, key := range slices.Sorted(maps.Keys(written)) {
+			decl := params.Products[key]
+			ours := maps.Clone(decl.Prices)
+			maps.DeleteFunc(ours, func(_ string, p catalogwire.ApplyPrice) bool { return p.Archived.Value != archived })
+			providers := maps.Clone(decl.ProviderPrices)
+			maps.DeleteFunc(providers, func(_ string, p catalogwire.ApplyProviderPrice) bool { return p.Archived.Value != archived })
+			if err := s.applyCatalogPrices(ctx, written[key], ours, receipt); err != nil {
+				return err
+			}
+			if err := s.applyCatalogProviderPrices(ctx, written[key], providers, receipt); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// archiveUndeclared archives the live products and price keys the document
+// does not declare, each alone.
+func (s *Service) archiveUndeclared(ctx context.Context, archive []catalogObject, receipt *billing.CatalogApplicationReceipt) error {
+	for _, obj := range archive {
+		st := s.catalog.before[obj]
+		if st == nil {
+			continue
+		}
+		if _, err := s.applyCatalogObject(ctx, receipt, obj, func(ctx context.Context, s *Service) error {
+			if obj.kind == billing.CatalogObjectProduct {
+				archived := true
+				_, err := s.patchProduct(ctx, billing.ProductID(st.productID), UpdateProductRequest{Archived: &archived, SkipRailSync: true})
+				return err
+			}
+			_, err := s.DeactivatePrice(ctx, st.publicID)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeCatalogProduct creates the product key names, or makes p its
+// declaration, whole.
+func (s *Service) writeCatalogProduct(ctx context.Context, p *billing.Product, key string, decl catalogwire.ApplyProduct) (*billing.Product, error) {
+	entitlements, err := syntax.NormalizeEntitlements(decl.Entitlements.Value)
+	if err != nil {
+		return nil, apperr.Invalidf("%s", err)
+	}
+	required, err := syntax.NormalizeRequiredEntitlements(decl.RequiredEntitlements.Value)
+	if err != nil {
+		return nil, apperr.Invalidf("%s", err)
+	}
+	// An omitted list is empty: a product's update refuses a null one.
+	entitlements, required = append([]string{}, entitlements...), append([]string{}, required...)
+	var credit *catalogwire.CreditGrantSpec
+	if decl.CreditGrant.Set && !decl.CreditGrant.Null {
+		credit = &decl.CreditGrant.Value
+	}
+	var tierGroup *string
+	if decl.TierGroup.Value != "" {
+		tierGroup = &decl.TierGroup.Value
+	}
+	if p == nil {
+		p, err = s.CreateProduct(ctx, billing.CreateProductParams{Key: key, DisplayName: decl.DisplayName.Value, Description: decl.Description.Value, Archived: decl.Archived.Value,
+			TierGroup: tierGroup, TierRank: decl.TierRank.Value, Ownership: decl.Ownership.Value, Entitlements: entitlements, RequiredEntitlements: required, CreditGrant: credit})
+	} else {
+		req := UpdateProductRequest{SkipRailSync: true, DeferCreditPriceValidation: true,
+			DisplayName: &decl.DisplayName.Value, Description: &decl.Description.Value, TierRank: &decl.TierRank.Value, Archived: &decl.Archived.Value,
+			SetOwnership: true, Ownership: decl.Ownership.Value, SetEntitlements: true, Entitlements: entitlements,
+			SetRequiredEntitlements: true, RequiredEntitlements: required, SetCreditGrant: true, CreditGrant: credit, SetTierGroup: true, TierGroup: tierGroup}
+		if productApplicationChanges(p, req) {
+			p, err = s.patchProduct(ctx, p.ID, req)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !p.Archived {
+		if err := s.validateProductCreditUpdate(ctx, p.ID, p.CreditGrant); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
 }
 
 func declaredOwnership(p *billing.Product) catalogwire.Ownership {
@@ -310,10 +391,13 @@ func declaredOwnership(p *billing.Product) catalogwire.Ownership {
 }
 
 func productApplicationChanges(p *billing.Product, r UpdateProductRequest) bool {
-	return r.SetCreditGrant && !reflect.DeepEqual(r.CreditGrant, p.CreditGrant) || r.DisplayName != nil && *r.DisplayName != p.DisplayName || r.Description != nil && *r.Description != p.Description || r.TierRank != nil && *r.TierRank != p.TierRank || r.SetOwnership && r.Ownership != declaredOwnership(p) || r.Archived != nil && *r.Archived != p.Archived || r.SetTierGroup && !reflect.DeepEqual(r.TierGroup, p.TierGroup) || r.SetEntitlements && !reflect.DeepEqual(r.Entitlements, p.Entitlements) || r.SetRequiredEntitlements && !slices.Equal(r.RequiredEntitlements, p.RequiredEntitlements)
+	return r.SetCreditGrant && !reflect.DeepEqual(r.CreditGrant, p.CreditGrant) || r.DisplayName != nil && *r.DisplayName != p.DisplayName || r.Description != nil && *r.Description != p.Description || r.TierRank != nil && *r.TierRank != p.TierRank || r.SetOwnership && r.Ownership != declaredOwnership(p) || r.Archived != nil && *r.Archived != p.Archived || r.SetTierGroup && !reflect.DeepEqual(r.TierGroup, p.TierGroup) || r.SetEntitlements && !slices.Equal(r.Entitlements, p.Entitlements) || r.SetRequiredEntitlements && !slices.Equal(r.RequiredEntitlements, p.RequiredEntitlements)
 }
 
 func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Product, declarations map[string]catalogwire.ApplyPrice, receipt *billing.CatalogApplicationReceipt) error {
+	if len(declarations) == 0 {
+		return nil
+	}
 	prices, err := s.ListPricesByProduct(ctx, product.ID, false)
 	if err != nil {
 		return err
@@ -325,65 +409,60 @@ func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Produ
 		byID[p.ID.String()] = p
 	}
 	for _, key := range slices.Sorted(maps.Keys(declarations)) {
-		current, req, err := catalogApplicationPriceRequest(product, key, declarations[key], byKey, byID)
-		if err != nil {
+		if _, err := s.applyCatalogObject(ctx, receipt, priceObject(product.Key, key), func(ctx context.Context, s *Service) error {
+			return s.applyDeclaredPrice(ctx, product, key, declarations[key], byKey, byID)
+		}); err != nil {
 			return err
 		}
-		if req.Metered != nil {
-			if _, err := s.commandCreatePrice(ctx, req); err != nil {
-				return err
-			}
-			continue
-		}
-		same := current != nil && samePriceTerms(*current, req)
-		preparedLinks, ok := s.catalog.preparedLinks[[2]string{product.Key, key}]
-		if !ok {
-			return fmt.Errorf("price %q has no prepared application state", key)
-		}
-		if same {
-			prices, err := s.requirePriceService()
-			if err != nil {
-				return err
-			}
-			stored, err := prices.GetByPublicID(ctx, current.ID)
-			if err != nil {
-				return err
-			}
-			changed := false
-			if !sameCatalogLinks(stored.PSPLinks, preparedLinks) {
-				if err := prices.UpdatePSPLinks(ctx, stored.ID, preparedLinks); err != nil {
-					return err
-				}
-				changed = true
-			}
-			if !slices.Equal(stored.SellVia, req.SellVia) {
-				if err := prices.SetSellVia(ctx, stored.ID, req.SellVia); err != nil {
-					return err
-				}
-				changed = true
-			}
-			if current.Archived != req.Archived {
-				if req.Archived {
-					_, err = s.DeactivatePrice(ctx, current.ID)
-				} else {
-					_, err = s.ActivatePrice(ctx, current.ID)
-				}
-				if err != nil {
-					return err
-				}
-				changed = true
-			}
-			if changed {
-				receipt.PricesChanged++
-			}
-			continue
-		}
-		if _, err := s.commandCreatePrice(ctx, req); err != nil {
-			return err
-		}
-		receipt.PricesChanged++
 	}
 	return nil
+}
+
+// applyDeclaredPrice makes a price key of ours its declaration: a version
+// with the declared terms, with its links, methods and archived state.
+func (s *Service) applyDeclaredPrice(ctx context.Context, product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) error {
+	current, req, err := catalogApplicationPriceRequest(product, key, decl, byKey, byID)
+	if err != nil {
+		return err
+	}
+	if req.Metered != nil {
+		_, err := s.commandCreatePrice(ctx, req)
+		return err
+	}
+	preparedLinks, ok := s.catalog.preparedLinks[[2]string{product.Key, key}]
+	if !ok {
+		return fmt.Errorf("price %q has no prepared application state", key)
+	}
+	if current == nil {
+		_, err := s.commandCreatePrice(ctx, req)
+		return err
+	}
+	prices, err := s.requirePriceService()
+	if err != nil {
+		return err
+	}
+	stored, err := prices.GetByPublicID(ctx, current.ID)
+	if err != nil {
+		return err
+	}
+	if !sameCatalogLinks(stored.PSPLinks, preparedLinks) {
+		if err := prices.UpdatePSPLinks(ctx, stored.ID, preparedLinks); err != nil {
+			return err
+		}
+	}
+	if !slices.Equal(stored.SellVia, req.SellVia) {
+		if err := prices.SetSellVia(ctx, stored.ID, req.SellVia); err != nil {
+			return err
+		}
+	}
+	if current.Archived != req.Archived {
+		if req.Archived {
+			_, err = s.DeactivatePrice(ctx, current.ID)
+		} else {
+			_, err = s.ActivatePrice(ctx, current.ID)
+		}
+	}
+	return err
 }
 
 // applyCatalogProviderPrices writes the prepared provider prices of a product.
@@ -404,24 +483,27 @@ func (s *Service) applyCatalogProviderPrices(ctx context.Context, product *billi
 		if !ok {
 			return fmt.Errorf("provider price %q has no prepared application state", key)
 		}
-		_, changed, err := s.writeProviderPrice(ctx, stored, prepared)
-		if err != nil {
+		if _, err := s.applyCatalogObject(ctx, receipt, priceObject(product.Key, key), func(ctx context.Context, s *Service) error {
+			_, _, err := s.writeProviderPrice(ctx, stored, prepared)
 			return err
-		}
-		if changed {
-			receipt.PricesChanged++
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// withoutRefused is the document without the prices preparation refused.
+// withoutRefused is the document without the objects preparation failed: a
+// price, or a product (keyed "") with its prices.
 func withoutRefused(params catalogwire.Application, refused map[[2]string]bool) catalogwire.Application {
 	if len(refused) == 0 {
 		return params
 	}
 	products := make(map[string]catalogwire.ApplyProduct, len(params.Products))
 	for key, product := range params.Products {
+		if refused[[2]string{key, ""}] {
+			continue
+		}
 		prices, providers := maps.Clone(product.Prices), maps.Clone(product.ProviderPrices)
 		for ref := range refused {
 			if ref[0] == key {
@@ -436,188 +518,80 @@ func withoutRefused(params catalogwire.Application, refused map[[2]string]bool) 
 	return params
 }
 
-func (s *Service) applyCatalogMeters(ctx context.Context, declarations map[string]catalogwire.ApplyMeter) ([]catalogrules.Meter, error) {
-	if len(declarations) == 0 {
-		return nil, nil
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	current, err := readCatalogMeters(ctx, s.catalogDatabase().Gen(ctx), mid.UUID())
-	if err != nil {
-		return nil, err
-	}
-	meters := make(map[string]catalogrules.Meter, len(current))
-	for _, meter := range current {
-		meters[meter.Key] = meter
-	}
+func (s *Service) applyCatalogMeters(ctx context.Context, declarations map[string]catalogwire.ApplyMeter, receipt *billing.CatalogApplicationReceipt) ([]catalogrules.Meter, error) {
 	applied := make([]catalogrules.Meter, 0, len(declarations))
 	for _, key := range slices.Sorted(maps.Keys(declarations)) {
 		decl := declarations[key]
-		meter := meters[key]
-		meter.Key = key
-		if decl.EventType.Set {
-			meter.EventType = decl.EventType.Value
-		}
-		if decl.ValueProperty.Set {
-			meter.ValueProperty = decl.ValueProperty.Value
-		}
-		if decl.Aggregation.Set {
-			meter.Aggregation = decl.Aggregation.Value
-		}
-		if decl.Unit.Set {
-			meter.Unit = decl.Unit.Value
-		}
-		if decl.GroupBy.Set {
-			meter.GroupBy = decl.GroupBy.Value
-		}
-		if err := s.ensureUsageMeter(ctx, meter, false); err != nil {
+		meter := catalogrules.Meter{Key: key, EventType: decl.EventType.Value, ValueProperty: decl.ValueProperty.Value,
+			Aggregation: decl.Aggregation.Value, Unit: decl.Unit.Value, GroupBy: decl.GroupBy.Value}
+		ok, err := s.applyCatalogObject(ctx, receipt, meterObject(key), func(ctx context.Context, s *Service) error {
+			err := s.ensureUsageMeter(ctx, meter, false)
+			if errors.Is(err, ErrMeterInUse) {
+				return apperr.New(http.StatusConflict, billing.CodeMeterInUse, fmt.Sprintf("meter %q has recorded usage and keeps its definition", key))
+			}
+			return err
+		})
+		if err != nil {
 			return nil, err
 		}
-		applied = append(applied, meter)
+		if ok {
+			applied = append(applied, meter)
+		}
 	}
 	return applied, nil
 }
 
+// catalogApplicationPriceRequest is a price declaration's terms, whole, and
+// the key's version that has them, if one does.
 func catalogApplicationPriceRequest(product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) (current *billing.Price, req billing.CreatePriceParams, err error) {
 	if chain := byKey[key]; len(chain) > 0 && chain[0].Kind != decl.Kind {
 		return nil, req, apperr.Invalidf("price key %q cannot change kind", key)
 	}
-	if decl.Kind == catalogwire.PriceMetered {
-		return catalogMeteredPriceRequest(product, key, decl, byKey[key], byID)
-	}
-	if decl.ApplyFixedPrice == nil {
-		decl.ApplyFixedPrice = &catalogwire.ApplyFixedPrice{}
-	}
-	if decl.ID != "" {
-		p, ok := byID[decl.ID]
-		if !ok || p.Key != key {
-			return nil, req, apperr.Invalidf("price id does not select this product/key")
-		}
-		current = &p
-	} else {
-		for _, p := range byKey[key] {
-			if !p.Archived {
-				copy := p
-				current = &copy
-				break
-			}
-		}
-		if current == nil && len(byKey[key]) == 1 {
-			p := byKey[key][0]
-			current = &p
-		}
-		if current == nil && len(byKey[key]) > 1 {
-			for _, prior := range byKey[key] {
-				if prior.BillingIntervalMonths != nil && !decl.BillingIntervalMonths.Set {
-					return nil, req, apperr.Invalidf("archived calendar price key %q is ambiguous; select a price id or include billing_interval_months", key)
-				}
-				if prior.CustomerAmount != nil && !decl.CustomerAmount.Set {
-					return nil, req, apperr.Invalidf("archived deposit key %q is ambiguous; select a price id or include customer_amount in complete terms", key)
-				}
-			}
-			if !decl.Currency.Set || !decl.UnitAmount.Set || !decl.AccessDurationHours.Set || !decl.BillingIntervalHours.Set {
-				return nil, req, apperr.Invalidf("archived price key %q is ambiguous; select a price id or complete terms", key)
-			}
-		}
-	}
-	req = billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{}}
-	if current != nil {
-		req.CustomerAmount = current.CustomerAmount
-		req.Quantity = current.Quantity
-		req.UnitAmount = current.UnitAmount
-		req.Currency = current.Currency
-		req.AccessDurationHours = current.AccessDurationHours
-		req.BillingIntervalHours = current.BillingIntervalHours
-		req.BillingIntervalMonths = current.BillingIntervalMonths
-		req.Archived = current.Archived
-		req.SellVia = current.SellVia
-	}
-	if current == nil {
-		if decl.Archived.Set && decl.Archived.Value && (!decl.Currency.Set || !decl.UnitAmount.Set) {
-			return nil, req, apperr.Invalidf("cannot archive unknown price %q", key)
-		}
-		if !decl.Currency.Set || !decl.UnitAmount.Set {
-			return nil, req, apperr.Invalidf("new price %q requires currency and unit_amount", key)
-		}
-		if len(byKey[key]) > 0 {
-			req.Archived = true
-		}
-	}
-	if decl.CustomerAmount.Set {
-		req.CustomerAmount = nil
-		if !decl.CustomerAmount.Null {
-			req.CustomerAmount = &decl.CustomerAmount.Value
-		}
-	}
-	if decl.Quantity.Set {
-		req.Quantity = nil
-		if !decl.Quantity.Null {
-			req.Quantity = &decl.Quantity.Value
-		}
-	}
-	if decl.Currency.Set {
-		req.Currency = decl.Currency.Value
-	}
-	if decl.UnitAmount.Set {
-		req.UnitAmount = decl.UnitAmount.Value
-	}
-	if decl.AccessDurationHours.Set {
-		req.AccessDurationHours = nil
-		if !decl.AccessDurationHours.Null {
-			req.AccessDurationHours = &decl.AccessDurationHours.Value
-		}
-	}
-	if decl.BillingIntervalHours.Set {
-		req.BillingIntervalMonths = nil
-		req.BillingIntervalHours = nil
-		if !decl.BillingIntervalHours.Null {
-			req.BillingIntervalHours = &decl.BillingIntervalHours.Value
-		}
-	}
-	if decl.BillingIntervalMonths.Set {
-		req.BillingIntervalMonths = nil
-		if !decl.BillingIntervalMonths.Null {
-			req.BillingIntervalHours = nil
-			req.BillingIntervalMonths = &decl.BillingIntervalMonths.Value
-		}
-	}
-	if req.BillingIntervalMonths != nil && !decl.AccessDurationHours.Set && current != nil && current.BillingIntervalMonths == nil && reflect.DeepEqual(current.AccessDurationHours, current.BillingIntervalHours) {
-		req.AccessDurationHours = nil
-	}
-	// A recurring price's access follows its billing interval unless declared,
-	// or the key already grants access of another length; never forever.
-	if (req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil) && decl.AccessDurationHours.Set && decl.AccessDurationHours.Null {
-		return nil, req, apperr.Invalidf("price %q: access_duration %s is for a one-off price; a recurring price's access follows its billing interval", key, catalogwire.AccessForever)
-	}
-	if req.BillingIntervalHours != nil {
-		if !decl.AccessDurationHours.Set && (current == nil || current.AccessDurationHours == nil || reflect.DeepEqual(current.AccessDurationHours, current.BillingIntervalHours)) {
-			hours := *req.BillingIntervalHours
-			req.AccessDurationHours = &hours
-		}
-	}
-	if decl.Archived.Set {
-		req.Archived = decl.Archived.Value
-	}
-	if decl.SellVia.Set {
-		req.SellVia = decl.SellVia.Value
-	}
 	if product.Archived && decl.Archived.Set && !decl.Archived.Value {
 		return nil, req, apperr.Invalidf("cannot explicitly activate price %q under archived product", key)
 	}
-	req.Currency = catalogwire.Currency(money.NormalizeCurrency(string(req.Currency)))
-	if decl.ID != "" && !samePriceTerms(*current, req) {
-		return nil, req, apperr.Invalidf("price id pins immutable terms; omit id to create a new price revision")
+	if decl.Kind == catalogwire.PriceMetered {
+		return catalogMeteredPriceRequest(product, key, decl, byKey[key], byID)
 	}
-	// A rollback or archived declaration may select a historical financial
-	// version: it keeps that version's own Solana plan.
+	optional := func(f catalogwire.Field[int]) *int {
+		if !f.Set || f.Null {
+			return nil
+		}
+		return &f.Value
+	}
+	req = billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{
+		UnitAmount: decl.UnitAmount.Value, AccessDurationHours: optional(decl.AccessDurationHours),
+		BillingIntervalHours: optional(decl.BillingIntervalHours), BillingIntervalMonths: optional(decl.BillingIntervalMonths),
+	}, Currency: catalogwire.Currency(money.NormalizeCurrency(string(decl.Currency.Value))), Archived: decl.Archived.Value}
+	req.SellVia = decl.SellVia.Value
+	if decl.CustomerAmount.Set && !decl.CustomerAmount.Null {
+		req.CustomerAmount = &decl.CustomerAmount.Value
+	}
+	if decl.Quantity.Set && !decl.Quantity.Null {
+		req.Quantity = &decl.Quantity.Value
+	}
+	// A recurring price's access follows its billing interval unless
+	// declared; never forever.
+	if (req.BillingIntervalHours != nil || req.BillingIntervalMonths != nil) && decl.AccessDurationHours.Set && decl.AccessDurationHours.Null {
+		return nil, req, apperr.Invalidf("price %q: access_duration %s is for a one-off price; a recurring price's access follows its billing interval", key, catalogwire.AccessForever)
+	}
+	if req.BillingIntervalHours != nil && req.AccessDurationHours == nil {
+		hours := *req.BillingIntervalHours
+		req.AccessDurationHours = &hours
+	}
+	if decl.ID != "" {
+		p, ok := byID[decl.ID]
+		if !ok || p.Key != key || !samePriceTerms(p, req) {
+			return nil, req, apperr.Invalidf("price id does not select this product/key and terms")
+		}
+		return &p, req, nil
+	}
+	// Terms are a version's identity: the version that has them, live or
+	// archived, is the one the declaration names.
 	for _, candidate := range byKey[key] {
 		if samePriceTerms(candidate, req) {
-			copy := candidate
-			current = &copy
-			break
+			return &candidate, req, nil
 		}
 	}
-	return current, req, nil
+	return nil, req, nil
 }

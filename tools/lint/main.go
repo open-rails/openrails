@@ -1,8 +1,9 @@
 // Command lint is the repository's static analysis: OpenRails' own analyzers
 // and go vet's, over every module with every build tag.
 //
-//	go -C tools run ./lint             # everything
-//	go -C tools run ./lint -clock ...  # only the named analyzers
+//	go -C tools run ./lint                  # everything
+//	go -C tools run ./lint -clock ...       # only the named analyzers
+//	go -C tools run ./lint -fix -testequal  # apply the named analyzers' fixes
 //
 // A finding a rule allows is excepted by //openrails:<rule> <reason> on its
 // line.
@@ -24,7 +25,7 @@ import (
 
 var analyzers = []*analysis.Analyzer{
 	boundary, clock.analyzer(), connection.analyzer(), directive,
-	logging.analyzer(), logrus.analyzer(), pull.analyzer(), session,
+	logging.analyzer(), logrus.analyzer(), pull.analyzer(), session, testequal, eventually,
 }
 
 func main() {
@@ -62,8 +63,12 @@ func run(flags []string) error {
 	if err != nil {
 		return err
 	}
-	runs := [][]string{append(append([]string{"vet", "-vettool=" + self, "-tags=" + tags}, flags...), "./...")}
-	if len(flags) == 0 {
+	verb := "vet"
+	if i := slices.Index(flags, "-fix"); i >= 0 {
+		verb, flags = "fix", slices.Delete(slices.Clone(flags), i, i+1)
+	}
+	runs := [][]string{append(append([]string{verb, "-" + verb + "tool=" + self, "-tags=" + tags}, flags...), "./...")}
+	if len(flags) == 0 && verb == "vet" {
 		runs = append(runs, []string{"vet", "-tags=" + tags, "./..."})
 	}
 	var failed []string

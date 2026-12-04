@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -37,16 +37,16 @@ const (
 )
 
 const (
-	// FindingHistoryUnplaced is a provider charge the history read placed on
+	// HistoryUnplaced is a provider charge the history read placed on
 	// no subscription of its vault's customer: recorded as the customer's
 	// payment. One on a vault no customer holds is an orphan of the vault
 	// (blocks.CustomerUnlinked).
-	FindingHistoryUnplaced = "life.history.unplaced"
-	// FindingHistoryUnknownSchedule is a schedule the provider charged on a
+	HistoryUnplaced = "history_unplaced"
+	// HistoryUnknownSchedule is a schedule the provider charged on a
 	// known customer's vault that OpenRails holds no subscription of and NMI's
 	// record cannot land. One whose plan is unmapped is no finding: its
 	// charges are orphans of the plan (blocks.PriceUnmapped).
-	FindingHistoryUnknownSchedule = "life.history.unknown_schedule"
+	HistoryUnknownSchedule = "history_unknown_schedule"
 )
 
 // nmiHistoryStep reads the PSP's next windows of NMI history back from its
@@ -193,7 +193,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 				return err
 			}
 		default:
-			if err := noteHistory(ctx, q, merchantID, psp, FindingHistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id},
+			if err := noteHistory(ctx, q, merchantID, psp, HistoryUnplaced, "transaction:"+id, map[string]any{"transaction_id": id},
 				"NMI holds this charge on no vault: it is recorded nowhere."); err != nil {
 				return err
 			}
@@ -224,7 +224,7 @@ func recordNMIHistory(ctx context.Context, d *db.DB, lc *subscriptions.Subscript
 			}
 			continue
 		}
-		if err := noteHistory(ctx, q, merchantID, psp, FindingHistoryUnknownSchedule, "nmi_schedule:"+schedule,
+		if err := noteHistory(ctx, q, merchantID, psp, HistoryUnknownSchedule, "nmi_schedule:"+schedule,
 			map[string]any{"rail_subscription_id": schedule, "customer_id": billing.CustomerID(unknownCustomer[schedule]).String(), "transaction_ids": ids, "provider": why},
 			"NMI charged schedule "+schedule+" on this customer's vault, and OpenRails holds no subscription of it ("+why+"): its charges are not recorded."); err != nil {
 			return err
@@ -608,7 +608,7 @@ func recordUnplacedCharge(ctx context.Context, d *db.DB, merchantID, psp uuid.UU
 				}
 			}
 		}
-		return noteHistory(ctx, txdb.Gen(ctx), merchantID, psp, FindingHistoryUnplaced, "transaction:"+id,
+		return noteHistory(ctx, txdb.Gen(ctx), merchantID, psp, HistoryUnplaced, "transaction:"+id,
 			map[string]any{"transaction_id": id, "customer_id": billing.CustomerID(c.customer).String(), "vault": c.raw.Vault()},
 			"NMI holds this charge on the customer's vault and no subscription of theirs it can be placed on: an approved one is recorded as the customer's payment.")
 	})
@@ -620,7 +620,7 @@ func noteHistory(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID,
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: kind, SubjectKey: subject,
-		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: raw})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ProviderUnapplied, Subject: kind, Action: action, Evidence: raw},
+		incidents.Item{Key: subject, Body: raw})
 	return err
 }

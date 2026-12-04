@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/config"
@@ -29,7 +28,7 @@ func TestPSPPostureArming(t *testing.T) {
 		t.Run("live-account-enters-test-mode", func(t *testing.T) {
 			// A live PSP never runs beside a fake provider in an engine, so its
 			// arming and write gate are driven directly against the gateway fixture.
-			clock := clockwork.NewFakeClock()
+			clock := newBusinessClock(t)
 			t.Cleanup(providerposture.Process().SetClock(clock.Now))
 			gateway := nmimock.NewUnstarted(nmimock.Options{Clock: clock.Now})
 			gateway.SetTestMode(false)
@@ -112,7 +111,7 @@ func TestPSPPostureArming(t *testing.T) {
 			})
 			probes := func() int { return journal.core.Reads()["query:test_mode_status"] }
 			// The start-up verification, with no PSP yet, has finished.
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				for _, probe := range a.engine.Probes() {
 					if probe.Name == "openrails_psp_posture" {
 						return probe.Check(t.Context()) == nil
@@ -127,11 +126,11 @@ func TestPSPPostureArming(t *testing.T) {
 			})
 			require.NoError(t, err)
 			// Arming proves the account, and so does the replica as it loads the new PSP.
-			require.Eventually(t, func() bool { return probes() == 2 }, 10*time.Second, 10*time.Millisecond)
+			eventually(t, func() bool { return probes() == 2 }, 10*time.Second, 10*time.Millisecond)
 			// A changed declaration is proven again as it loads.
 			_, err = invoke[*billing.PSP](t.Context(), a.alphaRemote, "UpdatePSP", psp.ID, billing.UpdatePSPParams{TakesNewPayments: ptr(true)})
 			require.NoError(t, err)
-			require.Eventually(t, func() bool { return probes() == 3 }, 10*time.Second, 10*time.Millisecond)
+			eventually(t, func() bool { return probes() == 3 }, 10*time.Second, 10*time.Millisecond)
 
 			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "posture-download", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
 			require.NoError(t, err)

@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ import (
 // has finished.
 func noticesTold(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.price_migration_notices").
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
 		return err == nil && len(jobs.Jobs) == 0
@@ -105,53 +106,43 @@ func weeklyTarget(t *testing.T, c *claimWorld, source billing.PriceID, key strin
 }
 
 func TestPriceMigrationScale(t *testing.T) {
-	t.Run("OR-J19-S09/a-migrations-source-archive-is-a-catalog-edit-a-document-does-not-undo", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
-		document := func(name string) *catalog.Application {
-			doc, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"plans":{"display_name":"` + name + `","entitlements":["plans:member"],` +
-				`"prices":{"basic":{"kind":"fixed","fixed":{"amount":"10 USD","billing_interval_hours":24,"access_duration_hours":24},"archived":false}}}}}`))
+	t.Run("OR-J19-S09/a-file-merchants-migration-leaves-archiving-its-source-to-the-file", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		catalogFromFile(t, a.world)
+		document := func(archived bool) *catalog.Application {
+			doc, err := catalog.ParseApplicationJSON([]byte(`{"schema_version":1,"products":{"plans":{"display_name":"Plans","entitlements":["plans:member"],"prices":{` +
+				`"basic":{"kind":"fixed","fixed":{"amount":"10 USD","billing_interval_hours":24,"access_duration_hours":24},"archived":` + fmt.Sprint(archived) + `},` +
+				`"basic-v2":{"kind":"fixed","fixed":{"amount":"12 USD","billing_interval_hours":24,"access_duration_hours":24}}}}}}`))
 			require.NoError(t, err)
 			return doc
 		}
-		_, err := a.alpha.Catalog().Apply(t.Context(), document("Plans"))
+		_, err := a.alpha.Catalog().Apply(t.Context(), document(false))
 		require.NoError(t, err)
-		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"plans"}})
-		require.NoError(t, err)
-		require.Len(t, products.Items, 1)
-		require.Len(t, products.Items[0].Prices, 1)
-		basic := products.Items[0].Prices[0]
-		sub := membershipAtPrice(t, a, p, basic.ID, a.aliceToken, "documented-membership")
-		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: products.Items[0].ID, Key: "basic-v2", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 12_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
-		require.NoError(t, err)
-		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		prices := map[string]billing.PriceID{}
+		for _, price := range collect(t, a.alpha.Catalog().ListPrices(t.Context(), billing.PriceListParams{ProductKey: "plans"})) {
+			prices[price.Key] = price.ID
+		}
+		sub := membershipAtPrice(t, a, p, prices["basic"], a.aliceToken, "documented-membership")
+		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: *sub.PriceID, ToPriceID: prices["basic-v2"], AcknowledgeShortNotice: true})
 		require.NoError(t, err)
 		require.Equal(t, 1, migration.Scheduled)
-		require.Empty(t, migration.Warnings)
-		source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", basic.ID)
+		require.Len(t, migration.Warnings, 1)
+		require.Contains(t, migration.Warnings[0], "comes from a file", "the file archives its prices")
+		source, err := invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", prices["basic"])
+		require.NoError(t, err)
+		require.False(t, source.Archived)
+
+		// The file archives the source; the migration stands.
+		receipt, err := a.alpha.Catalog().Apply(t.Context(), document(true))
+		require.NoError(t, err)
+		require.Len(t, receipt.Changes, 1)
+		source, err = invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", prices["basic"])
 		require.NoError(t, err)
 		require.True(t, source.Archived)
-		// The old price-key revision cannot revive the archived source.
-		stale := document("Plans")
-		plan := stale.Products["plans"]
-		basicDecl := plan.Prices["basic"]
-		basicDecl.ExpectedRevision = &basic.Revision
-		plan.Prices["basic"] = basicDecl
-		stale.Products["plans"] = plan
-		receipt, err := a.alpha.Catalog().Apply(t.Context(), stale)
-		require.NoError(t, err)
-		require.Len(t, receipt.Conflicts, 1, "%+v", receipt.Conflicts)
-		conflict := receipt.Conflicts[0]
-		require.Equal(t, billing.CatalogObjectPrice, conflict.Object)
-		require.Equal(t, "basic", conflict.Key)
-		require.Equal(t, basic.Revision, *conflict.ExpectedRevision)
-		require.Equal(t, source.Revision, *conflict.CurrentRevision)
-		source, err = invoke[*billing.Price](t.Context(), a.alpha, "GetPrice", basic.ID)
-		require.NoError(t, err)
-		require.True(t, source.Archived, "the migration's archive stands")
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.NotNil(t, current.ScheduledChange)
-		require.Equal(t, target.ID, current.ScheduledChange.PriceID)
+		require.Equal(t, prices["basic-v2"], current.ScheduledChange.PriceID)
 	})
 
 	t.Run("OR-J19-S20/a-cohort-larger-than-the-breaker-quota-is-created-and-applies", func(t *testing.T) {
@@ -176,7 +167,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, archived.Archived)
 		fleet := manualFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Applied == members
@@ -239,7 +230,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, 4, migration.Scheduled)
 		require.Zero(t, migration.Applied+migration.Blocked+migration.Pushed+migration.Canceled)
 		fleet := manualFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Applied == 3 && result.Blocked == 1
@@ -313,6 +304,32 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Len(t, p.effects(t), 2, "a migration charges nothing")
 	})
 
+	t.Run("OR-J19-S27/a-migration-made-while-the-business-clock-leads-the-database-moves-everyone-subscribed-before-it", func(t *testing.T) {
+		c := newClaimWorld(t)
+		a := c.a
+		source := c.price
+		target := weeklyTarget(t, c, source, "nmi-weekly-ahead")
+		early := nmiScheduleMembers(t, c, 1, false)
+		// The business clock now leads PostgreSQL's: a member lands, and the
+		// rule is made, hours past the database's now.
+		a.clock.Advance(6 * time.Hour)
+		late := nmiScheduleMembers(t, c, 1, false)
+		made := a.clock.Now().Truncate(time.Microsecond)
+		migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: source, ToPriceID: target, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
+		require.NoError(t, err)
+		sameInstant(t, made, migration.CreatedAt, "the rule is dated by the business clock its cohort is")
+		require.Equal(t, 2, migration.Matched, "both members landed before the rule")
+		fleet := manualFleet(t, a.world)
+		eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
+			return err == nil && result.Applied == 2
+		}, 30*time.Second, 50*time.Millisecond)
+		for _, m := range append(early, late...) {
+			require.Equal(t, "12.00", c.p.core.Schedule(m.schedule).Amount, "each member's schedule is pushed")
+		}
+	})
+
 	t.Run("OR-J19-S25/notices-are-a-job-committed-with-the-migration-not-the-request", func(t *testing.T) {
 		a, p, alice := purchasedMembership(t)
 		bob := membershipAtPrice(t, a, p, *alice.PriceID, a.bobToken, "told-bob")
@@ -344,7 +361,7 @@ func TestPriceMigrationScale(t *testing.T) {
 		// A retried job sends only what is missing: nothing.
 		_, err = fleet.JobRetry(t.Context(), jobs[0].ID)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			again := noticeJobs(t, fleet, migration.ID)
 			return len(again) == 1 && again[0].State == rivertype.JobStateCompleted && again[0].Attempt == 2
 		}, 30*time.Second, 50*time.Millisecond)
@@ -429,9 +446,9 @@ func TestPriceMigrationScale(t *testing.T) {
 		require.Equal(t, higher.ProductID, plan[0].ToProductID)
 		require.Equal(t, "Higher membership", plan[0].ToProductName)
 		require.EqualValues(t, 20_000_000, *plan[0].NewAmount)
-		a.clock.Advance(alice.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*alice.CurrentPeriodEndsAt)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), alice.ID)
 			return err == nil && *current.PriceID == higher.ID && current.ProductID == higher.ProductID
 		}, 20*time.Second, 20*time.Millisecond, "the renewal applies the plan change")
@@ -463,12 +480,12 @@ func TestPriceMigrationScale(t *testing.T) {
 		remote := *s.sub.RailSubscriptionID
 		fleet := manualFleet(t, s.world)
 		var schedule string
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			schedule, _ = s.stripe.Subscription(remote)["schedule"].(string)
 			return schedule != "" && len(s.stripe.Mutations("/v1/subscription_schedules/"+schedule)) > 0
 		}, 20*time.Second, 50*time.Millisecond, "the move is pushed as a Stripe schedule")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			result, err := invoke[*billing.PriceMigration](t.Context(), s.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Pushed == 1
 		}, 20*time.Second, 50*time.Millisecond)

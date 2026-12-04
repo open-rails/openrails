@@ -143,7 +143,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		_, err := a.alpha.Checkouts().Get(t.Context(), created.ID)
 		require.NoError(t, err)
 		again := checkoutOf(t, a, created.ID)
-		require.Equal(t, facts.OpenedAt, again.OpenedAt, "only the first read in person opens it")
+		same(t, facts.OpenedAt, again.OpenedAt, "only the first read in person opens it")
 
 		// The attack captcha refuses the pay request ahead of its handler; the
 		// customer still asked to pay.
@@ -172,7 +172,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.Equal(t, http.StatusOK, status)
 		require.Equal(t, billing.CheckoutSessionComplete, paid.Status)
 		facts = checkoutOf(t, a, created.ID)
-		require.Equal(t, again.OpenedAt, facts.OpenedAt)
+		same(t, again.OpenedAt, facts.OpenedAt)
 		require.WithinDuration(t, submitted, *facts.SubmittedAt, time.Second, "the first submission is kept")
 
 		// A one-call buy is opened and submitted when it is created.
@@ -184,7 +184,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		facts = checkoutOf(t, a, *bought.CheckoutSessionID)
 		require.Equal(t, 2, facts.PurchaseNumber)
 		require.NotNil(t, facts.OpenedAt)
-		require.Equal(t, facts.OpenedAt, facts.SubmittedAt)
+		same(t, facts.OpenedAt, facts.SubmittedAt)
 
 		// Renewals and other bills are not checkouts.
 		page, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: billing.CustomerID(uuid.MustParse(a.alice.ID))})
@@ -221,7 +221,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			billing.PayParams{Payment: billing.PaymentParams{Token: token}, ExpectedTotal: invoice.Total}, map[string]string{"Idempotency-Key": "funnel-page-declined"})
 		require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 
-		a.clock.Advance(invoice.ExpiresAt.Sub(a.clock.Now()) + time.Minute)
+		a.clock.advanceTo(invoice.ExpiresAt.Add(time.Minute))
 		for _, id := range []billing.CheckoutSessionID{unopened.ID, invoice.ID} {
 			closed, err := invoke[*billing.CheckoutSession](t.Context(), a.alpha, "ExpireCheckoutSession", id)
 			require.NoError(t, err)
@@ -562,14 +562,14 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 		moved, err := restored.Checkouts().Get(t.Context(), invoice.ID)
 		require.NoError(t, err)
-		require.Equal(t, facts, moved.Facts)
+		same(t, facts, moved.Facts)
 		w.clock.Advance(306 * 24 * time.Hour)
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
 		_, err = a.alpha.Checkouts().Get(t.Context(), invoice.ID)
 		require.ErrorIs(t, err, billing.ErrNotFound, "397 days after it closed it is gone")
 	})
 	t.Run("OR-J47-S08/renewals-name-the-checkout-that-bought-their-subscription", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) }, behindCloudflare)
+		a, p := newPaymentWorld(t, behindCloudflare)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "funnel-membership", DisplayName: "Membership", Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "funnel-membership-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
@@ -585,7 +585,7 @@ func TestCheckoutFunnel(t *testing.T) {
 		require.NoError(t, err)
 
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		renewalSettled(t, a, p, sub, due)
@@ -686,7 +686,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			byType("cash", map[string][]string{"currency": {"USD"}, "cash_kind": {"payment"}}))
 	})
 	t.Run("OR-J47-S11/spending-a-merchants-units-is-not-a-checkout", func(t *testing.T) {
-		s, _ := unitPaymentWorld(t, 0)
+		s, _ := unitPaymentWorld(t)
 		a := s.a
 		gold := s.pack(t, "funnel-gold", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 		sword := s.item(t, "funnel-sword", catalog.OwnershipConsumable, 50, "GOLD", "shop:sword")

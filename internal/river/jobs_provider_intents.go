@@ -98,8 +98,9 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 			return nil
 		}
 		if row.BlockedBy != nil {
-			// It waits on its cause: the cause's release wakes it.
-			done = true
+			// It waits on its hold, whose release wakes it; a wake that ran
+			// early keeps its window's end, when it expires.
+			delay, done = heldWake(row, now)
 			return nil
 		}
 		if job.Args.Released && intents.ManualPaymentMethodDelete(row) {
@@ -168,6 +169,17 @@ func (w ProviderOperationWorker) Work(ctx context.Context, job *river.Job[jobarg
 		delay = time.Second
 	}
 	return river.JobSnooze(delay)
+}
+
+// heldWake is how long a wake of row, held on an incident, sleeps: until its
+// window ends, on business time. Without a window, or request-only, it has
+// no wake of its own (intents.Store.Block): the hold's release wakes it, and
+// this wake is done.
+func heldWake(row gen.BillingProviderIntent, now time.Time) (time.Duration, bool) {
+	if row.ExpiresAt == nil || !row.ExpiresAt.After(now) || intents.ManualPaymentMethodDelete(row) {
+		return 0, true
+	}
+	return row.ExpiresAt.Sub(now), false
 }
 
 // operationWait is how long row's operation waits: until its next attempt,

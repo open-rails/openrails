@@ -115,7 +115,7 @@ func dispatchStripeWebhook(r *httprequest.Request, signed stripeSigned, accountI
 	// {data:{object}} shape so dispatch only ever sees snapshot-style events.
 	if hydrated, herr := hydrateThinStripeEvent(r.Request.Context(), strings.TrimSpace(creds.SecretKey), creds.AccountID, prepared.Body, r.State.StripeClients); herr != nil {
 		if errors.Is(herr, errStripeWebhookAccountMismatch) {
-			r.State.WebhookHealth.Rejected(r.Request.Context())
+			r.State.WebhookLiveness.Rejected(r.Request.Context())
 			r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeWebhookAccountMismatch, "Webhook account does not match payload"))
 			return
 		}
@@ -131,7 +131,7 @@ func dispatchStripeWebhook(r *httprequest.Request, signed stripeSigned, accountI
 			return
 		}
 	}
-	r.State.WebhookHealth.Accepted(r.Request.Context())
+	r.State.WebhookLiveness.Accepted(r.Request.Context())
 	if r.State.WebhookDispatcher == nil {
 		r.ErrorCode(billing.CodeInternalError, "Webhook processing unavailable")
 		return
@@ -336,6 +336,7 @@ func routeSignedWebhook[T any](r *httprequest.Request, rail, accountID string,
 		return merchants.PSPIdentity{}, none, noop, false
 	}
 	if len(candidates) == 0 {
+		r.State.WebhookLiveness.Unresolved(ctx, rail)
 		rejectWebhook(r)
 		return merchants.PSPIdentity{}, none, noop, false
 	}
@@ -392,7 +393,7 @@ func routeSignedWebhook[T any](r *httprequest.Request, rail, accountID string,
 		}
 		if refuse(checks[report].err) {
 			for _, psp := range candidates {
-				r.State.WebhookHealth.Rejected(db.WithPSPID(merchant.WithID(ctx, psp.MerchantID), psp.ID))
+				r.State.WebhookLiveness.Rejected(db.WithPSPID(merchant.WithID(ctx, psp.MerchantID), psp.ID))
 			}
 		}
 		return merchants.PSPIdentity{}, none, noop, false
@@ -417,6 +418,7 @@ func resolveWebhookCustodianAccount(r *httprequest.Request, kind, tenantID strin
 		return merchants.CustodianIdentity{}, noop, false
 	}
 	if len(candidates) == 0 {
+		r.State.WebhookLiveness.Unresolved(ctx, kind)
 		rejectWebhook(r)
 		return merchants.CustodianIdentity{}, noop, false
 	}
@@ -434,7 +436,7 @@ func resolveWebhookCustodianAccount(r *httprequest.Request, kind, tenantID strin
 			custodian = won[0]
 		case 0:
 			for _, c := range candidates {
-				r.State.WebhookHealth.Rejected(db.WithCustodianID(merchant.WithID(ctx, c.MerchantID), c.ID))
+				r.State.WebhookLiveness.Rejected(db.WithCustodianID(merchant.WithID(ctx, c.MerchantID), c.ID))
 			}
 			r.ErrorCode(billing.CodeAuthenticationRequired, "Invalid webhook signature")
 			return merchants.CustodianIdentity{}, noop, false
@@ -553,7 +555,7 @@ func refuseNMIWebhook(r *httprequest.Request) func(error) bool {
 // dispatchNMIWebhook dispatches an NMI delivery verified for the pinned PSP.
 func dispatchNMIWebhook(r *httprequest.Request, signed nmiSigned, accountID string) bool {
 	prepared := signed.prepared
-	r.State.WebhookHealth.Accepted(r.Request.Context())
+	r.State.WebhookLiveness.Accepted(r.Request.Context())
 	if r.State.WebhookDispatcher == nil {
 		r.ErrorCode(billing.CodeInternalError, "Webhook processing unavailable")
 		return false
@@ -691,7 +693,7 @@ func prepareCCBillWebhookWithAccountID(r *httprequest.Request, body []byte) (pre
 func processMerchantCCBillWebhookPrepared(r *httprequest.Request, clientIP string, prepared preparedWebhook, accountID string) bool {
 	// CCBill has no HMAC: IP-allowlisted, token-checked and well-formed IS its
 	// verified-accepted.
-	r.State.WebhookHealth.Accepted(r.Request.Context())
+	r.State.WebhookLiveness.Accepted(r.Request.Context())
 	if r.State.WebhookDispatcher == nil {
 		r.ErrorCode(billing.CodeInternalError, "Webhook processing unavailable")
 		return false

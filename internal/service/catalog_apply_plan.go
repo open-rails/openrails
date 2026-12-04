@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 
@@ -14,178 +13,144 @@ import (
 	catalogwire "github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// catalogPlan carries the declarations admitted at one locked catalog revision.
+// catalogPlan is what applying a document changes, from one locked
+// snapshot: each declaration that differs from the live object, whole, and
+// each live product and price key the document does not declare, to
+// archive. fields names the products whose own fields it writes; a product
+// listed only for its prices keeps them.
 type catalogPlan struct {
-	document  catalogwire.Application
-	conflicts []billing.CatalogConflict
-	renamed   map[string]json.RawMessage
+	document catalogwire.Application
+	fields   map[string]bool
+	renamed  map[string]json.RawMessage
+	archive  []catalogObject
 }
 
-func planCatalogApplication(params catalogwire.Application, live catalogState, revision int64) (catalogPlan, error) {
+func planCatalogApplication(params catalogwire.Application, live catalogState, usage bool) (catalogPlan, error) {
 	plan := catalogPlan{document: catalogwire.Application{
 		SchemaVersion: params.SchemaVersion,
-		Products:      make(map[string]catalogwire.ApplyProduct, len(params.Products)),
-		Meters:        make(map[string]catalogwire.ApplyMeter, len(params.Meters)),
-		Limits:        make(map[string]catalogwire.ApplyLimit, len(params.Limits)),
-	}, conflicts: []billing.CatalogConflict{}}
-	if len(params.EntitlementReplacements) > 0 {
-		renamed, err := renamedProducts(live, params.EntitlementReplacements)
-		if err != nil {
-			return plan, err
-		}
-		if len(renamed) > 0 {
-			if params.ExpectedCatalogRevision != nil && *params.ExpectedCatalogRevision == revision {
-				plan.renamed = renamed
-				plan.document.EntitlementReplacements = params.EntitlementReplacements
-			} else {
-				plan.conflicts = append(plan.conflicts, billing.CatalogConflict{
-					Object: billing.CatalogObjectEntitlementReplacements, Key: "entitlement_replacements",
-					ExpectedRevision: params.ExpectedCatalogRevision, CurrentRevision: &revision,
-				})
-			}
-		}
+		Products:      map[string]catalogwire.ApplyProduct{},
+		Meters:        map[string]catalogwire.ApplyMeter{},
+		Limits:        map[string]catalogwire.ApplyLimit{},
+	}, fields: map[string]bool{}}
+	renamed, err := renamedProducts(live, params.EntitlementReplacements)
+	if err != nil {
+		return plan, err
 	}
-	plan.planGrants(params, live, revision)
+	if len(renamed) > 0 {
+		plan.renamed = renamed
+		plan.document.EntitlementReplacements = params.EntitlementReplacements
+	}
+	plan.planGrants(params, live)
 	for _, key := range slices.Sorted(maps.Keys(params.Products)) {
 		decl := params.Products[key]
-		obj := productObject(key)
+		// A declaration the apply refuses is planned, to fail on its own.
 		fields, err := documentProductFields(key, decl)
-		if err != nil {
-			return plan, err
-		}
-		current := live[obj]
-		effective := current
-		if entitlements, renamed := plan.renamed[key]; renamed && decl.Entitlements.Set {
-			afterReplacement := *current
-			afterReplacement.fields = maps.Clone(current.fields)
-			afterReplacement.fields["entitlements"] = entitlements
-			effective = &afterReplacement
-		}
-		apply := (effective == nil || !catalogFieldsEqual(effective, fields)) &&
-			plan.admit(obj, current, decl.ExpectedRevision, nil)
-		if !apply && live[obj] == nil {
-			continue
+		current := live[productObject(key)]
+		if entitlements, ok := plan.renamed[key]; ok {
+			replaced := *current
+			replaced.fields = maps.Clone(current.fields)
+			replaced.fields["entitlements"] = entitlements
+			current = &replaced
 		}
 		product := decl
 		product.Prices, product.ProviderPrices = nil, nil
-		if !apply {
-			product = catalogwire.ApplyProduct{}
+		if err != nil || current == nil || !catalogFieldsEqual(current, fields) {
+			plan.fields[key] = true
 		}
-		for _, name := range slices.Sorted(maps.Keys(decl.Prices)) {
-			price := decl.Prices[name]
-			obj := priceObject(key, name)
-			if plan.admit(obj, live[obj], price.ExpectedRevision, func(st *catalogObjectState) bool {
-				return bytes.Equal(st.fields["kind"], catalogJSON(price.Kind)) &&
-					(price.Kind == catalogwire.PriceMetered || string(st.fields["provider"]) == "null") &&
-					(price.ID == "" || price.ID == st.publicID.String()) &&
-					catalogFieldsEqual(st, documentPriceFields(price))
-			}) {
-				if product.Prices == nil {
-					product.Prices = map[string]catalogwire.ApplyPrice{}
-				}
-				product.Prices[name] = price
+		for name, price := range decl.Prices {
+			if st := live[priceObject(key, name)]; st == nil || !priceDeclarationEqual(st, price) {
+				product.Prices = putDeclaration(product.Prices, name, price)
 			}
 		}
-		for _, name := range slices.Sorted(maps.Keys(decl.ProviderPrices)) {
-			price := decl.ProviderPrices[name]
-			obj := priceObject(key, name)
-			if plan.admit(obj, live[obj], price.ExpectedRevision, func(st *catalogObjectState) bool {
-				return providerDeclarationEqual(st, price)
-			}) {
-				if product.ProviderPrices == nil {
-					product.ProviderPrices = map[string]catalogwire.ApplyProviderPrice{}
-				}
-				product.ProviderPrices[name] = price
+		for name, price := range decl.ProviderPrices {
+			if st := live[priceObject(key, name)]; st == nil || !providerDeclarationEqual(st, price) {
+				product.ProviderPrices = putDeclaration(product.ProviderPrices, name, price)
 			}
 		}
-		children := len(product.Prices) + len(product.ProviderPrices)
-		// A price-only wrapper with no admitted children needs no product write.
-		if current == nil && !decl.DisplayName.Set && children == 0 && len(decl.Prices)+len(decl.ProviderPrices) > 0 {
-			continue
-		}
-		if apply || children > 0 {
+		if plan.fields[key] || len(product.Prices)+len(product.ProviderPrices) > 0 {
 			plan.document.Products[key] = product
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(params.Meters)) {
-		decl := params.Meters[key]
-		obj := meterObject(key)
-		if plan.admit(obj, live[obj], decl.ExpectedRevision, func(st *catalogObjectState) bool {
-			return catalogFieldsEqual(st, documentMeterFields(key, decl))
-		}) {
+	// What the document does not declare is archived, from the catalog's own
+	// state: each live product, and each live price key of a product it
+	// declares, but a metered one without the event store or a provider
+	// price only an id names, which no document can declare.
+	for obj, st := range live {
+		if string(st.fields["archived"]) != "false" {
+			continue
+		}
+		decl, declared := params.Products[obj.key]
+		switch {
+		case obj.kind == billing.CatalogObjectProduct && !declared:
+		case obj.kind != billing.CatalogObjectPrice || !declared:
+			continue
+		case hasKey(decl.Prices, obj.priceKey) || hasKey(decl.ProviderPrices, obj.priceKey):
+			continue
+		case string(st.fields["kind"]) == `"metered"` && !usage:
+			continue
+		case len(st.fields["provider"]) > 0 && string(st.fields["provider"]) != "null":
+			if current, err := documentProviderPrice(st); err != nil || current == nil {
+				continue
+			}
+		}
+		plan.archive = append(plan.archive, obj)
+	}
+	slices.SortFunc(plan.archive, compareCatalogObjects)
+	for key, decl := range params.Meters {
+		if st := live[meterObject(key)]; st == nil || !catalogFieldsEqual(st, documentMeterFields(key, decl)) {
 			plan.document.Meters[key] = decl
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(params.Limits)) {
-		decl := params.Limits[key]
-		obj := limitObject(key)
+	for key, decl := range params.Limits {
 		fields, err := documentLimitFields(key, decl)
-		if err != nil {
-			return plan, err
-		}
-		if plan.admit(obj, live[obj], decl.ExpectedRevision, func(st *catalogObjectState) bool {
-			return catalogFieldsEqual(st, fields)
-		}) {
+		if st := live[limitObject(key)]; err != nil || st == nil || !catalogFieldsEqual(st, fields) {
 			plan.document.Limits[key] = decl
 		}
 	}
 	return plan, nil
 }
 
-// planGrants admits the document's granted keys: a list not yet stored, or
-// one it changes at the catalog revision it expects; an equal list changes
-// nothing.
-func (p *catalogPlan) planGrants(params catalogwire.Application, live catalogState, revision int64) {
-	grants := map[string][]string{}
-	if params.DefaultEntitlements.Set {
-		grants[""] = params.DefaultEntitlements.Value
+func hasKey[T any](m map[string]T, key string) bool {
+	_, ok := m[key]
+	return ok
+}
+
+func putDeclaration[T any](m map[string]T, key string, value T) map[string]T {
+	if m == nil {
+		m = map[string]T{}
 	}
+	m[key] = value
+	return m
+}
+
+// planGrants plans the keys every customer and each trust tier hold: a list
+// the document leaves out is emptied.
+func (p *catalogPlan) planGrants(params catalogwire.Application, live catalogState) {
+	grants := map[string][]string{"": params.DefaultEntitlements.Value}
 	maps.Copy(grants, params.TierEntitlements)
+	for obj := range live {
+		if _, declared := grants[obj.key]; obj.kind == billing.CatalogObjectGrant && !declared {
+			grants[obj.key] = nil
+		}
+	}
 	for _, tier := range slices.Sorted(maps.Keys(grants)) {
 		keys := append([]string{}, slices.Sorted(slices.Values(grants[tier]))...)
 		current := live[grantObject(tier)]
-		switch {
-		case current != nil && bytes.Equal(current.fields["entitlements"], catalogJSON(keys)):
-		case current == nil || params.ExpectedCatalogRevision != nil && *params.ExpectedCatalogRevision == revision:
-			if tier == "" {
-				p.document.DefaultEntitlements = catalogwire.Value(keys)
-				continue
-			}
-			if p.document.TierEntitlements == nil {
-				p.document.TierEntitlements = map[string][]string{}
-			}
-			p.document.TierEntitlements[tier] = keys
-		default:
-			p.conflicts = append(p.conflicts, billing.CatalogConflict{Object: billing.CatalogObjectGrant, Key: tier,
-				ExpectedRevision: params.ExpectedCatalogRevision, CurrentRevision: &revision})
+		if current == nil && len(keys) == 0 || current != nil && bytes.Equal(current.fields["entitlements"], catalogJSON(keys)) {
+			continue
 		}
+		if tier == "" {
+			p.document.DefaultEntitlements = catalogwire.Value(keys)
+			continue
+		}
+		if p.document.TierEntitlements == nil {
+			p.document.TierEntitlements = map[string][]string{}
+		}
+		p.document.TierEntitlements[tier] = keys
 	}
-}
-
-// admit leaves an equal stale declaration out of execution altogether. An
-// exact precondition can also authorize changes derived from provider state.
-func (p *catalogPlan) admit(obj catalogObject, live *catalogObjectState, expected *int64, equal func(*catalogObjectState) bool) bool {
-	rev := int64(0)
-	var current *int64
-	if live != nil {
-		rev = live.revision
-		current = &rev
-	}
-	if live == nil && (expected == nil || *expected == 0) || live != nil && expected != nil && *expected > 0 && *expected == rev {
-		return true
-	}
-	if live != nil && equal != nil && equal(live) {
-		return false
-	}
-	p.conflicts = append(p.conflicts, billing.CatalogConflict{
-		Object: obj.kind, Key: obj.ownKey(), ProductKey: obj.productKey(),
-		ExpectedRevision: expected, CurrentRevision: current,
-	})
-	return false
 }
 
 func catalogFieldsEqual(st *catalogObjectState, fields map[string]json.RawMessage) bool {
@@ -197,8 +162,17 @@ func catalogFieldsEqual(st *catalogObjectState, fields map[string]json.RawMessag
 	return true
 }
 
-// A stale provider declaration can only agree with the local record. It is
-// never authorized to fetch terms, move bindings or alter inherited access.
+// priceDeclarationEqual reports a price of ours the declaration already
+// describes: the key's current version, with the declared terms.
+func priceDeclarationEqual(st *catalogObjectState, price catalogwire.ApplyPrice) bool {
+	return bytes.Equal(st.fields["kind"], catalogJSON(price.Kind)) &&
+		(price.Kind == catalogwire.PriceMetered || string(st.fields["provider"]) == "null") &&
+		(price.ID == "" || price.ID == st.publicID.String()) &&
+		catalogFieldsEqual(st, documentPriceFields(price))
+}
+
+// providerDeclarationEqual reports a provider price the declaration already
+// describes, from the local record alone: no provider is asked.
 func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProviderPrice) bool {
 	rail := st.binding[models.RailKeyRail]
 	if checkProviderPriceRail(decl.PSP, rail, decl) != nil {
@@ -233,7 +207,7 @@ func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProv
 	if decl.BillingIntervalHours != nil && !bytes.Equal(interval, catalogJSON(decl.BillingIntervalHours)) {
 		return false
 	}
-	fields := map[string]json.RawMessage{}
+	fields := map[string]json.RawMessage{"archived": catalogJSON(decl.Archived.Value)}
 	currency := string(decl.Currency)
 	if currency == "" && rail == string(models.RailNMI) {
 		currency = "USD"
@@ -243,9 +217,6 @@ func providerDeclarationEqual(st *catalogObjectState, decl catalogwire.ApplyProv
 	}
 	if decl.UnitAmount != nil {
 		fields["unit_amount"] = catalogOptionalMoney(decl.UnitAmount)
-	}
-	if decl.Archived.Set {
-		fields["archived"] = catalogJSON(decl.Archived.Value)
 	}
 	return catalogFieldsEqual(st, fields)
 }
@@ -300,29 +271,4 @@ func catalogApplyChanges(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		})
 	}
 	return changes, nil
-}
-
-// FindingCatalogConflicts is the one finding that names the objects the
-// latest catalog document skipped because its revisions were stale.
-const FindingCatalogConflicts reconcile.FindingType = "life.catalog.conflicts"
-
-const catalogConflictsSubject = "catalog"
-
-// reportCatalogConflicts keeps the finding in step with the latest document:
-// opened or updated while it skips objects, closed once one applies whole.
-func (s *Service) reportCatalogConflicts(ctx context.Context, receipt *billing.CatalogApplicationReceipt) error {
-	store := &reconcile.PGStore{DB: s.catalogDatabase()}
-	if len(receipt.Conflicts) == 0 {
-		return store.ResolveRaisedFinding(ctx, FindingCatalogConflicts, catalogConflictsSubject)
-	}
-	lines := make([]string, len(receipt.Conflicts))
-	for i, conflict := range receipt.Conflicts {
-		lines[i] = conflict.String()
-	}
-	_, err := store.RaiseFinding(ctx, reconcile.RaisedFinding{
-		Type: FindingCatalogConflicts, SubjectKey: catalogConflictsSubject, Severity: reconcile.SeverityMedium,
-		RecommendedAction: fmt.Sprintf("The catalog document %s skipped %d object(s) because their revisions changed. Read the live catalog and reapply the intended changes.", receipt.ApplicationID, len(receipt.Conflicts)),
-		Evidence:          map[string]any{"application_id": receipt.ApplicationID, "conflicts": lines},
-	})
-	return err
 }

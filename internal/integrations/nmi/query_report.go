@@ -129,39 +129,55 @@ func (c *NMIClient) PageTransactions(ctx context.Context, filter QueryFilter, as
 		return c.PageTransactions(ctx, tail, time.Time{}, page)
 	}
 	filter.ResultLimit, filter.ResultOrder = QueryPageLimit, "standard"
+	// A forward read refuses a page NMI lists again at another number (a
+	// page_number it ignored). The last-to-first pass does not: transactions
+	// leaving the report shift pages toward the first, a page's first among
+	// them, which it is read last to first to tolerate.
 	firsts := map[string]int{}
-	read := func(n int) (int, error) {
+	fetch := func(n int, forward bool) ([]QueryTransaction, error) {
 		filter.PageNumber = n
 		report, err := c.TransactionReport(ctx, filter)
 		if err != nil {
-			return 0, fmt.Errorf("nmi transactions, page %d: %w", n, err)
+			return nil, fmt.Errorf("nmi transactions, page %d: %w", n, err)
 		}
-		if len(report.Transactions) > 0 {
+		if forward && len(report.Transactions) > 0 {
 			first := strings.TrimSpace(report.Transactions[0].TransactionID)
 			if at, seen := firsts[first]; seen && at != n {
-				return 0, fmt.Errorf("nmi transaction pagination repeated page starting at transaction_id=%s; refusing incomplete snapshot", first)
+				return nil, fmt.Errorf("nmi transaction pagination repeated page starting at transaction_id=%s; refusing incomplete snapshot", first)
 			}
 			firsts[first] = n
 		}
-		return len(report.Transactions), page(report.Transactions)
+		return report.Transactions, nil
 	}
-	got, err := read(0)
-	if err != nil || got < QueryPageLimit {
+	txns, err := fetch(0, true)
+	if err != nil {
 		return err
 	}
-	if filter.EndDate == "" {
+	if len(txns) < QueryPageLimit || filter.EndDate == "" {
 		for n := 1; ; n++ {
-			if got, err = read(n); err != nil || got < QueryPageLimit {
+			if err := page(txns); err != nil || len(txns) < QueryPageLimit {
+				return err
+			}
+			if txns, err = fetch(n, true); err != nil {
 				return err
 			}
 		}
 	}
-	last, err := lastPage(read)
+	// The probes only find the last page; every page is handed once, by the
+	// last-to-first pass.
+	last, err := lastPage(func(n int) (int, error) {
+		txns, err := fetch(n, true)
+		return len(txns), err
+	})
 	if err != nil {
 		return err
 	}
 	for n := last; n >= 0; n-- {
-		if _, err := read(n); err != nil {
+		txns, err := fetch(n, false)
+		if err != nil {
+			return err
+		}
+		if err := page(txns); err != nil {
 			return err
 		}
 	}

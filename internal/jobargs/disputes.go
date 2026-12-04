@@ -16,15 +16,15 @@ import (
 
 const (
 	// KindDisputeMonitor evaluates one PSP's monitoring programs: after a
-	// chargeback or a fraud warning, and after a sale while one of its findings
-	// is open.
+	// chargeback or a fraud warning, and after a sale while one of its
+	// incidents is open.
 	KindDisputeMonitor = "openrails.dispute_monitor"
 	// KindDisputeResponse is the River kind for chargeback and fraud-warning
 	// protection.
 	KindDisputeResponse = "openrails.dispute_response"
-	// DisputeFindingThreshold is a PSP's ratio at a program's warning or
-	// excessive level in a month.
-	DisputeFindingThreshold = "life.disputes.threshold"
+	// DisputeThreshold prefixes the disputes subject of a PSP's ratio at a
+	// program's warning or excessive level in a month.
+	DisputeThreshold = "threshold:"
 	// DisputeWakeChannel receives the schema when a condition holding payment
 	// protection changes.
 	DisputeWakeChannel = "openrails_dispute_responses"
@@ -88,13 +88,13 @@ func QueueDisputeMonitor(ctx context.Context, d *db.DB, merchant, psp uuid.UUID)
 }
 
 // QueueDisputeMonitorIfFlagged queues the PSP's evaluation when one of its
-// threshold findings is open for the month the sale settled in: the sale may
-// resolve it. An ended month's finding is settled already.
+// threshold incidents is open for the month the sale settled in: the sale may
+// resolve it. An ended month's incident is settled already.
 func QueueDisputeMonitorIfFlagged(ctx context.Context, d *db.DB, merchant, psp uuid.UUID, settled time.Time) error {
 	if d.Tx() == nil || merchant == uuid.Nil || psp == uuid.Nil {
 		return nil
 	}
-	open, err := d.Gen(ctx).PSPHasOpenThresholdFinding(ctx, gen.PSPHasOpenThresholdFindingParams{MerchantID: merchant, PspID: psp, Month: settled.UTC().Format("2006-01")})
+	open, err := d.Gen(ctx).PSPHasOpenThresholdIncident(ctx, gen.PSPHasOpenThresholdIncidentParams{MerchantID: merchant, PspID: psp, Month: settled.UTC().Format("2006-01")})
 	if err != nil || !open {
 		return err
 	}

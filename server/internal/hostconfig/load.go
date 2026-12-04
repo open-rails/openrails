@@ -47,7 +47,7 @@ func loadConfigIfExists(k *koanf.Koanf, path string, required bool) error {
 		// operator-supplied (CLI flag / env var / built-in default), but cleaning
 		// it removes any "../" traversal segments defensively.
 		cleaned := filepath.Clean(candidate)
-		if _, err := os.Stat(cleaned); err != nil {
+		if _, err := os.Stat(cleaned); err != nil { // #nosec G703 -- operator-supplied, above
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -198,13 +198,6 @@ func Load(configPath string) (*Config, error) {
 		}
 
 		v := strings.TrimSpace(value)
-
-		// signing_key.public_keys is a JSON STRING field ({kid: PEM}),
-		// not structured config: decoding it here would hand the strict
-		// unmarshal a map for a string field and refuse boot.
-		if mapped == "signing_key.public_keys" {
-			return mapped, v
-		}
 
 		// Allow JSON for arrays/objects where the remaining infrastructure config
 		// uses structured values.

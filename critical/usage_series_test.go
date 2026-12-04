@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -61,7 +60,7 @@ func TestUsageSeries(t *testing.T) {
 		}
 		next := day.AddDate(0, 0, 1)
 		w := newWorld(t)
-		w.clock.Advance(next.Add(time.Hour).Sub(w.clock.Now()))
+		w.clock.advanceTo(next.Add(time.Hour))
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		// 01:30 before the clocks fall back and 01:30 after, an hour apart.
@@ -131,13 +130,9 @@ func TestUsageSeries(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S78/usage-older-than-its-raw-events-stays-in-the-series-and-by-invoker-is-refused", func(t *testing.T) {
-		// The world runs 120 days behind the event store's clock, so the raw
-		// events' TTL, 7 days from ingestion, has passed when the world
-		// catches up.
-		w := newWorld(t, func(w *world) {
-			w.clock = clockwork.NewFakeClockAt(time.Now().UTC().Add(-120 * 24 * time.Hour))
-			w.deps.Clock = w.clock
-		})
+		// The raw events' TTL, 7 days from their ingestion at the business
+		// clock, has passed on ClickHouse's own clock when the world catches up.
+		w := newWorld(t, behindWall(120*24*time.Hour, "ClickHouse expires raw events on its own clock"))
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		used := w.clock.Now().UTC()
@@ -223,7 +218,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, [2]int64{200, 1}, [2]int64{amount, events})
 		named := read(a.aliceToken, url.Values{"customer_id": {bob.String()}})
 		require.Equal(t, alice, named.CustomerID, "a request names no other customer")
-		require.Equal(t, own.Buckets, named.Buckets)
+		same(t, own.Buckets, named.Buckets)
 		theirs := read(a.bobToken, nil)
 		amount, events, _ = seriesTotal(&theirs)
 		require.Equal(t, [2]int64{300, 1}, [2]int64{amount, events})
@@ -232,7 +227,7 @@ func TestUsageSeries(t *testing.T) {
 		// who is not staff cannot (alice owns the merchant, bob does not).
 		staff, err := invoke[*billing.UsageSeries](t.Context(), a.alphaRemote, "GetUsageSeries", bob, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay})
 		require.NoError(t, err)
-		require.Equal(t, theirs.Buckets, staff.Buckets)
+		same(t, theirs.Buckets, staff.Buckets)
 		status, raw := a.request(t, http.MethodGet, "/v1/admin/customers/"+alice.String()+"/usage/series?currency=USD&interval=day", a.bobToken, nil)
 		require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, status, string(raw))
 	})
@@ -267,12 +262,13 @@ func TestUsageSeries(t *testing.T) {
 		from, to := calendarDayStart(day, time.UTC), calendarDayStart(day, time.UTC).AddDate(0, 0, 1)
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: from, To: to})
 		require.NoError(t, err)
-		require.Equal(t, compute(2, 80), report.Rows, "each item at the price it was taken at")
-		require.EqualValues(t, 20, report.Discount, "the fall is its own line")
+		require.Equal(t, compute(2, 60), report.Rows, "the day is priced as read: the price of its total")
+		require.Zero(t, report.Discount, "the fall within the day is netted in it")
 		require.Equal(t, posted, report.Rows[0].Amount-report.Discount, "the report less its discount is what posted")
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour, From: from, To: to})
 		require.NoError(t, err)
 		amount, _, discount := seriesTotal(series)
+		require.Equal(t, [2]int64{80, 20}, [2]int64{amount, discount}, "by hour the fall is the crossing hour's discount")
 		require.Equal(t, posted, amount-discount, "so is the series'")
 		for _, b := range series.Buckets {
 			if b.Discount != 0 {
@@ -307,11 +303,14 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S83/a-late-item-whose-limit-window-ended-settles-and-counts-toward-no-window", func(t *testing.T) {
 		w := newWorld(t)
-		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
 		usageMeter(t, w.alpha, 100)
+		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "weekly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
+			Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
+		require.NoError(t, err)
+		grantTierKeys(t, w.alpha, "free", "weekly")
 		customer, _ := fundedCustomer(t, w)
 		// A gate's item admitted eight days ago, its first sync lost, sent
-		// again now: its calendar spend window is over.
+		// again now: its calendar window is over.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := usageInput(customer, "late", 2)
 		late.OccurredAt, late.AdmittedAt = admitted, ptr(admitted)

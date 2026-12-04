@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -21,9 +22,9 @@ import (
 // renewedAt runs one due pass at at and waits for sub's period to start at due.
 func renewedAt(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], sub billing.SubscriptionID, at, due time.Time) *billing.Subscription {
 	t.Helper()
-	a.clock.Advance(at.Sub(a.clock.Now()))
+	a.clock.advanceTo(at)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond, "the renewal at %s settles", due)
@@ -60,9 +61,7 @@ func TestRenewalAgreements(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		current := renewedAt(t, a, fleet, sub.ID, due, due)
 		require.EqualValues(t, 1000, lastCharge(t, p, 2), "one charge for the period")
-		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.due_pass.refused"})
-		require.NoError(t, err)
-		require.Empty(t, refused.Items, "a paid period renews")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, ""), "a paid period renews")
 		renewedAt(t, a, fleet, sub.ID, *current.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 		require.EqualValues(t, 1000, lastCharge(t, p, 3))
 
@@ -89,7 +88,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.EqualValues(t, 20_000_000, cycles.Items[0].Amount)
 
 		// Seats added mid-period change the invoice's agreement, not replace it.
-		w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		w, provider := newPaymentWorld(t)
 		team, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
 		seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
@@ -109,7 +108,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &added))
 		require.Equal(t, "succeeded", added.Status, string(raw))
 		lastCharge(t, provider, 2)
-		w.clock.Advance(member.CurrentPeriodEndsAt.Sub(w.clock.Now()))
+		w.clock.advanceTo(*member.CurrentPeriodEndsAt)
 		seats := startFleet(t, w.world)
 		renewed := renewedAt(t, w, seats, member.ID, *member.CurrentPeriodEndsAt, *member.CurrentPeriodEndsAt)
 		require.Equal(t, 2, *renewed.Quantity)
@@ -119,7 +118,7 @@ func TestRenewalAgreements(t *testing.T) {
 	t.Run("OR-J14-S74/seats-renew-at-their-purchased-unit-price", func(t *testing.T) {
 		w, provider, member := boughtSeats(t, 3)
 		// The invoice's sale is the agreement: $10 a seat, not $30.
-		w.clock.Advance(member.CurrentPeriodEndsAt.Sub(w.clock.Now()))
+		w.clock.advanceTo(*member.CurrentPeriodEndsAt)
 		fleet := startFleet(t, w.world)
 		renewed := renewedAt(t, w, fleet, member.ID, *member.CurrentPeriodEndsAt, *member.CurrentPeriodEndsAt)
 		require.Equal(t, ptr(3), renewed.Quantity)
@@ -163,7 +162,7 @@ func TestRenewalAgreements(t *testing.T) {
 		require.Equal(t, ptr(3), upgraded.Quantity)
 
 		// The upgrade's membership is the agreement: three seats at $20.
-		w.clock.Advance(upgraded.CurrentPeriodEndsAt.Sub(w.clock.Now()))
+		w.clock.advanceTo(*upgraded.CurrentPeriodEndsAt)
 		fleet := startFleet(t, w.world)
 		renewed := renewedAt(t, w, fleet, upgraded.ID, *upgraded.CurrentPeriodEndsAt, *upgraded.CurrentPeriodEndsAt)
 		require.Equal(t, price.ID, *renewed.PriceID)
@@ -181,7 +180,7 @@ func TestRenewalAgreements(t *testing.T) {
 // checkout with a kept card; the engine renews it.
 func boughtSeats(t *testing.T, seats int) (*authorityWorld, *providerLedger, *billing.Subscription) {
 	t.Helper()
-	w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+	w, provider := newPaymentWorld(t)
 	team, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 	require.NoError(t, err)
 	seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: team.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
@@ -260,9 +259,7 @@ func TestSubscriptionGrantRevocations(t *testing.T) {
 		require.False(t, access.Entitlements["membership:paid"])
 		_, err = converge.NewConvergeEngine(database, a.clock).Converge(ctx, converge.Scope{Merchant: a.alpha.MerchantID()})
 		require.NoError(t, err)
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, ""))
 	}
 	t.Run("OR-J18-S08/upgrade-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, true) })
 	t.Run("OR-J17-S16/admin-revoke-leaves-ended-paid-periods-unrevoked", func(t *testing.T) { endedPeriodsKept(t, false) })

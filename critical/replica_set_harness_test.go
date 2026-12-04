@@ -31,13 +31,19 @@ const queueBilling = "billing"
 func engineRiver(t *testing.T, e *openrails.Engine, adjust ...func(*river.Config)) *river.Client[pgx.Tx] {
 	t.Helper()
 	rt := engine.Graph(e).Runtime
+	var clock rivertype.TimeGenerator
 	require.NoError(t, rt.InitRiverWith(t.Context(), func(c *river.Config) {
 		for _, a := range adjust {
 			a(c)
 		}
+		clock = c.Test.Time
 	}))
 	client := rt.Fleet()
 	require.NotNil(t, client)
+	if clock != nil {
+		riverClocks.Store(client, clock)
+		t.Cleanup(func() { riverClocks.Delete(client) })
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -107,9 +113,9 @@ func (s *replicaSet) start(t *testing.T, quiet bool, adjust ...func(*river.Confi
 	t.Helper()
 	for _, r := range s.replicas {
 		require.NoError(t, r.host.Start(t.Context()))
-		if r.engine.Ready(t.Context()) == nil {
+		if fleet := engine.Graph(r.engine).Runtime.Fleet(); fleet != nil {
 			// The world started its engine already.
-			r.river = engine.Graph(r.engine).Runtime.Fleet()
+			r.river = fleet
 			continue
 		}
 		r.river = engineRiver(t, r.engine, adjust...)
@@ -167,12 +173,12 @@ func (s *replicaSet) jobs(t *testing.T, kind string) []*rivertype.JobRow {
 func (s *replicaSet) settle(t *testing.T, kinds ...string) {
 	t.Helper()
 	client := s.replicas[0].river
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		list, err := client.JobList(t.Context(), river.NewJobListParams().Kinds(kinds...).
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(1000))
 		require.NoError(t, err)
 		for _, job := range list.Jobs {
-			if job.Kind == "openrails.provider_operation" && jobWaits(job) {
+			if job.Kind == "openrails.provider_operation" && jobWaits(client, job) {
 				_, err := client.JobRetry(t.Context(), job.ID)
 				require.NoError(t, err)
 			}
@@ -186,7 +192,7 @@ func (s *replicaSet) settle(t *testing.T, kinds ...string) {
 func (s *replicaSet) awaitFinal(t *testing.T, id int64) *rivertype.JobRow {
 	t.Helper()
 	var row *rivertype.JobRow
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		job, err := s.replicas[0].river.JobGet(t.Context(), id)
 		require.NoError(t, err)
 		row = job

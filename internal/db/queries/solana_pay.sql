@@ -71,16 +71,6 @@ SET rail_state = rail_state - ARRAY['watch_ends_at', 'seen_until', 'scan_stack',
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND intent_type = 'solana_pay';
 
--- name: SolanaTransferRecorded :one
--- Whether a transfer is already a record of the merchant's finding of
--- finding_type (one finding per type), in any state.
-SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings f
-    JOIN billing.operator_finding_records r ON r.merchant_id = f.merchant_id AND r.finding_id = f.id
-    WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = sqlc.arg(finding_type)::text
-      AND f.psp_id IS NULL AND f.cause_key = '' AND r.subject_key = sqlc.arg(subject_key)::text
-)::boolean AS recorded;
-
 -- name: SolanaTransferSettledElsewhere :one
 -- Whether the transfer settled another of the merchant's collections.
 SELECT EXISTS (

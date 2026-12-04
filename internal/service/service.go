@@ -30,9 +30,12 @@ type catalogApplyTx struct {
 	keyChanges *[]billing.EntitlementChange
 	// before is the catalog as the mutation found it, under its lock.
 	before catalogState
-	// applying marks a document application: it records ownership itself, as
-	// the apply manager.
+	// applying marks a document application, the writer of a merchant whose
+	// catalog comes from a file.
 	applying bool
+	// source is where the merchant's catalog comes from, read under the
+	// catalog lock.
+	source billing.CatalogSource
 	// applicationID is the application's id, for its history.
 	applicationID string
 	// renames are the key renames the mutation made, which history records as

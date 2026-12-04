@@ -12,6 +12,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -62,7 +63,7 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPRea
 		}
 		if held != nil {
 			psphold.Note(ctx, w.Verifier.Log, held)
-			return w.Verifier.BlockReads(ctx, mid, psp, held.Cause())
+			return w.Verifier.BlockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, held.Error()))
 		}
 	}
 	wait, err := w.Verifier.ReadQueued(ctx, mid, psp)

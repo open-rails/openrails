@@ -294,42 +294,6 @@ func (q *Queries) PlanStoredCardCheck(ctx context.Context, arg PlanStoredCardChe
 	return result.RowsAffected(), nil
 }
 
-const resolveStoredCardVaultHold = `-- name: ResolveStoredCardVaultHold :many
-UPDATE billing.operator_findings
-SET resolution = 'enforced', resolved_at = now(), updated_at = now()
-WHERE merchant_id = $1::uuid AND finding_type = $2::text
-  AND psp_id IS NULL AND cause_key = $3::text
-  AND resolved_at IS NULL
-RETURNING id
-`
-
-type ResolveStoredCardVaultHoldParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
-}
-
-// The vault answered again: its refused-key finding is over.
-func (q *Queries) ResolveStoredCardVaultHold(ctx context.Context, arg ResolveStoredCardVaultHoldParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, resolveStoredCardVaultHold, arg.MerchantID, arg.FindingType, arg.SubjectKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const stampAccountUpdaterChecked = `-- name: StampAccountUpdaterChecked :execrows
 UPDATE billing.payment_methods
 SET account_updater_checked_at = GREATEST($1::timestamptz, account_updater_checked_at + interval '1 microsecond')
@@ -391,27 +355,4 @@ func (q *Queries) StoredCardNextRenewal(ctx context.Context, arg StoredCardNextR
 		return nil, err
 	}
 	return items, nil
-}
-
-const storedCardVaultHeld = `-- name: StoredCardVaultHeld :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings
-    WHERE merchant_id = $1::uuid AND finding_type = $2::text
-      AND psp_id IS NULL AND cause_key = $3::text
-      AND resolved_at IS NULL
-)::bool
-`
-
-type StoredCardVaultHeldParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
-}
-
-// Whether an open finding holds a vault's checks (its key was refused).
-func (q *Queries) StoredCardVaultHeld(ctx context.Context, arg StoredCardVaultHeldParams) (bool, error) {
-	row := q.db.QueryRow(ctx, storedCardVaultHeld, arg.MerchantID, arg.FindingType, arg.SubjectKey)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }

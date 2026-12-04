@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	railreg "github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -25,7 +26,8 @@ import (
 
 // catalogApplicationPreparation is what a document needs from outside the
 // catalog transaction: the Solana plans its recurring prices sell on, its
-// provider prices' terms read from their providers, and what it could not do.
+// provider prices' terms read from their providers, and the objects that
+// failed or applied with a caveat.
 type catalogApplicationPreparation struct {
 	revision int64
 	plan     catalogPlan
@@ -35,7 +37,74 @@ type catalogApplicationPreparation struct {
 	providers map[[2]string]*providerPrice
 	accounts  map[uuid.UUID]merchants.PSPScope
 	warnings  []billing.CatalogWarning
-	refused   map[[2]string]bool
+	failed    []billing.CatalogFailure
+	// refused are the failed objects, by product key and price key ("" for
+	// the product itself).
+	refused map[[2]string]bool
+	// solana are the Solana plans to publish once the application is
+	// admitted, on solanaAccount.
+	solana        []solanaPlanCheck
+	solanaAccount *merchants.PSPScope
+}
+
+// publishesPlan reports a price whose Solana plan the application publishes.
+func (p *catalogApplicationPreparation) publishesPlan(productKey, key string) bool {
+	for _, check := range p.solana {
+		if check.productKey == productKey && check.key == key {
+			return true
+		}
+	}
+	return false
+}
+
+// unpublished records a price whose Solana plan is not published: one that
+// sells only on Solana fails, another sells without it.
+func (p *catalogApplicationPreparation) unpublished(check solanaPlanCheck, err error) {
+	reason := err.Error()
+	if isNoCranker(err) {
+		reason = "the deployment lists no solana.crankers to own its plan"
+	}
+	if check.solanaOnly {
+		p.fail(check.productKey, check.key, fmt.Errorf("it sells only on Solana and cannot: %s", reason))
+	} else {
+		p.warn(check.productKey, check.key, "price %q of product %q is not sold on Solana: %s", check.key, check.productKey, reason)
+	}
+}
+
+// solanaPublisher reports why the deployment cannot publish a Solana plan:
+// a check that cannot publish is no admission target.
+func (s *Service) solanaPublisher(ctx context.Context) error {
+	if s.rt == nil || s.rt.SolanaPlanService == nil {
+		return recurring.ErrNoCranker
+	}
+	_, err := s.rt.SolanaPlanService.Publisher(ctx)
+	return err
+}
+
+// publishSolanaPlans publishes the prepared Solana plans. It runs after
+// admission: a refused application spends nothing on chain.
+func (s *Service) publishSolanaPlans(ctx context.Context, prepared *catalogApplicationPreparation) error {
+	if len(prepared.solana) == 0 {
+		return nil
+	}
+	ctx, release, err := s.pin(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	account := prepared.solanaAccount
+	for _, check := range prepared.solana {
+		link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, check.request, check.priceID, nil)
+		if err != nil {
+			prepared.unpublished(check, err)
+			continue
+		}
+		prepared.links[[2]string{check.productKey, check.key}][account.Key] = link
+		prepared.accounts[account.ID] = *account
+	}
+	prepared.solana = nil
+	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
+	return nil
 }
 
 // solanaPlanCheck is a recurring price of ours whose Solana plan the
@@ -56,18 +125,26 @@ type providerPriceCheck struct {
 	current *models.Price
 }
 
-func (p *catalogApplicationPreparation) warn(productKey, key string, refused bool, format string, args ...any) {
-	p.warnings = append(p.warnings, billing.CatalogWarning{Key: key, ProductKey: productKey, Refused: refused, Message: fmt.Sprintf(format, args...)})
-	if refused {
-		p.refused[[2]string{productKey, key}] = true
+func (p *catalogApplicationPreparation) warn(productKey, key string, format string, args ...any) {
+	p.warnings = append(p.warnings, billing.CatalogWarning{Key: key, ProductKey: productKey, Message: fmt.Sprintf(format, args...)})
+}
+
+// fail leaves a price (or, keyed "", a product) out of the application.
+func (p *catalogApplicationPreparation) fail(productKey, key string, err error) {
+	obj := productObject(productKey)
+	if key != "" {
+		obj = priceObject(productKey, key)
 	}
+	p.failed = append(p.failed, catalogFailure(obj, err))
+	p.refused[[2]string{productKey, key}] = true
 }
 
 // prepareCatalogApplication reads what the document needs from outside the
 // catalog: its provider prices' terms, and the Solana plans of its recurring
-// prices, published when missing. Snapshot collection and the final commit
-// each fence the merchant, but no transaction spans provider I/O, so a failed
-// read or publish leaves the catalog untouched.
+// prices that need publishing, which publishSolanaPlans does after admission.
+// Snapshot collection and the final commit each fence the merchant, but no
+// transaction spans provider I/O, so a failed read or publish leaves the
+// catalog untouched.
 func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogwire.Application) (*catalogApplicationPreparation, error) {
 	var solanaChecks []solanaPlanCheck
 	var providerChecks []providerPriceCheck
@@ -77,26 +154,28 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err != nil {
 			return nil, err
 		}
+		if err := scoped.refuseOtherWriter(); err != nil {
+			return nil, err
+		}
 		q := scoped.catalogDatabase().Gen(ctx)
 		revision, err := q.GetCatalogRevision(ctx, mid.UUID())
 		if err != nil {
 			return nil, err
 		}
 		out := &catalogApplicationPreparation{revision: revision, links: map[[2]string]map[string]map[string]string{},
-			providers: map[[2]string]*providerPrice{}, accounts: map[uuid.UUID]merchants.PSPScope{}, warnings: []billing.CatalogWarning{}, refused: map[[2]string]bool{}}
+			providers: map[[2]string]*providerPrice{}, accounts: map[uuid.UUID]merchants.PSPScope{}, warnings: []billing.CatalogWarning{},
+			failed: []billing.CatalogFailure{}, refused: map[[2]string]bool{}}
 		live, err := readCatalogState(ctx, q, mid.UUID())
 		if err != nil {
 			return nil, err
 		}
-		out.plan, err = planCatalogApplication(params, live, revision)
+		out.plan, err = planCatalogApplication(params, live, scoped.rt.EventStore != nil)
 		if err != nil {
 			return nil, err
 		}
 		if err := scoped.refuseUsageCatalog(params); err != nil {
 			return nil, err
 		}
-		// Check the complete submission. The plan can skip a stale parent
-		// while admitting a new child price.
 		if err := scoped.checkCatalogUnits(ctx, params); err != nil {
 			return nil, err
 		}
@@ -111,25 +190,28 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 				return nil, err
 			}
 			if product == nil {
-				if !declared.DisplayName.Set {
-					return nil, apperr.Invalidf("new product %q requires display_name; cannot archive unknown product", productKey)
-				}
 				product = &billing.Product{ID: billing.ProductID(uuidutil.DeterministicID(uuidutil.DeterministicNamespace, mid.UUID().String(), productKey)), Key: productKey, DisplayName: declared.DisplayName.Value}
 			}
-			if declared.CreditGrant.Set {
-				product.CreditGrant = nil
-				if !declared.CreditGrant.Null {
-					product.CreditGrant = &declared.CreditGrant.Value
-				}
+			product.CreditGrant = nil
+			if declared.CreditGrant.Set && !declared.CreditGrant.Null {
+				product.CreditGrant = &declared.CreditGrant.Value
 			}
 			credit, err := normalizeCreditGrant(product.CreditGrant)
+			if isRefusal(err) {
+				out.fail(productKey, "", err)
+				for _, key := range slices.Sorted(maps.Keys(declared.Prices)) {
+					out.fail(productKey, key, fmt.Errorf("its product %q did not apply", productKey))
+				}
+				for _, key := range slices.Sorted(maps.Keys(declared.ProviderPrices)) {
+					out.fail(productKey, key, fmt.Errorf("its product %q did not apply", productKey))
+				}
+				continue
+			}
 			if err != nil {
 				return nil, err
 			}
 			product.CreditGrant = credit
-			if declared.Archived.Set {
-				product.Archived = declared.Archived.Value
-			}
+			product.Archived = declared.Archived.Value
 			prices, err := scoped.ListPricesByProduct(ctx, product.ID, false)
 			if err != nil {
 				return nil, err
@@ -141,70 +223,24 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 				byID[p.ID.String()] = p
 			}
 			for _, priceKey := range slices.Sorted(maps.Keys(declared.Prices)) {
-				decl := declared.Prices[priceKey]
-				if prior := byKey[priceKey]; len(prior) > 0 && prior[0].Provider != nil {
-					return nil, apperr.Invalidf("price key %q of product %q is a provider price: declare it under provider_prices", priceKey, productKey)
+				check, err := scoped.preparePrice(ctx, out, accounts, product, priceKey, declared.Prices[priceKey], byKey, byID)
+				if isRefusal(err) {
+					out.fail(productKey, priceKey, err)
+					continue
 				}
-				current, request, err := catalogApplicationPriceRequest(product, priceKey, decl, byKey, byID)
 				if err != nil {
 					return nil, err
 				}
-				if err := validateCatalogPriceTerms(request); err != nil {
-					return nil, err
+				if check != nil {
+					solanaChecks = append(solanaChecks, *check)
 				}
-				if request.Metered != nil {
-					continue
-				}
-				if err := validateCreditPrice(product.CreditGrant, request); err != nil {
-					return nil, err
-				}
-				same := current != nil && samePriceTerms(*current, request)
-				links := map[string]map[string]string{}
-				var stored map[string]string
-				if current != nil {
-					stored, err = scoped.storedPriceLinks(ctx, current.ID, links)
-					if err != nil {
-						return nil, err
-					}
-				}
-				out.links[[2]string{product.Key, priceKey}] = links
-				live := !request.Archived && !product.Archived
-				methods := request.SellVia
-				solanaOnly := len(methods) == 1 && methods[0] == catalogwire.SellViaSolana
-				if !live {
-					if same && stored != nil {
-						links[stored[models.RailKeyPSPID]] = stored
-					}
-					continue
-				}
-				if why := sellViaRefusal(request, accounts); why != "" {
-					out.warn(product.Key, priceKey, true, "price %q of product %q cannot sell: %s", priceKey, productKey, why)
-					continue
-				}
-				if request.BillingIntervalHours == nil || !sellsVia(methods, catalogwire.SellViaSolana) || solanaPSP(accounts) == nil {
-					continue
-				}
-				if why := solanaPlanRefusal(request); why != "" {
-					if solanaOnly {
-						out.warn(product.Key, priceKey, true, "price %q of product %q sells only on Solana, and %s", priceKey, productKey, why)
-					}
-					continue
-				}
-				if same && stored != nil && stored[solanaKeyPlanPDA] != "" {
-					links[stored[models.RailKeyPSPID]] = stored
-					continue
-				}
-				priceID, err := scoped.catalogPriceStorageID(ctx, billing.ProductID(product.ID), request, current, same)
-				if err != nil {
-					return nil, err
-				}
-				solanaChecks = append(solanaChecks, solanaPlanCheck{productKey: product.Key, key: priceKey, request: request, priceID: priceID, solanaOnly: solanaOnly})
 			}
 			for _, priceKey := range slices.Sorted(maps.Keys(declared.ProviderPrices)) {
 				var current *models.Price
 				if versions := byKey[priceKey]; len(versions) > 0 {
 					if versions[0].Provider == nil {
-						return nil, apperr.Invalidf("price key %q of product %q is one of ours: a provider price takes a key of its own", priceKey, productKey)
+						out.fail(productKey, priceKey, apperr.Invalidf("price key %q of product %q is one of ours: a provider price takes a key of its own", priceKey, productKey))
+						continue
 					}
 					prices, err := scoped.requirePriceService()
 					if err != nil {
@@ -231,41 +267,89 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 	defer release()
 	for _, check := range providerChecks {
 		p, err := s.prepareProviderPrice(ctx, accounts, check.product, check.key, check.decl, check.current)
-		if errors.Is(err, ErrProviderPriceUnreadable) {
-			prepared.warn(check.product.Key, check.key, true, "provider price %q of product %q: %v", check.key, check.product.Key, err)
+		if errors.Is(err, ErrProviderPriceUnreadable) || isRefusal(err) {
+			prepared.fail(check.product.Key, check.key, err)
 			continue
 		}
 		if err != nil {
 			return nil, fmt.Errorf("provider price %q of product %q: %w", check.key, check.product.Key, err)
 		}
 		if p.notice != "" {
-			prepared.warn(check.product.Key, check.key, false, "provider price %q of product %q %s", check.key, check.product.Key, p.notice)
+			prepared.warn(check.product.Key, check.key, "provider price %q of product %q %s", check.key, check.product.Key, p.notice)
 		}
 		prepared.providers[[2]string{check.product.Key, check.key}] = p
 		prepared.accounts[p.account.ID] = p.account
 	}
 	if len(solanaChecks) > 0 {
-		account := solanaPSP(accounts)
-		for _, check := range solanaChecks {
-			link, err := s.solanaPlanLink(ctx, solanaAccount{key: account.Key, id: account.ID}, check.request, check.priceID, nil)
-			if err != nil {
-				reason := err.Error()
-				if isNoCranker(err) {
-					reason = "the deployment lists no solana.crankers to own its plan"
-				}
-				if check.solanaOnly {
-					prepared.warn(check.productKey, check.key, true, "price %q of product %q sells only on Solana and cannot: %s", check.key, check.productKey, reason)
-				} else {
-					prepared.warn(check.productKey, check.key, false, "price %q of product %q is not sold on Solana: %s", check.key, check.productKey, reason)
-				}
-				continue
+		if err := s.solanaPublisher(ctx); err != nil {
+			for _, check := range solanaChecks {
+				prepared.unpublished(check, err)
 			}
-			prepared.links[[2]string{check.productKey, check.key}][account.Key] = link
-			prepared.accounts[account.ID] = *account
+		} else {
+			prepared.solana, prepared.solanaAccount = solanaChecks, solanaPSP(accounts)
 		}
 	}
 	prepared.plan.document = withoutRefused(prepared.plan.document, prepared.refused)
 	return prepared, nil
+}
+
+// preparePrice checks a price of ours a document declares and records its
+// links; it answers the Solana plan check of a recurring price that sells on
+// Solana without one, which the application publishes once admitted.
+func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPreparation, accounts []merchants.PSPScope, product *billing.Product, key string, decl catalogwire.ApplyPrice, byKey map[string][]billing.Price, byID map[string]billing.Price) (*solanaPlanCheck, error) {
+	if prior := byKey[key]; len(prior) > 0 && prior[0].Provider != nil {
+		return nil, apperr.Invalidf("price key %q of product %q is a provider price: declare it under provider_prices", key, product.Key)
+	}
+	current, request, err := catalogApplicationPriceRequest(product, key, decl, byKey, byID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCatalogPriceTerms(request); err != nil {
+		return nil, err
+	}
+	if request.Metered != nil {
+		return nil, nil
+	}
+	if err := validateCreditPrice(product.CreditGrant, request); err != nil {
+		return nil, err
+	}
+	links := map[string]map[string]string{}
+	var stored map[string]string
+	if current != nil {
+		if stored, err = s.storedPriceLinks(ctx, current.ID, links); err != nil {
+			return nil, err
+		}
+	}
+	out.links[[2]string{product.Key, key}] = links
+	methods := request.SellVia
+	solanaOnly := len(methods) == 1 && methods[0] == catalogwire.SellViaSolana
+	if request.Archived || product.Archived {
+		if stored != nil {
+			links[stored[models.RailKeyPSPID]] = stored
+		}
+		return nil, nil
+	}
+	if why := sellViaRefusal(request, accounts); why != "" {
+		return nil, apperr.Invalidf("it cannot sell: %s", why)
+	}
+	if request.BillingIntervalHours == nil || !sellsVia(methods, catalogwire.SellViaSolana) || solanaPSP(accounts) == nil {
+		return nil, nil
+	}
+	if why := solanaPlanRefusal(request); why != "" {
+		if solanaOnly {
+			return nil, apperr.Invalidf("it sells only on Solana, and %s", why)
+		}
+		return nil, nil
+	}
+	if stored != nil && stored[solanaKeyPlanPDA] != "" {
+		links[stored[models.RailKeyPSPID]] = stored
+		return nil, nil
+	}
+	priceID, err := s.catalogPriceStorageID(ctx, product.ID, request, current)
+	if err != nil {
+		return nil, err
+	}
+	return &solanaPlanCheck{productKey: product.Key, key: key, request: request, priceID: priceID, solanaOnly: solanaOnly}, nil
 }
 
 // storedPriceLinks are a stored version's bindings: those of superseded PSPs,
@@ -341,9 +425,9 @@ func sellViaRefusal(req billing.CreatePriceParams, accounts []merchants.PSPScope
 }
 
 // catalogPriceStorageID is the stored id a declared price commits under: the
-// current price's when the terms are unchanged, else the new terms' id.
-func (s *Service) catalogPriceStorageID(ctx context.Context, productID billing.ProductID, req billing.CreatePriceParams, current *billing.Price, same bool) (uuid.UUID, error) {
-	if current == nil || !same {
+// version's with its terms, else the new terms' id.
+func (s *Service) catalogPriceStorageID(ctx context.Context, productID billing.ProductID, req billing.CreatePriceParams, current *billing.Price) (uuid.UUID, error) {
+	if current == nil {
 		return newPriceID(productID.UUID(), req.Key, req), nil
 	}
 	prices, err := s.requirePriceService()

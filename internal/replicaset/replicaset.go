@@ -22,6 +22,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/open-rails/openrails/internal/incidents"
+
 	"github.com/goccy/go-yaml"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -45,12 +47,10 @@ const (
 	// so every replica on one Redis reads the same id, a flushed one gets a
 	// new id they all read, and another Redis keeps its own.
 	RedisKey = "openrails:replica_set:redis"
-	// FindingType is raised on each declared merchant whose provider writes
-	// wait for the replicas to agree.
-	FindingType = "life.replica_set"
-	// Subject is the finding's one subject per merchant.
-	Subject = "replica_set"
-	none    = "none"
+	// IncidentType is raised for the deployment while its replicas disagree,
+	// and on each declared merchant whose provider writes wait for them.
+	IncidentType = incidents.ReplicasDisagree
+	none         = "none"
 )
 
 // Member is this process's place in the replica set.

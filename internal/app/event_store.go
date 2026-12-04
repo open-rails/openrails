@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/migrate"
 )
@@ -57,9 +57,9 @@ func (r *Runtime) RequireEventStore(what string) error {
 	return eventstore.Required(what)
 }
 
-// ReportDormantUsage names, in one line and a finding per merchant, the
+// ReportDormantUsage names, in one line and an incident per merchant, the
 // metered prices a deployment without an event store keeps: they price
-// nothing until one is attached, which resolves the findings. Meters and
+// nothing until one is attached, which resolves the incidents. Meters and
 // limits need none.
 func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 	if r == nil || r.DB == nil {
@@ -76,7 +76,7 @@ func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 	if r.EventStore != nil {
 		// A store attached: what was dormant serves again.
 		for _, row := range rows {
-			_, _ = findings.ResolveConfig(ctx, r.DB.GenDirectory(), row.MerchantID, eventstore.DormantFindingType, eventstore.DormantFindingSubject)
+			_, _ = incidents.Resolve(ctx, r.DB.GenDirectory(), row.MerchantID, incidents.ConfigInvalid, nil, eventstore.DormantUsage)
 		}
 		return
 	}
@@ -90,18 +90,18 @@ func (r *Runtime) ReportDormantUsage(ctx context.Context) {
 		"merchants", len(merchants), "merchant_ids", strings.Join(merchants[:min(5, len(merchants))], ","), "metered_prices", prices)
 	for _, id := range merchants {
 		mid := billing.MerchantID(uuid.MustParse(id))
-		err := r.DB.RunInMerchantScope(ctx, mid, "dormant usage finding", func(ctx context.Context) error {
+		err := r.DB.RunInMerchantScope(ctx, mid, "dormant usage incident", func(ctx context.Context) error {
 			return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				return recordDormantUsage(ctx, gen.New(tx), mid)
 			})
 		})
 		if err != nil {
-			r.Log.WarnContext(ctx, "event store: cannot record the dormant usage finding", logx.Err(err), "merchant_id", id)
+			r.Log.WarnContext(ctx, "event store: cannot record the dormant usage incident", logx.Err(err), "merchant_id", id)
 		}
 	}
 }
 
-// recordDormantUsage opens the merchant's finding naming its dormant metered
+// recordDormantUsage opens the merchant's incident naming its dormant metered
 // prices.
 func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.MerchantID) error {
 	prices, err := q.CountMerchantUsageCatalog(ctx, mid.UUID())
@@ -109,7 +109,7 @@ func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.Merchan
 		return err
 	}
 	if prices == 0 {
-		_, err := findings.ResolveConfig(ctx, q, mid.UUID(), eventstore.DormantFindingType, eventstore.DormantFindingSubject)
+		_, err := incidents.Resolve(ctx, q, mid.UUID(), incidents.ConfigInvalid, nil, eventstore.DormantUsage)
 		return err
 	}
 	action := fmt.Sprintf("The catalog keeps %d metered prices, which price nothing: the deployment has no event store (Deps.ClickHouse). "+
@@ -118,15 +118,16 @@ func recordDormantUsage(ctx context.Context, q *gen.Queries, mid billing.Merchan
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), FindingType: eventstore.DormantFindingType,
-		SubjectKey: eventstore.DormantFindingSubject, Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), Type: incidents.ConfigInvalid, Subject: eventstore.DormantUsage,
+		Severity: incidents.Medium, Action: action, Evidence: evidence})
 	return err
 }
 
 // AttachEventStore records store as the database's event store in place of
-// the one it recorded: an empty or different ClickHouse. Postings read only
-// PostgreSQL, so usage the ledger has not taken stays and posts; the new
-// store has none of the old one's history or limit counts.
+// the one it recorded: an empty or different ClickHouse. The new store has
+// none of the old one's history, limit counts or usage not yet posted, and a
+// period that posted usage reads as behind until its totals pass the
+// positions (usage.store_behind_postings).
 func AttachEventStore(ctx context.Context, database *db.DB, store *eventstore.Store) error {
 	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)

@@ -248,26 +248,32 @@ const (
 
 // Catalog and metering codes.
 const (
-	CodeProductNotFound          ErrorCode = "product_not_found"
-	CodePriceNotFound            ErrorCode = "price_not_found"
-	CodePriceKeyNotFound         ErrorCode = "price_key_not_found"
-	CodePriceKeyCadenceConflict  ErrorCode = "price_key_cadence_conflict"
-	CodePriceNotSellable         ErrorCode = "price_not_sellable"
-	CodeProviderPriceUnreadable  ErrorCode = "provider_price_unreadable"
-	CodeProductTierGroupConflict ErrorCode = "product_tier_group_conflict"
-	CodeProductTierGroupInUse    ErrorCode = "product_tier_group_in_use"
-	CodeCatalogRevisionConflict  ErrorCode = "catalog_revision_conflict"
-	CodeUsageMeterNotFound       ErrorCode = "usage_meter_not_found"
-	CodeUsageMeterInvalid        ErrorCode = "usage_meter_invalid"
-	CodeMeterInUse               ErrorCode = "meter_in_use"
-	CodeMeterPriceConflict       ErrorCode = "meter_price_conflict"
-	CodePurchaseReviewResolved   ErrorCode = "purchase_review_resolved"
+	CodeProductNotFound           ErrorCode = "product_not_found"
+	CodePriceNotFound             ErrorCode = "price_not_found"
+	CodePriceKeyNotFound          ErrorCode = "price_key_not_found"
+	CodePriceKeyCadenceConflict   ErrorCode = "price_key_cadence_conflict"
+	CodePriceNotSellable          ErrorCode = "price_not_sellable"
+	CodeProviderPriceUnreadable   ErrorCode = "provider_price_unreadable"
+	CodeProductTierGroupConflict  ErrorCode = "product_tier_group_conflict"
+	CodeProductTierGroupInUse     ErrorCode = "product_tier_group_in_use"
+	CodeCatalogRevisionConflict   ErrorCode = "catalog_revision_conflict"
+	CodeCatalogManagedByFile      ErrorCode = "catalog_managed_by_file"
+	CodeCatalogManagedByDashboard ErrorCode = "catalog_managed_by_dashboard"
+	CodeCatalogApplyFailed        ErrorCode = "catalog_apply_failed"
+	CodeUsageMeterNotFound        ErrorCode = "usage_meter_not_found"
+	CodeUsageMeterInvalid         ErrorCode = "usage_meter_invalid"
+	CodeMeterInUse                ErrorCode = "meter_in_use"
+	CodeMeterPriceConflict        ErrorCode = "meter_price_conflict"
+	CodePurchaseReviewResolved    ErrorCode = "purchase_review_resolved"
 )
 
-// Finding, merchant configuration and PSP codes.
+// Incident, merchant configuration and PSP codes.
 const (
-	CodeFindingNotActionable     ErrorCode = "finding_not_actionable"
-	CodeFindingActionFailed      ErrorCode = "finding_action_failed"
+	CodeIncidentNotActionable ErrorCode = "incident_not_actionable"
+	// CodePersonRequired: only a person acting in person, or the in-process
+	// host, takes this action; an API key or service token does not.
+	CodePersonRequired           ErrorCode = "person_required"
+	CodeIncidentActionFailed     ErrorCode = "incident_action_failed"
 	CodePSPNotFound              ErrorCode = "psp_not_found"
 	CodePSPExists                ErrorCode = "psp_exists"
 	CodePSPKeyTaken              ErrorCode = "psp_key_taken"
@@ -392,7 +398,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePaymentNotRetryable, 409, invalid, "The resource is not payable now."},
 	{CodePaymentNotFound, 404, invalid, "The payment does not exist."},
 	{CodeRefundRailUnavailable, 409, invalid, "The payment's rail cannot accept a refund right now."},
-	{CodeRefundUnsupported, 400, invalid, "The payment's rail has no automatic refund."},
+	{CodeRefundUnsupported, 400, invalid, "The payment's rail cannot refund it automatically."},
 	{CodePaymentNotRefundable, 400, invalid, "The payment is not a completed rail charge, or the amount exceeds what remains refundable."},
 	{CodeRefundFailed, 502, fault, "The provider refused the refund."},
 
@@ -479,6 +485,9 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeProductTierGroupInUse, 409, invalid, "The tier group cannot change while a subscription has a plan change in flight."},
 	{CodeRevisionMismatch, 409, invalid, "The object changed since the revision the edit expected; metadata.revision is the current one."},
 	{CodeCatalogRevisionConflict, 409, invalid, "The catalog changed during the application; retry."},
+	{CodeCatalogManagedByFile, 409, invalid, "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard."},
+	{CodeCatalogManagedByDashboard, 409, invalid, "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file."},
+	{CodeCatalogApplyFailed, 422, invalid, "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed."},
 	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
 	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."},
@@ -493,13 +502,11 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number its stream has not settled; send the items in order."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
-	// Findings.
-	{CodeFindingNotActionable, 422, invalid, "The finding carries no recommendation to approve; ignore it or fix it out of band."},
-	{CodeFindingActionFailed, 502, fault, "Running the finding's recommendation failed; the finding stays open with the error in its notes."},
-	{CodeFindingRequiresMerchantConfig, 409, invalid, "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config."},
-	{CodeDestructiveActionsHeld, 409, invalid, "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."},
-	{CodeProviderWritesHeld, 409, invalid, "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."},
-	{CodeExpectedCountMismatch, 409, invalid, "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."},
+	// Incidents.
+	{CodeIncidentNotActionable, 422, invalid, "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases."},
+	{CodeIncidentActionFailed, 502, fault, "Running the incident's action failed; the incident stays open with the error as its reason."},
+	{CodeExpectedCountMismatch, 409, invalid, "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again."},
+	{CodeIncidentFactsMoved, 409, invalid, "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it."},
 
 	// Merchant configuration and PSPs.
 	{CodePSPNotFound, 404, invalid, "The PSP does not exist."},

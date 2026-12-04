@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/stripemock"
 
 	solanago "github.com/gagliardetto/solana-go"
@@ -36,22 +37,28 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive/contract"
+	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/nmimock"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/solanafake"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 	"github.com/stretchr/testify/require"
 )
 
+// archiveTarget is a deployment the source's archive is restored into: its
+// clock is the source's, or the wall's if that has passed it, never earlier.
 func archiveTarget(t *testing.T, source *world, configure ...func(*world)) (*world, *openrails.Client) {
 	t.Helper()
 	configure = append([]func(*world){func(w *world) {
+		if at := source.clock.Now(); at.After(w.clock.Now()) {
+			w.clock.advanceTo(at)
+		}
 		w.posture = "full"
 		w.deps.StripeTransport = source.deps.StripeTransport
 	}}, configure...)
 	target := newWorld(t, configure...)
 	id := source.alpha.MerchantID()
 	hostCLI(t, target, "billing", "prepare-target", "--merchant", id.String(), "--slug", "restored-source", "--unbound-merchants")
+	catalogsFromDashboard(t, target.pool, target.schema)
 	client, err := target.engine.Merchant(id)
 	require.NoError(t, err)
 	return target, client
@@ -70,7 +77,6 @@ func archiveBytes(t *testing.T, client *openrails.Client) []byte {
 func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *openrails.Client) {
 	t.Helper()
 	target, client := archiveTarget(t, s.world, func(w *world) {
-		w.clock.Advance(s.clock.Now().Sub(w.clock.Now()))
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
 		w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
 	})
@@ -164,7 +170,7 @@ func TestBillingArchive(t *testing.T) {
 			require.Positive(t, receipt.Rows)
 			restored, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 			require.NoError(t, err)
-			require.Equal(t, grants, restored.Items)
+			same(t, grants, restored.Items)
 			balance(t, client, customer, 12345, 0, 12345)
 		}
 	})
@@ -218,7 +224,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.StatusCode, string(raw))
 		restored, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.Equal(t, grants, restored.Items, "the spooled archive restores")
+		same(t, grants, restored.Items, "the spooled archive restores")
 	})
 	t.Run("restore-resumes-credit-expiry-and-running-depletion", func(t *testing.T) {
 		source := newWorld(t, futureNoon)
@@ -229,22 +235,22 @@ func TestBillingArchive(t *testing.T) {
 		lapse := start.Add(time.Hour)
 		expiring, lot := fundForBalance(t, source, 1200, &lapse)
 		artifact := archiveBytes(t, source.alpha)
-		target, client := archiveTarget(t, source, func(w *world) { advanceTo(w, start) })
+		target, client := archiveTarget(t, source, func(w *world) { w.clock.advanceTo(start) })
 		_, err = importArchive(t.Context(), client, bytes.NewReader(artifact))
 		require.NoError(t, err)
 		fleet := quietFleet(t, target)
 
 		cutoff := start.Add(10 * time.Hour)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			charge, chargeErr := findBalanceDeadline(t, fleet, running, cutoff)
 			credit, creditErr := findBalanceDeadline(t, fleet, expiring, lapse)
 			return chargeErr == nil && creditErr == nil && charge != nil && credit != nil
 		}, 10*time.Second, 20*time.Millisecond, "the restored active charge and credit lot schedule their deadlines")
-		advanceTo(target, lapse)
+		target.clock.advanceTo(lapse)
 		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, expiring, lapse))
 		require.EqualValues(t, 1200, lotExpired(t, client, lot))
 		requireDepletedNotice(t, target, expiring, "expired")
-		advanceTo(target, cutoff)
+		target.clock.advanceTo(cutoff)
 		runBalanceDeadline(t, fleet, balanceDeadline(t, fleet, running, cutoff))
 		requireDepletedNotice(t, target, running, "")
 	})
@@ -385,7 +391,7 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, billing.CodeEventCursorExpired, expired.Code)
 		sourceEvents, err := invoke[*billing.EventPage](t.Context(), source.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		require.Equal(t, before.Events, sourceEvents.Events)
+		same(t, before.Events, sourceEvents.Events)
 		replay, err := importArchive(t.Context(), target, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.True(t, replay.AlreadyImported)
@@ -456,42 +462,46 @@ func TestBillingArchive(t *testing.T) {
 		require.True(t, rebillsHeld)
 		require.False(t, destructiveArmed)
 	})
-	t.Run("OR-J31-S18/a-merchant-that-approved-a-proposal-exports-and-restores", func(t *testing.T) {
-		// CCBill charged a member canceled before it: an advisory pull raises
-		// the record-charge proposal, and a person approves it.
-		var feed *httptest.Server
-		var rebill time.Time
-		a := ccbillWebhookWorld(t, func(w *world) {
-			rebill = w.clock.Now().Truncate(time.Second).Add(-time.Hour)
-			feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
-			declareCCBill(w, feed.URL)
-		})
-		price := ccbillMemberPrice(t, a.alpha)
-		due := rebill.Add(-time.Hour)
-		member, sale := legacyCCBillMember(customerOf(a.alice), price, ccbillStored, "0812233445566778801", due)
-		member.End = &billing.DeclaredEnd{At: due, CanceledAt: &due, CancelType: billing.CancelTypeUser}
-		importLegacyCCBill(t, a, a.clock.Now())(member, sale)
-		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
-		missing, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.missing"})
+	t.Run("OR-J31-S18/an-incidents-approved-refund-moves-with-the-book-and-the-incident-stays", func(t *testing.T) {
+		// A refund a person approved on an incident: the refund, why, which
+		// incident asked and who approved it are the book's records.
+		a, p, incident, payment := refundIncident(t)
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), a.alpha, "ActOnIncident", incident, incidents.ActionRefundCharge,
+			billing.IncidentActionParams{Reason: "charged after the cancel"})
 		require.NoError(t, err)
-		require.Len(t, missing.Items, 1)
-		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "archived-approval", billing.ApproveProposalsParams{IDs: []billing.FindingID{missing.Items[0].ID}, Notes: "Record the confirmed provider charge"})
-		require.NoError(t, err)
-		require.Len(t, approved.Data, 1)
-		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
-		require.NotNil(t, approved.RunID, "the approval is recorded as a run")
+		require.Len(t, res.Done, 1)
+		if res.Done[0].Outcome == billing.IncidentActionQueued {
+			refundsRun(t, a, p, 1000)
+		}
+		type approved struct{ intent, actor, key, reason string }
+		read := func(w *world, mid billing.MerchantID) approved {
+			t.Helper()
+			var out approved
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT o.id::text, coalesce(o.actor, ''), r.metadata->>'admin_refund_idempotency_key', r.metadata->>'admin_refund_reason' FROM "+
+				pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" o JOIN "+pgx.Identifier{w.schema, "payments"}.Sanitize()+
+				" r ON r.merchant_id = o.merchant_id AND r.refunded_payment_id = o.payment_id WHERE o.merchant_id = $1 AND o.intent_type = 'nmi_refund' AND o.payment_id = $2",
+				mid.UUID(), payment.ID.UUID()).Scan(&out.intent, &out.actor, &out.key, &out.reason))
+			return out
+		}
+		source := read(a.world, a.alpha.MerchantID())
+		require.NotEmpty(t, source.actor, "the refund names who approved it")
+		require.Contains(t, source.key, incident.UUID().String(), "the refund names the incident that asked")
+		require.Equal(t, "charged after the cancel", source.reason)
 
-		// The book exports and restores; the run stays where it ran, and the
-		// destination holds only its own restore receipt.
+		// The book moves with the refund and its operation; the incident is
+		// the source's observation and stays: the destination's own reads
+		// raise what still holds there.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
-		rows, err := target.pool.Query(t.Context(), "SELECT kind FROM "+pgx.Identifier{target.schema, "maintenance_runs"}.Sanitize()+" WHERE merchant_id = $1", client.MerchantID().UUID())
-		require.NoError(t, err)
-		kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		require.NoError(t, err)
-		require.Equal(t, []string{"billing_restore"}, kinds)
+		require.Equal(t, source, read(target, client.MerchantID()), "the approved refund is restored as it was")
+		for _, table := range []string{"incidents", "incident_items"} {
+			var n int
+			require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, table}.Sanitize()+" WHERE merchant_id = $1",
+				client.MerchantID().UUID()).Scan(&n))
+			require.Zero(t, n, "%s are not the book's", table)
+		}
 	})
 	t.Run("OR-J31-S19/a-late-checkout-payment-held-for-refund-moves-with-its-session", func(t *testing.T) {
 		// A stalled hosted page completes after the customer bought the book
@@ -516,7 +526,7 @@ func TestBillingArchive(t *testing.T) {
 			" + (SELECT count(*) FROM " + table("payments") + " WHERE status = 'pending')" +
 			" + (SELECT count(*) FROM " + table("webhook_events") + " WHERE completed_at IS NULL)" +
 			" + (SELECT count(*) FROM " + table("destructive_actions") + " WHERE state IN ('reserved','started','uncertain'))"
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var n int64
 			return a.pool.QueryRow(t.Context(), inFlight).Scan(&n) == nil && n == 0
 		}, 20*time.Second, 50*time.Millisecond, "the refund and its operation finish")
@@ -681,6 +691,24 @@ func TestBillingArchive(t *testing.T) {
 		balance(t, source.alpha, customer, 1000, 0, 1000)
 		require.NotEmpty(t, archiveBytes(t, source.alpha))
 	})
+	t.Run("OR-J31-S25/a-stream-lapsed-on-the-business-clock-holds-no-export", func(t *testing.T) {
+		// The business clock leads the database's: a stream lives by the
+		// business clock alone.
+		source, _ := newPaymentWorld(t)
+		source.clock.Advance(24 * time.Hour)
+		customer := billing.CustomerID(uuid.MustParse(source.alice.ID))
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "held-work"}})
+		require.NoError(t, err)
+		stream := newStream()
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "quota", Unit: "units", Amount: 600}}})
+		var refused *billing.StatusError
+		require.ErrorAs(t, exportArchive(t.Context(), source.alpha, io.Discard), &refused, "a live gate's holds keep the merchant")
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "usage_streams", refused.Metadata["table"])
+		// The gate stops syncing: past its lifetime the stream holds nothing.
+		source.clock.Advance(limits.StreamLifetime + time.Second)
+		require.NotEmpty(t, archiveBytes(t, source.alpha))
+	})
 	t.Run("OR-J31-S06/nmi-receipts-naming-their-card-move-with-the-book", func(t *testing.T) {
 		source, provider, customer := usageBillingWorld(t, false)
 		// A sale and a usage collection, each holding the receipt that names the card NMI reported.
@@ -694,10 +722,10 @@ func TestBillingArchive(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		paid := paidCheckoutInvoice(t, source, raw)
 		require.Equal(t, billing.InvoicePaid, paid.Status, string(raw))
-		oneUsage(t, source.alpha, usageInput(customer, "archived-work", 3))
+		stream := oneUsage(t, source.alpha, usageInput(customer, "archived-work", 3))
 		source.clock.Advance(time.Second)
 		runUsageDue(t, startFleet(t, source.world))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), source.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			return err == nil && len(rows.Items) == 2 && rows.Items[0].Status == billing.InvoicePaid && rows.Items[1].Status == billing.InvoicePaid
 		}, 15*time.Second, 20*time.Millisecond)
@@ -716,6 +744,8 @@ func TestBillingArchive(t *testing.T) {
 		}
 		held := map[string]string{"nmi_sale": "mastercard 5454", "invoice_collection": "visa 4242"}
 		require.Equal(t, held, cards(source.world))
+		// The reporter is done: its stream holds nothing the archive drops.
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		archive := archiveBytes(t, source.alpha)
 		target, client := archiveTarget(t, source.world, func(w *world) { w.deps.NMITransport = source.deps.NMITransport })
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
@@ -740,7 +770,7 @@ func TestBillingArchive(t *testing.T) {
 		_, err := provider.core.CompleteCheckoutSession(t.Context(), strings.TrimPrefix(*session.Payment.NextAction.URL, stripemock.CheckoutURL))
 		require.NoError(t, err)
 		var complete *billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			complete, err = source.alpha.Checkouts().Get(t.Context(), session.ID)
 			return err == nil && complete.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 20*time.Millisecond)
@@ -775,7 +805,7 @@ func TestBillingArchive(t *testing.T) {
 		// its watch: a pending one stays with the deployment that watches the
 		// chain.
 		quietFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
@@ -789,26 +819,27 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, fleet.Stop(t.Context()))
 		sends := s.wire.sends()
 		pullAt := due.Add(pullMargin)
-		advanceTo(target, pullAt)
+		target.clock.advanceTo(pullAt)
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
 		operations := pgx.Identifier{target.schema, "provider_intents"}.Sanitize()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var reason string
-			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by = 'merchant.readonly'").Scan(&reason)
+			err := target.pool.QueryRow(t.Context(), "SELECT last_failure_reason FROM "+operations+" WHERE intent_type = 'solana_pull' AND status = 'pending' AND blocked_by IN (SELECT id FROM "+
+				pgx.Identifier{target.schema, "incidents"}.Sanitize()+" WHERE type = 'hold.controls' AND subject = 'readonly' AND state = 'open')").Scan(&reason)
 			return err == nil && strings.Contains(reason, "writes are readonly")
 		}, 20*time.Second, 20*time.Millisecond, "the due pull waits on the restored merchant's writes, not a retry")
 		require.NoError(t, fleet.Stop(t.Context()))
 		require.Equal(t, sends, s.wire.sends(), "a restored pull sends nothing before the operator arms")
 		armedAt := pullAt.Add(5 * time.Minute)
-		advanceTo(target, armedAt)
+		target.clock.advanceTo(armedAt)
 		// Raising the writes releases the pull: the workers stopped, it runs
 		// once they start.
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		// A restored merchant's rebills are held as a new one's: they wait for their own release.
 		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := client.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(armedAt.Add(168*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the restored pull renews the period once the writes are raised")
@@ -824,7 +855,7 @@ func TestBillingArchive(t *testing.T) {
 		_, sub := s.subscribe(t)
 		merchant := s.alpha.MerchantID()
 		fleet := quietFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
 			var pending int
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
@@ -834,7 +865,7 @@ func TestBillingArchive(t *testing.T) {
 		// The cranker pulls her first renewal.
 		require.NoError(t, fleet.Stop(t.Context()))
 		sends := s.wire.sends()
-		advanceTo(s.world, sub.CurrentPeriodEndsAt.Add(pullMargin))
+		s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(pullMargin))
 		renewedAt := s.clock.Now()
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
@@ -882,11 +913,11 @@ func TestBillingArchive(t *testing.T) {
 		hostCLI(t, target, "merchant", "writes", "full", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		hostCLI(t, target, "merchant", "rebills", "release", "--merchant", "id:"+client.MerchantID().String(), "--by", "critical verified operator", "--reason", "the source is stopped")
 		sends = s.wire.sends()
-		advanceTo(target, renewedAt.Add(168*time.Hour+pullMargin))
+		target.clock.advanceTo(renewedAt.Add(168*time.Hour + pullMargin))
 		nextAt := target.clock.Now()
 		wakeOperations(t, fleet)
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := client.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.Equal(nextAt.Add(168*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond, "the restored subscription's next pull renews it")

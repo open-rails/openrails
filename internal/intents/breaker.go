@@ -24,6 +24,7 @@ const TypeNMIVaultDiscard = "nmi_vault_discard"
 // provider_intents_irreversible_idx lists the same types.
 var irreversibleIntentTypes = []string{
 	TypeCCBillCancelSubscription,
+	TypeCCBillRefund,
 	TypeHyperSwitchMethodDelete,
 	TypeNMIDeleteSubscription,
 	TypeNMIRefund,
@@ -106,13 +107,6 @@ func approverOf(in gen.BillingProviderIntent) (destructive.Actor, bool) {
 		return destructive.Actor{Issuer: issuer, ID: id}, true
 	}
 	return destructive.Actor{Issuer: destructive.UnqualifiedActorIssuer, ID: key}, true
-}
-
-// breakerTripKeys are the breaker scopes whose open trip keeps a merchant's
-// irreversible writes from expiring while held.
-func breakerTripKeys(merchantID uuid.UUID) []string {
-	m := "merchant:" + merchantID.String()
-	return []string{m, "deployment", "cleanup:" + m, "cleanup:deployment"}
 }
 
 // isChargebackStop is the NMI delete of a schedule whose charge a provider's

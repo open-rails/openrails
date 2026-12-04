@@ -104,6 +104,6 @@ func TestLocalDaysAreTheZonesMidnights(t *testing.T) {
 	kolkata, err := time.LoadLocation("Asia/Kolkata")
 	require.NoError(t, err)
 	from, to := LocalDays(kolkata, at(1, 20, 0), at(1, 20, 1))
-	require.Equal(t, at(1, 18, 30), from, "the Kolkata day 20:00 UTC falls in starts at 18:30 UTC")
-	require.Equal(t, at(2, 18, 30), to)
+	require.WithinDuration(t, at(1, 18, 30), from, 0, "the Kolkata day 20:00 UTC falls in starts at 18:30 UTC")
+	require.WithinDuration(t, at(2, 18, 30), to, 0)
 }

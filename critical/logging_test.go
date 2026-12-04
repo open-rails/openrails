@@ -71,4 +71,23 @@ func TestLogging(t *testing.T) {
 		w.command(t, map[string]string{"Op": "close"}, &unset)
 		require.Empty(t, unset)
 	})
+	t.Run("OR-J04-S128/a-standalone-servers-startup-reports-where-it-serves-and-that-its-work-runs-and-keeps-routine-detail-at-debug", func(t *testing.T) {
+		s := startStaffServer(t, newWorld(t))
+		info := map[string]bool{}
+		for line := range strings.SplitSeq(s.log.String(), "\n") {
+			var record struct{ Level, Msg string }
+			if json.Unmarshal([]byte(line), &record) == nil && record.Level == "INFO" {
+				info[record.Msg] = true
+			}
+		}
+		require.True(t, info["OpenRails serving"] && info["OpenRails background work running"], "the default level reports where it serves and that its work runs: %s", s.log)
+		for _, detail := range []string{
+			"Billing service initialized successfully",
+			"self-service API routes registered on public handler",
+			"control plane: mounted selective AuthKit route groups",
+			"Starting River background workers",
+		} {
+			require.False(t, info[detail], "%q is routine startup detail, below Info", detail)
+		}
+	})
 }

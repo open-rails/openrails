@@ -22,10 +22,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -105,7 +106,8 @@ func TestConcurrency(t *testing.T) {
 // (nothing under the key), claims it again and sends; Stripe holds B's call.
 // A then commits every outcome late: none lands on B's claim, each is kept
 // beside it, and B's refund settles once. A lapsed claim's success on an
-// operation that finished otherwise raises life.operation.fenced_outcome.
+// operation that finished otherwise is an item of the unsettled-operation
+// incident.
 func staleClaimFenced(t *testing.T) {
 	s := newSales(t)
 	w := s.a.world
@@ -148,7 +150,9 @@ func staleClaimFenced(t *testing.T) {
 	require.ErrorIs(t, store.MarkFailedRetryable(ctx, stale, at, "stale: retry"), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkUnknown(ctx, stale, at, "stale: unknown", nil), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.Park(ctx, stale, at, "stale: park"), intents.ErrClaimFenced)
-	require.ErrorIs(t, store.Block(ctx, stale, blocks.MerchantReadonly, "stale: block", nil, false, at), intents.ErrClaimFenced)
+	hold, err := incidents.Raise(ctx, embedded.Graph(w.engine).Runtime.DB.Gen(ctx), incidents.Incident{Merchant: s.a.alpha.MerchantID().UUID(), Type: incidents.HoldControls, Subject: incidents.ControlReadonly})
+	require.NoError(t, err)
+	require.ErrorIs(t, store.Block(ctx, stale, hold.ID, "stale: block", nil, false, at), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSuperseded(ctx, stale, "stale: supersede"), intents.ErrClaimFenced)
 	require.ErrorIs(t, store.MarkSucceeded(ctx, stale, at, map[string]any{"provider_refund_id": "re_stale_answer"}), intents.ErrClaimFenced)
 	renewed, err := store.RenewClaim(ctx, id, stale.Status, stale.ClaimToken, time.Minute)
@@ -160,7 +164,7 @@ func staleClaimFenced(t *testing.T) {
 	require.Equal(t, intents.StatusInFlight, after.Status, "B's claim stands")
 	require.Equal(t, live.Attempts, after.Attempts)
 	require.Equal(t, live.ClaimToken, after.ClaimToken)
-	require.Equal(t, live.LeaseExpiresAt, after.LeaseExpiresAt)
+	same(t, live.LeaseExpiresAt, after.LeaseExpiresAt)
 	kept := fencedOutcomes(t, after)
 	require.Len(t, kept, 7, "every late outcome is kept")
 	require.Equal(t, intents.StatusSucceeded, kept[6]["status"])
@@ -203,10 +207,9 @@ func staleClaimFenced(t *testing.T) {
 	ended, err := store.Get(ctx, id2)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusFailedTerminal, ended.Status, "the late answer is not applied")
-	open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.a.alpha, "ListFindings", billing.FindingListParams{Type: intents.FencedOutcomeFinding})
-	require.NoError(t, err)
-	require.Len(t, open.Items, 1)
-	require.Equal(t, id2.String(), open.Items[0].SubjectKey)
+	open := incidentsOf(t, s.a.alpha, incidents.OperationUnsettled, intents.FencedOutcome, "")
+	require.Len(t, open, 1)
+	require.Equal(t, []string{id2.String()}, incidentItems(t, s.a.alpha, open[0].ID))
 }
 
 // A claim lapses mid-call. No wake or explicit retry claims the in_flight row
@@ -298,7 +301,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status, "the reservation completes with Stripe's refund")
 	_, err = s.a.alpha.Payments().Refund(t.Context(), "s20-201-reissue", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Re-issue"})
-	require.Error(t, err, "nothing is left to refund")
+	requireCode(t, err, billing.CodePaymentNotRefundable)
 	require.Len(t, s.p.core.Refunds(), 1)
 }
 
@@ -556,7 +559,8 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	v.vendor.setThrottle(true)
 	fleet := startVaultFleet(t, v)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
-	require.Eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+	refreshesDue(t, v, fleet)
+	eventually(t, func() bool { return v.vendor.throttledCalls() == 1 && operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 	var request uuid.UUID
 	require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
 		" WHERE merchant_id = $1 AND intent_type = 'account_updater' ORDER BY created_at LIMIT 1", v.alpha.MerchantID().UUID()).Scan(&request))
@@ -565,13 +569,13 @@ func accountUpdateHeldPastWindow(t *testing.T) {
 	setWritePosture(t, v.world, "readonly", v.alpha.MerchantID())
 	v.clock.Advance(3 * time.Hour)
 	driveOperations(t, fleet)
-	require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
+	eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 20*time.Millisecond)
 	require.Equal(t, 1, v.vendor.throttledAt(request.String()), "a held attempt sends nothing")
 
 	v.clock.Advance(25 * time.Hour)
 	setWritePosture(t, v.world, "full", v.alpha.MerchantID())
 	var state string
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		driveOperations(t, fleet)
 		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{v.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = $2", v.alpha.MerchantID().UUID(), request).Scan(&state))
@@ -669,12 +673,12 @@ func resumeWaitsForPause(t *testing.T) {
 	wakeOperations(t, fleet)
 	held.Release()
 	n.paused(t, true, "the held pause lands")
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		n.a.clock.Advance(intents.ParkRetryInterval)
 		wakeOperations(t, fleet)
 		return !n.p.core.Schedule(n.schedule).Paused
 	}, 20*time.Second, 100*time.Millisecond, "the resume, run after the pause, unpauses the schedule")
-	require.Eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 2 }, 20*time.Second, 20*time.Millisecond)
+	eventually(t, func() bool { return n.intents(t, "nmi_schedule_pause", "succeeded") == 2 }, 20*time.Second, 20*time.Millisecond)
 }
 
 // A renewal collection is claimed and fenced (submitted_at) by A, which
@@ -689,11 +693,11 @@ func lapsedProofNeverCloses(t *testing.T) {
 	// Limited writes admit the renewal and hold its charge unsent.
 	setWritePosture(t, a.world, "limited", a.alpha.MerchantID())
 	fleet := quietFleet(t, a.world)
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	var collection uuid.UUID
 	var stale gen.BillingProviderIntent
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var status string
 		if a.pool.QueryRow(t.Context(), "SELECT id, status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'subscription_collection' AND lease_expires_at IS NULL",
@@ -743,7 +747,7 @@ func resumedBudgetAcrossRuns(t *testing.T) {
 	bob, bobVault := n.importBob(t)
 	n.card("202")
 	n.p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-	n.a.clock.Advance(start.Add(36*24*time.Hour + time.Hour).Sub(n.a.clock.Now()))
+	n.a.clock.advanceTo(start.Add(36*24*time.Hour + time.Hour))
 	require.Len(t, n.p.core.RunDue(), 9, "NMI declines both schedules through the pause")
 	require.NoError(t, n.p.persist(t.Context()))
 	fleet := startFleet(t, n.a.world)
@@ -752,15 +756,15 @@ func resumedBudgetAcrossRuns(t *testing.T) {
 	subscriptionState(t, n.a, bob.ID, "past_due")
 	settleOperations(t, fleet)
 
-	n.a.clock.Advance(start.Add(36*24*time.Hour + 2*time.Hour).Sub(n.a.clock.Now()))
+	n.a.clock.advanceTo(start.Add(36*24*time.Hour + 2*time.Hour))
 	merchantID := n.a.alpha.MerchantID().UUID()
 	var runs []int64
-	for _, args := range []blocks.DueArgs{{MerchantID: merchantID}, {MerchantID: merchantID, After: 1}} {
+	for _, args := range []controls.DueArgs{{MerchantID: merchantID}, {MerchantID: merchantID, After: 1}} {
 		job, err := fleet.Insert(t.Context(), args, nil)
 		require.NoError(t, err)
 		runs = append(runs, job.Job.ID)
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		for _, id := range runs {
 			job, err := fleet.JobGet(t.Context(), id)
 			if err != nil || job.State != rivertype.JobStateCompleted {

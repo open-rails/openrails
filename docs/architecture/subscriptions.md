@@ -9,7 +9,7 @@ Recurring agreements between a customer and one price: start, renewal, cancel an
   CCBill charge and retry; OpenRails mirrors).
 - **Status** (`lifecycle.Status`): `pending`, `active`, `past_due`,
   `awaiting_method`, `unverified`, `canceled`; the middle four are live.
-- **Unverified reason** (`subscriptions.unverified_reason`, `billing.UnverifiedReason`): `awaiting_provider` from entry until a read of the provider succeeds, then `unconfirmed` (the read could not tell). Only `unconfirmed` is at risk and escalates (`life.unverified.unresolved`).
+- **Unverified reason** (`subscriptions.unverified_reason`, `billing.UnverifiedReason`): `awaiting_provider` from entry until a read of the provider succeeds, then `unconfirmed` (the read could not tell). Only `unconfirmed` is at risk and escalates (`subscription.terms`, subject `unverified`).
 - **Renewal terms** (`PrepareRenewalTerms`): the subscription's price version (immutable: a terms edit writes the next one) for its seats, at its cadence; an engine renewal keeps the name and credit promise of its latest invoice line and counts a calendar cadence from `started_at`. A due plan change or price migration takes the new price's as they stand.
 - **Scheduled change** (the subscription's `pending_` columns): the one change of the customer's or staff's own awaiting renewal: a plan or seat change. Scheduling, canceling and applying it are `subscription_changes` of kind `pending_change`. A price migration's move is computed from its rule and reads as the scheduled change (`source` `migration`) while none of its own is pending ([catalog](catalog.md#moving-subscribers-to-other-prices-and-products)).
 - **Engine renewal grace** (`EngineRenewalGrace`): access past the boundary
@@ -46,14 +46,14 @@ the operation keyed by `SubscriptionCollectionKey`. The
 commit with its terminal outcome (`CommitsTerminalOutcome`). An unchargeable
 card leaves the invoice to the customer (`awaiting_method`). A saved NMI card whose
 vault NMI answers missing (`E_NOT_FOUND`) before the charge keeps the renewal
-retrying and raises `life.renewal.vault_missing` for the operator to check the PSP
+retrying and raises `card.missing` for the operator to check the PSP
 credentials, then ask the customer for a new card; it closes when the renewal completes. A renewal past grace
 with nothing sent is held, access kept by default (`access_while_renewal_held`),
-and reported as `life.renewal.held` (under the merchant's `life.block.rebills` or `life.block.writes` when its rebills or writes hold it). With `suspend`, access ends at the allowance
+and reported as `renewal.stalled` (under the merchant's `hold.controls` when its rebills or writes hold it). With `suspend`, access ends at the allowance
 while nothing is sent. An NMI charge sent but still unresolved keeps access
 under either policy. Payment supersedes that grace; a decline follows
 `access_during_dunning`; proven nonexecution restores the held-renewal allowance.
-An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460), including a lost answer read from NMI's order, is held: it adds no dunning or customer notice, an active member's access follows `access_while_renewal_held` (an already `past_due` member keeps what its dunning policy gives), and it is sent again only after a backoff of two hours doubling to a day (`intents.MerchantRefusalBackoff`, its renewal invoice's `next_collection_attempt_at`) until its period elapses. `life.payments.system_errors` alerts the operator while the refusals continue; 300 and 461 follow dunning.
+An engine NMI renewal refused for the merchant's account or request (410, 411, 440, 441, 460), including a lost answer read from NMI's order, is held: it adds no dunning or customer notice, an active member's access follows `access_while_renewal_held` (an already `past_due` member keeps what its dunning policy gives), and it is sent again only after a backoff of two hours doubling to a day (`intents.MerchantRefusalBackoff`, its renewal invoice's `next_collection_attempt_at`) until its period elapses. a `payments.failing` incident tells the operator while the refusals continue; 300 and 461 follow dunning.
 
 **Provider-owned renewal.** Webhooks wake `openrails.subscription_converge`, which applies the provider's state. The due pass moves a provider-billed subscription whose paid period ended before its rail's deadline to `unverified`, access kept (`AskProviderOverdueRenewal`): 24 hours for an NMI schedule (`reconcile.NMIRebillDeadline`), 48 for Stripe and CCBill (`reconcile.PeriodGrace`), unless its PSP is stale: a renewal after its PSP's known-through is not overdue ([payment providers](payment-providers.md#staying-in-sync)). Only a renewal advances the period; a payment recorded since its end is none. Its PSP's `openrails.psp_reads` job reads it ([missed callbacks](payment-providers.md#staying-in-sync)); an NMI cycle that read leaves with no attempt is decided from NMI's records of it, and a proven skip is collected (`CollectSkippedRenewal`). Solana renewals are the cranker's pulls ([payment providers](payment-providers.md)).
 
@@ -175,14 +175,14 @@ Checks:
 
 ### 9. Destructive-action safeguards
 
-Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by the `row_version` it was decided on; it runs only while the lifecycle state is the one staff saw). A staff cancel needing a provider stop cancels locally at once; while destructive actions are disarmed its stop waits on `merchant.destructive` and arming releases it. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop waits on the trip (`breaker:<scope>`). A due end (`EndDue`) holds under `mode=limited` or a closed gate, under that cause's finding.
+Staff cancels run in `destructive.RunLocal` (`CancellationCommand`, keyed by the `row_version` it was decided on; it runs only while the lifecycle state is the one staff saw). A staff cancel needing a provider stop cancels locally at once; while destructive actions are disarmed its stop waits on the `disarmed` control's hold and arming releases it. A customer's own cancel is never held by the arming: its NMI delete or CCBill cancel runs disarmed. Past the destructive-action breaker's quota it is refused `429`, and while its scope is tripped its provider stop waits on the trip's `hold.breaker` incident. A due end (`EndDue`) holds under `mode=limited` or a closed gate, under that cause's incident.
 
 Checks:
 - The runner's kill switch passes `isAcceptedCustomerCancel` intents; the breaker holds them while tripped but counts them only at the cancel.
 - OR-J17-S03: a held provider delete survives process death; OR-J34-S06: a held
   webhook cancel keeps access.
 - OR-J17-S25: a staff cancel goes through when a cancel and resume between its read and its run leave the lifecycle staff saw.
-- OR-J17-S13: a customer's own NMI and CCBill cancels stop the provider while disarmed; OR-J17-S14: a staff cancel is still held; OR-J17-S15: six customers' cancels within an hour all stop the provider without card-removal reservations or a wave finding.
+- OR-J17-S13: a customer's own NMI and CCBill cancels stop the provider while disarmed; OR-J17-S14: a staff cancel is still held; OR-J17-S15: six customers' cancels within an hour all stop the provider without card-removal reservations or a wave incident.
 
 ## Tests
 
@@ -190,7 +190,7 @@ Journeys:
 - OR-J13-S01–S04: enrollment, concurrent signup, imported terms, trial fields refused.
 - OR-J14-S01–S07, OR-J14-S70: boundary, concurrency, restart, frozen terms,
   process death, terms from the subscription, calendar anchor, missed renewal.
-- OR-J14-S71, S72: merchant-side NMI renewal refusals skip dunning, follow the held-renewal policy, alert the operator and wait a backoff between sends.
+- OR-J14-S71, S72: merchant-side NMI renewal refusals skip dunning, follow the held-renewal policy, tell the operator and wait a backoff between sends.
 - OR-J17-S01–S15: cancel and resume (a Stripe resume a `stripe_resume_subscription` operation, refused with provider writes off, sent after the cancel before it, ordered by commit, and superseded by a later cancel; a cancel Stripe has not heard survives a converge), renewal custody, held delete, callbacks, customers' own cancels unheld while disarmed and outside the card-removal budget, and a staff one held.
 - OR-J17-S22, S23: a customer's cancel of a past-due Stripe subscription ends it at Stripe and is final, its resume refused before and after Stripe ends it; a cancel that finds the subscription delinquent at Stripe is made final before Stripe ends it.
 - OR-J18-S01–S06: preview, stale preview, customer action, fences, seats.

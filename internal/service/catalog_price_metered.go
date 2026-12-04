@@ -63,46 +63,26 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 }
 
 func catalogMeteredPriceRequest(product *billing.Product, key string, decl catalogwire.ApplyPrice, chain []billing.Price, byID map[string]billing.Price) (*billing.Price, billing.CreatePriceParams, error) {
-	req := billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceMetered}
-	var basis *billing.Price
-	if decl.ID != "" {
-		price, ok := byID[decl.ID]
-		if !ok || price.Key != key || price.Kind != req.Kind {
-			return nil, req, apperr.Invalidf("price id does not select this product/key and kind")
-		}
-		basis = &price
-	} else {
-		for i := range chain {
-			if !chain[i].Archived || len(chain) == 1 {
-				basis = &chain[i]
-				break
-			}
-		}
-	}
-	if basis != nil {
-		req.Currency, req.Metered, req.Archived = basis.Currency, basis.Metered, basis.Archived
-	}
-	if decl.Currency.Set {
-		req.Currency = catalogwire.Currency(money.NormalizeCurrency(string(decl.Currency.Value)))
-	}
-	if decl.Metered != nil {
-		req.Metered = decl.Metered
-	}
-	if decl.Archived.Set {
-		req.Archived = decl.Archived.Value
-	}
-	if product.Archived && decl.Archived.Set && !decl.Archived.Value {
-		return nil, req, apperr.Invalidf("cannot explicitly activate price %q under archived product", key)
-	}
+	req := billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceMetered,
+		Currency: catalogwire.Currency(money.NormalizeCurrency(string(decl.Currency.Value))), Metered: decl.Metered, Archived: decl.Archived.Value}
 	terms, err := meteredTerms(req)
 	if err != nil {
 		return nil, req, err
 	}
 	req.Metered = terms
-	if decl.ID != "" && !samePriceTerms(*basis, req) {
-		return nil, req, apperr.Invalidf("price id pins immutable terms")
+	if decl.ID != "" {
+		price, ok := byID[decl.ID]
+		if !ok || price.Key != key || !samePriceTerms(price, req) {
+			return nil, req, apperr.Invalidf("price id does not select this product/key and terms")
+		}
+		return &price, req, nil
 	}
-	return basis, req, nil
+	for i := range chain {
+		if samePriceTerms(chain[i], req) {
+			return &chain[i], req, nil
+		}
+	}
+	return nil, req, nil
 }
 
 func (s *Service) checkMeteredPrice(ctx context.Context, q *gen.Queries, mid uuid.UUID, req billing.CreatePriceParams) error {

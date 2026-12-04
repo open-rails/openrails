@@ -79,6 +79,8 @@ const (
 	stateRead             = "read"
 	stateConflict         = "conflict"
 	stateBlocked          = "blocked"
+	// stateEnded is a comp a book ended: declared again, it is granted again.
+	stateEnded = "ended"
 )
 
 // Import lands one book in one merchant-scoped transaction, keyed by its

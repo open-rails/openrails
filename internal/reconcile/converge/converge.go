@@ -16,17 +16,52 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // The Convergence Engine is the single idempotent driver of the internal
-// DERIVE / CON / NOTIFY planes and the merchant's health findings. A
+// DERIVE / CON / NOTIFY planes and the merchant's health incidents (its
+// records' problems; rates and silences are internal/signals' rules). A
 // customer's job runs it after each mutation that changed the customer
 // (convergejob, queued in that mutation's transaction); a provider pull runs
 // it merchant-wide, and the hourly health pass runs Health for merchants with
-// activity. A converged scope emits no findings and every repair is a no-op,
-// so re-running changes nothing.
+// activity. A converged scope emits nothing and every repair is a no-op, so
+// re-running changes nothing.
+
+// Kind is one problem a pass reports: the incident type it raises and its
+// subject there, a prefix when each finding adds its Detail. Name names it
+// to failpoints. A kind with no type is a repair only, never an incident.
+type Kind struct {
+	Name    string
+	Type    string
+	Subject string
+}
+
+// pattern matches the kind's incidents' items in ListClearedItems: its type,
+// then its subject as a prefix.
+func (k Kind) pattern() string {
+	escape := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return escape.Replace(k.Type) + findingKeySep + escape.Replace(k.Subject) + "%"
+}
+
+// The kinds the passes report.
+var (
+	KindAccessMissing   = Kind{"grant.missing", incidents.AccessMissing, ""}
+	KindGrantExcess     = Kind{"grant.excess", incidents.AccessUnjustified, "excess"}
+	KindGrantEffect     = Kind{"grant_effect.mismatch", incidents.AccessUnjustified, "grant_effect"}
+	KindSourceGone      = Kind{"source_reference", incidents.AccessUnjustified, "source_gone"}
+	KindDuplicateOwner  = Kind{"duplicate.ownership", incidents.BillingDuplicate, "ownership"}
+	KindDuplicateCharge = Kind{"duplicate.provider_charge", incidents.BillingDuplicate, "charge"}
+	KindDuplicateSub    = Kind{"subscription.duplicate", incidents.BillingDuplicate, "subscription"}
+	KindRenewalHeld     = Kind{"renewal.held", incidents.RenewalStalled, incidents.RenewalHeld}
+	KindUnverified      = Kind{"unverified.unresolved", incidents.SubscriptionTerms, "unverified"}
+	KindIntentStuck     = Kind{"provider_intent.stuck", incidents.OperationUnsettled, incidents.OperationStuck}
+	KindIntentAbandoned = Kind{"provider_intent.abandoned", incidents.OperationUnsettled, incidents.OperationAbandoned}
+	// Repairs only.
+	KindSubscriptionGrant = Kind{Name: "subscription.missing"}
+	KindAccessEndedNotice = Kind{Name: "access_ended.missing"}
+)
 
 // Severity is a finding's urgency label, persisted verbatim to the ledger.
 type Severity string
@@ -67,11 +102,13 @@ type Scope struct {
 // surface-only. RecommendedAction is the operator prose for ADMIN findings;
 // the machine-executable shape rides in Evidence under recommend.EvidenceKey.
 type ConvergeFinding struct {
-	Type       string // finding_type, e.g. "derive.grant.excess"
+	Kind Kind
+	// Detail follows the kind's subject: one incident each.
+	Detail     string
 	Shape      Shape
 	Class      Class
 	Severity   Severity
-	SubjectKey string // the affected record; its cause is the type's (findings registry)
+	SubjectKey string // the affected record: the incident's item
 	Provider   string // "self" for internal planes; a provider name for PULL
 	// PSPID is the PSP the cause is on, when it is on one.
 	PSPID *uuid.UUID
@@ -88,34 +125,33 @@ type ConvergeFinding struct {
 type Pass interface {
 	Plane() string
 	Run(ctx context.Context, scope Scope) ([]ConvergeFinding, error)
-	// Standing lists the finding types a Run reports in full for its scope:
-	// an open finding of one of them that the run no longer reports has
-	// cleared and resolves itself.
-	Standing() []string
+	// Standing lists the kinds a Run reports in full for its scope: an open
+	// item of one of them that the run no longer reports has cleared.
+	Standing() []Kind
 }
 
-// scanState carries, through one Converge, the standing types whose scan hit
-// convergeScanCap: their unreported findings may lie past the cap, so they
-// stay open.
-type scanState struct{ truncated map[string]bool }
+// scanState carries, through one Converge, the standing kinds whose scan hit
+// convergeScanCap: their unreported items may lie past the cap, so they stay
+// open.
+type scanState struct{ truncated map[Kind]bool }
 
 type scanStateKey struct{}
 
-// markTruncated records that a capped scan of findingType returned n rows.
-func markTruncated(ctx context.Context, n int, findingTypes ...string) {
+// markTruncated records that a capped scan of kinds returned n rows.
+func markTruncated(ctx context.Context, n int, kinds ...Kind) {
 	if n < convergeScanCap {
 		return
 	}
 	if s, ok := ctx.Value(scanStateKey{}).(*scanState); ok {
-		for _, t := range findingTypes {
-			s.truncated[t] = true
+		for _, k := range kinds {
+			s.truncated[k] = true
 		}
 	}
 }
 
-// ConvergeEngine runs the internal plane passes and persists their findings to the
-// shared operator_findings ledger, applying AUTO repairs; the
-// destructive gate holds every retraction.
+// ConvergeEngine runs the internal plane passes and raises what they find as
+// incidents, applying AUTO repairs; the destructive gate holds every
+// retraction.
 type ConvergeEngine struct {
 	DB     *db.DB
 	Now    func() time.Time
@@ -176,9 +212,9 @@ func (e *ConvergeEngine) Converge(ctx context.Context, scope Scope) (ConvergeRes
 	}, e.notify, standing)
 }
 
-// Health evaluates the merchant's health findings (recovery funnel, held
-// renewals, payment health, the unverified backlog, stuck and abandoned
-// provider operations) and sends access-ended notices or finds missing ones.
+// Health evaluates the merchant's health incidents (held renewals,
+// unverified subscriptions, stuck and abandoned provider operations) and
+// sends access-ended notices or finds missing ones.
 func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.MerchantID) (ConvergeResult, error) {
 	scope := Scope{Merchant: merchantID}
 	return e.run(ctx, scope, func(ctx context.Context) ([]ConvergeFinding, error) {
@@ -189,12 +225,12 @@ func (e *ConvergeEngine) Health(ctx context.Context, merchantID billing.Merchant
 // run persists and remediates what collect reports, then what notify finds
 // on the converged state, and closes the open standing findings of the scope
 // it no longer reports.
-func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(context.Context) ([]ConvergeFinding, error), notify *notifyPass, standing []string) (res ConvergeResult, runErr error) {
+func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(context.Context) ([]ConvergeFinding, error), notify *notifyPass, standing []Kind) (res ConvergeResult, runErr error) {
 	res.Scope = scope
 	if scope.Merchant.UUID() == uuid.Nil {
 		return res, fmt.Errorf("converge: scope.Merchant required")
 	}
-	scans := &scanState{truncated: map[string]bool{}}
+	scans := &scanState{truncated: map[Kind]bool{}}
 	ctx = context.WithValue(ctx, scanStateKey{}, scans)
 	// A pass closes what it no longer sees, but only what was last seen
 	// before it began to look (resolveCleared).
@@ -271,38 +307,41 @@ func (e *ConvergeEngine) run(ctx context.Context, scope Scope, collect func(cont
 	return res, nil
 }
 
-// resolveCleared closes the open standing findings of the scope the pass no
-// longer reports: their subject has cleared. A customer's findings carry
-// customer_id in their evidence. A finding another pass saw after
-// observedFrom stays open: this pass's scan is older than that sighting.
-func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, scope Scope, scans *scanState, observedFrom time.Time, standing []string, reported []ConvergeFinding) error {
-	var types []string
-	for _, t := range standing {
-		if !scans.truncated[t] {
-			types = append(types, t)
+// resolveCleared clears the open items of the scope's standing kinds the pass
+// no longer reports. A customer's items carry customer_id in their body. An
+// item another pass saw after observedFrom stays open: this pass's scan is
+// older than that sighting.
+func (e *ConvergeEngine) resolveCleared(ctx context.Context, q *gen.Queries, scope Scope, scans *scanState, observedFrom time.Time, standing []Kind, reported []ConvergeFinding) error {
+	var patterns []string
+	for _, k := range standing {
+		if k.Type != "" && !scans.truncated[k] {
+			patterns = append(patterns, k.pattern())
 		}
+	}
+	if len(patterns) == 0 {
+		return nil
 	}
 	keep := make([]string, 0, len(reported))
 	for _, f := range reported {
-		keep = append(keep, f.Type+findingKeySep+f.SubjectKey)
+		keep = append(keep, f.Kind.Type+findingKeySep+f.SubjectKey)
 	}
-	_, err := findings.ClearWith(ctx, q, scope.Merchant.UUID(), func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
-		if scope.Customer != nil {
-			return q.ListClearedCustomerFindings(ctx, gen.ListClearedCustomerFindingsParams{
-				MerchantID: scope.Merchant.UUID(), FindingTypes: types, CustomerID: scope.Customer.String(), ObservedFrom: observedFrom, Keep: keep,
-			})
-		}
-		return q.ListClearedFindings(ctx, gen.ListClearedFindingsParams{
-			MerchantID: scope.Merchant.UUID(), FindingTypes: types, ObservedFrom: observedFrom, Keep: keep,
-		})
-	})
+	var customer *string
+	if scope.Customer != nil {
+		id := scope.Customer.String()
+		customer = &id
+	}
+	rows, err := q.ListClearedItems(ctx, gen.ListClearedItemsParams{MerchantID: scope.Merchant.UUID(), Standing: patterns,
+		CustomerID: customer, ObservedFrom: observedFrom, Keep: keep})
+	if err == nil {
+		_, err = incidents.ClearItems(ctx, q, scope.Merchant.UUID(), rows)
+	}
 	if err != nil {
-		return fmt.Errorf("converge: resolve cleared findings: %w", err)
+		return fmt.Errorf("converge: clear what no longer holds: %w", err)
 	}
 	return nil
 }
 
-// findingKeySep joins a finding's type and subject (ListClearedFindings).
+// findingKeySep joins an item's type and key (ListClearedItems).
 const findingKeySep = "\x1f"
 
 // retractionHold reads the destructive gate at most once per run, at the
@@ -340,11 +379,11 @@ func (e *ConvergeEngine) remediate(ctx context.Context, hold *retractionHold, f 
 					return "reconcile_required", why, nil
 				}
 			}
-			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeRepair, Kind: f.Type, Subscription: subjectSubscription(f.SubjectKey)}); err != nil {
+			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeRepair, Kind: f.Kind.Name, Subscription: subjectSubscription(f.SubjectKey)}); err != nil {
 				return "", "", err
 			}
 			if err := f.Repair(ctx); err != nil {
-				return "", "", fmt.Errorf("converge: repair %s (%s): %w", f.Type, f.SubjectKey, err)
+				return "", "", fmt.Errorf("converge: repair %s (%s): %w", f.Kind.Name, f.SubjectKey, err)
 			}
 			return "auto_fixed", "", nil
 		}
@@ -354,10 +393,13 @@ func (e *ConvergeEngine) remediate(ctx context.Context, hold *retractionHold, f 
 	}
 }
 
-// persist raises a finding's record on the finding of its cause.
-// finding_type is the qualified slug; shape/class, the hold and details ride
-// in evidence.
+// persist raises a finding as an item of its kind's incident, cleared when
+// it was repaired as it was seen; a repair-only kind raises nothing. The
+// shape, class, hold and details ride in its evidence.
 func (e *ConvergeEngine) persist(ctx context.Context, q *gen.Queries, scope Scope, runID uuid.UUID, f ConvergeFinding, status, held string) error {
+	if f.Kind.Type == "" {
+		return nil
+	}
 	meta := map[string]any{
 		"shape": string(f.Shape), "class": string(f.Class),
 	}
@@ -373,24 +415,12 @@ func (e *ConvergeEngine) persist(ctx context.Context, q *gen.Queries, scope Scop
 	}
 	evidence, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("converge: marshal evidence %s: %w", f.Type, err)
+		return fmt.Errorf("converge: marshal evidence %s: %w", f.Kind.Name, err)
 	}
-	var recommended *string
-	if f.RecommendedAction != "" {
-		recommended = &f.RecommendedAction
-	}
-	if _, err := findings.Raise(ctx, q, findings.Observation{
-		MerchantID:        scope.Merchant.UUID(),
-		FindingType:       f.Type,
-		PspID:             f.PSPID,
-		SubjectKey:        f.SubjectKey,
-		Status:            status,
-		Severity:          string(f.Severity),
-		RecommendedAction: recommended,
-		Evidence:          evidence,
-		RunID:             &runID,
-	}); err != nil {
-		return fmt.Errorf("converge: raise finding %s (%s): %w", f.Type, f.SubjectKey, err)
+	in := incidents.Incident{Merchant: scope.Merchant.UUID(), Type: f.Kind.Type, PSP: f.PSPID, Subject: f.Kind.Subject + f.Detail,
+		Severity: incidents.Severity(f.Severity), Repairing: status == "reconcile_required", Action: f.RecommendedAction, Evidence: evidence, Run: &runID}
+	if _, err := incidents.Raise(ctx, q, in, incidents.Item{Key: f.SubjectKey, Body: evidence, Cleared: status == "auto_fixed"}); err != nil {
+		return fmt.Errorf("converge: raise %s (%s): %w", f.Kind.Name, f.SubjectKey, err)
 	}
 	return nil
 }

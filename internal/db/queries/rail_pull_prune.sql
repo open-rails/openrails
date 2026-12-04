@@ -4,16 +4,13 @@
 -- row whose PSP was not pulled is out of scope. Nothing here DELETEs: a prune
 -- sets deleted_at and records the run on the affected rows.
 
--- name: PruneReadFrom :one
--- When a prune begins to read its provider, on the clock that stamps rows'
--- created_at: a row created after it was landed by a pull or webhook the
--- snapshot may predate, and is never pruned.
-SELECT clock_timestamp()::timestamptz AS read_from;
-
 -- name: ListExcessSubscriptionsForPSP :many
--- An empty present_ids proves nothing, yet `x <> ALL('{}')` is true for every
--- row: the cardinality guard makes it match nothing, so even a caller that
--- skipped its own refusal cannot wipe a PSP's book.
+-- read_from is when the prune began to read its provider, on the engine
+-- clock that stamps created_at: a row created after it was landed by a pull
+-- or webhook the snapshot may predate, and is never pruned. An empty
+-- present_ids proves nothing, yet `x <> ALL('{}')` is true for every row: the
+-- cardinality guard makes it match nothing, so even a caller that skipped its
+-- own refusal cannot wipe a PSP's book.
 SELECT s.id FROM billing.psps p JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.psp_id = p.id
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
   AND p.id = sqlc.arg(psp_id)::uuid

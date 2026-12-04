@@ -307,10 +307,8 @@ const permissionAreas: Record<string, string> = {
     "Change customer billing, including refunds, cancellations, credits, and erasures.",
   "catalog:manage": "Change products, prices, meters, and catalog migrations.",
   "catalog:read": "Read products, prices, meters, and catalog migrations.",
-  "config:read":
-    "Read merchant configuration, PSPs, findings, and notifications.",
-  "config:manage":
-    "Change merchant configuration, PSPs, findings, and notifications.",
+  "config:read": "Read merchant configuration, PSPs, and incidents.",
+  "config:manage": "Change merchant configuration, PSPs, and incidents.",
   "metrics:read": "Read revenue metrics, reports, and dashboards.",
   "entitlements:read":
     "Read customer entitlements through the application API.",

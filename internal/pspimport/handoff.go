@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 )
@@ -77,7 +77,7 @@ func (im *Importer) handOne(ctx context.Context, d *db.DB, q *gen.Queries, row g
 	}
 	switch {
 	case !mapped:
-		o.Cause, o.Severity = blocks.PriceUnmapped(psp, data.Plan), findings.SeverityHigh
+		o.Cause, o.Severity = blocks.PriceUnmapped(psp, data.Plan), string(incidents.High)
 	case r.State == string(billing.PSPImportUnmatched) && customer != "":
 		o.Cause = blocks.CustomerUnlinked(psp, customer)
 	default:

@@ -53,7 +53,7 @@ export const RECORD_STATES: Record<RecordState, [string, string]> = {
   read: ["read", "A read of its provider settled it."],
   unresolved: [
     "unresolved",
-    "A read could not settle it: an import.subscription.unreadable finding says why.",
+    "A read could not settle it: an import.review incident says why.",
   ],
 }
 

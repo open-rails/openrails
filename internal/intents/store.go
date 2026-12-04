@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/billingauth"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -582,7 +582,12 @@ func (s *Store) MarkSucceeded(ctx context.Context, in gen.BillingProviderIntent,
 		return scopeErr
 	}
 	err := s.finishIntentAction(ctx, id, func(ctx context.Context, local *Store) error {
-		return oneTerminal(local.db.Gen(ctx).MarkProviderIntentSucceeded(ctx, gen.MarkProviderIntentSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev, ClaimToken: in.ClaimToken}))
+		q := local.db.Gen(ctx)
+		if err := oneTerminal(q.MarkProviderIntentSucceeded(ctx, gen.MarkProviderIntentSucceededParams{MerchantID: scopeMerchantID.UUID(), ID: id, Now: now.UTC(), ResultEvidence: ev, ClaimToken: in.ClaimToken})); err != nil {
+			return err
+		}
+		// An incident item whose approved action queued it clears now.
+		return incidents.WorkDone(ctx, q, scopeMerchantID.UUID(), id)
 	}, destructive.OutcomeSucceeded)
 	if errors.Is(err, errTerminalNotCommitted) {
 		return s.fenced(ctx, in, StatusSucceeded, "", evidence, err)
@@ -686,6 +691,19 @@ func (s *Store) RecordProgress(ctx context.Context, id uuid.UUID, keys map[strin
 		return fmt.Errorf("intents: record progress: %w", err)
 	}
 	return s.db.Gen(ctx).RecordProviderIntentProgress(ctx, gen.RecordProviderIntentProgressParams{ID: id, MerchantID: mid.UUID(), Progress: b})
+}
+
+// TakeBackProgress removes the progress marker key in's claim wrote, while
+// that claim still holds the operation.
+func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingProviderIntent, key string) error {
+	n, err := s.db.Gen(ctx).TakeBackProviderIntentProgress(ctx, gen.TakeBackProviderIntentProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: in.ClaimToken})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrClaimLost
+	}
+	return nil
 }
 
 // RecordProgressIfAbsent writes one write-ahead progress marker atomically.
@@ -865,21 +883,31 @@ func (s *Store) park(ctx context.Context, in gen.BillingProviderIntent, nextAtte
 	return err
 }
 
-// Block returns the intent to pending waiting on cause, with no next attempt
-// of its own: the cause's release wakes it (blocks.Release). attempted keeps
-// the claim's attempt (a failure the cause outlasts); otherwise it is undone,
-// as a park's. An expiry keeps one wake, at the expiry. A submitted payment
-// never blocks: like a park, it is read back instead, from
-// now+ParkRetryInterval.
-func (s *Store) Block(ctx context.Context, in gen.BillingProviderIntent, cause blocks.Cause, reason string, recovery []byte, attempted bool, now time.Time) error {
+// ErrHoldClosed is a block on a holding incident that closed before it.
+var ErrHoldClosed = errors.New("the holding incident is no longer open")
+
+// Block returns the intent to pending waiting on the open holding incident
+// incident, with no next attempt of its own: the incident closing wakes it.
+// attempted keeps the claim's attempt (a failure the hold outlasts);
+// otherwise it is undone, as a park's. An expiry keeps one wake, at the
+// expiry. A submitted payment never blocks: like a park, it is read back
+// instead, from now+ParkRetryInterval. An incident no longer open is
+// ErrHoldClosed, nothing written.
+func (s *Store) Block(ctx context.Context, in gen.BillingProviderIntent, incident uuid.UUID, reason string, recovery []byte, attempted bool, now time.Time) error {
 	id := in.ID
 	scopeMerchantID, scopeErr := merchant.Require(ctx)
 	if scopeErr != nil {
 		return scopeErr
 	}
 	rows, err := s.transitionAndWake(ctx, id, func(ctx context.Context, txs *Store) (int64, time.Time, error) {
+		// Share-locked to commit: its release, after, sees this block.
+		if _, err := txs.db.Gen(ctx).LockOpenHold(ctx, incident); errors.Is(err, pgx.ErrNoRows) {
+			return 0, time.Time{}, ErrHoldClosed
+		} else if err != nil {
+			return 0, time.Time{}, err
+		}
 		rows, err := txs.db.Gen(ctx).BlockProviderIntent(ctx, gen.BlockProviderIntentParams{
-			Cause: string(cause), RecoveryEvidence: recovery, Attempted: attempted, Reason: reason, MerchantID: scopeMerchantID.UUID(), ID: id, ClaimToken: in.ClaimToken,
+			IncidentID: incident, RecoveryEvidence: recovery, Attempted: attempted, Reason: reason, MerchantID: scopeMerchantID.UUID(), ID: id, ClaimToken: in.ClaimToken,
 		})
 		if err != nil {
 			return 0, time.Time{}, err

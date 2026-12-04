@@ -153,8 +153,10 @@ func (e *Engine) Start(ctx context.Context) error {
 }
 
 // Close stops what Start started and closes the engine, leaving the host's
-// pool, Redis and Vault clients open, and leaves the replica set. Its handles
-// answer nothing afterwards.
+// pool, Redis and Vault clients open, and leaves the replica set. It adds the
+// signals counted so far and unregisters its instruments from Deps.Meter;
+// drain your HTTP server first, as what a request counts after Close is not
+// kept. Its handles answer nothing afterwards.
 func (e *Engine) Close(ctx context.Context) error {
 	if e == nil {
 		return nil
@@ -164,8 +166,8 @@ func (e *Engine) Close(ctx context.Context) error {
 }
 
 // Ready reports whether the engine can serve: Postgres, the merchant
-// directory and OpenRails' own River, running since Start; optional providers
-// never fail it (see Probes).
+// directory and, once Start ran, OpenRails' own River. A process that only
+// serves needs no Start. Optional providers never fail it (see Probes).
 func (e *Engine) Ready(ctx context.Context) error { return e.engine.Ready(ctx) }
 
 // Probe checks one optional dependency.

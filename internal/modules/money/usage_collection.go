@@ -265,6 +265,20 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 			}
 			return ErrCollectionInProgress
 		}
+		// A page the customer opened on it may still be paid: nothing else
+		// collects the invoice until its provider says.
+		if invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction) && invoice.OperationID != nil {
+			waiting, err := q.GetCollection(ctx, gen.GetCollectionParams{MerchantID: tid.UUID(), ID: *invoice.OperationID})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err == nil && waiting.Status == models.OperationRequiresAction {
+				if !opts.manual {
+					return nil
+				}
+				return ErrCollectionInProgress
+			}
+		}
 		next, err := s.usageCharge(ctx, q, tid.UUID(), customer.UUID(), invoice, opts, now)
 		if err != nil {
 			return err

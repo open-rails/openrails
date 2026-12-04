@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -56,10 +58,10 @@ func effectAmounts(t *testing.T, p *providerLedger) []int64 {
 // renewed onto its price.
 func renewTo(t *testing.T, a *authorityWorld, fleet *river.Client[pgx.Tx], at time.Time, want map[billing.SubscriptionID]billing.PriceID) {
 	t.Helper()
-	a.clock.Advance(at.Sub(a.clock.Now()))
+	a.clock.advanceTo(at)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	for id, price := range want {
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), id)
 			return err == nil && *current.PriceID == price && current.CurrentPeriodStartsAt.Equal(at)
 		}, 20*time.Second, 20*time.Millisecond, "%s renews on %s at %s", id, price, at)
@@ -97,7 +99,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.ScheduledChangeChange, bobs.ScheduledChange.Source, "his own change comes first")
 		fleet := startFleet(t, a.world)
-		a.clock.Advance(first.Sub(a.clock.Now()) - time.Microsecond)
+		a.clock.advanceTo(first.Add(-time.Microsecond))
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Len(t, p.effects(t), 2, "a migration never collects early")
 		renewTo(t, a, fleet, first, map[billing.SubscriptionID]billing.PriceID{alice.ID: *alice.PriceID, bob.ID: reserved.ID})
@@ -119,14 +121,14 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Equal(t, 1, migration.Scheduled, "the push is queued with the migration")
 		require.Zero(t, migration.Blocked)
 		fleet := manualFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return len(p.core.ScheduleUpdates(*sub.RailSubscriptionID)) > 0
 		}, 20*time.Second, 50*time.Millisecond)
 		// The clock moves only once the failed push has recorded its retry.
-		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		a.clock.Advance(time.Hour)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Applied == 1
@@ -138,7 +140,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, target.ID, *current.PriceID)
-		require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		require.Nil(t, current.ScheduledChange)
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		require.Len(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID), 2, "one failed push and one retry")
@@ -160,25 +162,24 @@ func TestPriceMigrationContracts(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, 1, migration.Scheduled)
 				fleet := manualFleet(t, a.world)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					wakeOperations(t, fleet)
 					result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 					return err == nil && result.Blocked == 1
 				}, 20*time.Second, 50*time.Millisecond, "a push NMI can never take blocks its move")
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.price_migration.blocked"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
-				finding := findings.Items[0]
-				require.Equal(t, migration.ID.String()+"/"+c.reason, finding.SubjectKey)
-				require.Equal(t, c.reason, finding.Evidence["reason"])
-				require.Equal(t, sub.ID.String(), finding.Evidence["subscription_id"])
-				require.NotNil(t, finding.RecommendedAction)
+				blocked := incidentsOf(t, a.alpha, incidents.ConfigInvalid, subscriptions.MigrationBlocked, "")
+				require.Len(t, blocked, 1)
+				incident := blocked[0]
+				require.Equal(t, migration.ID.String()+"/"+c.reason, incident.ItemKey)
+				require.Equal(t, c.reason, incident.Evidence["reason"])
+				require.Equal(t, sub.ID.String(), incident.Evidence["subscription_id"])
+				require.NotNil(t, incident.Action)
 				// Nothing retries it: time passes and the schedule is never written.
-				require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+				eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 				for range 3 {
 					a.clock.Advance(6 * time.Hour)
 					wakeOperations(t, fleet)
-					require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+					eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 				}
 				require.Empty(t, p.core.ScheduleUpdates(*sub.RailSubscriptionID))
 				require.Equal(t, "10.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
@@ -231,7 +232,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 				repeated, err := invoke[*billing.PriceMigrationCancel](t.Context(), a.alpha, "CancelPriceMigration", migration.ID)
 				require.NoError(t, err)
 				require.Zero(t, repeated.Canceled, "a second cancel stops nothing")
-				require.Equal(t, canceled.PriceMigration.CanceledAt, repeated.PriceMigration.CanceledAt)
+				same(t, canceled.PriceMigration.CanceledAt, repeated.PriceMigration.CanceledAt)
 			})
 		}
 	})
@@ -244,7 +245,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		p.responseGate = gate
 		p.mu.Unlock()
 		defer gate.unblock()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {
@@ -281,7 +282,7 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Equal(t, 1, result.Blocked, "an archived target takes no one")
 		require.Zero(t, result.Scheduled)
 		fleet := manualFleet(t, a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return operationsIdle(t, fleet)
 		}, 20*time.Second, 50*time.Millisecond)
@@ -399,15 +400,15 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Equal(t, 1, migration.Scheduled)
 		remote := *s.sub.RailSubscriptionID
 		fleet := manualFleet(t, s.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			return lost.Load()
 		}, 20*time.Second, 50*time.Millisecond)
 		// The clock moves only once the push has recorded its retry, if any.
-		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		s.clock.Advance(time.Hour)
 		var schedule string
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeOperations(t, fleet)
 			schedule, _ = s.stripe.Subscription(remote)["schedule"].(string)
 			return schedule != "" && len(s.stripe.Mutations("/v1/subscription_schedules/"+schedule)) > 0
@@ -425,12 +426,33 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Equal(t, key+":phases", writes[0].IdempotencyKey)
 		require.Equal(t, s.phasesForm("price_gold_v2", nil), writes[0].Form, "the new price bills the same three seats from the switch")
 		require.Len(t, s.stripe.Mutations("/v1/subscription_schedules"), 2, "Stripe attached one schedule and wrote its phases once")
-		require.Eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { return operationsIdle(t, fleet) }, 20*time.Second, 50*time.Millisecond)
 		result, err := invoke[*billing.PriceMigration](t.Context(), s.alpha, "GetPriceMigration", migration.ID)
 		require.NoError(t, err)
 		require.Zero(t, result.Blocked)
 		require.Zero(t, result.Scheduled)
 		require.Equal(t, 1, result.Pushed, "the move waits for Stripe's switch")
+	})
+	t.Run("OR-J19-S28/a-stripe-push-to-a-quarterly-price-bills-a-quarter-after-the-switch", func(t *testing.T) {
+		s := stripeSeatMembership(t)
+		s.stripe.AddPrice(stripemock.Price{ID: "price_gold_quarterly", Product: "prod_gold", Amount: 5400, Interval: "month", Count: 3})
+		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: s.gold.ProductID, Key: "stripe-gold-quarterly", PSP: "seats", PriceID: "price_gold_quarterly"})
+		require.NoError(t, err)
+		migration, err := s.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: s.gold.ID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		require.NoError(t, err)
+		require.Equal(t, 1, migration.Scheduled)
+		remote := *s.sub.RailSubscriptionID
+		fleet := manualFleet(t, s.world)
+		var schedule string
+		eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			schedule, _ = s.stripe.Subscription(remote)["schedule"].(string)
+			return schedule != "" && len(s.stripe.Mutations("/v1/subscription_schedules/"+schedule)) > 0
+		}, 20*time.Second, 50*time.Millisecond, "the push writes the schedule's phases")
+		writes := s.stripe.Submitted("/v1/subscription_schedules/" + schedule)
+		require.Len(t, writes, 1)
+		require.Equal(t, s.phasesForm("price_gold_quarterly", url.Values{"phases[1][duration][interval_count]": {"3"}}), writes[0].Form,
+			"after the switch the quarterly price bills one quarter, not a month")
 	})
 	t.Run("OR-J19-S24/an-nmi-amount-is-pushed-in-the-last-period-and-the-subscription-moves", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
@@ -448,12 +470,12 @@ func TestPriceMigrationContracts(t *testing.T) {
 		p.core.AddScheduleSale(*sub.RailSubscriptionID, due)
 		p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(due.Add(25 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		nmiRenewalReadback(t, a, p, sub)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 			return err == nil && result.Applied == 1
 		}, 20*time.Second, 50*time.Millisecond, "the push lands in the last period and the subscription moves")
@@ -483,7 +505,7 @@ func wakeOperations(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation").States(rivertype.JobStateScheduled, rivertype.JobStateRetryable, rivertype.JobStateAvailable).First(200))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
-		if !jobWaits(job) {
+		if !jobWaits(fleet, job) {
 			continue
 		}
 		_, err = fleet.JobRetry(t.Context(), job.ID)

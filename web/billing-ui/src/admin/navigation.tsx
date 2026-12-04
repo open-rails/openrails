@@ -96,16 +96,12 @@ const billing: Entry[] = [
   },
   {
     title: "Ops",
-    path: "/ops",
+    path: "/ops/incidents",
     icon: Wrench01Icon,
     grant: ops,
     items: [
-      { title: "Findings", path: "/ops", grant: config },
-      {
-        title: "Pending actions",
-        path: "/ops/pending-actions",
-        grant: pending,
-      },
+      { title: "Incidents", path: "/ops/incidents", grant: config },
+      { title: "Forecast", path: "/ops/forecast", grant: pending },
       { title: "Connections", path: "/ops/connections", grant: config },
     ],
   },
@@ -134,14 +130,19 @@ export function billingNav(
   return {
     items: billing
       .filter((entry) => allowed(entry.grant))
-      .map((entry) => ({
-        title: entry.title,
-        href: href(entry.path),
-        icon: entry.icon,
-        items: entry.items
-          ?.filter((item) => allowed(item.grant))
-          .map((item) => ({ title: item.title, href: href(item.path) })),
-      })),
+      .map((entry) => {
+        const items = entry.items?.filter((item) => allowed(item.grant))
+        // A section opens on its first page the caller may open.
+        return {
+          title: entry.title,
+          href: href(items?.[0]?.path ?? entry.path),
+          icon: entry.icon,
+          items: items?.map((item) => ({
+            title: item.title,
+            href: href(item.path),
+          })),
+        }
+      }),
     settings: {
       title: "Settings",
       href: href("/settings"),

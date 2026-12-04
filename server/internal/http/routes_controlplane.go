@@ -16,6 +16,6 @@ func (s *Server) registerControlPlaneAuthRoutes(mux router.Registrar) error {
 	for _, route := range routes {
 		s.handle(mux, route.Pattern(), cp.AuthHandler())
 	}
-	s.Log.Info("control plane: mounted selective AuthKit route groups", "routes", len(routes), "registration", cp.Registration())
+	s.Log.Debug("control plane: mounted selective AuthKit route groups", "routes", len(routes), "registration", cp.Registration())
 	return nil
 }

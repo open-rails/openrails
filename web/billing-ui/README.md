@@ -145,7 +145,7 @@ import "@openrails/billing-ui/admin.css"
   navigation={{ pathname, search, navigate }} appearance={{ theme: "inherit" }} />
 ```
 
-To put billing's navigation and bell in the shell, wrap it in `BillingAdminProvider` (the same props) and render `BillingAdminPages` as the page; inside it `useBillingNav()` is the Billing section's items and the merchant's Settings, and `BillingNotifications` the findings bell. `billingNav(access, basePath)` is the same list for a shell of your own.
+To put billing's navigation and bell in the shell, wrap it in `BillingAdminProvider` (the same props) and render `BillingAdminPages` as the page; inside it `useBillingNav()` is the Billing section's items and the merchant's Settings, and `BillingNotifications` the incidents bell. `billingNav(access, basePath)` is the same list for a shell of your own.
 
 - `auth` supplies `authFetch`; the component stores no tokens. Mount it for the
   signed-in person and remount when that changes. Each page shows only to whoever

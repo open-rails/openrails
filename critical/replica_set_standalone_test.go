@@ -157,7 +157,7 @@ func runStandaloneBeside(t *testing.T, w *world, manifest []byte, gateway string
 			t.Logf("standalone server log (last 64 KiB): %s", out[max(0, len(out)-64<<10):])
 		}
 	})
-	require.Eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond,
+	eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond,
 		"the standalone server starts its background work")
 	return base
 }
@@ -177,7 +177,7 @@ func vaultSales(p *nmiJournal) int {
 func declaredBy(t *testing.T, w *world, n int) (alpha, beta int) {
 	t.Helper()
 	replicas := pgx.Identifier{w.schema, "replicas"}.Sanitize()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var reporting int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+replicas+" WHERE merchant_configs ? 'alpha' AND merchant_configs ? 'beta'").Scan(&reporting))
 		return reporting == n
@@ -203,14 +203,12 @@ func besideStandalone(t *testing.T) (*authorityWorld, *nmiJournal, *billing.Subs
 	t.Helper()
 	awayFromTheHour()
 	docs := standaloneDocs{}
-	a, p := newNMIWorldWithAuth(t, hostAuthAside(t), func(w *world) {
-		w.clock.Advance(time.Now().Add(-7*24*time.Hour - 10*time.Minute).Sub(w.clock.Now()))
-	}, declaredFromYAML(t, docs))
+	a, p := newNMIWorldWithAuth(t, hostAuthAside(t), behindWall(7*24*time.Hour+10*time.Minute, "the standalone server bills on the wall clock"), declaredFromYAML(t, docs))
 	sub := nmiEngineMembershipOn(t, a, p, 7*24)
 	set := newReplicaSet(t, a.world, 2, nil)
 	set.mount(t, openrails.Routes{Auth: a.auth.Authenticator()})
 	set.start(t, false)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		for _, job := range set.jobs(t, "openrails.billing_pass") {
 			if job.State == rivertype.JobStateCompleted {
 				return true
@@ -249,7 +247,7 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 
 		// One periodic pass: the standalone server joins the hosts' queue and
 		// queues no second one.
-		require.Never(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) > 1 }, 5*time.Second, 100*time.Millisecond)
+		holds(t, func() bool { return len(set.jobs(t, "openrails.billing_pass")) <= 1 }, 5*time.Second, 100*time.Millisecond)
 		var leaders int
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_river", "river_leader"}.Sanitize()).Scan(&leaders))
 		require.Equal(t, 1, leaders)
@@ -271,17 +269,17 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 		// whichever runs it.
 		due := *sub.CurrentPeriodEndsAt
 		require.Zero(t, vaultSales(p))
-		advanceTo(a.world, time.Now())
+		a.clock.advanceTo(time.Now())
 		require.True(t, a.clock.Now().After(due))
 		passOnEveryReplica(t, set)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 			require.NoError(t, err)
 			return renewed.CurrentPeriodEndsAt.After(due) && len(payments.Items) == 2
 		}, 60*time.Second, 100*time.Millisecond, "the renewal settles")
-		require.Never(t, func() bool { return vaultSales(p) > 1 }, 3*time.Second, 100*time.Millisecond)
+		holds(t, func() bool { return vaultSales(p) <= 1 }, 3*time.Second, 100*time.Millisecond)
 		require.Equal(t, 1, vaultSales(p), "charged once")
 
 		// A notice NMI sends to every process is applied once: a schedule on
@@ -336,7 +334,7 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 		require.Contains(t, held.Reason, "merchant configuration")
 		require.False(t, posture(a.beta.MerchantID()).ReadOnly(), "a merchant every process declares alike writes on")
 		checkReplicaSet(t, set)
-		severity, open := replicaFinding(t, a.world, a.alpha.MerchantID())
+		severity, open := replicaIncident(t, a.world, a.alpha.MerchantID())
 		require.True(t, open)
 		require.Equal(t, "critical", severity)
 		for _, r := range set.replicas {
@@ -346,10 +344,10 @@ func TestReplicaSetWithStandalone(t *testing.T) {
 		}
 
 		// The renewal due by every clock is not charged.
-		advanceTo(a.world, time.Now())
+		a.clock.advanceTo(time.Now())
 		require.True(t, a.clock.Now().After(*sub.CurrentPeriodEndsAt))
 		passOnEveryReplica(t, set)
-		require.Never(t, func() bool { return vaultSales(p) > 0 }, 5*time.Second, 100*time.Millisecond, "no renewal is charged")
+		holds(t, func() bool { return vaultSales(p) == 0 }, 5*time.Second, 100*time.Millisecond, "no renewal is charged")
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)

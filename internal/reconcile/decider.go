@@ -15,8 +15,10 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/collection"
+	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/shared/calendarutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -238,6 +240,8 @@ type Decision struct {
 	NewPeriodEnd *time.Time
 	// NewPeriodStart is the provider-stated start of that period, when known.
 	NewPeriodStart *time.Time
+	// RenewalBill is the verified bill a provider TransitionRenew rests on.
+	RenewalBill *observed.Bill
 	// GraceEndsAt dates the dunning grace window (TransitionPastDue):
 	// PeriodGrace after the missed period end, or after a decline is seen
 	// when that is later.
@@ -735,7 +739,7 @@ func (c billingCycle) known() bool { return c.hours > 0 || c.months > 0 }
 // add moves t by n cycles.
 func (c billingCycle) add(t time.Time, n int) time.Time {
 	if c.months > 0 {
-		return t.AddDate(0, n*c.months, 0)
+		return calendarutil.AddMonths(t, n*c.months)
 	}
 	return t.Add(time.Duration(n*c.hours) * time.Hour)
 }

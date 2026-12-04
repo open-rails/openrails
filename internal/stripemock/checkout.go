@@ -126,6 +126,54 @@ func (m *Mock) CompleteCheckoutSession(ctx context.Context, id string) (string, 
 	return m.SendEvent(ctx, "checkout.session.completed", session)
 }
 
+// CompleteCheckoutSessionPending is the customer paying an open payment-mode
+// Checkout Session with a delayed method (a bank debit): the session
+// completes unpaid, its PaymentIntent processing, and
+// checkout.session.completed is sent. SettleDelayedCheckout decides it.
+func (m *Mock) CompleteCheckoutSessionPending(ctx context.Context, id string) (string, error) {
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	if !ok || s["status"] != "open" || s["mode"] != "payment" {
+		m.mu.Unlock()
+		return "", fmt.Errorf("stripemock: Checkout Session %s is not an open payment session", id)
+	}
+	customer, _ := s["customer"].(string)
+	pm := m.id("pm")
+	m.methods[pm] = Object{"object": "payment_method", "id": pm, "type": "us_bank_account", "customer": s["customer"], "livemode": false}
+	pi := Object{"object": "payment_intent", "id": m.id("pi"), "amount": s["amount_total"], "currency": s["currency"], "customer": customer, "payment_method": pm,
+		"status": "processing", "livemode": false, "metadata": s["metadata"], "created": m.now().Unix()}
+	m.intents[pi["id"].(string)] = pi
+	m.order = append(m.order, pi["id"].(string))
+	s["status"], s["payment_status"], s["payment_intent"] = "complete", "unpaid", pi["id"]
+	session := clone(s)
+	m.mu.Unlock()
+	return m.SendEvent(ctx, "checkout.session.completed", session)
+}
+
+// SettleDelayedCheckout ends a session's delayed payment: it succeeds (the
+// PaymentIntent is charged and the session paid) or fails, and
+// checkout.session.async_payment_succeeded or _failed is sent.
+func (m *Mock) SettleDelayedCheckout(ctx context.Context, id string, succeeded bool) (string, error) {
+	m.mu.Lock()
+	s, ok := m.sessions[id]
+	if !ok || s["status"] != "complete" || s["payment_status"] != "unpaid" {
+		m.mu.Unlock()
+		return "", fmt.Errorf("stripemock: Checkout Session %s has no delayed payment", id)
+	}
+	pi := m.intents[s["payment_intent"].(string)]
+	kind := "checkout.session.async_payment_failed"
+	if succeeded {
+		m.chargeLocked(pi)["created"] = m.now().Unix()
+		s["payment_status"] = "paid"
+		kind = "checkout.session.async_payment_succeeded"
+	} else {
+		pi["status"] = "requires_payment_method"
+	}
+	session := clone(s)
+	m.mu.Unlock()
+	return m.SendEvent(ctx, kind, session)
+}
+
 type webhookTarget struct {
 	url, secret string
 	thin        bool

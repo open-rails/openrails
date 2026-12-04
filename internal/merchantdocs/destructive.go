@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -78,43 +77,6 @@ func configurationChanges(key []byte, name string, before, after any) ([]configu
 	}
 	if err := compare("merchant/settings", settings(old.MerchantSettings), settings(next.MerchantSettings)); err != nil {
 		return nil, err
-	}
-	hooks := func(in []AlertWebhook) map[billing.AlertWebhookID]AlertWebhook {
-		out := make(map[billing.AlertWebhookID]AlertWebhook, len(in))
-		for _, hook := range in {
-			out[hook.ID] = hook
-		}
-		return out
-	}
-	previous, wanted := hooks(old.AlertWebhooks), hooks(next.AlertWebhooks)
-	keys := make([]billing.AlertWebhookID, 0, len(previous)+len(wanted))
-	for id := range previous {
-		keys = append(keys, id)
-	}
-	for id := range wanted {
-		if _, exists := previous[id]; !exists {
-			keys = append(keys, id)
-		}
-	}
-	slices.SortFunc(keys, func(a, b billing.AlertWebhookID) int { return slices.Compare(a[:], b[:]) })
-	// Names and write timestamps are cosmetic; removal/creation and destination,
-	// format or enablement change operational delivery authority.
-	terms := func(h AlertWebhook, exists bool) any {
-		if !exists {
-			return nil
-		}
-		return struct {
-			URL     string
-			Format  billing.AlertWebhookFormat
-			Enabled bool
-		}{h.URL, h.Format, h.Enabled}
-	}
-	for _, id := range keys {
-		a, aok := previous[id]
-		b, bok := wanted[id]
-		if err := compare("merchant/alert-webhooks/"+id.String(), terms(a, aok), terms(b, bok)); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }

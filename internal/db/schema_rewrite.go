@@ -125,8 +125,8 @@ func (t schemaTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return schemaTx{Tx: inner, rw: t.rw, river: t.river, work: work}, nil
 }
 
-// Commit settles a transaction's commit work before it commits; a released
-// savepoint's moves to its parent.
+// Commit settles a transaction's commit work before it commits, and runs its
+// after-commit work once it has; a released savepoint's moves to its parent.
 func (t schemaTx) Commit(ctx context.Context) error {
 	if err := t.work.settle(ctx, t); err != nil {
 		return err
@@ -135,6 +135,7 @@ func (t schemaTx) Commit(ctx context.Context) error {
 		return err
 	}
 	t.work.release()
+	t.work.committed(context.WithoutCancel(ctx))
 	return nil
 }
 

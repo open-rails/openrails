@@ -85,7 +85,7 @@ func newRootCmd() *cobra.Command {
 		RunE:  runServer,
 		Short: "Start the OpenRails server",
 	}
-	serverCmd.Flags().Bool("no-workers", false, "Disable background workers in this server process (readiness remains not-ready)")
+	serverCmd.Flags().Bool("no-workers", false, "Only serve: run-worker processes work the jobs")
 	serverCmd.Flags().String("merchant-manifest", "", "MODE-1 merchant manifest converged at boot (default: the conventional "+bootstrap.DefaultMerchantConfigManifestPath+" when present; an explicit path must exist)")
 
 	workerCmd := &cobra.Command{
@@ -132,7 +132,7 @@ func newRootCmd() *cobra.Command {
 	migrateCmd.AddCommand(migrateUpCmd, migratePgCmd, newMigrateStatusCmd())
 	// Drop cobra's auto-generated `completion` subcommand.
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
-	rootCmd.AddCommand(serverCmd, workerCmd, migrateCmd, newPushAuthBootstrapCmd(), newSetupLinkCmd(), newPushMerchantConfigCmd(), newDumpMerchantConfigCmd(), newMerchantConfigurationCmd(false), newMerchantConfigurationCmd(true), newCatalogCmd(), newPruneCmd(), newProposalsCmd(), newIntentsCmd(), newDisputesCmd(), newBalanceAuditCmd(), newBillingCmd(), newBookCmd(), newMerchantCmd(), newMerchantsCmd(), newWorkersCmd(), newProviderRefreshCmd(), newAdminLockoutsCmd(), newDestructiveHoldsCmd(), newUsageCmd())
+	rootCmd.AddCommand(serverCmd, workerCmd, migrateCmd, newPushAuthBootstrapCmd(), newSetupLinkCmd(), newPushMerchantConfigCmd(), newDumpMerchantConfigCmd(), newMerchantConfigurationCmd(false), newMerchantConfigurationCmd(true), newCatalogCmd(), newPruneCmd(), newIntentsCmd(), newDisputesCmd(), newBalanceAuditCmd(), newBillingCmd(), newBookCmd(), newMerchantCmd(), newMerchantsCmd(), newWorkersCmd(), newProviderRefreshCmd(), newAdminLockoutsCmd(), newHoldsCmd(), newUsageCmd())
 	rootCmd.AddCommand(versionCmd)
 	return rootCmd
 }

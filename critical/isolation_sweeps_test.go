@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/stretchr/testify/require"
 )
@@ -48,15 +49,14 @@ func (p party) add(kind string, values ...string) {
 
 // pathKinds name what a path wildcard holds: by the wildcard itself, else by
 // the collection segment before it.
-var pathKinds = map[string]string{"{customer_id}": "CustomerID", "{price_id}": "PriceID", "{currency}": "currency"}
+var pathKinds = map[string]string{"{customer_id}": "CustomerID", "{price_id}": "PriceID", "{currency}": "currency", "{action}": "action"}
 
 var collectionKinds = map[string]string{
 	"invoices": "InvoiceID", "checkout-sessions": "CheckoutSessionID", "products": "ProductID", "prices": "PriceID",
 	"subscriptions": "SubscriptionID", "price-migrations": "PriceMigrationID", "product-access": "ProductAccessID",
 	"credit-grants": "CreditGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
-	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "findings": "FindingID",
-	"destructive-holds": "DestructiveHoldID", "erasure-holds": "DestructiveHoldID", "alert-webhooks": "AlertWebhookID",
+	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
 	"agreements": "MandateID", "meters": "meter", "limits": "limit", "custodians": "custodian", "running-charges": "reference",
 }
 
@@ -73,8 +73,8 @@ var idTypes = func() map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for _, id := range []any{billing.CustomerID{}, billing.ProductID{}, billing.SubscriptionID{}, billing.PaymentID{}, billing.PaymentMethodID{},
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ConsumptionID{},
-		billing.CreditGrantID{}, billing.DestructiveHoldID{}, billing.DisputeID{}, billing.FindingID{}, billing.PriceMigrationID{},
-		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}, billing.AlertWebhookID{}} {
+		billing.CreditGrantID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
+		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
 	}
@@ -464,7 +464,7 @@ func buyerLimitsOff(w *world) {
 // alphaEstate is alpha's real objects of every kind a route names: alice's
 // Stripe membership with its invoice, payment, attempt, card and agreement,
 // an inquiry against it, an open invoice and checkout, catalog objects,
-// usage, a running charge, credit, product access, a finding, a PSP import
+// usage, a running charge, credit, product access, an incident, a PSP import
 // and a destructive hold.
 func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	t.Helper()
@@ -517,9 +517,10 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	require.NoError(t, a.alpha.Access().Revoke(ctx, access[0].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
 	require.Error(t, a.alpha.Access().Revoke(ctx, access[1].ID, billing.RevokeProductAccessParams{Reason: "isolation"}))
 	a.setLimits(func(*destructive.Limits) {})
-	p.add("DestructiveHoldID", listIDs(t, a, owner, "/v1/merchant/destructive-holds")...)
+	p.add("IncidentID", onlyTrip(t, a.alpha).ID.String())
 
-	p.add("FindingID", raiseRecommendation(t, a, "isolation:ack", recommend.Recommendation{Action: recommend.ActionAckResume}).String())
+	p.add("IncidentID", raiseRecommendation(t, a, "isolation:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate)).String())
+	p.add("action", string(incidents.ActionRefundCharge))
 	imported, err := invoke[*billing.PSPImport](ctx, a.alpha, "CreatePSPImport", billing.CreatePSPImportParams{PSP: billing.PSPRef{Key: "stripe"}})
 	require.NoError(t, err)
 	p.add("PSPImportID", imported.ID.String())
@@ -534,7 +535,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("RenewalID", billing.NewRenewalID(m.sub.ID, *m.sub.CurrentPeriodEndsAt).String())
 	p.add("product-key", "membership", "isolation-extra")
 	p.add("price-key", "membership-day", "isolation-extra")
-	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "DestructiveHoldID", "CreditGrantID"} {
+	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID"} {
 		require.NotEmpty(t, p[kind], "alpha has a %s", kind)
 	}
 	require.Len(t, p["InvoiceID"], 2, "the membership's paid invoice and an open one")
@@ -658,9 +659,9 @@ func TestIsolationSweeps(t *testing.T) {
 		// Balances, the balance's limit line and its holds.
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		balance(t, w.beta, customer, 4300, 700, 5000)
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
 			customerLimit(t, w.alpha, customer, catalog.BalanceLimit))
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: catalog.BalanceLimit, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
 			customerLimit(t, w.beta, customer, catalog.BalanceLimit), "alpha's hold is not beta's")
 		// Allowances: alpha's vote is not beta's, nor beta's alpha's.
 		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Used)

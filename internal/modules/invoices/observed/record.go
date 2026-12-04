@@ -17,11 +17,12 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/invoiceevent"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/notificationinbox"
+	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/servicelog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -116,13 +117,15 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	if err != nil {
 		return result, err
 	}
-	// A subscription's overpaid bill is converge's (consistency.duplicate
-	// .provider_charge): one finding per cause.
+	// A subscription's overpaid bill is converge's (billing.duplicate
+	// "charge"): one incident per cause.
 	if bill.SubscriptionID == nil && captured > result.Invoice.Total {
 		evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "currency": bill.Currency,
 			"billed_amount": strconv.FormatInt(result.Invoice.Total, 10), "captured_amount": strconv.FormatInt(captured, 10)})
 		action := "Review the distinct captured payments and refund any excess; do not collect this invoice again."
-		if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.bill.overpaid", Source: pullSource(), SubjectKey: "order:" + result.Invoice.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+		key := "order:" + result.Invoice.ID.String()
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.ChargeUnexpected, Subject: Overpaid + key,
+			Action: action, Evidence: evidence}, incidents.Item{Key: key, Body: evidence}); err != nil {
 			return result, err
 		}
 	}
@@ -138,12 +141,14 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 			canceled = sub.EndedAt
 		}
 		before := canceled != nil && !result.Payment.OccurredAt.After(*canceled)
-		// An engine charge after cancellation is its collection's
-		// (life.charge_after_cancel); this names the provider's.
+		// An engine charge after cancellation is its collection's; this
+		// names the provider's.
 		if sub.Status == "canceled" && !before && !bill.Restores && bill.Owner != OwnerEngine && terminal {
-			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String()})
-			action := "Review this confirmed charge after cancellation and refund it if appropriate; billing and access remain canceled."
-			if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: &bill.PSPID, FindingType: "pull.charge.after_cancel", Source: pullSource(), SubjectKey: "payment:" + result.Payment.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: evidence}); err != nil {
+			evidence, _ := json.Marshal(map[string]any{"invoice_id": billing.InvoiceID(result.Invoice.ID).String(), "payment_id": billing.PaymentID(result.Payment.ID).String(), "subscription_id": billing.SubscriptionID(*bill.SubscriptionID).String(),
+				recommend.EvidenceKey: recommend.RefundChargeRec(billing.PaymentID(result.Payment.ID), 0, billing.RefundChargedAfterCancel).Map()})
+			action := "Review this confirmed charge after cancellation and refund it if appropriate (refund_charge); billing and access remain canceled."
+			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &bill.PSPID, Type: incidents.PullChargeAfterCancel,
+				Subject: "payment:" + result.Payment.ID.String(), Action: action, Evidence: evidence}); err != nil {
 				return result, err
 			}
 		}
@@ -196,11 +201,9 @@ func Record(ctx context.Context, d *db.DB, bill Bill, now time.Time) (Result, er
 	return result, err
 }
 
-// pullSource names a provider read as a pull.* finding's raiser.
-func pullSource() *string {
-	s := string(billing.ProposalSourcePull)
-	return &s
-}
+// Overpaid prefixes the charge.unexpected subject of a provider-run bill
+// charged more than its total.
+const Overpaid = "overpaid:"
 
 func validate(b Bill) error {
 	if b.PSPID == uuid.Nil || b.CustomerID == uuid.Nil || len(b.SourceKind) > 128 || len(b.SourceKey) > 512 || len(b.ProviderReference) > 512 || b.Total < 0 {

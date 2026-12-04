@@ -41,7 +41,9 @@ async function applied(page: Page, kind: string) {
   return n
 }
 
-test("console-previews-a-book-and-applies-the-reviewed-file", async ({ page }) => {
+test("console-previews-a-book-and-applies-the-reviewed-file", async ({
+  page,
+}) => {
   const fx = await fixture<{ book: unknown }>(page)
   await open(page, "/data/provider-imports")
   await page.getByRole("button", { name: "Import your data" }).click()
@@ -73,7 +75,10 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
   // Each readable account shows its catch-up and daily read.
   await expect(page.locator('[data-psp="nmi"]')).toContainText("Catch-up")
   // Read now of the whole account is a new import.
-  await page.getByRole("button", { name: "Read now", exact: true }).first().click()
+  await page
+    .getByRole("button", { name: "Read now", exact: true })
+    .first()
+    .click()
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Read now", exact: true })
@@ -162,18 +167,23 @@ test("console-pull-link-map-apply-lands-once", async ({ page }) => {
 })
 
 test("console-orphaned-signup-lands-after-mapping", async ({ page }) => {
-  const fx = await fixture<{ subscription: string; finding: string }>(page)
-  await open(page, `/ops?finding=${fx.finding}`)
-  const finding = page.locator("tr", { hasText: "catalog.price.unmapped" })
-  await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
-  await expect(finding.getByRole("button", { name: "Dismiss" })).toBeVisible()
-  // The linked issue opens on the subscriptions waiting on its price.
-  const records = page.getByTestId("affected-records")
-  await expect(
-    records.locator(`li[data-subject="subscription:${fx.subscription}"]`)
-  ).toBeVisible()
+  const fx = await fixture<{ subscription: string; incident: string }>(page)
+  await open(page, `/ops/incidents/${fx.incident}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Provider facts OpenRails cannot place"
+  )
+  // Kept provider facts are neither resolved nor dismissed whole: the
+  // subscriptions waiting on its price are dismissed one at a time.
+  const controls = page.getByTestId("incident-controls")
+  for (const name of ["Resolve", "Dismiss"])
+    await expect(controls.getByRole("button", { name })).toHaveCount(0)
+  const item = page
+    .getByTestId("incident-items")
+    .locator(`[data-item="subscription:${fx.subscription}"]`)
+  await expect(item).toBeVisible()
+  await expect(item.getByRole("button", { name: "Dismiss" })).toBeVisible()
   // Its link opens the price's Map dialog on the catalog; mapping lands them.
-  await finding.getByRole("link", { name: "Map in catalog" }).click()
+  await controls.getByRole("link", { name: "Map in catalog" }).click()
   const map = page.getByRole("dialog")
   await expect(map).toContainText("price_gold")
   await expect(map.getByTestId("map-terms")).toHaveText(/^15\.00 usd \/ 1 mo$/i)
@@ -415,24 +425,39 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
     ).toHaveCount(1)
 
   // The breaker is tripped: reset it before the cancel, which it would refuse.
-  await open(page, "/ops")
-  // At 1440, in the 1230px column a host mounts it in, the findings table
-  // fits: a long recommendation leaves Resolve on screen, not scrolled off.
+  await open(page, "/ops/incidents")
+  // At 1440, in the 1230px column a host mounts it in, the incidents table
+  // fits: a row's last column is on screen, not scrolled off.
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.addStyleTag({
     content: "#app { max-width: 1230px; margin: auto }",
   })
   await expect(
     page
-      .getByRole("row", { name: /accounts\/nmi\/0000000/ })
-      .getByRole("button", { name: "Resolve" })
+      .locator("tr", { hasText: "accounts/nmi/0000000" })
+      .getByRole("cell")
+      .last()
   ).toBeInViewport({ ratio: 1 })
-  await page.getByRole("button", { name: "Clear hold" }).click()
-  const clear = page.getByRole("dialog")
-  await clear.getByLabel("Reason (required)").fill("Reviewed the revokes")
-  await clear.getByRole("button", { name: "Clear hold" }).click()
-  await expect(page.getByText("Hold cleared")).toBeVisible()
-  await expect(page.getByText("Holds", { exact: true })).toHaveCount(0)
+  // The trip is an incident: on its page, resolving it, saying why, resets
+  // the breaker.
+  await page
+    .getByRole("link", {
+      name: "Destructive actions tripped their breaker",
+      exact: true,
+    })
+    .click()
+  const controls = page.getByTestId("incident-controls")
+  await controls.getByRole("button", { name: "Resolve" }).click()
+  const reset = page.getByRole("dialog")
+  const resolved = reset.getByRole("button", {
+    name: "Mark resolved",
+    exact: true,
+  })
+  await expect(resolved).toBeDisabled()
+  await reset.getByRole("textbox").fill("Reviewed the revokes")
+  await resolved.click()
+  await expect(page.getByText("Incident resolved")).toBeVisible()
+  await expect(controls.getByRole("button", { name: "Resolve" })).toHaveCount(0)
 
   await open(page, `/subscriptions/${fx.subscription}`)
   await expect(
@@ -463,7 +488,6 @@ test("console-cancel-says-what-ends-and-a-cleared-hold-confirms", async ({
   )
   for (const name of ["Change subscription", "Change payment method"])
     await expect(page.getByRole("button", { name })).toHaveCount(0)
-
 
   // A record that is not there is reported once, by its page: no toast too.
   for (const [path, title] of [
@@ -498,7 +522,11 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   await expect(page.getByRole("button", { name: /Apply|Re-link/ })).toHaveCount(
     0
   )
-  await open(page, `/data/provider-imports/${fx.stripeImport}/records`, "reader")
+  await open(
+    page,
+    `/data/provider-imports/${fx.stripeImport}/records`,
+    "reader"
+  )
   await expect(page.getByText("No records in this state.")).toBeVisible()
 
   await open(page, `/data/provider-imports/${fx.nmiImport}`, "reader")
@@ -526,52 +554,6 @@ test("console-failed-pull-and-read-only-access", async ({ page }) => {
   await open(page, "/data/provider-imports", "config")
   await expect(
     page.getByRole("button", { name: "Read now", exact: true }).first()
-  ).toBeVisible()
-})
-
-// The one inbox: a person holding only the pending actions' permissions
-// pages every proposed change on the server and decides it there; the
-// Proposals page is gone.
-test("console-pending-actions-decides-every-proposal", async ({ page }) => {
-  await open(page, "/ops/pending-actions")
-  const proposed = page.getByTestId("proposed-changes")
-  const rows = proposed.locator("tr[data-proposal]")
-  await expect(rows).toHaveCount(25)
-  await expect(proposed).toContainText("Showing 1–25")
-  await proposed.getByRole("button", { name: "Next page" }).click()
-  await expect(rows).toHaveCount(6)
-  await expect(proposed).toContainText("Showing 26–31")
-
-  // A link to one proposal opens it alone, with the way back to every one.
-  const linked = await rows.first().getAttribute("data-proposal")
-  expect(linked).toBeTruthy()
-  await open(page, `/ops/pending-actions?proposals=${linked}`)
-  await expect(rows).toHaveCount(1)
-  await expect(rows).toHaveAttribute("data-proposal", linked!)
-  await expect(proposed).not.toContainText("Showing")
-  await proposed
-    .getByRole("link", { name: "Show every proposed change" })
-    .click()
-  await expect(rows).toHaveCount(25)
-
-  // Narrowed to the change that ends access, it is denied with a reason.
-  await proposed
-    .getByLabel("Change", { exact: true })
-    .selectOption({ label: "End the subscription" })
-  await expect(rows).toHaveCount(1)
-  await expect(rows).toContainText("Ends access")
-  await rows.getByRole("button", { name: "Deny", exact: true }).click()
-  const dialog = page.getByRole("dialog")
-  const deny = dialog.getByRole("button", { name: "Deny", exact: true })
-  await expect(deny).toBeDisabled()
-  await dialog.getByLabel("Reason (required)").fill("kept: the member paid us")
-  await deny.click()
-  await expect(page.getByText("Denied 1")).toBeVisible()
-  await expect(proposed).toContainText("No change is proposed.")
-
-  await open(page, "/ops/proposals")
-  await expect(
-    page.getByText("This billing page does not exist.")
   ).toBeVisible()
 })
 
@@ -788,15 +770,21 @@ test("console-dashboard-notes-what-is-out-of-date", async ({ page }) => {
 const soft = expect.configure({ soft: true })
 
 // Idle watches what a page does while nobody touches it: its metrics reads
-// and the bell's count reads, its React commits (a DevTools hook installed
-// before it loads; React calls one in production builds too) and changes to
-// its charts' DOM.
+// and the bell's reads (the unacknowledged incidents needing a person), its
+// React commits (a
+// DevTools hook installed before it loads; React calls one in production
+// builds too) and changes to its charts' DOM.
 async function idle(page: Page) {
   const seen = { inflight: 0, metrics: 0, bell: 0 }
   page.on("request", (request) => {
     seen.inflight++
     seen.metrics += metricsReads(request).length
-    if (new URL(request.url()).pathname === "/v1/merchant/findings/summary")
+    const url = new URL(request.url())
+    if (
+      url.pathname === "/v1/merchant/incidents" &&
+      url.searchParams.get("needs_person") === "true" &&
+      url.searchParams.get("acknowledged") === "false"
+    )
       seen.bell++
   })
   const done = () => seen.inflight--
@@ -1257,14 +1245,14 @@ test("console-explorer-reads-plain-names-and-picks-a-product-by-name", async ({
 })
 
 test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
-  // open: the findings that need a person, two of them raised for this case.
+  // open: the incidents that need a person, two of them raised for this case.
   const fx = await fixture<{ open: number }>(page)
   const watch = await idle(page)
-  await open(page, "/ops")
+  await open(page, "/ops/incidents")
   const bell = page.getByRole("button", { name: "Notifications" })
   await expect(bell).toHaveText(String(fx.open))
   await watch.settled()
-  // Opening the bell reads its count and list.
+  // Opening the bell reads it again.
   let reads = watch.seen.bell
   await bell.click()
   await soft
@@ -1274,7 +1262,7 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
     })
     .toBeGreaterThan(reads)
   await expect(page.getByRole("menu")).toContainText(
-    "Configuration names an undeclared account"
+    "Configuration OpenRails cannot use"
   )
   await page.keyboard.press("Escape")
   // So does a navigation, there and back.
@@ -1292,16 +1280,18 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
     .toBeGreaterThan(reads)
   reads = watch.seen.bell
   await page.goBack()
-  await expect(page).toHaveURL(/\/console\/ops$/)
+  await expect(page).toHaveURL(/\/console\/ops\/incidents$/)
   await soft
     .poll(() => watch.seen.bell, {
       message: "count read on navigation back",
       timeout: 3_000,
     })
     .toBeGreaterThan(reads)
-  // A finding resolved here leaves the bell at once.
+  // An incident resolved on its page leaves the bell at once.
+  await page.locator("tr", { hasText: "accounts/nmi/1111111" }).click()
+  await expect(page).toHaveURL(/\/console\/ops\/incidents\/inc_/)
   await page
-    .getByRole("row", { name: /accounts\/nmi\/1111111/ })
+    .getByTestId("incident-controls")
     .getByRole("button", { name: "Resolve" })
     .click()
   const resolve = page.getByRole("dialog")
@@ -1309,7 +1299,7 @@ test("console-bell-reads-when-opened-and-on-navigation", async ({ page }) => {
   await resolve
     .getByRole("button", { name: "Mark resolved", exact: true })
     .click()
-  await expect(page.getByText("Issue resolved")).toBeVisible()
+  await expect(page.getByText("Incident resolved")).toBeVisible()
   await soft(bell, "the bell after a resolve").toHaveText(String(fx.open - 1), {
     timeout: 3_000,
   })
@@ -1381,9 +1371,9 @@ test("console-sidebar-is-the-viewports-height-whatever-the-page", async ({
     expect(found).not.toBeNull()
     return found!
   }
-  // A short page: the findings of a merchant with none.
+  // A short page: the incidents of a merchant with none.
   await page.setViewportSize({ width: 1280, height: 600 })
-  await open(page, "/ops")
+  await open(page, "/ops/incidents")
   await expect(sidebar).toBeVisible()
   await page.waitForLoadState("networkidle")
   await expect.poll(async () => Math.round((await box()).height)).toBe(600)
@@ -1416,7 +1406,8 @@ test("console-names-customers-by-username-then-email", async ({ page }) => {
   const noIds = async () => {
     const rows = page.locator("tbody").first()
     await expect(rows.locator("tr").first()).toBeVisible()
-    for (const id of fx.ids) await expect(rows).not.toContainText(id.slice(0, 8))
+    for (const id of fx.ids)
+      await expect(rows).not.toContainText(id.slice(0, 8))
   }
   // The customers list names each by username, else email: the directory's
   // and the merchant's own copy alike.
@@ -1434,9 +1425,7 @@ test("console-names-customers-by-username-then-email", async ({ page }) => {
   }
   // A customer's own page is titled by its name and shows its id apart.
   await open(page, `/customers/${fx.ids[1]}`)
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
-    fx.named[1]
-  )
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(fx.named[1])
   await expect(page.getByText(fx.ids[1]).first()).toBeVisible()
 })
 
@@ -1567,7 +1556,9 @@ test("console-payments-list-every-charge", async ({ page }) => {
   await expect(row(fx.declined)).toBeVisible()
   // Attempts and Renewals are no lists of their own.
   for (const gone of ["Attempts", "Renewals"])
-    await expect(page.getByRole("link", { name: gone, exact: true })).toHaveCount(0)
+    await expect(
+      page.getByRole("link", { name: gone, exact: true })
+    ).toHaveCount(0)
   // A charge's page is titled by its amount.
   await open(page, `/payments/${fx.payment}`)
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
@@ -1614,9 +1605,9 @@ test("console-customer-page-shows-spending-limits-where-credit-is-sold", async (
   // credit limits and trust tiers.
   await open(page, "/settings?tab=usage")
   await expect(page.getByRole("tab", { name: "Usage billing" })).toBeVisible()
-  await expect(page.locator('[data-section="default-credit-limit"]')).toContainText(
-    "Default credit limit"
-  )
+  await expect(
+    page.locator('[data-section="default-credit-limit"]')
+  ).toContainText("Default credit limit")
   await expect(page.locator('[data-section="trust-tiers"]')).toContainText(
     "Trust tiers"
   )
@@ -1679,129 +1670,143 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   await monthly.getByRole("link", { name: "Details" }).click()
   await expect(page).toHaveURL(
     (url) =>
-      url.pathname === `/console/catalog/prices/${encodeURIComponent(fx.monthly)}`
+      url.pathname ===
+      `/console/catalog/prices/${encodeURIComponent(fx.monthly)}`
   )
   await expect(page.locator("h2", { hasText: fx.monthly })).toBeVisible()
 
-  // YAML is the document openrails catalog apply takes, live items first.
+  // YAML is the live catalog as the document openrails catalog apply takes.
   await open(page, "/catalog")
   await page.getByRole("tab", { name: "YAML" }).click()
   const yaml = page.getByTestId("catalog-yaml")
   await expect(yaml).toContainText("schema_version: 1")
-  await expect(yaml).toContainText("expected_revision:")
-  await expect(yaml).toContainText("expected_catalog_revision:")
+  await expect(yaml).not.toContainText("expected_revision")
   await expect(yaml).toContainText("display_name: Gold")
   await expect(yaml).toContainText(`flex_id: "${fx.flex}"`)
   await expect(yaml).toContainText('unit_amount: "20000000"')
-  await expect(yaml).toContainText("archived: true")
+  // A file holds what is live: archived Bronze and Launch are no part of it.
+  await expect(yaml).not.toContainText("archived:")
+  await expect(yaml).not.toContainText("bronze:")
+  await expect(yaml).not.toContainText("launch:")
   const text = (await yaml.textContent()) ?? ""
   expect(text.indexOf("\n  gold:")).toBeGreaterThan(0)
-  expect(text.indexOf("\n  gold:")).toBeLessThan(text.indexOf("\n  bronze:"))
-  expect(text.indexOf("\n      monthly:")).toBeLessThan(
-    text.indexOf("\n      launch:")
-  )
   await expect(page).toHaveURL((url) => url.searchParams.get("view") === "yaml")
+
+  // A catalog that comes from a file is read-only here.
+  await act(page, "from-file")
+  await open(page, "/catalog")
+  await expect(page.getByTestId("catalog-read-only")).toContainText(
+    "comes from a file"
+  )
+  await expect(page.getByRole("button", { name: "Add price" })).toHaveCount(0)
 })
 
-test("console-duplicate-records-cancel-and-refund-or-dismiss", async ({
+test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one", async ({
   page,
 }) => {
   const fx = await fixture<{
-    finding: string
+    incident: string
     approve: string
     dismiss: string
     customer: string
     kept: string
   }>(page)
-  await open(page, `/ops?finding=${fx.finding}`)
-  const finding = page.locator("tr", {
-    hasText: "consistency.subscription.duplicate",
-  })
-  // Decided record by record, never resolved whole.
-  await expect(finding.getByRole("button", { name: "Resolve" })).toHaveCount(0)
-  const records = page.getByTestId("duplicate-records")
-  const approve = records.locator(`[data-duplicate="${fx.approve}"]`)
-  const dismiss = records.locator(`[data-duplicate="${fx.dismiss}"]`)
-  // Each names its customer, both subscriptions and what it would refund.
+  await open(page, `/ops/incidents/${fx.incident}`)
+  const records = page.getByTestId("incident-items")
+  const approve = records.locator(`[data-item="${fx.approve}"]`)
+  const dismiss = records.locator(`[data-item="${fx.dismiss}"]`)
+  // Each record shows what it was seen with: its customer, both
+  // subscriptions, their amounts and what it would refund, linking each.
   await expect(
-    approve.locator(`[data-customer="${fx.customer}"]`)
+    approve.locator(`a[href$="/customers/${fx.customer}"]`).first()
   ).toBeVisible()
-  await expect(approve.locator('[data-match="customer"]')).toHaveText(
-    "Same customer"
-  )
-  await expect(approve.locator('tr[data-leg="duplicate"]')).toContainText(
-    "$10.00"
-  )
-  await expect(approve.locator('tr[data-leg="kept"] a')).toHaveAttribute(
-    "href",
-    new RegExp(`/subscriptions/${fx.kept}$`)
-  )
-  await expect(approve.getByTestId("duplicate-refund")).toContainText(
-    "2 charges, $20.00"
-  )
+  await expect(
+    approve.locator('[data-field="duplicate"] [data-field="amount"]')
+  ).toHaveText("$10.00")
+  await expect(
+    approve.locator(`[data-field="kept"] a[href$="/subscriptions/${fx.kept}"]`)
+  ).toBeVisible()
+  await expect(
+    approve.locator('[data-field="refundable_totals"]').first()
+  ).toHaveText("$20.00")
+  // It offers the one action its recommendation names.
+  await expect(
+    approve.getByRole("button", { name: "Cancel and refund" })
+  ).toBeVisible()
+  await expect(
+    approve.getByRole("button", { name: "Refund the charge" })
+  ).toHaveCount(0)
 
-  // The X dismisses its record at once.
+  // Dismissing a record asks why; it clears.
   await dismiss.getByRole("button", { name: "Dismiss" }).click()
+  const why = page.getByRole("dialog")
+  const dismissed = why.getByRole("button", { name: "Dismiss", exact: true })
+  await expect(dismissed).toBeDisabled()
+  await why.getByRole("textbox").fill("Not a duplicate")
+  await dismissed.click()
   await expect(page.getByText("Record dismissed")).toBeVisible()
   await expect(dismiss).toHaveCount(0)
-  await expect(approve).toBeVisible()
 
-  // Cancel and refund asks first, saying a read-only merchant holds the writes.
-  await approve
-    .getByRole("button", { name: "Cancel duplicate and refund" })
-    .click()
-  const confirm = page.getByRole("alertdialog")
-  await expect(confirm.getByTestId("duplicate-writes-note")).toContainText(
-    "read-only"
-  )
-  await expect(confirm).toContainText("$20.00")
+  // Cancel and refund says what it does, shows the record with what it
+  // refunds, and that a read-only merchant holds its writes; the record then
+  // names who approved it until its refunds run, and can still be dismissed.
+  await approve.getByRole("button", { name: "Cancel and refund" }).click()
+  const confirm = page.getByRole("dialog")
+  await expect(confirm).toContainText("refunds the charges it names")
+  await expect(confirm.getByTestId("action-record")).toContainText("$20.00")
+  await expect(confirm.getByTestId("writes-note")).toContainText("read-only")
+  await confirm.getByRole("textbox").fill("billed twice")
   await confirm
-    .getByRole("button", { name: "Cancel duplicate and refund" })
+    .getByRole("button", { name: "Cancel and refund", exact: true })
     .click()
+  await expect(page.getByText("Cancel and refund: 1 queued")).toBeVisible()
+  await expect(approve.locator('[data-item-state="approved"]')).toContainText(
+    "Cancel and refund approved by"
+  )
   await expect(
-    page.getByText("Duplicate canceled; 2 refunds queued")
-  ).toBeVisible()
-  await expect(approve).toHaveCount(0)
+    approve.getByRole("button", { name: "Cancel and refund" })
+  ).toHaveCount(0)
+  await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
+
+  // Its held work is canceled: the record says so and is dismissed, never
+  // approved again (its provider cancel keeps its subscription's key).
+  await act(page, "cancel")
+  await page.reload()
+  await expect(approve.locator('[data-item-state="failed"]')).toContainText(
+    "its work did not complete. Dismiss it"
+  )
+  await expect(
+    approve.getByRole("button", { name: "Cancel and refund" })
+  ).toHaveCount(0)
+  await expect(approve.getByRole("button", { name: "Dismiss" })).toBeVisible()
 })
 
-test("console-duplicate-records-approve-needs-customer-manage", async ({
+test("console-incident-record-actions-need-their-own-permission", async ({
   page,
 }) => {
-  const fx = await fixture<{ finding: string; record: string }>(page)
+  const fx = await fixture<{ incident: string; item: string }>(page)
   const record = page
-    .getByTestId("duplicate-records")
-    .locator(`[data-duplicate="${fx.record}"]`)
+    .getByTestId("incident-items")
+    .locator(`[data-item="${fx.item}"]`)
   // Configuration's manage dismisses a record; approving cancels and refunds,
   // which need customer support's manage too.
-  await open(page, `/ops?finding=${fx.finding}`)
-  await expect(record.getByTestId("duplicate-refund")).toBeVisible()
+  await open(page, `/ops/incidents/${fx.incident}`)
+  await expect(
+    record.locator('[data-field="refundable_totals"]').first()
+  ).toBeVisible()
   await expect(record.getByRole("button", { name: "Dismiss" })).toBeVisible()
   await expect(
-    record.getByRole("button", { name: "Cancel duplicate and refund" })
+    record.getByRole("button", { name: "Cancel and refund" })
   ).toHaveCount(0)
-  // Read-only staff see the record and neither action.
-  await open(page, `/ops?finding=${fx.finding}`, "reader")
-  await expect(record.getByTestId("duplicate-refund")).toBeVisible()
+  // Read-only staff see the record and no action.
+  await open(page, `/ops/incidents/${fx.incident}`, "reader")
+  await expect(
+    record.locator('[data-field="refundable_totals"]').first()
+  ).toBeVisible()
   await expect(record.getByRole("button")).toHaveCount(0)
-})
-
-test("console-holds-show-the-deployments-trip-and-when-it-ends", async ({
-  page,
-}) => {
-  const fx = await fixture<{ tripped: string }>(page)
-  // Another merchant tripped the deployment's breaker: this merchant's
-  // refunds and cancels are held too, for a day from the trip.
-  await open(page, "/ops")
-  await expect(page.getByText("Holds", { exact: true })).toBeVisible()
-  const hold = page.locator('[data-hold-scope="deployment"]')
-  await expect(hold).toContainText(
-    "All merchants together reached the deployment's limit of 4 refunds, revokes or cancels in an hour. They are paused at every merchant until about"
-  )
-  const ends = await hold.getByTestId("hold-ends-at").getAttribute("datetime")
-  const after = (Date.parse(ends ?? "") - Date.parse(fx.tripped)) / 1000
-  expect(after).toBe(86400)
-  // Reading its configuration alone, no one here clears it.
-  await expect(page.getByRole("button", { name: "Clear hold" })).toHaveCount(0)
+  await expect(
+    page.getByTestId("incident-controls").getByRole("button")
+  ).toHaveCount(0)
 })
 
 test("console-refund-retried-after-a-lost-answer-refunds-once", async ({
@@ -1980,37 +1985,47 @@ test("console-refund-still-processing-keeps-its-key", async ({ page }) => {
   expect(keys[2]).toBe(keys[0])
 })
 
-test("console-erasure-hold-says-what-clearing-it-erases-and-who-may", async ({
+test("console-erasure-hold-resolves-for-one-who-also-manages-customers", async ({
   page,
 }) => {
-  // The second contact erasure waits under the erasure hold.
-  await open(page, "/ops")
-  await expect(page.getByText("Holds", { exact: true })).toBeVisible()
-  const hold = page.locator('[data-hold-scope="erasure"]')
-  await expect(hold).toContainText(
-    "Contact erasures reached the limit of 1 in an hour. The rest wait until someone clears the hold."
-  )
-  await expect(hold).not.toContainText("refunds")
-  // Clearing runs the waiting erasures, for whoever also manages customers.
-  await hold.getByRole("button", { name: "Clear hold" }).click()
-  const clear = page.getByRole("dialog")
-  await expect(clear).toContainText(
-    "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers."
-  )
-  await expect(clear).not.toContainText("Refunds, revokes and cancels")
-  await clear.getByLabel("Reason (required)").fill("Reviewed the erasures")
-  await clear.getByRole("button", { name: "Clear hold" }).click()
-  await expect(clear.getByRole("alert")).toHaveText(
-    "Clearing a contact-erasure hold also needs permission to manage customers."
-  )
-  await clear.getByRole("button", { name: "Cancel" }).click()
+  // The second contact erasure waits under the erasure hold, an incident
+  // only a person resolves.
+  const fx = await fixture<{ hold: string }>(page)
+  await open(page, "/ops/incidents")
+  await page
+    .getByRole("link", {
+      name: "Contact erasures over their budget wait",
+      exact: true,
+    })
+    .click()
+  await expect(page).toHaveURL(new RegExp(`/console/ops/incidents/${fx.hold}$`))
+  const controls = page.getByTestId("incident-controls")
+  await expect(controls.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
+  // Configuration's manage alone is refused.
+  await controls.getByRole("button", { name: "Resolve" }).click()
+  const reset = page.getByRole("dialog")
+  await reset.getByRole("textbox").fill("Reviewed the erasures")
+  await reset
+    .getByRole("button", { name: "Mark resolved", exact: true })
+    .click()
+  await expect(
+    page.locator("[data-sonner-toast]", {
+      hasText: "Your role doesn't allow this.",
+    })
+  ).toBeVisible()
+  // The open dialog hides the page from its role queries until it closes.
+  await reset.getByRole("button", { name: "Cancel" }).click()
+  await expect(controls.getByRole("button", { name: "Resolve" })).toHaveCount(1)
 
-  await open(page, "/ops", "support")
-  await hold.getByRole("button", { name: "Clear hold" }).click()
-  await clear.getByLabel("Reason (required)").fill("Reviewed the erasures")
-  await clear.getByRole("button", { name: "Clear hold" }).click()
-  await expect(page.getByText("Hold cleared")).toBeVisible()
-  await expect(hold).toHaveCount(0)
+  // Customer support's manage beside it resolves it, and the erasures run.
+  await open(page, `/ops/incidents/${fx.hold}`, "support")
+  await controls.getByRole("button", { name: "Resolve" }).click()
+  await reset.getByRole("textbox").fill("Reviewed the erasures")
+  await reset
+    .getByRole("button", { name: "Mark resolved", exact: true })
+    .click()
+  await expect(page.getByText("Incident resolved")).toBeVisible()
+  await expect(controls.getByRole("button", { name: "Resolve" })).toHaveCount(0)
 })
 
 test.describe(() => {
@@ -2097,11 +2112,249 @@ test("console-shared-cards-name-each-account-on-a-card", async ({ page }) => {
 test("console-checkout-is-separate-from-invoices", async ({ page }) => {
   const fx = await fixture<{ checkoutID: string; description: string }>(page)
   await open(page, "/checkout-sessions")
-  await expect(page.getByRole("heading", { name: "Checkout sessions" })).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "Checkout sessions" })
+  ).toBeVisible()
   const checkout = page.getByRole("link", { name: fx.description, exact: true })
   await checkout.click()
-  await expect(page).toHaveURL(new RegExp(`/checkout-sessions/${fx.checkoutID}$`))
-  await expect(page.getByRole("heading", { name: fx.description })).toBeVisible()
+  await expect(page).toHaveURL(
+    new RegExp(`/checkout-sessions/${fx.checkoutID}$`)
+  )
+  await expect(
+    page.getByRole("heading", { name: fx.description })
+  ).toBeVisible()
   await expect(page.getByText("Expires", { exact: true })).toBeVisible()
-  await expect(page.getByRole("link", { name: "View paid invoice" })).toHaveCount(0)
+  await expect(
+    page.getByRole("link", { name: "View paid invoice" })
+  ).toHaveCount(0)
+})
+
+// The Incidents page: a list filtered in its URL, each incident's page with
+// its records, and what a person does there.
+test("console-incidents-filter-by-state-severity-type-and-need", async ({
+  page,
+}) => {
+  const fx = await fixture<{
+    config: string
+    repairing: string
+    messages: string
+    resolved: string
+    snoozed: string
+  }>(page)
+  const row = (id: string) => page.locator(`tr[data-incident="${id}"]`)
+  const state = page.getByRole("group", { name: "State" })
+  await open(page, "/ops/incidents")
+  // The open ones: the resolved one is not listed.
+  for (const id of [fx.config, fx.repairing, fx.messages])
+    await expect(row(id)).toBeVisible()
+  await expect(row(fx.resolved)).toHaveCount(0)
+  await expect(row(fx.repairing)).toContainText("Repairing")
+  await expect(row(fx.config)).toContainText("Needs a person")
+  // Needs a person leaves out the one OpenRails is repairing.
+  await page.getByRole("button", { name: "Needs a person" }).click()
+  await expect(page).toHaveURL(/needs_person=1/)
+  await expect(row(fx.repairing)).toHaveCount(0)
+  await expect(row(fx.config)).toBeVisible()
+  // Not acknowledged leaves out the one a person took, as the bell does.
+  const unacknowledged = page.getByRole("button", { name: "Not acknowledged" })
+  await unacknowledged.click()
+  await expect(page).toHaveURL(/acknowledged=0/)
+  await expect(row(fx.messages)).toHaveCount(0)
+  await expect(row(fx.config)).toBeVisible()
+  await unacknowledged.click()
+  // Severity narrows it to the medium one.
+  await page.getByLabel("Severity").selectOption("medium")
+  await expect(row(fx.config)).toHaveCount(0)
+  await expect(row(fx.messages)).toBeVisible()
+  // Type takes one type, or a prefix ending in ".*".
+  await page.getByLabel("Severity").selectOption("")
+  await page.getByRole("button", { name: "Needs a person" }).click()
+  await page.getByLabel("Type").fill("operation.*")
+  await page.getByLabel("Type").press("Enter")
+  await expect(row(fx.repairing)).toBeVisible()
+  await expect(row(fx.config)).toHaveCount(0)
+  await expect(row(fx.messages)).toHaveCount(0)
+  // Resolved lists the closed one; a reload keeps the filters.
+  await page.getByLabel("Type").fill("")
+  await page.getByLabel("Type").press("Enter")
+  await state.getByRole("button", { name: "Resolved" }).click()
+  await expect(row(fx.resolved)).toBeVisible()
+  await expect(row(fx.config)).toHaveCount(0)
+  // One snoozed when it closed is listed too, snoozed no more.
+  await expect(row(fx.snoozed)).toBeVisible()
+  await expect(row(fx.snoozed)).not.toContainText("Snoozed until")
+  await page.reload()
+  await expect(row(fx.resolved)).toBeVisible()
+  await expect(state.getByRole("button", { name: "Resolved" })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  )
+  // A row opens its incident's page.
+  await row(fx.resolved).click()
+  await expect(page).toHaveURL(
+    new RegExp(`/console/ops/incidents/${fx.resolved}$`)
+  )
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Provider event the ledger could not book"
+  )
+})
+
+test("console-incident-page-shows-what-was-seen-and-is-acknowledged-and-snoozed", async ({
+  page,
+}) => {
+  const fx = await fixture<{ incident: string; items: string[] }>(page)
+  // A notice's link opens the incident's page.
+  await open(page, `/ops/incidents/${fx.incident}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Renewals not billing"
+  )
+  await expect(page.getByTestId("incident-fix")).not.toBeEmpty()
+  // What OpenRails saw, and each record with what it was seen with: an
+  // amount beside its currency as money, a subscription as its page.
+  const evidence = page.getByTestId("incident-evidence")
+  await expect(evidence.locator('[data-field="refused"]')).toHaveText("2")
+  // Each amount in its own currency: beside it, its object's, the enclosing.
+  await expect(
+    evidence.locator(':scope > dl > dd[data-field="amount"]')
+  ).toHaveText("$1.00")
+  await expect(evidence.locator('[data-field="expected_amount"]')).toHaveText(
+    "€2.00"
+  )
+  await expect(
+    evidence.locator('[data-field="lines"] [data-field="amount"]')
+  ).toHaveText("$0.50")
+  const items = page.getByTestId("incident-items")
+  for (const key of fx.items)
+    await expect(items.locator(`[data-item="${key}"]`)).toBeVisible()
+  const first = items.locator(`[data-item="${fx.items[0]}"]`)
+  await expect(first.locator('[data-field="amount"]')).toHaveText("$15.00")
+  await expect(
+    first.locator(`[data-field="subscription_id"] a`)
+  ).toHaveAttribute("href", /\/console\/subscriptions\/sub_/)
+  // Acknowledged, it says so and is not offered again.
+  const controls = page.getByTestId("incident-controls")
+  await controls.getByRole("button", { name: "Acknowledge" }).click()
+  await expect(
+    page.getByText("Acknowledged", { exact: true }).first()
+  ).toBeVisible()
+  await expect(
+    controls.getByRole("button", { name: "Acknowledge" })
+  ).toHaveCount(0)
+  // Snoozed for a day, then woken.
+  await controls.getByRole("button", { name: "Snooze a day" }).click()
+  await expect(page.getByText("Snoozed for a day")).toBeVisible()
+  await controls.getByRole("button", { name: "Wake" }).click()
+  await expect(page.getByText("Woken")).toBeVisible()
+  await expect(
+    controls.getByRole("button", { name: "Snooze a day" })
+  ).toBeVisible()
+  // An incident that is not there says so, once.
+  await open(page, "/ops/incidents/inc_00000000-0000-7000-8000-000000000000")
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Incident not found"
+  )
+})
+
+test("console-hold-releases-the-count-it-holds", async ({ page }) => {
+  const fx = await fixture<{ hold: string; operations: number }>(page)
+  await open(page, `/ops/incidents/${fx.hold}`)
+  const controls = page.getByTestId("incident-controls")
+  // A hold lifts when its cause clears; it is neither dismissed nor resolved.
+  for (const name of ["Dismiss", "Resolve"])
+    await expect(controls.getByRole("button", { name })).toHaveCount(0)
+  // Releasing says how many it releases, and asks why.
+  await controls.getByRole("button", { name: "Release what it holds" }).click()
+  const release = page.getByRole("dialog")
+  await expect(release.getByTestId("release-count")).toHaveText(
+    `It holds ${fx.operations} operations.`
+  )
+  const confirm = release.getByRole("button", {
+    name: "Release what it holds",
+    exact: true,
+  })
+  await expect(confirm).toBeDisabled()
+  await release.getByRole("textbox").fill("reviewed: they renew")
+  await confirm.click()
+  await expect(
+    page.getByText(`Release what it holds: ${fx.operations} done`)
+  ).toBeVisible()
+})
+
+test("console-incident-dismissed-with-a-reason", async ({ page }) => {
+  const fx = await fixture<{ incident: string }>(page)
+  await open(page, `/ops/incidents/${fx.incident}`)
+  const controls = page.getByTestId("incident-controls")
+  await controls.getByRole("button", { name: "Dismiss" }).click()
+  const why = page.getByRole("dialog")
+  await expect(why).toContainText(
+    "It is told no more, and resolves when its records clear."
+  )
+  const dismiss = why.getByRole("button", { name: "Dismiss", exact: true })
+  // A dismissal says why.
+  await expect(dismiss).toBeDisabled()
+  await why.getByRole("textbox").fill("   ")
+  await expect(dismiss).toBeDisabled()
+  await why.getByRole("textbox").fill("Expected during the migration")
+  await dismiss.click()
+  await expect(page.getByText("Incident dismissed")).toBeVisible()
+  await expect(page.getByText("Expected during the migration")).toBeVisible()
+  await expect(controls.getByRole("button", { name: "Dismiss" })).toHaveCount(0)
+  // Dismissed, it leaves the open list and is listed as dismissed.
+  await open(page, "/ops/incidents")
+  await expect(page.locator(`tr[data-incident="${fx.incident}"]`)).toHaveCount(
+    0
+  )
+  await open(page, "/ops/incidents?state=dismissed")
+  await expect(page.locator(`tr[data-incident="${fx.incident}"]`)).toBeVisible()
+})
+
+test("console-deployment-incidents-are-roots-alone", async ({ page }) => {
+  const fx = await fixture<{ deployment: string; merchant: string }>(page)
+  const controls = page.getByTestId("incident-controls")
+  const row = (id: string) => page.locator(`tr[data-incident="${id}"]`)
+  // A root operator switches to the deployment's own incidents.
+  await open(page, "/ops/incidents", "root")
+  const scope = page.getByRole("group", { name: "Scope" })
+  await expect(row(fx.merchant)).toBeVisible()
+  await expect(row(fx.deployment)).toHaveCount(0)
+  await scope.getByRole("button", { name: "Deployment" }).click()
+  await expect(page).toHaveURL(/scope=deployment/)
+  await expect(row(fx.deployment)).toBeVisible()
+  await expect(row(fx.merchant)).toHaveCount(0)
+  // Its page says whose it is; root manages it.
+  await row(fx.deployment).click()
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Replicas disagree"
+  )
+  await expect(
+    controls.getByRole("button", { name: "Acknowledge" })
+  ).toBeVisible()
+  await expect(
+    page.getByText("Deployment", { exact: true }).first()
+  ).toBeVisible()
+  await expect(page.getByRole("link", { name: "← Incidents" })).toHaveAttribute(
+    "href",
+    /scope=deployment/
+  )
+  // A root reader reads it and is offered nothing to do, though the
+  // merchant's configuration is theirs to manage.
+  await open(page, `/ops/incidents/${fx.deployment}`, "reader")
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Replicas disagree"
+  )
+  await expect(controls.getByRole("button")).toHaveCount(0)
+  await open(page, `/ops/incidents/${fx.merchant}`, "reader")
+  await expect(
+    controls.getByRole("button", { name: "Acknowledge" })
+  ).toBeVisible()
+  // A merchant's staff have no scope to switch, and the deployment's
+  // incident is not theirs to open.
+  await open(page, "/ops/incidents?scope=deployment")
+  await expect(page.getByRole("group", { name: "Scope" })).toHaveCount(0)
+  await expect(row(fx.merchant)).toBeVisible()
+  await expect(row(fx.deployment)).toHaveCount(0)
+  await open(page, `/ops/incidents/${fx.deployment}`)
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "Incident not found"
+  )
 })

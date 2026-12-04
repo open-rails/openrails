@@ -11,22 +11,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// runningChargeWorld prices by calendar month, at noon on 1 September 2026 or
-// at.
-func runningChargeWorld(t *testing.T, at ...time.Time) *world {
+// runningChargeWorld prices by calendar month, from noon on the first of the
+// next month.
+func runningChargeWorld(t *testing.T) *world {
 	t.Helper()
-	start := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
-	if len(at) > 0 {
-		start = at[0]
-	}
-	return newWorld(t, calendarMonths, func(w *world) { w.clock.Advance(start.Sub(w.clock.Now())) })
+	return newWorld(t, calendarMonths, func(w *world) { w.clock.advanceTo(w.clock.nextMonthStart(time.UTC).Add(12 * time.Hour)) })
 }
 
 func TestRunningChargeContracts(t *testing.T) {
 	t.Run("OR-J25-S03", func(t *testing.T) {
 		for _, profile := range []string{"before-stop", "after-commit"} {
 			t.Run(profile, func(t *testing.T) {
-				w := runningChargeWorld(t, time.Date(2026, time.September, 30, 23, 50, 0, 0, time.UTC))
+				// Ten minutes before a month's end.
+				w := newWorld(t, calendarMonths, func(w *world) {
+					end := w.clock.nextMonthStart(time.UTC)
+					if end.Sub(w.clock.Now()) < time.Hour {
+						end = end.AddDate(0, 1, 0)
+					}
+					w.clock.advanceTo(end.Add(-10 * time.Minute))
+				})
+				midnight := w.clock.Now().Add(10 * time.Minute)
 				customer, _ := fundedCustomer(t, w)
 				provider := newProviderLedger(t, w)
 				input := billing.StartRunningChargeParams{Reference: "crashed-stop", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
@@ -61,8 +65,8 @@ func TestRunningChargeContracts(t *testing.T) {
 				balance(t, w.alpha, customer, 100, 0, 1000)
 				restarted.kill(t)
 				// Each period's end posts the charge through it: 23:50-00:05
-				// is ten minutes on September's invoice and five on October's,
-				// each once.
+				// is ten minutes on the ending month's invoice and five on the
+				// next's, each once.
 				fleet := startFleet(t, w)
 				postDays(t, fleet)
 				require.Equal(t, []int64{-600, 1000}, ledgerAmounts(t, w.alpha, customer))
@@ -75,7 +79,6 @@ func TestRunningChargeContracts(t *testing.T) {
 				final, err = w.alpha.Charges().Get(t.Context(), input.Reference)
 				require.NoError(t, err)
 				require.EqualValues(t, 900, final.PostedAmount)
-				midnight := time.Date(2026, time.October, 1, 0, 0, 0, 0, time.UTC)
 				invoices := periodUsageInvoices(t, w.alpha, customer)
 				require.Len(t, invoices, 2)
 				for i, want := range [][3]any{{int64(600), started.StartedAt, midnight}, {int64(300), midnight, stopAt}} {
@@ -118,7 +121,7 @@ func TestRunningChargeContracts(t *testing.T) {
 		final, err := w.alpha.Charges().Get(t.Context(), input.Reference)
 		require.NoError(t, err)
 		require.EqualValues(t, 900, final.ChargedAmount)
-		require.Equal(t, stopped.StoppedAt, final.StoppedAt)
+		same(t, stopped.StoppedAt, final.StoppedAt)
 		// The period's end posts the exact segment once, as a charge line of
 		// the period's invoice naming the charge.
 		fleet := startFleet(t, w)

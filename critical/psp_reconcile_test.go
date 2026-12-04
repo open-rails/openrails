@@ -18,9 +18,11 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -93,7 +95,25 @@ func TestPSPReconcile(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J38-S27/proposal-routes-admit-a-person", func(t *testing.T) {
+	t.Run("OR-J38-S143/a-local-correction-a-pull-adopts-is-applied-and-raises-no-incident", func(t *testing.T) {
+		// CCBill billed a canceled member: an enforcing pull records the
+		// charge it states, with no person, and records no incident of it.
+		a, feed, member, due := canceledCCBillMember(t)
+		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
+		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: member.Customer})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 1, "the pull recorded the provider's charge")
+		for _, state := range []billing.IncidentState{billing.IncidentOpen, billing.IncidentResolved, billing.IncidentDismissed} {
+			require.Empty(t, incidentsOf(t, a.alpha, incidents.PullChargeMissing, "", state), "no %s incident records the charge it applied", state)
+		}
+		// Read again, it stays applied and raises nothing.
+		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.PullChargeMissing, "", billing.IncidentResolved))
+		payments, err = invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: member.Customer})
+		require.NoError(t, err)
+		require.Len(t, payments.Items, 1, "recorded once")
+	})
+	t.Run("OR-J38-S27/incident-actions-and-import-applies-admit-a-person", func(t *testing.T) {
 		iw := newImportWorld(t, "nmi")
 		start := openPeriod(iw)
 		iw.nmi.AddPlan(nmimock.Plan{ID: "gold", Name: "Gold", Amount: "20.00", Days: 30})
@@ -112,11 +132,10 @@ func TestPSPReconcile(t *testing.T) {
 		_, err = invoke[*billing.PSPImport](t.Context(), iw.alpha, "ApplyPSPImport", first.ID)
 		require.ErrorIs(t, err, billing.ErrConflict, "applying a superseded import")
 
-		// An API key approves, dismisses and applies nothing: a person does.
+		// An API key acts on no incident and applies nothing: a person does.
 		key := iw.alphaKey.Secret
-		ids := []string{billing.FindingID(uuid.New()).String()}
-		for _, path := range []string{"/v1/merchant/pending-actions/proposals/approve", "/v1/merchant/pending-actions/proposals/dismiss", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
-			status, raw := iw.request(t, http.MethodPost, path, key, map[string]any{"ids": ids, "notes": "automation"}, map[string]string{"Idempotency-Key": "key-" + path})
+		for _, path := range []string{"/v1/merchant/incidents/" + billing.IncidentID(uuid.New()).String() + "/actions/refund_charge", "/v1/merchant/psp-imports/" + imp.ID.String() + "/apply"} {
+			status, raw := iw.request(t, http.MethodPost, path, key, map[string]any{"reason": "automation"}, map[string]string{"Idempotency-Key": "key-" + path})
 			require.Equal(t, http.StatusForbidden, status, "%s: %s", path, raw)
 			require.Contains(t, string(raw), billing.CodePersonRequired)
 		}
@@ -200,8 +219,8 @@ func TestPSPReconcile(t *testing.T) {
 			f.At = f.At.UTC()
 			return f
 		}
-		require.Equal(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
-		require.Equal(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
+		same(t, facts{"user", canceledAt}, cancel("alice"), "her own cancel, decided when Stripe says")
+		same(t, facts{"chargeback", disputedAt}, cancel("bob"), "a dispute's end is a chargeback, never the provider's")
 		require.Equal(t, "provider", cancel("carol").Kind, "Stripe has not ended Carol: her end is OpenRails' dunning's")
 		require.Equal(t, "chargeback", cancel("dave").Kind, "the book's chargeback stands")
 		require.False(t, iw.entitled(t, customers["bob"], "member:basic"), "a chargeback ends access at once")
@@ -230,7 +249,7 @@ func (iw *importWorld) renewEarly(ref string) {
 func (iw *importWorld) awaitFailed(t *testing.T, id billing.PSPImportID) *billing.PSPImport {
 	t.Helper()
 	var got *billing.PSPImport
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		imp, err := invoke[*billing.PSPImport](t.Context(), iw.alpha, "GetPSPImport", id)
 		got = imp
 		return err == nil && imp.Status == billing.PSPImportFailed

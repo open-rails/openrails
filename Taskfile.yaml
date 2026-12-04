@@ -128,7 +128,7 @@ tasks:
           fi
           for _ in $(seq 180); do curl -fsS -o /dev/null http://127.0.0.1:3053/health/ready 2>/dev/null && break; sleep 1; done
           # enforce resets a password an earlier checkout chose at random.
-          ./tmp/openrails push-auth-bootstrap --file /dev/stdin >/dev/null <<EOF
+          LOGGER_LEVEL="${LOGGER_LEVEL:-warn}" ./tmp/openrails push-auth-bootstrap --file /dev/stdin >/dev/null <<EOF
           users:
             - email: {{.DEV_OPERATOR_EMAIL}}
               username: operator

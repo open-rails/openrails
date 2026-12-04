@@ -62,13 +62,13 @@ func CreateNotificationIfAbsent(ctx context.Context, database *db.DB, notificati
 	})
 }
 
-// RecordAccessEnded records the customer's access-ended notice once per close.
+// RecordAccessEnded records the customer's access-ended notice once per product and close.
 func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, subscription billing.SubscriptionID, closedAt, now time.Time, source string) error {
 	if closedAt.Before(now.Add(-AccessEndedLookback)) {
 		return nil
 	}
 	return CreateNotificationIfAbsent(ctx, database, &models.NotificationEvent{
-		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+closedAt.Format(time.RFC3339Nano)),
+		ID:         uuidutil.DerivedV7(closedAt, customer, "access-ended:"+product.String()+":"+closedAt.Format(time.RFC3339Nano)),
 		CustomerID: customer,
 		EventType:  models.NotificationPremiumEnded,
 		CreatedAt:  now,

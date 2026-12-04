@@ -1,7 +1,7 @@
 # Merchant configuration
 
 This system registers merchants and runs their lifecycle; serves each merchant's
-configuration (display name, settings, alert webhooks, PSPs and custodians with
+configuration (display name, settings, notices, PSPs and custodians with
 credentials) from a file or Vault, never PostgreSQL; records the identities history
 points at; routes callbacks to their PSP; and moves a book between deployments. Guides:
 [merchant configuration](../client.md#merchant-configuration-and-psps), [Vault](../standalone.md#vault),
@@ -65,11 +65,8 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   `merchantdocs.Cache` that every database handle reads settings through
   (`merchantconfig.Store`). With a file, `PutDeclaration` fills the `FileSource` and
   edit routes are not mounted (`FeatureMerchantConfigManages`).
-- **Vault.** One document per object under `VaultSource.MerchantPath`: `merchant`, `psps/<key>`, `custodians/<key>`. Keys match `merchantdocs.KeyShape`. A field a document does not take is dropped before decoding (`configdocument.Walker`) and named in `Set.Ignored`, a retired key with what replaced it; a field that nearly spells a key at its level (`configdocument.NearMiss`) or empties a guarded object (`config.GuardedTypes`, a routing rule's `match`) refuses the document (`configdocument.Refusal`) instead (`config.RetiredMerchantKeys`); `recordRefusedDocuments` logs each and keeps a `consistency.merchant_config.ignored_field` finding open while the document names it. The manifest is read the same way (`stripManifest`), a misplaced key naming where it belongs (`misplacedManifestKeys`, an entry's own `slug`), each such field refusing its document (`RefusedDocuments`); `apply-merchant-config`'s file (`billing.ParseMerchantConfigurationYAML`) and catalog files refuse any field they do not take, naming the one it nearly spells; the HTTP API still refuses unknown fields. A declaration naming configuration beside Vault is refused (`config.RefuseDeclarationBesideVault`).
-- **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an
-  access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an
-  edit (`merchantdocs.Announcer`, `Cache.Listen`). A failed reload keeps serving; with
-  Vault down at start the cache is held (`Cache.Hold`, `ServeMerchantsService`).
+- **Vault.** One document per object under `VaultSource.MerchantPath`: `merchant`, `psps/<key>`, `custodians/<key>`. Keys match `merchantdocs.KeyShape`. A field a document does not take is dropped before decoding (`configdocument.Walker`) and named in `Set.Ignored`, a retired key with what replaced it; a field that nearly spells a key at its level (`configdocument.NearMiss`) or empties a guarded object (`config.GuardedTypes`, a routing rule's `match`) refuses the document (`configdocument.Refusal`) instead (`config.RetiredMerchantKeys`); `recordRefusedDocuments` logs each and keeps a `config.invalid` incident open while the document names it. The manifest is read the same way (`stripManifest`), a misplaced key naming where it belongs (`misplacedManifestKeys`, an entry's own `slug`), each such field refusing its document (`RefusedDocuments`); `apply-merchant-config`'s file (`billing.ParseMerchantConfigurationYAML`) and catalog files refuse any field they do not take, naming the one it nearly spells; the HTTP API still refuses unknown fields. A declaration naming configuration beside Vault is refused (`config.RefuseDeclarationBesideVault`).
+- **Cache.** A merchant loads on first use (`Cache.Get`); a Vault set reloads when an access finds it older than `merchantdocs.Recheck` (30 s) or a replica announces an edit (`merchantdocs.Announcer`, `Cache.Listen`). A failed reload keeps serving; with Vault down at start the cache is held (`Cache.Hold`, `ServeMerchantsService`). Work of a merchant loads it before holding anything: a new merchant scope (`DB.WithMerchantConn`: a request, a service call, a job) or a host transaction's binding (`DB.BindMerchantTx`). A load writes in transactions of its own, the merchant's row among them (its trust rules), so one first asked for inside a transaction holding that row would wait on itself.
 - **Reconciliation.** Each load runs `merchants.Service.SyncConfig` in one merchant
   transaction: validate each document, refuse another merchant's account
   (`AssertPSPUnowned`, `AssertCustodianUnowned`), register identities, refuse a changed
@@ -79,7 +76,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
   changes no served revision skips the work but still reports what the source
   refused, and drops a refusal of a document the source no longer holds
   (`stillRefused`).
-- **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, usage syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). A unit's first credit lot records the scale its document in the file or Vault declares then (`credit_lots.unit_scale`), under the lock every catalog write and settings edit takes, taken before any customer lock (`balance.UnitsLock`); its later lots are written at that scale. An edit that removes or rescales a unit something counts (`UnitsInUse`: a balance, a price, a product's credit or a rate card) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its lots' scale (`CountedScales`), or else its previous declaration, with a finding (`KeepCountedUnits`). A unit only prices name, with no lot yet, takes the document's new scale. Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: its lots supply it, and a unit the document dropped keeps serving at it, named by its code.
+- **Currencies.** `merchantconfig.NormalizeCurrencies` checks `settings.currencies` (`currency.Unit`) into the merchant's `currency.Registry` (`merchantconfig.Settings.Currencies`): OpenRails' registry and the merchant's own units. `Registry.Money` refuses a unit where money is taken; `refuseUnits` refuses one in a money setting with `merchant_unit_unsupported`. Balances, lots, usage syncs, prices and credit grants take the merchant's units ([credits](credits.md)); a unit the merchant does not declare is `currency_unsupported` there (`balanceCurrency`, `ownUnit`, `checkCatalogUnits`). A unit's first credit lot records the scale its document in the file or Vault declares then (`credit_lots.unit_scale`), under the lock every catalog write and settings edit takes, taken before any customer lock (`balance.UnitsLock`); its later lots are written at that scale. An edit that removes or rescales a unit something counts (`UnitsInUse`: a balance, a price, a product's credit or a rate card) is refused; a document loaded from a file or Vault that does so, at start-up too, keeps serving the unit at its lots' scale (`CountedScales`), or else its previous declaration, with an incident (`KeepCountedUnits`). A unit only prices name, with no lot yet, takes the document's new scale. Configuration is authored in a file or Vault, never Postgres, but a unit's scale is what its stored amounts mean: its lots supply it, and a unit the document dropped keeps serving at it, named by its code.
 - **Follow-ups.** `syncMerchantConfig` normalizes settings (`merchantconfig.Normalize`);
   `followPSPPosture`,
   `followStripeWebhooks` and others react to the change.
@@ -98,7 +95,7 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
 
 ### History
 
-Every change to a merchant, messages, PSP or custodian document is appended to `merchant_config_changes` ([history](history.md), `internal/merchants/config_history.go`), one entry per document, with each changed field before and after and the document's revision (its Vault version; 0 from a file). A credential (`secrets.<name>`, an alert webhook's URL) is never recorded: its field reads `"changed"`, and the document's `secrets` field lists the names it holds.
+Every change to a merchant, messages, PSP or custodian document is appended to `merchant_config_changes` ([history](history.md), `internal/merchants/config_history.go`), one entry per document, with each changed field before and after and the document's revision (its Vault version; 0 from a file). A credential (`secrets.<name>`) is never recorded: its field reads `"changed"`, and the document's `secrets` field lists the names it holds.
 
 - **Through OpenRails.** `Cache.PutMerchant`, `PutPSP` and `PutCustodian` write through `RecordConfigWrite`, which takes the merchant's history lock (`LockConfigurationHistory`), writes the document and records it as the route gate's invoker (`staff:<id>`, source `console` or `api`), or `system` and `job` for OpenRails' own writes. A one-off process (the `openrails` CLI, a host's tools) records source `cli` and announces the edit, so running engines serve it at once. A load waits for the lock, so it never records that write first. If recording fails, the write stands and a later load records it.
 - **Outside OpenRails.** Each load (`RecordConfigLoad`, after reconciliation) compares what it serves with what the history last recorded of each document, folded from `merchant_config_changes` and compared as JSON values, and records the difference with source `reload` and actor `vault` or `file`. A Vault document is recorded once per new version; a version older than the recorded one is a load that started first and is skipped; a missing document is read from Vault again under the lock before it is recorded deleted. A file's document is recorded when its fields differ. Several replicas loading one change record it once. A credential changed outside OpenRails is marked `"changed"` only when the replica held the version the history last recorded; one changed in a file while no process ran is not seen, since nothing outside the file keeps its value.
@@ -145,9 +142,9 @@ answers `503`, so the provider retries.
 
 ## Interfaces
 
-- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the alert webhook, PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
+- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
 - HTTP (`RouteGroups.MerchantConfig`): `/v1/merchant/configuration`,
-  `/v1/merchant/alert-webhooks`, `/v1/merchant/psps`, `/v1/merchant/custodians`,
+  `/v1/merchant/psps`, `/v1/merchant/custodians`,
   `/v1/merchant/billing-archive`. No route creates or deletes a merchant.
 - CLI: `openrails merchants`, `merchant controls|writes|rebills|destructive|purge`, `book`, `billing
   export|import|prepare-target`, `get-merchant-config`, `apply-merchant-config`,
@@ -178,7 +175,7 @@ Checks:
 - `undeclaredBilling` (`internal/merchants/sync.go`) keeps accounts that hold billing
   but no document declares.
 - `routeSignedWebhook` dispatches nothing unless exactly one candidate verifies; a
-  refusal only counts in webhook health (`WebhookHealth.Rejected`).
+  refusal is only counted (`webhook.rejected`, `webhooks.Liveness.Rejected`).
 - OR-J06-S02 and OR-J06-S08: wrong-environment or unarmed credentials make no
   write.
 
@@ -194,8 +191,8 @@ Checks:
 
 ### 4. Access control and tenant isolation
 `MerchantConfig` routes need `merchant:config:read` or `merchant:config:manage` (or the
-`root:` twins) at the credential's merchant; archives need manage. Credentials and
-alert webhook URLs are write-only. Vault paths come from the merchant id, webhooks act
+`root:` twins) at the credential's merchant; archives need manage. Credentials are
+write-only. Vault paths come from the merchant id, webhooks act
 for the verifying PSP's merchant, and restore refuses another merchant's archive.
 
 Checks:

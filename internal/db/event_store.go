@@ -49,9 +49,9 @@ func EventStoreOf(q *gen.Queries) *eventstore.Store {
 	return tx.river.events
 }
 
-// UsageLedger posts the usage intake settled and what running charges
+// UsageLedger posts the usage the event store took and what running charges
 // accrued. The runtime binds the money service, so code holding only a
-// transaction (credit lots, a merchant purge) reaches it.
+// transaction (credit lots, a merchant purge, a usage delivery) reaches it.
 type UsageLedger interface {
 	// PostUsage posts, at now, what a customer's usage and running charges
 	// in a currency cost and the balance has not taken: the usage that
@@ -59,6 +59,12 @@ type UsageLedger interface {
 	// charges through through (none with a zero through), into the period's
 	// usage invoice. issue posts everything and issues that invoice.
 	PostUsage(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, cut, through, now time.Time, issue bool) (bool, error)
+	// PendingUsage is what a customer's usage in a currency costs that no
+	// posting took.
+	PendingUsage(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string) (int64, error)
+	// StoreUsage has the event store take usage (insert) in q's
+	// transaction, queueing its posting and checking the balances it moved.
+	StoreUsage(ctx context.Context, q *gen.Queries, merchant uuid.UUID, events []eventstore.UsageEvent, insert func() error) error
 }
 
 // SetUsageLedger binds the usage ledger every handle derived from d reaches.

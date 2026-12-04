@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -21,12 +20,14 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/failpoint"
+	gateholds "github.com/open-rails/openrails/internal/holds"
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/proposals"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/riverqueue/river"
@@ -226,9 +227,6 @@ func TestRoutePermissions(t *testing.T) {
 			"POST /v1/merchant/psps",
 			"PATCH /v1/merchant/psps/{id}",
 			"PATCH /v1/merchant/configuration",
-			"POST /v1/merchant/alert-webhooks",
-			"DELETE /v1/merchant/alert-webhooks/{id}",
-			"PATCH /v1/merchant/alert-webhooks/{id}",
 		}, unmounted)
 		require.Greater(t, checked, 100, "the catalog's gated routes are mounted and probed")
 
@@ -250,30 +248,31 @@ func TestRoutePermissions(t *testing.T) {
 	})
 	t.Run("OR-J01-S21/a-config-only-credential-cannot-approve-a-refund", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		refund := raiseRecommendation(t, a, "ownership:refund", recommend.CancelAndRefundRec(billing.SubscriptionID{}, billing.PaymentID(uuid.New())))
-		ack := raiseRecommendation(t, a, "ownership:acknowledge", recommend.Recommendation{Action: recommend.ActionAckResume})
-		before, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", refund)
+		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
+		before, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund)
 		require.NoError(t, err)
 
-		config := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "config-only", billing.MerchantConfigRead, billing.MerchantConfigManage))
-		_, err = invoke[*billing.FindingResolution](t.Context(), config, "ResolveFinding", refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
-		requireCode(t, err, billing.CodePermissionRequired)
-		after, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", refund)
+		config := consoleStaff(t, a, "config-only", billing.MerchantConfigRead, billing.MerchantConfigManage)
+		status, raw := actOn(t, a, config, refund, incidents.ActionRefundCharge, billing.IncidentActionParams{Items: []string{"ownership:refund"}, Reason: "refund the later purchase"})
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"permission_required"`)
+		after, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund)
 		require.NoError(t, err)
-		require.Equal(t, before.Status, after.Status, "a refused approval leaves the finding as it was")
+		require.Equal(t, before.State, after.State, "a refused action leaves the incident as it was")
+		require.Equal(t, before.OpenItems, after.OpenItems)
 		// A resolution that touches no customer stays the configuration's.
-		_, err = invoke[*billing.FindingResolution](t.Context(), config, "ResolveFinding", ack, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:acknowledge", Notes: "acknowledged"})
-		require.NoError(t, err)
+		raiseRecommendation(t, a, "ownership:acknowledge", recommend.Recommendation{})
+		status, raw = a.request(t, "POST", "/v1/merchant/incidents/"+refund.String()+"/resolve", config, billing.ResolveIncidentParams{Item: "ownership:acknowledge", Reason: "acknowledged"})
+		require.Equal(t, http.StatusOK, status, string(raw))
 
-		// Holding customer support's manage permission too, the approval runs
-		// its action, which finds no such payment.
-		both := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "config-and-support", billing.MerchantConfigManage, billing.MerchantCustomerManage))
-		_, err = invoke[*billing.FindingResolution](t.Context(), both, "ResolveFinding", refund, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: "ownership:refund", Notes: "refund the later purchase"})
-		var refusal *billing.StatusError
-		require.ErrorAs(t, err, &refusal)
-		require.NotEqual(t, billing.CodePermissionRequired, refusal.Code, refusal.Error())
+		// Holding customer support's manage permission too, the action runs,
+		// and finds no such payment.
+		both := consoleStaff(t, a, "config-and-support", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw = actOn(t, a, both, refund, incidents.ActionRefundCharge, billing.IncidentActionParams{Items: []string{"ownership:refund"}, Reason: "refund the later purchase"})
+		require.NotEqual(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"invalid_param"`)
 	})
-	t.Run("OR-J01-S23/a-finding-approval-spends-its-actions-operation-limit", func(t *testing.T) {
+	t.Run("OR-J01-S23/an-incident-approval-spends-its-actions-operation-limit", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "limited", DisplayName: "Limited"})
 		require.NoError(t, err)
@@ -287,127 +286,43 @@ func TestRoutePermissions(t *testing.T) {
 		}
 		status, raw := a.request(t, "POST", "/v1/admin/product-access", person, billing.CreateProductAccessBatchParams{Items: items}, map[string]string{"Idempotency-Key": uuid.NewString()})
 		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
-		// Approving a grant recommendation grants a product too, so it spends
-		// the same limit and is refused.
-		grant := raiseRecommendation(t, a, "ownership:grant", recommend.GrantProductRec(customer, product.ID, "legitimize"))
-		status, raw = a.request(t, "POST", "/v1/merchant/findings/"+grant.String()+"/resolve", person, billing.ResolveFindingParams{Outcome: billing.FindingApprove, Notes: "legitimize"})
+		// Approving a grant grants a product too, so it spends the same limit
+		// and is refused.
+		grant := raiseRecommendationOn(t, a, incidents.AccessUnjustified, "ownership:grant", recommend.GrantAccessRec(customer, product.ID, "legitimize"))
+		status, raw = actOn(t, a, person, grant, incidents.ActionGrantAccess, billing.IncidentActionParams{Reason: "legitimize"})
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-		open, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", grant)
+		open, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", grant)
 		require.NoError(t, err)
-		require.Nil(t, open.Resolution, "a refused approval leaves the finding open")
+		require.Equal(t, billing.IncidentOpen, open.State, "a refused action leaves the incident open")
 	})
-	t.Run("OR-J01-S25/an-approval-is-one-operation-however-many-changes-it-carries", func(t *testing.T) {
+	t.Run("OR-J01-S66/an-incident-action-needs-its-own-permission-pair-and-a-person", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		approve := func(person string, ids ...billing.FindingID) (int, []byte) {
-			return a.request(t, "POST", "/v1/merchant/pending-actions/proposals/approve", person, billing.ApproveProposalsParams{IDs: ids, Notes: "the provider's terms"},
-				map[string]string{"Idempotency-Key": uuid.NewString()})
-		}
-		corrections := func(n int) []billing.FindingID {
-			var ids []billing.FindingID
-			for range n {
-				ids = append(ids, raiseProposal(t, a, billing.ChangeCorrectSubscription))
-			}
-			return ids
-		}
-		// The subscription-change route allows ten operations a minute. One
-		// approval of eleven corrections is one operation, and goes through.
-		bulk := consoleStaff(t, a, "bulk-person", billing.MerchantPendingActionsManage, billing.MerchantCustomerManage)
-		status, raw := approve(bulk, corrections(11)...)
-		require.Equal(t, http.StatusOK, status, string(raw))
-		// Eleven separate approvals in a minute are eleven: the eleventh is
-		// refused.
-		single := consoleStaff(t, a, "single-person", billing.MerchantPendingActionsManage, billing.MerchantCustomerManage)
-		for i, id := range corrections(11) {
-			status, raw := approve(single, id)
-			if i < 10 {
-				require.Equal(t, http.StatusOK, status, "approval %d: %s", i+1, raw)
-				continue
-			}
-			require.Equal(t, http.StatusTooManyRequests, status, string(raw))
-			require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-			f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", id)
-			require.NoError(t, err)
-			require.Nil(t, f.Resolution, "a refused approval approves nothing")
-		}
-	})
-	t.Run("OR-J01-S26/a-proposal-rewritten-before-its-lock-is-held-to-the-kinds-allowed", func(t *testing.T) {
-		a := newAuthorityWorld(t)
-		proposal := raiseProposal(t, a, billing.ChangeRecordCharge)
-		// A pull rewrites the proposal into a cancel after the approval
-		// checked its kind, before the approval locks it.
-		cancel, err := json.Marshal(reconcile.Change{FindingChange: billing.FindingChange{Kind: billing.ChangeCancelSubscription}})
-		require.NoError(t, err)
-		var once sync.Once
-		remove := failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point != failpoint.BeforeLock || site.Kind != proposals.FailpointKind || site.Operation != proposal.UUID() {
-				return nil
-			}
-			var err error
-			once.Do(func() {
-				_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "operator_findings"}.Sanitize()+" SET change = $1 WHERE merchant_id = $2 AND id = $3", cancel, a.alpha.MerchantID().UUID(), proposal.UUID())
-			})
-			return err
-		})
-		defer remove()
-		status, raw := a.request(t, "POST", "/v1/merchant/pending-actions/proposals/approve", consoleStaff(t, a, "deciding-person", billing.MerchantPendingActionsManage),
-			billing.ApproveProposalsParams{IDs: []billing.FindingID{proposal}, Notes: "the provider's facts"}, map[string]string{"Idempotency-Key": uuid.NewString()})
-		require.Equal(t, http.StatusOK, status, string(raw))
-		var out billing.ProposalResults
-		require.NoError(t, json.Unmarshal(raw, &out))
-		require.Len(t, out.Data, 1)
-		require.Equal(t, billing.ProposalFailed, out.Data[0].Outcome)
-		require.NotNil(t, out.Data[0].Error)
-		require.Equal(t, billing.CodePermissionRequired, out.Data[0].Error.Code, out.Data[0].Error.Message)
-		f, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", proposal)
-		require.NoError(t, err)
-		require.Nil(t, f.Resolution)
-	})
-	t.Run("OR-J01-S22/proposals-are-decided-with-the-pending-actions-permission-and-each-changes-own-route", func(t *testing.T) {
-		a := newAuthorityWorld(t)
-		approve := func(token string, finding billing.FindingID) (int, []byte) {
-			return a.request(t, "POST", "/v1/merchant/pending-actions/proposals/approve", token, billing.ApproveProposalsParams{IDs: []billing.FindingID{finding}, Notes: "the provider's facts"},
-				map[string]string{"Idempotency-Key": uuid.NewString()})
-		}
-		// The merchant's configuration is not the inbox: it neither lists
-		// nor decides a proposal.
-		configOnly := consoleStaff(t, a, "config-person", billing.MerchantConfigRead, billing.MerchantConfigManage)
-		status, raw := a.request(t, "GET", "/v1/merchant/pending-actions/proposals", configOnly, nil)
-		require.Equal(t, http.StatusForbidden, status, string(raw))
-		status, raw = approve(configOnly, raiseProposal(t, a, billing.ChangeRecordCharge))
+		refund := raiseRecommendation(t, a, "ownership:refund", recommend.RefundChargeRec(billing.PaymentID(uuid.New()), 0, billing.RefundDuplicate))
+		hold := openControlsHold(t, a)
+		params := billing.IncidentActionParams{Reason: "decided"}
+		// Releasing what a hold holds is the pending actions' manage
+		// permission: the configuration and customer support alone are not.
+		support := consoleStaff(t, a, "support-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw := actOn(t, a, support, hold, incidents.ActionReleaseHeld, params)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
 		require.Contains(t, string(raw), `"code":"permission_required"`)
-
-		// The pending actions' permissions list and decide them, with no
-		// configuration access.
-		decider := consoleStaff(t, a, "deciding-person", billing.MerchantPendingActionsRead, billing.MerchantPendingActionsManage)
-		status, raw = a.request(t, "GET", "/v1/merchant/pending-actions/proposals?limit=100", decider, nil)
+		// A refund is customer support's: the pending actions' alone are not.
+		decider := consoleStaff(t, a, "deciding-person", billing.MerchantConfigManage, billing.MerchantPendingActionsManage)
+		status, raw = actOn(t, a, decider, refund, incidents.ActionRefundCharge, params)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"permission_required"`)
+		status, raw = actOn(t, a, decider, hold, incidents.ActionReleaseHeld, billing.IncidentActionParams{Reason: "decided", Expect: ptr(0)})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		// A cancel ends access; a correction moves the price and terms a
-		// subscription bills on: each is customer support's too, asked before
-		// anything runs.
-		for _, kind := range []billing.ChangeKind{billing.ChangeCancelSubscription, billing.ChangeCorrectSubscription} {
-			proposal := raiseProposal(t, a, kind)
-			before, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", proposal)
-			require.NoError(t, err)
-			status, raw := approve(decider, proposal)
-			require.Equal(t, http.StatusForbidden, status, "%s: %s", kind, raw)
-			require.Contains(t, string(raw), `"code":"permission_required"`)
-			after, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", proposal)
-			require.NoError(t, err)
-			require.Equal(t, before.Status, after.Status, "a refused approval leaves the %s proposal open", kind)
-		}
-		// A recorded charge only records what the provider billed: the
-		// pending actions' permission approves it alone.
-		status, raw = approve(decider, raiseProposal(t, a, billing.ChangeRecordCharge))
-		require.Equal(t, http.StatusOK, status, string(raw))
-		dismissed := raiseProposal(t, a, billing.ChangeCancelSubscription)
-		status, raw = a.request(t, "POST", "/v1/merchant/pending-actions/proposals/dismiss", decider, billing.DismissProposalsParams{IDs: []billing.FindingID{dismissed}, Notes: "kept"})
-		require.Equal(t, http.StatusOK, status, string(raw))
-		// Holding customer support's manage permission too, the cancel's
-		// approval runs.
-		status, raw = approve(consoleStaff(t, a, "deciding-support-person", billing.MerchantPendingActionsManage, billing.MerchantCustomerManage), raiseProposal(t, a, billing.ChangeCancelSubscription))
-		require.Equal(t, http.StatusOK, status, string(raw))
+		// An action the incident's type does not offer is refused.
+		status, raw = actOn(t, a, support, refund, incidents.ActionReleaseHeld, params)
+		require.Equal(t, http.StatusUnprocessableEntity, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_not_actionable"`)
+		// Every permission is not a person: an API key is refused.
+		key := roleKey(t, a, "everything", billing.MerchantConfigManage, billing.MerchantCustomerManage, billing.MerchantPendingActionsManage)
+		status, raw = actOn(t, a, key, refund, incidents.ActionRefundCharge, params)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.Contains(t, string(raw), `"code":"person_required"`)
 	})
 }
 
@@ -418,7 +333,7 @@ func TestDirectoryAuthority(t *testing.T) {
 		customer := keptCustomer(t, a, "kept")
 		paidExternally(t, a, customer, messageSale(t, a), "host-erased-receipt")
 		startFleet(t, a.world)
-		require.Eventually(t, func() bool { return len(mail.to("kept@directory.invalid")) == 1 }, 30*time.Second, 20*time.Millisecond, "its receipt is sent")
+		eventually(t, func() bool { return len(mail.to("kept@directory.invalid")) == 1 }, 30*time.Second, 20*time.Millisecond, "its receipt is sent")
 		before, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, before.Items, 1)
@@ -516,19 +431,17 @@ func TestDirectoryAuthority(t *testing.T) {
 			}
 		}
 		kept("a held erasure erases nothing")
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
-		clear := "/v1/merchant/erasure-holds/" + holds.Items[0].ID.String() + "/clear"
-		status, raw := a.request(t, "POST", clear, consoleStaff(t, a, "support-only", billing.MerchantCustomerManage), billing.ClearDestructiveHoldParams{Reason: "mine to release"})
+		hold := onlyErasureHold(t, a.alpha)
+		resolve := resolveHoldPath(hold.ID)
+		status, raw := a.request(t, "POST", resolve, consoleStaff(t, a, "support-only", billing.MerchantCustomerManage), billing.ResolveIncidentParams{Reason: "mine to release"})
 		require.Equal(t, http.StatusForbidden, status, string(raw))
-		kept("nor after a refused clear")
+		kept("nor after a refused reset")
 
-		// Cleared, the held erasures run and take the contacts.
+		// Resolved, the held erasures run and take the contacts.
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		status, raw = a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+		status, raw = a.request(t, "POST", resolve, reviewer, billing.ResolveIncidentParams{Reason: "reviewed"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool { return contact(customers[2]) == nil && contact(customers[3]) == nil }, 30*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { return contact(customers[2]) == nil && contact(customers[3]) == nil }, 30*time.Second, 100*time.Millisecond,
 			"the held erasures run once the hold is cleared")
 	})
 	t.Run("OR-J07-S08/erasures-keep-their-own-budget-and-are-never-lost", func(t *testing.T) {
@@ -541,7 +454,9 @@ func TestDirectoryAuthority(t *testing.T) {
 			w.deps.UserInfo = nil
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour, l.Merchant.Hour = 2, flat(2) }
 		})
-		fleet := quietFleet(t, a.world)
+		// The fleet starts once the hold is resolved and time has passed.
+		fleet := hostFleet(t, a.world, 2)
+		fleet.PeriodicJobs().Clear()
 		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
 		users := make([]billing.CustomerID, 5)
 		for i := range users {
@@ -593,16 +508,14 @@ func TestDirectoryAuthority(t *testing.T) {
 		_, _, state := erasure(users[2])
 		require.Equal(t, "reserved", state)
 		require.NotNil(t, contact(users[2]), "a waiting erasure erases nothing yet")
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
-		hold := holds.Items[0]
-		require.Equal(t, "erasure", hold.Scope)
-		require.Equal(t, "erase_contact", hold.Action)
-		require.EqualValues(t, 2, hold.Observed)
-		require.EqualValues(t, 1, hold.Requested)
-		require.EqualValues(t, 2, hold.Ceiling)
-		trigger, target, _ := holdEvidence(t, a, hold)
+		hold := onlyErasureHold(t, a.alpha)
+		require.Equal(t, incidents.HoldErasures, hold.Type)
+		require.Equal(t, "hour", hold.Evidence["window"])
+		require.EqualValues(t, 2, hold.Evidence["observed"])
+		require.EqualValues(t, 1, hold.Evidence["requested"])
+		require.EqualValues(t, 2, hold.Evidence["limit"])
+		require.Nil(t, hold.ExpiresAt, "only a person ends it")
+		trigger, target, _ := holdEvidence(t, a.alpha, hold)
 		require.Equal(t, issuer, trigger.Issuer)
 		require.Equal(t, actor, trigger.ID)
 		require.Equal(t, users[2].String(), target)
@@ -629,24 +542,28 @@ func TestDirectoryAuthority(t *testing.T) {
 			}
 			requireCode(t, err, billing.CodeRateLimitExceeded)
 		}
-		holds, err = invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 2)
+		require.NotEqual(t, hold.ID, onlyTrip(t, a.alpha).ID, "the merchant's trip is an incident of its own")
+		require.Equal(t, hold.ID, onlyErasureHold(t, a.alpha).ID)
 
 		// A person holding both merchant:config:manage and
-		// merchant:customer:manage clears the erasure hold; one holding either
-		// alone cannot. The waiting erasures then run, though the merchant's
-		// trip stays open.
-		clear := "/v1/merchant/erasure-holds/" + hold.ID.String() + "/clear"
+		// merchant:customer:manage resolves the erasure hold; one holding
+		// either alone cannot. The waiting erasures then run, though the
+		// merchant's trip stays open.
+		resolve := resolveHoldPath(hold.ID)
 		for _, alone := range []billing.Permission{billing.MerchantConfigManage, billing.MerchantCustomerManage} {
-			status, raw := a.request(t, "POST", clear, consoleStaff(t, a, roleName("alone", alone), alone), billing.ClearDestructiveHoldParams{Reason: "reviewed"})
+			status, raw := a.request(t, "POST", resolve, consoleStaff(t, a, roleName("alone", alone), alone), billing.ResolveIncidentParams{Reason: "reviewed"})
 			require.Equal(t, http.StatusForbidden, status, string(raw))
 			require.Contains(t, string(raw), `"code":"permission_required"`)
 		}
 		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		status, raw := a.request(t, "POST", clear, reviewer, billing.ClearDestructiveHoldParams{Reason: "the customers asked"})
+		status, raw := a.request(t, "POST", resolve, reviewer, billing.ResolveIncidentParams{Reason: "the customers asked"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		// The budget restarts at the reset: what the drain runs after it
+		// spends the new one.
+		a.clock.Advance(time.Minute)
+		require.NoError(t, a.engine.Start(t.Context()))
+		require.NoError(t, fleet.Start(t.Context()))
+		eventually(t, func() bool {
 			_, _, second := erasure(users[2])
 			_, _, third := erasure(users[3])
 			return second == "succeeded" && third == "succeeded"
@@ -654,32 +571,32 @@ func TestDirectoryAuthority(t *testing.T) {
 		require.Nil(t, contact(users[2]))
 		require.Nil(t, contact(users[3]))
 		require.Equal(t, otherKey, credential(users[3]), "the drained erasure keeps the key that asked")
-		stored, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{IDs: []billing.DestructiveHoldID{hold.ID}})
-		require.NoError(t, err)
-		require.NotNil(t, stored.Items[0].ClearedAt)
+		require.Equal(t, billing.IncidentResolved, incidentByID(t, a.alpha, hold.ID).State)
 
-		// The next erasure past the budget opens the hold again; a root
-		// operator holding root:admin-rate-limits:unlock clears it through the
-		// hold route.
+		// The next erasure past the budget opens the hold again, a new
+		// episode; a root operator holding root:admin-rate-limits:unlock
+		// resolves it.
 		require.NoError(t, support.Customers().Delete(t.Context(), users[4]))
-		holds, err = invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		var again billing.DestructiveHold
-		for _, h := range holds.Items {
-			if h.Scope == "erasure" && h.ClearedAt == nil {
-				again = h
-			}
-		}
-		require.NotEqual(t, hold.ID, again.ID, "a second erasure hold")
+		again := onlyErasureHold(t, a.alpha)
+		require.Equal(t, hold.ID, again.ID)
+		require.EqualValues(t, 2, again.Episode, "a second episode of the erasure hold")
 		user := authtest.NewUser(t, a.auth)
 		authtest.GrantRole(t, a.auth, iam.RootGroup(), iam.UserSubject(user.ID), operator)
-		status, raw = a.request(t, "POST", "/v1/merchant/destructive-holds/"+again.ID.String()+"/clear", signIn(t, a.auth, user).AccessToken, billing.ClearDestructiveHoldParams{Reason: "reviewed by the operator"})
+		status, raw = a.request(t, "POST", resolveHoldPath(again.ID), signIn(t, a.auth, user).AccessToken, billing.ResolveIncidentParams{Reason: "reviewed by the operator"})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			_, _, state := erasure(users[4])
 			return state == "succeeded"
 		}, 30*time.Second, 100*time.Millisecond, "the queue drains once the operator clears the hold")
 	})
+}
+
+// onlyErasureHold is the one erasure hold open at client's merchant.
+func onlyErasureHold(t *testing.T, client *openrails.Client) billing.Incident {
+	t.Helper()
+	found := incidentsOf(t, client, incidents.HoldErasures, "", "")
+	require.Len(t, found, 1)
+	return found[0]
 }
 
 // keptCustomer is a new customer of alpha's whose kept contact a book
@@ -691,38 +608,66 @@ func keptCustomer(t *testing.T, a *authorityWorld, name string) billing.Customer
 	return id
 }
 
-// raiseRecommendation records subject on alpha's duplicate-ownership finding,
-// recommending rec; the records share the one finding, each approved by its
-// subject key.
-func raiseRecommendation(t *testing.T, a *authorityWorld, subject string, rec recommend.Recommendation) billing.FindingID {
+// raiseRecommendation records item on alpha's duplicate-ownership incident,
+// as a converge pass does, recommending rec; the items share the one
+// incident, each approved by its key.
+func raiseRecommendation(t *testing.T, a *authorityWorld, item string, rec recommend.Recommendation) billing.IncidentID {
 	t.Helper()
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	var finding reconcile.FindingRecord
+	body, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+	require.NoError(t, err)
+	var row gen.BillingIncident
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-		finding, err = (&reconcile.PGStore{DB: database, Now: a.clock.Now}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: "consistency.duplicate.ownership",
-			SubjectKey: subject, Severity: reconcile.SeverityHigh, Evidence: map[string]any{recommend.EvidenceKey: rec.Map()}})
+		row, err = incidents.Raise(ctx, database.Gen(ctx), incidents.Incident{Merchant: a.alpha.MerchantID().UUID(), Type: converge.KindDuplicateOwner.Type,
+			Subject: converge.KindDuplicateOwner.Subject, Evidence: body}, incidents.Item{Key: item, Body: body})
 		return err
 	}))
-	return billing.FindingID(finding.ID)
+	return billing.IncidentID(row.ID)
 }
 
-// raiseProposal opens a pull proposal of alpha's, as a pull writes one, whose
-// change is of kind and names nothing to change: the approve route decides on
-// its kind before anything runs.
-func raiseProposal(t *testing.T, a *authorityWorld, kind billing.ChangeKind) billing.FindingID {
+// raiseRecommendationOn records item on alpha's incident of typ, as its
+// raiser does, recommending rec.
+func raiseRecommendationOn(t *testing.T, a *authorityWorld, typ, item string, rec recommend.Recommendation) billing.IncidentID {
 	t.Helper()
 	database, err := producerDB(a.pool, a.schema)
 	require.NoError(t, err)
-	var finding reconcile.FindingRecord
-	// A cancel or a revoke ends access, as the change builder marks them.
-	change := billing.FindingChange{Kind: kind, ObservedAt: a.clock.Now().UTC()}
-	change.Effects.EndsAccess = kind == billing.ChangeCancelSubscription || kind == billing.ChangeRevokeAccess
+	body, err := json.Marshal(map[string]any{recommend.EvidenceKey: rec.Map()})
+	require.NoError(t, err)
+	var row gen.BillingIncident
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-		finding, err = (&reconcile.PGStore{DB: database, Now: a.clock.Now}).UpsertFinding(ctx, uuid.New(), reconcile.Finding{Type: reconcile.FindingLocalActiveRemoteDead,
-			SubjectKey: "subscription:" + uuid.NewString(), Severity: reconcile.SeverityHigh, Status: reconcile.FindingStatusRequiresReview,
-			Change: &reconcile.Change{FindingChange: change}})
+		row, err = incidents.Raise(ctx, database.Gen(ctx), incidents.Incident{Merchant: a.alpha.MerchantID().UUID(), Type: typ, Subject: item, Evidence: body},
+			incidents.Item{Key: item, Body: body})
 		return err
 	}))
-	return billing.FindingID(finding.ID)
+	return billing.IncidentID(row.ID)
+}
+
+// ownerRemote is alpha's handle over HTTP as alice, its owner in person:
+// an incident action takes a person.
+func ownerRemote(t *testing.T, a *authorityWorld) *openrails.Client {
+	t.Helper()
+	return a.remote(t, a.alpha.MerchantID(), a.aliceToken)
+}
+
+// actOn approves action on incident id as token, over HTTP.
+func actOn(t *testing.T, a *authorityWorld, token string, id billing.IncidentID, action incidents.Action, params billing.IncidentActionParams) (int, []byte) {
+	t.Helper()
+	return a.request(t, "POST", "/v1/merchant/incidents/"+id.String()+"/actions/"+string(action), token, params)
+}
+
+// openControlsHold opens alpha's hold of its limited writes, as the gate
+// does when it first parks work on it.
+func openControlsHold(t *testing.T, a *authorityWorld) billing.IncidentID {
+	t.Helper()
+	database, err := producerDB(a.pool, a.schema)
+	require.NoError(t, err)
+	var id uuid.UUID
+	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
+		return db.Atomic(ctx, database.Gen(ctx), func(q *gen.Queries) error {
+			id, err = gateholds.Park(ctx, q, gateholds.Control(a.alpha.MerchantID().UUID(), incidents.ControlLimited, "write posture limited: critical"))
+			return err
+		})
+	}))
+	return billing.IncidentID(id)
 }

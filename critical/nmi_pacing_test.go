@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -85,8 +86,8 @@ func TestNMIPacing(t *testing.T) {
 		a, p := newNMIWorld(t, unconnectedNMI, func(w *world) { w.deps.Redis = criticalRedis(t) })
 		b := importNMIBookAttributing(t, a, p, "nmi", 150, 3*24*time.Hour, 10*24*time.Hour)
 		fleet := quietFleet(t, a.world)
-		cause := "psp.credentials:" + pspIDOf(t, a.alpha, "nmi").UUID().String()
-		require.Eventually(t, func() bool { return blockedReads(t, a.world, cause) == len(b.subs) && len(recoveryJobs(t, fleet)) == 0 }, 20*time.Second, 20*time.Millisecond,
+		psp := pspIDOf(t, a.alpha, "nmi")
+		eventually(t, func() bool { return blockedReads(t, a.world, psp) == len(b.subs) && len(recoveryJobs(t, fleet)) == 0 }, 20*time.Second, 20*time.Millisecond,
 			"the import's reads wait for credentials, with no job polling them")
 		a.clock.Advance(24 * 24 * time.Hour)
 		p.core.RunDue()
@@ -98,8 +99,8 @@ func TestNMIPacing(t *testing.T) {
 		mark := len(p.core.Arrivals())
 		a.clock.Advance(time.Hour)
 		// Restarted with its key, the PSP holds no longer: the recheck of
-		// the open causes releases the reads.
-		runRegistered(t, fleet, "openrails.block_recheck", 1)
+		// the open holds releases the reads.
+		runRegistered(t, fleet, "openrails.hold_recheck", 1)
 		wakeJobs(t, fleet, "openrails.psp_reads")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		waiting := func() int {
@@ -108,7 +109,7 @@ func TestNMIPacing(t *testing.T) {
 				a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return pspFreshness(t, a.alpha, "nmi").Current && waiting() == 0
 		}, 60*time.Second, 50*time.Millisecond, "the catch-up and the import's reads both finish")
 		catchUpsSettled(t, fleet)
@@ -136,7 +137,7 @@ func TestNMIPacing(t *testing.T) {
 		mark := len(p.core.Arrivals())
 		a.clock.Advance(time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return pspFreshness(t, a.alpha, "nmi").Current }, 20*time.Second, 20*time.Millisecond,
 			"the catch-up's read waits out the 429 and the PSP is current in the same pass")
 		catchUpsSettled(t, fleet)
 		f := pspFreshness(t, a.alpha, "nmi")
@@ -176,7 +177,7 @@ func TestNMIPacing(t *testing.T) {
 		// The renewal is sent again at once: NMI hears nothing until the
 		// account's backoff ends.
 		executeEngineRenewal(t, a, sub)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the second sale renews the subscription")
@@ -210,9 +211,7 @@ func TestNMIPacing(t *testing.T) {
 		row := executeEngineRenewal(t, a, sub)
 		require.Equal(t, intents.StatusFailedRetryable, row.Status, "the read sent nothing: it is retried")
 		require.Empty(t, intents.EvidenceString(row, "submitted_at"), "no sale was fenced")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items, "no sale was sent, so no charge is in doubt")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""), "no sale was sent, so no charge is in doubt")
 		p.money(t, 1, 1000)
 
 		// NMI answers again: the next attempt reads the order and sends once.
@@ -223,13 +222,11 @@ func TestNMIPacing(t *testing.T) {
 			row, err = rt.IntentRunner().ExecuteNowByID(ctx, row.ID)
 			return err
 		}))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && s.CurrentPeriodEndsAt.After(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
 		p.money(t, 2, 2000)
-		findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""))
 	})
 }

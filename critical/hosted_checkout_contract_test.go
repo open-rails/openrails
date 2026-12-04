@@ -119,7 +119,7 @@ func TestHostedCheckout(t *testing.T) {
 			status, _, raw := hostPageRequest(t, page, "GET", "/v1/me/invoices/"+trial.id.String(), trial.token, nil)
 			require.Equal(t, 404, status, string(raw))
 		}
-		a.clock.Advance(first.PayURLExpiresAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*first.PayURLExpiresAt)
 		status, _, raw := hostPageRequest(t, page, "GET", "/v1/me/invoices/"+first.ID.String(), secret, nil)
 		require.Equal(t, 410, status, string(raw))
 		require.Contains(t, string(raw), "pay_url_expired")
@@ -203,7 +203,7 @@ func TestHostedCheckout(t *testing.T) {
 		require.Equal(t, 404, status, string(raw))
 		status, raw = a.request(t, http.MethodPost, path+"/pay-url-failure", a.aliceToken, nil)
 		require.Equal(t, 204, status, string(raw))
-		a.clock.Advance(first.ExpiresAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(first.ExpiresAt)
 		status, _, raw = hostPageRequest(t, page, http.MethodGet, path, address.Fragment, nil)
 		require.Equal(t, 410, status, string(raw))
 	})
@@ -380,7 +380,7 @@ func TestHostedCheckout(t *testing.T) {
 		lapsed, lapsedSecret := checkoutPayURL(t, a, "lapsed", customerOf(a.alice), hostProduct(t, a.alpha, "lapsed"))
 		session, err := a.alpha.Checkouts().Get(t.Context(), lapsed)
 		require.NoError(t, err)
-		a.clock.Advance(session.ExpiresAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(session.ExpiresAt)
 		lapsedPath := "/v1/me/checkout-sessions/" + lapsed.String() + "/pay"
 		viaLink(lapsedPath, lapsedSecret)
 		viaSession(lapsedPath)

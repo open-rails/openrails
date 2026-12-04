@@ -1,0 +1,229 @@
+package incidents
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/merchant"
+)
+
+// Subjects of the merged types' incidents, each one problem of its type.
+const (
+	CrankerLowGas        = "low_gas"
+	WebhookReplayRefused = "replay"
+)
+
+// RaiseOn raises in for the merchant on ctx, through d.
+func RaiseOn(ctx context.Context, d *db.DB, in Incident, items ...Item) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	in.Merchant = mid.UUID()
+	_, err = Raise(ctx, d.Gen(ctx), in, items...)
+	return err
+}
+
+// ClearOn clears the items of the merchant on ctx's incident of a type and
+// subject, through d.
+func ClearOn(ctx context.Context, d *db.DB, typ, subject string, keys ...string) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = ClearSubject(ctx, d.Gen(ctx), mid.UUID(), typ, subject, keys...)
+	return err
+}
+
+// LedgerRepair is a provider event OpenRails could not book. Its incident
+// names the command that fixes its case, or says to escalate to engineering.
+type LedgerRepair struct {
+	Provider          string
+	Operation         string
+	TransactionID     string
+	CustomerID        string
+	IdempotencyKey    string
+	OriginalPaymentID *uuid.UUID
+	SubscriptionID    *uuid.UUID
+	Err               error
+	Metadata          map[string]any
+	// Action replaces the generic recommended action when set.
+	Action string
+}
+
+// RecordLedgerRepair raises the merchant's ledger.unbooked incident with the
+// event as its item: its IdempotencyKey, else the event itself (its
+// operation, transaction and the resources it names). A repeat sees it again.
+func RecordLedgerRepair(ctx context.Context, database *db.DB, now time.Time, repair LedgerRepair) error {
+	if database == nil {
+		return fmt.Errorf("ledger repair: database is required")
+	}
+	provider := strings.TrimSpace(repair.Provider)
+	operation := strings.TrimSpace(repair.Operation)
+	transaction := strings.TrimSpace(repair.TransactionID)
+	evidence := map[string]any{"provider": provider, "operation": operation, "fired_at": now.UTC().Format(time.RFC3339)}
+	if transaction != "" {
+		evidence["transaction_id"] = transaction
+	}
+	if customer := strings.TrimSpace(repair.CustomerID); customer != "" {
+		id, err := billing.ParseCustomerID(customer)
+		if err != nil {
+			return fmt.Errorf("ledger repair: customer: %w", err)
+		}
+		evidence["customer_id"] = id.String()
+	}
+	if repair.OriginalPaymentID != nil {
+		evidence["original_payment_id"] = billing.PaymentID(*repair.OriginalPaymentID).String()
+	}
+	if repair.SubscriptionID != nil {
+		evidence["subscription_id"] = billing.SubscriptionID(*repair.SubscriptionID).String()
+	}
+	if repair.Err != nil {
+		evidence["error"] = repair.Err.Error()
+	}
+	metadata := map[string]any{}
+	for key, value := range repair.Metadata {
+		if strings.TrimSpace(key) != "" {
+			metadata[key] = value
+		}
+	}
+	if len(metadata) > 0 {
+		evidence["metadata"] = metadata
+	}
+	subject := strings.TrimSpace(repair.IdempotencyKey)
+	if subject == "" {
+		// The same unbookable event is the same item; a transaction alone
+		// does not tell two refunds of it apart.
+		subject = strings.Join([]string{provider, operation, transaction}, ":") + ":" +
+			repairDigest(provider, operation, transaction, evidence["customer_id"], evidence["original_payment_id"], evidence["subscription_id"], evidence["error"], metadata)
+	}
+	action := strings.TrimSpace(provider + " " + operation)
+	if transaction != "" {
+		action += " (transaction " + transaction + ")"
+	}
+	action += " was not booked to the ledger"
+	if repair.Err != nil {
+		action += ": " + repair.Err.Error()
+	}
+	action += ". No OpenRails command books it; escalate it to engineering."
+	if repair.Action != "" {
+		action = repair.Action
+	}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+	if err := RaiseOn(ctx, database, Incident{Type: LedgerUnbooked, Action: action, Evidence: raw}, Item{Key: subject, Body: raw}); err != nil {
+		return fmt.Errorf("ledger repair: %w", err)
+	}
+	return nil
+}
+
+// repairDigest names an unbookable event by its operation and the resources
+// it is about, so distinct events never share an item.
+func repairDigest(parts ...any) string {
+	raw, _ := json.Marshal(parts)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:12])
+}
+
+// CrankerGas is one Solana cranker wallet's SOL balance on a merchant's PSP.
+type CrankerGas struct {
+	PSPID     uuid.UUID
+	Wallet    string
+	Network   string
+	Lamports  uint64
+	Threshold uint64
+}
+
+func (g CrankerGas) key() string { return g.PSPID.String() + ":" + g.Wallet }
+
+// RecordCrankerGas raises the wallet as an item of the solana.cranker
+// incident "low_gas" while it is below its threshold, and clears it when it
+// is not.
+func RecordCrankerGas(ctx context.Context, database *db.DB, now time.Time, gas CrankerGas) error {
+	if database == nil {
+		return fmt.Errorf("cranker gas: database is required")
+	}
+	if gas.Lamports >= gas.Threshold {
+		return ClearOn(ctx, database, SolanaCranker, CrankerLowGas, gas.key())
+	}
+	raw, err := json.Marshal(map[string]any{"psp_id": gas.PSPID.String(), "wallet": gas.Wallet, "network": gas.Network,
+		"lamports": gas.Lamports, "threshold_lamports": gas.Threshold, "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: SolanaCranker, Subject: CrankerLowGas, Evidence: raw,
+		Action: fmt.Sprintf("Solana cranker %s on %s has %d lamports, below %d: top it up with SOL or its pulls fail. It resolves itself once a pull pass finds it funded.",
+			gas.Wallet, gas.Network, gas.Lamports, gas.Threshold)}, Item{Key: gas.key(), Body: raw})
+	if err != nil {
+		return fmt.Errorf("cranker gas: %w", err)
+	}
+	return nil
+}
+
+// MessageRateLimit is a customer message held back by the hourly cap.
+type MessageRateLimit struct {
+	CustomerID uuid.UUID
+	FactID     uuid.UUID
+	EventType  string
+	Cap        int
+	Window     time.Duration
+	MaxWait    time.Duration
+}
+
+// RecordMessageRateLimit raises the customer as an item of the merchant's
+// messages.rate_limited incident; a later message held back sees it again.
+func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time, limit MessageRateLimit) error {
+	if database == nil {
+		return fmt.Errorf("message rate limit: database is required")
+	}
+	customer := billing.CustomerID(limit.CustomerID).String()
+	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": "ntf_" + limit.FactID.String(), "event_type": limit.EventType,
+		"cap": limit.Cap, "window_seconds": int64(limit.Window / time.Second), "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: MessagesRateLimited, Evidence: raw,
+		Action: fmt.Sprintf("Customer %s reached %d messages in %s, so a %s message waits for the next window, for up to %.0f hours, then is dropped. Find what records so many billing facts for them.",
+			customer, limit.Cap, limit.Window, limit.EventType, limit.MaxWait.Hours())}, Item{Key: customer, Body: raw})
+	if err != nil {
+		return fmt.Errorf("message rate limit: %w", err)
+	}
+	return nil
+}
+
+// WebhookReplay is a signed provider delivery refused as a replay.
+type WebhookReplay struct {
+	Provider, EventID, EventType string
+	DatedAt                      time.Time
+}
+
+// RecordWebhookReplay raises the delivery as an item of the merchant's
+// psp.webhooks incident "replay"; a repeat sees it again.
+func RecordWebhookReplay(ctx context.Context, database *db.DB, now time.Time, r WebhookReplay) error {
+	if database == nil {
+		return fmt.Errorf("webhook replay: database is required")
+	}
+	raw, err := json.Marshal(map[string]any{"provider": r.Provider, "event_id": r.EventID, "event_type": r.EventType,
+		"dated_at": r.DatedAt.UTC().Format(time.RFC3339), "refused_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: PSPWebhooks, Subject: WebhookReplayRefused, Evidence: raw,
+		Action: fmt.Sprintf("A signed %s delivery of event %s (%s) dated %s came after its replay record would be kept, and was refused unapplied. If it was replayed, its signing secret has leaked: rotate it. If it was a genuine late notice, a provider refresh reads what it announced.",
+			r.Provider, r.EventID, r.EventType, r.DatedAt.UTC().Format(time.RFC3339))}, Item{Key: r.Provider + ":" + r.EventID, Body: raw})
+	if err != nil {
+		return fmt.Errorf("webhook replay: %w", err)
+	}
+	return nil
+}

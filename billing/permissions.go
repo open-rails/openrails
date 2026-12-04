@@ -55,8 +55,9 @@ const (
 	MerchantMetricsRead Permission = "merchant:metrics:read"
 	RootMetricsRead     Permission = "root:metrics:read"
 	// Pending actions: the forecast of what OpenRails would do with the
-	// merchant's controls open, and the provider operations waiting for
-	// them, read, then approved or denied.
+	// merchant's controls open, read; and the provider operations a hold
+	// holds or OpenRails cannot settle, released or canceled (an incident's
+	// release_held, discard_held and cancel_operation).
 	MerchantPendingActionsRead   Permission = "merchant:pending-actions:read"
 	RootPendingActionsRead       Permission = "root:pending-actions:read"
 	MerchantPendingActionsManage Permission = "merchant:pending-actions:manage"

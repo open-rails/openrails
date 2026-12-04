@@ -61,6 +61,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- fail (printf "config.%s is set by the chart: use ports.http and metrics.port" .) }}
 {{- end }}
 {{- end }}
+{{- if gt (int .Values.replicaCount) 1 }}
+{{- $redis := or (hasKey $cfg "redis") (hasKey (default dict .Values.secrets.env) "REDIS_URL") }}
+{{- range .Values.env }}
+{{- if eq .name "REDIS_URL" }}{{ $redis = true }}{{ end }}
+{{- end }}
+{{- if not $redis }}
+{{- fail "more than one replica needs Redis: set config.redis (redis: {} is enough when REDIS_URL comes from secrets.files)" }}
+{{- end }}
+{{- end }}
 {{- $_ := set $cfg "host" "0.0.0.0" }}
 {{- $_ := set $cfg "port" (int .Values.ports.http) }}
 {{- if .Values.metrics.enabled }}

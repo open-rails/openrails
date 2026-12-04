@@ -115,8 +115,8 @@ export const billingAdminMessages = {
     "A price going down needs no notice, so today is fine.",
   "A product is the thing a customer gets. You set what it costs afterwards, by adding a price to it.":
     "A product is the thing a customer gets. You set what it costs afterwards, by adding a price to it.",
-  "A read could not settle it: an import.subscription.unreadable finding says why.":
-    "A read could not settle it: an import.subscription.unreadable finding says why.",
+  "A read could not settle it: an import.review incident says why.":
+    "A read could not settle it: an import.review incident says why.",
   "A read of its provider settled it.": "A read of its provider settled it.",
   "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.":
     "A reprice_scheduled notice is queued for every affected subscriber as soon as you confirm.",
@@ -143,11 +143,9 @@ export const billingAdminMessages = {
   "Add tax detail": "Add tax detail",
   "Add tier": "Add tier",
   Aggregation: "Aggregation",
-  "Alert email": "Alert email",
   All: "All",
   "All PSPs": "All PSPs",
   "All kinds": "All kinds",
-  "All open proposals": "All open proposals",
   "All origins": "All origins",
   "All owners": "All owners",
   "All rails": "All rails",
@@ -161,12 +159,9 @@ export const billingAdminMessages = {
   Applied: "Applied",
   Apply: "Apply",
   "Apply again": "Apply again",
-  "Apply catalog": "Apply catalog",
-  "Apply catalog changes": "Apply catalog changes",
   "Apply filters": "Apply filters",
   "Apply import": "Apply import",
   "Apply queued": "Apply queued",
-  "Apply reviewed batch": "Apply reviewed batch",
   "Approvals and dismissals need a signed-in person: an API key or service token cannot decide them.":
     "Approvals and dismissals need a signed-in person: an API key or service token cannot decide them.",
   Approve: "Approve",
@@ -180,7 +175,6 @@ export const billingAdminMessages = {
   Back: "Back",
   "Back to metering": "Back to metering",
   Balance: "Balance",
-  "Batch receipt": "Batch receipt",
   Billing: "Billing",
   "Below ": "Below ",
   "Billing contacts": "Billing contacts",
@@ -195,13 +189,15 @@ export const billingAdminMessages = {
   Card: "Card",
   "Card verifications": "Card verifications",
   Catalog: "Catalog",
-  "Catalog document": "Catalog document",
   "Catalog updates are disabled. Meter definitions and rates are visible here; changes require the host operator.":
     "Catalog updates are disabled. Meter definitions and rates are visible here; changes require the host operator.",
   "Catalog updates are disabled. The console is read-only.":
     "Catalog updates are disabled. The console is read-only.",
   "Catalog updates are unavailable. You can still browse products and prices.":
     "Catalog updates are unavailable. You can still browse products and prices.",
+  "The catalog comes from a file": "The catalog comes from a file",
+  "This catalog comes from a file: change the file and apply it. You can still browse products and prices.":
+    "This catalog comes from a file: change the file and apply it. You can still browse products and prices.",
   "Category / reason": "Category / reason",
   Change: "Change",
   "Choose a price": "Choose a price",
@@ -212,15 +208,8 @@ export const billingAdminMessages = {
   "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.":
     "Customers who gained recurring revenue (new or back) and who lost all of it each day in the accounting timezone, newest first.",
   "Daily subscribers": "Daily subscribers",
-  "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.":
-    "Differences a read of a PSP found in what OpenRails holds. Nothing changes until a person approves it.",
   Dismiss: "Dismiss",
   "Dismiss ": "Dismiss ",
-  "Dismiss provider price": "Dismiss provider price",
-  "Dismissed proposals close without changing anything.":
-    "Dismissed proposals close without changing anything.",
-  "Each approved change applies on its own, if what it was based on has not moved.":
-    "Each approved change applies on its own, if what it was based on has not moved.",
   "Each import pulls one PSP read-only and stages what it read. Link and map what it staged, then apply it.":
     "Each import pulls one PSP read-only and stages what it read. Link and map what it staged, then apply it.",
   Effects: "Effects",
@@ -229,7 +218,7 @@ export const billingAdminMessages = {
   Failed: "Failed",
   "Failed new-card purchases": "Failed new-card purchases",
   "Find a customer with billing": "Find a customer with billing",
-  Findings: "Findings",
+  Incidents: "Incidents",
   "First-try rebill approval by week": "First-try rebill approval by week",
   "From import ": "From import ",
   "Full history": "Full history",
@@ -279,7 +268,6 @@ export const billingAdminMessages = {
   "No PSP has been pulled yet.": "No PSP has been pulled yet.",
   "No PSP here has a catalog OpenRails reads.":
     "No PSP here has a catalog OpenRails reads.",
-  "No proposals are open.": "No proposals are open.",
   "No provider prices match.": "No provider prices match.",
   "No records in this state.": "No records in this state.",
   "No rule or link names its customer.": "No rule or link names its customer.",
@@ -288,19 +276,16 @@ export const billingAdminMessages = {
   "Not listed by the provider: read when mapped":
     "Not listed by the provider: read when mapped",
   "Notes (optional)": "Notes (optional)",
-  "Notes (required)": "Notes (required)",
   Object: "Object",
   "Offer as a tier-change target": "Offer as a tier-change target",
   "PSP imports": "PSP imports",
   Plan: "Plan",
   "Plans its subscriptions name": "Plans its subscriptions name",
   "Price cleared: re-linking": "Price cleared: re-linking",
-  "Price dismissed": "Price dismissed",
   "Price key": "Price key",
   "Price mapped": "Price mapped",
   "Price saved: re-linking": "Price saved: re-linking",
   Progress: "Progress",
-  Proposals: "Proposals",
   "Provider price": "Provider price",
   "Provider prices": "Provider prices",
   "Provider ref": "Provider ref",
@@ -394,12 +379,10 @@ export const billingAdminMessages = {
     "Define the event fields OpenRails will aggregate. Your host still reports each event through the usage API.",
   "Define usage streams and the default rates charged when usage is recorded. Applications report the events separately.":
     "Define usage streams and the default rates charged when usage is recorded. Applications report the events separately.",
-  "Delete webhook": "Delete webhook",
   Description: "Description",
   "Description (optional)": "Description (optional)",
   Dimension: "Dimension",
   Dimensions: "Dimensions",
-  Discord: "Discord",
   "Display name": "Display name",
   "Displays the mobile sidebar.": "Displays the mobile sidebar.",
   Divisor: "Divisor",
@@ -416,14 +399,11 @@ export const billingAdminMessages = {
     "Dunning recovery by retry (share of failed cycles)",
   "Dunning recovery rate": "Dunning recovery rate",
   Edit: "Edit",
-  "Edit batch": "Edit batch",
   "Edit definition": "Edit definition",
   "Edit widget": "Edit widget",
   Effective: "Effective",
   "Effective date": "Effective date",
   Email: "Email",
-  "Email delivery": "Email delivery",
-  Enabled: "Enabled",
   End: "End",
   "Enter 0 to turn credit off.": "Enter 0 to turn credit off.",
   Entitlements: "Entitlements",
@@ -448,10 +428,8 @@ export const billingAdminMessages = {
   "First payment": "First payment",
   "Fixed included units": "Fixed included units",
   "Flat amount": "Flat amount",
-  Format: "Format",
   "Free units": "Free units",
   "From email": "From email",
-  "Generic (your own receiver)": "Generic (your own receiver)",
   "Give this customer one of your products without a payment. They hold its keys while the grant lasts, including keys you add to the product later.":
     "Give this customer one of your products without a payment. They hold its keys while the grant lasts, including keys you add to the product later.",
   Graduated: "Graduated",
@@ -538,7 +516,6 @@ export const billingAdminMessages = {
   "Never expires": "Never expires",
   New: "New",
   "New amount (major units)": "New amount (major units)",
-  "New batch": "New batch",
   "New cards by AVS result": "New cards by AVS result",
   "New cards by CVV result": "New cards by CVV result",
   "New purchase on this rail is refused until another PSP is armed. Existing subscriptions, refunds and webhooks keep using this one.":
@@ -589,7 +566,6 @@ export const billingAdminMessages = {
   "No transactions in this currency.": "No transactions in this currency.",
   "No currency yet": "No currency yet",
   "No usage meters yet": "No usage meters yet",
-  "No webhooks configured.": "No webhooks configured.",
   "No widgets yet": "No widgets yet",
   "None required": "None required",
   Note: "Note",
@@ -604,12 +580,10 @@ export const billingAdminMessages = {
   "One-off sales": "One-off sales",
   "One-time payment.": "One-time payment.",
   Open: "Open",
-  "Open issues": "Open issues",
+  "Open incidents": "Open incidents",
   "Open matching list": "Open matching list",
   OpenRails: "OpenRails",
   "OpenRails-owned": "OpenRails-owned",
-  "Operational notifications will stop delivering to this webhook. This cannot be undone.":
-    "Operational notifications will stop delivering to this webhook. This cannot be undone.",
   Ops: "Ops",
   "Optional. Only events with one of the listed dimension values are rated.":
     "Optional. Only events with one of the listed dimension values are rated.",
@@ -630,8 +604,6 @@ export const billingAdminMessages = {
   Package: "Package",
   "Package price": "Package price",
   Paid: "Paid",
-  "Paste a JSON or YAML catalog batch; products, prices and meters are maps keyed by their key. Each product, price and meter applies whole, unless a field it names was set differently by an edit: it is skipped and listed, and the rest applies. A batch that applied whole is remembered; retries preserve later catalog edits. Omitted records stay unchanged unless prune is true, which archives the omitted ones only batches set.":
-    "Paste a JSON or YAML catalog batch; products, prices and meters are maps keyed by their key. Each product, price and meter applies whole, unless a field it names was set differently by an edit: it is skipped and listed, and the rest applies. A batch that applied whole is remembered; retries preserve later catalog edits. Omitted records stay unchanged unless prune is true, which archives the omitted ones only batches set.",
   Paying: "Paying",
   "Paying, no access": "Paying, no access",
   Payment: "Payment",
@@ -733,7 +705,6 @@ export const billingAdminMessages = {
   "Rebill collection rate": "Rebill collection rate",
   "Recent payments": "Recent payments",
   "Recently canceled": "Recently canceled",
-  Recommendation: "Recommendation",
   "Recommended: ": "Recommended: ",
   "Recovered by": "Recovered by",
   "Recurring billing": "Recurring billing",
@@ -758,12 +729,11 @@ export const billingAdminMessages = {
   Reports: "Reports",
   Reset: "Reset",
   Resolve: "Resolve",
-  "Resolve finding": "Resolve finding",
+  "Resolve incident": "Resolve incident",
   Result: "Result",
   Retry: "Retry",
   Reverses: "Reverses",
   Review: "Review",
-  "Review batch": "Review batch",
   "Review complete. Applying sends this exact document; this is not a database diff.":
     "Review complete. Applying sends this exact document; this is not a database diff.",
   Revision: "Revision",
@@ -780,9 +750,6 @@ export const billingAdminMessages = {
   Seats: "Seats",
   "Select dimension": "Select dimension",
   "Select product": "Select product",
-  "Send alerts to Discord, Slack, or your own endpoint.":
-    "Send alerts to Discord, Slack, or your own endpoint.",
-  "Send email alerts to this address.": "Send email alerts to this address.",
   "Set how much notice customers receive before a price increase.":
     "Set how much notice customers receive before a price increase.",
   "Set the price that charges every customer's usage as it is recorded. Money is entered in major currency units.":
@@ -793,7 +760,6 @@ export const billingAdminMessages = {
   Sidebar: "Sidebar",
   Since: "Since",
   "Skipped objects": "Skipped objects",
-  Slack: "Slack",
   Source: "Source",
   "Source meter": "Source meter",
   Spent: "Spent",
@@ -884,7 +850,6 @@ export const billingAdminMessages = {
   "View user account": "View user account",
   Volume: "Volume",
   Webhook: "Webhook",
-  "Webhook URL": "Webhook URL",
   Webhooks: "Webhooks",
   "What the customer asked for": "What the customer asked for",
   "Which provider would take the money if someone bought this right now, and why the others were passed over. This asks the same question a real purchase asks, without starting one.":
@@ -901,7 +866,6 @@ export const billingAdminMessages = {
   "access revocations": "access revocations",
   active: "active",
   "active-seats": "active-seats",
-  "alerts@example.com": "alerts@example.com",
   "api-tokens": "api-tokens",
   archived: "archived",
   operations: "operations",
@@ -915,12 +879,9 @@ export const billingAdminMessages = {
   customer: "customer",
   default: "default",
   deleted: "deleted",
-  disabled: "disabled",
   "draining (": "draining (",
-  "e.g. #billing-alerts": "e.g. #billing-alerts",
   "ends access": "ends access",
   "eu, us": "eu, us",
-  finding: "finding",
   "gpt-5": "gpt-5",
   held: "held",
   "https://example.com/account": "https://example.com/account",
@@ -928,8 +889,6 @@ export const billingAdminMessages = {
   "https://example.com/subscribe": "https://example.com/subscribe",
   "https://example.com/support": "https://example.com/support",
   inactive: "inactive",
-  "its finding is ignored; subscriptions on it keep waiting.":
-    "its finding is ignored; subscriptions on it keep waiting.",
   landed: "landed",
   linked: "linked",
   "metadata.model": "metadata.model",
@@ -1052,46 +1011,7 @@ export const billingAdminMessages = {
   "More customers match. Choose one, or search for more of the name or email.":
     "More customers match. Choose one, or search for more of the name or email.",
   "customers match. Choose one.": "customers match. Choose one.",
-  Holds: "Holds",
-  "All merchants together reached the deployment's limit of":
-    "All merchants together reached the deployment's limit of",
-  "A staff member reached the limit of": "A staff member reached the limit of",
-  "Staff reached the limit of": "Staff reached the limit of",
-  "refunds, revokes or cancels in an hour.":
-    "refunds, revokes or cancels in an hour.",
-  "refunds, revokes or cancels in a day.":
-    "refunds, revokes or cancels in a day.",
-  "They are paused at every merchant": "They are paused at every merchant",
-  "These are paused": "These are paused",
-  "Contact erasures reached the limit of":
-    "Contact erasures reached the limit of",
-  "in an hour.": "in an hour.",
-  "in a day.": "in a day.",
-  "The rest wait until someone clears the hold.":
-    "The rest wait until someone clears the hold.",
-  "until about": "until about",
-  ", or until someone clears the hold.": ", or until someone clears the hold.",
-  "until someone clears the hold.": "until someone clears the hold.",
-  "Held since": "Held since",
-  "Clear hold": "Clear hold",
-  "Clear this hold?": "Clear this hold?",
-  "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.":
-    "Refunds, revokes and cancels start working again for the people it held. Someone other than the person it stopped must clear it.",
-  "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers.":
-    "The waiting contact erasures run: each permanently deletes its customer's contact, message log and notification history. Clearing it needs permission to manage both the configuration and customers.",
   "Reason (required)": "Reason (required)",
-  "Hold cleared": "Hold cleared",
-  "Clearing…": "Clearing…",
-  "A different person must clear this hold.":
-    "A different person must clear this hold.",
-  "You don't have permission to clear holds.":
-    "You don't have permission to clear holds.",
-  "Clearing a contact-erasure hold also needs permission to manage customers.":
-    "Clearing a contact-erasure hold also needs permission to manage customers.",
-  "Billing couldn't check your permission to clear holds. Try again in a moment.":
-    "Billing couldn't check your permission to clear holds. Try again in a moment.",
-  "This hold was already cleared or no longer exists.":
-    "This hold was already cleared or no longer exists.",
   None: "None",
   "Payment methods are up to date": "Payment methods are up to date",
   "Refreshing…": "Refreshing…",
@@ -1225,12 +1145,7 @@ export const billingAdminMessages = {
   "Review provider writes": "Review provider writes",
   "Controls changed": "Controls changed",
   "Load the merchant's controls": "Load the merchant's controls",
-  "Pending actions": "Pending actions",
-  "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.":
-    "What OpenRails would do were this merchant's controls open, the changes a read of its providers proposes, and the provider operations waiting to run.",
   "Proposed changes": "Proposed changes",
-  "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.":
-    "What a read of the providers found. Nothing changes until a person approves it; unverified subscriptions keep their access.",
   "Controls now": "Controls now",
   Rebills: "Rebills",
   "Destructive actions": "Destructive actions",
@@ -1546,56 +1461,33 @@ export const billingAdminMessages = {
   "Use the default": "Use the default",
   "Credit limit back to the default": "Credit limit back to the default",
   "Credit limit updated": "Credit limit updated",
-  Issues: "Issues",
-  Informational: "Informational",
   "Show snoozed": "Show snoozed",
   "Hide snoozed": "Hide snoozed",
-  "Acknowledge selected": "Acknowledge selected",
-  "Snooze selected for a day": "Snooze selected for a day",
-  Issue: "Issue",
+  Incident: "Incident",
   Affected: "Affected",
   Opened: "Opened",
+  Repairing: "Repairing",
+  "Episode ": "Episode ",
   Acknowledged: "Acknowledged",
   "Snoozed until ": "Snoozed until ",
   Acknowledge: "Acknowledge",
-  "Affected records": "Affected records",
+  "Snooze a day": "Snooze a day",
+  "Snoozed for a day": "Snoozed for a day",
+  Wake: "Wake",
+  Woken: "Woken",
+  Snooze: "Snooze",
+  "Lifts when its cause clears": "Lifts when its cause clears",
+  "Map in catalog": "Map in catalog",
   "No open records.": "No open records.",
-  affected: "affected",
-  Notes: "Notes",
   "Mark resolved": "Mark resolved",
   Select: "Select",
-  "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and alerts again.":
-    "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew and alerts again.",
-  "Duplicate subscriptions": "Duplicate subscriptions",
-  "Cancel the duplicate and refund it?": "Cancel the duplicate and refund it?",
-  "Cancels ": "Cancels ",
-  " now, at its provider and in OpenRails, and refunds ":
-    " now, at its provider and in OpenRails, and refunds ",
-  " charges since the kept subscription began":
-    " charges since the kept subscription began",
-  "Access continues through the kept subscription.":
-    "Access continues through the kept subscription.",
-  "charges cannot be refunded here: already returned, or on a provider OpenRails does not refund.":
-    "charges cannot be refunded here: already returned, or on a provider OpenRails does not refund.",
-  "This merchant is read-only: the approval is recorded and the subscription is canceled in OpenRails, but its refunds and its cancel at the provider are held until writes are turned on.":
-    "This merchant is read-only: the approval is recorded and the subscription is canceled in OpenRails, but its refunds and its cancel at the provider are held until writes are turned on.",
-  "Destructive actions are off: the refunds run, and the cancel at the provider waits until they are armed. While a merchant is read-only, the refunds and the provider cancel are held.":
-    "Destructive actions are off: the refunds run, and the cancel at the provider waits until they are armed. While a merchant is read-only, the refunds and the provider cancel are held.",
-  "While a merchant is read-only, the refunds and the cancel at the provider are held until writes are turned on.":
-    "While a merchant is read-only, the refunds and the cancel at the provider are held until writes are turned on.",
-  "Cancel duplicate and refund": "Cancel duplicate and refund",
-  "Keep both": "Keep both",
+  "Incident resolved": "Incident resolved",
+  "Dismiss incident": "Dismiss incident",
+  "Dismiss record": "Dismiss record",
+  "Incident dismissed": "Incident dismissed",
   "Record dismissed": "Record dismissed",
-  "Same email": "Same email",
-  "Same customer": "Same customer",
-  "Dismiss: not a duplicate": "Dismiss: not a duplicate",
-  "Last charge": "Last charge",
   "Duplicate": "Duplicate",
-  "Kept": "Kept",
-  "To refund: ": "To refund: ",
   "charge": "charge",
-  "charges": "charges",
-  "not refundable here": "not refundable here",
   "Shared cards": "Shared cards",
   "Cards that two or more customers with a live subscription hold. Separate accounts are allowed; one may also be a person paying twice without knowing it.":
     "Cards that two or more customers with a live subscription hold. Separate accounts are allowed; one may also be a person paying twice without knowing it.",
@@ -1618,4 +1510,71 @@ export const billingAdminMessages = {
   "Deferred revenue": "Deferred revenue",
   "Unspent credit": "Unspent credit",
   "Credits sold": "Credits sold",
+  "All severities": "All severities",
+  "Any type, or a prefix like pull.*": "Any type, or a prefix like pull.*",
+  "Refund the charge": "Refund the charge",
+  "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.":
+    "Re-reads the charge at its PSP, then refunds it. Nothing is sent if it was refunded, voided or charged back there.",
+  "Cancel and refund": "Cancel and refund",
+  "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.":
+    "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.",
+  "Stop the provider's schedule": "Stop the provider's schedule",
+  "Re-reads the schedule at its provider, then stops it.":
+    "Re-reads the schedule at its provider, then stops it.",
+  "Revoke access": "Revoke access",
+  "Ends the access this record names.": "Ends the access this record names.",
+  "Grant access": "Grant access",
+  "Grants the product this record names, free.":
+    "Grants the product this record names, free.",
+  "Cancel the operation": "Cancel the operation",
+  "Cancels the provider operations this record names that never reached their provider.":
+    "Cancels the provider operations this record names that never reached their provider.",
+  "Release what it holds": "Release what it holds",
+  "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.":
+    "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.",
+  "Deliver": "Deliver",
+  "Delivers the parked usage.": "Delivers the parked usage.",
+  "Discard": "Discard",
+  "Discards the parked usage.": "Discards the parked usage.",
+  "Scope": "Scope",
+  "This merchant": "This merchant",
+  "Deployment": "Deployment",
+  "Needs a person": "Needs a person",
+  "No incidents match these filters.": "No incidents match these filters.",
+  "Incident not found": "Incident not found",
+  "← Incidents": "← Incidents",
+  "Ends by itself": "Ends by itself",
+  "Holds": "Holds",
+  "Not kept past its cap": "Not kept past its cap",
+  "Snoozed until": "Snoozed until",
+  "What OpenRails saw": "What OpenRails saw",
+  "Open records": "Open records",
+  "First seen ": "First seen ",
+  " · last seen ": " · last seen ",
+  "Dismissed by ": "Dismissed by ",
+  " approved by ": " approved by ",
+  ": it clears once its operations have run.":
+    ": it clears once its operations have run.",
+  "Cleared ": "Cleared ",
+  "It clears and is never raised again.":
+    "It clears and is never raised again.",
+  "It is told no more, and resolves when its records clear.":
+    "It is told no more, and resolves when its records clear.",
+  "Resolving it releases what it holds.":
+    "Resolving it releases what it holds.",
+  "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew.":
+    "Mark it resolved once you have handled its cause. If OpenRails sees it again, it opens anew.",
+  "It holds ": "It holds ",
+  " operation.": " operation.",
+  " operations.": " operations.",
+  "This merchant is read-only: its provider writes wait until writes are turned on.":
+    "This merchant is read-only: its provider writes wait until writes are turned on.",
+  "What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits.":
+    "What OpenRails would do were this merchant's controls open, and the provider operations waiting for them. A hold's incident releases what waits.",
+  "What would happen": "What would happen",
+  "Not acknowledged": "Not acknowledged",
+  ": its work did not complete. Approve it again, or dismiss it.":
+    ": its work did not complete. Approve it again, or dismiss it.",
+  ": its work did not complete. Dismiss it once you have handled it.":
+    ": its work did not complete. Dismiss it once you have handled it.",
 } as const

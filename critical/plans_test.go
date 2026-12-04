@@ -80,7 +80,7 @@ func sumOf(t *testing.T, rows []map[string]any, measure string) int64 {
 // reading the same.
 func netExpansion(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-45 * day) })
+	a, p := newPaymentWorld(t)
 	t0 := a.clock.Now()
 	plans := func() []string {
 		t.Helper()
@@ -113,7 +113,7 @@ func netExpansion(t *testing.T) {
 	carol := buyAs(t, a, p, carolToken, pro, 25_000_000, "plans-carol")
 	dave := buyAs(t, a, p, daveToken, basic, 10_000_000, "plans-dave")
 	buyAs(t, a, p, fayToken, pro, 25_000_000, "plans-fay")
-	at := func(n time.Duration) { a.clock.Advance(t0.Add(n).Sub(a.clock.Now())) }
+	at := func(n time.Duration) { a.clock.advanceTo(t0.Add(n)) }
 
 	at(day)
 	_, err = a.alpha.Subscriptions().Cancel(t.Context(), dave.ID, billing.CancelSubscriptionParams{Reason: "Merchant ends Dave's plan", RevokeAccess: true})
@@ -155,11 +155,11 @@ func netExpansion(t *testing.T) {
 
 	due := *bob.CurrentPeriodEndsAt
 	require.True(t, due.Equal(*carol.CurrentPeriodEndsAt))
-	a.clock.Advance(due.Sub(a.clock.Now()))
+	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	for _, sub := range []*billing.Subscription{bob, carol} {
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && *current.PriceID == basic && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond, "the renewal bills Basic")
@@ -276,7 +276,8 @@ func netExpansion(t *testing.T) {
 // has no such section (OR-J38-S41).
 func consolePlans(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-40 * day) })
+	// The console in Chromium reads "the last 30 days" on the wall clock.
+	a, p := newPaymentWorld(t, behindWall(40*day, "the console reads its range on the browser's wall clock"))
 	basic, pro := tierPlans(t, a, 8760)
 	alice := buyAs(t, a, p, a.aliceToken, basic, 120_000_000, "console-plans-alice")
 	a.clock.Advance(35 * day)

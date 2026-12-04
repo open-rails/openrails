@@ -11,8 +11,9 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Root `github.com/open-rails/openrails`: the embedded library. It imports AuthKit's
   standard-library-only `auth` and `userinfo` contract packages, versioned in the
   same AuthKit module. `tools/lint`'s `boundary` analyzer forbids AuthKit's
-  runtime implementation, and User Intelligence's beyond its `notify` contract, from the
+  runtime implementation, and every User Intelligence package, from the
   embedded package graph; hosts opt into those implementations themselves. There is no separate contract module or version.
+  No module requires User Intelligence except `critical/`, whose inbox scenarios host its real inbox.
 - `server/` is its own module, `github.com/open-rails/openrails/server`: package `server`,
   the binary `server/cmd/openrails`, everything AuthKit-backed under `server/internal/`
   (controlplane, operator, hostconfig, …) and `server/ci/paymentpage`, a payment-page
@@ -22,7 +23,8 @@ through `host-four`; these are placeholders, not customer or repository names.
 - `web/` is the browser code, in the root module: `web/billing-ui` (the npm library
   `@openrails/billing-ui`), and the payment page `web/pay` and admin console `web/console`,
   which each `go:embed` their own `dist/` (only `dist/.gitkeep` is committed).
-- `examples/`, `adapters/authkit` and `tools/` (the repository's tooling: `lint`, `contracts`,
+- `examples/`, `adapters/authkit`, `critical/` (the end-to-end suite, test files only, so its
+  dependencies stay out of the library's) and `tools/` (the repository's tooling: `lint`, `contracts`,
   `web`, `release`, `load`) are modules too. Check each on its own (`GOWORK=off`;
   `task check:build` builds them all).
 - `Taskfile.yaml` is the entry point: `task dev`, `build`, `test`, `lint`, `generate`, `release`; CI runs
@@ -85,7 +87,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   groups (`Routes.RouteGroups`: `Admin`, `Catalog`, `MerchantConfig`, `Metrics`) are off
   unless the host turns them on; `Programmatic` (`/v1/app`) admits applications.
   Customer support uses `/v1/admin`, Metrics uses `/v1/metrics`, Catalog uses `/v1/catalog`,
-  MerchantConfig uses `/v1/merchant`, including findings, proposals and PSP imports.
+  MerchantConfig uses `/v1/merchant`, including incidents (and their actions) and PSP imports.
   No public route reads the catalog: a host's server reads it with the Go client and puts products in its
   own pages (`billing.BuyerPrices`). Customer-support permissions
   are `merchant:customer:read` and `merchant:customer:manage` (or their `root:` twins); catalog, config
@@ -108,7 +110,7 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Wire: lists are `{data, next_cursor}` (cursor only); DELETE answers 204; nulls are
   present; times are RFC 3339 UTC; unknown request fields are refused; error codes
   come from the registry (`billing.ErrorCodes()`); IDs are prefixed (`psp_`, `in_`, …).
-- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the copy on the customer row that imports and verified sign-in claims keep) and sends customers their billing messages (`internal/modules/messages`): one structured `helpers/message.Message` per fact (category `openrails.<event>`, keyed fields documented in `docs/architecture/customer-messages.md`) through `Deps.Email`, a `helpers/message.Sender` the host wires (a direct SMTP/Twilio sender or User Intelligence's outbox). OpenRails renders no HTML and keeps no delivery record; the merchant's `messages` document turns each event type on or off. In-app notices are facts in the merchant's event log, delivered after commit by the `openrails.customer_notice` job with the fact's sequence to the merchant's channel: `Deps.Notifications` (`openrails.Notifications` over a `user-intelligence/notify.Publisher`) or a standalone merchant's signed `notifications` destination; publications wait while the merchant is read-only. OpenRails keeps no inbox, and AuthKit has none. A merchant's `event_notices` destination is told its event log moved (`openrails.event_notice`: a signed Standard Webhooks POST naming the log's position, no event data, a burst told once), held while the merchant is read-only; the host then reads on from its cursor. Removing customer email is the owner's call, never a side effect of other work.
+- Customer messages: OpenRails holds each customer's contact (read live from the host's directory, or the copy on the customer row that imports and verified sign-in claims keep) and sends customers their billing messages (`internal/modules/messages`): one structured `helpers/message.Message` per fact (category `openrails.<event>`, keyed fields documented in `docs/architecture/customer-messages.md`) through `Deps.Email`, a `helpers/message.Sender` the host wires (a direct SMTP/Twilio sender or User Intelligence's outbox). OpenRails renders no HTML and keeps no delivery record; the merchant's `messages` document turns each event type on or off. In-app notices are facts in the merchant's event log, delivered after commit by the `openrails.customer_notice` job with the fact's sequence to the merchant's channel: `Deps.Notifications` (`openrails.Notifications` over a `helpers/notify.Publisher`, which User Intelligence's inbox implements) or a standalone merchant's signed `notifications` destination; publications wait while the merchant is read-only. OpenRails keeps no inbox, and AuthKit has none. A merchant's `event_notices` destination is told its event log moved (`openrails.event_notice`: a signed Standard Webhooks POST naming the log's position, no event data, a burst told once), held while the merchant is read-only; the host then reads on from its cursor. Removing customer email is the owner's call, never a side effect of other work.
 - Vocabulary: customer (not payer or user); subject (the native account acted as), invoker (the party actually acting, may be foreign), credential (how it was proven); `canceled`.
 
 ## Money
@@ -129,7 +131,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   `billing.Rail` enum). A **PSP** (payment service provider) is a merchant's concrete
   ACCOUNT on a rail (e.g. "mobius", "paykings" on nmi): credentials + `account_id` + key
   (`psps.key`). A PSP is NOT the acquiring bank. Solana is the self-custody wallet slot.
-- PSP routes are `/v1/merchant/psps` (`ListPSPs`, `CreatePSP`, `UpdatePSP`, which also archives);
+- PSP routes are `/v1/merchant/psps` (`ListPSPs`, `CreatePSP`, `UpdatePSP`, which also archives), run in process by `server.Server`'s methods of the same names for a hosted product;
   rails are read in `GET /v1/config` (`rails`). Provider callbacks land on
   `/v1/webhooks/{rail}/{account_id}`.
 - A table that stores both `rail` and `psp_id` keeps them in agreement by a composite
@@ -161,7 +163,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   or, with `vault.kv_mount`, Vault: one document per object
   (`<scope_prefix>/merchants/<merchant-id>/psps/<key>`); never Postgres.
 - Loaded configuration (the server file, the manifest, merchant documents) warns about and
-  ignores unknown or retired keys, with a finding naming them; a near-miss of a real key is
+  ignores unknown or retired keys, with an incident naming them; a near-miss of a real key is
   refused ("did you mean"), the document keeping its previous revision. Operator actions
   (catalog apply, the CLI configuration update) and HTTP bodies refuse unknown fields.
 - Every saved card has one custodian; a PSP's own vault is a custodian bound to that PSP.
@@ -179,13 +181,19 @@ through `host-four`; these are placeholders, not customer or repository names.
     Where an authoritative source exists, derive from it and delete the knob.
 
 ## Catalog
+- One writer per merchant catalog, its `catalog_source` control: `file` (the default:
+  documents apply, the catalog routes refuse writes with `catalog_managed_by_file`) or
+  `dashboard` (the routes edit it, each with its `expected_revision`; documents are
+  refused with `catalog_managed_by_dashboard`). Switching is an operator action and
+  keeps the catalog as it is.
 - One document model, `catalog.Application` (`catalog.ParseApplicationYAML`). Applying
-  one is an operator action: `Client.ApplyCatalog` (a host's own command),
+  one is an operator action: `Catalog().Apply` (a host's own command),
   `POST /v1/catalog/apply` or `openrails catalog apply FILE`. Startup never applies or
-  mutates a catalog; don't add a boot-time apply. Changing a declared object
-  requires its current `expected_revision`. The receipt reports stale changes
-  and equal declarations are no-ops. Entitlement replacements guard the whole
-  selection with `expected_catalog_revision`.
+  mutates a catalog; don't add a boot-time apply. A document is the whole catalog:
+  each declared object is made to match it whole, undeclared products and price keys
+  are archived, and applying it again changes nothing. Objects apply independently,
+  each in a savepoint; one that fails is in the receipt's `Failed` and the call
+  answers `catalog_apply_failed` carrying the receipt.
 - `prices` are OpenRails-owned terms; new card subscriptions always use its billing
   cycle. `provider_prices` mirror existing NMI/Stripe objects and declare CCBill
   FlexForms, read-only. NMI and Stripe catalog objects are never created or edited.
@@ -217,6 +225,10 @@ through `host-four`; these are placeholders, not customer or repository names.
 - Instants end in `_at`. A surrogate id defaults to `uuidv7()`; `created_at`, `updated_at`
   and a table's own creation instant to `now()`. No other column defaults to a value every
   writer supplies.
+- One clock per comparison. A `now()` default is audit metadata: a business comparison takes
+  the engine clock (`timeutil.FirstClock`), so every instant it compares is written from the
+  writer's clock and passed in, never SQL's `now()`. Leases, claims, River and rate windows
+  stay on the database's clock, compared in SQL with `now()`.
 - Absent text is NULL, and a CHECK refuses `''`; `''` is stored only as part of a key (`payment_attempts.step`). No `varchar`.
 - Text + CHECK, never Postgres enums. SQL lives in sqlc queries, and `sqlc vet` prepares
   every one against PostgreSQL.
@@ -232,7 +244,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   tries are its `payment_attempts` (`renewal_due_at`); a host charges its own metered price
   with a `running_charges` row.
 - A provider fact OpenRails cannot place (an unmapped price, an unlinked customer, an unknown
-  charge or subscription) is a record under its cause's finding; fixing the cause places it.
+  charge or subscription) is an item of its cause's incident; fixing the cause places it.
   Nothing acts on an unplaced fact.
 - A `payments` row is money that moved: a charge is written in the transaction that learns it
   settled, never before its provider call, and has no status; a reversal's status is `pending`,
@@ -257,6 +269,11 @@ through `host-four`; these are placeholders, not customer or repository names.
   module. Handlers may call `gen` for orchestration-free reads. Never add a wrapper just
   to "complete" a layer.
 
+## Incidents
+- Every problem OpenRails sees is an `incidents` row (merchant, or deployment when `merchant_id` is NULL) with its `incident_items`; `internal/incidents` registers every type with its severity, who resolves it and its fix. Raise with `incidents.Raise`, clear items with `incidents.Clear*`; no other writer touches the tables.
+- Operators hear of incidents only as notices through `notify.Publisher` (`incidents.Inbox`); OpenRails sends no alert email or webhook. Add a type only when someone acts on it, and merge types that differ only in label.
+- A person acts on an incident only through its type's actions (`POST /v1/merchant/incidents/{id}/actions/{action}`, `incidents.Spec` names each one's permission pair): each re-checks its facts at the provider first (`incident_facts_moved`), runs its provider work through `provider_intents`, and records who approved it on the item, which clears when that work completes. A correction that adopts what a provider states is applied where it is found and raises no incident; there are no proposals.
+
 ## Engineering rules
 - Background work scales with activity, not records: watermarks, indexed due work and
   push. No routine sweep over every row.
@@ -264,7 +281,7 @@ through `host-four`; these are placeholders, not customer or repository names.
   a subscription it cannot confirm is `unverified`, and `unverified` keeps access.
 - Libraries never read the environment; only binaries and config loaders do. Environment
   variables are configuration and secrets, never logic gates.
-- Every process on one billing database is one replica set, embedded in any host or standalone: it shares that database, its Redis, its event store and each merchant's declared configuration, checked through `billing.replicas` (a disagreement holds the merchant's writes; differing versions only raise a finding). OpenRails owns its River queue, `<billing schema>_river`; hosts keep their own jobs in their own River and never register OpenRails'.
+- Every process on one billing database is one replica set, embedded in any host or standalone: it shares that database, its Redis, its event store and each merchant's declared configuration, checked through `billing.replicas` (a disagreement holds the merchant's writes; differing versions only raise an incident). OpenRails owns its River queue, `<billing schema>_river`; hosts keep their own jobs in their own River and never register OpenRails'.
 - Every lease, claim and expiry compares against the database's `now()`, never a process clock.
 
 ## Trackers (issues)
@@ -291,9 +308,11 @@ through `host-four`; these are placeholders, not customer or repository names.
 - A full run's `Critical coverage` job uploads the shard balance it measured; `go -C tools run ./critical durations -run RUN` writes it to `critical/durations.json` to commit. A test missing from it weighs its scenarios at the measured seconds per scenario.
 - A behaviour change gets a scenario that fails first, and sweeps `critical/` for the codes,
   constants and statuses it changed. Green-in-my-package is not green.
+- A world's clock starts at the wall and only moves forward (`advanceTo`, `nextMonthStart`, `nextLocalMidnight`, `nextZoneShift`); a scenario about the past passes past times through the API that takes them. `behindWall(by, reason)` is the one escape, for a store that judges on its own clock. Its fakes read the world's clock.
+- Compare meanings: `same` (instants inside values compare as instants), `sameInstant`, `sameMoney`; the `testequal` analyzer refuses testify's `Equal`/`NotEqual`/`Exactly` on a value holding a `time.Time` or on two types, and `go -C tools run ./lint -fix -testequal` rewrites them. Wait with `eventually`, `holds` and `await`, which check on the test's own goroutine: testify's `Eventually` and `Never` return while a check may still run past the test, and the `eventually` analyzer refuses them in `critical/`.
 - A test that needs PostgreSQL, Redis, Vault or a fixture process is tagged `integration`, like
   `critical/`; every other test needs nothing outside its process. Every PR with a Go change runs
   `task check:vet` (`go -C tools run ./lint`: go vet and OpenRails' analyzers, each module,
   every build tag) and `task check:unit` (each module's untagged tests).
 - CI also runs the shared injected-code scan, `open-rails/helpers`' `injection-scan.yml` pinned by commit; it has no local copy.
-- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.
+- Static checks: `task check:guards`, `go -C tools run ./lint`, `sqlc vet` and `go -C tools run ./contracts`. A lint rule that takes exceptions (`clock`, `connection`, `pull`, `session`, `testequal`) takes them inline, `//openrails:<rule> <reason>` at the end of the line. `go -C tools run ./contracts lint` (in guards) checks the Go API's conventions; it has no baseline left, so any new finding fails. `contracts docs` checks the documentation, `contracts released` that released migrations are unchanged, `contracts sqlc-db` makes the database `sqlc vet` prepares against and `contracts proof -ref REV` proves a migration squash. `go -C server test ./internal/hostconfig -run TestExamples -update` rewrites `.env.example` and `merchant.example.yaml`.

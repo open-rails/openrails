@@ -5,30 +5,32 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantbootstrap"
-	riverjobs "github.com/open-rails/openrails/internal/river"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +39,7 @@ import (
 type world struct {
 	pool   *pgxpool.Pool
 	schema string
-	clock  *clockwork.FakeClock
+	clock  *businessClock
 	engine *openrails.Engine
 	alpha  *openrails.Client
 	beta   *openrails.Client
@@ -91,10 +93,15 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	pc, err := pgxpool.ParseConfig(dsn)
 	require.NoError(t, err)
 	pc.MaxConns = 16
+	// Instants a scenario reads back compare in UTC, as the engine's do.
+	pc.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(&pgtype.Type{Name: "timestamptz", OID: pgtype.TimestamptzOID, Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC}})
+		return nil
+	}
 	pool, err := pgxpool.NewWithConfig(t.Context(), pc)
 	require.NoError(t, err)
 	require.NoError(t, pool.Ping(t.Context()))
-	w := &world{pool: pool, schema: criticalSchema(), clock: clockwork.NewFakeClockAt(time.Now().UTC()), posture: "readonly"}
+	w := &world{pool: pool, schema: criticalSchema(), clock: newBusinessClock(t), posture: "readonly"}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -128,22 +135,85 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	require.NoError(t, err)
 	if w.posture != "" {
 		// The fixture's merchants bill at once: rebills released, writes at
-		// the world's posture.
+		// the world's posture. Scenarios build their catalogs through the
+		// catalog routes, as the dashboard; one that applies a document makes
+		// its catalog come from a file.
 		for _, id := range declaredMerchants(w) {
 			setControl(t, w, "rebills_held", false, id)
+			setControl(t, w, "catalog_source", "dashboard", id)
 		}
 		setWritePosture(t, w, w.posture, declaredMerchants(w)...)
 	}
-	// A mailbox reading what was sent first sends the alerts due, as the
-	// sweep does after its digest window.
-	if mailbox, ok := w.deps.Email.(interface{ sweepWith(func()) }); ok {
-		database, err := producerDB(w.pool, w.schema)
-		require.NoError(t, err)
-		mailbox.sweepWith(func() {
-			_ = riverjobs.SweepFindingAlerts(context.Background(), database, time.Nanosecond, w.clock.Now())
-		})
+	for _, id := range declaredMerchants(w) {
+		worldsByMerchant.Store(id, w)
+		t.Cleanup(func() { worldsByMerchant.Delete(id) })
 	}
 	return w
+}
+
+// worldsByMerchant finds a fixture's world from one of its merchants.
+var worldsByMerchant sync.Map
+
+// declare makes what doc declares part of the merchant's catalog, as fixture
+// setup: the document applied is the catalog's own (GetCatalogDocument) with
+// doc's declarations in place of theirs, and the catalog comes from a file
+// for the apply only.
+func declare(t *testing.T, client *openrails.Client, doc *catalog.Application) (*billing.CatalogApplicationReceipt, error) {
+	t.Helper()
+	found, ok := worldsByMerchant.Load(client.MerchantID())
+	require.True(t, ok, "no world runs merchant %s", client.MerchantID())
+	w := found.(*world)
+	table := pgx.Identifier{w.schema, "merchants"}.Sanitize()
+	var source string
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT catalog_source FROM "+table+" WHERE id = $1", client.MerchantID().UUID()).Scan(&source))
+	setControl(t, w, "catalog_source", "file", client.MerchantID())
+	defer setControl(t, w, "catalog_source", source, client.MerchantID())
+	whole, err := invoke[*catalog.Application](t.Context(), client, "GetCatalogDocument")
+	require.NoError(t, err)
+	whole.EntitlementReplacements = doc.EntitlementReplacements
+	if doc.DefaultEntitlements.Set {
+		whole.DefaultEntitlements = doc.DefaultEntitlements
+	}
+	whole.TierEntitlements = overlaid(whole.TierEntitlements, doc.TierEntitlements)
+	whole.Products = overlaid(whole.Products, doc.Products)
+	whole.Meters = overlaid(whole.Meters, doc.Meters)
+	whole.Limits = overlaid(whole.Limits, doc.Limits)
+	return client.Catalog().Apply(t.Context(), whole)
+}
+
+func overlaid[T any](base, over map[string]T) map[string]T {
+	out := maps.Clone(base)
+	if out == nil {
+		out = map[string]T{}
+	}
+	maps.Copy(out, over)
+	return out
+}
+
+// catalogFromFile makes the declared merchants' catalogs come from a file, as
+// fixture setup: catalog documents apply, the catalog routes refuse writes.
+func catalogFromFile(t *testing.T, w *world) {
+	t.Helper()
+	for _, id := range declaredMerchants(w) {
+		setControl(t, w, "catalog_source", "file", id)
+	}
+}
+
+// catalogFromDashboard makes them the dashboard's again.
+func catalogFromDashboard(t *testing.T, w *world) {
+	t.Helper()
+	for _, id := range declaredMerchants(w) {
+		setControl(t, w, "catalog_source", "dashboard", id)
+	}
+}
+
+// catalogsFromDashboard makes every merchant of schema build its catalog by
+// route, as the fixture's own worlds do: for merchants a world did not
+// declare, an archive's target or another engine's schema.
+func catalogsFromDashboard(t *testing.T, pool *pgxpool.Pool, schema string) {
+	t.Helper()
+	_, err := pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{schema, "merchants"}.Sanitize()+" SET catalog_source = 'dashboard'")
+	require.NoError(t, err)
 }
 
 // declaredMerchants is the world's declared merchants. A declaration refused
@@ -172,30 +242,30 @@ func setWritePosture(t *testing.T, w *world, mode string, merchants ...billing.M
 	setControl(t, w, "writes", mode, merchants...)
 }
 
-// setControl stores one of the merchants' controls (writes, rebills_held or
-// destructive_armed) as fixture setup, outside the history an operator's
-// change records. What it lifts (writes above readonly, rebills released,
+// setControl stores one of the merchants' controls (writes, rebills_held,
+// destructive_armed or catalog_source) as fixture setup, outside the history
+// an operator's change records. What it lifts (writes above readonly, rebills released,
 // destructive actions armed) is released, as an operator's change releases
 // it.
 func setControl(t *testing.T, w *world, column string, value any, merchants ...billing.MerchantID) {
 	t.Helper()
-	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed"}, column)
+	require.Contains(t, []string{"writes", "rebills_held", "destructive_armed", "catalog_source"}, column)
 	table := pgx.Identifier{w.schema, "merchants"}.Sanitize()
 	for _, id := range merchants {
 		tag, err := w.pool.Exec(t.Context(), "UPDATE "+table+" SET "+column+" = $2 WHERE id = $1", id.UUID(), value)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected())
 	}
-	var lifted []blocks.Cause
+	var lifted []string
 	switch {
 	case column == "writes" && value == "limited":
-		lifted = []blocks.Cause{blocks.MerchantReadonly}
+		lifted = []string{incidents.ControlReadonly}
 	case column == "writes" && value == "full":
-		lifted = []blocks.Cause{blocks.MerchantReadonly, blocks.MerchantLimited}
+		lifted = []string{incidents.ControlReadonly, incidents.ControlLimited}
 	case column == "rebills_held" && value == false:
-		lifted = []blocks.Cause{blocks.MerchantRebills}
+		lifted = []string{incidents.ControlRebills}
 	case column == "destructive_armed" && value == true:
-		lifted = []blocks.Cause{blocks.MerchantDestructive}
+		lifted = []string{incidents.ControlDisarmed}
 	default:
 		return
 	}
@@ -203,9 +273,16 @@ func setControl(t *testing.T, w *world, column string, value any, merchants ...b
 	require.NoError(t, err)
 	for _, id := range merchants {
 		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), id), func(ctx context.Context, tx pgx.Tx) error {
-			for _, cause := range lifted {
-				if _, err := blocks.Release(ctx, database.NewWithPgxTx(tx).Gen(ctx), id.UUID(), cause, w.clock.Now()); err != nil {
+			q := database.NewWithPgxTx(tx).Gen(ctx)
+			for _, control := range lifted {
+				if _, err := incidents.Resolve(ctx, q, id.UUID(), incidents.HoldControls, nil, control); err != nil {
 					return err
+				}
+				// Notices wait on readonly writes with no incident of their own.
+				if control == incidents.ControlReadonly {
+					if err := controls.WakeNotices(ctx, q, id.UUID()); err != nil {
+						return err
+					}
 				}
 			}
 			return nil

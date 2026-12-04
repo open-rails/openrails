@@ -15,10 +15,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/disputerules"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -58,8 +57,8 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 	}
 	// A resumed attach reads the record its first run cleared.
 	key := unmatchedChargebackKey(dispute.ProviderRef, dispute.PspID)
-	finding, err := q.GetFindingSubjectByType(ctx, gen.GetFindingSubjectByTypeParams{
-		MerchantID: mid.UUID(), FindingType: string(alerting.FindingLedgerUnbooked), SubjectKey: key,
+	finding, err := q.GetIncidentItemOfType(ctx, gen.GetIncidentItemOfTypeParams{
+		MerchantID: mid.UUID(), Type: incidents.LedgerUnbooked, Key: key,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("no unmatched chargeback finding records this entry")
@@ -72,7 +71,7 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 			Amount string `json:"amount"`
 		} `json:"metadata"`
 	}
-	if err := json.Unmarshal(finding.Evidence, &evidence); err != nil {
+	if err := json.Unmarshal(finding.Body, &evidence); err != nil {
 		return fmt.Errorf("read unmatched chargeback evidence: %w", err)
 	}
 	currencies, amounts := nmiChargebackReadings(evidence.Metadata.Amount)
@@ -137,9 +136,9 @@ func (d *WebhookDispatcher) AttachNMIChargeback(ctx context.Context, disputeID u
 	if err := errors.Join(effects.ledgerAlertErr, effects.terminationErr); err != nil {
 		return fmt.Errorf("apply attached NMI chargeback: %w", err)
 	}
-	// The chargeback's record clears as the operator's; its finding closes
-	// with its last record.
-	if _, err = findings.ClearByPerson(ctx, q, mid.UUID(), string(alerting.FindingLedgerUnbooked), key, actor, reason); err != nil {
+	// The chargeback's item clears as the operator's; its incident resolves
+	// with its last item.
+	if _, err = incidents.ClearByPerson(ctx, q, mid.UUID(), incidents.LedgerUnbooked, key, actor, reason); err != nil {
 		return fmt.Errorf("clear unmatched chargeback record: %w", err)
 	}
 	return nil

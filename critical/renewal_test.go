@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -45,16 +46,16 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 	for _, event := range finished {
 		require.Equal(t, river.EventKindJobCompleted, event.Kind, "%s: %+v", kind, event.Job.Errors)
 	}
-	// River uses wall time while business time is advanced independently. Make
-	// newly accepted work available through River's host API; worker admission
-	// still checks its own persisted eligibility at the controlled clock. A
-	// pass queues each merchant's due work as its own job: it runs first.
+	// A pass queues each merchant's due work as its own job: it runs first.
+	// The operations it accepted then run now rather than at River's next
+	// scheduler tick or retry; each worker still checks its own eligibility at
+	// the business clock.
 	if kind == "openrails.billing_pass" {
 		dueWorkDone(t, fleet)
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {
-			if jobWaits(job) {
+			if jobWaits(fleet, job) {
 				_, err = fleet.JobRetry(t.Context(), job.ID)
 				require.NoError(t, err)
 			}
@@ -64,15 +65,15 @@ func runRegistered(t *testing.T, fleet *river.Client[pgx.Tx], kind string, copie
 
 func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *billing.Subscription, due time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond, "the accepted renewal must settle through the registered provider worker")
 	current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 	require.NoError(t, err)
 	require.Equal(t, billing.SubscriptionStatus("active"), current.Status)
-	require.Equal(t, due, *current.CurrentPeriodStartsAt)
-	require.Equal(t, due.Add(sub.CurrentPeriodEndsAt.Sub(*sub.CurrentPeriodStartsAt)), *current.CurrentPeriodEndsAt)
+	sameInstant(t, due, *current.CurrentPeriodStartsAt)
+	sameInstant(t, due.Add(sub.CurrentPeriodEndsAt.Sub(*sub.CurrentPeriodStartsAt)), *current.CurrentPeriodEndsAt)
 	effects := p.effects(t)
 	require.Len(t, effects, 2, "initial purchase plus exactly one renewal")
 	for _, effect := range effects {
@@ -83,7 +84,7 @@ func renewalSettled(t *testing.T, a *authorityWorld, p *providerLedger, sub *bil
 	cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 	require.NoError(t, err)
 	require.Len(t, cycles.Items, 1)
-	require.Equal(t, due, cycles.Items[0].DueAt)
+	sameInstant(t, due, cycles.Items[0].DueAt)
 	require.EqualValues(t, 10_000_000, cycles.Items[0].Amount)
 	require.Equal(t, "collected", cycles.Items[0].Outcome)
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
@@ -104,12 +105,12 @@ func TestRenewal(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t)
 		p.core.DropSaleResponses(1)
 		p.core.HideSales(1)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
 		var id uuid.UUID
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return a.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE subscription_id=$1 AND intent_type='subscription_collection' AND status='unknown_needs_verify' AND lease_expires_at IS NULL", sub.ID.UUID()).Scan(&id) == nil
 		}, 20*time.Second, 20*time.Millisecond)
 		require.NoError(t, fleet.StopAndCancel(t.Context()))
@@ -126,7 +127,7 @@ func TestRenewal(t *testing.T) {
 			{4 * time.Hour, 2 * time.Hour},
 			{24 * time.Hour, 2 * time.Hour},
 		} {
-			a.clock.Advance(submitted.Add(tc.age).Sub(a.clock.Now()))
+			a.clock.advanceTo(submitted.Add(tc.age))
 			var row gen.BillingProviderIntent
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				var err error
@@ -137,16 +138,14 @@ func TestRenewal(t *testing.T) {
 			require.EqualValues(t, 1, row.Attempts, "verification does not consume execution attempts")
 			require.WithinDuration(t, a.clock.Now().Add(tc.delay), row.NextAttemptAt, time.Microsecond, "submission age %s", tc.age)
 			if tc.age >= 20*time.Minute {
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.submission.unresolved"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
+				require.Len(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationSubmission, ""), 1)
 			}
 		}
 		p.money(t, 2, 2000)
 	})
 	t.Run("OR-J14-S15/late-renewal-submission-starts-with-handler-verification-backoff", func(t *testing.T) {
 		a, p, sub := nmiEngineMembership(t, suspendHeld)
-		advanceTo(a.world, *sub.CurrentPeriodEndsAt)
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		rt := embedded.Graph(a.engine).Runtime
 		var row gen.BillingProviderIntent
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -168,7 +167,7 @@ func TestRenewal(t *testing.T) {
 		require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 		submitted, err := time.Parse(time.RFC3339Nano, intents.EvidenceString(row, "submitted_at"))
 		require.NoError(t, err)
-		require.Equal(t, a.clock.Now().Truncate(time.Microsecond), submitted)
+		sameInstant(t, a.clock.Now().Truncate(time.Microsecond), submitted)
 		require.Greater(t, submitted.Sub(row.CreatedAt), 16*time.Hour)
 		a.clock.Advance(time.Minute)
 		require.NoError(t, rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -183,12 +182,12 @@ func TestRenewal(t *testing.T) {
 	})
 	t.Run("OR-J14-S01/before-boundary-workers-cannot-admit-renewal", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) - time.Microsecond)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-time.Microsecond))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *current.CurrentPeriodEndsAt)
 		cycles, err := invoke[*billing.ListPage[billing.Renewal]](t.Context(), a.alpha, "ListRenewals", billing.RenewalListParams{SubscriptionID: sub.ID})
 		require.NoError(t, err)
 		require.Empty(t, cycles.Items)
@@ -197,7 +196,7 @@ func TestRenewal(t *testing.T) {
 	t.Run("OR-J14-S02/two-due-workers-settle-one-period", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
@@ -216,7 +215,7 @@ func TestRenewal(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
 		require.NoError(t, a.engine.Close(context.Background()))
-		a.clock.Advance(due.Sub(a.clock.Now()) + 2*time.Hour)
+		a.clock.advanceTo(due.Add(2 * time.Hour))
 		var err error
 		a.engine, err = openrails.New(t.Context(), a.cfg, a.deps)
 		require.NoError(t, err)
@@ -231,7 +230,7 @@ func TestRenewal(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		hold := p.core.Hold(func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/v1/payment_intents" }, stripemock.HoldRequest)
 		defer hold.Release()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {

@@ -173,5 +173,6 @@ func paymentForm(ctx context.Context, req charge.Request, src Source, gw Gateway
 	if kind == "sale" {
 		nmi.SettleOnlyInFull(values)
 	}
+	gw.Posture.TagBook(ctx, values)
 	return values, nil
 }

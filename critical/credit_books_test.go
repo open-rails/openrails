@@ -48,11 +48,10 @@ func newCreditShop(t *testing.T, configure ...func(*world)) *creditShop {
 	return &creditShop{a: a, p: p, customer: billing.CustomerID(uuid.MustParse(a.alice.ID))}
 }
 
-// newPostingShop is a credit shop whose usage is billed as it settles,
-// its clock a week back.
+// newPostingShop is a credit shop whose usage is billed as it settles.
 func newPostingShop(t *testing.T) *creditShop {
 	t.Helper()
-	return newCreditShop(t, func(w *world) { w.clock.Advance(-7 * 24 * time.Hour) })
+	return newCreditShop(t)
 }
 
 // pack is a product granting credits for a price.
@@ -110,8 +109,10 @@ func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 // usage invoice.
 func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	t.Helper()
-	spend(t, s.a.alpha, s.customer, request, amount)
 	w := s.a.world
+	// The host's stream id is minted on the world's clock, which may run past
+	// the replay horizon ahead of the wall.
+	spendOn(t, s.a.alpha, streamMintedAt(w.clock.Now()), s.customer, request, amount)
 	invoice, err := embedded.Graph(w.engine).Runtime.MoneyService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
@@ -175,9 +176,7 @@ func packReleasesAtItsRate(t *testing.T) {
 
 // A lapsed pack's unreleased money is breakage.
 func creditBreakage(t *testing.T) {
-	// Begun in the past: the 49 hours it moves on end before now, where a
-	// payment may be taken.
-	s := newCreditShop(t, func(w *world) { w.clock.Advance(-50 * time.Hour) })
+	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")

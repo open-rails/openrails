@@ -434,11 +434,13 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			vendor.mu.Unlock()
 			require.Equal(t, 1, conversions)
 			status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.bobToken, input)
-			require.NotEqual(t, 201, status, string(raw))
+			require.Equal(t, http.StatusConflict, status, string(raw))
+			require.Equal(t, billing.CodeResourceConflict, wireErrorCode(t, raw), "another customer's collection is not theirs to save")
 			bad := input
 			bad.Token = vendor.collect("foreign-vault")
 			status, raw = a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, bad)
-			require.GreaterOrEqual(t, status, 400, string(raw))
+			require.Equal(t, http.StatusBadRequest, status, string(raw))
+			require.Equal(t, billing.CodeInvalidParam, wireErrorCode(t, raw), "a collection from another vault is refused")
 			journal.money(t, 0, 0)
 			product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "merchant-bt-membership", DisplayName: "Merchant vault membership", Entitlements: []string{"vault:member"}})
 			require.NoError(t, err)
@@ -464,7 +466,7 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			var settled *billing.CheckoutSession
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				var err error
 				settled, err = a.alpha.Checkouts().Get(t.Context(), pending.ID)
 				return err == nil && settled.Status == billing.CheckoutSessionComplete
@@ -492,9 +494,9 @@ func TestMerchantOwnedBasisTheoryCardLifecycle(t *testing.T) {
 			status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", a.aliceToken, billing.SetDefaultPaymentMethodParams{PaymentMethodID: method.ID})
 			require.Equal(t, http.StatusBadRequest, status, string(raw))
 			require.Contains(t, string(raw), `"code":"default_payment_method_invalid"`)
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 			}, 15*time.Second, 20*time.Millisecond, "the engine renews with this merchant's own vault and original mandate")

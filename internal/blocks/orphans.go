@@ -15,7 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // RaceWindow is how long an event about an object OpenRails has not recorded
@@ -24,10 +24,10 @@ import (
 // stored state.
 const RaceWindow = time.Hour
 
-// FindingUnattributed is a provider subscription naming no plan or no
-// customer, or billing several prices: no fix of a cause places it, so it is
-// no orphan, but it is unplaced like one.
-const FindingUnattributed = "life.subscription.unattributed"
+// Unattributed is a provider subscription naming no plan or no customer, or
+// billing several prices: no fix of a cause places it, so it is no orphan,
+// but it is unplaced like one.
+const Unattributed = incidents.OrphanUnattributed
 
 // OrphanKind is the provider fact an orphan record keeps.
 type OrphanKind string
@@ -47,9 +47,9 @@ const (
 	OrphanTransaction OrphanKind = "transaction"
 )
 
-// Orphan is a provider fact with no home in OpenRails, kept as a record of
-// its cause's finding: its subject is Kind:Ref, its evidence Facts and what
-// placing it again needs. Facts carry provider ids, amounts and codes, never
+// Orphan is a provider fact with no home in OpenRails, kept as an item of its
+// cause's incident: its key is Kind:Ref, its body Facts and what placing it
+// again needs. Facts carry provider ids, amounts and codes, never
 // a person's name, email, address or network address: a keeper passes the
 // fields its placement reads.
 type Orphan struct {
@@ -62,38 +62,38 @@ type Orphan struct {
 	Rail  string
 	Facts map[string]any
 	// RaceEnds, set, is an event about an object it may have raced: until
-	// then its record needs no person.
+	// then its item needs no person.
 	RaceEnds time.Time
-	// Severity escalates the record above its finding type's.
+	// Severity escalates the item above its incident type's.
 	Severity string
 }
 
-// Subject is the orphan's record.
+// Subject is the orphan's item.
 func (o Orphan) Subject() string { return OrphanSubject(o.Kind, o.Ref) }
 
-// OrphanSubject is the record of a fact of kind named ref.
+// OrphanSubject is the item of a fact of kind named ref.
 func OrphanSubject(kind OrphanKind, ref string) string { return string(kind) + ":" + ref }
 
-// UnplacedFindingTypes are the findings whose records hold a provider fact
-// unplaced: the orphan types and life.subscription.unattributed.
-func UnplacedFindingTypes() []string { return append(OrphanFindingTypes(), FindingUnattributed) }
+// UnplacedIncidentTypes are the incidents whose items hold a provider fact
+// unplaced: the orphans' and the unattributed.
+func UnplacedIncidentTypes() []string { return append(OrphanIncidentTypes(), Unattributed) }
 
 // ErrCauseFixed is an orphan whose cause no longer holds as it is kept: its
 // keeper places it again instead.
 var ErrCauseFixed = errors.New("orphan: its cause no longer holds; place it again")
 
-// Keep records o under its cause's finding, in the transaction q runs in; a
+// Keep records o under its cause's incident, in the transaction q runs in; a
 // cause fixed meanwhile is ErrCauseFixed. It takes no lock: a keep and a fix
 // racing past each other leave a record the recheck of the open orphan
 // causes places, or, for an event, its race's end. A fact has one cause, so
-// the record leaves the PSP's other unplaced findings. A dismissed record
-// still stores what it is seen with (findings.Spec.Kept).
+// the item leaves the PSP's other unplaced incidents. A dismissed item still
+// stores what it is seen with (incidents.Type.Kept).
 func Keep(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, o Orphan) error {
 	psp, ok := o.Cause.PSP()
-	if !o.Cause.Orphans() || !ok || o.Kind == "" || o.Ref == "" {
+	if !ok || o.Kind == "" || o.Ref == "" {
 		return fmt.Errorf("keep %s %q of %s: incomplete orphan", o.Kind, o.Ref, o.Cause)
 	}
-	if in, err := InForce(ctx, q, merchantID, o.Cause, time.Time{}, true); err != nil {
+	if in, err := InForce(ctx, q, merchantID, o.Cause); err != nil {
 		return err
 	} else if !in {
 		return ErrCauseFixed
@@ -106,17 +106,16 @@ func Keep(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, o Orphan) e
 	if o.Rail != "" {
 		evidence["rail"] = o.Rail
 	}
-	status := findings.StatusRequiresReview
-	if !o.RaceEnds.IsZero() {
-		status, evidence["race_ends_at"] = findings.StatusReconcileRequired, o.RaceEnds.UTC()
+	racing := !o.RaceEnds.IsZero()
+	if racing {
+		evidence["race_ends_at"] = o.RaceEnds.UTC()
 	}
 	raw, err := json.Marshal(evidence)
 	if err != nil {
 		return err
 	}
-	action := Remedy(o.Cause)
-	row, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: o.Cause.FindingType(), PspID: &psp,
-		CauseKey: string(o.Cause), SubjectKey: o.Subject(), Status: status, Severity: o.Severity, RecommendedAction: &action, Evidence: raw})
+	row, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: o.Cause.IncidentType(), PSP: &psp, Subject: string(o.Cause),
+		Severity: incidents.Severity(o.Severity), Repairing: racing, Action: Remedy(o.Cause), Evidence: raw}, incidents.Item{Key: o.Subject(), Body: raw})
 	if err != nil {
 		return fmt.Errorf("keep %s under %s: %w", o.Subject(), o.Cause, err)
 	}
@@ -129,15 +128,17 @@ func Keep(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, o Orphan) e
 	return nil
 }
 
-// ClearOrphan clears a fact's records from the PSP's unplaced findings
-// (UnplacedFindingTypes), but finding keep (uuid.Nil keeps none), in the
+// ClearOrphan clears a fact's items from the PSP's unplaced incidents
+// (UnplacedIncidentTypes), but incident keep (uuid.Nil keeps none), in the
 // transaction q runs in: it was placed, the provider ended it, or another
-// cause holds it now. A finding whose last record it was closes.
+// cause holds it now. An incident whose last item it was resolves.
 func ClearOrphan(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, subject string, keep uuid.UUID) (int64, error) {
-	n, err := findings.ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
-		return q.ListOrphanRecords(ctx, gen.ListOrphanRecordsParams{MerchantID: merchantID, FindingTypes: UnplacedFindingTypes(),
-			SubjectKey: subject, PspID: psp, KeepID: keep})
-	})
+	rows, err := q.ListOrphanRecords(ctx, gen.ListOrphanRecordsParams{MerchantID: merchantID, Types: UnplacedIncidentTypes(),
+		Key: subject, PspID: psp, KeepID: keep})
+	if err != nil {
+		return 0, err
+	}
+	n, err := incidents.ClearItems(ctx, q, merchantID, rows)
 	if err != nil {
 		return 0, fmt.Errorf("clear orphan %s: %w", subject, err)
 	}
@@ -162,11 +163,11 @@ func Charged(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, ref
 }
 
 // appeared places the events kept for an unknown object once it is
-// recorded, when its cause's finding holds one to place (one index probe). An event
+// recorded, when its cause's incident holds one to place (one index probe). An event
 // kept as the object is recorded, unseen here, is placed at its race's end.
 func appeared(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause) error {
 	psp, _ := cause.PSP()
-	placeable, err := q.CausePlaceable(ctx, gen.CausePlaceableParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: psp, CauseKey: string(cause)})
+	placeable, err := q.CausePlaceable(ctx, gen.CausePlaceableParams{MerchantID: merchantID, Type: cause.IncidentType(), PspID: psp, Cause: string(cause)})
 	if err != nil || !placeable {
 		return err
 	}
@@ -239,10 +240,9 @@ func queuePlace(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause
 
 // OrphanFacts is an orphan record's evidence as Keep wrote it.
 type OrphanFacts struct {
-	Kind   OrphanKind `json:"orphan"`
-	Ref    string     `json:"ref"`
-	Rail   string     `json:"rail"`
-	Status string     `json:"status"`
+	Kind OrphanKind `json:"orphan"`
+	Ref  string     `json:"ref"`
+	Rail string     `json:"rail"`
 	// A subscription's provider id, where Ref is its rail key.
 	Subscription string `json:"subscription"`
 	// An event's: its type and the fields of its body its handler reads.
@@ -251,41 +251,42 @@ type OrphanFacts struct {
 	// A transaction's, as the provider's report states it, less personal
 	// fields.
 	Transaction json.RawMessage `json:"transaction"`
-	// RaceEnds is when a racing event's object is missing.
+	// RaceEnds is when a racing event's object is missing; zero once a person
+	// is asked for it.
 	RaceEnds time.Time `json:"race_ends_at"`
 }
 
-// PlaceRecords pages the open records of the merchant's finding of cause to
-// place, in subject order: one a placement gave up on (Unplaceable) waits for
-// a person, or for the provider to report it again.
-func PlaceRecords(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, after string, limit int32) ([]gen.BillingOperatorFindingRecord, error) {
+// PlaceRecords pages the open items of the merchant's incident of cause to
+// place, in key order: one a placement gave up on (Unplaceable) waits for a
+// person, or for the provider to report it again.
+func PlaceRecords(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, after string, limit int32) ([]gen.BillingIncidentItem, error) {
 	psp, _ := cause.PSP()
-	return q.ListCauseRecords(ctx, gen.ListCauseRecordsParams{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: psp,
-		CauseKey: string(cause), After: after, RowLimit: limit})
+	return q.ListCauseRecords(ctx, gen.ListCauseRecordsParams{MerchantID: merchantID, Type: cause.IncidentType(), PspID: psp,
+		Cause: string(cause), After: after, RowLimit: limit})
 }
 
 // Raced asks a person to find a racing orphan's object: its race is over and
-// the object is still unknown. Its finding alerts. A record seen or placed
+// the object is still unknown. Its incident is told. An item seen or placed
 // since it was read is left as it is.
-func Raced(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, r gen.BillingOperatorFindingRecord) error {
+func Raced(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, r gen.BillingIncidentItem) error {
 	return review(ctx, q, merchantID, cause, r, nil)
 }
 
 // Unplaceable asks a person about an orphan its placement failed on until
 // its attempts ran out: its object is recorded, yet applying it fails. It is
 // not placed again until the provider reports it again.
-func Unplaceable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, r gen.BillingOperatorFindingRecord, why error) error {
+func Unplaceable(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, r gen.BillingIncidentItem, why error) error {
 	return review(ctx, q, merchantID, cause, r, map[string]any{"placement_error": why.Error()})
 }
 
-// review raises r again as needing a person, with extra in its evidence,
-// unless it changed since it was read.
-func review(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, r gen.BillingOperatorFindingRecord, extra map[string]any) error {
+// review raises r again as needing a person, with extra in its body, unless
+// it changed since it was read.
+func review(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cause, r gen.BillingIncidentItem, extra map[string]any) error {
 	return db.Atomic(ctx, q, func(q *gen.Queries) error {
-		if err := q.LockFindings(ctx, gen.LockFindingsParams{MerchantID: merchantID, FindingIds: []uuid.UUID{r.FindingID}}); err != nil {
+		if err := q.LockIncidents(ctx, gen.LockIncidentsParams{Ids: []uuid.UUID{r.IncidentID}, MerchantID: &merchantID}); err != nil {
 			return err
 		}
-		now, err := q.GetFindingRecord(ctx, gen.GetFindingRecordParams{MerchantID: merchantID, FindingID: r.FindingID, SubjectKey: r.SubjectKey})
+		now, err := q.GetIncidentItem(ctx, gen.GetIncidentItemParams{IncidentID: r.IncidentID, Key: r.Key})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -296,60 +297,56 @@ func review(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cause Cau
 			return nil
 		}
 		evidence := map[string]any{}
-		if len(now.Evidence) > 0 {
-			if err := json.Unmarshal(now.Evidence, &evidence); err != nil {
+		if len(now.Body) > 0 {
+			if err := json.Unmarshal(now.Body, &evidence); err != nil {
 				return err
 			}
 		}
-		delete(evidence, "status")
-		delete(evidence, "recommended_action")
 		maps.Copy(evidence, extra)
+		delete(evidence, "race_ends_at")
 		raw, err := json.Marshal(evidence)
 		if err != nil {
 			return err
 		}
 		psp, _ := cause.PSP()
-		action := Remedy(cause)
-		_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: cause.FindingType(), PspID: &psp,
-			CauseKey: string(cause), SubjectKey: r.SubjectKey, Status: findings.StatusRequiresReview, RecommendedAction: &action, Evidence: raw})
+		_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: cause.IncidentType(), PSP: &psp, Subject: string(cause),
+			Action: Remedy(cause), Evidence: raw}, incidents.Item{Key: r.Key, Body: raw})
 		return err
 	})
 }
 
-// Placed clears one orphan record its placement placed, unless it was seen
+// Placed clears one orphan item its placement placed, unless it was seen
 // again since it was read, and drops its kept body.
-func Placed(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r gen.BillingOperatorFindingRecord) error {
+func Placed(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r gen.BillingIncidentItem) error {
 	return db.Atomic(ctx, q, func(q *gen.Queries) error {
-		n, err := findings.ClearWith(ctx, q, merchantID, func(*gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
-			return []gen.BillingOperatorFindingRecord{r}, nil
-		})
+		n, err := incidents.ClearItems(ctx, q, merchantID, []gen.BillingIncidentItem{r})
 		if err != nil || n == 0 {
 			return err
 		}
-		return q.RedactKeptFacts(ctx, gen.RedactKeptFactsParams{MerchantID: merchantID, FindingID: r.FindingID, SubjectKey: r.SubjectKey})
+		return q.RedactKeptFacts(ctx, gen.RedactKeptFactsParams{IncidentID: r.IncidentID, Key: r.Key})
 	})
 }
 
-// ExpireKeptFacts drops the kept bodies of the merchant's orphan records last
+// ExpireKeptFacts drops the kept bodies of the merchant's orphan items last
 // seen before cutoff, a batch at a time, in the transaction q runs in: an
-// open one clears (its finding closing with its last), a dismissed one keeps
-// its keys. It answers how many it dropped.
+// open one clears (its incident resolving with its last), a dismissed one
+// keeps its key. It answers how many it dropped.
 func ExpireKeptFacts(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cutoff time.Time, limit int32) (int64, error) {
 	rows, err := q.ListExpiredKeptFacts(ctx, gen.ListExpiredKeptFactsParams{MerchantID: merchantID, Cutoff: cutoff, RowLimit: limit})
 	if err != nil || len(rows) == 0 {
 		return 0, err
 	}
-	var open []gen.BillingOperatorFindingRecord
+	var open []gen.BillingIncidentItem
 	for _, r := range rows {
 		if r.ClearedAt == nil {
 			open = append(open, r)
 		}
 	}
-	if _, err := findings.ClearWith(ctx, q, merchantID, func(*gen.Queries) ([]gen.BillingOperatorFindingRecord, error) { return open, nil }); err != nil {
+	if _, err := incidents.ClearItems(ctx, q, merchantID, open); err != nil {
 		return 0, err
 	}
 	for _, r := range rows {
-		if err := q.RedactKeptFacts(ctx, gen.RedactKeptFactsParams{MerchantID: merchantID, FindingID: r.FindingID, SubjectKey: r.SubjectKey}); err != nil {
+		if err := q.RedactKeptFacts(ctx, gen.RedactKeptFactsParams{IncidentID: r.IncidentID, Key: r.Key}); err != nil {
 			return 0, err
 		}
 	}
@@ -361,7 +358,7 @@ func ExpireKeptFacts(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, 
 // applied, staged it unlanded. It is the import's, not an orphan, until the
 // import's Apply, failure or deletion hands it over. It share-locks that
 // import, so in a transaction that then keeps or clears the subscription's
-// records it waits for a hand-off in flight.
+// items it waits for a hand-off in flight.
 func ImportHolds(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, subscriptionRef string) (bool, error) {
 	latest, err := q.LockLatestPSPImport(ctx, gen.LockLatestPSPImportParams{MerchantID: merchantID, PspID: psp})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -382,7 +379,7 @@ func ImportHolds(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID,
 	return q.ImportStagedUnlanded(ctx, gen.ImportStagedUnlandedParams{MerchantID: merchantID, ImportID: latest.ID, PspID: psp, Rail: rail, SubscriptionRef: subscriptionRef})
 }
 
-// SyncPrice keeps an unmapped provider price's own record true to what a
+// SyncPrice keeps an unmapped provider price's own item true to what a
 // read of the provider just saw, in the transaction q runs in: a retired one
 // leaves; one raised (seen first, live and unmapped) is kept with facts. What
 // bills it stays; a mapping releases it all.

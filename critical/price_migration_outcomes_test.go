@@ -77,7 +77,7 @@ func TestPriceMigrationOutcomes(t *testing.T) {
 			migration, err := a.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: c.price, ToPriceID: target, AcknowledgeShortNotice: true, ArchiveSource: ptr(false)})
 			require.NoError(t, err)
 			fleet := manualFleet(t, a.world)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeOperations(t, fleet)
 				result, err := invoke[*billing.PriceMigration](t.Context(), a.alpha, "GetPriceMigration", migration.ID)
 				return err == nil && result.Applied == 1 && result.Blocked == 1

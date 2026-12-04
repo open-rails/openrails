@@ -273,9 +273,9 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.a
   AND (intent_type <> 'nmi_sale' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'sale_submitted'))
   AND (intent_type <> 'initial_membership' OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'initial_submitted'));
 
--- Block: a cause someone else fixes holds the operation (blocks.Cause). It
--- waits pending with the cause named and no next attempt of its own until the
--- cause's release. From in_flight with no attempt made it is a park (the
+-- Block: a holding incident holds the operation (internal/holds). It waits
+-- pending with the incident named and no next attempt of its own until the
+-- incident closes. From in_flight with no attempt made it is a park (the
 -- claim's attempt undone, the sent mark cleared); attempted, a failure whose
 -- cause outlasts a retry (its attempt counts); from unknown_needs_verify, a
 -- readback that proved nothing was sent. A submitted payment never blocks:
@@ -283,7 +283,7 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.a
 -- name: BlockProviderIntent :execrows
 UPDATE billing.provider_intents
 SET status = 'pending',
-    blocked_by = sqlc.arg(cause)::text,
+    blocked_by = sqlc.arg(incident_id)::uuid,
     sent_attempt = NULL,
     result_evidence = CASE WHEN sqlc.narg(recovery_evidence)::jsonb IS NULL THEN result_evidence
       ELSE COALESCE(result_evidence, '{}'::jsonb) || sqlc.narg(recovery_evidence)::jsonb END,
@@ -335,8 +335,10 @@ ORDER BY id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- An operator's cancel of intents that are not executing and never reached
--- their provider: pending or failed_retryable, no submission fence, never a
--- collection.
+-- their provider: pending or failed_retryable, past none of fences (the marks
+-- a type writes before its provider call), never a collection: a renewal's,
+-- or one bound to an invoice or checkout session. A Solana plan change's
+-- transaction is in the wallet from its start: only one proven never to land.
 -- name: CancelProviderIntents :many
 -- canceled_* is the person's cancel, which a revive keeps.
 UPDATE billing.provider_intents
@@ -350,9 +352,21 @@ SET status = 'superseded',
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[])
   AND status IN ('pending', 'failed_retryable')
-  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| ARRAY['initial_submitted', 'sale_submitted', 'submitted_at'])
+  AND NOT (coalesce(result_evidence, '{}'::jsonb) ?| sqlc.arg(fences)::text[])
   AND intent_type <> 'subscription_collection'
+  AND num_nonnulls(invoice_id, checkout_session_id) = 0
+  AND (intent_type <> 'solana_tier_change' OR coalesce(result_evidence, '{}'::jsonb) ? 'never_landed')
 RETURNING *;
+
+-- The pending reservations of the refunds a cancel superseded: never sent,
+-- what they held is refundable again.
+-- name: ReleaseCanceledRefundReservations :execrows
+UPDATE billing.payments r SET status = 'failed'
+FROM billing.provider_intents i
+WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.id = ANY(sqlc.arg(ids)::uuid[]) AND i.status = 'superseded'
+  AND r.merchant_id = i.merchant_id AND r.refunded_payment_id = i.payment_id
+  AND r.id::text = i.payload->>'reservation_id'
+  AND r.reversal_kind = 'refund' AND r.status = 'pending' AND r.deleted_at IS NULL;
 
 -- Supersedes every live intent of one type for one subscription (e.g. a
 -- resume superseding the pending deferred delete). in_flight rows are left to
@@ -402,7 +416,7 @@ WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND (sqlc.narg(
   AND (sqlc.narg(intent_type)::text IS NULL OR intent_type = sqlc.narg(intent_type)::text)
   AND (sqlc.narg(subscription_id)::uuid IS NULL OR subscription_id = sqlc.narg(subscription_id)::uuid)
 ORDER BY created_at DESC, id
-LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
+LIMIT sqlc.arg(page_limit)::bigint OFFSET sqlc.arg(page_offset)::bigint;
 
 -- name: MarkProviderIntentSent :execrows
 -- The breaker admits the in-flight intent's current attempt to the provider
@@ -416,6 +430,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
 -- name: GetProviderIntentByIdempotencyKey :one
 SELECT * FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND idempotency_key = sqlc.arg(idempotency_key)::text;
+
+-- The refund operation of a payment that reserved reservation_id.
+-- name: GetRefundIntentByReservation :one
+SELECT * FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
+  AND intent_type = sqlc.arg(intent_type)::text AND payload->>'reservation_id' = sqlc.arg(reservation_id)::text;
 
 -- The one unresolved tier change that owns a subscription
 -- (provider_intents_subscription_id_tier_change_subscription_key).
@@ -709,14 +729,7 @@ WHERE pi.id = sqlc.arg(id)::uuid AND pi.merchant_id = sqlc.arg(merchant_id)::uui
   AND NOT (pi.intent_type = 'nmi_sale' AND coalesce(pi.result_evidence, '{}'::jsonb) ? 'sale_submitted')
   AND NOT (pi.intent_type='initial_membership' AND coalesce(pi.result_evidence,'{}'::jsonb) ? 'initial_submitted')
   AND pi.expires_at IS NOT NULL
-  AND pi.expires_at <= sqlc.arg(now)::timestamptz
-  AND NOT (
-        pi.intent_type = ANY (sqlc.arg(breaker_held_types)::text[])
-        AND EXISTS (
-            SELECT 1 FROM billing.destructive_holds h
-            WHERE h.cleared_at IS NULL AND h.scope_key = ANY (sqlc.arg(trip_keys)::text[])
-        )
-      );
+  AND pi.expires_at <= sqlc.arg(now)::timestamptz;
 
 -- A lapsed claim's token retires with it: its executor writes nothing more.
 -- name: RecoverAbandonedProviderIntentByID :execrows
@@ -788,6 +801,21 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
   AND NOT (COALESCE(result_evidence, '{}'::jsonb) ? sqlc.arg(key)::text)
   AND (sqlc.arg(key)::text <> 'initial_submitted'
        OR NOT (COALESCE(result_evidence, '{}'::jsonb) ? 'qualified_initial_refusal'));
+
+-- Takes back a progress marker the claim holding the operation wrote: its
+-- send was refused before the wire.
+-- name: TakeBackProviderIntentProgress :execrows
+UPDATE billing.provider_intents
+SET result_evidence = result_evidence - sqlc.arg(key)::text, updated_at = now()
+WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
+  AND status = 'in_flight' AND claim_token = sqlc.arg(claim_token)::int;
+
+-- The CCBill refunds of a subscription, leading zeros ignored
+-- (provider_intents_ccbill_refund_target_idx).
+-- name: ListCCBillRefundsOfSubscription :many
+SELECT * FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_type = 'ccbill_refund'
+  AND ltrim(payload ->> 'provider_target', '0') = ltrim(sqlc.arg(subscription)::text, '0');
 
 -- The references among refs that name an unresolved operation of the
 -- merchant: its own id (a sale, an enrollment, an upgrade) or a renewal's
@@ -955,3 +983,11 @@ SELECT EXISTS (
       AND intent_type = sqlc.arg(intent_type)::text
       AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
 );
+
+-- name: LatestSubscriptionIntent :one
+-- The subscription's newest operation of a type.
+SELECT id FROM billing.provider_intents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND intent_type = sqlc.arg(intent_type)::text
+ORDER BY id DESC
+LIMIT 1;

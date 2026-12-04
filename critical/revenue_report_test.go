@@ -13,8 +13,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 )
 
-// TestRevenueReport is a merchant keeping its books in New York over June
-// and July 2026, every revenue source read through public figures: what an
+// TestRevenueReport is a merchant keeping its books in New York over a June
+// and July, every revenue source read through public figures: what an
 // accountant's monthly report shows.
 func TestRevenueReport(t *testing.T) {
 	t.Run("OR-J53-S15/a-new-york-merchants-june-and-july-from-plans-a-purchase-credits-and-owed-with-no-fees", revenueReport)
@@ -51,7 +51,8 @@ func revenueReportMonthAhead(t *testing.T) {
 func revenueReport(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	start := time.Date(2026, time.June, 10, 14, 0, 0, 0, time.UTC)
+	start := nextYearly(time.Date(2026, time.June, 10, 14, 0, 0, 0, time.UTC), 1)
+	y := start.Year()
 	s := newCreditShop(t, atClock(start), inZone("America/New_York"))
 	a, w := s.a, s.a.world
 
@@ -64,7 +65,7 @@ func revenueReport(t *testing.T) {
 	require.NoError(t, err)
 	s.usage(t, 3_000_000, "s15-owed")
 	fleet := quietFleet(t, w)
-	a.clock.Advance(time.Date(2026, time.June, 11, 4, 1, 0, 0, time.UTC).Sub(a.clock.Now()))
+	a.clock.advanceTo(time.Date(y, time.June, 11, 4, 1, 0, 0, time.UTC))
 	require.False(t, runPass(t, fleet))
 	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
 	require.NoError(t, err)
@@ -74,23 +75,23 @@ func revenueReport(t *testing.T) {
 	packA, _ := s.buy(t, s.pack(t, "s15-pack-a", 11_000_000, 10_000_000, 30), 10_000_000, "s15-pack-a")
 	s.spend(t, 1_000_000, "s15-spend")
 
-	refundAt := time.Date(2026, time.June, 20, 16, 0, 0, 0, time.UTC)
-	a.clock.Advance(refundAt.Sub(a.clock.Now()))
+	refundAt := time.Date(y, time.June, 20, 16, 0, 0, 0, time.UTC)
+	a.clock.advanceTo(refundAt)
 	refund, err := a.alpha.Payments().Refund(t.Context(), "s15-lifetime-refund", *lifetime.Payment.PaymentID, billing.RefundPaymentParams{Amount: 5_000_000, Reason: "Partial refund"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 
 	// New York's 1 July: June's share of the annual plan posts.
-	passAt(t, a, fleet, time.Date(2026, time.July, 1, 5, 0, 0, 0, time.UTC))
+	passAt(t, a, fleet, time.Date(y, time.July, 1, 5, 0, 0, 0, time.UTC))
 	s.buy(t, s.pack(t, "s15-pack-b", 10_000_000, 10_000_000, 365), 10_000_000, "s15-pack-b")
-	a.clock.Advance(time.Date(2026, time.July, 5, 14, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	a.clock.advanceTo(time.Date(y, time.July, 5, 14, 0, 0, 0, time.UTC))
 	monthly := buy(t, a, s.p, "s15-monthly", []billing.LineParams{{PriceID: calendarPrice(t, a, "s15-monthly", 10_000_000, 1)}}, 10_000_000)
 
 	// The short pack lapses with ten credits, then its payment is charged
 	// back: its 11 credits come from the second pack and the gift.
-	a.clock.Advance(time.Date(2026, time.July, 12, 0, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	a.clock.advanceTo(time.Date(y, time.July, 12, 0, 0, 0, 0, time.UTC))
 	expireLapsed(t, s)
-	a.clock.Advance(time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	a.clock.advanceTo(time.Date(y, time.July, 20, 12, 0, 0, 0, time.UTC))
 	// Stripe holds the dispute, with its $15 fee.
 	disputed, _ := (&mixedSale{a: a, p: s.p}).charge(t, packA)
 	s.p.core.ChargeDispute("dp_s15_pack", disputed, "needs_response", "fraudulent")
@@ -99,7 +100,7 @@ func revenueReport(t *testing.T) {
 
 	// At New York's 1 August itself July's shares post: nothing has earned
 	// past the month the report closes.
-	passAt(t, a, fleet, time.Date(2026, time.August, 1, 4, 0, 0, 0, time.UTC))
+	passAt(t, a, fleet, time.Date(y, time.August, 1, 4, 0, 0, 0, time.UTC))
 
 	// By month in New York, the plans and the purchase. The annual plan is a
 	// twelfth a month, linear within its own months from 10 June 14:00 UTC:
@@ -116,11 +117,11 @@ func revenueReport(t *testing.T) {
 		return out
 	}
 	require.Equal(t, map[string]int64{
-		"2026-06|subscription_revenue": 6_861_111, "2026-06|one_time_revenue": 30_000_000, "2026-06|refunds": -5_000_000,
-		"2026-07|subscription_revenue": 18_676_522,
-	}, plans(revenueByMonth(t, a.alpha, york, "2026-06-01", "2026-07-31", "USD")))
-	require.EqualValues(t, 113_138_889, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "the annual plan's other eleven and a third months")
-	require.EqualValues(t, 104_462_367, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-07-31"), "the annual plan's 103.037635 and the monthly plan's 1.424732")
+		isoMonth(y, time.June) + "|subscription_revenue": 6_861_111, isoMonth(y, time.June) + "|one_time_revenue": 30_000_000, isoMonth(y, time.June) + "|refunds": -5_000_000,
+		isoMonth(y, time.July) + "|subscription_revenue": 18_676_522,
+	}, plans(revenueByMonth(t, a.alpha, york, isoDay(y, time.June, 1), isoDay(y, time.July, 31), "USD")))
+	require.EqualValues(t, 113_138_889, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)), "the annual plan's other eleven and a third months")
+	require.EqualValues(t, 104_462_367, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.July, 31)), "the annual plan's 103.037635 and the monthly plan's 1.424732")
 
 	// Credit and usage money, read over the whole run. The owed $3 accrued; the credit spent is
 	// $0.909090; the pack's ten lapsed credits and the second pack's ten the
@@ -143,7 +144,7 @@ func revenueReport(t *testing.T) {
 
 	// The accountant's reports: each month's plans and purchase, deferred
 	// revenue as it opens and closes, per product.
-	june, julyReport := reportFigures(t, a, "2026-06"), reportFigures(t, a, "2026-07")
+	june, julyReport := reportFigures(t, a, isoMonth(y, time.June)), reportFigures(t, a, isoMonth(y, time.July))
 	require.Equal(t, map[billing.RevenueFigure]int64{
 		billing.RevenueFigureSubscriptionRevenue: 6_861_111, billing.RevenueFigureOneTimeRevenue: 30_000_000, billing.RevenueFigureRefunds: -5_000_000,
 		billing.RevenueFigureDeferredRevenueClosing: 113_138_889,
@@ -160,13 +161,13 @@ func revenueReport(t *testing.T) {
 
 	// August's activity (the monthly plan refunded in part, a new purchase)
 	// changes neither month.
-	a.clock.Advance(time.Date(2026, time.August, 3, 15, 0, 0, 0, time.UTC).Sub(a.clock.Now()))
+	a.clock.advanceTo(time.Date(y, time.August, 3, 15, 0, 0, 0, time.UTC))
 	_, err = a.alpha.Payments().Refund(t.Context(), "s15-monthly-refund", *monthly.Payment.PaymentID, billing.RefundPaymentParams{Amount: 2_000_000, Reason: "Partial refund"})
 	require.NoError(t, err)
 	buy(t, a, s.p, "s15-august", []billing.LineParams{{PriceID: oneOffPrice(t, a, "s15-august", 7_000_000, nil)}}, 7_000_000)
-	passAt(t, a, fleet, time.Date(2026, time.August, 6, 5, 0, 0, 0, time.UTC))
-	require.Equal(t, june, reportFigures(t, a, "2026-06"), "June reads the same")
-	require.Equal(t, julyReport, reportFigures(t, a, "2026-07"), "July reads the same")
+	passAt(t, a, fleet, time.Date(y, time.August, 6, 5, 0, 0, 0, time.UTC))
+	require.Equal(t, june, reportFigures(t, a, isoMonth(y, time.June)), "June reads the same")
+	require.Equal(t, julyReport, reportFigures(t, a, isoMonth(y, time.July)), "July reads the same")
 }
 
 // reportFigures is a month's revenue report in USD, each figure summed over

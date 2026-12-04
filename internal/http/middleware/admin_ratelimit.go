@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -190,17 +191,17 @@ func (l *AdminOperationLimiter) AdmitStaff(ctx context.Context, staff billingaut
 	return nil
 }
 
-// Unlock clears the active lockout and current counters for userID. The actor
-// is recorded separately because root operators may unlock another admin.
-func (l *AdminOperationLimiter) Unlock(ctx context.Context, userID, actorID string) error {
+// Unlock clears the active lockout and current counters of admin,
+// "<issuer>|<subject>" as its lockout was logged. The actor is recorded
+// separately because root operators may unlock another admin.
+func (l *AdminOperationLimiter) Unlock(ctx context.Context, admin, actorID string) error {
 	if l == nil {
 		return nil
 	}
-	canonicalUserID, err := canonicalAdminUserID(userID)
+	userID, err := parseAdminActor(admin)
 	if err != nil {
 		return fmt.Errorf("admin rate limit unlock: %w", err)
 	}
-	userID = canonicalUserID
 	// Memory is cleared regardless; an error is a Redis that was not.
 	err = l.state.Release(ctx, adminRateLimitLockKey(userID))
 	for operation, windows := range adminRateLimitPolicies {
@@ -233,9 +234,6 @@ func requestItems(r *request.Request) int64 {
 }
 
 func (l *AdminOperationLimiter) evaluate(ctx context.Context, userID string, operation AdminOperation, weight int64) adminRateLimitDecision {
-	if canonicalUserID, err := canonicalAdminUserID(userID); err == nil {
-		userID = canonicalUserID
-	}
 	windows := adminRateLimitPolicies[operation]
 	if len(windows) == 0 {
 		return adminRateLimitDecision{allowed: true}
@@ -306,19 +304,31 @@ func adminRateLimitLockKey(userID string) string {
 	return fmt.Sprintf("admin-rl:{%s}:lock", userID)
 }
 
-// adminActorKey is an invoker's limiter key: its UUID, or for another
-// issuer's opaque id, the pair.
+// adminActorKey is an invoker's limiter key, issuer|subject with a % or |
+// inside either escaped (%25, %7C): an issuer vouches only for its own
+// subjects, so two issuers' ids never share a lockout, whatever either holds.
 func adminActorKey(issuer, subject string) string {
-	if id, err := canonicalAdminUserID(subject); err == nil {
-		return id
+	subject = strings.TrimSpace(subject)
+	if id, err := uuid.Parse(subject); err == nil {
+		subject = id.String()
 	}
-	return issuer + "|" + subject
+	return actorEscaper.Replace(strings.TrimSpace(issuer)) + "|" + actorEscaper.Replace(subject)
 }
 
-func canonicalAdminUserID(userID string) (string, error) {
-	id, err := uuid.Parse(strings.TrimSpace(userID))
-	if err != nil {
-		return "", fmt.Errorf("invalid user id")
+var actorEscaper = strings.NewReplacer("%", "%25", "|", "%7C")
+
+// parseAdminActor is the limiter key of "<issuer>|<subject>" as the lockout
+// was logged: one | between its escaped parts.
+func parseAdminActor(admin string) (string, error) {
+	refused := fmt.Errorf("%q is not <issuer>|<subject> as the lockout was logged, a | or %% inside either written %%7C or %%25", admin)
+	issuer, subject, ok := strings.Cut(admin, "|")
+	if !ok || strings.Contains(subject, "|") {
+		return "", refused
 	}
-	return id.String(), nil
+	issuer, ierr := url.PathUnescape(issuer)
+	subject, serr := url.PathUnescape(subject)
+	if ierr != nil || serr != nil || strings.TrimSpace(issuer) == "" || strings.TrimSpace(subject) == "" {
+		return "", refused
+	}
+	return adminActorKey(issuer, subject), nil
 }

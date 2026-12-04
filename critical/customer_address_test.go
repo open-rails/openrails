@@ -47,7 +47,7 @@ func TestCustomerAddress(t *testing.T) {
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
 		require.NoError(t, err)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		renewedAt(t, a, startFleet(t, a.world), sub.ID, due, due)
 		renewals := sent("sale", true)
 		require.Len(t, renewals, 1)

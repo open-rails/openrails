@@ -39,7 +39,7 @@ func queuedFollows(t *testing.T, w *world) int {
 // followed waits until every settings follow-up queued has completed.
 func followed(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return settingsFollows(t, fleet, rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled, rivertype.JobStatePending) == 0 &&
 			settingsFollows(t, fleet, rivertype.JobStateCompleted) > 0
 	}, 20*time.Second, 20*time.Millisecond, "the settings follow-ups ran")
@@ -210,13 +210,13 @@ func TestSettingsFollow(t *testing.T) {
 		a, _, customer := usageBillingAccount(t, false)
 		graduatedMeter(t, a.alpha)
 		oneUsage(t, a.alpha, usageInput(customer, "before-the-change", 1))
-		september := time.Date(2026, time.September, 25, 0, 0, 0, 0, time.UTC)
-		require.Equal(t, september, nextUsageBill(t, a.alpha, customer).UTC())
+		bill := billDate(a.clock.Now())
+		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC())
 		c, err := a.alpha.Customers().Get(t.Context(), customer)
 		require.NoError(t, err)
 		require.Nil(t, c.Settings.UsageBilling[0].BillingAnchor, "the customer bills on the merchant's day, no anchor of its own")
 
-		// The 20th falls inside the period [Aug 25, Sep 25): it ends on its
+		// The 20th falls inside the period that ends on the 25th: it ends on its
 		// scheduled date, and usage in it keeps its place in the bands.
 		a.restartWith(t, func(cfg *openrails.Config) {
 			m := cfgMerchant(*cfg, "alpha")
@@ -225,13 +225,13 @@ func TestSettingsFollow(t *testing.T) {
 			m.UsageBilling = &terms
 			setCfgMerchant(cfg, "alpha", m)
 		})
-		require.Equal(t, september, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
+		sameInstant(t, bill, nextUsageBill(t, a.alpha, customer).UTC(), "the bill already scheduled keeps its date")
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-change", 1))
-		a.clock.Advance(september.Add(time.Second).Sub(a.clock.Now()))
+		a.clock.advanceTo(bill.Add(time.Second))
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		var invoices []billing.Invoice
-		require.Eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
+		eventually(t, func() bool { invoices = usageInvoices(t, a.alpha, customer); return len(invoices) == 1 }, 20*time.Second, 50*time.Millisecond)
 		require.EqualValues(t, 11_000_000, invoices[0].Total, "one period: the second unit is priced past the first band")
 
 		// A unit dated before the bill, arriving after it, is priced in the
@@ -244,14 +244,14 @@ func TestSettingsFollow(t *testing.T) {
 		}
 		before := available()
 		late := usageInput(customer, "late-before-the-bill", 1)
-		dated := september.Add(-10 * time.Minute)
+		dated := bill.Add(-10 * time.Minute)
 		late.OccurredAt, late.AdmittedAt = dated, ptr(dated)
 		a.clock.Advance(10 * time.Minute)
 		settleUsage(t, a.alpha, streamMintedAt(dated), numbered(1, late)...)
-		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in [Aug 25, Sep 25), past the first band")
+		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in the period the bill ended, past the first band")
 
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))
-		require.Equal(t, time.Date(2026, time.October, 20, 0, 0, 0, 0, time.UTC), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
+		sameInstant(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
 	})
 
 	t.Run("OR-J23-S74/a-sessions-length-changes-while-it-counts-usage", func(t *testing.T) {
@@ -279,13 +279,13 @@ func TestSettingsFollow(t *testing.T) {
 		// Lengthened: the open session keeps its end, the next takes the length.
 		require.NoError(t, resize(2*24*3600), "a session's length changes while it counts usage")
 		line := sessionLine(t, a.alpha, customer)
-		require.Equal(t, opened, line.WindowStartsAt)
-		require.Equal(t, opened.Add(time.Hour), *line.ResetsAt, "the open session keeps its hour")
+		same(t, opened, line.WindowStartsAt)
+		sameInstant(t, opened.Add(time.Hour), *line.ResetsAt, "the open session keeps its hour")
 		a.clock.Advance(61 * time.Minute)
 		use("second")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, 1, line.Used, "the next use opens a new session")
-		require.Equal(t, line.WindowStartsAt.Add(48*time.Hour), *line.ResetsAt, "of the new length")
+		sameInstant(t, line.WindowStartsAt.Add(48*time.Hour), *line.ResetsAt, "of the new length")
 
 		// Shortened past now: the open session ends at once.
 		a.clock.Advance(40 * time.Minute)
@@ -294,7 +294,7 @@ func TestSettingsFollow(t *testing.T) {
 		use("third")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, 1, line.Used)
-		require.Equal(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
-		require.Equal(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
+		sameInstant(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
+		sameInstant(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
 	})
 }

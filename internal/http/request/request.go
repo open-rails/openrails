@@ -651,7 +651,7 @@ func validateBinding(data any) error {
 		return nil
 	}
 	rv := reflect.ValueOf(data)
-	for rv.Kind() == reflect.Ptr {
+	for rv.Kind() == reflect.Pointer {
 		if rv.IsNil() {
 			return nil
 		}
@@ -670,7 +670,7 @@ func validateBinding(data any) error {
 // encoding.TextUnmarshaler fields (uuid.UUID etc.).
 func decodeTaggedValues(dst any, tag string, get func(string) string) error {
 	v := reflect.ValueOf(dst)
-	if v.Kind() != reflect.Ptr || v.IsNil() {
+	if v.Kind() != reflect.Pointer || v.IsNil() {
 		return errors.New("bind target must be a non-nil pointer")
 	}
 	v = v.Elem()
@@ -702,12 +702,12 @@ func decodeStructValues(v reflect.Value, tag string, get func(string) string) er
 		// (nested filter structs, embedded structs).
 		ft := field.Type
 		elem := ft
-		if ft.Kind() == reflect.Ptr {
+		if ft.Kind() == reflect.Pointer {
 			elem = ft.Elem()
 		}
 		if elem.Kind() == reflect.Struct && elem != timeType && !reflect.PointerTo(elem).Implements(textUnmarshalerType) {
 			target := fv
-			if ft.Kind() == reflect.Ptr {
+			if ft.Kind() == reflect.Pointer {
 				if fv.IsNil() {
 					fv.Set(reflect.New(elem))
 				}
@@ -783,7 +783,7 @@ func setField(fv reflect.Value, raw string, tag reflect.StructTag) error {
 			return err
 		}
 		fv.SetFloat(f)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if fv.IsNil() {
 			fv.Set(reflect.New(fv.Type().Elem()))
 		}

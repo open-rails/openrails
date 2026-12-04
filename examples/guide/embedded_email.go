@@ -14,7 +14,7 @@ func EmbeddedEmail(deps *openrails.Deps, user, pass string) error {
 	if err != nil {
 		return err
 	}
-	sender, err := email.New(email.Config{Transport: transport, AppName: "Shop"})
+	sender, err := email.New(email.Config{Transport: transport, Brand: email.Brand{Name: "Shop"}})
 	if err != nil {
 		return err
 	}

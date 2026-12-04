@@ -189,7 +189,7 @@ func lockCustomerBalance(ctx context.Context, q *gen.Queries, mid, customer uuid
 	if err != nil || !found {
 		return 0, 0, err
 	}
-	unposted, err := balance.ReadUnposted(ctx, q, mid, customer, currency, now(), nil)
+	unposted, err := balance.ReadUnposted(ctx, q, balance.Ledger(q), mid, customer, currency, now(), nil)
 	if err != nil {
 		return 0, 0, err
 	}

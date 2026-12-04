@@ -51,7 +51,7 @@ func dayOf(at time.Time) string { return at.UTC().Truncate(24 * time.Hour).Forma
 // read.
 func voluntaryCancelsByDay(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-22 * day) })
+	a, p := newPaymentWorld(t)
 	plan := mrrPlan(t, a.alpha, "cancels-monthly", billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}})
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken
 	alice := buyCard(t, a, p, a.aliceToken, plan, "cancels-alice", "4242")
@@ -190,7 +190,7 @@ func widget(t *testing.T, widgets []billing.DashboardWidget, id string) billing.
 // change; and Members draws who joined and who came back each day.
 func rangeTiles(t *testing.T) {
 	day := 24 * time.Hour
-	a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-50*day + 2*time.Hour) })
+	a, p := newPaymentWorld(t)
 	monthly := billing.CreatePriceParams{Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(720), AccessDurationHours: ptr(720)}}
 	plan, other := mrrPlan(t, a.alpha, "range-monthly", monthly), mrrPlan(t, a.alpha, "range-other", monthly)
 	carolToken := signIn(t, a.auth, authtest.NewUser(t, a.auth)).AccessToken

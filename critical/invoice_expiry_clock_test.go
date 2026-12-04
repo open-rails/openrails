@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -78,7 +79,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		created := openPurchase(t, s.authorityWorld, price.ID, 1)
 		// Quoted ten minutes before the purchase expires: the quote and its late
 		// window outlive it.
-		s.clock.Advance(created.ExpiresAt.Sub(s.clock.Now()) - 10*time.Minute)
+		s.clock.advanceTo(created.ExpiresAt.Add(-10 * time.Minute))
 		pay := billing.PayParams{ExpectedTotal: 10_000_000, Payment: billing.PaymentParams{TokenSymbol: "USDC"}}
 		status, raw := s.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+created.ID.String()+"/pay", s.aliceToken, pay, map[string]string{"Idempotency-Key": "solana-expiring-pay"})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -94,19 +95,21 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		sig, err := s.node.Pay(solanafake.Transfer{Payer: s.payer.PublicKey(), Recipient: s.treasury.PublicKey().String(), Mint: solanafake.DevnetUSDCMint, Amount: 10_000_000,
 			Reference: waiting.Payment.NextAction.Payload["reference"], BlockTime: s.clock.Now(), Memo: solanaMemo(t, prepared)})
 		require.NoError(t, err)
-		var review *billing.Finding
-		require.Eventually(t, func() bool {
+		var review *billing.IncidentItem
+		eventually(t, func() bool {
 			s.clock.Advance(time.Second)
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
-			require.NoError(t, err)
-			for i, f := range findings.Items {
-				if f.Evidence["transaction_id"] == sig {
-					review = &findings.Items[i]
+			for _, f := range incidentsOf(t, s.alpha, incidents.ChargeUnexpected, incidents.ChargeLateCheckout, "") {
+				items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), s.alpha, "ListIncidentItems", f.ID, billing.IncidentItemListParams{PageRequest: billing.PageRequest{Limit: 100}})
+				require.NoError(t, err)
+				for i, item := range items.Items {
+					if item.Body["transaction_id"] == sig {
+						review = &items.Items[i]
+					}
 				}
 			}
 			return review != nil
 		}, 20*time.Second, 100*time.Millisecond, "the poller must settle the landed transfer")
-		require.Equal(t, created.ID.UUID().String(), review.Evidence["checkout_session_id"])
+		require.Equal(t, created.ID.UUID().String(), review.Body["checkout_session_id"])
 		expired, err := s.alpha.Checkouts().Get(t.Context(), created.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.CheckoutSessionExpired, expired.Status)
@@ -125,8 +128,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 	})
 
 	t.Run("OR-J09-S70/challenge-and-hosted-confirm-after-expiry-close-the-invoice-before-the-pass", func(t *testing.T) {
-		// A payment is never recorded in the database's future.
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		passlessFleet(t, a.world)
 		p.core.SendWebhooksTo(a.server.URL+"/v1/webhooks/stripe/acct_e2e", "whsec_critical_fixture")
 		input := saleInput(t, a, p)
@@ -171,7 +173,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		_, err := p.core.CompleteCheckoutSession(t.Context(), providerSession(paidLate)["id"].(string))
 		require.NoError(t, err)
 		var settled *billing.CheckoutSession
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			settled, err = a.alpha.Checkouts().Get(t.Context(), paidLate.ID)
 			return err == nil && settled.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 50*time.Millisecond)
@@ -290,7 +292,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 			expiredAsThePassLeavesIt(t, session)
 			expiries = append(expiries, session.ExpiredAt)
 		}
-		require.Equal(t, expiries[0], expiries[1])
+		same(t, expiries[0], expiries[1])
 		expiredAsThePassLeavesIt(t, myCheckoutSession(t, a, created.ID))
 		require.Empty(t, p.effects(t))
 	})

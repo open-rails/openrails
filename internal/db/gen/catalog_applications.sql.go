@@ -33,6 +33,17 @@ func (q *Queries) GetCatalogRevision(ctx context.Context, merchantID uuid.UUID) 
 	return catalog_revision, err
 }
 
+const getCatalogSource = `-- name: GetCatalogSource :one
+SELECT catalog_source FROM billing.merchants WHERE id=$1::uuid
+`
+
+func (q *Queries) GetCatalogSource(ctx context.Context, merchantID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getCatalogSource, merchantID)
+	var catalog_source string
+	err := row.Scan(&catalog_source)
+	return catalog_source, err
+}
+
 const lockCatalogApplicationPSP = `-- name: LockCatalogApplicationPSP :one
 SELECT id, merchant_id, key, rail, environment, account_id, credentials_validated_at, webhook_endpoint_id, created_at, updated_at, credential_fingerprint, credential_duplicate_at, superseded_at, live, webhook_digest FROM billing.psps WHERE merchant_id=$1::uuid AND id=$2::uuid FOR SHARE NOWAIT
 `
@@ -75,14 +86,21 @@ func (q *Queries) LockCatalogKey(ctx context.Context, lockKey string) error {
 }
 
 const lockCatalogRevision = `-- name: LockCatalogRevision :one
-SELECT catalog_revision FROM billing.merchants WHERE id=$1::uuid FOR NO KEY UPDATE
+SELECT catalog_revision, catalog_source FROM billing.merchants WHERE id=$1::uuid FOR NO KEY UPDATE
 `
 
-func (q *Queries) LockCatalogRevision(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+type LockCatalogRevisionRow struct {
+	CatalogRevision int64
+	CatalogSource   string
+}
+
+// Serializes the merchant's catalog writes with each other and with a switch
+// of its catalog source, which it reads.
+func (q *Queries) LockCatalogRevision(ctx context.Context, merchantID uuid.UUID) (LockCatalogRevisionRow, error) {
 	row := q.db.QueryRow(ctx, lockCatalogRevision, merchantID)
-	var catalog_revision int64
-	err := row.Scan(&catalog_revision)
-	return catalog_revision, err
+	var i LockCatalogRevisionRow
+	err := row.Scan(&i.CatalogRevision, &i.CatalogSource)
+	return i, err
 }
 
 const setCatalogBatchMerchant = `-- name: SetCatalogBatchMerchant :exec
@@ -91,5 +109,20 @@ SELECT set_config('openrails.catalog_batch_merchant_id',$1::text,true)
 
 func (q *Queries) SetCatalogBatchMerchant(ctx context.Context, merchantID string) error {
 	_, err := q.db.Exec(ctx, setCatalogBatchMerchant, merchantID)
+	return err
+}
+
+const setCatalogSource = `-- name: SetCatalogSource :exec
+UPDATE billing.merchants SET catalog_source=$1::text WHERE id=$2::uuid
+`
+
+type SetCatalogSourceParams struct {
+	CatalogSource string
+	MerchantID    uuid.UUID
+}
+
+// A switch takes the catalog lock's row: no catalog write straddles it.
+func (q *Queries) SetCatalogSource(ctx context.Context, arg SetCatalogSourceParams) error {
+	_, err := q.db.Exec(ctx, setCatalogSource, arg.CatalogSource, arg.MerchantID)
 	return err
 }

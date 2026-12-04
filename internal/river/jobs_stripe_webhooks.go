@@ -26,7 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -46,10 +46,9 @@ const StripeWebhookReconcileInterval = 24 * time.Hour
 // directory.
 const stripeWebhookMerchantBatch = 1000
 
-// FindingStripeWebhookEndpoint is the operator-facing record of a managed
-// Stripe webhook endpoint that needs a human: a rollover in flight with
-// superseded endpoints still live, or an exhausted endpoint budget.
-const FindingStripeWebhookEndpoint = "consistency.stripe_webhook_endpoint"
+// StripeWebhookEndpoint is the psp.webhooks subject of a managed Stripe
+// endpoint OpenRails could not register or retire, an item each.
+const StripeWebhookEndpoint = "endpoint"
 
 // StripeWebhookReconcileArgs identifies one Stripe PSP's endpoint pass. A
 // payload without a merchant is the fleet backstop.
@@ -348,26 +347,18 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 			"retire_allowed": verdict.Allowed,
 			"gate_reason":    verdict.Reason,
 		})
-		action := res.OperatorAction
-		_, uerr := findings.Raise(sctx, q, findings.Observation{
-			MerchantID:        mid.UUID(),
-			PspID:             &psp.ID,
-			FindingType:       FindingStripeWebhookEndpoint,
-			SubjectKey:        subject,
-			Status:            "requires_review",
-			RecommendedAction: &action,
-			Evidence:          evidence,
-		})
+		_, uerr := incidents.Raise(sctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &psp.ID, Type: incidents.PSPWebhooks, Subject: StripeWebhookEndpoint,
+			Action: res.OperatorAction, Evidence: evidence}, incidents.Item{Key: subject, Body: evidence})
 		return uerr
 	})
 	if err != nil {
-		w.Log.WarnContext(ctx, "StripeWebhookReconcile: could not persist the endpoint finding", logx.Err(err), "merchant_id", mid.String(), "psp_id", psp.ID)
+		w.Log.WarnContext(ctx, "StripeWebhookReconcile: could not persist the endpoint incident", logx.Err(err), "merchant_id", mid.String(), "psp_id", psp.ID)
 	}
 }
 
-// resolveStripeWebhookFinding closes a standing finding once the rollover has
-// fully drained.
+// resolveStripeWebhookFinding clears the endpoint's item once the rollover
+// has fully drained.
 func resolveStripeWebhookFinding(ctx context.Context, database *db.DB, mid billing.MerchantID, subject string) error {
-	_, err := findings.Clear(ctx, database.Gen(ctx), mid.UUID(), FindingStripeWebhookEndpoint, subject)
+	_, err := incidents.ClearSubject(ctx, database.Gen(ctx), mid.UUID(), incidents.PSPWebhooks, StripeWebhookEndpoint, subject)
 	return err
 }

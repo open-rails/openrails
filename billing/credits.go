@@ -343,7 +343,7 @@ type BalanceNoticeAmount struct {
 const PlatformCustodian = "platform"
 
 // MerchantSettings is the policy part of a merchant's configuration, beside
-// its display name, alert webhooks, PSPs and custodians. Merchant
+// its display name, PSPs and custodians. Merchant
 // configuration lives in a file (Config.Merchants or the standalone manifest,
 // read at startup, settings flat on the merchant) or, with a Vault KV mount,
 // in Vault, where UpdateMerchantConfiguration edits it; never in PostgreSQL.
@@ -358,8 +358,7 @@ const PlatformCustodian = "platform"
 //
 // Profile holds the public links (support_url, subscribe_url, billing_url,
 // terms and privacy) and sender details; notices pick a URL by purpose
-// (MerchantProfile.NotificationURL), else support_url. AlertEmail receives
-// high and critical findings. UsageBilling is the billing day of every
+// (MerchantProfile.NotificationURL), else support_url. UsageBilling is the billing day of every
 // account without its own anchor (a change moves each from its next bill) and
 // per-currency credit limits, minimum invoices,
 // collection thresholds and delinquency floors; BillingPeriodBoundary and
@@ -376,8 +375,6 @@ type MerchantSettings struct {
 	Profile *MerchantProfile `json:"profile,omitempty"`
 	// BillingPeriodBoundary cuts usage statement periods: fixed_interval (default), calendar_month or anniversary.
 	BillingPeriodBoundary string `json:"billing_period_boundary,omitempty"`
-	// AlertEmail is the one mailbox critical alerts go to.
-	AlertEmail *string `json:"alert_email,omitempty"`
 	// RepriceNoticeWindowDays is how long after its creation a price migration that raises a price moves no one, unless short notice is acknowledged (default 30): 0 to 3650 days.
 	RepriceNoticeWindowDays *int `json:"reprice_notice_window_days,omitempty"`
 	// ProviderRefundAccess decides what a refund made in the provider's own

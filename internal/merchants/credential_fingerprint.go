@@ -16,11 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // DuplicateAccountFindingType is the finding a duplicate declaration opens.
-const DuplicateAccountFindingType = "consistency.duplicate_gateway_account"
+const DuplicateAccount = "gateway_account"
 
 const fingerprintIndex = "psps_live_credential_fingerprint_key"
 
@@ -81,7 +81,7 @@ func recordCredentialFingerprint(ctx context.Context, tx pgx.Tx, merchantID, psp
 		if err := savepoint.Commit(ctx); err != nil {
 			return false, err
 		}
-		_, err := findings.Clear(ctx, q, merchantID, DuplicateAccountFindingType, pspID.String())
+		_, err := incidents.ClearSubject(ctx, q, merchantID, incidents.ConfigInvalid, DuplicateAccount, pspID.String())
 		return false, err
 	}
 	_ = savepoint.Rollback(ctx)
@@ -92,7 +92,7 @@ func recordCredentialFingerprint(ctx context.Context, tx pgx.Tx, merchantID, psp
 	return true, markDuplicate(ctx, q, merchantID, pspID, &fingerprint, now)
 }
 
-// markDuplicate disarms the PSP and opens the finding that says why.
+// markDuplicate disarms the PSP and opens the incident that says why.
 func markDuplicate(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.UUID, fingerprint *string, now time.Time) error {
 	if err := q.MarkPSPCredentialDuplicate(ctx, gen.MarkPSPCredentialDuplicateParams{MerchantID: merchantID, ID: pspID, Fingerprint: fingerprint, FoundAt: now.UTC()}); err != nil {
 		return err
@@ -102,10 +102,8 @@ func markDuplicate(ctx context.Context, q *gen.Queries, merchantID, pspID uuid.U
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, q, findings.Observation{
-		MerchantID: merchantID, FindingType: DuplicateAccountFindingType, SubjectKey: pspID.String(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-	})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ConfigInvalid, Subject: DuplicateAccount,
+		Severity: incidents.Critical, Action: action, Evidence: evidence}, incidents.Item{Key: pspID.String(), Body: evidence})
 	return err
 }
 
@@ -123,7 +121,16 @@ type DeclaredCredential struct {
 func ReconcileDeclaredDuplicates(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, declared []DeclaredCredential, now time.Time) error {
 	first := map[string]uuid.UUID{}
 	for _, d := range declared {
-		if d.Credential == "" || AccountCredentialKey(d.Rail) == "" {
+		if AccountCredentialKey(d.Rail) == "" {
+			continue
+		}
+		if d.Credential == "" {
+			if err := q.ClearPSPCredentialDuplicate(ctx, gen.ClearPSPCredentialDuplicateParams{MerchantID: merchantID, ID: d.PSPID}); err != nil {
+				return err
+			}
+			if _, err := incidents.ClearSubject(ctx, q, merchantID, incidents.ConfigInvalid, DuplicateAccount, d.PSPID.String()); err != nil {
+				return err
+			}
 			continue
 		}
 		key := strings.ToLower(d.Rail) + "\x00" + d.Credential
@@ -137,7 +144,7 @@ func ReconcileDeclaredDuplicates(ctx context.Context, q *gen.Queries, merchantID
 		if err := q.ClearPSPCredentialDuplicate(ctx, gen.ClearPSPCredentialDuplicateParams{MerchantID: merchantID, ID: d.PSPID}); err != nil {
 			return err
 		}
-		if _, err := findings.Clear(ctx, q, merchantID, DuplicateAccountFindingType, d.PSPID.String()); err != nil {
+		if _, err := incidents.ClearSubject(ctx, q, merchantID, incidents.ConfigInvalid, DuplicateAccount, d.PSPID.String()); err != nil {
 			return err
 		}
 	}

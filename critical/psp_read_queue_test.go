@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -26,9 +27,7 @@ import (
 func TestPSPReadQueue(t *testing.T) {
 	t.Run("OR-J15-S124/verifications-and-a-catch-up-read-fifty-nmi-schedules-to-two-requests", func(t *testing.T) {
 		const members = 120
-		// A month further back, so the gap's renewals are dated in the
-		// database's past.
-		a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newNMIWorld(t)
 		offsets := make([]time.Duration, members)
 		for i := range offsets {
 			offsets[i] = time.Duration(1+i%5) * 24 * time.Hour
@@ -41,7 +40,7 @@ func TestPSPReadQueue(t *testing.T) {
 
 		// NMI renews every member; past its deadline the due pass asks NMI
 		// about each, and the PSP's job reads them.
-		a.clock.Advance(last.Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(last.Add(25 * time.Hour))
 		p.core.RunDue()
 		require.NoError(t, p.persist(t.Context()))
 		before := p.core.Reads()
@@ -61,7 +60,7 @@ func TestPSPReadQueue(t *testing.T) {
 		cancel()
 		connected := cfgMerchant(a.cfg, "alpha")
 		disconnectPSP(t, a, "nmi")
-		a.clock.Advance(last.Add(720*time.Hour + 25*time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(last.Add(720*time.Hour + 25*time.Hour))
 		p.core.RunDue()
 		require.NoError(t, p.persist(t.Context()))
 		restartAlpha(t, a, connected)
@@ -96,9 +95,9 @@ func TestPSPReadQueue(t *testing.T) {
 		unreadable := p.core.RenewSchedule(b.schedules[0], true)
 		p.core.EditSale(unreadable.TransactionID, func(s *nmimock.Sale) { s.Currency = "ZZZ" })
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[0].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			reads, failed := verificationRead(t, a, b.subs[0])
 			return reads == 1 && strings.Contains(failed, "ZZZ")
 		}, 20*time.Second, 20*time.Millisecond, "the failed read is recorded on its verification")
@@ -113,7 +112,7 @@ func TestPSPReadQueue(t *testing.T) {
 		p.core.RenewSchedule(b.schedules[1], true)
 		p.core.RenewSchedule(b.schedules[2], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[2].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[2].Add(25 * time.Hour))
 		restartAlpha(t, a, connected)
 
 		// The catch-up reads its whole gap once and ends: the failing row's
@@ -146,9 +145,9 @@ func TestPSPReadQueue(t *testing.T) {
 		unreadable := p.core.RenewSchedule(b.schedules[0], true)
 		p.core.EditSale(unreadable.TransactionID, func(s *nmimock.Sale) { s.Currency = "ZZZ" })
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[0].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[0].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			reads, _ := verificationRead(t, a, b.subs[0])
 			return reads == 1
 		}, 20*time.Second, 20*time.Millisecond, "the first member's read fails")
@@ -161,7 +160,7 @@ func TestPSPReadQueue(t *testing.T) {
 		embedded.Graph(a.engine).Runtime.Verifier.Close()
 		p.core.RenewSchedule(b.schedules[1], true)
 		require.NoError(t, p.persist(t.Context()))
-		a.clock.Advance(b.dues[1].Add(25 * time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(b.dues[1].Add(25 * time.Hour))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		renewedThrough(t, a, b.subs[1], b.dues[1].Add(720*time.Hour))
 	})
@@ -185,7 +184,7 @@ func TestPSPReadRows(t *testing.T) {
 
 		before := c.p.core.Reads()["v5:subscriptions/{id}"]
 		c.readAll(t, m)
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, time.Minute, 100*time.Millisecond, "the read clears all three")
+		eventually(t, func() bool { return c.count(t, "psp_reads", "true") == 0 }, time.Minute, 100*time.Millisecond, "the read clears all three")
 		require.Equal(t, 1, c.p.core.Reads()["v5:subscriptions/{id}"]-before, "NMI is read once")
 		require.Equal(t, "active", c.stored(t, m).Status)
 		require.Zero(t, connectionQueued(t, c.a, "nmi"))
@@ -203,7 +202,7 @@ func TestPSPReadRows(t *testing.T) {
 		id := sub.ID.UUID()
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.stored(t, m).Status == "active" && c.count(t, "psp_reads", "subscription_id = $2", id) == 0
 		}, 3*time.Minute, 100*time.Millisecond, "the import's read settles it")
 		workSettled(t, fleet)
@@ -212,11 +211,11 @@ func TestPSPReadRows(t *testing.T) {
 		// a person's Read now fails and waits out its backoff.
 		c.p.core.RenewSchedule(m.schedule, true)
 		require.NoError(t, c.p.persist(t.Context()))
-		advanceTo(c.a.world, m.end.Add(25*time.Hour))
+		c.a.clock.advanceTo(m.end.Add(25 * time.Hour))
 		refuseScheduleReads(c.p.core)
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: onlyPSP(t, c.a.alpha), Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "psp_reads", "subscription_id = $2 AND reasons = '{requested}' AND attempts = 1 AND due_at > $3", id, c.a.clock.Now()) == 1
 		}, time.Minute, 100*time.Millisecond, "the failed read waits out its backoff")
 
@@ -226,11 +225,11 @@ func TestPSPReadRows(t *testing.T) {
 		c.p.core.ClearIntercepts()
 		before := c.p.core.Reads()["v5:subscriptions/{id}"]
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			s := c.stored(t, m)
 			return s.Status == "active" && s.PeriodEnd != nil && s.PeriodEnd.Equal(m.end.Add(7*claimDay))
 		}, time.Minute, 100*time.Millisecond, "the read finds NMI's renewal")
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "subscription_id = $2", id) == 0 }, 20*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { return c.count(t, "psp_reads", "subscription_id = $2", id) == 0 }, 20*time.Second, 100*time.Millisecond,
 			"the Read now is answered too, not left to its backoff")
 		require.Equal(t, 1, c.p.core.Reads()["v5:subscriptions/{id}"]-before, "a full read, once")
 	})
@@ -261,16 +260,16 @@ func TestPSPReadRows(t *testing.T) {
 		require.NoError(t, c.p.persist(t.Context()))
 		h.putPSP(t, false)
 		h.announce(t)
-		require.Eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
+		eventually(t, func() bool { return h.keyConfigured(t) == 0 }, 20*time.Second, 50*time.Millisecond, "the PSP is served without its key")
 		sub := threeReasons(t, c, m)
-		cause := "psp.credentials:" + pspIDOf(t, c.a.alpha, "nmi").UUID().String()
+		psp := pspIDOf(t, c.a.alpha, "nmi")
 
 		fleet := quietFleet(t, c.a.world)
-		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, cause) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
-		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND blocked_by = $3 AND reasons @> '{import,requested,unverified}'", sub.ID.UUID(), cause),
+		waitRecovery(t, h, fleet, func() bool { return blockedReads(t, c.a.world, psp) == 1 && len(recoveryJobs(t, fleet)) == 0 }, "the read waits on the PSP's credentials")
+		require.Equal(t, 1, c.count(t, "psp_reads", "subscription_id = $2 AND blocked_by IS NOT NULL AND reasons @> '{import,requested,unverified}'", sub.ID.UUID()),
 			"one blocked row holds all three")
-		f := causeFinding(t, c.a.alpha, "life.block.psp_credentials")
-		require.EqualValues(t, 1, f.Evidence["reads"], "its finding counts one read")
+		f := onlyIncident(t, c.a.world, incidents.HoldPSPCredentials)
+		require.EqualValues(t, 1, f.Evidence["reads"], "its incident counts one read")
 		require.EqualValues(t, 1, connectionQueued(t, c.a, "nmi"), "its connection counts one subscription waiting")
 		require.EqualValues(t, 1, readOf(t, c, "nmi").CatchUp.Queued, "its catch-up counts one")
 	})
@@ -318,7 +317,7 @@ func refuseScheduleReads(m *nmimock.Mock) {
 // renewedThrough waits until the subscription is active and paid through end.
 func renewedThrough(t *testing.T, a *authorityWorld, id billing.SubscriptionID, end time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		sub, err := a.alpha.Subscriptions().Get(t.Context(), id)
 		return err == nil && sub.Status == billing.SubscriptionActive && sub.CurrentPeriodEndsAt != nil && sub.CurrentPeriodEndsAt.Equal(end)
 	}, 20*time.Second, 20*time.Millisecond, "%s renewed through %s", id, end)
@@ -331,7 +330,7 @@ func readsAsleep(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 		States(rivertype.JobStateScheduled, rivertype.JobStateAvailable, rivertype.JobStateRetryable).First(200))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
-		if jobWaits(job) && time.Until(job.ScheduledAt) > time.Minute {
+		if jobWaits(fleet, job) && job.ScheduledAt.Sub(riverNow(fleet)) > time.Minute {
 			return true
 		}
 	}

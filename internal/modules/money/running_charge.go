@@ -174,7 +174,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	if err != nil {
 		return nil, false, err
 	}
-	if err := queueRunningCharge(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), periodEnd, now); err != nil {
+	if err := queueRunningCharge(ctx, q, merchantID.UUID(), customer.UUID(), string(in.Currency), periodEnd.Add(UsageInvoiceGrace), now); err != nil {
 		return nil, false, err
 	}
 	if err := txSvc.enrollUsageBilling(ctx, q, customer.UUID(), string(in.Currency)); err != nil {
@@ -187,9 +187,10 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 	return charge, true, err
 }
 
-// queueRunningCharge queues the customer for the posting at due, the end of
-// the pricing period the charge started in. An account queued no later is
-// left unwritten, so intakes holding it never wait on the start.
+// queueRunningCharge queues the customer for the posting at due, the grace
+// after the end of the pricing period the charge started in. An account
+// queued no later is left unwritten, so deliveries holding it never wait on
+// the start.
 func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, due, now time.Time) error {
 	queued, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
 	switch {
@@ -198,8 +199,8 @@ func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, custome
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: merchantID, Currency: currency, Now: now,
-		CustomerIds: []uuid.UUID{customer}, DueAts: []time.Time{due}})
+	return q.QueueUsagePosting(ctx, gen.QueueUsagePostingParams{MerchantID: merchantID, Now: now,
+		CustomerIds: []uuid.UUID{customer}, Currencies: []string{currency}, DueAts: []time.Time{due}})
 }
 
 // replayRunningChargeStart answers a repeated start with the charge as it
@@ -253,7 +254,7 @@ func (s *MoneyService) StopRunningChargeInTx(ctx context.Context, txDB *db.DB, r
 		return nil, err
 	}
 	customer := billing.CustomerID(row.CustomerID)
-	if _, err := txSvc.lockBalance(ctx, q, customer, customer.UUID().String(), row.Currency); err != nil {
+	if _, err := txSvc.lockAccount(ctx, q, customer, row.Currency); err != nil {
 		return nil, err
 	}
 	// State is read again under the customer lock.

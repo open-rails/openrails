@@ -27,11 +27,12 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/modules/webhookhealth"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/signals"
 )
 
 const (
@@ -112,6 +113,8 @@ type ProviderRefreshWorker struct {
 	RecoverUsagePayment func(context.Context, uuid.UUID, string) error
 	// Disputes records the dispute cases each pull reads.
 	Disputes reconcile.DisputeRecorder
+	// Signals counts webhook drift.
+	Signals *signals.Counter
 
 	// Overlap is re-read for late provider indexing; Batch bounds one window
 	// before the same request continues with the next window.
@@ -485,11 +488,11 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 		}
 		out.AppliedChanges += len(res.AppliedChanges)
 		out.Changed = out.Changed || len(res.AppliedChanges) > 0
-		// Webhook drift: pull-applied corrections while the rail's
-		// accepted-webhook watermark predates the previous pull (gated in SQL)
-		// are changes a webhook should have announced. Best-effort telemetry.
+		// Webhook drift: pull-applied corrections while no webhook was
+		// accepted since the previous pull are changes a webhook should have
+		// announced. Best-effort telemetry.
 		if n := len(res.AppliedChanges); n > 0 {
-			if _, derr := webhookhealth.Drift(ctx, w.DB, pspID, now, n); derr != nil {
+			if derr := webhooks.Drift(ctx, w.DB, w.Signals, pspID, n); derr != nil {
 				w.Log.WarnContext(ctx, "Provider Refresh: record webhook drift failed", logx.Err(derr), "provider", provider)
 			}
 		}
@@ -536,7 +539,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 	// Advance the pull watermark after the pass so the next pass's drift gate
 	// compares against this pull.
 	if out.Windows > 0 {
-		if err := webhookhealth.StampPull(ctx, w.DB, pspID, now); err != nil {
+		if err := webhooks.StampPull(ctx, w.DB, pspID, now); err != nil {
 			w.Log.WarnContext(ctx, "Provider Refresh: stamp webhook pull watermark failed", logx.Err(err), "provider", provider)
 		}
 	}
@@ -595,11 +598,11 @@ func (w *ProviderRefreshWorker) runPacedWindow(ctx context.Context, mid uuid.UUI
 	out.AppliedChanges += len(res.AppliedChanges)
 	out.Changed = len(res.AppliedChanges) > 0
 	if n := len(res.AppliedChanges); n > 0 {
-		if _, derr := webhookhealth.Drift(ctx, w.DB, binding.ID, now, n); derr != nil {
+		if derr := webhooks.Drift(ctx, w.DB, w.Signals, binding.ID, n); derr != nil {
 			w.Log.WarnContext(ctx, "Provider Refresh: record webhook drift failed", logx.Err(derr), "provider", provider)
 		}
 	}
-	if err := webhookhealth.StampPull(ctx, w.DB, binding.ID, now); err != nil {
+	if err := webhooks.StampPull(ctx, w.DB, binding.ID, now); err != nil {
 		w.Log.WarnContext(ctx, "Provider Refresh: stamp webhook pull watermark failed", logx.Err(err), "provider", provider)
 	}
 	if !params.TransactionsOnly {
@@ -635,7 +638,7 @@ func (w *ProviderRefreshWorker) runReversals(ctx context.Context, engine *reconc
 	if n := len(res.AppliedChanges); n > 0 {
 		out.AppliedChanges += n
 		out.Changed = true
-		if _, err := webhookhealth.Drift(ctx, w.DB, pspID, now, n); err != nil {
+		if err := webhooks.Drift(ctx, w.DB, w.Signals, pspID, n); err != nil {
 			w.Log.WarnContext(ctx, "Provider Refresh: record webhook drift failed", logx.Err(err), "provider", provider)
 		}
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -96,7 +97,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 				var cardStatus string
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT status FROM "+methods+" WHERE merchant_id = $1 AND id = $2", a.alpha.MerchantID().UUID(), methodID).Scan(&cardStatus))
 				require.Equal(t, "active", cardStatus, "a refused removal leaves the card as it was")
-				require.Equal(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
+				same(t, before, journal.core.Vault(vaultID), "the provider keeps the vault exactly as it was")
 				status, raw := a.request(t, http.MethodGet, "/v1/me/payment-methods", a.aliceToken, nil)
 				require.Equal(t, http.StatusOK, status, string(raw))
 				var listed billing.ListPage[billing.PaymentMethod]
@@ -577,18 +578,17 @@ func TestMerchantCardRemoval(t *testing.T) {
 		// The removal's age is the database's: a day past it, it is stuck.
 		a.clock.Advance(time.Since(a.clock.Now()) + 25*time.Hour)
 		runRegistered(t, fleet, "openrails.merchant_health", 1)
-		page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.provider_intent.stuck"})
+		stuck := incidentsOf(t, a.alpha, incidents.OperationUnsettled, incidents.OperationStuck, "")
+		require.Len(t, stuck, 1)
+		require.True(t, stuck[0].NeedsPerson)
+		items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", stuck[0].ID, billing.IncidentItemListParams{})
 		require.NoError(t, err)
-		require.Len(t, page.Items, 1)
-		require.Equal(t, "requires_review", string(page.Items[0].Status))
-		records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{})
-		require.NoError(t, err)
-		i := slices.IndexFunc(records.Items, func(r billing.FindingSubject) bool { return r.SubjectKey == removal.Reference.UUID().String() })
-		require.GreaterOrEqual(t, i, 0, "the removal is a record of the stuck finding")
-		action, _ := records.Items[i].Evidence["recommended_action"].(string)
-		require.Contains(t, action, "openrails intents resolve --merchant id:"+a.alpha.MerchantID().String()+" --intent "+removal.Reference.String()+" --receipt "+vault,
-			"the record names the operator command that finishes the removal")
-		local, _ := records.Items[i].Evidence["local"].(map[string]any)
+		i := slices.IndexFunc(items.Items, func(r billing.IncidentItem) bool { return r.Key == removal.Reference.UUID().String() })
+		require.GreaterOrEqual(t, i, 0, "the removal is an item of the stuck incident")
+		require.NotNil(t, stuck[0].Action)
+		require.Contains(t, *stuck[0].Action, "openrails intents resolve --merchant id:"+a.alpha.MerchantID().String()+" --intent "+removal.Reference.String()+" --receipt "+vault,
+			"the incident names the operator command that finishes the removal")
+		local, _ := items.Items[i].Body["local"].(map[string]any)
 		require.Equal(t, method.ID.String(), local["payment_method_id"], "and the card")
 	})
 	t.Run("OR-J12-S72/a-removed-card-stays-a-removed-row-with-its-agreements-ended", func(t *testing.T) {
@@ -617,7 +617,7 @@ func TestMerchantCardRemoval(t *testing.T) {
 		// NMI cannot be read when the renewal falls due: a day on it is
 		// unverified, still on its card.
 		journal.core.QueryUnavailable(true)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "unverified")

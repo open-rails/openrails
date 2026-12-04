@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -30,7 +31,8 @@ import (
 // won disputes of the money that funds a paid line, read as revenue.
 func TestRevenueReversals(t *testing.T) {
 	t.Run("OR-J41-S18/a-partial-refund-while-service-runs-is-a-price-reduction-with-catch-up", func(t *testing.T) {
-		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
+		y := start.Year()
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
 		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
@@ -42,24 +44,25 @@ func TestRevenueReversals(t *testing.T) {
 		// earned 1.30, so 0.866666 is the refund's contra and the rest leaves
 		// deferred revenue.
 		refundedAt := start.Add(156 * time.Hour)
-		a.clock.Advance(refundedAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(refundedAt)
 		refund, err := a.alpha.Payments().Refund(t.Context(), "partial-refund", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
-		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 2_166_666, "2026-06|refunds": -866_666},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "earned at 10.00 to the refund, then the contra")
-		require.EqualValues(t, 4_700_000, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "6.00 less the 1.30 it earned")
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 2_166_666, isoMonth(y, time.June) + "|refunds": -866_666},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "earned at 10.00 to the refund, then the contra")
+		require.EqualValues(t, 4_700_000, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)), "6.00 less the 1.30 it earned")
 
 		// The period's end earns the rest of the lower price.
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, end.Add(time.Hour))
-		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 6_866_666, "2026-06|refunds": -866_666},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "earned at 10.00 to the refund, the contra, then the lower price's rest")
-		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"))
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 6_866_666, isoMonth(y, time.June) + "|refunds": -866_666},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "earned at 10.00 to the refund, the contra, then the lower price's rest")
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)))
 	})
 
 	t.Run("OR-J41-S19/a-full-refund-that-revokes-access-takes-unrecognised-revenue-first", func(t *testing.T) {
-		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
+		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
@@ -69,18 +72,19 @@ func TestRevenueReversals(t *testing.T) {
 		// ends there, so its five days are recognised, then the refund takes
 		// the 7.50 still deferred and reverses the 1.50 earned.
 		refundedAt := start.Add(120 * time.Hour)
-		a.clock.Advance(refundedAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(refundedAt)
 		refund, err := a.alpha.Payments().Refund(t.Context(), "full-refund", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Full: true, RevokeAccess: true, Reason: "Full refund"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
-		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &refundedAt}, serviceOf(t, a.world, line))
-		require.Equal(t, map[string]int64{"2026-06|one_time_revenue": 1_500_000, "2026-06|refunds": -1_500_000},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "the five days earned, then refunded: a refund at the end's instant comes before its forfeit")
-		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"))
+		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &refundedAt}, serviceOf(t, a.world, line))
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 1_500_000, isoMonth(y, time.June) + "|refunds": -1_500_000},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "the five days earned, then refunded: a refund at the end's instant comes before its forfeit")
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)))
 	})
 
 	t.Run("OR-J41-S20/a-chargeback-reduces-its-line-and-the-won-dispute-restores-it", func(t *testing.T) {
-		start := time.Date(2026, time.May, 10, 10, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.May, 10, 10, 0, 0, 0, time.UTC), 1)
+		y := start.Year()
 		m := newDisputedMembership(t, atClock(start))
 		a := m.a
 
@@ -88,13 +92,13 @@ func TestRevenueReversals(t *testing.T) {
 		// quarter of it was earned, so 2.50 is the chargeback's contra and
 		// 7.50 leaves deferred revenue. The membership ends there.
 		disputedAt := start.Add(6 * time.Hour)
-		a.clock.Advance(disputedAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(disputedAt)
 		d := m.dispute("dp_books", "needs_response", "chargeback", "fraudulent")
 		m.notice(t, "evt_books_created", "charge.dispute.created", d)
 		require.Len(t, m.reversals(t), 1)
-		require.Equal(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour), Ended: &disputedAt}}, subscriptionServices(t, a.world, m.sub.ID.UUID()))
-		require.Equal(t, map[string]int64{"2026-05|subscription_revenue": 2_500_000, "2026-05|chargebacks": -2_500_000},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-05-01", "2026-05-31", "USD"))
+		same(t, []lineService{{Starts: start, Ends: start.Add(24 * time.Hour), Ended: &disputedAt}}, subscriptionServices(t, a.world, m.sub.ID.UUID()))
+		require.Equal(t, map[string]int64{isoMonth(y, time.May) + "|subscription_revenue": 2_500_000, isoMonth(y, time.May) + "|chargebacks": -2_500_000},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.May, 1), isoDay(y, time.May, 31), "USD"))
 
 		// Won: what the chargeback took comes back. The membership stays
 		// ended, so the restored deferral is earned at once.
@@ -102,9 +106,9 @@ func TestRevenueReversals(t *testing.T) {
 		m.notice(t, "evt_books_won", "charge.dispute.closed", d)
 		reversals := m.reversals(t)
 		require.Len(t, reversals, 2)
-		require.Equal(t, map[string]int64{"2026-05|subscription_revenue": 10_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-05-01", "2026-05-31", "USD"),
+		require.Equal(t, map[string]int64{isoMonth(y, time.May) + "|subscription_revenue": 10_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.May, 1), isoDay(y, time.May, 31), "USD"),
 			"the won dispute gives the contra back to chargebacks and earns the rest: the ended membership whole")
-		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-05-31"))
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.May, 31)))
 	})
 
 	t.Run("OR-J41-S22/a-duplicate-captures-refund-earns-nothing-and-takes-nothing", func(t *testing.T) {
@@ -140,7 +144,7 @@ func TestRevenueReversals(t *testing.T) {
 		a.clock.Advance(time.Second)
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 		invoice := oneUsageInvoice(t, a, customer)
 		var paid uuid.UUID
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(a.world, "payments")+" WHERE merchant_id=$1 AND invoice_id=$2",
@@ -169,7 +173,8 @@ func TestRevenueReversals(t *testing.T) {
 	})
 
 	t.Run("OR-J41-S25/refunds-in-pieces-each-reduce-the-price-from-where-the-last-left-it", func(t *testing.T) {
-		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
+		y := start.Year()
 		end := start.AddDate(0, 1, 0)
 		a, provider := newPaymentWorld(t, atClock(start))
 		price := calendarPrice(t, a, "monthly", 10_000_000, 1)
@@ -177,7 +182,7 @@ func TestRevenueReversals(t *testing.T) {
 		payment := *invoice.Payment.PaymentID
 		refund := func(key string, at time.Time, amount int64) {
 			t.Helper()
-			a.clock.Advance(at.Sub(a.clock.Now()))
+			a.clock.advanceTo(at)
 			_, err := a.alpha.Payments().Refund(t.Context(), key, payment, billing.RefundPaymentParams{Amount: amount, Reason: "Partial refund"})
 			require.NoError(t, err)
 		}
@@ -186,18 +191,19 @@ func TestRevenueReversals(t *testing.T) {
 		// Ten days in, at 6.00 the month earned 2.00: 0.70 more is recognised,
 		// then the price falls to 4.00, which earned 1.333333.
 		refund("second-piece", second, 2_000_000)
-		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 2_866_666, "2026-06|refunds": -1_533_333},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "2.166666 then 0.70 earned; 0.866666 then 0.666667 contra")
-		require.EqualValues(t, 2_666_667, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "4.00 less the 1.333333 it earned")
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 2_866_666, isoMonth(y, time.June) + "|refunds": -1_533_333},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "2.166666 then 0.70 earned; 0.866666 then 0.666667 contra")
+		require.EqualValues(t, 2_666_667, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)), "4.00 less the 1.333333 it earned")
 
 		// The period's end earns the rest of 4.00: June holds the whole price.
 		passAt(t, a, startFleet(t, a.world), end.Add(time.Hour))
-		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 5_533_333, "2026-06|refunds": -1_533_333},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"))
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 5_533_333, isoMonth(y, time.June) + "|refunds": -1_533_333},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"))
 	})
 
 	t.Run("OR-J41-S26/a-refund-of-a-two-line-bill-takes-each-line-pro-rata", func(t *testing.T) {
-		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
+		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
 		plan := calendarPrice(t, a, "monthly", 10_000_000, 1)
 		kit := oneOffPrice(t, a, "kit", 20_000_000, nil)
@@ -206,17 +212,17 @@ func TestRevenueReversals(t *testing.T) {
 		// 6.00 of 30.00: 2.00 from the plan, a price reduction six and a half
 		// days in; 4.00 from the kit, delivered, all contra.
 		at := start.Add(156 * time.Hour)
-		a.clock.Advance(at.Sub(a.clock.Now()))
+		a.clock.advanceTo(at)
 		_, err := a.alpha.Payments().Refund(t.Context(), "two-lines", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 6_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
-		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 2_166_666, "2026-06|one_time_revenue": 20_000_000, "2026-06|refunds": -4_433_333},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "the plan's 0.433333 contra and the kit's 4.00")
-		require.EqualValues(t, 6_266_667, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"), "the plan's 8.00 less the 1.733333 it earned")
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 2_166_666, isoMonth(y, time.June) + "|one_time_revenue": 20_000_000, isoMonth(y, time.June) + "|refunds": -4_433_333},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "the plan's 0.433333 contra and the kit's 4.00")
+		require.EqualValues(t, 6_266_667, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)), "the plan's 8.00 less the 1.733333 it earned")
 
 		// The plan's end earns the rest of its 8.00.
 		passAt(t, a, startFleet(t, a.world), start.AddDate(0, 1, 0).Add(time.Hour))
-		require.Equal(t, map[string]int64{"2026-06|subscription_revenue": 8_433_333, "2026-06|one_time_revenue": 20_000_000, "2026-06|refunds": -4_433_333},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"))
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|subscription_revenue": 8_433_333, isoMonth(y, time.June) + "|one_time_revenue": 20_000_000, isoMonth(y, time.June) + "|refunds": -4_433_333},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"))
 	})
 
 	t.Run("OR-J41-S27/a-mixed-credit-invoices-reversals-move-each-dollar-once", func(t *testing.T) {
@@ -252,7 +258,8 @@ func TestRevenueReversals(t *testing.T) {
 	})
 
 	t.Run("OR-J41-S28/a-partial-refund-at-the-revocation-takes-unrecognised-revenue-first", func(t *testing.T) {
-		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
+		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
@@ -262,18 +269,17 @@ func TestRevenueReversals(t *testing.T) {
 		// recognised, the refund takes 3.00 of what is still deferred, no
 		// contra, and the rest is forfeited at the end.
 		revoked := start.Add(120 * time.Hour)
-		a.clock.Advance(revoked.Sub(a.clock.Now()))
+		a.clock.advanceTo(revoked)
 		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
 		_, err := a.alpha.Payments().Refund(t.Context(), "after-revoke", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 3_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
-		require.Equal(t, map[string]int64{"2026-06|one_time_revenue": 6_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"),
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 6_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"),
 			"1.50 earned and 4.50 forfeited of the 6.00 left")
-		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"))
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)))
 	})
 
 	t.Run("OR-J41-S29/a-refund-the-rail-confirms-later-is-dated-when-it-settled", func(t *testing.T) {
-		// Begun an hour ago: it settles twenty minutes on, never in the future.
-		m := newMixedSale(t, func(w *world) { w.clock.Advance(-time.Hour) })
+		m := newMixedSale(t)
 		a, provider := m.a, m.p
 		payment := m.buy(t, "settled-later")
 
@@ -305,7 +311,7 @@ func TestRevenueReversals(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 40_000_000
 		}, 20*time.Second, 20*time.Millisecond)
@@ -317,7 +323,7 @@ func TestRevenueReversals(t *testing.T) {
 	})
 
 	t.Run("OR-J41-S30/a-timed-line-refunded-before-its-access-earns-nothing", func(t *testing.T) {
-		start := time.Date(2026, time.July, 6, 9, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.July, 6, 9, 0, 0, 0, time.UTC), 1)
 		a, _ := newPaymentWorld(t, atClock(start))
 		pass, product := catalogLine(t, a, "pass", 9_000_000, ptr(720))
 		customer := uuid.MustParse(a.alice.ID)
@@ -374,7 +380,7 @@ func TestRevenueReversals(t *testing.T) {
 		// The same in a merchant's own unit: 400 GOLD bought for $20 with a
 		// $30 item, all checked out together.
 		t.Run("merchant-unit", func(t *testing.T) {
-			s, p := unitPaymentWorld(t, 0)
+			s, p := unitPaymentWorld(t)
 			a := s.a
 			gold := s.pack(t, "gold-400", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
 			item, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "item", DisplayName: "Item", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"item:owned"}})
@@ -425,7 +431,8 @@ func TestRevenueReversals(t *testing.T) {
 	})
 
 	t.Run("OR-J41-S34/a-refund-after-an-early-end-is-contra", func(t *testing.T) {
-		start := time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC)
+		start := nextYearly(time.Date(2026, time.June, 1, 0, 0, 0, 0, time.UTC), 1)
+		y := start.Year()
 		a, provider := newPaymentWorld(t, atClock(start))
 		pass := oneOffPrice(t, a, "pass", 9_000_000, ptr(720))
 		invoice := buy(t, a, provider, "pass", []billing.LineParams{{PriceID: pass}}, 9_000_000)
@@ -434,20 +441,20 @@ func TestRevenueReversals(t *testing.T) {
 		// Revoked five days in: the pass earns the 7.50 it did not serve at
 		// the revocation.
 		revoked := start.Add(120 * time.Hour)
-		a.clock.Advance(revoked.Sub(a.clock.Now()))
+		a.clock.advanceTo(revoked)
 		require.NoError(t, a.alpha.Access().Revoke(t.Context(), access, billing.RevokeProductAccessParams{Reason: "Ended by the merchant"}))
-		require.Equal(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
+		same(t, &lineService{Starts: start, Ends: start.Add(720 * time.Hour), Ended: &revoked}, serviceOf(t, a.world, line))
 		fleet := startFleet(t, a.world)
 		passAt(t, a, fleet, revoked.Add(time.Hour))
-		require.Equal(t, map[string]int64{"2026-06|one_time_revenue": 9_000_000}, revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"))
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 9_000_000}, revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"))
 
 		// 3.00 refunded: the service is over and all of it earned, so it is
 		// contra.
 		_, err := a.alpha.Payments().Refund(t.Context(), "after-forfeit", *invoice.Payment.PaymentID, billing.RefundPaymentParams{Amount: 3_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
-		require.Equal(t, map[string]int64{"2026-06|one_time_revenue": 9_000_000, "2026-06|refunds": -3_000_000},
-			revenueByMonth(t, a.alpha, time.UTC, "2026-06-01", "2026-06-30", "USD"), "a refund after the forfeit is contra")
-		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", "2026-06-30"))
+		require.Equal(t, map[string]int64{isoMonth(y, time.June) + "|one_time_revenue": 9_000_000, isoMonth(y, time.June) + "|refunds": -3_000_000},
+			revenueByMonth(t, a.alpha, time.UTC, isoDay(y, time.June, 1), isoDay(y, time.June, 30), "USD"), "a refund after the forfeit is contra")
+		require.Zero(t, heldAsDayEnds(t, a.alpha, "deferred_revenue", "USD", isoDay(y, time.June, 30)))
 	})
 
 	t.Run("OR-J41-S35/a-recovery-naming-no-chargeback-restores-the-oldest-and-never-fails", func(t *testing.T) {
@@ -562,6 +569,10 @@ func configuredDB(t *testing.T, w *world) *db.DB {
 	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)
 	database.SetMerchantConfig(declaredConfig{w: w})
+	// As an engine's: pending usage is the event store's.
+	if w.engine != nil {
+		database.SetEventStore(engine.Graph(w.engine).Runtime.DB.EventStore())
+	}
 	return database
 }
 
@@ -616,6 +627,8 @@ func (c declaredConfig) MerchantNotifications(_ context.Context, id billing.Merc
 func (c declaredConfig) MerchantEventNotices(_ context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error) {
 	return c.declaration(id).EventNotices, nil
 }
+
+func (declaredConfig) LoadMerchantConfig(context.Context, billing.MerchantID) error { return nil }
 
 // worldStripePSP is the payment world's Stripe PSP.
 func worldStripePSP(t *testing.T, a *authorityWorld) uuid.UUID {

@@ -300,9 +300,6 @@ func mergeMerchantSettings(current, patch billing.MerchantSettings) billing.Merc
 	if patch.BillingPeriodBoundary != "" {
 		current.BillingPeriodBoundary = patch.BillingPeriodBoundary
 	}
-	if patch.AlertEmail != nil {
-		current.AlertEmail = patch.AlertEmail
-	}
 	if patch.RepriceNoticeWindowDays != nil {
 		current.RepriceNoticeWindowDays = patch.RepriceNoticeWindowDays
 	}

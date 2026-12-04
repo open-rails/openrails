@@ -16,7 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -24,11 +25,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// ChargeAfterCancelFindingType is the issue the engine's own charge collected
-// on an already canceled subscription raises: one finding per PSP, a record
-// per payment, cleared when its refund completes. A provider's charge is a
-// refund proposal instead (pull.charge.after_cancel).
-const ChargeAfterCancelFindingType = "life.charge_after_cancel"
+// ChargeAfterCancel is the charge.unexpected subject of charges the engine's
+// own collection took on a subscription canceled before them, an item each.
+const ChargeAfterCancel = incidents.ChargeAfterCancel
 
 const chargeAfterCancelRefundKey = "charge_after_cancel"
 
@@ -49,7 +48,7 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
-	if recorded, err := d.Gen(ctx).FindingSubjectRecorded(ctx, gen.FindingSubjectRecordedParams{MerchantID: mid.UUID(), FindingType: ChargeAfterCancelFindingType, SubjectKey: chargeAfterCancelSubject(payment.ID)}); err != nil || recorded {
+	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: chargeAfterCancelSubject(payment.ID)}); err != nil || recorded {
 		return err
 	}
 	clock = timeutil.FirstClock(clock)
@@ -68,9 +67,9 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 		evidence["subscription_id"] = payment.SubscriptionID.String()
 	}
 	action := "A charge landed on a subscription that was already canceled; its full refund is queued, and this record clears when it completes."
-	severity := ""
+	severity := incidents.High
 	if refund == "" {
-		severity = findings.SeverityCritical
+		severity = incidents.Critical
 		action = "A charge landed on a subscription that was already canceled and was not refunded automatically (its rail cannot, or it is too old); refund it at the provider."
 	} else {
 		evidence["refund_intent_idempotency_key"] = refund
@@ -79,30 +78,13 @@ func RefundChargeAfterCancel(ctx context.Context, d *db.DB, payment *models.Paym
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
-		MerchantID: mid.UUID(), PspID: payment.PspID, FindingType: ChargeAfterCancelFindingType, SubjectKey: chargeAfterCancelSubject(payment.ID), Severity: severity,
-		Status: "requires_review", RecommendedAction: &action, Evidence: raw,
-	})
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), PSP: payment.PspID, Type: incidents.ChargeUnexpected, Subject: ChargeAfterCancel,
+		Severity: severity, Action: action, Evidence: raw}, incidents.Item{Key: chargeAfterCancelSubject(payment.ID), Body: raw})
 	return err
 }
 
-// chargeAfterCancelSubject is a payment's record on ChargeAfterCancelFindingType.
+// chargeAfterCancelSubject is a payment's item under ChargeAfterCancel.
 func chargeAfterCancelSubject(payment uuid.UUID) string { return "payment:" + payment.String() }
-
-// QueueChargeAfterCancelRefund queues, in d's transaction, the full refund of a
-// charge collected after its subscription was canceled, under key: an approved
-// proposal names the key. It answers key, or "" when the rail cannot refund
-// automatically or nothing remains to refund.
-func QueueChargeAfterCancelRefund(ctx context.Context, d *db.DB, payment *models.Payment, key string, clock clockwork.Clock) (string, error) {
-	if d == nil || d.Pool() != nil || payment == nil {
-		return "", errors.New("charge-after-cancel refund requires the approving transaction")
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return "", err
-	}
-	return queueChargeAfterCancelRefund(ctx, d, mid.UUID(), payment, key, timeutil.FirstClock(clock))
-}
 
 // queueChargeAfterCancelRefund reserves and enqueues the refund; it answers the
 // intent key, or "" when the rail cannot refund automatically.
@@ -159,15 +141,20 @@ func QueueFraudWarningRefund(ctx context.Context, d *db.DB, payment *models.Paym
 // payment; it answers the intent key and the reservation, or "" when the rail
 // cannot refund automatically or nothing remains.
 func queueFullRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
-	return queueRefund(ctx, d, merchantID, payment, 0, key, kind, reason, why, metadata, clock)
+	return queueRefund(ctx, d, merchantID, payment, true, 0, key, kind, reason, why, metadata, clock)
 }
 
-// queueRefund is queueFullRefund for part of payment: amount, at most what
-// remains (0 is all of it). NMI and Stripe refund any amount; CCBill and
-// Solana refund nothing automatically, and neither does a part the rail's
-// minor unit cannot express.
-func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
-	if payment.Rail == models.RailCCBill || payment.Rail == models.RailSolana || payment.PspID == nil {
+// queueRefund reserves and enqueues a refund of payment: all that remains
+// when full, else amount, at most what remains (none for amount <= 0). NMI
+// and Stripe refund any amount; CCBill refunds only a late sale, whole, that
+// is its subscription's one charge (CCBillRefundTarget); Solana refunds
+// nothing automatically, and nothing refunds a part the rail's minor unit
+// cannot express.
+func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *models.Payment, full bool, amount int64, key, kind, reason string, why billing.RefundReason, metadata map[string]any, clock clockwork.Clock) (string, uuid.UUID, error) {
+	if !full && amount <= 0 {
+		return "", uuid.Nil, nil
+	}
+	if payment.Rail == models.RailCCBill && kind != invoiceLatePaymentRefundKey || payment.Rail == models.RailSolana || payment.PspID == nil {
 		return "", uuid.Nil, nil
 	}
 	svc := payments.NewPaymentService(d, clock)
@@ -176,7 +163,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 		return "", uuid.Nil, err
 	}
 	remaining := payment.Amount - refunded
-	if amount <= 0 || amount > remaining {
+	if full || amount > remaining {
 		amount = remaining
 	}
 	if amount <= 0 {
@@ -189,11 +176,21 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 	if err != nil {
 		return "", uuid.Nil, fmt.Errorf("%s refund amount: %w", kind, err)
 	}
-	target := payment.TransactionID
-	if payment.Rail == models.RailStripe {
+	target, transaction := payment.TransactionID, ""
+	switch payment.Rail {
+	case models.RailStripe:
 		if target, err = subscriptions.ResolveStripeRefundTarget(payment); err != nil {
 			return "", uuid.Nil, err
 		}
+	case models.RailCCBill:
+		target, err = CCBillRefundTarget(ctx, d.Gen(ctx), payment, amount, refunded)
+		if errors.Is(err, ccbill.ErrRefundUnsupported) {
+			return "", uuid.Nil, nil
+		}
+		if err != nil {
+			return "", uuid.Nil, err
+		}
+		transaction = payment.TransactionID
 	}
 	reservation, err := svc.ReserveRefund(ctx, payment.ID, kind+"_refund:"+payment.ID.String(), amount, why, metadata)
 	if err != nil {
@@ -207,7 +204,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 		MerchantID: merchantID, Provider: provider, IntentType: intentType,
 		SubscriptionID: payment.SubscriptionID, PaymentID: &payment.ID, PspID: *payment.PspID,
 		Payload: RefundPayload{OriginalPaymentID: payment.ID, ReservationID: reservation.ID, AmountCents: cents,
-			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target},
+			Currency: payment.Currency, Reason: reason, RefundReason: why, ProviderTarget: target, ProviderTransactionID: transaction},
 		IdempotencyKey: key, NextAttemptAt: clock.Now(), Origin: OriginSystem, OriginReason: reason,
 	})
 	if err != nil {

@@ -65,7 +65,7 @@ func eachDirective(pass *analysis.Pass, fn func(c *ast.Comment, name, reason str
 }
 
 // excepting is the rules a directive may name.
-var excepting = map[string]bool{"clock": true, "connection": true, "pull": true, "session": true}
+var excepting = map[string]bool{"clock": true, "connection": true, "pull": true, "session": true, "testequal": true}
 
 var directive = &analysis.Analyzer{
 	Name: "directive",

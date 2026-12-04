@@ -93,14 +93,20 @@ export function useMerchantConfigEdits(): boolean {
   )
 }
 
-// useCatalogWrites reports whether the caller may edit the catalog: the
-// catalog area is theirs.
+// useCatalogWrites reports whether the caller may edit the catalog here: the
+// catalog area is theirs and the catalog is the dashboard's, not a file's.
 export function useCatalogWrites(): boolean {
-  return useAccess()?.catalog === "update"
+  const access = useAccess()
+  return access?.catalog === "update" && access.catalog_source === "dashboard"
 }
 
-// useMerchantConfig reports the merchant's own configuration: PSPs, settings,
-// findings and notifications.
+// useCatalogFromFile reports a catalog that comes from a file: read-only here.
+export function useCatalogFromFile(): boolean {
+  return useAccess()?.catalog_source === "file"
+}
+
+// useMerchantConfig reports the merchant's own configuration: PSPs, settings
+// and incidents.
 export function useMerchantConfig(): boolean {
   const level = useAccess()?.merchant_config
   return level === "read" || level === "update"
@@ -112,24 +118,30 @@ export function useMerchantConfigUpdates(): boolean {
   return useAccess()?.merchant_config === "update"
 }
 
-// usePendingActions reports the forecast and the provider operations waiting
-// to run.
+// usePendingActions reports the forecast: what the merchant's controls hold.
 export function usePendingActions(): boolean {
   const level = useAccess()?.pending_actions
   return level === "read" || level === "update"
 }
 
-// usePendingActionsUpdates reports authority to approve and deny them.
+// usePendingActionsUpdates reports authority to release what a hold holds
+// or cancel a waiting operation (an incident's release_held, discard_held and
+// cancel_operation).
 export function usePendingActionsUpdates(): boolean {
   return useAccess()?.pending_actions === "update"
 }
 
-// useOpsArea reports the Ops area: the merchant's configuration or its
-// pending actions.
-export function useOpsArea(): boolean {
-  const config = useMerchantConfig()
-  const pending = usePendingActions()
-  return config || pending
+// useDeploymentIncidents reports a root operator, who reads the deployment's
+// own incidents beside the merchant's.
+export function useDeploymentIncidents(): boolean {
+  const level = useAccess()?.deployment_incidents
+  return level === "read" || level === "update"
+}
+
+// useDeploymentIncidentUpdates reports a root operator who also acknowledges,
+// snoozes, dismisses and resolves the deployment's incidents.
+export function useDeploymentIncidentUpdates(): boolean {
+  return useAccess()?.deployment_incidents === "update"
 }
 
 // useMetrics reports business metrics: the dashboard, its widgets, the Ops
@@ -161,7 +173,7 @@ export function useDashboardLayout(): boolean {
 }
 
 // configTabs are the settings tabs that are the merchant's configuration.
-const configTabs = ["merchant", "notifications", "psps"]
+const configTabs = ["merchant", "psps"]
 
 // settingsTab is the settings tab shown for the requested one: the first tab
 // when none is requested, the requested one is not shown, or the tabs are not

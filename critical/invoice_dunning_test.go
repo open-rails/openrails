@@ -63,10 +63,11 @@ func cycleBills(t *testing.T, w *world, id billing.SubscriptionID, due time.Time
 
 func TestInvoiceDunning(t *testing.T) {
 	t.Run("OR-J26-S80/a-usage-invoice-and-a-renewal-are-dunned-by-one-engine-and-collected-by-one-pass", func(t *testing.T) {
-		// One policy: a cycle under four weeks retries 12 and 36 hours after a
-		// decline; a try-again answer is retried 30 minutes on.
+		// One policy: every cycle from four days (the weekly renewal's, the
+		// monthly usage invoice's) retries 12 and 36 hours after a decline; a
+		// try-again answer is retried 30 minutes on.
 		a, p, customer := usageBillingWorld(t, false, dunningPolicy(billing.DunningPolicy{Tiers: []billing.DunningTier{
-			{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{12, 36}}, {RetryAfterHours: []int{36, 84, 132, 204}},
+			{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: []int{12, 36}}, {RetryAfterHours: []int{12, 36}},
 		}, TransientRetryMinutes: ptr([]int{30})}))
 		// alice also holds a weekly membership OpenRails renews on NMI.
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "engine-membership", DisplayName: "Engine membership", Entitlements: []string{"engine:member"}})
@@ -88,7 +89,7 @@ func TestInvoiceDunning(t *testing.T) {
 		// At the renewal, usage reaches the credit line: both bills are due on
 		// one pass, and the issuer answers both "re-enter transaction" (ISO 19)
 		// behind NMI's catch-all 200, which only the Query API names.
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		oneUsage(t, a.alpha, usageInput(customer, "at-the-renewal", 3))
 		a.clock.Advance(time.Second)
 		p.core.SetDecline("4242", "200")
@@ -117,7 +118,7 @@ func TestInvoiceDunning(t *testing.T) {
 			t.Helper()
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			var renewal, usage invoiceCase
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				var err error
 				renewal, usage, err = cases(context.Background())
 				return err == nil && renewal.transient != nil && usage.transient != nil && *renewal.transient == transient && *usage.transient == transient &&
@@ -135,7 +136,7 @@ func TestInvoiceDunning(t *testing.T) {
 
 		// The retry is declined outright: both charge one decline against the
 		// budget and space the next retry 12 hours from it.
-		a.clock.Advance(renewal.next.Sub(a.clock.Now()))
+		a.clock.advanceTo(*renewal.next)
 		p.core.SetDecline("4242", "202")
 		p.core.SetIssuerCode("4242", "")
 		declined := a.clock.Now()
@@ -147,10 +148,10 @@ func TestInvoiceDunning(t *testing.T) {
 		subscriptionState(t, a, sub.ID, "past_due")
 
 		// The next retry is paid: one pass collects both.
-		a.clock.Advance(renewal.next.Sub(a.clock.Now()))
+		a.clock.advanceTo(*renewal.next)
 		p.core.SetDecline("4242", "")
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			renewal, usage, err := cases(context.Background())
 			return err == nil && renewal.status == "paid" && usage.status == "paid"
 		}, 20*time.Second, 20*time.Millisecond, "the paid retry settles both bills")
@@ -208,10 +209,10 @@ func TestInvoiceDunning(t *testing.T) {
 			due := *sub.CurrentPeriodEndsAt
 			// NMI moves on without charging the cycle.
 			p.core.EditSchedule(*sub.RailSubscriptionID, func(s *nmimock.Schedule) { s.NextBilling = due.Add(7 * 24 * time.Hour) })
-			a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+			a.clock.advanceTo(due.Add(25 * time.Hour))
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond)
+			eventually(t, func() bool { return renewalMiss(t, a, sub.ID) == "provider_skipped" }, 20*time.Second, 20*time.Millisecond)
 			collecting := subscriptionState(t, a, sub.ID, "past_due")
 			require.NotNil(t, collecting.Dunning)
 			require.NotNil(t, collecting.Dunning.InvoiceID)
@@ -235,7 +236,7 @@ func TestInvoiceDunning(t *testing.T) {
 			bob, bobVault := n.importBob(t) // paid five days after alice
 			n.card("202")
 			n.p.core.EditVault(bobVault, func(v *nmimock.Vault) { v.Card.Decline = "202" })
-			n.a.clock.Advance(start.Add(36*24*time.Hour + time.Hour).Sub(n.a.clock.Now()))
+			n.a.clock.advanceTo(start.Add(36*24*time.Hour + time.Hour))
 			require.Len(t, n.p.core.RunDue(), 9, "NMI declines both schedules through the pause")
 			require.NoError(t, n.p.persist(t.Context()))
 			fleet := startFleet(t, n.a.world)
@@ -257,10 +258,10 @@ func TestInvoiceDunning(t *testing.T) {
 			// One resumed attempt a day: bob, paid more recently, goes first;
 			// alice's first attempt and her window's start move to the next
 			// budget day together.
-			n.a.clock.Advance(start.Add(36*24*time.Hour + 2*time.Hour).Sub(n.a.clock.Now()))
+			n.a.clock.advanceTo(start.Add(36*24*time.Hour + 2*time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeOperations(t, fleet)
-			require.Eventually(t, func() bool { return n.rebills(t, bob.ID) == 1 }, 20*time.Second, 20*time.Millisecond, "bob's attempt runs")
+			eventually(t, func() bool { return n.rebills(t, bob.ID) == 1 }, 20*time.Second, 20*time.Millisecond, "bob's attempt runs")
 			require.Zero(t, n.rebills(t, n.sub.ID))
 			_, deferred := caseOf(n.sub.ID)
 			require.NotNil(t, deferred.next)
@@ -317,7 +318,7 @@ func TestInvoiceDunning(t *testing.T) {
 		readsIdle(t, fleet)
 
 		// CCBill declines the rebill and retries it on its own dates.
-		a.clock.Advance(ccbillPaidThrough(paid).Add(time.Hour).Sub(a.clock.Now()))
+		a.clock.advanceTo(ccbillPaidThrough(paid).Add(time.Hour))
 		status, body := ccbillNoticeTo(t, a, "945280", "0001", "RenewalFailure", map[string]any{"subscriptionId": ccbillStored, "transactionId": "0912233445566779911",
 			"failureReason": "Insufficient funds", "failureCode": "BE-140", "renewalDate": paid.Format(time.DateOnly), "nextRetryDate": paid.Add(72 * time.Hour).Format(time.DateOnly)})
 		require.Equal(t, http.StatusOK, status, body)
@@ -333,12 +334,12 @@ func TestInvoiceDunning(t *testing.T) {
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT GREATEST(current_period_ends_at, COALESCE(provider_read_at, current_period_ends_at)) + interval '48 hours' FROM "+
 			pgx.Identifier{a.schema, "subscriptions"}.Sanitize()+" WHERE id = $1", sub.ID.UUID()).Scan(&grace))
 		require.NotNil(t, grace)
-		a.clock.Advance(grace.Add(time.Minute).Sub(a.clock.Now()))
+		a.clock.advanceTo(grace.Add(time.Minute))
 		asked := asks()
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return asks() > asked }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return asks() > asked }, 20*time.Second, 20*time.Millisecond,
 			"a grace that ended with no word from CCBill is a question to it, by id")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status != billing.SubscriptionPastDue
 		}, 20*time.Second, 20*time.Millisecond, "the due pass moved it out of dunning")
@@ -355,7 +356,7 @@ func TestInvoiceDunning(t *testing.T) {
 		// The wallet is empty when the period's pull is due: the chain refuses
 		// the transfer, a decline the subscriber can fix.
 		s.node.Fund(s.payer.PublicKey(), usdc, 0)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		wakeOperations(t, fleet)
 		dunned := subscriptionState(t, s.authorityWorld, sub.ID, "past_due")
 		require.NotNil(t, dunned.Dunning)
@@ -378,9 +379,9 @@ func TestInvoiceDunning(t *testing.T) {
 
 		// Funded again, the retry pulls and pays the period's invoice.
 		s.node.Fund(s.payer.PublicKey(), usdc, 90_000_000)
-		s.clock.Advance(nextPull.Sub(s.clock.Now()))
+		s.clock.advanceTo(nextPull)
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the retry pull renews the member")
@@ -396,7 +397,7 @@ func TestInvoiceDunning(t *testing.T) {
 			enableLifecycleMaintenance(t, a)
 			due := *sub.CurrentPeriodEndsAt
 			p.core.SetDecline("4242", "lost_card")
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -409,7 +410,7 @@ func TestInvoiceDunning(t *testing.T) {
 			require.Nil(t, c.next, "a wait schedules no retry")
 			require.NotNil(t, c.endsAt)
 			require.True(t, c.endsAt.Equal(*waiting.Dunning.FinalRetryAt), "the invoice holds the deadline the member is shown")
-			a.clock.Advance(c.endsAt.Sub(a.clock.Now()) - time.Microsecond)
+			a.clock.advanceTo(c.endsAt.Add(-time.Microsecond))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			subscriptionState(t, a, sub.ID, "awaiting_method")
 			a.clock.Advance(time.Microsecond)
@@ -428,7 +429,7 @@ func TestInvoiceDunning(t *testing.T) {
 			p.core.SetDecline("4242", "insufficient_funds")
 			// Ten days, past the weekly renewal: no retry may run before it.
 			p.core.SetAdvice("4242", stripemock.Advice{NetworkAdviceCode: "30", NetworkDeclineCode: "51"})
-			a.clock.Advance(due.Sub(a.clock.Now()))
+			a.clock.advanceTo(due)
 			fleet := startFleet(t, a.world)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			awaitAttempt(t, a, sub.ID, "rebill")
@@ -453,7 +454,7 @@ func TestInvoiceDunning(t *testing.T) {
 	t.Run("OR-J16-S209/a-policy-edit-moves-dunned-members-access-onto-its-access-during-dunning", func(t *testing.T) {
 		a, p, sub := purchasedMembershipWith(t, 7*24)
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "past_due")
@@ -466,19 +467,21 @@ func TestInvoiceDunning(t *testing.T) {
 		}
 		// Suspended: the open case's member loses its dunning access at once.
 		set(billing.DunningAccessSuspend)
-		require.Eventually(t, func() bool { return !entitled(t, a.alpha, sub.CustomerID, "membership:paid") }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return !entitled(t, a.alpha, sub.CustomerID, "membership:paid") }, 20*time.Second, 20*time.Millisecond,
 			"suspend ends a dunned member's access")
 		subscriptionState(t, a, sub.ID, "past_due")
 		// Kept again: it is granted back.
 		set(billing.DunningAccessKeep)
-		require.Eventually(t, func() bool { return entitled(t, a.alpha, sub.CustomerID, "membership:paid") }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return entitled(t, a.alpha, sub.CustomerID, "membership:paid") }, 20*time.Second, 20*time.Millisecond,
 			"keep grants it back")
 		require.Len(t, p.effects(t), 1, "a policy edit charges nothing")
 	})
 
 	t.Run("OR-J16-S210/a-lowered-policy-ends-a-spent-usage-case-at-its-due-retry", func(t *testing.T) {
+		// The usage invoice bills its month: its cycle is in the tier from four
+		// weeks, which every policy here sets alike.
 		tiers := func(retries ...int) []billing.DunningTier {
-			return []billing.DunningTier{{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: retries}, {RetryAfterHours: []int{36, 84, 132, 204}}}
+			return []billing.DunningTier{{MaxCycleHours: 96}, {MaxCycleHours: 672, RetryAfterHours: retries}, {RetryAfterHours: retries}}
 		}
 		a, p, customer := usageBillingWorld(t, false, dunningPolicy(billing.DunningPolicy{Tiers: tiers(12, 36), TransientRetryMinutes: ptr([]int{})}))
 		p.core.SetDecline("4242", "202")
@@ -487,7 +490,7 @@ func TestInvoiceDunning(t *testing.T) {
 		fleet := startFleet(t, a.world)
 		runUsageDue(t, fleet)
 		var invoice billing.Invoice
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
 			if err != nil || len(rows.Items) != 1 {
 				return false
@@ -508,7 +511,7 @@ func TestInvoiceDunning(t *testing.T) {
 		require.Equal(t, "open", kept.status)
 		require.NotNil(t, kept.next)
 		require.True(t, kept.next.Equal(retry), "the retry keeps its time")
-		a.clock.Advance(retry.Sub(a.clock.Now()) - time.Minute)
+		a.clock.advanceTo(retry.Add(-time.Minute))
 		runUsageDue(t, fleet)
 		require.Equal(t, "open", mustInvoiceCase(t, a.world, invoice.ID.UUID()).status)
 
@@ -516,12 +519,12 @@ func TestInvoiceDunning(t *testing.T) {
 		// the customer told collection stopped.
 		a.clock.Advance(2 * time.Minute)
 		runUsageDue(t, fleet)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			c, err := readInvoiceCase(context.Background(), a.world, invoice.ID.UUID())
 			return err == nil && c.status == "uncollectible"
 		}, 20*time.Second, 20*time.Millisecond, "the spent case ends at its due retry")
 		require.Equal(t, sales, len(p.core.Sales()), "the retry never reached NMI")
-		require.Eventually(t, func() bool { return noticeCount(t, a, "invoice_collection_stopped") == 1 }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return noticeCount(t, a, "invoice_collection_stopped") == 1 }, 20*time.Second, 20*time.Millisecond,
 			"the customer is told collection stopped")
 		ended := mustInvoiceCase(t, a.world, invoice.ID.UUID())
 		require.Equal(t, 1, *ended.declines, "no decline is charged for the end")

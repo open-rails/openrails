@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
@@ -145,6 +147,9 @@ func TestCardCustody(t *testing.T) {
 		sales := journal.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("type") == "sale" })
 		require.Len(t, sales, 1)
 		require.Equal(t, "critical-nmi-key-backup", sales[0].Form.Get("security_key"), "the second gateway took the charge")
+		var book uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT book_id FROM "+pgx.Identifier{a.schema, "book_identity"}.Sanitize()+" WHERE singleton").Scan(&book))
+		require.Equal(t, book.String(), sales[0].Form.Get("merchant_defined_field_20"), "the proxied sale carries the book, as a direct one does")
 		payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: card.CustomerID})
 		require.NoError(t, err)
 		require.Len(t, payments.Items, 1)
@@ -227,7 +232,7 @@ func TestCardCustody(t *testing.T) {
 		journal.money(t, 0, 0)
 	})
 
-	t.Run("OR-J12-S92/a-card-its-vault-reports-gone-stops-charging-with-a-finding-and-cancels-nothing", func(t *testing.T) {
+	t.Run("OR-J12-S92/a-card-its-vault-reports-gone-stops-charging-with-an-incident-and-cancels-nothing", func(t *testing.T) {
 		a, journal, vendor := custodyWorld(t)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", nmiStoragePSP("owned"))
 		require.NoError(t, err)
@@ -262,16 +267,15 @@ func TestCardCustody(t *testing.T) {
 		require.Len(t, cards.Items, 1)
 		require.Equal(t, billing.PaymentMethodActive, cards.Items[0].Status, "and changes nothing")
 		status, raw = a.request(t, http.MethodPost, path, "", json.RawMessage(body), map[string]string{"BT-SIGNATURE": vendor.sign(t, body), "BT-SIGNATURE-VERSION": "v1"})
-		require.Less(t, status, 300, string(raw))
+		require.Equal(t, http.StatusOK, status, string(raw))
 
 		cards, err = invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", card.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		require.Len(t, cards.Items, 1)
 		require.Equal(t, billing.PaymentMethodRemoved, cards.Items[0].Status, "a card its vault no longer holds is removed")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "card.vault.card_gone"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Contains(t, findingRecords(t, a.alpha, findings.Items[0].ID), card.ID.UUID().String())
+		gone := incidentsOf(t, a.alpha, incidents.CardMissing, webhooks.CardGone, "")
+		require.Len(t, gone, 1)
+		require.Contains(t, incidentItems(t, a.alpha, gone[0].ID), card.ID.UUID().String())
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "the membership it paid is not canceled")
@@ -335,12 +339,15 @@ func TestCardCustody(t *testing.T) {
 		// removed, and its erasure waits. An operator sets it aside.
 		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
 		status, raw := a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+card.ID.String(), a.aliceToken, nil)
-		require.NotEqual(t, http.StatusNoContent, status, string(raw))
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		require.Equal(t, billing.PaymentMethodRemovalPending, removal.Status)
 		var operation uuid.UUID
 		var cardStatus string
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT i.id, m.status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" i JOIN "+pgx.Identifier{a.schema, "payment_methods"}.Sanitize()+
 			" m ON m.merchant_id = i.merchant_id AND i.idempotency_key = 'payment_method_delete:' || m.id::text WHERE m.merchant_id = $1 AND m.id = $2", a.alpha.MerchantID().UUID(), card.ID.UUID()).Scan(&operation, &cardStatus))
 		require.Equal(t, "removed", cardStatus)
+		require.Equal(t, billing.ProviderIntentID(operation), removal.Reference, "the pending removal names its operation")
 		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(operation)}, Reason: "set aside by hand"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)

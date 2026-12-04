@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -124,7 +123,7 @@ func lotUnits(t *testing.T, w *world, lot uuid.UUID) int64 {
 // A restore brings a partly spent pack and a gift as they stood: each lot's
 // remaining units, the balance, and the revenue read from them.
 func restoresCreditBooks(t *testing.T) {
-	s := newCreditShop(t, func(w *world) { w.clock.Advance(-48 * time.Hour) })
+	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-archive")

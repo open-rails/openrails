@@ -18,8 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/jobargs"
+	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // What OpenRails reads of an import's NMI schedules is queued and read in
@@ -52,7 +55,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		reads, searches := c.p.core.Reads(), len(c.p.core.Searches())
 		c.readAll(t, ms...)
 
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "payments", "reversal_kind IS NULL AND amount = 10000000 AND currency = 'USD'") == 2*members
 		}, time.Minute, 100*time.Millisecond, "each paid cycle is recorded, $10.00 exactly")
 		for _, m := range ms {
@@ -131,7 +134,7 @@ func TestBatchedProviderReads(t *testing.T) {
 
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "payments", "reversal_kind IS NULL") >= 6 && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "each ended schedule's three charges are read and every read settled")
 
@@ -159,11 +162,12 @@ func TestBatchedProviderReads(t *testing.T) {
 				"%s leaves at its end", m.id)
 		}
 		// An operator is told once that the price's live subscriptions are
-		// billed otherwise: one finding for the cause, counting both; an ended
+		// billed otherwise: one incident for the cause, counting both; an ended
 		// one's history and Bea's agreeing terms raise none.
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch'"), "one finding per cause, never one per subscription")
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
-			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND recommended_action LIKE '2 subscriptions on %'"))
+		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND left(subject, length($3::text)) = $3::text", incidents.SubscriptionTerms, mrrhistory.TermsMismatch), "one incident per cause, never one per subscription")
+		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND state = 'open' AND subject LIKE $3::text || 'price:%:12000000:USD:168H'"+
+			" AND evidence->>'subscriptions' = '2' AND evidence->'provider'->>'amount' = '12000000' AND evidence->'price'->>'amount' = '10000000' AND action LIKE '2 subscriptions on %'",
+			incidents.SubscriptionTerms, mrrhistory.TermsMismatch))
 	})
 	t.Run("OR-J60-S26/a-books-live-subscriptions-are-read-before-its-ended-ones", func(t *testing.T) {
 		c := newClaimWorld(t)
@@ -234,7 +238,7 @@ func TestBatchedProviderReads(t *testing.T) {
 		// charges, its history written from the read.
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "its read settles it and writes its history")
 		require.NotNil(t, c.stored(t, m).Started, "NMI's record states its start")
@@ -276,7 +280,7 @@ func TestPSPHistoryRead(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		searches := len(c.p.core.Searches())
 		quietFleet(t, c.a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "payments", "transaction_id = $2 AND subscription_id IS NULL AND customer_id = $3 AND amount = 4000000 AND reversal_kind IS NULL",
 				before.TransactionID, m.customer.UUID()) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the sale no subscription spans is its customer's payment, $4.00 exactly")
@@ -295,15 +299,15 @@ func TestPSPHistoryRead(t *testing.T) {
 			c.a.alpha.MerchantID().UUID(), paid).Scan(&serviced))
 		require.True(t, serviced)
 
-		// One finding of the cause on the PSP; each charge is a record of it.
-		require.Equal(t, 1, c.count(t, "operator_finding_records", "finding_type = 'life.history.unplaced' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+before.TransactionID))
-		// A charge on a vault no customer holds waits for the vault's link: a
-		// record of the vault's finding, recorded nowhere until then.
-		require.Eventually(t, func() bool {
-			return c.count(t, "operator_finding_records", "finding_type = 'life.customer.unlinked' AND subject_key = $2 AND cleared_at IS NULL", "transaction:"+foreign.TransactionID) == 1
+		// One incident of the problem; each charge is an item of it.
+		require.Equal(t, 1, c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.ProviderUnapplied, "transaction:"+before.TransactionID))
+		// A charge on a vault no customer holds waits for the vault's link: an
+		// item of the vault's incident, recorded nowhere until then.
+		eventually(t, func() bool {
+			return c.count(t, "incident_items", "type = $2 AND key = $3 AND cleared_at IS NULL", incidents.OrphanUnplaced, "transaction:"+foreign.TransactionID) == 1
 		}, time.Minute, 100*time.Millisecond, "a charge on a vault no customer holds waits for its vault")
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.customer.unlinked' AND cause_key = $2 AND resolved_at IS NULL",
-			"customer.unlinked:"+pspIDOf(t, c.a.alpha, "nmi").UUID().String()+":"+stranger))
+		require.Equal(t, 1, c.count(t, "incidents", "type = $2 AND subject = $3 AND state = 'open'",
+			incidents.OrphanUnplaced, "customer.unlinked:"+pspIDOf(t, c.a.alpha, "nmi").UUID().String()+":"+stranger))
 		require.Zero(t, c.count(t, "payments", "transaction_id = $2", foreign.TransactionID), "and recorded nowhere")
 		require.Equal(t, 1, c.count(t, "payments", "transaction_id <> $2 AND subscription_id IS NOT NULL", before.TransactionID), "the schedule's own charge is its subscription's")
 
@@ -350,17 +354,17 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		quietFleet(t, c.a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2", later) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared schedule lands")
 		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND customer_id = $3 AND status = 'canceled' AND price_id IS NOT NULL AND cancel_type = 'unknown' AND started_at = $4",
 			later, m.customer.UUID(), again.UTC().Truncate(24*time.Hour)), "ended at NMI, its start NMI's, why unknown")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "payments", "subscription_id = (SELECT id FROM "+pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND rail_subscription_id = $2) AND amount = 10000000", later) == 2
 		}, time.Minute, 100*time.Millisecond, "both its charges are its payments, $10.00 each")
 		require.Equal(t, 1, c.count(t, "subscriptions", "rail_subscription_id = $2 AND ended_at BETWEEN $3 AND $4", later, last.At.Add(-time.Second), last.At.Add(time.Second)),
 			"NMI states no end: it ended at its last charge")
-		require.Zero(t, c.count(t, "operator_findings", "finding_type = 'life.history.unknown_schedule'"), "nothing is left unrecorded")
+		require.Zero(t, c.count(t, "incidents", "type = $2 AND subject = $3", incidents.ProviderUnapplied, reconcile.HistoryUnknownSchedule), "nothing is left unrecorded")
 		require.Zero(t, c.count(t, "payments", "subscription_id IS NULL"), "no charge of it is a customer payment")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})
@@ -391,7 +395,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		quietFleet(t, c.a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "rail_subscription_id = $2 AND status = 'active'", later) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the undeclared live schedule lands")
 
@@ -439,12 +443,12 @@ func TestReadLinksCardAndAcceptsTerms(t *testing.T) {
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		quietFleet(t, c.a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND payment_method_id IS NOT NULL", id) == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the read links the card the schedule bills")
 		require.Equal(t, 1, c.count(t, "payment_methods", "customer_id = $2 AND rail_customer_ref = $3 AND card_last4 = '4242' AND id = (SELECT payment_method_id FROM "+
 			pgx.Identifier{c.a.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id = $1 AND id = $4)", m.customer.UUID(), m.vault, id), "the vault's card, as NMI holds it")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "subscriptions", "id = $2 AND terms_source IS NOT NULL", id) == 1
 		}, time.Minute, 100*time.Millisecond, "NMI's recurring terms are accepted")
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
@@ -494,7 +498,7 @@ func TestFirstRead(t *testing.T) {
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		c.readAll(t, ann, bea, cal)
-		require.Eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, time.Minute, 100*time.Millisecond, "each read is decided")
+		eventually(t, func() bool { return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0 }, time.Minute, 100*time.Millisecond, "each read is decided")
 
 		// Ann is active from NMI's start, in the period NMI's schedule is in:
 		// its next charge less one cycle, to that charge.
@@ -555,7 +559,7 @@ func TestFirstRead(t *testing.T) {
 		setWritePosture(t, c.a.world, "limited", c.a.alpha.MerchantID())
 		armDestructive(t, c.a, true)
 		c.readAll(t, m)
-		require.Eventually(t, func() bool { return c.stored(t, m).Status == "canceled" }, time.Minute, 100*time.Millisecond, "NMI deleted her schedule")
+		eventually(t, func() bool { return c.stored(t, m).Status == "canceled" }, time.Minute, 100*time.Millisecond, "NMI deleted her schedule")
 		require.Equal(t, "provider", c.stored(t, m).CancelType, "ended on NMI's word")
 		require.False(t, entitled(t, c.a.alpha, m.customer, "nmi:member"), "her access ends with it")
 		id := onlySubscription(t, c.a.alpha, m.customer).ID.UUID()
@@ -583,17 +587,17 @@ func TestDailyTransactionsRead(t *testing.T) {
 
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		fleet := quietFleet(t, c.a.world)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "psp_refresh_watermarks", "event_domain = 'transactions'") == 1
 		}, 2*time.Minute, 100*time.Millisecond, "the bootstrap marks where the daily read begins")
 
 		// NMI renews the member after the read began.
-		advanceTo(c.a.world, c.a.clock.Now().Add(2*time.Hour))
+		c.a.clock.Advance(2 * time.Hour)
 		renewal := c.p.core.AddScheduleSale(m.schedule, c.a.clock.Now().Add(-time.Hour).Truncate(time.Second))
 		require.NoError(t, c.p.persist(t.Context()))
 		searches := len(c.p.core.Searches())
 		runRegistered(t, fleet, "openrails.psp_transactions", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.count(t, "payments", "transaction_id = $2 AND subscription_id = $3 AND amount = 10000000 AND reversal_kind IS NULL", renewal.TransactionID, id) == 1
 		}, time.Minute, 100*time.Millisecond, "the renewal is the member's payment, $10.00 exactly")
 
@@ -633,14 +637,24 @@ func TestReadShutdown(t *testing.T) {
 			Subscriptions: []billing.DeclaredSubscription{c.subscription(m, "legacy-"+m.schedule, nil)}})
 		require.Empty(t, res.Blocked, "%v", res.Reasons)
 		id := uuid.UUID(onlySubscription(t, c.a.alpha, m.customer).ID)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return slices.ContainsFunc(c.p.core.Arrivals()[mark:], func(a nmimock.Arrival) bool { return a.Fault })
 		}, time.Minute, 20*time.Millisecond, "the reads job asks NMI for the schedule's record")
-		// The 429 reaches the read, which backs the account off and waits.
+		// The 429 reaches the read, which backs the account off and waits. The
+		// landing's unverified notice may wake the job once it runs: that
+		// follow-up run (Again) only checks, each second, that this one reads.
 		time.Sleep(time.Second)
 		running, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").States(rivertype.JobStateRunning))
 		require.NoError(t, err)
-		require.Len(t, running.Jobs, 1, "the reads job is held in the backoff")
+		held := 0
+		for _, job := range running.Jobs {
+			var args jobargs.PSPReadsArgs
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+			if !args.Again {
+				held++
+			}
+		}
+		require.Equal(t, 1, held, "the reads job is held in the backoff")
 
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -661,7 +675,7 @@ func TestOneReadsRun(t *testing.T) {
 		// A run queued again, with no other waiting, sleeps as the PSP's job
 		// until a later row is due.
 		asleep, err := fleet.Insert(t.Context(), jobargs.PSPReadsArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
-			&river.InsertOpts{ScheduledAt: time.Now().Add(time.Hour)})
+			&river.InsertOpts{ScheduledAt: riverNow(fleet).Add(time.Hour)})
 		require.NoError(t, err)
 
 		// The book's run, queued after it, asks NMI for the schedule's record,
@@ -681,7 +695,7 @@ func TestOneReadsRun(t *testing.T) {
 		// The sleeping run wakes while the book's run reads: it waits.
 		_, err = fleet.JobRetry(t.Context(), asleep.Job.ID)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := fleet.JobGet(t.Context(), asleep.Job.ID)
 			var meta struct {
 				Snoozes int64 `json:"snoozes"`
@@ -697,6 +711,6 @@ func TestOneReadsRun(t *testing.T) {
 		require.Equal(t, 1, records, "NMI is asked for the record by the run reading alone")
 
 		held.Release()
-		require.Eventually(t, func() bool { return c.stored(t, m).Read != nil }, time.Minute, 50*time.Millisecond, "the book's run reads the schedule")
+		eventually(t, func() bool { return c.stored(t, m).Read != nil }, time.Minute, 50*time.Millisecond, "the book's run reads the schedule")
 	})
 }

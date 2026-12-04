@@ -10,7 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -121,11 +121,12 @@ func sameTime(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// ccbillReactivationUnappliedFinding: CCBill reactivated a membership the
-// lifecycle cannot resume (no paid period left, or a chargeback).
-const ccbillReactivationUnappliedFinding = "life.ccbill.reactivation_unapplied"
+// ccbillReactivationUnapplied is the provider.unapplied subject of
+// memberships CCBill reactivated that the lifecycle cannot resume (no paid
+// period left, or a chargeback).
+const ccbillReactivationUnapplied = "ccbill_reactivation"
 
-func raiseCCBillFinding(ctx context.Context, d *db.DB, sub *models.Subscription, findingType, action string, evidence map[string]any) error {
+func raiseCCBillIncident(ctx context.Context, d *db.DB, sub *models.Subscription, subject, action string, evidence map[string]any) error {
 	evidence["subscription_id"] = billing.SubscriptionID(sub.ID).String()
 	evidence["rail_subscription_id"] = sub.RailSubscriptionID
 	evidence["local_status"] = string(sub.Status)
@@ -133,14 +134,8 @@ func raiseCCBillFinding(ctx context.Context, d *db.DB, sub *models.Subscription,
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, d.Gen(ctx), findings.Observation{
-		MerchantID:        sub.MerchantID,
-		FindingType:       findingType,
-		SubjectKey:        "subscription:" + sub.ID.String(),
-		Status:            "requires_review",
-		RecommendedAction: &action,
-		Evidence:          raw,
-	})
+	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: sub.MerchantID, Type: incidents.ProviderUnapplied, Subject: subject,
+		Action: action, Evidence: raw}, incidents.Item{Key: "subscription:" + sub.ID.String(), Body: raw})
 	return err
 }
 

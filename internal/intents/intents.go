@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/psphold"
 )
 
@@ -82,11 +82,11 @@ type Outcome struct {
 	Evidence map[string]any
 	// Until is when a deferred intent is due; zero for a park.
 	Until time.Time
-	// Cause is what holds a parked intent until someone fixes it: it waits,
-	// with no next attempt of its own, until the cause's release. Empty is
-	// a park time fixes: tried again after ParkRetryInterval.
-	Cause blocks.Cause
-	// pspHeld is the held PSP a PSP credentials cause came from.
+	// Hold is what holds a parked intent: it waits on its incident, with no
+	// next attempt of its own, until the incident closes. The zero Hold is a
+	// park time fixes: tried again after ParkRetryInterval.
+	Hold holds.Hold
+	// pspHeld is the held PSP a PSP credentials hold came from.
 	pspHeld *psphold.Held
 }
 
@@ -113,10 +113,10 @@ func TerminalWithEvidence(reason string, evidence map[string]any) Outcome {
 }
 func Parked(reason string) Outcome { return Outcome{Class: OutcomeParked, Reason: reason} }
 
-// Blocked is an attempt not made because cause holds it: it waits for the
-// cause's release, polling nothing.
-func Blocked(cause blocks.Cause, reason string) Outcome {
-	return Outcome{Class: OutcomeParked, Reason: reason, Cause: cause}
+// Blocked is an attempt not made because h holds it: it waits on h's
+// incident, polling nothing, until the incident closes.
+func Blocked(h holds.Hold) Outcome {
+	return Outcome{Class: OutcomeParked, Reason: h.Reason, Hold: h}
 }
 
 // ParkedOn is the park of an attempt err stopped before any effect: a PSP
@@ -124,7 +124,7 @@ func Blocked(cause blocks.Cause, reason string) Outcome {
 // again soon.
 func ParkedOn(reason string, err error) Outcome {
 	if h, ok := psphold.As(err); ok {
-		out := Blocked(h.Cause(), reason)
+		out := Blocked(holds.PSPCredentials(h.MerchantID, h.PSPID, reason))
 		out.pspHeld = h
 		return out
 	}
@@ -249,6 +249,8 @@ func hasSubmissionEvidence(in gen.BillingProviderIntent) (bool, error) {
 		key = "initial_submitted"
 	case "nmi_sale":
 		key = "sale_submitted"
+	case TypeCCBillRefund:
+		key = refundSentKey
 	case "nmi_upgrade":
 		// Tier changes fence their one-time proration inside the step. The
 		// remaining schedule update must not strand its charge behind a gate.

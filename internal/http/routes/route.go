@@ -49,7 +49,7 @@ const (
 	// object whose field an edit set differently.
 	CatalogAdmin Group = "catalog"
 	// MerchantConfig is the merchant's own configuration: PSPs, settings,
-	// findings, billing import and export, the dashboard layout at /v1/merchant, behind
+	// incidents, billing import and export, the dashboard layout at /v1/merchant, behind
 	// billing.MerchantConfigManage or its root: twin.
 	MerchantConfig Group = "merchant_config"
 	// Metrics is the merchant's business metrics, read-only: revenue and
@@ -277,7 +277,7 @@ var allRoutes, index = func() ([]Route, map[string]Route) {
 	for _, resource := range [][]Route{
 		metaRoutes, configRoutes, invoicesRoutes, checkoutSessionRoutes, cartsRoutes, catalogRoutes, subscriptionsRoutes, entitlementsRoutes, customersRoutes,
 		creditsRoutes, meteringRoutes, limitsRoutes, paymentsRoutes, paymentMethodsRoutes, agreementsRoutes, pspsRoutes,
-		merchantRoutes, opsRoutes, pendingActionsRoutes,
+		merchantRoutes, opsRoutes, forecastRoutes,
 	} {
 		all = append(all, resource...)
 	}

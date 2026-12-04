@@ -21,8 +21,8 @@ const (
 )
 
 // MerchantControls are a merchant's operator controls. A new merchant is
-// readonly, its rebills held and its destructive actions disarmed until an
-// operator changes them.
+// readonly, its rebills held, its destructive actions disarmed and its
+// catalog from a file until an operator changes them.
 type MerchantControls struct {
 	Writes ProviderWrites `json:"writes"`
 	// RebillsHeld: the charges OpenRails initiates (renewals, dunning
@@ -31,6 +31,9 @@ type MerchantControls struct {
 	// DestructiveArmed: cancellations, revocations, provider deletes and pull
 	// overwrites run.
 	DestructiveArmed bool `json:"destructive_armed"`
+	// CatalogSource is the catalog's one writer: a file the operator applies,
+	// or the dashboard. Switching keeps the catalog as it is.
+	CatalogSource CatalogSource `json:"catalog_source"`
 	// BookArmed: this database is the billing book's live copy. In a copy
 	// nothing reaches a provider, whatever Writes says.
 	BookArmed bool `json:"book_armed"`
@@ -50,5 +53,6 @@ type UpdateMerchantControlsParams struct {
 	Writes           catalog.Field[ProviderWrites] `json:"writes,omitzero"`
 	RebillsHeld      catalog.Field[bool]           `json:"rebills_held,omitzero"`
 	DestructiveArmed catalog.Field[bool]           `json:"destructive_armed,omitzero"`
+	CatalogSource    catalog.Field[CatalogSource]  `json:"catalog_source,omitzero"`
 	Reason           string                        `json:"reason"`
 }

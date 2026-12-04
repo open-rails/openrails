@@ -99,13 +99,13 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "period_end", preview.Effective)
 		require.EqualValues(t, 0, preview.AmountDueNow)
 		require.EqualValues(t, 20_000_000, preview.NextChargeAmount)
-		require.Equal(t, sub.CurrentPeriodEndsAt, preview.NextChargeDate)
+		same(t, sub.CurrentPeriodEndsAt, preview.NextChargeDate)
 		// Staff are offered the plan with the staff change's own preview.
 		options, err := invoke[*billing.ListPage[billing.SubscriptionChangeOption]](t.Context(), a.alpha, "ListSubscriptionChangeOptions", sub.ID)
 		require.NoError(t, err)
 		require.Len(t, options.Items, 1)
 		require.Equal(t, price.ID, options.Items[0].Price.ID)
-		require.Equal(t, *preview, options.Items[0].Preview)
+		same(t, *preview, options.Items[0].Preview)
 		changed, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "scheduled-upgrade", sub.ID, params)
 		require.NoError(t, err)
 		require.Equal(t, preview.Effective, changed.Effective)
@@ -113,7 +113,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, preview.NextChargeAmount, changed.NextChargeAmount)
 		repeat, err := invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "scheduled-upgrade", sub.ID, params)
 		require.NoError(t, err)
-		require.Equal(t, changed, repeat)
+		same(t, changed, repeat)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, sub.PriceID, current.PriceID)
@@ -121,10 +121,10 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, price.ID, current.ScheduledChange.PriceID)
 		require.Len(t, p.effects(t), 1)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && *current.PriceID == price.ID && current.CurrentPeriodStartsAt.Equal(due)
 		}, 20*time.Second, 20*time.Millisecond)
@@ -228,7 +228,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.Equal(t, "4242", *upgraded.Items[0].Card.Last4)
 
 		// So does the charge for more seats.
-		w, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		w, provider := newPaymentWorld(t)
 		seats, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "team", DisplayName: "Team", Entitlements: []string{"team:member"}})
 		require.NoError(t, err)
 		seat, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: seats.ID, Key: "team-day", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24), Quantity: &catalog.Quantity{Min: 1, Max: 5}}})
@@ -268,7 +268,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		gate := p.core.Hold(func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == "/v1/payment_intents" }, stripemock.HoldRequest)
 		defer gate.Release()
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {
@@ -305,7 +305,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, price.ID, *current.PriceID)
-		require.Equal(t, due, *current.CurrentPeriodEndsAt, "the schedule keeps its billing date")
+		sameInstant(t, due, *current.CurrentPeriodEndsAt, "the schedule keeps its billing date")
 		require.Equal(t, "20.00", p.core.Schedule(*sub.RailSubscriptionID).Amount)
 		// The proration pays the higher tier's last day: 20.00/7 down less 10.00/7 up.
 		p.money(t, 2, 1000+142)
@@ -316,12 +316,12 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 			switch window.SourceType {
 			case billing.ProductAccessSourceSubscription:
 				paid++
-				require.Equal(t, upgradedAt, window.StartsAt)
+				sameInstant(t, upgradedAt, window.StartsAt)
 				require.NotNil(t, window.EndsAt)
-				require.Equal(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
+				sameInstant(t, due, *window.EndsAt, "the higher tier's paid access ends where the proration's period does")
 			case billing.ProductAccessSourceGrace:
 				grace++
-				require.Equal(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
+				sameInstant(t, due, window.StartsAt, "renewal grace continues from the paid boundary")
 			}
 		}
 		require.Equal(t, 1, paid)
@@ -363,7 +363,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 	t.Run("OR-J18-S07/an-upgrade-in-the-microsecond-the-membership-started-ends-its-period-validly", func(t *testing.T) {
 		// The purchase and the upgrade land 200ns into one microsecond, which
 		// the stored period start loses.
-		inMicrosecond := func(w *world) { w.clock.Advance(200 - time.Duration(w.clock.Now().Nanosecond()%1000)) }
+		inMicrosecond := func(w *world) { w.clock.Advance(time.Duration((1200 - w.clock.Now().Nanosecond()%1000) % 1000)) }
 		a, _, sub := purchasedMembershipWith(t, 24, inMicrosecond)
 		price := upgradePrice(t, a, sub)
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": price.ID}, map[string]string{"Idempotency-Key": "upgrade-at-once"})
@@ -420,7 +420,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, p.persist(t.Context()))
 		fleet := quietFleet(t, a.world)
 		// The rebill watch reads NMI's renewal a day on.
-		advanceTo(a.world, nextHour(due.Add(24*time.Hour+20*time.Minute)))
+		a.clock.advanceTo(nextHour(due.Add(24*time.Hour + 20*time.Minute)))
 		runPass(t, fleet)
 		nmiRenewalReadback(t, a, p, sub)
 		paid, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{SubscriptionID: sub.ID})
@@ -435,7 +435,7 @@ func TestSubscriptionChangeContracts(t *testing.T) {
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: plus.ID, Key: "nmi-weekly-plus", PSP: "nmi", PlanID: "weekly-plus", Currency: "USD"})
 		require.NoError(t, err)
-		advanceTo(a.world, due.Add(84*time.Hour))
+		a.clock.advanceTo(due.Add(84 * time.Hour))
 		// Half the week is left: half the $20 plan less half the $4 kept.
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change/preview", a.aliceToken, map[string]any{"price_id": price.ID})
 		require.Equal(t, http.StatusOK, status, string(raw))

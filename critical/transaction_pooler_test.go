@@ -184,6 +184,7 @@ var workerChannels = []string{"openrails_unverified", "openrails_solana_pay", "o
 func TestTransactionPooler(t *testing.T) {
 	t.Run("OR-J04-S86/behind-pgbouncer-each-statement-runs-as-its-merchant-and-no-setting-survives-its-transaction", func(t *testing.T) {
 		w := newWorld(t, behindPgBouncer(t))
+		catalogFromFile(t, w)
 		database := embedded.Graph(w.engine).Runtime.DB
 		merchants := []billing.MerchantID{w.alpha.MerchantID(), w.beta.MerchantID()}
 
@@ -276,7 +277,7 @@ func TestTransactionPooler(t *testing.T) {
 			return pids
 		}
 		var listeners []int32
-		require.Eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
+		eventually(t, func() bool { listeners = listening(); return len(listeners) == 1+len(workerChannels) }, 15*time.Second, 100*time.Millisecond,
 			"River and each worker listen on a direct session")
 		awaitChore := func(id int64) {
 			t.Helper()
@@ -298,7 +299,7 @@ func TestTransactionPooler(t *testing.T) {
 			_, err := w.pool.Exec(t.Context(), "SELECT pg_terminate_backend($1)", pid)
 			require.NoError(t, err)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			now := listening()
 			if len(now) != len(listeners) {
 				return false
@@ -317,7 +318,7 @@ func TestTransactionPooler(t *testing.T) {
 		// OpenRails' own jobs run through the pooler: the periodic passes
 		// River starts with complete.
 		for _, kind := range []string{"openrails.cleanup_expired_data", "openrails.billing_pass"} {
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kind))
 				require.NoError(t, err)
 				for _, j := range jobs.Jobs {
@@ -396,7 +397,8 @@ func TestTransactionPooler(t *testing.T) {
 		// The burst tripped the merchant once, and the trip holds its day
 		// whatever the hour's count: a revoke that would fit is refused too.
 		hold := onlyTrip(t, r.alpha)
-		require.Equal(t, "merchant", hold.Scope)
+		require.Equal(t, "merchant", hold.Evidence["scope"])
+		require.EqualValues(t, 2, hold.Evidence["observed"], "the quota admitted exactly two before the trip")
 		status, _, raw := r.revoke(t, active[0])
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		// A person's reset restarts the hour just after its instant, forgiving
@@ -404,7 +406,7 @@ func TestTransactionPooler(t *testing.T) {
 		// the next trips the merchant again.
 		reviewer, err := r.alpha.ActingFor(holdReviewer)
 		require.NoError(t, err)
-		_, err = invoke[*billing.DestructiveHold](t.Context(), reviewer, "ClearDestructiveHold", hold.ID, billing.ClearDestructiveHoldParams{Reason: "reviewed the burst"})
+		_, err = invoke[*billing.Incident](t.Context(), reviewer, "ResolveIncident", hold.ID, billing.ResolveIncidentParams{Reason: "reviewed the burst"})
 		require.NoError(t, err)
 		r.clock.Advance(time.Minute)
 		admitted := 0

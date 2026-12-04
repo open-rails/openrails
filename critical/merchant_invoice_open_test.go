@@ -57,12 +57,11 @@ const pastBothLimits = 121 * 24 * time.Hour
 
 func TestMerchantInvoicesStayOpen(t *testing.T) {
 	t.Run("OR-J08-S72/a-merchant-invoice-is-open-and-payable-well-past-30-days", func(t *testing.T) {
-		// A payment is never recorded in the database's future.
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-pastBothLimits - 24*time.Hour) })
+		a, p := newPaymentWorld(t)
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "open-bill", 9_990_000, nil)
 		bill := billFor(t, a, "open-bill", price.ID)
-		advanceTo(a.world, a.clock.Now().Add(pastBothLimits))
+		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
 		open, err := a.alphaRemote.Invoices().Get(t.Context(), bill.ID)
 		require.NoError(t, err)
@@ -81,7 +80,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		fleet := quietFleet(t, a.world)
 		_, price := publicSale(t, a, "canceled-bill", 9_990_000, nil)
 		bill := billFor(t, a, "canceled-bill", price.ID)
-		advanceTo(a.world, a.clock.Now().Add(pastBothLimits))
+		a.clock.Advance(pastBothLimits)
 		require.False(t, runPass(t, fleet))
 		voided, err := invoke[*billing.Invoice](t.Context(), a.alphaRemote, "VoidInvoice", bill.ID)
 		require.NoError(t, err)
@@ -111,7 +110,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		body := stripeNotice(t, "evt_void_bill_paid_late", "checkout.session.completed", object)
 		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, response)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			for _, effect := range p.effects(t) {
 				if effect.Kind == "refund" {
 					return effect.Amount == 999
@@ -179,7 +178,7 @@ func TestMerchantInvoicesStayOpen(t *testing.T) {
 		purchase := openPurchase(t, a, price.ID, 1)
 		bill := billFor(t, a, "kept-bill", price.ID)
 		require.Equal(t, []billing.InvoiceID{bill.ID}, myInvoiceList(t, a, ""))
-		advanceTo(a.world, purchase.ExpiresAt.Add(time.Minute))
+		a.clock.advanceTo(purchase.ExpiresAt.Add(time.Minute))
 		path := "/v1/me/checkout-sessions/" + purchase.ID.String()
 		status, raw := a.request(t, http.MethodGet, path, a.aliceToken, nil)
 		require.Equal(t, http.StatusOK, status, string(raw))

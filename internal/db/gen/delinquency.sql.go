@@ -229,7 +229,8 @@ func (q *Queries) ListOverdueUsageInvoices(ctx context.Context, arg ListOverdueU
 
 const listOverdueUsageMerchants = `-- name: ListOverdueUsageMerchants :many
 SELECT m.id FROM billing.merchants m
-WHERE EXISTS (SELECT 1 FROM billing.invoices o
+WHERE m.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.invoices o
               WHERE o.merchant_id = m.id AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < $1::timestamptz AND o.origin = 'usage')
 ORDER BY m.id
 `

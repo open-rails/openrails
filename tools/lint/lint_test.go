@@ -26,4 +26,10 @@ func TestAnalyzers(t *testing.T) {
 			analysistest.Run(t, analysistest.TestData(), c.analyzer, c.packages...)
 		})
 	}
+	t.Run("testequal", func(t *testing.T) {
+		analysistest.RunWithSuggestedFixes(t, analysistest.TestData(), testequal, "example.com/scenarios", "example.com/plain")
+	})
+	t.Run("eventually", func(t *testing.T) {
+		analysistest.RunWithSuggestedFixes(t, analysistest.TestData(), eventually, "github.com/open-rails/openrails/critical", "example.com/waits")
+	})
 }

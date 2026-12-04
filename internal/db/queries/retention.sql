@@ -44,17 +44,17 @@ FROM (
         )
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
-    (SELECT DISTINCT wh.merchant_id AS mid
-       FROM billing.webhook_health_daily wh
-      WHERE (sqlc.narg(after)::uuid IS NULL OR wh.merchant_id > sqlc.narg(after)::uuid)
-        AND wh.day_at < sqlc.arg(counter_cutoff)::timestamptz
+    (SELECT DISTINCT sg.merchant_id AS mid
+       FROM billing.signal_counts sg
+      WHERE (sqlc.narg(after)::uuid IS NULL OR sg.merchant_id > sqlc.narg(after)::uuid)
+        AND sg.merchant_id IS NOT NULL AND sg.hour_at < sqlc.arg(signal_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT rf.merchant_id AS mid
-       FROM billing.operator_findings rf
+       FROM billing.incidents rf
       WHERE (sqlc.narg(after)::uuid IS NULL OR rf.merchant_id > sqlc.narg(after)::uuid)
-        AND rf.resolved_at IS NOT NULL
-        AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(finding_cutoff)::timestamptz
+        AND rf.state = 'resolved' AND rf.merchant_id IS NOT NULL
+        AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(incident_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT pi.merchant_id AS mid
@@ -66,9 +66,9 @@ FROM (
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT kr.merchant_id AS mid
-       FROM billing.operator_finding_records kr
+       FROM billing.incident_items kr
       WHERE (sqlc.narg(after)::uuid IS NULL OR kr.merchant_id > sqlc.narg(after)::uuid)
-        AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction') AND kr.last_seen_at < sqlc.arg(kept_cutoff)::timestamptz
+        AND (kr.body ? 'event' OR kr.body ? 'transaction') AND kr.last_seen_at < sqlc.arg(kept_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
     UNION
     (SELECT DISTINCT lw.merchant_id AS mid
@@ -98,8 +98,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE (sqlc.narg(after)::uuid IS NULL OR ut.merchant_id > sqlc.narg(after)::uuid)
-        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < sqlc.arg(usage_totals_cutoff)::timestamptz
+        AND ut.period_starts_at < sqlc.arg(usage_totals_cutoff)::timestamptz
       ORDER BY 1 LIMIT sqlc.arg(merchant_limit)::int)
 ) q
 ORDER BY q.mid
@@ -126,15 +125,27 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
     LIMIT sqlc.arg(row_limit)::int
 );
 
--- A finding still being seen is kept however long ago it was resolved: an
--- ignored drift that persists must not come back as new.
--- name: DeleteResolvedFindingsBefore :execrows
-DELETE FROM billing.operator_findings
+-- An incident still being seen is kept however long ago it was resolved: a
+-- dismissed one that persists must not come back as new.
+-- name: DeleteResolvedIncidentsBefore :execrows
+DELETE FROM billing.incidents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id IN (
-    SELECT rf.id FROM billing.operator_findings rf
+    SELECT rf.id FROM billing.incidents rf
     WHERE rf.merchant_id = sqlc.arg(merchant_id)::uuid
-      AND rf.resolved_at IS NOT NULL
+      AND rf.state = 'resolved'
+      AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(cutoff)::timestamptz
+    ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
+    LIMIT sqlc.arg(row_limit)::int
+);
+
+-- name: DeleteResolvedDeploymentIncidentsBefore :execrows
+-- DeleteResolvedIncidentsBefore for the deployment's incidents.
+DELETE FROM billing.incidents
+WHERE merchant_id IS NULL
+  AND id IN (
+    SELECT rf.id FROM billing.incidents rf
+    WHERE rf.merchant_id IS NULL AND rf.state = 'resolved'
       AND GREATEST(rf.resolved_at, rf.last_seen_at) < sqlc.arg(cutoff)::timestamptz
     ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
     LIMIT sqlc.arg(row_limit)::int
@@ -142,7 +153,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 
 -- A Stripe Checkout page or Solana Pay collection that expired with nothing
 -- paid: no payment or provider transaction, and no longer watched. Money a
--- transfer brought it uncredited is its finding record's. Its invoice or
+-- transfer brought it uncredited is its incident item's. Its invoice or
 -- checkout session stays and forgets it. A
 -- CCBill FlexForm link never expires: a sale on it can come any time, so its
 -- collection is kept for it.
@@ -213,19 +224,15 @@ WHERE (s.merchant_id, s.id) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- A period's running totals once its late usage window closed: its posted
--- rows, unless a row of it is still unposted (its posting waits).
+-- A period's posted positions two days after it is last read
+-- (retention.UsageTotals after its start).
 -- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.lapse_at, t.stream_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.lapse_at, e.stream_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-      AND e.period_ends_at < sqlc.arg(cutoff)::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.usage_totals u
-          WHERE u.merchant_id = e.merchant_id AND u.customer_id = e.customer_id AND u.currency = e.currency
-            AND u.period_starts_at = e.period_starts_at AND u.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid)
-    ORDER BY e.period_ends_at
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.period_starts_at < sqlc.arg(cutoff)::timestamptz
+    ORDER BY e.period_starts_at
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE SKIP LOCKED
 );
@@ -242,20 +249,11 @@ WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
     FOR UPDATE SKIP LOCKED
 );
 
--- name: DeleteWebhookHealthDaysBefore :execrows
-DELETE FROM billing.webhook_health_daily
-WHERE ctid IN (
-    SELECT e.ctid FROM billing.webhook_health_daily e
-    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid AND e.day_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY e.day_at
-    LIMIT sqlc.arg(row_limit)::int
-);
-
 -- name: ListExpiredKeptFacts :many
--- The merchant's orphan records holding a kept body last seen before the
+-- The merchant's orphan items holding a kept body last seen before the
 -- cutoff, oldest first, a batch.
-SELECT * FROM billing.operator_finding_records
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (evidence ? 'event' OR evidence ? 'transaction')
+SELECT * FROM billing.incident_items
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND (body ? 'event' OR body ? 'transaction')
   AND last_seen_at < sqlc.arg(cutoff)::timestamptz
 ORDER BY last_seen_at
 LIMIT sqlc.arg(row_limit)::int;

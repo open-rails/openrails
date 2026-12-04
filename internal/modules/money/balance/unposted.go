@@ -9,18 +9,29 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// Unposted is what the balance has not taken of a customer's balance: usage at
-// its provisional prices, and what its running charges accrued since their
-// last posting, a stopped one up to its stop.
+// Unposted is what the balance has not taken of a customer's balance: its
+// pending usage, and what its running charges accrued since their last
+// posting, a stopped one up to its stop.
 type Unposted struct{ Pending, Accrued int64 }
 
-// ReadUnposted reads a customer's unposted amounts in a currency as of asOf;
-// a posting through an instant prices the accrual as of it (accruedAsOf).
-func ReadUnposted(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string, asOf time.Time, accruedAsOf *time.Time) (Unposted, error) {
-	pending, err := q.GetPendingUsage(ctx, gen.GetPendingUsageParams{MerchantID: merchant, CustomerID: customer, Currency: currency})
+// PendingReader prices a customer's usage no posting took: the money
+// service, bound to a transaction as its db.UsageLedger.
+type PendingReader interface {
+	PendingUsage(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string) (int64, error)
+}
+
+// ReadUnposted reads a customer's unposted amounts in a currency as of asOf,
+// its pending usage through usage; a posting through an instant prices the
+// accrual as of it (accruedAsOf).
+func ReadUnposted(ctx context.Context, q *gen.Queries, usage PendingReader, merchant, customer uuid.UUID, currency string, asOf time.Time, accruedAsOf *time.Time) (Unposted, error) {
+	if usage == nil {
+		return Unposted{}, fmt.Errorf("balance: no usage ledger is bound to read pending usage")
+	}
+	pending, err := usage.PendingUsage(ctx, q, merchant, customer, currency)
 	if err != nil {
 		return Unposted{}, fmt.Errorf("balance: pending usage: %w", err)
 	}
@@ -79,4 +90,12 @@ func RunningChargeTotal(ratePerHour int64, startedAt, at time.Time) (int64, erro
 		return 0, fmt.Errorf("running charge: amount overflows")
 	}
 	return int64(total), nil
+}
+
+// Ledger is the usage ledger bound to q's transaction, nil outside one.
+func Ledger(q *gen.Queries) PendingReader {
+	if l := db.UsageLedgerOf(q); l != nil {
+		return l
+	}
+	return nil
 }

@@ -19,7 +19,7 @@ import (
 
 func TestEnrollmentContracts(t *testing.T) {
 	t.Run("OR-J13-S02/concurrent-signup-key-creates-one-membership-and-charge", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-30 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "concurrent-member", DisplayName: "Concurrent member", Entitlements: []string{"concurrent:member"}})
 		require.NoError(t, err)
 		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(24), AccessDurationHours: ptr(24)}})
@@ -123,8 +123,8 @@ func TestEnrollmentContracts(t *testing.T) {
 				require.Equal(t, billing.SubscriptionActive, sub.Status, "NMI's read settles the introduction")
 				require.NotNil(t, sub.CurrentPeriodStartsAt)
 				require.NotNil(t, sub.CurrentPeriodEndsAt)
-				require.Equal(t, start, *sub.CurrentPeriodStartsAt)
-				require.Equal(t, due, *sub.CurrentPeriodEndsAt)
+				sameInstant(t, start, *sub.CurrentPeriodStartsAt)
+				sameInstant(t, due, *sub.CurrentPeriodEndsAt)
 				payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 				require.NoError(t, err)
 				require.Len(t, payments.Items, 1)
@@ -140,11 +140,11 @@ func TestEnrollmentContracts(t *testing.T) {
 					}
 				})
 				require.NoError(t, p.persist(t.Context()))
-				a.clock.Advance(due.Sub(a.clock.Now()) + 25*time.Hour)
+				a.clock.advanceTo(due.Add(25 * time.Hour))
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 2)
 				var observed *billing.Subscription
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					observed, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && observed.CurrentPeriodStartsAt.Equal(due)
 				}, 20*time.Second, 20*time.Millisecond, "the verifier's read of the overdue renewal records NMI's charge")
@@ -154,7 +154,7 @@ func TestEnrollmentContracts(t *testing.T) {
 				require.Len(t, history.Items, 1)
 				require.EqualValues(t, 10_000_000, history.Items[0].Amount)
 				require.Equal(t, "collected", history.Items[0].Outcome)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					read, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && read.CurrentPeriodEndsAt.Equal(due.Add(7*24*time.Hour))
 				}, 20*time.Second, 20*time.Millisecond)

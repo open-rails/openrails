@@ -121,6 +121,12 @@ WHERE purch.merchant_id = sqlc.arg(merchant_id)::uuid AND purch.subscription_id 
 ORDER BY purch.occurred_at DESC
 LIMIT 1;
 
+-- A subscription's charges, its reversals aside.
+-- name: CountSubscriptionCharges :one
+SELECT count(*)::bigint FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+  AND reversal_kind IS NULL AND deleted_at IS NULL;
+
 -- name: GetSolanaPeriodPaidAmount :one
 -- What Solana transfers paid for a subscription's period starting at
 -- period_start: its lines serving that period on the paid invoices a Solana
@@ -176,7 +182,7 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.refunded_payment_id = sq
   AND EXISTS (
     SELECT 1 FROM billing.provider_intents i
     WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
-      AND i.intent_type IN ('nmi_refund', 'stripe_refund')
+      AND i.intent_type IN ('nmi_refund', 'stripe_refund', 'ccbill_refund')
       AND i.payload->>'reservation_id' = r.id::text
       AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
 RETURNING r.id;

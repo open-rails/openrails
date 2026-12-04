@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/google/uuid"
@@ -14,36 +13,32 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
-// What an import raises: one finding per cause, keyed by (type, PSP, cause
-// key), each imported subscription it affects a record of it; an ended
-// subscription raises nothing.
+// What an import raises: one import.review incident per cause on the PSP,
+// each imported subscription it affects an item of it; an ended subscription
+// raises nothing. A cause's subject is its problem and its key.
 const (
-	// FindingImportUnreadable: imported subscriptions that have not ended and
-	// that a read of their provider cannot place, for one cause: the provider
-	// holds no such subscription, a plan or terms map to no single price, or
-	// a charge names no schedule. They wait, unchanged, until a read does.
-	FindingImportUnreadable = "import.subscription.unreadable"
-	// FindingImportConflict: imported subscriptions a book ends while a read
+	// ImportUnreadable: imported subscriptions that have not ended and that a
+	// read of their provider cannot place, for one cause: the provider holds
+	// no such subscription, a plan or terms map to no single price, or a
+	// charge names no schedule. They wait, unchanged, until a read does.
+	ImportUnreadableSubject = "unreadable:"
+	// ImportConflictSubject: imported subscriptions a book ends while a read
 	// of their provider holds them live.
-	FindingImportConflict = "import.subscription.conflict"
-	// FindingImportAwaitingReads: how many of an import's subscriptions still
-	// wait for a read of their provider; one per import, closed at zero.
-	FindingImportAwaitingReads = "import.reads.awaiting"
+	ImportConflictSubject = "conflict:"
 )
 
 const causeLiveRead = "live_at_provider"
 
-// causeKey names a reason in a finding's key: a plan's or terms' own words
-// where they say it, else a digest of the reason.
+// causeKey names a reason in an incident's subject: a digest of it.
 func causeKey(reason string) string {
 	sum := sha256.Sum256([]byte(reason))
 	return "r:" + hex.EncodeToString(sum[:6])
 }
 
-// subscriptionRecord is the record a finding names a subscription by.
+// subscriptionRecord is the item an incident names a subscription by.
 func subscriptionRecord(id uuid.UUID) string { return "subscription:" + id.String() }
 
 func planOf(terms *RemoteSubscription) string {
@@ -55,7 +50,7 @@ func planOf(terms *RemoteSubscription) string {
 
 // ImportUnreadable records that a read of its provider could not place an
 // imported subscription, for why: its import record is unresolved and it is
-// a record of its cause's finding. A subscription that has ended raises
+// an item of its cause's incident. A subscription that has ended raises
 // nothing.
 func ImportUnreadable(ctx context.Context, q *gen.Queries, merchantID, subscription uuid.UUID, why string) error {
 	return importUnreadable(ctx, q, merchantID, subscription, causeKey(why), why)
@@ -70,17 +65,17 @@ func importUnreadable(ctx context.Context, q *gen.Queries, merchantID, subscript
 		return err
 	}
 	action := "Imported subscriptions a read of their provider cannot place: " + why + ". A read places each once the cause is fixed and the book names it again; each is in its import's records."
-	return raiseImportRecord(ctx, q, merchantID, *row.PspID, FindingImportUnreadable, cause, subscription, why, action)
+	return raiseImportRecord(ctx, q, merchantID, *row.PspID, ImportUnreadableSubject+cause, subscription, why, action)
 }
 
-// raiseImportRecord records an imported subscription on its cause's finding.
-func raiseImportRecord(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, findingType, cause string, subscription uuid.UUID, why, action string) error {
+// raiseImportRecord records an imported subscription on its cause's incident.
+func raiseImportRecord(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, subject string, subscription uuid.UUID, why, action string) error {
 	evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(subscription).String(), "reason": why})
 	if err != nil {
 		return err
 	}
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: findingType, PspID: &psp, CauseKey: cause,
-		SubjectKey: subscriptionRecord(subscription), Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ImportReview, PSP: &psp, Subject: subject,
+		Action: action, Evidence: evidence}, incidents.Item{Key: subscriptionRecord(subscription), Body: evidence})
 	return err
 }
 
@@ -88,45 +83,21 @@ func raiseImportRecord(ctx context.Context, q *gen.Queries, merchantID, psp uuid
 // ends while a read holds it live.
 func ImportConflict(ctx context.Context, q *gen.Queries, merchantID, psp, subscription uuid.UUID, why string) error {
 	action := "The host's book ends imported subscriptions that OpenRails holds live from their provider's read. Check them at the provider: end them there if the customers left (the book's reasons then apply), or correct the host's book."
-	return raiseImportRecord(ctx, q, merchantID, psp, FindingImportConflict, causeLiveRead, subscription, why, action)
+	return raiseImportRecord(ctx, q, merchantID, psp, ImportConflictSubject+causeLiveRead, subscription, why, action)
 }
 
-// RefreshImportReads states on one finding per import how many of its
-// subscriptions still wait for a read of their provider, and closes it when
-// none does; and clears the import findings' records a read or a later book
-// settled. Its counts are read from the records' indexed states.
+// RefreshImportReads clears the import.review items a read or a later book
+// settled: their import records no longer hold the state their incident
+// names.
 func RefreshImportReads(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, imports []uuid.UUID) error {
 	if len(imports) == 0 {
 		return nil
 	}
-	rows, err := q.CountImportReads(ctx, gen.CountImportReadsParams{MerchantID: merchantID, Ids: imports})
+	rows, err := q.ListSettledImportItems(ctx, merchantID)
 	if err != nil {
 		return err
 	}
-	for _, r := range rows {
-		subject := "import:" + r.ImportID.String()
-		if r.AwaitingRead+r.AwaitingSchedule == 0 {
-			if _, err := findings.Resolve(ctx, q, merchantID, FindingImportAwaitingReads, nil, subject); err != nil {
-				return err
-			}
-			continue
-		}
-		evidence, err := json.Marshal(map[string]any{"import_id": billing.PSPImportID(r.ImportID).String(),
-			"awaiting_read": r.AwaitingRead, "awaiting_schedule": r.AwaitingSchedule})
-		if err != nil {
-			return err
-		}
-		action := fmt.Sprintf("%d imported subscriptions wait for a read of their provider, %d of them for the schedule a charge names. Nothing to do: the count falls as reads land and this closes at zero; a subscription a read cannot settle is a record of its cause's finding.",
-			r.AwaitingRead+r.AwaitingSchedule, r.AwaitingSchedule)
-		id := r.ImportID
-		if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: FindingImportAwaitingReads, SubjectKey: subject,
-			Status: string(FindingStatusReconcileRequired), RecommendedAction: &action, Evidence: evidence, ImportID: &id}); err != nil {
-			return err
-		}
-	}
-	_, err = findings.ClearWith(ctx, q, merchantID, func(q *gen.Queries) ([]gen.BillingOperatorFindingRecord, error) {
-		return q.ListSettledImportRecords(ctx, merchantID)
-	})
+	_, err = incidents.ClearItems(ctx, q, merchantID, rows)
 	return err
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/db"
@@ -70,14 +71,15 @@ func classify(err error) error {
 	return &Error{Code: code, Err: err}
 }
 
-// Export writes a consistent snapshot. The caller must discard a partial
-// artifact on error; only the verified footer establishes a complete artifact.
-func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.Writer) error {
+// Export writes a consistent snapshot as of the business clock's now. The
+// caller must discard a partial artifact on error; only the verified footer
+// establishes a complete artifact.
+func Export(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID, out io.Writer) error {
 	if database == nil || id.IsZero() {
 		return &Error{Code: "merchant_mismatch"}
 	}
 	ctx = merchant.WithID(ctx, id)
-	undo, err := fenceExport(ctx, database, id)
+	undo, err := fenceExport(ctx, database, clock, id)
 	if err != nil {
 		return classify(err)
 	}
@@ -89,7 +91,8 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 		if err := checkSchema(ctx, tx); err != nil {
 			return err
 		}
-		if err := preflight(ctx, tx, id); err != nil {
+		now := clock.Now()
+		if err := preflight(ctx, tx, id, now); err != nil {
 			return err
 		}
 		q := gen.New(tx)
@@ -116,8 +119,8 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 			if err := w.Table(p.Name); err != nil {
 				return err
 			}
-			query := exportQuery(p)
-			rows, err := tx.Query(ctx, query, id.UUID())
+			query, args := exportQuery(p), exportArgs(p.Name, id, now)
+			rows, err := tx.Query(ctx, query, args...)
 			if err != nil {
 				return err
 			}
@@ -148,7 +151,7 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 				return err
 			}
 			var expected int64
-			if err := tx.QueryRow(ctx, countQuery(p), id.UUID()).Scan(&expected); err != nil {
+			if err := tx.QueryRow(ctx, countQuery(p), args...).Scan(&expected); err != nil {
 				return err
 			}
 			if count != expected {
@@ -171,7 +174,7 @@ func Export(ctx context.Context, database *db.DB, id billing.MerchantID, out io.
 // A matching committed receipt is a no-op even if the target has since advanced.
 // in is read inside the transaction, under the merchant-row lock: pass a local
 // spool, never a client's stream.
-func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.Reader) (Result, error) {
+func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id billing.MerchantID, in io.Reader) (Result, error) {
 	var result Result
 	if database == nil || id.IsZero() {
 		return result, &Error{Code: "merchant_mismatch"}
@@ -192,7 +195,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 	if err != nil {
 		return result, err
 	}
-	restoreNow := time.Now()
+	restoreNow := clock.Now()
 	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := scope(ctx, tx, id); err != nil {
 			return err
@@ -276,10 +279,10 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision}); err != nil {
 			return err
 		}
-		if err := validateReferences(ctx, tx, id); err != nil {
+		if err := validateReferences(ctx, tx, id, restoreNow); err != nil {
 			return err
 		}
-		if err := refuseFuturePayments(ctx, tx, id, db.BusinessTimeOf(q, restoreNow)); err != nil {
+		if err := refuseFuturePayments(ctx, tx, id, restoreNow); err != nil {
 			return err
 		}
 		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())
@@ -287,7 +290,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 			return err
 		}
 		for _, account := range accounts {
-			args := jobargs.BalanceDeadlineArgs{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow.UTC()}
+			args := jobargs.BalanceDeadlineArgs{MerchantID: id.UUID(), CustomerID: account.CustomerID, Currency: account.Currency, At: restoreNow}
 			if _, err := db.InsertRiverJobWith(ctx, q, args, nil); err != nil {
 				return err
 			}
@@ -310,7 +313,7 @@ func Restore(ctx context.Context, database *db.DB, id billing.MerchantID, in io.
 		}
 		// The archive carries no payment rollups: they are rebuilt from the
 		// payments it restored. Balances are proved at commit.
-		if err := paymentlog.Rebuild(ctx, q, id.UUID(), db.BusinessTimeOf(q, restoreNow)); err != nil {
+		if err := paymentlog.Rebuild(ctx, q, id.UUID(), restoreNow); err != nil {
 			return err
 		}
 		if err := finishRestore(ctx, q, id, receipt, info.Digest, info.Rows); err != nil {
@@ -405,7 +408,8 @@ func deref(s *string) string {
 }
 
 func countQuery(p contract.Profile) string {
-	return "SELECT count(*) FROM billing." + p.Name + " t WHERE " + exportWhere(p.Name)
+	where, _ := exportWhere(p.Name)
+	return "SELECT count(*) FROM billing." + p.Name + " t WHERE " + where
 }
 
 func exportQuery(p contract.Profile) string {
@@ -445,18 +449,28 @@ func exportQuery(p contract.Profile) string {
 		from += " JOIN lineage l ON l.id=t.id"
 		order = "l.depth,t.id"
 	}
-	return prefix + "SELECT " + strings.Join(cols, ",") + " FROM " + from + " WHERE " + exportWhere(p.Name) + " ORDER BY " + order
+	where, _ := exportWhere(p.Name)
+	return prefix + "SELECT " + strings.Join(cols, ",") + " FROM " + from + " WHERE " + where + " ORDER BY " + order
 }
 
-func exportWhere(table string) string {
-	where := "t.merchant_id=$1"
+// exportWhere selects the merchant's rows ($1) of table; a table whose rows
+// lapse reads the business instant ($2) too.
+func exportWhere(table string) (where string, asOf bool) {
+	switch table {
 	// Open first-use windows, and staff resets within their replay horizon.
-	if table == "limit_windows" {
-		where += " AND (t.window_ends_at > now() OR t.source_id IS NOT NULL)"
-	}
+	case "limit_windows":
+		return "t.merchant_id=$1 AND (t.window_ends_at > $2::timestamptz OR t.source_id IS NOT NULL)", true
 	// Consumptions that still count, or replay.
-	if table == "consumptions" {
-		where += " AND (t.window_ends_at IS NULL OR t.window_ends_at > now())"
+	case "consumptions":
+		return "t.merchant_id=$1 AND (t.window_ends_at IS NULL OR t.window_ends_at > $2::timestamptz)", true
 	}
-	return where
+	return "t.merchant_id=$1", false
+}
+
+// exportArgs binds exportWhere's parameters.
+func exportArgs(table string, id billing.MerchantID, now time.Time) []any {
+	if _, asOf := exportWhere(table); asOf {
+		return []any{id.UUID(), now}
+	}
+	return []any{id.UUID()}
 }

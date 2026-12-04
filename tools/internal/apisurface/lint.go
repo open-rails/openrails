@@ -68,7 +68,6 @@ var exceptions = []exception{
 	{"untyped-const", "server.ConsoleClientID", "an OAuth client_id, an identifier like the host-chosen keys"},
 	{"untyped-const", "billing.PlatformCustodian", "a value of a PSP's custodian, whose other values are custodian keys"},
 	{"untyped-const", "openrailstest/nmimock.InsufficientFunds", "NMI's response code, a string on NMI's wire"},
-	{"enum-field", "billing.ChangeEvidence.Read", "how a provider record was read, not a billing.Read"},
 	{"enum-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects and vocabulary"},
 	{"currency-field", "openrailstest/stripemock.*", "the mock serves Stripe's own objects, whose currencies are lowercase"},
 }

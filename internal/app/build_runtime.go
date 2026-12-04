@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver "pgx"
 	redis "github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
@@ -34,7 +35,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/migrate"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -53,13 +53,13 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/railresolve"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/signals"
 )
 
 const (
@@ -164,7 +164,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		}
 		database.SetEventStore(events)
 	}
-	noticeChannels := notificationinbox.NewChannels(opts.Notifications, database.MerchantConfig)
+	noticeChannels := notificationinbox.NewChannels(opts.Notifications, opts.DeploymentNotifications, database.MerchantConfig)
 	database.SetNoticeChannels(noticeChannels)
 
 	if !nilRedis(opts.Redis) {
@@ -244,12 +244,6 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 
 	// One sender for all of OpenRails' messages: the host's.
 	sender := opts.Email
-	alertEmailSender := alerting.NewMailSender(sender, merchantconfig.NewStore(database))
-	alertService := alerting.NewService(alerting.Deps{
-		DB:    database,
-		Email: alertEmailSender,
-		Clock: clock,
-	})
 
 	// Card-abuse guard: the captcha accelerator over the ledger below.
 	// It needs a captcha to solve; nil (safe no-op) otherwise, and the
@@ -293,8 +287,6 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		AbuseState:        abuseState,
 		CaptchaStore:      captchaStore,
 		CardFailureLedger: cardFailureLedger,
-		AlertService:      alertService,
-		WebhookHealth:     &webhookhealth.Recorder{DB: database, Clock: clock, Log: logger},
 		MoneyCharger:      moneyCharger,
 	}
 
@@ -302,13 +294,18 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		return nil, err
 	}
 
-	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
-	// minutes), in Redis when configured.
-	if nilRedis(redisClient) {
-		runtime.MetricsService.Cache(nil, clock.Now)
-	} else {
-		runtime.MetricsService.Cache(redisClient, clock.Now)
+	var exported metric.Int64Counter
+	if opts.Meter != nil {
+		if exported, runtime.meterRegistration, err = signals.Export(opts.Meter.Meter("github.com/open-rails/openrails"), database); err != nil {
+			return nil, fmt.Errorf("register the operator's metrics: %w", err)
+		}
 	}
+	runtime.Signals = signals.NewCounter(database, clock, logger, exported)
+	runtime.WebhookLiveness = &webhooks.Liveness{DB: database, Signals: runtime.Signals, Clock: clock, Log: logger}
+
+	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
+	// minutes): in Redis while it answers, in process memory otherwise.
+	runtime.MetricsService.Cache(redisClient, clock.Now, func() bool { return abuseState.RedisErr() == nil })
 	database.SetUsageLedger(runtime.MoneyService)
 	runtime.CollectionService.SetCardFailureLedger(cardFailureLedger)
 
@@ -453,6 +450,9 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if abuseState.UsesRedis() {
 		runtime.unshareNMIPacing = nmi.SharePacing(abuseState)
 	}
+	// Counted signals reach signal_counts every few seconds, and once more
+	// at Close.
+	runtime.Go("signal counts", runtime.Signals.Run)
 
 	return runtime, nil
 }

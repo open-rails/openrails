@@ -24,6 +24,12 @@ func openEmbeddedDB(logger *slog.Logger, cfg *billing.Config, pool *pgxpool.Pool
 	return db.NewWithPGXPool(logger, pool, config.SchemaName(cfg))
 }
 
+// bindRiverProducer binds an insert-only River client in the configured River
+// schema, as the runtime does.
+func bindRiverProducer(ctx context.Context, cfg *billing.Config, database *db.DB) error {
+	return database.BindInsertOnlyRiver(ctx, config.RiverSchemaName(cfg))
+}
+
 // bindMerchantConfig binds the configuration database reads merchant settings
 // through: given (a running app's), else one this process opens.
 func bindMerchantConfig(ctx context.Context, cfg *billing.Config, database *db.DB, vault *vaultapi.Client, merchantID billing.MerchantID, given db.MerchantConfig) (func(), error) {

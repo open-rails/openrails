@@ -18,8 +18,7 @@ INSERT INTO billing.prices (
     sqlc.arg(provider_owned)::boolean,
     sqlc.narg(sell_via)::text[],
     sqlc.narg(provider_psp_id)::uuid, sqlc.narg(provider_snapshot)::jsonb, sqlc.narg(billing_interval_months)::int, sqlc.arg(provider_access_default)::boolean,
-    COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    sqlc.arg(created_at)::timestamptz, sqlc.arg(updated_at)::timestamptz,
     sqlc.arg(revision)::bigint, sqlc.arg(public_id)::text, sqlc.arg(kind)::text,
     sqlc.narg(meter_key)::text, sqlc.narg(metered_terms)::jsonb, 0
 FROM billing.products catalog_product
