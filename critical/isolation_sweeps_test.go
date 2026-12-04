@@ -582,8 +582,7 @@ func TestIsolationSweeps(t *testing.T) {
 		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: extra.ID}}},
 			map[string]string{"Idempotency-Key": "alice-open"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
-		status, raw = a.request(t, http.MethodPut, "/v1/me/cart/lines/"+url.PathEscape(extra.ID.String()), a.aliceToken, billing.SetCartLineParams{})
-		require.Equal(t, http.StatusOK, status, string(raw))
+		draft := setDraftLine(t, a, a.aliceToken, extra.ID, nil)
 		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/USD", a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(int64(5_000_000))})
 		require.Equal(t, http.StatusOK, status, string(raw))
 
@@ -591,13 +590,13 @@ func TestIsolationSweeps(t *testing.T) {
 		mine.add("CustomerID", alice.String())
 		mine.add("SubscriptionID", sub.ID.String())
 		mine.add("InvoiceID", listIDs(t, a, a.aliceToken, "/v1/me/invoices")...)
-		mine.add("CheckoutSessionID", listIDs(t, a, a.aliceToken, "/v1/me/checkout-sessions")...)
+		mine.add("CheckoutSessionID", append(listIDs(t, a, a.aliceToken, "/v1/me/checkout-sessions"), draft.ID.String())...)
 		mine.add("PaymentMethodID", listIDs(t, a, a.aliceToken, "/v1/me/payment-methods")...)
 		mine.add("MandateID", listIDs(t, a, a.aliceToken, "/v1/me/agreements")...)
 		mine.add("PaymentID", listIDs(t, a, a.aliceToken, "/v1/me/payments")...)
 		mine.add("transaction", p.effects(t)[0].ID)
 		require.Len(t, mine["InvoiceID"], 2, "the membership's paid invoice and an open one")
-		require.Len(t, mine["CheckoutSessionID"], 2, "the membership's completed checkout and an open one")
+		require.Len(t, mine["CheckoutSessionID"], 3, "the membership's completed checkout, an open one and her draft")
 		for _, kind := range []string{"PaymentMethodID", "MandateID", "PaymentID"} {
 			require.NotEmpty(t, mine[kind], "alice has a %s", kind)
 		}
@@ -622,7 +621,7 @@ func TestIsolationSweeps(t *testing.T) {
 		s.unchanged(before, read())
 		s.report(t)
 		require.Len(t, p.effects(t), 1, "nothing was charged")
-		// A cart line names a price of the merchant's, and a low-balance
+		// A draft's line names a price of the merchant's, and a low-balance
 		// line a currency: neither is a customer's object.
 		require.Equal(t, map[string]int{"PriceID": 1, "currency": 1}, s.missing)
 	})

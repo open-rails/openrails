@@ -100,7 +100,7 @@ A Stripe Checkout session turns Adaptive Pricing off (`adaptive_pricing[enabled]
 Checks:
 - OR-J09-S01 pins 29,970,000 micros as 2997 `usd` cents at Stripe; OR-J09-S06
   pins NMI's decimals (a 0.70 sale approved for 0.30 leaves 0.40).
-- OR-J08-S01: cart and preview return literal line totals.
+- OR-J08-S01: a draft checkout session, a preview and the frozen checkout return literal line totals.
 - OR-J09-S77: a card payment of a sub-cent total is refused before any charge.
 - OR-J09-S78: Stripe Checkout of a sub-cent total is refused before any session.
 - OR-J08-S102: a Stripe Checkout session asks the bill's currency and amount, with Adaptive Pricing off.

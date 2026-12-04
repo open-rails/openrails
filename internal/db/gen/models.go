@@ -56,16 +56,6 @@ type BillingBookIdentity struct {
 	EventStoreAttachedAt *time.Time
 }
 
-// A customer's shopping cart (prices and quantities), one per customer, priced live like an invoice preview. Retention: carts are deleted 30 days after last_changed_at.
-type BillingCart struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	// [{price_id, quantity, amount}]; quantity and amount are optional.
-	Lines         []byte
-	LastChangedAt time.Time
-	CreatedAt     time.Time
-}
-
 // Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.
 type BillingCatalogGrant struct {
 	MerchantID uuid.UUID
@@ -113,28 +103,34 @@ type BillingCatalogMeter struct {
 	Revision int64
 }
 
-// Frozen terms for a purchase in progress. Settlement makes a paid invoice. Retention: an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.
+// A purchase in progress: a draft the customer edits (their cart, one per customer, priced on every read), then frozen terms once they start to pay. Settlement makes a paid invoice. Retention: a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.
 type BillingCheckoutSession struct {
-	MerchantID           uuid.UUID
-	ID                   uuid.UUID
-	CustomerID           uuid.UUID
-	Origin               string
-	Status               string
-	Currency             string
-	Total                int64
-	IdempotencyKey       *string
-	RequestDigest        []byte
-	LinesDigest          []byte
-	InvoiceID            *uuid.UUID
-	OperationID          *uuid.UUID
-	PaymentID            *uuid.UUID
-	PaymentMethodID      *uuid.UUID
-	PspID                *uuid.UUID
-	PaymentStatus        string
-	LastPaymentError     []byte
-	ExpiresAt            time.Time
-	CompletedAt          *time.Time
-	ExpiredAt            *time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Origin     string
+	Status     string
+	Currency   *string
+	Total      *int64
+	// A draft's lines, [{price_id, quantity, amount}] with quantity and amount optional; NULL once frozen into checkout_session_lines.
+	DraftLines []byte
+	// Counts a draft's changes; a freeze names the revision its customer saw, and the session keeps it. 0 on a session created from lines.
+	Revision         int64
+	IdempotencyKey   *string
+	RequestDigest    []byte
+	LinesDigest      []byte
+	InvoiceID        *uuid.UUID
+	OperationID      *uuid.UUID
+	PaymentID        *uuid.UUID
+	PaymentMethodID  *uuid.UUID
+	PspID            *uuid.UUID
+	PaymentStatus    string
+	LastPaymentError []byte
+	// A draft's deletion, 30 days after its last change; an open session's payment deadline.
+	ExpiresAt   time.Time
+	CompletedAt *time.Time
+	ExpiredAt   *time.Time
+	// When the session was created; for one frozen from a draft, when it froze.
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	PayUrlSecretHash     []byte

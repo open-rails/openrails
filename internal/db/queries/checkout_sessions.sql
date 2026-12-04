@@ -195,7 +195,7 @@ LIMIT 2;
 -- name: ListCheckoutSessions :many
 SELECT s.*
 FROM billing.checkout_sessions s
-WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.status <> 'draft'
   AND (sqlc.narg(customer_id)::uuid IS NULL OR s.customer_id = sqlc.narg(customer_id)::uuid)
   AND (sqlc.narg(status)::text IS NULL OR sqlc.narg(status)::text = CASE
        WHEN s.status = 'open' AND s.payment_status <> 'processing' AND s.expires_at <= sqlc.arg(now)::timestamptz THEN 'expired'
@@ -229,3 +229,72 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND num_nonnulls(attribution_source, attribution_medium, attribution_campaign, attribution_term,
       attribution_content, attribution_referrer, attribution_affiliate) > 0;
 
+
+-- A draft is the customer's cart: one per customer, its lines priced on every
+-- read, frozen into an open session when they start to pay.
+
+-- name: GetCheckoutDraft :one
+SELECT * FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'draft';
+
+-- name: LockCheckoutDraft :one
+SELECT * FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'draft'
+FOR UPDATE;
+
+-- LockOrCreateCheckoutDraft takes the customer's draft's row lock for one
+-- change, creating an empty draft when there is none: the conflict update
+-- locks the draft it finds, and one frozen or deleted meanwhile leaves room
+-- for a new one.
+-- name: LockOrCreateCheckoutDraft :one
+INSERT INTO billing.checkout_sessions (
+    merchant_id, customer_id, origin, status, draft_lines, payment_status, expires_at, created_at, updated_at
+)
+VALUES (
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, 'customer', 'draft', '[]'::jsonb,
+    'requires_payment_method', sqlc.arg(expires_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+)
+ON CONFLICT (merchant_id, customer_id) WHERE status = 'draft'
+DO UPDATE SET draft_lines = billing.checkout_sessions.draft_lines
+RETURNING *;
+
+-- name: SetCheckoutDraftLines :exec
+UPDATE billing.checkout_sessions
+SET draft_lines = sqlc.arg(draft_lines)::jsonb, revision = revision + 1, expires_at = sqlc.arg(expires_at)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'draft';
+
+-- name: DeleteCheckoutDraft :exec
+DELETE FROM billing.checkout_sessions
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND status = 'draft';
+
+-- FreezeCheckoutDraft turns a draft into an open session with the terms its
+-- lines were just priced at; CreateCheckoutSessionLine stores the lines.
+-- name: FreezeCheckoutDraft :one
+UPDATE billing.checkout_sessions
+SET status = 'open', draft_lines = NULL, currency = sqlc.arg(currency)::text, total = sqlc.arg(total)::bigint,
+    idempotency_key = sqlc.narg(idempotency_key)::text, request_digest = sqlc.narg(request_digest)::bytea,
+    expires_at = sqlc.arg(expires_at)::timestamptz, created_at = sqlc.arg(now)::timestamptz, updated_at = sqlc.arg(now)::timestamptz,
+    customer_type = sqlc.narg(customer_type)::text, purchase_number = sqlc.narg(purchase_number)::int,
+    ip_country = sqlc.narg(ip_country)::text, language = sqlc.narg(language)::text,
+    attribution_source = sqlc.narg(attribution_source)::text, attribution_medium = sqlc.narg(attribution_medium)::text,
+    attribution_campaign = sqlc.narg(attribution_campaign)::text, attribution_term = sqlc.narg(attribution_term)::text,
+    attribution_content = sqlc.narg(attribution_content)::text, attribution_referrer = sqlc.narg(attribution_referrer)::text,
+    attribution_affiliate = sqlc.narg(attribution_affiliate)::text
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'draft'
+RETURNING *;
+
+-- Retention: a draft goes 30 days after its last change, across merchants.
+-- Bounded: row_limit caps one statement and the cleanup worker loops; SKIP
+-- LOCKED leaves a draft being changed to its change.
+-- name: DeleteExpiredCheckoutDrafts :execrows
+DELETE FROM billing.checkout_sessions c
+USING (
+    SELECT merchant_id, id FROM billing.checkout_sessions
+    WHERE status = 'draft' AND expires_at <= sqlc.arg(now)::timestamptz
+    ORDER BY expires_at
+    LIMIT sqlc.arg(row_limit)::int
+    FOR UPDATE SKIP LOCKED
+) lapsed
+WHERE c.merchant_id = lapsed.merchant_id AND c.id = lapsed.id
+  AND c.status = 'draft' AND c.expires_at <= sqlc.arg(now)::timestamptz;

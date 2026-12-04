@@ -1,4 +1,5 @@
-// Package checkout owns frozen purchases before their invoice is issued.
+// Package checkout owns purchases before their invoice is issued: the
+// customer's draft, then its frozen terms.
 package checkout
 
 import (
@@ -18,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -33,7 +35,7 @@ var (
 	ErrNotPayable   = apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNotPayable, "The checkout session takes no payment.")
 )
 
-// Service creates, freezes and reads purchases before they have an invoice.
+// Service edits, freezes and reads purchases before they have an invoice.
 type Service struct {
 	database *db.DB
 	invoices *invoices.Service
@@ -45,13 +47,14 @@ func New(database *db.DB, invoices *invoices.Service, clock clockwork.Clock, aba
 	return &Service{database: database, invoices: invoices, clock: timeutil.FirstClock(clock), abandon: abandon}
 }
 
-// CreateInput is a prepared purchase. Keys and digests are bound at the
-// request's authority seam.
+// CreateInput is a prepared purchase: Lines, or the customer's Draft to
+// freeze. Keys and digests are bound at the request's authority seam.
 type CreateInput struct {
 	CustomerID    uuid.UUID
 	Origin        billing.CheckoutSessionOrigin
 	Lines         []billing.LineParams
-	FromCart      bool
+	Draft         uuid.UUID
+	DraftRevision int64
 	ExpectedTotal *int64
 	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
@@ -61,12 +64,17 @@ type CreateInput struct {
 	Attach        func(context.Context, *gen.Queries, gen.BillingCheckoutSession, bool, time.Time) error
 }
 
-// Session holds frozen checkout lines with their stored parent.
+// Session holds frozen checkout lines with their stored parent, or a draft's
+// lines (DraftLines), which are priced on every read.
 type Session struct {
 	gen.BillingCheckoutSession
 	Lines           []gen.BillingCheckoutSessionLine
+	DraftLines      []billing.LineParams
 	priceReferences map[uuid.UUID]billing.PriceID
 }
+
+// IsDraft is a session its customer still edits.
+func (s *Session) IsDraft() bool { return s.Status == string(billing.CheckoutSessionDraft) }
 
 // Preview prices the same lines as Create.
 func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billing.LineParams) (*invoices.Quote, error) {
@@ -81,10 +89,11 @@ func (s *Service) Preview(ctx context.Context, customer uuid.UUID, lines []billi
 // runs again and answers that one.
 var errRaced = errors.New("checkout: a concurrent create committed first")
 
-// Create prices and freezes a purchase. It takes no lock and refuses only
-// lines the customer already owns; paying checks again under the customer
-// lock. A purchase with nothing to pay, or in a merchant's unit, is paid as
-// it is created, under that lock. Retries return the original checkout.
+// Create prices and freezes a purchase, a new one or the customer's draft
+// under its row lock. It refuses only lines the customer already owns; paying
+// checks again under the customer lock. A purchase with nothing to pay, or in
+// a merchant's unit, is paid as it is created, under that lock. Retries
+// return the original checkout.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*Session, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -142,7 +151,7 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			})
 			switch {
 			case err == nil && (prior.ExpiresAt.After(now) || prior.PaymentStatus == string(billing.PaymentIntentProcessing)):
-				if in.ExpectedTotal != nil && *in.ExpectedTotal != prior.Total {
+				if in.ExpectedTotal != nil && *in.ExpectedTotal != models.DerefInt64(prior.Total) {
 					return invoices.ErrTotalChanged
 				}
 				id, found = prior.ID, true
@@ -154,10 +163,12 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 			}
 		}
 		lines := in.Lines
-		if in.FromCart {
+		if in.Draft != uuid.Nil {
+			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
+				return err
+			}
 			var err error
-			lines, err = s.invoices.TakeCart(ctx, q, merchantID, in.CustomerID)
-			if err != nil {
+			if lines, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
 				return err
 			}
 		}
@@ -222,8 +233,13 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		if in.Key != "" {
 			params.IdempotencyKey = &in.Key
 		}
-		row, err := q.CreateCheckoutSession(ctx, params)
-		if db.IsNotFound(err) {
+		var row gen.BillingCheckoutSession
+		if in.Draft != uuid.Nil {
+			// Another request took the key meanwhile: read it by the key.
+			if row, err = q.FreezeCheckoutDraft(ctx, freezeParams(in.Draft, params)); keyTaken(err) {
+				return errRaced
+			}
+		} else if row, err = q.CreateCheckoutSession(ctx, params); db.IsNotFound(err) {
 			return errRaced
 		}
 		if err != nil {
@@ -232,6 +248,11 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		id = row.ID
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
+		}
+		if in.Draft != uuid.Nil {
+			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
+				return err
+			}
 		}
 		if paidNow {
 			_, err := s.complete(ctx, s.database.NewWithPgxTx(tx), row, nil, now)
@@ -290,13 +311,26 @@ func (s *Service) Get(ctx context.Context, id billing.CheckoutSessionID, custome
 	}
 	q := s.database.Gen(ctx)
 	row, err := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: mid.UUID(), ID: id.UUID()})
-	if db.IsNotFound(err) || err == nil && customer != uuid.Nil && row.CustomerID != customer {
+	if db.IsNotFound(err) || err == nil && (customer != uuid.Nil && row.CustomerID != customer || draftLapsed(row, s.now())) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: mid.UUID(), CheckoutSessionID: row.ID})
+	return s.session(ctx, q, row)
+}
+
+// session reads row's lines: a draft's as a request names them, a frozen
+// session's as stored.
+func (s *Service) session(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession) (*Session, error) {
+	if row.Status == string(billing.CheckoutSessionDraft) {
+		lines, err := draftParams(ctx, q, row.DraftLines)
+		if err != nil {
+			return nil, err
+		}
+		return &Session{BillingCheckoutSession: row, DraftLines: lines}, nil
+	}
+	lines, err := q.ListCheckoutSessionLines(ctx, gen.ListCheckoutSessionLinesParams{MerchantID: row.MerchantID, CheckoutSessionID: row.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +352,8 @@ func asOf(row gen.BillingCheckoutSession, now time.Time) gen.BillingCheckoutSess
 	return row
 }
 
-// List returns a filtered, stable page of frozen checkout documents.
+// List returns a filtered, stable page of frozen checkout documents; drafts
+// are read one at a time.
 func (s *Service) List(ctx context.Context, filter billing.CheckoutSessionListParams, staff bool) (billing.ListPage[billing.CheckoutSession], error) {
 	var page billing.ListPage[billing.CheckoutSession]
 	mid, err := merchant.Require(ctx)
@@ -462,6 +497,17 @@ func (s *Service) close(ctx context.Context, id, customer uuid.UUID, due *time.T
 		if err != nil {
 			return err
 		}
+		if row.Status == string(billing.CheckoutSessionDraft) {
+			// A freeze locks the draft before the customer: a draft is not
+			// expired, it is deleted or frozen.
+			switch {
+			case due != nil:
+				return nil
+			case draftLapsed(row, s.now()):
+				return ErrNotFound
+			}
+			return ErrNotExpirable
+		}
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: row.CustomerID}); err != nil {
 			return err
 		}
@@ -516,8 +562,8 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 func (s *Session) View() billing.CheckoutSession {
 	out := billing.CheckoutSession{
 		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(s.CustomerID),
-		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status),
-		Currency: catalog.Currency(s.Currency), Total: s.Total,
+		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
+		Currency: catalog.Currency(models.DerefStr(s.Currency)), Total: models.DerefInt64(s.Total),
 		CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},
 		PaymentOptions: []billing.PaymentOption{}, Lines: make([]billing.CheckoutSessionLine, 0, len(s.Lines)),

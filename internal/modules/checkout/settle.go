@@ -44,7 +44,7 @@ func (s *Service) Settle(ctx context.Context, d *db.DB, id uuid.UUID, charge *in
 	if err != nil {
 		return "", err
 	}
-	if charge == nil || charge.PaymentID == uuid.Nil || charge.Amount != row.Total || !strings.EqualFold(charge.Currency, row.Currency) {
+	if charge == nil || charge.PaymentID == uuid.Nil || row.Total == nil || charge.Amount != *row.Total || !strings.EqualFold(charge.Currency, models.DerefStr(row.Currency)) {
 		return "", fmt.Errorf("checkout %s charge contradicts frozen terms", id)
 	}
 	now := s.now()
@@ -108,7 +108,7 @@ func (s *Service) holdPayment(ctx context.Context, d *db.DB, row gen.BillingChec
 	p := &models.Payment{
 		ID: charge.PaymentID, CustomerID: row.CustomerID, CheckoutSessionID: &row.ID,
 		Channel: models.ChannelRail, Rail: models.Rail(charge.Rail), PspID: &charge.PSPID,
-		TransactionID: charge.TransactionID, Amount: charge.Amount, Currency: row.Currency,
+		TransactionID: charge.TransactionID, Amount: charge.Amount, Currency: models.DerefStr(row.Currency),
 		Metadata: charge.Metadata, OccurredAt: charge.PurchasedAt, CreatedAt: now,
 	}
 	if charge.PaymentMethodID == uuid.Nil {
@@ -221,12 +221,12 @@ func (s *Service) complete(ctx context.Context, d *db.DB, row gen.BillingCheckou
 
 func sessionEvent(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession, kind billing.HostEventType, invoice *uuid.UUID, at time.Time) error {
 	body, err := json.Marshal(billing.CheckoutSessionHostEvent{CheckoutSessionID: billing.CheckoutSessionID(row.ID), CustomerID: billing.CustomerID(row.CustomerID),
-		InvoiceID: (*billing.InvoiceID)(invoice), Amount: row.Total, Currency: catalog.Currency(row.Currency)})
+		InvoiceID: (*billing.InvoiceID)(invoice), Amount: models.DerefInt64(row.Total), Currency: catalog.Currency(models.DerefStr(row.Currency))})
 	if err != nil {
 		return err
 	}
 	return hostevents.Record(ctx, q, hostevents.Fact{
 		MerchantID: row.MerchantID, EventType: string(kind), SubjectType: "checkout_session", SubjectID: row.ID,
-		Amount: &row.Total, Currency: &row.Currency, OccurredAt: at, Data: body, DedupeKey: string(kind) + ":" + row.ID.String(),
+		Amount: row.Total, Currency: row.Currency, OccurredAt: at, Data: body, DedupeKey: string(kind) + ":" + row.ID.String(),
 	})
 }
