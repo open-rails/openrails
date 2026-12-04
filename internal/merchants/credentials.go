@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -21,28 +20,16 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // DefaultNMICollectJSURL is the standard NMI Collect.js script URL.
-const DefaultNMICollectJSURL = "https://secure.networkmerchants.com/token/Collect.js"
+const DefaultNMICollectJSURL = rails.DefaultNMICollectJSURL
 
-// NMICollectJSURLAllowed accepts only NMI's own Collect.js script. The URL is
-// loaded into the payment page, so a configured value can never name another
-// origin (SEC-32).
-func NMICollectJSURLAllowed(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/token/Collect.js" {
-		return false
-	}
-	switch strings.ToLower(u.Host) {
-	case "secure.networkmerchants.com", "secure.nmi.com":
-		return true
-	}
-	return false
-}
+// NMICollectJSURLAllowed accepts only NMI's own Collect.js script.
+func NMICollectJSURLAllowed(raw string) bool { return rails.NMICollectJSURLAllowed(raw) }
 
 // ErrNoActivePSP means the merchant has PSPs on the requested rail, but all
 // are archived and therefore drain-only.

@@ -380,6 +380,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		runtime.SolanaPayPoller.SetMerchantRPC(solanaRPCResolver)
 	}
 	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: opts.BasisTheoryTransport}
+	runtime.WireRails()
 	if err := runtime.wireMerchantConfig(ctx, opts.Vault, opts.BasisTheoryTransport); err != nil {
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,6 +217,39 @@ func TestWebhookAccountClasses(t *testing.T) {
 			status, raw = nmiRecurringNotice(t, a, "classes-gateway", "evt_nmi_forged", "schedule-forged", "nmi-foreign-secret")
 			require.Equal(t, http.StatusUnauthorized, status, raw)
 			require.Equal(t, map[string]uuid.UUID{"schedule-live": ids["nmi-live"], "schedule-test": ids["nmi-test"]}, woken(t, fleet, "openrails.subscription_converge"))
+		})
+	})
+	t.Run("OR-J28-S28/each-rail-reads-a-webhook-up-to-its-cap-and-solana-or-an-unknown-rail-takes-none", func(t *testing.T) {
+		a := newAccountClassWorld(t, nil, nil)
+		// sized is a JSON body of exactly n bytes that names no account.
+		sized := func(n int) json.RawMessage {
+			return json.RawMessage(`{"p":"` + strings.Repeat("x", n-len(`{"p":""}`)) + `"}`)
+		}
+		for _, rail := range []struct {
+			path   string
+			cap    int
+			atCap  int
+			reason string
+		}{
+			{"/v1/webhooks/nmi/caps-gateway", 64 << 10, http.StatusBadRequest, "NMI webhook payload is missing merchant account identity"},
+			{"/v1/webhooks/stripe/acct_caps", 256 << 10, http.StatusUnauthorized, "Invalid webhook signature"},
+			{"/v1/webhooks/basis_theory/00000000-0000-4000-8000-0000000000ca", 64 << 10, http.StatusBadRequest, "Basis Theory webhook payload is missing tenant identity"},
+		} {
+			t.Run(strings.Split(rail.path, "/")[3], func(t *testing.T) {
+				status, raw := a.request(t, http.MethodPost, rail.path, "", sized(rail.cap+1))
+				require.Equal(t, http.StatusRequestEntityTooLarge, status, string(raw))
+				require.Contains(t, string(raw), `"request_body_too_large"`)
+				status, raw = a.request(t, http.MethodPost, rail.path, "", sized(rail.cap))
+				require.Equal(t, rail.atCap, status, "a body at the cap is read: %s", raw)
+				require.Contains(t, string(raw), rail.reason)
+			})
+		}
+		t.Run("no-ingestor", func(t *testing.T) {
+			for _, path := range []string{"/v1/webhooks/solana/caps-treasury", "/v1/webhooks/paypal/caps-account"} {
+				status, raw := a.request(t, http.MethodPost, path, "", sized(64))
+				require.Equal(t, http.StatusUnauthorized, status, "%s: %s", path, raw)
+				require.Contains(t, string(raw), `"authentication_required"`)
+			}
 		})
 	})
 	t.Run("OR-J28-S26/a-ccbill-account-another-merchant-holds-in-the-other-class-is-refused-archived-or-superseded", func(t *testing.T) {

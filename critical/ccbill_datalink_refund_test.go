@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,14 +300,20 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
 		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
 
-		// A passes its claim check and stalls before its send fence commits.
+		// A passes its claim check and stalls before its send fence commits;
+		// B, and any claim after it, passes straight through. A sync.Once
+		// would hold B until A's stall returned.
 		arrived, release := make(chan struct{}), make(chan struct{})
 		releaseOnce := sync.OnceFunc(func() { close(release) })
 		t.Cleanup(releaseOnce)
-		var first sync.Once
+		var stalled atomic.Bool
 		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.BeforeLock && site.Kind == intents.TypeCCBillRefund && site.Operation == operation {
-				first.Do(func() { close(arrived); <-release })
+			if site.Point == failpoint.BeforeLock && site.Kind == intents.TypeCCBillRefund && site.Operation == operation && stalled.CompareAndSwap(false, true) {
+				close(arrived)
+				select {
+				case <-release:
+				case <-time.After(time.Minute):
+				}
 			}
 			return nil
 		}))
@@ -329,9 +336,23 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		verified, err := runner.VerifyByID(ctx, operation)
 		require.NoError(t, err)
 		require.Equal(t, intents.StatusFailedRetryable, verified.Status, "CCBill shows no refund and none was sent")
-		sent, err := runner.ExecuteNowByID(ctx, operation)
-		require.NoError(t, err)
-		require.Equal(t, intents.StatusUnknownNeedsVerify, sent.Status)
+		type execution struct {
+			row gen.BillingProviderIntent
+			err error
+		}
+		b := make(chan execution, 1)
+		go func() {
+			row, err := runner.ExecuteNowByID(context.WithoutCancel(ctx), operation)
+			b <- execution{row, err}
+		}()
+		var sent execution
+		select {
+		case sent = <-b:
+		case <-time.After(30 * time.Second):
+			t.Fatal("B never finished its send")
+		}
+		require.NoError(t, sent.err)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, sent.row.Status)
 		require.Len(t, dataLink.Refunds(), 1)
 
 		// A's fence commits after B's: it reads B's send back and sends nothing.

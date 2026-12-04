@@ -210,30 +210,27 @@ func (u *customerUsage) pending(versions priceVersions) (int64, error) {
 // account), so callers name those alone.
 func (s *MoneyService) pendingUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID) (map[uuid.UUID]int64, error) {
 	out := make(map[uuid.UUID]int64, len(customers))
-	for chunk := range slices.Chunk(customers, pendingChunk) {
-		usage, err := s.readUsage(ctx, q, merchantID, currency, chunk, s.now())
-		if err != nil {
+	// One read of each source for all of them: the store's reads chunk the
+	// customers they name themselves.
+	usage, err := s.readUsage(ctx, q, merchantID, currency, customers, s.now())
+	if err != nil {
+		return nil, err
+	}
+	var ids []uuid.UUID
+	for _, u := range usage {
+		ids = append(ids, u.versionIDs()...)
+	}
+	versions, err := loadVersions(ctx, q, merchantID, ids)
+	if err != nil {
+		return nil, err
+	}
+	for c, u := range usage {
+		if out[c], err = u.pending(versions); err != nil {
 			return nil, err
-		}
-		var ids []uuid.UUID
-		for _, u := range usage {
-			ids = append(ids, u.versionIDs()...)
-		}
-		versions, err := loadVersions(ctx, q, merchantID, ids)
-		if err != nil {
-			return nil, err
-		}
-		for c, u := range usage {
-			if out[c], err = u.pending(versions); err != nil {
-				return nil, err
-			}
 		}
 	}
 	return out, nil
 }
-
-// pendingChunk bounds the customers one read of the event store names.
-const pendingChunk = 1000
 
 // PendingUsage is what a customer's usage in a currency costs that no posting
 // took (db.UsageLedger): none unless its account is queued for posting, else

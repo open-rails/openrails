@@ -57,6 +57,23 @@ func holdsCase(t *testing.T, s *Store) {
 	if got := read(t0, other); len(got.Held) != 0 {
 		t.Fatalf("after clearing = %+v", got)
 	}
+	// Each stream's hold is within the bound; together they pass it.
+	for _, s2 := range []uuid.UUID{stream, uuid.New()} {
+		if err := s.ReplaceHolds(ctx, m, s2, t0, []Hold{{Customer: c, Limit: "balance", Unit: "USD", Amount: MaxAmount}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := read(t0, other).Held[HoldKey{"balance", "USD"}]; got != 2*MaxAmount {
+		t.Fatalf("two streams at the bound hold %d, want %d", got, 2*MaxAmount)
+	}
+}
+
+func TestAddCountCountsAGroupOnce(t *testing.T) {
+	th := Throttle{Meter: "calls", WindowSeconds: 60}
+	got := AddCount(AddCount(nil, Count{Throttle: th, Capacity: 10, Units: 4}), Count{Throttle: th, Capacity: 20, Units: 4})
+	if len(got) != 1 || got[0].Units != 4 || got[0].Capacity != 20 {
+		t.Fatalf("counts = %+v", got)
+	}
 }
 
 func throttleCase(t *testing.T, s *Store) {

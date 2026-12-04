@@ -9,24 +9,24 @@ import (
 )
 
 // ProviderCatalogs reads the merchants' PSP catalogs with the runtime's
-// current merchants and clients.
+// current merchants and rail registry.
 func (r *Runtime) ProviderCatalogs() *providercatalog.Catalogs {
 	if r == nil || r.DB == nil {
 		return nil
 	}
-	return &providercatalog.Catalogs{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Clock: r.Clock, Log: r.Log,
+	return &providercatalog.Catalogs{DB: r.DB, Merchants: r.Merchants, Rails: r.Rails, Clock: r.Clock, Log: r.Log,
 		Changed: r.MerchantChanged}
 }
 
-// PSPImporter runs PSP imports over the runtime's current merchants, NMI
-// clients and directory.
+// PSPImporter runs PSP imports over the runtime's current merchants, rail
+// registry and directory.
 func (r *Runtime) PSPImporter() *pspimport.Importer {
 	if r == nil || r.DB == nil {
 		return nil
 	}
-	im := &pspimport.Importer{DB: r.DB, Merchants: r.Merchants, NMI: r.NMIClients, Stripe: r.StripeClients, Catalogs: r.ProviderCatalogs(),
-		CCBillDataLinkURL: r.ProviderEndpoints.CCBillDataLinkURL, DataLinkPacing: r.DataLinkPacing(), Directory: r.Contacts,
-		Clock: r.Clock, Log: r.Log}
+	im := &pspimport.Importer{DB: r.DB, Merchants: r.Merchants, Rails: r.Rails, Catalogs: r.ProviderCatalogs(),
+		Directory: r.Contacts,
+		Clock:     r.Clock, Log: r.Log}
 	if r.Disputes != nil {
 		im.Disputes = r.Disputes
 	}

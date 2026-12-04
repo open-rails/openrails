@@ -1,40 +1,69 @@
-package pspimport
+package nmi
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
+	"github.com/open-rails/openrails/internal/pspimport"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// nmiSource reads an NMI gateway: v5 customers (vault ids, billing and
+const importPageSize = 100
+
+// NewImportSource builds a read-only NMI PSP import source for target.
+func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, opts rails.ImportSourceOptions) (rails.ImportSource, error) {
+	svc := r.merchants()
+	if r.deps.NMIClients == nil || svc == nil {
+		return nil, errors.New("nmi clients are not wired")
+	}
+	scope, err := r.resolveScope(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	client, err := r.deps.NMIClients.Client(ctx, svc.Secrets(), target.MerchantID, scope)
+	if err != nil {
+		return nil, err
+	}
+	client.ReadOnly = true
+	return &importSource{client: client, now: opts.Now}, nil
+}
+
+// RequiresPlausibleRoster reports true for NMI.
+func (r *Rail) RequiresPlausibleRoster() bool { return true }
+
+// IsCredentialsRejected reports whether err indicates NMI rejected the PSP's credentials.
+func (r *Rail) IsCredentialsRejected(err error) bool {
+	return errors.Is(err, nmiint.ErrCredentialsRejected)
+}
+
+// importSource reads an NMI gateway: v5 customers (vault ids, billing and
 // shipping ids, emails, cards), v5 subscriptions joined with the recurring
 // report (order ids, emails) and the transaction report.
-type nmiSource struct {
-	client *nmi.NMIClient
+type importSource struct {
+	client *nmiint.NMIClient
 	// now is when the roster is read: a schedule billing before it is past due.
 	now func() time.Time
 }
 
-const nmiPage = 100
-
-func (s *nmiSource) roster(ctx context.Context) ([]staged, error) {
-	var out []staged
+func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error) {
+	var out []rails.ImportRecord
 	now := time.Now().UTC()
 	if s.now != nil {
 		now = s.now()
 	}
 	cursor, seen := "", map[string]bool{}
 	for {
-		page, err := s.client.ListCustomersPage(ctx, cursor, nmiPage, "")
+		page, err := s.client.ListCustomersPage(ctx, cursor, importPageSize, "")
 		if err != nil {
 			return nil, fmt.Errorf("nmi customers: %w", err)
 		}
@@ -58,13 +87,13 @@ func (s *nmiSource) roster(ctx context.Context) ([]staged, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nmi recurring report: %w", err)
 	}
-	rows := make(map[string]nmi.RecurringReportRow, len(report))
+	rows := make(map[string]nmiint.RecurringReportRow, len(report))
 	for _, r := range report {
 		rows[strings.TrimSpace(r.SubscriptionID)] = r
 	}
 	cursor, seen = "", map[string]bool{}
 	for {
-		page, err := s.client.ListSubscriptionsPage(ctx, cursor, nmiPage)
+		page, err := s.client.ListSubscriptionsPage(ctx, cursor, importPageSize)
 		if err != nil {
 			return nil, fmt.Errorf("nmi subscriptions: %w", err)
 		}
@@ -87,56 +116,56 @@ func (s *nmiSource) roster(ctx context.Context) ([]staged, error) {
 	return out, nil
 }
 
-func nmiCustomer(c nmi.V5Customer) (staged, error) {
-	f := facts{}
+func nmiCustomer(c nmiint.V5Customer) (rails.ImportRecord, error) {
+	f := rails.ImportFacts{}
 	ref := strings.TrimSpace(c.ID)
-	f.add(FactCustomerRef, ref)
-	var data customerData
+	f.Add(pspimport.FactCustomerRef, ref)
+	var data pspimport.CustomerData
 	primary := c.PrimaryBilling()
 	for i := range c.Billing {
 		b := &c.Billing[i]
-		f.add(FactBillingID, b.ID)
-		f.add(FactEmail, b.Email)
-		f.add(FactName, fullName(b.FirstName, b.LastName))
-		card := cardData{MethodRef: strings.TrimSpace(b.ID), Primary: b == primary, Last4: last4(b.PaymentDetails.CardNumber)}
+		f.Add(pspimport.FactBillingID, b.ID)
+		f.Add(pspimport.FactEmail, b.Email)
+		f.Add(pspimport.FactName, fullName(b.FirstName, b.LastName))
+		card := pspimport.CardData{MethodRef: strings.TrimSpace(b.ID), Primary: b == primary, Last4: last4(b.PaymentDetails.CardNumber)}
 		card.Brand = strings.ToLower(strings.TrimSpace(b.PaymentDetails.CardType))
 		if card.Brand == "" {
-			card.Brand = nmi.CardBrandFromMaskedPAN(b.PaymentDetails.CardNumber)
+			card.Brand = nmiint.CardBrandFromMaskedPAN(b.PaymentDetails.CardNumber)
 		}
 		card.ExpMonth, card.ExpYear = cardExpiry(b.PaymentDetails.CardExp)
 		data.Cards = append(data.Cards, card)
 	}
 	for _, sh := range c.Shipping {
-		f.add(FactShippingID, sh.ID)
-		f.add(FactEmail, sh.Email)
-		f.add(FactName, fullName(sh.FirstName, sh.LastName))
+		f.Add(pspimport.FactShippingID, sh.ID)
+		f.Add(pspimport.FactEmail, sh.Email)
+		f.Add(pspimport.FactName, fullName(sh.FirstName, sh.LastName))
 	}
 	for k, v := range c.MerchantDefinedFields {
-		if name := "mdf." + strings.TrimSpace(k); factName.MatchString(name) {
-			f.add(name, v)
+		if name := "mdf." + strings.TrimSpace(k); pspimport.ValidFactName(name) {
+			f.Add(name, v)
 		}
 	}
 	remote, err := reconcile.NMIRemotePaymentMethods(c)
 	if err != nil {
-		return staged{}, err
+		return rails.ImportRecord{}, err
 	}
 	data.Remote = remote
-	return staged{kind: billing.PSPImportCustomer, ref: ref, occurredAt: nmiTime(c.Created), facts: f, data: data}, nil
+	return rails.ImportRecord{Kind: billing.PSPImportCustomer, Ref: ref, OccurredAt: nmiTime(c.Created), Facts: f, Data: data}, nil
 }
 
-func (s *nmiSource) subscription(sub nmi.V5Subscription, row nmi.RecurringReportRow, now time.Time) (staged, error) {
+func (s *importSource) subscription(sub nmiint.V5Subscription, row nmiint.RecurringReportRow, now time.Time) (rails.ImportRecord, error) {
 	ref := strings.TrimSpace(sub.ID)
 	vault := strings.TrimSpace(sub.CustomerVaultID)
-	f := facts{}
-	f.add(FactSubscriptionRef, ref)
-	f.add(FactCustomerRef, vault)
-	f.add(FactOrderID, row.OrderID, row.PONumber)
-	f.add(FactEmail, row.Email)
-	f.add(FactName, fullName(row.FirstName, row.LastName))
+	f := rails.ImportFacts{}
+	f.Add(pspimport.FactSubscriptionRef, ref)
+	f.Add(pspimport.FactCustomerRef, vault)
+	f.Add(pspimport.FactOrderID, row.OrderID, row.PONumber)
+	f.Add(pspimport.FactEmail, row.Email)
+	f.Add(pspimport.FactName, fullName(row.FirstName, row.LastName))
 	// NMI names no currency: the subscription's price denominates its amount.
-	data := subscriptionData{Decimal: sub.DeclaredAmount(), StartedAt: nmiTime(sub.StartDate)}
+	data := pspimport.SubscriptionData{Decimal: sub.DeclaredAmount(), StartedAt: nmiTime(sub.StartDate)}
 	if data.Decimal == "" {
-		return staged{}, fmt.Errorf("nmi subscription %s states no amount", ref)
+		return rails.ImportRecord{}, fmt.Errorf("nmi subscription %s states no amount", ref)
 	}
 	if sub.Plan != nil {
 		if plan := providercatalog.NMIPlan(*sub.Plan); plan.Ref != "" {
@@ -147,7 +176,7 @@ func (s *nmiSource) subscription(sub nmi.V5Subscription, row nmi.RecurringReport
 		data.IntervalHours = days * 24
 		data.IntervalMonths, _ = strconv.Atoi(strings.TrimSpace(sub.Plan.MonthFrequency))
 	}
-	f.add(FactPlan, data.Plan)
+	f.Add(pspimport.FactPlan, data.Plan)
 	// A paused schedule is not ended: NMI may resume it. It lands live,
 	// paid through its next billing date, and a read of NMI decides it.
 	if next := nmiTime(sub.NextBillingDate); !next.IsZero() {
@@ -156,17 +185,17 @@ func (s *nmiSource) subscription(sub nmi.V5Subscription, row nmi.RecurringReport
 	data.Evidence, _ = json.Marshal(map[string]any{"source": "nmi_psp_import", "subscription": sub, "recurring": row})
 	remote, err := reconcile.NMIRemoteSubscription(sub, now)
 	if err != nil {
-		return staged{}, err
+		return rails.ImportRecord{}, err
 	}
 	remote.Email, remote.Raw = strings.TrimSpace(row.Email), nil
 	data.Remote = &remote
-	return staged{kind: billing.PSPImportSubscription, ref: ref, customerRef: vault, occurredAt: data.StartedAt, facts: f, data: data}, nil
+	return rails.ImportRecord{Kind: billing.PSPImportSubscription, Ref: ref, CustomerRef: vault, OccurredAt: data.StartedAt, Facts: f, Data: data}, nil
 }
 
-// history reads the transactions NMI last changed in the window, as NMI
+// History reads the transactions NMI last changed in the window, as NMI
 // selects them: one settled, refunded or voided later is read in a later
 // window, and the last reads through now, keeping what predates the pull.
-func (s *nmiSource) history(ctx context.Context, since, until time.Time, last bool) ([]staged, error) {
+func (s *importSource) History(ctx context.Context, since, until time.Time, last bool) ([]rails.ImportRecord, error) {
 	through := until
 	if last {
 		through = time.Time{}
@@ -175,7 +204,7 @@ func (s *nmiSource) history(ctx context.Context, since, until time.Time, last bo
 	if err != nil {
 		return nil, fmt.Errorf("nmi transactions: %w", err)
 	}
-	var out []staged
+	var out []rails.ImportRecord
 	for _, t := range txns {
 		if t.OccurredAt.After(until) {
 			continue
@@ -195,20 +224,36 @@ func (s *nmiSource) history(ctx context.Context, since, until time.Time, last bo
 		if err != nil {
 			return nil, fmt.Errorf("nmi transaction %s: %w", t.TransactionID, err)
 		}
-		f := facts{}
-		f.add(FactOrderID, t.OrderID)
-		f.add(FactCustomerRef, t.CustomerRef)
-		f.add(FactEmail, t.Email)
-		f.add(FactSubscriptionRef, t.SubscriptionID)
+		f := rails.ImportFacts{}
+		f.Add(pspimport.FactOrderID, t.OrderID)
+		f.Add(pspimport.FactCustomerRef, t.CustomerRef)
+		f.Add(pspimport.FactEmail, t.Email)
+		f.Add(pspimport.FactSubscriptionRef, t.SubscriptionID)
 		// Keep staged refs stable for both separate and combined refund reports.
 		ref := t.TransactionID
 		if typ == "refund" {
 			ref = t.TransactionID + ":refund:" + t.OccurredAt.UTC().Format(time.RFC3339)
 		}
 		remote := t
-		out = append(out, staged{kind: billing.PSPImportTransaction, ref: ref, customerRef: t.CustomerRef, subscriptionRef: t.SubscriptionID,
-			occurredAt: t.OccurredAt, facts: f, data: transactionData{TransactionID: t.TransactionID, OriginalTransactionID: t.OriginalTransactionID, Type: typ, Success: t.Success, Amount: native, Currency: strings.ToUpper(t.Currency), OccurredAt: t.OccurredAt.UTC(),
-				Recurring: nmiRecurring(t.Raw), Remote: &remote}})
+		out = append(out, rails.ImportRecord{
+			Kind:            billing.PSPImportTransaction,
+			Ref:             ref,
+			CustomerRef:     t.CustomerRef,
+			SubscriptionRef: t.SubscriptionID,
+			OccurredAt:      t.OccurredAt,
+			Facts:           f,
+			Data: pspimport.TransactionData{
+				TransactionID:         t.TransactionID,
+				OriginalTransactionID: t.OriginalTransactionID,
+				Type:                  typ,
+				Success:               t.Success,
+				Amount:                native,
+				Currency:              strings.ToUpper(t.Currency),
+				OccurredAt:            t.OccurredAt.UTC(),
+				Recurring:             nmiRecurring(t.Raw),
+				Remote:                &remote,
+			},
+		})
 	}
 	return out, nil
 }
@@ -251,11 +296,6 @@ func nmiTime(s string) time.Time {
 		}
 	}
 	return time.Time{}
-}
-
-func nmiFlag(v any) bool {
-	text := strings.TrimSpace(fmt.Sprint(v))
-	return text == "1" || strings.EqualFold(text, "true")
 }
 
 // nmiRecurring reports a charge NMI's recurring engine made: its action's

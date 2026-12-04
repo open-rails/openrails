@@ -27,15 +27,14 @@ func TestCCBillAccountingAmountBoundsImportPrice(t *testing.T) {
 		require.NoError(t, err)
 		return raw
 	}
-	signup := ccbillSignup(ccbill.DataLinkExportRow{TransactionType: ccbill.DataLinkTxnNew,
-		Fields: []string{"NEW", "999999", "0001", subRef, "20260929120000", "", "", "member", "", "", "", "", "", "", "member@example.test", "", "Y", "10.00", "30", "10.00", "30"}})
-	var signupData subscriptionData
-	require.NoError(t, json.Unmarshal(marshal(signup.data), &signupData))
-	require.NotNil(t, signupData.Stated)
+	signupData := SubscriptionData{
+		StartedAt: time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC),
+		Stated:    &StatedTerms{Decimal: "10.00", IntervalHours: 720},
+	}
 
 	remote := reconcile.CCBillRemoteTransaction(rebill)
 	require.Equal(t, "USD", remote.AccountingCurrency)
-	receipt := transactionData{TransactionID: remote.TransactionID, Type: "sale", Success: true, Decimal: remote.Amount, OccurredAt: remote.OccurredAt, Remote: &remote}
+	receipt := TransactionData{TransactionID: remote.TransactionID, Type: "sale", Success: true, Decimal: remote.Amount, OccurredAt: remote.OccurredAt, Remote: &remote}
 	sub := gen.BillingImportRecord{
 		Kind: string(billing.PSPImportSubscription), ProviderRef: new(subRef), SourceID: "psp:" + subRef, ID: uuid.New(),
 		State: string(billing.PSPImportLinked), Data: marshal(signupData),

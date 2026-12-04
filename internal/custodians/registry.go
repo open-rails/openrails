@@ -9,8 +9,8 @@ import (
 )
 
 // Browser flows a custodian can require of a payment page. Same vocabulary as
-// a rail's flow (internal/merchants): custody changes WHO the browser
-// tokenizes against, not the shape of the interaction.
+// a rail's flow: custody changes WHO the browser tokenizes against, not the
+// shape of the interaction.
 const FlowTokenize = "tokenize"
 
 // ValueKind types a declared setting so one validator can parse every kind.
@@ -47,19 +47,36 @@ type SettingKey struct {
 	PublicField string
 }
 
-// Descriptor declares one custodian kind.
+// Descriptor declares one custodian kind — both merchant-declarable neutral
+// vaults (basis_theory, hyperswitch), the operator-configured hosted vault
+// (platform), and PSP-bound vaults (nmi, stripe).
 type Descriptor struct {
 	// Kind is the declared value: the manifest's `custodians.<key>.<kind>`
 	// block name, the custodians.kind column, and payment_methods.custodian.
 	Kind string
 	// DisplayName is the operator-facing name.
 	DisplayName string
+	// MerchantDeclarable marks custodian kinds that a merchant may declare in
+	// its own configuration (basis_theory, hyperswitch). PSP vaults and the
+	// operator-configured platform vault are false.
+	MerchantDeclarable bool
+	// Bound reports a PSP's own vault: only the PSP it is bound to charges its
+	// cards.
+	Bound bool
 	// ProxyRails are the rails whose charge path can present an instrument
 	// this custodian holds. A PSP on any other rail may not reference it —
 	// the arrangement would have no way to charge.
 	ProxyRails []models.Rail
-	Secrets    []SecretKey
-	Settings   []SettingKey
+	// Protocol is how a charge presents a card this custodian holds.
+	Protocol Protocol
+	// DeleteOperation is the request-only operation that erases a card from
+	// it; "" where OpenRails erases none.
+	DeleteOperation string
+	// AsksForUpdates reports a vault that must be asked whether a card was
+	// reissued; every other updates its cards in place.
+	AsksForUpdates bool
+	Secrets        []SecretKey
+	Settings       []SettingKey
 	// WebhookSource is the event source this custodian's own webhooks arrive
 	// as. "" = the custodian sends none.
 	WebhookSource models.EventSource
@@ -68,9 +85,8 @@ type Descriptor struct {
 	BrowserFlow string
 }
 
-// Basis Theory setting/secret names. They live INSIDE the custodian's own
-// block, so they carry no `custodian_` prefix — that prefix existed only while
-// custody was smuggled into a PSP's settings map.
+// Basis Theory / HyperSwitch setting and secret names. They live INSIDE the
+// custodian's own block, so they carry no `custodian_` prefix.
 const (
 	SettingPublicAPIKey  = "public_api_key"
 	SettingProfileID     = "profile_id"
@@ -95,23 +111,31 @@ const DefaultAccountUpdaterLookaheadDays = 14
 // due-work query can select candidates without reading each configuration.
 const MaxAccountUpdaterLookaheadDays = 120
 
-var registry = map[string]Descriptor{
-	models.CustodianHyperSwitch: {
-		Kind:        models.CustodianHyperSwitch,
-		DisplayName: "HyperSwitch",
-		ProxyRails:  []models.Rail{models.RailNMI},
-		Secrets:     []SecretKey{{Name: SecretAPIKey, Required: true, MerchantWritable: true}},
-		Settings: []SettingKey{
-			{Name: SettingPublicAPIKey, Kind: ValueString, Required: true, Public: true, PublicField: "public_api_key"},
-			{Name: SettingProfileID, Kind: ValueString, Required: true},
-		},
-		BrowserFlow: FlowTokenize,
+var descriptors = []Descriptor{
+	{
+		Kind:            models.CustodianNMI,
+		DisplayName:     "NMI",
+		Bound:           true,
+		ProxyRails:      []models.Rail{models.RailNMI},
+		Protocol:        ProtocolPSP,
+		DeleteOperation: DeleteNMIVault,
 	},
-	models.CustodianBasisTheory: {
-		Kind:        models.CustodianBasisTheory,
-		DisplayName: "Basis Theory",
+	{
+		Kind:        models.CustodianStripe,
+		DisplayName: "Stripe",
+		Bound:       true,
+		ProxyRails:  []models.Rail{models.RailStripe},
+		Protocol:    ProtocolPSP,
+	},
+	{
+		Kind:               models.CustodianBasisTheory,
+		DisplayName:        "Basis Theory",
+		MerchantDeclarable: true,
 		// NMI is the one rail with a detokenizing proxy charge path today.
-		ProxyRails: []models.Rail{models.RailNMI},
+		ProxyRails:      []models.Rail{models.RailNMI},
+		Protocol:        ProtocolBasisTheory,
+		DeleteOperation: DeletePlatformMethod,
+		AsksForUpdates:  true,
 		Secrets: []SecretKey{
 			// The PRIVATE application key. It authorizes detokenization —
 			// never a charge on its own, which still needs the rail's own
@@ -134,16 +158,150 @@ var registry = map[string]Descriptor{
 		WebhookSource: models.EventSourceBasisTheory,
 		BrowserFlow:   FlowTokenize,
 	},
+	{
+		Kind:               models.CustodianHyperSwitch,
+		DisplayName:        "HyperSwitch",
+		MerchantDeclarable: true,
+		ProxyRails:         []models.Rail{models.RailNMI},
+		Protocol:           ProtocolHyperSwitch,
+		DeleteOperation:    DeleteHyperSwitchMethod,
+		Secrets:            []SecretKey{{Name: SecretAPIKey, Required: true, MerchantWritable: true}},
+		Settings: []SettingKey{
+			{Name: SettingPublicAPIKey, Kind: ValueString, Required: true, Public: true, PublicField: "public_api_key"},
+			{Name: SettingProfileID, Kind: ValueString, Required: true},
+		},
+		BrowserFlow: FlowTokenize,
+	},
+	{
+		Kind:            models.CustodianPlatform,
+		DisplayName:     "Platform",
+		ProxyRails:      []models.Rail{models.RailNMI},
+		Protocol:        ProtocolBasisTheory,
+		DeleteOperation: DeletePlatformMethod,
+		AsksForUpdates:  true,
+		BrowserFlow:     FlowTokenize,
+	},
 }
 
-// Get returns the descriptor for a declared kind.
-func Get(kind string) (Descriptor, bool) {
-	d, ok := registry[Normalize(kind)]
+var descriptorByKind = func() map[string]Descriptor {
+	m := make(map[string]Descriptor, len(descriptors))
+	for _, d := range descriptors {
+		if _, dup := m[d.Kind]; dup {
+			panic(fmt.Sprintf("custodians: duplicate descriptor for kind %q", d.Kind))
+		}
+		m[d.Kind] = d
+	}
+	return m
+}()
+
+// Registry holds the process's registered custodian Adapters in declaration
+// order and supports lookup by kind or webhook event source.
+type Registry struct {
+	order           []Adapter
+	byKind          map[string]Adapter
+	byWebhookSource map[models.EventSource]Adapter
+}
+
+// NewRegistry builds a Registry from list. Duplicate kinds, duplicate webhook
+// sources, or nil entries panic at construction time.
+func NewRegistry(list ...Adapter) *Registry {
+	byKind := make(map[string]Adapter, len(list))
+	bySource := make(map[models.EventSource]Adapter)
+	order := make([]Adapter, 0, len(list))
+	for _, a := range list {
+		if a == nil {
+			panic("custodians: nil adapter passed to NewRegistry")
+		}
+		kind := Normalize(a.Kind())
+		if kind == "" {
+			panic("custodians: empty kind passed to NewRegistry")
+		}
+		if _, dup := byKind[kind]; dup {
+			panic(fmt.Sprintf("custodians: duplicate custodian %q in NewRegistry", kind))
+		}
+		byKind[kind] = a
+		order = append(order, a)
+		if src := a.Descriptor().WebhookSource; src != "" {
+			if _, dup := bySource[src]; dup {
+				panic(fmt.Sprintf("custodians: duplicate webhook source %q in NewRegistry", src))
+			}
+			bySource[src] = a
+		}
+	}
+	return &Registry{order: order, byKind: byKind, byWebhookSource: bySource}
+}
+
+var defaultStaticRegistry = func() *Registry {
+	list := make([]Adapter, 0, len(descriptors))
+	for _, d := range descriptors {
+		list = append(list, NewStaticAdapter(d))
+	}
+	return NewRegistry(list...)
+}()
+
+// DefaultStatic returns the static Registry backed by Descriptor metadata only.
+func DefaultStatic() *Registry {
+	return defaultStaticRegistry
+}
+
+// Lookup returns the Adapter for kind across all registered custodian kinds.
+func (r *Registry) Lookup(kind string) (Adapter, bool) {
+	if r == nil {
+		return nil, false
+	}
+	a, ok := r.byKind[Normalize(kind)]
+	return a, ok
+}
+
+// LookupByWebhookSource returns the Adapter whose WebhookSource matches source.
+func (r *Registry) LookupByWebhookSource(source models.EventSource) (Adapter, bool) {
+	if r == nil {
+		return nil, false
+	}
+	a, ok := r.byWebhookSource[models.EventSource(Normalize(string(source)))]
+	return a, ok
+}
+
+// All returns every registered Adapter in declaration order.
+func (r *Registry) All() []Adapter {
+	if r == nil {
+		return nil
+	}
+	out := make([]Adapter, len(r.order))
+	copy(out, r.order)
+	return out
+}
+
+// As looks up kind in r and asserts it to capability T.
+func As[T any](r *Registry, kind string) (T, bool) {
+	var zero T
+	found, ok := r.Lookup(kind)
+	if !ok {
+		return zero, false
+	}
+	capVal, ok := found.(T)
+	return capVal, ok
+}
+
+// DescriptorOf returns the Descriptor for any custodian kind (including PSP
+// vaults and the hosted platform vault).
+func DescriptorOf(kind string) (Descriptor, bool) {
+	d, ok := descriptorByKind[Normalize(kind)]
 	return d, ok
 }
 
-// Require returns the descriptor or a loud error naming the known kinds: an
-// unknown kind never silently degrades to "no custody".
+// Get returns the descriptor for a merchant-declarable kind.
+func Get(kind string) (Descriptor, bool) {
+	d, ok := descriptorByKind[Normalize(kind)]
+	if !ok || !d.MerchantDeclarable {
+		return Descriptor{}, false
+	}
+	return d, true
+}
+
+// Require returns the descriptor for a merchant-declarable kind or a loud error
+// naming the known kinds: an unknown kind never silently degrades to "no
+// custody".
 func Require(kind string) (Descriptor, error) {
 	d, ok := Get(kind)
 	if !ok {
@@ -157,9 +315,11 @@ func Require(kind string) (Descriptor, error) {
 // credentials of its own. Nor is models.CustodianPlatform: the operator
 // configures that vault, not a merchant.
 func Kinds() []string {
-	out := make([]string, 0, len(registry))
-	for kind := range registry {
-		out = append(out, kind)
+	var out []string
+	for _, d := range descriptors {
+		if d.MerchantDeclarable {
+			out = append(out, d.Kind)
+		}
 	}
 	sort.Strings(out)
 	return out

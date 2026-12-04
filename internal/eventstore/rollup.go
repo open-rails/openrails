@@ -3,6 +3,7 @@ package eventstore
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -25,7 +26,13 @@ const zeroUUID = "toUUID('00000000-0000-0000-0000-000000000000')"
 // window is an ingest window's number: minutes since the epoch.
 type window uint32
 
-func windowOf(t time.Time) window { return window(t.UTC().Unix() / int64(RollupWindow/time.Second)) }
+func windowOf(t time.Time) (window, error) {
+	n := t.UTC().Unix() / int64(RollupWindow/time.Second)
+	if n < 0 || n > math.MaxUint32 {
+		return 0, fmt.Errorf("eventstore: %s has no ingest window", t.UTC().Format(time.RFC3339))
+	}
+	return window(n), nil
+}
 
 func (w window) start() time.Time {
 	return time.Unix(int64(w)*int64(RollupWindow/time.Second), 0).UTC()
@@ -299,7 +306,15 @@ func (s *Store) Rebuild(ctx context.Context, from, to time.Time) error {
 		if err != nil {
 			return err
 		}
-		for w := windowOf(from); w <= windowOf(to) && w <= rolled; w++ {
+		first, err := windowOf(from)
+		if err != nil {
+			return err
+		}
+		last, err := windowOf(to)
+		if err != nil {
+			return err
+		}
+		for w := first; w <= last && w <= rolled; w++ {
 			if err := s.passOver(ctx, r, w, 0, 0); err != nil {
 				return err
 			}
@@ -324,9 +339,13 @@ func (s *Store) firstWindow(ctx context.Context, now time.Time) (window, error) 
 	if err != nil {
 		return 0, err
 	}
-	floor := windowOf(now.Add(-LedgerKept + RollupWindow))
-	if earliest == nil {
-		return windowOf(now.Add(-IngestMargin - RollupWindow)), nil
+	floor, err := windowOf(now.Add(-LedgerKept + RollupWindow))
+	if err != nil {
+		return 0, err
 	}
-	return max(windowOf(*earliest), floor), nil
+	if earliest == nil {
+		return windowOf(now.Add(-IngestMargin - RollupWindow))
+	}
+	first, err := windowOf(*earliest)
+	return max(first, floor), err
 }

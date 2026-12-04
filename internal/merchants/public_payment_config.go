@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // Browser purchase flows — how a frontend has to drive a rail. A frontend
@@ -22,86 +22,22 @@ import (
 const (
 	// FlowTokenize: the browser tokenizes the card itself against the rail's
 	// own public key, then posts the resulting token to /purchase.
-	FlowTokenize = "tokenize"
+	FlowTokenize = rails.BrowserFlowTokenize
 	// FlowRedirect: OpenRails mints a hosted payment URL; the browser sends the
 	// buyer there. No card ever touches the frontend, so no public key is needed.
-	FlowRedirect = "redirect"
+	FlowRedirect = rails.BrowserFlowRedirect
 	// FlowWallet: the buyer's wallet signs. Chain/token detail comes from
 	// /solana/config + /solana/tokens.
-	FlowWallet = "wallet"
+	FlowWallet = rails.BrowserFlowWallet
 	// FlowElements: the browser saves the card in the PSP's own embedded
 	// fields, then purchase charges that saved card; any authentication runs
 	// in the page. No card data reaches the host.
-	FlowElements = "elements"
+	FlowElements = rails.BrowserFlowElements
 	// FlowCard: the page posts the card to OpenRails, which vaults it at the
 	// gateway (the PSP's card_entry is server). The browser loads no
 	// gateway script and needs no public key.
-	FlowCard = "card"
+	FlowCard = rails.BrowserFlowCard
 )
-
-// publicSetting is ONE psps.settings key that is public by nature and may
-// therefore be served to an unauthenticated browser.
-type publicSetting struct {
-	// Setting is the key on the psps row's settings blob.
-	Setting string
-	// Field is the wire name in the response's config object.
-	Field string
-	// Required: a PSP missing this value cannot be driven from a browser, so
-	// the whole PSP is omitted rather than advertised half-configured: never
-	// invent a value, never advertise a broken one.
-	Required bool
-	// Default is a DECLARED constant used when the merchant did not override
-	// it. Only legitimate where the value is a property of the rail, not of the
-	// merchant (NMI's Collect.js URL). "" = no default.
-	Default string
-	// Allowed, when set, accepts a configured value; anything else is served
-	// as Default. Script URLs a browser loads are never merchant-arbitrary.
-	Allowed func(string) bool
-}
-
-// railPublicProfile is a rail's browser-facing contract.
-type railPublicProfile struct {
-	Flow     string
-	Settings []publicSetting
-	// EmbeddedFlow replaces Flow once the public setting EmbeddedSetting is
-	// declared: the browser can then drive the PSP's own embedded fields.
-	EmbeddedFlow    string
-	EmbeddedSetting string
-	// DisplayName names the PSP to the paying customer when it is not the
-	// rail's subscriber-facing name: the page they are sent to.
-	DisplayName string
-}
-
-// publicRailProfiles is THE WHITELIST. It is the only path by which anything
-// stored on a PSP reaches an unauthenticated response: the projection below
-// never ranges over a settings map, it only ever asks for the keys named here.
-// A settings key added anywhere else — or any merchant secret, which does not
-// live in settings at all — is private by default and stays private.
-//
-// A live example of why this is a whitelist and not a denylist: a custody
-// block carries the custodian's tenant id in the same map as the public keys
-// below.
-var publicRailProfiles = map[string]railPublicProfile{
-	string(models.RailNMI): {
-		Flow: FlowTokenize,
-		Settings: []publicSetting{
-			// The Collect.js browser key. Public by design — it can only mint
-			// single-use tokens; charging needs the security_key, which is a
-			// secret and lives in the secret store, not here.
-			{Setting: "tokenization_key", Field: "tokenization_key", Required: true},
-			{Setting: "tokenization_url", Field: "tokenization_url", Default: DefaultNMICollectJSURL, Allowed: NMICollectJSURLAllowed},
-		},
-	},
-	// Stripe: embedded Elements once its publishable key (public by design) is
-	// declared; hosted Checkout redirect without one.
-	string(models.RailStripe): {Flow: FlowRedirect, EmbeddedFlow: FlowElements, EmbeddedSetting: "publishable_key", Settings: []publicSetting{
-		{Setting: "publishable_key", Field: "publishable_key"},
-	}},
-	string(models.RailCCBill): {Flow: FlowRedirect, DisplayName: "CCBill"},
-	// Solana's browser config (network, chain, mints) is already served, fully
-	// derived, by GET /solana/config; nothing on the PSP row is public.
-	string(models.RailSolana): {Flow: FlowWallet},
-}
 
 // A third-party custodian OVERRIDES the rail profile. Custody
 // changes the browser contract, not the gateway: the PAN goes browser ->
@@ -120,7 +56,11 @@ type PublicPSPConfig = billing.PSPPaymentConfig
 // frontend cannot drive.
 func PublicPSPConfigFor(scope PSPScope, custodian *CustodianScope) (PublicPSPConfig, string, bool) {
 	rail := strings.ToLower(strings.TrimSpace(scope.Rail))
-	profile, known := publicRailProfiles[rail]
+	provider, ok := rails.As[rails.BrowserProfileProvider](rails.DefaultStatic(), models.Rail(rail))
+	if !ok {
+		return PublicPSPConfig{}, "rail has no browser purchase profile", false
+	}
+	profile, known := provider.BrowserProfile()
 	if !known {
 		return PublicPSPConfig{}, "rail has no browser purchase profile", false
 	}

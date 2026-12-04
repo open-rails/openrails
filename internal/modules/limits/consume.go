@@ -73,7 +73,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			continue
 		}
 		if claim.Throttle() {
-			throttled = append(throttled, admissionstate.Count{Throttle: Counter(def.Meter, def.Reset), Capacity: claim.Capacity, At: c.Now, Units: units[def.Meter]})
+			throttled = admissionstate.AddCount(throttled, admissionstate.Count{Throttle: Counter(def.Meter, def.Reset), Capacity: claim.Capacity, At: c.Now, Units: units[def.Meter]})
 			continue
 		}
 		w := claim.Window

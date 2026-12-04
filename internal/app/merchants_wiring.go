@@ -59,10 +59,7 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 	// The merchant purge answers to the merchant's destructive arming, which
 	// holds a mass cancellation, and queues its Vault cleanup with itself.
 	svc.WithDestructivePolicy(destructive.New(r.DB)).WithJobs(r.DB)
-	svc.WithClock(r.Clock).WithDataLinkPacing(r.DataLinkPacing()).WithDataLinkURL(r.ProviderEndpoints.CCBillDataLinkURL)
-	if r.NMIClients != nil {
-		svc.WithNMIWire(r.NMIClients.Wire)
-	}
+	svc.WithClock(r.Clock).WithRails(r.Rails)
 	cache.SetSync(func(ctx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
 		set, err := r.syncMerchantConfig(ctx, id, previous, loaded)
 		if err == nil {
@@ -434,6 +431,9 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	}
 	svc.StripeClients = r.StripeClients
 	svc.Changed = r.MerchantChanged
+	if r.Rails != nil {
+		svc.WithRails(r.Rails)
+	}
 	r.Merchants = svc
 	store := svc.Secrets()
 	if r.PurchaseService != nil {

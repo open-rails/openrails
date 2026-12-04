@@ -178,18 +178,23 @@ func (s *Service) page(ctx context.Context, now time.Time, zone *time.Location, 
 	withoutUsage := []string{"cash", "credits_sold", "mrr"}
 	activity := billing.QueryMetricsParams{Measures: append(withoutUsage, "usage_charged"), By: []string{"currency"}, Range: &page.Range}
 	plan, invalid := ValidateIn(&activity, now, zone)
-	if invalid == nil && allow(plan) != nil {
-		activity.Measures = withoutUsage
-		plan, invalid = ValidateIn(&activity, now, zone)
+	usageUnknown := false
+	if invalid == nil {
+		if err := allow(plan); err != nil {
+			// A store known to be down refuses before it is asked.
+			usageUnknown = errors.Is(err, eventstore.ErrUnavailable)
+			activity.Measures = withoutUsage
+			plan, invalid = ValidateIn(&activity, now, zone)
+		}
 	}
 	if invalid != nil {
 		return Page{}, invalid
 	}
 	res, err := s.Execute(ctx, plan)
-	usageUnknown := errors.Is(err, eventstore.ErrUnavailable)
-	if usageUnknown {
+	if errors.Is(err, eventstore.ErrUnavailable) {
 		// The store out of reach fails only the usage lines: the page's
 		// currencies are settled from what PostgreSQL holds.
+		usageUnknown = true
 		activity.Measures = withoutUsage
 		plan, _ = ValidateIn(&activity, now, zone)
 		res, err = s.Execute(ctx, plan)

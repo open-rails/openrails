@@ -119,15 +119,19 @@ keyed by the provider bill they record (`invoices.source_kind`,
 - One handler, `handlers.Webhook`, on `POST /v1/webhooks/{rail}/{account_id}`
   and, for CCBill only, `POST /v1/webhooks/{rail}/{account_id}/{token}` (any
   other rail answers `404 route_not_found`); the path's account must equal the
-  payload's. `routeSignedWebhook` accepts a
+  payload's. The rail's `rails.WebhookIngestor` (`internal/rails/<rail>`, Basis
+  Theory's in `internal/custodians/basistheory`) checks the source, caps and
+  reads the body and verifies it; a source with none (Solana, an unknown rail)
+  is refused. `routeSignedWebhook` accepts a
   delivery only when exactly one PSP on that account verifies it (Stripe's
   `livemode` breaks a live/test tie).
 - NMI and Stripe are HMAC-signed. Stripe's signed `t` is a time, checked within
-  5 minutes (a literal in the Stripe path of `handlers/webhook.go`); NMI's is a
+  5 minutes (`signatureTolerance` in `internal/rails/stripe`); NMI's is a
   nonce, so an NMI replay is answered by the event's `event_id` alone. A thin
   Stripe event is read back first. CCBill signs nothing: its source address
-  (`handlers.CCBillIPAllowed`), the PSP's webhook token in the URL
-  (`checkCCBillWebhook`, compared in constant time with the current token, then
+  (the CCBill rail's `AllowSource`, before the body is read), the PSP's webhook
+  token in the URL (its `CheckCandidate`, compared in constant time with the
+  current token, then
   the previous one inside its overlap) and the payload's account authenticate
   it; a delivery must pass both checks. A PSP that declares `webhook_token`
   refuses a missing or wrong token (`401 authentication_required`, "Invalid
@@ -135,7 +139,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   admits a tokenless delivery and logs a warning; a wrong token is always
   refused. A PSP without one refuses the token URL. A tokenless delivery that
   one candidate PSP of the account refuses for want of its token is refused
-  for all of them (`signedWebhook.veto`), never handed to a sibling without a
+  for all of them (`rails.WebhookCheckResult.Veto`), never handed to a sibling without a
   token; an undeclared PSP, or one whose account another PSP holds, admits
   nothing. The source address is the
   one `trusted_proxies` resolves, so a trusted proxy can name any sender; the
@@ -326,12 +330,12 @@ Checks:
 
 ### 8. Abuse protection
 
-Webhooks share the `webhook` rate-limit bucket (1200 a minute) and per-rail body caps (CCBill 16 KiB, NMI 64 KiB, Stripe 256 KiB) before parsing. Unsigned, mis-signed and stale deliveries are refused and counted (`webhook.rejected`, a delivery naming no known account `webhook.unresolved`) in memory, added to `signal_counts` every few seconds ([incidents](incidents.md#signals-and-rules)). CCBill is accepted from its published ranges, or from `Deps.ProviderEndpoints.CCBillWebhookSources`, a test seam, only for an account proven non-live. Customer declines from charge operations feed the card-testing ledger (`Runner.recordInvoiceCardDecline`).
+Webhooks share the `webhook` rate-limit bucket (1200 a minute) and per-rail body caps (CCBill 16 KiB, NMI 64 KiB, Stripe 256 KiB, Basis Theory 64 KiB) before parsing. Unsigned, mis-signed and stale deliveries are refused and counted (`webhook.rejected`, a delivery naming no known account `webhook.unresolved`) in memory, added to `signal_counts` every few seconds ([incidents](incidents.md#signals-and-rules)). CCBill is accepted from its published ranges, or from `Deps.ProviderEndpoints.CCBillWebhookSources`, a test seam, only for an account proven non-live. Customer declines from charge operations feed the card-testing ledger (`Runner.recordInvoiceCardDecline`).
 
 Checks:
 - `readLimitedWebhookBody` wraps every body in `http.MaxBytesReader` and answers 413.
-- Stripe's public path checks its signed time within 5 minutes; only the queued re-verification skips it. NMI's signed `t` is a nonce (`webhooks.VerifyNMI`): no window, and a replay is its `event_id`, applied once (`DeduplicationService.ProcessWebhook`).
-- `handlers.CCBillIPAllowed` refuses an allowlisted source when the account's money class is unknown; `internal/config` drops a `/0` entry and reports it.
+- Stripe's signed time is checked within 5 minutes. NMI's signed `t` is a nonce (`internal/rails/nmi`, which checks the signature again when the delivery is dispatched): no window, and a replay is its `event_id`, applied once (`DeduplicationService.ProcessWebhook`).
+- The CCBill rail's `AllowSource` refuses an allowlisted source unless `merchants.Service.ProbeLiveAccount` proves the account non-live; `internal/config` drops a `/0` entry and reports it.
 
 ### 9. Destructive-action safeguards
 
@@ -365,7 +369,7 @@ Critical scenarios:
 - J11: OR-J11-S01, S02 (`TestProviderRecovery`), S04 (`TestUnresolvedRouting`).
 - J15: OR-J15-S99 (`TestPSPHolds`): a recovery read of a PSP without credentials waits on them, logs once and runs when the key is added; OR-J15-S01 to S04, S76 (`TestNMIRecovery`), S06, S07 (`TestVerificationBinding`), S08 to S15, S17 to S21 (`TestProviderTrailing`), S30 (`TestBackgroundJobs`), S70, S72 (`TestDueWork`), S71 (`TestNMIRoster`), S81, S82 (`TestNMIPacing`), S122 (`TestRecordedRenewals`).
 - J60: OR-J60-S42 (`TestRecordedRenewals`): a read's recorded renewal charge renews its subscription; S43 (`TestOneReadsRun`): a reads run that begins while another reads the PSP waits for it.
-- J28: OR-J28-S01 to S05, S08 (`TestCallbackContracts`), S06, S07 (`TestWebhookAccountClasses`), S17 to S23 (`TestCCBillWebhookToken`).
+- J28: OR-J28-S01 to S05, S08 (`TestCallbackContracts`), S06, S07, S26, S28 (`TestWebhookAccountClasses`), S17 to S24, S27 (`TestCCBillWebhookToken`), S25, S29 (`TestOneOperationsTable`).
 - J29: OR-J29-S01, S04 (`TestProcessRecovery`), S02, S05, S06 (`TestUnresolvedMoneyContracts`), S07, S08, S40, S41 (`TestBackgroundJobs`), S37, S70 to S73 (`TestDueWork`).
 - J38: OR-J38-S86 to S94 (`TestCCBillCallbackEvidence`): unconfirmed CCBill callback rebills and doubtful lapses.
 - J09: OR-J09-S81 to S85 (`TestPaymentsAreMoneyThatMoved`): a decline writes no payment and the schema refuses a charge row with a status; a lost sale answer recovers from its attempt into one payment; a refunded sale reads refunded from its reversals; an NMI subscription purchase leaves one payment; the settlement feed publishes each rail charge once.

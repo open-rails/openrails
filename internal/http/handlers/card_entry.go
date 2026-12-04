@@ -9,6 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/cardguard"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 )
@@ -41,16 +42,18 @@ func cardFieldAdmitted(r *httprequest.Request, hasToken bool) bool {
 	return true
 }
 
-// noLivePSP reports whether the request's merchant has no live card PSP.
+// noLivePSP reports whether the request's merchant provably has no live card
+// PSP; anything unproven is live.
 func noLivePSP(r *httprequest.Request) bool {
-	if r.State == nil {
+	if r.State == nil || r.State.Merchants == nil {
 		return false
 	}
-	probe := livePSPProbe(r)
-	if probe == nil {
+	ctx := r.Request.Context()
+	id, err := merchant.Require(ctx)
+	if err != nil {
 		return false
 	}
-	presence, err := probe(r.Request.Context())
+	presence, err := r.State.Merchants.ProbeLiveCardPSP(ctx, id)
 	return err == nil && presence == merchants.LiveRailAbsent
 }
 

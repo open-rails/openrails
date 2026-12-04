@@ -227,7 +227,7 @@ func decodeRead(r ReadRequest, got []any) (Read, error) {
 		if !ok || !ok2 || !ok3 {
 			return Read{}, bad
 		}
-		out.Held[HoldKey{limit, unit}] = clamp(out.Held[HoldKey{limit, unit}] + amount)
+		out.Held[HoldKey{limit, unit}] = addSat(out.Held[HoldKey{limit, unit}], amount)
 	}
 	for i := range r.Throttles {
 		used, ok1 := next()
