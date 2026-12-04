@@ -27,7 +27,8 @@ func limit(seconds map[string]float64, test string) time.Duration {
 	return max(time.Duration(3*v*float64(time.Second)).Round(time.Second), 2*time.Minute)
 }
 
-// watch runs go test in dir, its events to report and out, and stops a
+// watch runs go test (or a test binary through test2json) in dir, its events
+// to report and out, and stops a
 // top-level test that outlives its limit, saying so on log.
 type watch struct {
 	dir              string
@@ -42,7 +43,7 @@ type watch struct {
 	interrupted bool
 }
 
-// run runs go test with args until no test is stopped: after a stop it runs
+// run runs the command args gives until no test is stopped: after a stop it runs
 // the rest, skipping every test that ended. Each run's -timeout is what is
 // left until deadline.
 func (w *watch) run(args func(timeout time.Duration, done map[string]bool) []string, deadline time.Time) (stopped []string, err error) {
@@ -60,13 +61,13 @@ func (w *watch) run(args func(timeout time.Duration, done map[string]bool) []str
 	}
 }
 
-// attempt runs go test once in its own process group. When a running
+// attempt runs the command once in its own process group. When a running
 // top-level test outlives its limit, the group gets SIGQUIT: the test binary
-// prints every goroutine's stack and exits, go test reports it, and the test
-// is recorded as failed and returned.
+// prints every goroutine's stack and exits (go test and test2json ignore the
+// signal and report it), and the test is recorded as failed and returned.
 func (w *watch) attempt(args []string) (stopped string, err error) {
 	w.started, w.ran = map[string]time.Time{}, map[string]time.Duration{}
-	cmd := exec.Command("go", args...)
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = w.dir
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	cmd.Stdout, cmd.Stderr = w, os.Stderr
@@ -183,15 +184,17 @@ func (w *watch) emit(line []byte) error {
 	return nil
 }
 
-// fail records a stopped test's failure, as go test would have.
+// fail records a stopped test's failure, as go test would have, unless
+// test2json already reported it.
 func (w *watch) fail(test, why string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, e := range []map[string]string{
-		{"Time": now, "Action": "output", "Package": pkg, "Test": test, "Output": why + "\n"},
-		{"Time": now, "Action": "fail", "Package": pkg, "Test": test},
-	} {
+	events := []map[string]string{{"Time": now, "Action": "output", "Package": pkg, "Test": test, "Output": why + "\n"}}
+	if !w.ended[test] {
+		events = append(events, map[string]string{"Time": now, "Action": "fail", "Package": pkg, "Test": test})
+	}
+	for _, e := range events {
 		line, _ := json.Marshal(e)
 		_ = w.emit(append(line, '\n'))
 	}

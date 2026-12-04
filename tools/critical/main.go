@@ -2,7 +2,7 @@
 // is the source: each t.Run("OR-JNN-SNN/…") in critical/*_test.go is a
 // scenario, and the t.Run names beneath it are the executables it must run.
 //
-//	go -C tools run ./critical [-case OR-JNN-SNN]... [-journey JNN]... | [-shard K/N]
+//	go -C tools run ./critical [-case OR-JNN-SNN]... [-journey JNN]... | [-shard K/N] [-binary FILE]
 //	go -C tools run ./critical prove [-want N] REPORT...
 //	go -C tools run ./critical durations REPORT... | -run RUN
 //	go -C tools run ./critical next JNN
@@ -11,7 +11,9 @@
 // A selection (-case, -journey) runs only those scenarios and qualifies
 // nothing. -shard K/N runs the top-level tests critical/durations.json
 // balances onto shard K; the last shard runs every test the others do not, so
-// the shards cover the package once. A watchdog stops a top-level test that
+// the shards cover the package once. -binary runs a test binary already built
+// from critical (go test -race -tags=integration -c) instead of go test, so CI
+// compiles it while its services start. A watchdog stops a top-level test that
 // outlives its limit (see limit) with a goroutine dump, fails it and runs the
 // rest. Each run checks its own cases. prove checks that the shards' reports
 // together are one complete run. durations updates the measurements from
@@ -56,6 +58,10 @@ func main() {
 }
 
 func run(args []string) error {
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
 	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return fmt.Errorf("not in a checkout: %w", err)
@@ -122,7 +128,11 @@ func run(args []string) error {
 	flags.Func("case", "a scenario to run (OR-JNN-SNN)", func(v string) error { sel.cases = append(sel.cases, v); return nil })
 	flags.Func("journey", "a journey to run (JNN)", func(v string) error { sel.journeys = append(sel.journeys, v); return nil })
 	flags.StringVar(&sel.shard, "shard", "", "K/N: shard K of N")
+	binary := flags.String("binary", "", "a test binary built from critical with go test -race -tags=integration -c, run instead of go test")
 	_ = flags.Parse(args)
+	if *binary != "" && !filepath.IsAbs(*binary) {
+		*binary = filepath.Join(wd, *binary)
+	}
 	s, err := load()
 	if err != nil {
 		return err
@@ -130,7 +140,7 @@ func run(args []string) error {
 	if err := s.plan(&sel); err != nil {
 		return err
 	}
-	return s.runSuite(sel)
+	return s.runSuite(sel, *binary)
 }
 
 // suite is the registry the checkout's source declares.
@@ -269,8 +279,9 @@ func (s *suite) plan(sel *selection) error {
 	return nil
 }
 
-// runSuite runs the selection, its events to the report directory, and checks them.
-func (s *suite) runSuite(sel selection) error {
+// runSuite runs the selection, its events to the report directory, and checks
+// them: with go test, or with binary through test2json as go test runs it.
+func (s *suite) runSuite(sel selection, binary string) error {
 	for _, v := range []string{"OPENRAILS_CRITICAL_DSN", "OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"} {
 		if os.Getenv(v) == "" {
 			return fmt.Errorf("set %s to an owned disposable server", v)
@@ -296,15 +307,19 @@ func (s *suite) runSuite(sel selection) error {
 	if err != nil {
 		return err
 	}
-	// The run's own limit, behind the watchdog: a shard runs part of the suite.
+	// The run's own limit, behind the watchdog: a shard runs part of the
+	// suite, and stops inside its job's 30 minutes with its report.
 	deadline := time.Now().Add(60 * time.Minute)
 	if sel.shard != "" {
-		deadline = time.Now().Add(35 * time.Minute)
+		deadline = time.Now().Add(22 * time.Minute)
 	}
 	// critical is its own module, so the library never requires its dependencies.
 	w := &watch{dir: "critical", report: f, out: os.Stdout, log: os.Stderr, limit: func(test string) time.Duration { return limit(seconds, test) }}
 	stopped, ran := w.run(func(timeout time.Duration, done map[string]bool) []string {
-		args := []string{"test", "-race", "-json", "-tags=integration", "-count=1", "-p", "2", "-parallel", "2", "-timeout", timeout.String()}
+		if binary != "" {
+			return testBinary(binary, timeout, sel.testArgs(done))
+		}
+		args := []string{"go", "test", "-race", "-json", "-tags=integration", "-count=1", "-p", "2", "-parallel", "2", "-timeout", timeout.String()}
 		return append(append(args, sel.testArgs(done)...), ".")
 	}, deadline)
 	if err := f.Close(); err != nil {
@@ -314,6 +329,19 @@ func (s *suite) runSuite(sel selection) error {
 		ran = errors.Join(ran, fmt.Errorf("the watchdog stopped %s past its limit; each one's goroutine dump is in the log", strings.Join(stopped, ", ")))
 	}
 	return errors.Join(s.check(sel, []string{report}), ran)
+}
+
+// testBinary runs a test binary as go test -json runs one: through test2json,
+// in the package's directory, its go test flags spelled -test.*.
+func testBinary(binary string, timeout time.Duration, selection []string) []string {
+	args := []string{"go", "tool", "test2json", "-t", "-p", pkg, binary, "-test.v=test2json", "-test.paniconexit0", "-test.count=1", "-test.parallel=2", "-test.timeout=" + timeout.String()}
+	for _, a := range selection {
+		if strings.HasPrefix(a, "-") {
+			a = "-test." + strings.TrimPrefix(a, "-")
+		}
+		args = append(args, a)
+	}
+	return args
 }
 
 type event struct {
