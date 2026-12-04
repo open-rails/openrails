@@ -13,7 +13,9 @@ Entitlements and allowances answer what a customer may use and how much. A custo
   no end), not revoked and not deleted; windows may overlap and reads take their
   union. A window no source dates starts when it is recorded. `granted_ends_at`
   keeps the end the grant gave; a cancellation, reversal or correction narrows
-  `ends_at`, and replay matches the granted end. A **held key** is one some live
+  `ends_at`. A free grant's replay compares the request as first made, whatever
+  a paid pass has moved since: the end it named (`requested_ends_at`), or its
+  hours (`granted_ends_at` less `starts_at`). A **held key** is one some live
   window's product grants now, or a catalog grant gives the customer.
 - **Seats**: a per-seat window's `quantity`; a check answers the most seats held.
 - **`valid_until`**: the next scheduled change that could alter a requested

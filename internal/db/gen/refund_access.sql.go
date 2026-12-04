@@ -31,7 +31,7 @@ LEFT JOIN billing.subscription_changes pt ON pt.merchant_id=p.merchant_id
   AND pt.subscription_id=s.id AND pt.kind='terms' AND pt.from_source='order:' || o.id::text
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
 )
-SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id, g.starts_at, g.ends_at, g.granted_ends_at, g.revoked_at, g.revoke_reason, g.deleted_at, g.created_at, g.updated_at, g.quantity, g.actor, g.grant_reason, g.note, g.provisional FROM billing.product_access g
+SELECT g.id, g.merchant_id, g.customer_id, g.product_id, g.source_type, g.source_id, g.payment_id, g.starts_at, g.ends_at, g.granted_ends_at, g.requested_ends_at, g.revoked_at, g.revoke_reason, g.deleted_at, g.created_at, g.updated_at, g.quantity, g.actor, g.grant_reason, g.note, g.provisional FROM billing.product_access g
 JOIN billing.payments p ON p.merchant_id=g.merchant_id AND p.customer_id=g.customer_id
 WHERE p.deleted_at IS NULL AND p.merchant_id=$1::uuid AND p.id=$2::uuid
   AND (g.payment_id=p.id OR EXISTS (
@@ -69,6 +69,7 @@ func (q *Queries) ListPaymentAccess(ctx context.Context, arg ListPaymentAccessPa
 			&i.StartsAt,
 			&i.EndsAt,
 			&i.GrantedEndsAt,
+			&i.RequestedEndsAt,
 			&i.RevokedAt,
 			&i.RevokeReason,
 			&i.DeletedAt,

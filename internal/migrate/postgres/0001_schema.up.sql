@@ -1892,6 +1892,7 @@ CREATE TABLE billing.product_access (
     starts_at timestamptz NOT NULL,
     ends_at timestamptz,
     granted_ends_at timestamptz,
+    requested_ends_at timestamptz,
     revoked_at timestamptz,
     revoke_reason text,
     deleted_at timestamptz,
@@ -1908,6 +1909,7 @@ CREATE TABLE billing.product_access (
     CONSTRAINT product_access_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
     CONSTRAINT product_access_valid_time_window_check CHECK (ends_at IS NULL OR starts_at < ends_at),
     CONSTRAINT product_access_granted_window_check CHECK (granted_ends_at IS NULL OR (starts_at < granted_ends_at AND ends_at IS NOT NULL AND ends_at <= granted_ends_at)),
+    CONSTRAINT product_access_requested_ends_at_check CHECK (requested_ends_at IS NULL OR source_type = 'grant'),
     CONSTRAINT product_access_revoke_fields_together_check CHECK ((revoked_at IS NULL) = (revoke_reason IS NULL)),
     CONSTRAINT product_access_grant_attribution_check CHECK ((source_type = 'grant') = (grant_reason IS NOT NULL) AND (grant_reason IS NULL OR actor IS NOT NULL)),
     CONSTRAINT product_access_provisional_check CHECK (NOT provisional OR source_type = 'grace')
@@ -1916,7 +1918,8 @@ COMMENT ON TABLE billing.product_access IS 'Each access grant and its window: a 
 COMMENT ON COLUMN billing.product_access.source_id IS 'The payment of a purchase, the subscription of a period or grace, or a free grant''s idempotency key.';
 COMMENT ON COLUMN billing.product_access.starts_at IS 'The grant''s start, when it is recorded where no source states one.';
 COMMENT ON COLUMN billing.product_access.ends_at IS 'Where access ends now: the granted end, or earlier once a cancellation, reversal or correction bounds it.';
-COMMENT ON COLUMN billing.product_access.granted_ends_at IS 'The end the grant gave; replay and accepted-period matching read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.';
+COMMENT ON COLUMN billing.product_access.granted_ends_at IS 'The end the grant gave; accepted-period matching and an hours grant''s replay read it. Changed only when a paid pass moves a comp it overlaps to after its paid time. NULL: indefinite.';
+COMMENT ON COLUMN billing.product_access.requested_ends_at IS 'The end a free grant''s request named, set once when it is recorded and never moved: its replay compares the request with it. NULL for an hours or indefinite grant and for the remainder a paid pass moves.';
 COMMENT ON COLUMN billing.product_access.deleted_at IS 'A window removed before it started; it never granted access.';
 COMMENT ON COLUMN billing.product_access.quantity IS 'Seats the window gives: its per-seat subscription''s quantity; NULL otherwise.';
 COMMENT ON COLUMN billing.product_access.actor IS 'Who granted a free product: the operator or credential.';
