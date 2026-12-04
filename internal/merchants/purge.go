@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -639,7 +640,9 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 
 // postUsage posts the merchant's usage and running charges the balances have
 // not taken, whose money the purge keeps, issues each customer's draft usage
-// invoice, and answers the event store its usage is deleted from.
+// invoice, and answers the event store its usage is deleted from. Usage that
+// cannot post refuses the purge, which would delete it unbilled: a total past
+// what OpenRails counts names every such account (usage.total_overflow).
 func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*eventstore.Store, error) {
 	var store *eventstore.Store
 	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
@@ -654,10 +657,20 @@ func (s *Service) postUsage(ctx context.Context, id billing.MerchantID) (*events
 			return errors.New("no usage ledger is bound: its pending usage and running charges cannot post")
 		}
 		now := time.Now().UTC()
+		var overflowed []string
 		for _, r := range rows {
-			if _, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, true); err != nil {
+			_, err := usage.PostUsage(ctx, q, id.UUID(), r.CustomerID, r.Currency, time.Time{}, now, now, true)
+			switch {
+			case errors.Is(err, db.ErrUsageTotalOverflow):
+				overflowed = append(overflowed, fmt.Sprintf("%s (%s)", r.CustomerID, r.Currency))
+			case err != nil:
 				return fmt.Errorf("post usage of customer %s: %w", r.CustomerID, err)
 			}
+		}
+		if len(overflowed) > 0 {
+			return fmt.Errorf("usage past what OpenRails counts cannot post, and a purge would delete it from the event store unbilled: customers %s "+
+				"(a usage.total_overflow incident names each period); bill those periods another way, then purge once each is %d days past its start "+
+				"(retention.UsageReadWindow), when postings no longer read it", strings.Join(overflowed, ", "), int64(retention.UsageReadWindow/retention.Day))
 		}
 		return nil
 	})

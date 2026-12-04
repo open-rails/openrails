@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
 )
@@ -27,6 +28,9 @@ type UsageTotalOverflow struct {
 	Currency           string
 	lines              []periodLine
 }
+
+// Is matches db.ErrUsageTotalOverflow, for code that holds only a db.UsageLedger.
+func (e *UsageTotalOverflow) Is(target error) bool { return target == db.ErrUsageTotalOverflow }
 
 func (e *UsageTotalOverflow) Error() string {
 	cells := make([]string, 0, len(e.lines))
@@ -75,8 +79,8 @@ func (e *UsageTotalOverflow) incidents() ([]incidents.Incident, error) {
 }
 
 // reportOverflow raises the incidents of a posting err refused for
-// overflow, in a transaction of their own: the posting's rolled back. Any
-// other err is returned as it is.
+// overflow, in a transaction of their own on s's pool: the posting's, and its
+// caller's, roll back. Any other err is returned as it is.
 func (s *Service) reportOverflow(ctx context.Context, err error) error {
 	var over *UsageTotalOverflow
 	if !errors.As(err, &over) {
@@ -94,4 +98,13 @@ func (s *Service) reportOverflow(ctx context.Context, err error) error {
 		})
 	}
 	return errors.Join(err, ierr)
+}
+
+// reportOverflowOf is reportOverflow on the root ledger bound to q's
+// database, for a posting run on a service bound to a caller's transaction.
+func reportOverflowOf(ctx context.Context, q *gen.Queries, err error) error {
+	if root, ok := db.UsageLedgerOf(q).(*Service); ok && err != nil {
+		return root.reportOverflow(ctx, err)
+	}
+	return err
 }
