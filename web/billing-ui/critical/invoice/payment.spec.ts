@@ -192,3 +192,44 @@ test("OR-ORDERPAY-06: a second click on the buy button reopens the customer's op
   expect(second.status(), "the open checkout answers again").toBe(200)
   expect((await second.json()).id).toBe((await first.json()).id)
 })
+
+test("OR-ORDERPAY-07: keeping the default card is offered, unticked, for another card and sent when ticked", async ({
+  page,
+}) => {
+  // Card entry stays on this page: nothing reaches another host.
+  await page.route("**/*", async (route) => {
+    const host = new URL(route.request().url()).hostname
+    if (host === "127.0.0.1" || host === "localhost") await route.continue()
+    else await route.abort()
+  })
+  const fixture = (await (await page.request.get("/__fixture/config")).json()) as {
+    keep: { defaultLast4: string; otherLast4: string; other: string }
+  }
+  await page.goto("/")
+  await expect(page.locator("body")).toHaveAttribute("data-ready", "true")
+  const keep = page.getByRole("checkbox", { name: /as my default card/ })
+  const card = (last4: string) => page.getByRole("radio", { name: new RegExp(`ending ${last4}`) })
+
+  // A new card would replace the default; the default itself would not.
+  await expect(card(fixture.keep.otherLast4)).toBeVisible()
+  await expect(keep).toBeVisible()
+  await card(fixture.keep.defaultLast4).click()
+  await expect(keep).toBeHidden()
+  await card(fixture.keep.otherLast4).click()
+  await expect(keep).toBeVisible()
+  await expect(keep).not.toBeChecked()
+  await expect(keep).toHaveAccessibleName(new RegExp(fixture.keep.defaultLast4))
+
+  await keep.check()
+  const [pay] = await Promise.all([
+    page.waitForRequest(
+      (request) => request.method() === "POST" && /\/v1\/me\/invoices\/[^/]+\/pay$/.test(new URL(request.url()).pathname)
+    ),
+    page.getByRole("button", { name: "Pay", exact: true }).click(),
+  ])
+  expect(pay.postDataJSON()).toMatchObject({
+    payment: { payment_method_id: fixture.keep.other },
+    keep_default: true,
+  })
+  await expect(page.getByText("Payment complete")).toBeVisible()
+})

@@ -367,4 +367,31 @@ func TestDefaultCard(t *testing.T) {
 		agreed, _ := agreementOf(t, a, sub.ID)
 		require.Equal(t, previous.ID, agreed)
 	})
+
+	t.Run("OR-J12-S215/billing-ui-offers-keeping-the-default-and-sends-keep-default", func(t *testing.T) {
+		a, j := newNMIWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		psp := billing.PSPID(pspIDs(t, a.alpha)["nmi"])
+		token := func(last4 string) string {
+			return j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"})
+		}
+		kept := saveStoredCard(t, a, a.aliceToken, psp, token("1881"))
+		other := saveStoredCard(t, a, a.aliceToken, psp, token("2992"))
+		setDefaultCard(t, a, a.aliceToken, kept.ID)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "keep-default", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "keep-default", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		require.NoError(t, err)
+		issued, err := a.alpha.Invoices().Create(t.Context(), "keep-default-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		require.NoError(t, err)
+
+		// The customer pays with their other card in billing-ui, ticking keep.
+		invoicePage(t, a, map[string]any{"invoiceId": issued.ID.String(), "token": a.aliceToken,
+			"keep": map[string]string{"defaultLast4": "1881", "otherLast4": "2992", "other": other.ID.String()}}, "OR-ORDERPAY-07")
+		paid, err := a.alpha.Invoices().Get(t.Context(), issued.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
+		require.Equal(t, 1, approvedSales(j, "2992"))
+		require.Equal(t, &kept.ID, defaultCard(t, a.alpha, alice), "the customer kept their default")
+	})
 }

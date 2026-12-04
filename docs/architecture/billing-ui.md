@@ -151,8 +151,8 @@ Checks:
   (OR-J42-S44 to OR-J42-S48, OR-J42-S54), `TestPlans` (OR-J38-S61), `TestCheckoutConsole`
   (OR-J08-S88), `TestConnections` (OR-J06-S120) and `TestImportPreviewBrowser`
   (OR-J61-S37) run cases of the same spec.
-- `TestInvoicePaymentBrowser` (OR-J04-S78, OR-J04-S79, OR-J04-S97 to OR-J04-S100) runs
-  `critical/invoice/payment.spec.ts`.
+- `TestInvoicePaymentBrowser` (OR-J04-S78, OR-J04-S79, OR-J04-S97 to OR-J04-S100) and
+  `TestDefaultCard` (OR-J12-S215) run `critical/invoice/payment.spec.ts`.
 - `TestHostedBrowser` (OR-J03-S04, OR-J03-S07, OR-J03-S09) runs `critical/hosted/checkout.spec.ts`;
   `TestHostedCheckout` (OR-J03-S01 to OR-J03-S03, OR-J03-S05, OR-J03-S06, OR-J03-S08) serves the
   built `web/pay/dist`. OR-J01-S09 calls the built client from the

@@ -1,8 +1,9 @@
 // Shows an invoice and pays it, on the host's own page: a saved card, a new card
 // in the PSP's own fields (charged and saved in one call), Apple Pay or Google
 // Pay through a Stripe PSP (when asked), a Solana wallet through a Solana
-// Pay QR, or a PSP's own page. A bank challenge runs in the page, then
-// confirm. A fallback PSP (`fallbacks`) waits until the PSPs it stands in for
+// Pay QR, or a PSP's own page. A card other than the customer's default
+// becomes it unless they tick "keep" (keep_default). A bank challenge runs in
+// the page, then confirm. A fallback PSP (`fallbacks`) waits until the PSPs it stands in for
 // fail, then is offered as the way out of a failing card.
 // Driven only by the invoice API (GET, pay, confirm), GET /config and GET
 // /me/config; never cancels.
@@ -24,6 +25,7 @@ import type {
 } from "./client/types"
 import { PayButton, TrustLine } from "./components/pay-button"
 import { Button } from "./components/ui/button"
+import { cardText } from "./account/format"
 import { SolanaBody } from "./components/qr"
 import { SavedMethods, NEW_CARD_VALUE } from "./components/saved-methods"
 import { LoadingSkeleton } from "./components/states"
@@ -240,6 +242,7 @@ function CollectionPayment<T extends Payable>({
   const [busy, setBusy] = React.useState(false)
   const [pendingSaved, setPendingSaved] = React.useState<string>()
   const [walletShown, setWalletShown] = React.useState(false)
+  const [keepDefault, setKeepDefault] = React.useState(false)
   // One key per payment, minted at render. It is kept until the payment it
   // names has an answer: a retry after a lost answer is answered as the
   // first request was, never charged twice. A decline or a refusal mints
@@ -396,6 +399,15 @@ function CollectionPayment<T extends Payable>({
     }))
   const psp: PspConfig | undefined =
     cardPsps.find((item) => item.psp_id === pspID) ?? cardPsps[0]
+  // A card other than the customer's default would replace it: they may keep
+  // theirs.
+  const defaultMethod = methods.find((method) => method.default)
+  const paying = pendingSaved ?? choice
+  const asksToKeepDefault =
+    !!defaultMethod &&
+    paying !== defaultMethod.id &&
+    (paying !== NEW_CARD_VALUE || !!psp)
+  const keeps = asksToKeepDefault && keepDefault
   const solana = options.find((option) => option.accepts.includes("solana_pay"))
   // A PSP with no fields in this page takes the payable on its hosted page.
   const redirects = psps.filter(
@@ -527,10 +539,15 @@ function CollectionPayment<T extends Payable>({
   }
 
   // pay answers whether the payment went through (or awaits its rail).
+  // preserveUnconfirmed rethrows a pay whose answer was lost; reusable and
+  // keepDefault are a card payment's.
   const pay = async (
     payment: () => Promise<PaymentInput>,
-    preserveUnconfirmed = false,
-    reusable?: boolean
+    {
+      preserveUnconfirmed = false,
+      reusable,
+      keepDefault,
+    }: { preserveUnconfirmed?: boolean; reusable?: boolean; keepDefault?: boolean } = {}
   ): Promise<boolean> => {
     if (
       busy ||
@@ -549,6 +566,7 @@ function CollectionPayment<T extends Payable>({
           expectedTotal: payable.total,
           idempotencyKey: key,
           ...(reusable === undefined ? {} : { reusable }),
+          ...(keepDefault ? { keepDefault } : {}),
         })
       } catch (cause) {
         if (isBillingError(cause) && !unanswered(cause)) {
@@ -761,6 +779,20 @@ function CollectionPayment<T extends Payable>({
               idPrefix={`orck-payable-${payable.id}`}
             />
           ) : null}
+          {asksToKeepDefault && defaultMethod ? (
+            <label className="flex items-start gap-2 text-[13px] text-foreground">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={keepDefault}
+                onChange={(event) => setKeepDefault(event.target.checked)}
+                disabled={busy || !open || !!pendingSaved}
+              />
+              {m.t("paymentMethods.keepDefault", {
+                card: cardText(defaultMethod.card, m),
+              })}
+            </label>
+          ) : null}
           {choice !== NEW_CARD_VALUE ? (
             <form
               className="grid gap-4"
@@ -770,7 +802,10 @@ function CollectionPayment<T extends Payable>({
                 const platform = options.some((option) =>
                   option.saved_payment_method_ids?.includes(method)
                 )
-                void pay(async () => ({ payment_method_id: method }), platform)
+                void pay(async () => ({ payment_method_id: method }), {
+                  preserveUnconfirmed: platform,
+                  keepDefault: keeps,
+                })
                   .then(() => setPendingSaved(undefined))
                   .catch(() => setPendingSaved(method))
               }}
@@ -807,7 +842,7 @@ function CollectionPayment<T extends Payable>({
                     token: card.payment_token,
                     psp_id: psp.psp_id,
                     billing_details: billingDetailsOf(card),
-                  }), true)}
+                  }), { preserveUnconfirmed: true, keepDefault: keeps })}
                 />
               ) : cardSetupDriver(psp) === "collect_js" ? (
                 <TokenizedCardForm
@@ -829,8 +864,7 @@ function CollectionPayment<T extends Payable>({
                         psp_id: psp.psp_id,
                         billing_details: billingDetailsOf(card),
                       }),
-                      false,
-                      card.reusable
+                      { reusable: card.reusable, keepDefault: keeps }
                     )
                   }
                 />
@@ -839,10 +873,13 @@ function CollectionPayment<T extends Payable>({
                   className="grid gap-4"
                   onSubmit={(event) => {
                     event.preventDefault()
-                    void pay(async () => ({
-                      token: await stripeCard.current!.tokenize(),
-                      psp_id: psp.psp_id,
-                    }))
+                    void pay(
+                      async () => ({
+                        token: await stripeCard.current!.tokenize(),
+                        psp_id: psp.psp_id,
+                      }),
+                      { keepDefault: keeps }
+                    )
                   }}
                 >
                   <StripeCardEntry
