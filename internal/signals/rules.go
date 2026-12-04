@@ -230,7 +230,7 @@ func Evaluate(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time, 
 }
 
 // read is the rule's readings at now by subject. A counted signal's window
-// is whole hours, the hour holding its start included.
+// is whole hours, the hours holding its start and now included.
 func (r Rule) read(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time) (map[string]Reading, error) {
 	s := byName[r.Signal]
 	out := map[string]Reading{}
@@ -242,7 +242,7 @@ func (r Rule) read(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.T
 			since = peak
 		}
 		rows, err := d.Gen(ctx).SumSignal(ctx, gen.SumSignalParams{MerchantID: merchant, Signal: s.Name,
-			WindowFrom: from, BaselineFrom: baseline, PeakFrom: peak, Since: since, Until: now})
+			WindowFrom: from, BaselineFrom: baseline, PeakFrom: peak, Since: since, Until: now.Truncate(time.Hour).Add(time.Hour)})
 		if err != nil {
 			return nil, err
 		}
