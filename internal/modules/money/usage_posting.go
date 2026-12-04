@@ -551,8 +551,8 @@ func (s *MoneyService) recordPositions(ctx context.Context, q *gen.Queries, a *u
 // is dequeued only when a check UsageReadLag after the first that found
 // nothing finds nothing either: until then it stays queued, marked checked,
 // because a store read can miss an insert it acknowledged for a while, and a
-// delivery clears the mark. An account not queued is left as it is: a
-// delivery may be queueing it. Its read reports the store (reportStore).
+// sync that queues the account clears the mark. An account not queued is
+// left as it is: a sync may be queueing it. Its read reports the store (reportStore).
 func (s *MoneyService) reschedule(ctx context.Context, q *gen.Queries, a *usageAccount) error {
 	if !a.queued {
 		return nil

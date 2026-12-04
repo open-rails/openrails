@@ -35,12 +35,12 @@ type UsageReader interface {
 // their limit rows at once on the first limit read (PostgreSQL in the views'
 // snapshot, then the event store).
 type storeUsage struct {
-	v       *viewing
-	store   *eventstore.Store
-	caps    map[viewKey]money.AdmissionCapacity
-	held    map[viewKey]int64
-	failed  map[viewKey]error
-	loaded  map[uuid.UUID][]eventstore.LimitRow
+	v      *viewing
+	store  *eventstore.Store
+	caps   map[viewKey]money.AdmissionCapacity
+	held   map[viewKey]int64
+	failed map[viewKey]error
+	loaded map[uuid.UUID][]eventstore.LimitRow
 }
 
 // prefetch reads the money of every customer and currency the views name,

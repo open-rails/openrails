@@ -18,12 +18,11 @@ ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
     usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), usage_post_checked_at = NULL, updated_at = EXCLUDED.updated_at;
 
 -- name: ShareUsagePosting :many
--- A delivery's hold on its queued accounts, taken in (customer, currency)
--- order before the event store takes its usage and kept until it commits: a
--- posting, which locks the account FOR UPDATE, waits for every delivery that
--- may have stored usage, and later deliveries store theirs after it commits,
--- then queue the account again. Deliveries and spends never wait on each
--- other here.
+-- A sync's hold on its queued accounts, taken in (customer, currency) order
+-- before the event store takes its usage and kept until it commits: a
+-- posting, which locks the account FOR UPDATE, waits for every sync that may
+-- have stored usage, and later syncs store theirs after it commits, then
+-- queue the account again. Syncs and spends never wait on each other here.
 SELECT a.customer_id, a.currency, a.usage_post_due_at::timestamptz AS due_at, (a.usage_post_checked_at IS NOT NULL)::boolean AS checked
 FROM billing.money_accounts a
 JOIN unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS m(customer_id, currency) ON a.customer_id = m.customer_id AND a.currency = m.currency
@@ -32,7 +31,7 @@ ORDER BY a.customer_id, a.currency
 FOR KEY SHARE OF a;
 
 -- name: LockUsagePosting :one
--- FOR UPDATE: it waits for the deliveries holding the account by key share.
+-- FOR UPDATE: it waits for the syncs holding the account by key share.
 SELECT usage_post_due_at::timestamptz AS due_at, usage_post_checked_at FROM billing.money_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
   AND usage_post_due_at IS NOT NULL

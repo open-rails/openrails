@@ -131,8 +131,7 @@ func (s *MoneyService) ViewCapacities(ctx context.Context, q *gen.Queries, custo
 }
 
 // capacities reads the customers' standings and their pending usage (the
-// event store's, for the accounts queued for posting or with usage awaiting
-// delivery, counted from awaiting, in one read).
+// event store's, for the accounts queued for posting, in one read).
 func (s *MoneyService) capacities(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, currency string) (map[uuid.UUID]AdmissionCapacity, error) {
 	out, queued, err := s.standings(ctx, q, merchantID, customers, currency)
 	if err != nil {
@@ -190,8 +189,7 @@ func (s *MoneyService) FinishUsageActions(ctx context.Context, q *gen.Queries, c
 // balance deadline, and for usage the collection threshold, account by
 // account in (customer, currency) order, the order every transaction locks
 // money accounts in. With args.Usage only the accounts that can cross an
-// alert are checked: a first usage opens a zero balance. Usage awaiting
-// delivery counts from its envelopes.
+// alert are checked: a first usage opens a zero balance.
 func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args UsageBalancesArgs) error {
 	merchantID := args.MerchantID
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))

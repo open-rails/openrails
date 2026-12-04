@@ -295,7 +295,7 @@ func (s *MoneyService) QueueUsage(ctx context.Context, q *gen.Queries, merchantI
 // queueUsage queues each account's usage for posting, due when due says, in
 // accounts' (customer, currency) order. Most accounts are already queued due
 // no later: those are only held, by key share, so a posting (which locks the
-// row for update) waits for this transaction, and deliveries never wait on
+// row for update) waits for this transaction, and syncs never wait on
 // each other. The rest, and those a posting marked checked, are written.
 func queueUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, now time.Time, accounts []account, due func(account) time.Time) error {
 	if len(accounts) == 0 {
