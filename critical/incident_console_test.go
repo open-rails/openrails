@@ -232,7 +232,7 @@ func TestIncidentItemActions(t *testing.T) {
 }
 
 func TestIncidentConsole(t *testing.T) {
-	t.Run("OR-J38-S150/console-incidents-filter-by-state-severity-type-and-need", func(t *testing.T) {
+	t.Run("OR-J38-S155/console-incidents-filter-by-state-severity-type-and-need", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		database := incidentDB(t, a.world)
 		fixture := map[string]any{
@@ -258,7 +258,7 @@ func TestIncidentConsole(t *testing.T) {
 		require.Empty(t, writes(counts), "filtering writes nothing")
 	})
 
-	t.Run("OR-J38-S151/console-incident-page-shows-what-was-seen-and-is-acknowledged-and-snoozed", func(t *testing.T) {
+	t.Run("OR-J38-S156/console-incident-page-shows-what-was-seen-and-is-acknowledged-and-snoozed", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		body := func(sub uuid.UUID) []byte {
 			raw, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(sub).String(), "amount": "15000000", "currency": "USD"})
@@ -282,7 +282,7 @@ func TestIncidentConsole(t *testing.T) {
 		require.Equal(t, billing.IncidentOpen, f.State)
 	})
 
-	t.Run("OR-J38-S152/console-hold-releases-the-count-it-holds", func(t *testing.T) {
+	t.Run("OR-J38-S157/console-hold-releases-the-count-it-holds", func(t *testing.T) {
 		w := newPendingWorld(t)
 		waiting := w.held(t, w.a.aliceToken)
 		require.Len(t, waiting, 3, "the two renewals and the schedule's recovery wait")
@@ -299,7 +299,7 @@ func TestIncidentConsole(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J38-S153/console-incident-dismissed-with-a-reason", func(t *testing.T) {
+	t.Run("OR-J38-S158/console-incident-dismissed-with-a-reason", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		id := raised(t, a, incidents.Incident{Type: incidents.MessagesRateLimited})
 		staff := consoleStaff(t, a, "console-dismiss", billing.MerchantConfigRead, billing.MerchantConfigManage)
@@ -313,7 +313,7 @@ func TestIncidentConsole(t *testing.T) {
 		require.NotNil(t, f.ResolvedBy, "it names who dismissed it")
 	})
 
-	t.Run("OR-J38-S154/console-deployment-incidents-are-roots-alone", func(t *testing.T) {
+	t.Run("OR-J38-S159/console-deployment-incidents-are-roots-alone", func(t *testing.T) {
 		var rootReader iam.Role
 		a := newAuthorityWorldWithAuth(t, func(c *authkit.Config) {
 			rootReader = c.Roles.Root.Role("incident-reader", mustPermission(t, string(billing.RootConfigRead)))
