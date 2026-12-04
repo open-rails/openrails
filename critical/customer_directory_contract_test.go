@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/helpers/message"
@@ -504,6 +505,45 @@ func TestCustomerDirectory(t *testing.T) {
 		require.Equal(t, email, deref(hers.Contact.Email))
 		require.Empty(t, search(w.beta, record), "a copy her account replaced finds her no more")
 	})
+	t.Run("OR-J07-S25/the-notifier-reads-the-live-directories-and-keeps-only-its-own-contacts", func(t *testing.T) {
+		t.Run("embedded", func(t *testing.T) {
+			// Alice is the host directory's; Bob only a book declares.
+			mail := &alertMailbox{}
+			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+			alice, bob := customerOf(a.alice), keptCustomer(t, a, "kept-bob")
+			lines := messageSale(t, a)
+			paidExternally(t, a, alice, lines, "notifier-alice")
+			paidExternally(t, a, bob, lines, "notifier-bob")
+			startFleet(t, a.world)
+			messageJobsSettled(t, a.world, 2)
+			require.Len(t, mail.to(a.alice.Email), 1, "the notifier sends to the address the host's directory holds")
+			require.Len(t, mail.to("kept-bob@directory.invalid"), 1, "and to the one its own contacts keep")
+			require.Equal(t, []uuid.UUID{bob.UUID()}, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), "it keeps only what no live directory names")
+			var columns int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'customers' AND column_name LIKE 'contact%'",
+				a.schema).Scan(&columns))
+			require.Zero(t, columns, "the customer row holds no contact")
+		})
+		t.Run("standalone", func(t *testing.T) {
+			// A merchant's system pushes its user over SCIM to the server's
+			// directory: the notifier reads it there and copies nothing.
+			w := newStandaloneWorld(t)
+			id := uuid.NewString()
+			input := map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": id, "userName": "scim-carol", "displayName": "Carol",
+				"emails": []any{map[string]any{"value": "carol@directory.invalid", "primary": true}}, "active": true}
+			status, raw := w.request(t, "POST", hostDirectoryPath+"/Users", w.Merchants["alpha"].DirectoryKey, input)
+			require.Equal(t, http.StatusCreated, status, string(raw))
+			var token billing.CustomerToken
+			w.command(t, map[string]any{"Op": "external-user-token", "Merchant": "alpha", "ID": id}, &token)
+			status, raw = w.request(t, "GET", "/v1/me", token.AccessToken, nil)
+			require.Equal(t, http.StatusOK, status, string(raw))
+			customer, err := w.alpha.Customers().Get(t.Context(), billing.CustomerID(uuid.MustParse(id)))
+			require.NoError(t, err)
+			require.NotNil(t, customer.Contact)
+			require.Equal(t, "carol@directory.invalid", deref(customer.Contact.Email))
+			require.Empty(t, notifierContacts(t, w.pool, w.schema, w.Merchants["alpha"].ID), "the pushed contact stays the directory's")
+		})
+	})
 	t.Run("OR-J07-S04/an-embedded-host-serves-no-scim-of-its-own", func(t *testing.T) {
 		// With or without the host's directory, a customer's contact comes
 		// from Deps.UserInfo or the kept copy, never a push to OpenRails.
@@ -588,4 +628,14 @@ func declareContact(t *testing.T, client *openrails.Client, customer billing.Cus
 		Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: username, Email: email}}}})
 	require.NoError(t, err)
 	require.Empty(t, res.Reasons, "the book lands the contact")
+}
+
+// notifierContacts are the customers merchant's notifier keeps a contact for.
+func notifierContacts(t *testing.T, pool *pgxpool.Pool, schema string, merchant billing.MerchantID) []uuid.UUID {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{schema, "notifier_contacts"}.Sanitize()+" WHERE merchant_id = $1 ORDER BY customer_id", merchant.UUID())
+	require.NoError(t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	return ids
 }

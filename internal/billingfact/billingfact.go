@@ -39,7 +39,9 @@ type Fact struct {
 
 // Record writes f once by its id in q's transaction: the fact on its
 // merchant's event log and its notice job (notice.Args), with whether the
-// merchant's writes are readonly now, which the job honours. A fact that can
+// merchant's writes are readonly now, which the job honours, and whether the
+// fact is on a PSP that moves real money now (livemode), which its notice
+// carries whenever it is told. A fact that can
 // tell nothing queues none: a one-time fact while the writes are readonly (a
 // readonly merchant tells nothing new, then or later), and one only a
 // publishing destination takes (a notice's update or resolution, or an
@@ -90,7 +92,14 @@ func job(ctx context.Context, q *gen.Queries, f Fact, eventID string) (notice.Ar
 	if err != nil {
 		return notice.Args{}, false, err
 	}
-	args := notice.Args{MerchantID: f.MerchantID, EventID: eventID, ReadOnly: c.Posture().ReadOnly()}
+	test, err := q.CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
+		MerchantID: f.MerchantID, PaymentID: optional(data.PaymentID.UUID()),
+		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
+	})
+	if err != nil {
+		return notice.Args{}, false, err
+	}
+	args := notice.Args{MerchantID: f.MerchantID, EventID: eventID, ReadOnly: c.Posture().ReadOnly(), Livemode: !test}
 	_, changesNotice := notice.Of(f.EventType, data, eventID)
 	if notice.OneTimeFact(f.EventType, changesNotice) {
 		return args, !args.ReadOnly, nil
@@ -112,6 +121,13 @@ func job(ctx context.Context, q *gen.Queries, f Fact, eventID string) (notice.Ar
 	}
 	publishes, err := destinations.Publishes(ctx, billing.MerchantID(f.MerchantID), issuer)
 	return args, err != nil || publishes, nil
+}
+
+func optional(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
 
 // appendEvent publishes a new fact on its merchant's event log, with an

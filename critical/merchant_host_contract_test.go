@@ -830,8 +830,8 @@ products:
 		contacts := func() int {
 			t.Helper()
 			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
-				" WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL", a.alpha.MerchantID().UUID()).Scan(&n))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notifier_contacts"}.Sanitize()+
+				" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
 		require.Equal(t, 1, contacts())
@@ -851,7 +851,7 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		require.Equal(t, 1, inventory.RowCounts["customer_contacts"], "the inventory counts the kept contacts")
+		require.Equal(t, 1, inventory.RowCounts["notifier_contacts"], "the inventory counts the notifier's contacts")
 		require.Equal(t, 3, inventory.RowCounts["import_record_contacts"], "and the imported records holding personal data")
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)))

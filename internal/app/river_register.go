@@ -223,7 +223,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Customer notices: each fact's job, queued with it, told through the
 	// merchant's destination.
-	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{Messages: r.Messages}); err != nil {
+	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{Messages: r.Messages, Log: r.Log}); err != nil {
 		return fmt.Errorf("add customer notice worker: %w", err)
 	}
 	// A merchant's host told that its event log moved, queued with the facts.

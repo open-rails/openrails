@@ -269,14 +269,6 @@ type BillingCustomer struct {
 	InvoiceMemo             *string
 	// Low-balance notice thresholds by currency. A missing currency inherits the merchant's setting, and zero disables the notice.
 	LowBalanceAmounts []byte
-	// The email from the merchant's import or the customer's sign-in.
-	ContactEmail       *string
-	ContactDisplayName *string
-	ContactUserName    *string
-	// The date of the last report: an import's as_of, the sign-in claims' or an erasure's arrival. Undated claims leave this NULL.
-	ContactDirectoryUpdatedAt *time.Time
-	// The last write to the kept contact. NULL until a contact is kept.
-	ContactUpdatedAt *time.Time
 	// Collects the customer's usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.
 	DefaultPaymentMethodID *uuid.UUID
 	// When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.
@@ -867,6 +859,34 @@ type BillingMrrLog struct {
 	Origin *string
 	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
 	RiskReason *string
+}
+
+// A merchant's notice destination that failed its last call, until a call succeeds: its notices but the probe wait for the probe's success, which deletes the row. A configuration change deletes the rows of the endpoints it changed.
+type BillingNoticeCircuit struct {
+	MerchantID uuid.UUID
+	// The destination among the merchant's: default, issuer:<issuer> or host.
+	Endpoint string
+	// The endpoint's configuration when it failed; NULL for the host's publisher.
+	Digest *string
+	// The fact (ntf_<id>) whose notice job tries the endpoint; NULL while the probe is handed on.
+	ProbeEventID *string
+	OpenedAt     time.Time
+	// The probe's last call, or its taking the probe.
+	ProbedAt time.Time
+}
+
+// The built-in notifier's contact for a customer: what the merchant's import or the customer's verified sign-in reported, for the customers no live directory names. An erased contact is a row with no values, dated by its erasure.
+type BillingNotifierContact struct {
+	MerchantID  uuid.UUID
+	CustomerID  uuid.UUID
+	Email       *string
+	DisplayName *string
+	UserName    *string
+	// The date of the last report: an import's as_of, the sign-in claims' or an erasure's arrival. Undated claims leave this NULL.
+	ReportedAt *time.Time
+	CreatedAt  time.Time
+	// The last write to the contact.
+	UpdatedAt time.Time
 }
 
 // Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: its collection and payment attempts are the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.

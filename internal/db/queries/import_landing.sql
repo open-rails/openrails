@@ -188,23 +188,22 @@ WITH b AS (
     FROM jsonb_to_recordset(sqlc.arg(rows)::jsonb) AS b(customer_id uuid, email text, display_name text, user_name text)
 ), taken AS (
     SELECT DISTINCT b.customer_id FROM b
-    JOIN billing.customers o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND lower(o.contact_user_name) = lower(b.user_name)
-     AND o.id <> b.customer_id
+    JOIN billing.notifier_contacts o ON o.merchant_id = sqlc.arg(merchant_id)::uuid AND lower(o.user_name) = lower(b.user_name)
+     AND o.customer_id <> b.customer_id
     WHERE b.user_name IS NOT NULL
 ), w AS (
     SELECT b.customer_id, b.email, b.display_name, CASE WHEN t.customer_id IS NULL THEN b.user_name END AS user_name
     FROM b LEFT JOIN taken t ON t.customer_id = b.customer_id
+    JOIN billing.customers c ON c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = b.customer_id
 ), kept AS (
-    UPDATE billing.customers c
-    SET contact_email = COALESCE(w.email, c.contact_email), contact_display_name = COALESCE(w.display_name, c.contact_display_name),
-        contact_user_name = COALESCE(w.user_name, c.contact_user_name),
-        contact_directory_updated_at = sqlc.arg(as_of)::timestamptz, contact_updated_at = now()
-    FROM w
-    WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = w.customer_id
-      AND (c.contact_updated_at IS NULL OR (
-          (c.contact_directory_updated_at IS NULL OR c.contact_directory_updated_at <= sqlc.arg(as_of)::timestamptz)
-          AND NOT (c.contact_email IS NULL AND c.contact_display_name IS NULL AND c.contact_user_name IS NULL AND c.contact_directory_updated_at IS NOT NULL)
-          AND ROW(c.contact_email, c.contact_display_name, c.contact_user_name) IS DISTINCT FROM
-              ROW(COALESCE(w.email, c.contact_email), COALESCE(w.display_name, c.contact_display_name), COALESCE(w.user_name, c.contact_user_name))))
+    INSERT INTO billing.notifier_contacts AS n (merchant_id, customer_id, email, display_name, user_name, reported_at)
+    SELECT sqlc.arg(merchant_id)::uuid, w.customer_id, w.email, w.display_name, w.user_name, sqlc.arg(as_of)::timestamptz FROM w
+    ON CONFLICT (merchant_id, customer_id) DO UPDATE
+    SET email = COALESCE(EXCLUDED.email, n.email), display_name = COALESCE(EXCLUDED.display_name, n.display_name),
+        user_name = COALESCE(EXCLUDED.user_name, n.user_name), reported_at = EXCLUDED.reported_at, updated_at = now()
+    WHERE (n.reported_at IS NULL OR n.reported_at <= EXCLUDED.reported_at)
+      AND NOT (n.email IS NULL AND n.display_name IS NULL AND n.user_name IS NULL AND n.reported_at IS NOT NULL)
+      AND ROW(n.email, n.display_name, n.user_name) IS DISTINCT FROM
+          ROW(COALESCE(EXCLUDED.email, n.email), COALESCE(EXCLUDED.display_name, n.display_name), COALESCE(EXCLUDED.user_name, n.user_name))
 )
 SELECT customer_id FROM taken;

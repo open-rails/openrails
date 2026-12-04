@@ -9,14 +9,12 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 )
@@ -262,17 +260,8 @@ func (s *Service) recordDocuments(ctx context.Context, tx pgx.Tx, id billing.Mer
 	if len(entries) == 0 {
 		return nil
 	}
-	if err := history.Record(ctx, q, id.UUID(), p, entries...); err != nil {
+	if err := history.Record(ctx, q, id.UUID(), p, entries...); err != nil || follow.empty() {
 		return err
-	}
-	if notificationsChanged(entries) {
-		// A destination's notices waiting on it are tried at its new configuration.
-		if err := incidents.WakeCustomerNotices(ctx, q, id.UUID()); err != nil {
-			return err
-		}
-	}
-	if follow.empty() {
-		return nil
 	}
 	if s.jobs == nil {
 		return errors.New("merchants: a settings change's follow-up has no job queue")
@@ -287,20 +276,6 @@ func (s *Service) recordDocuments(ctx context.Context, tx pgx.Tx, id billing.Mer
 	}
 	_, err = s.jobs.InsertRiverJobTx(ctx, tx, follow, nil)
 	return err
-}
-
-// notificationsChanged reports whether entries change the merchant
-// document's notice endpoints or their secrets.
-func notificationsChanged(entries []history.Entry) bool {
-	for _, e := range entries {
-		changes, _ := e.Changes.(history.Fields)
-		for field := range changes.Fields {
-			if field == "notifications" || strings.HasPrefix(field, "notifications.") {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // canonical is a JSON value as Go writes it: jsonb, which the recorded

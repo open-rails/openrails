@@ -15,10 +15,10 @@ import (
 var alphaProfile = models.MerchantProfileConfiguration{DisplayName: "Alpha", SupportURL: "https://alpha.example/help",
 	BillingURL: "https://alpha.example/billing", SubscribeURL: "https://alpha.example/plans", FromEmail: "billing@alpha.example"}
 
-// alpha is kind's message to Ada from Alpha.
+// alpha is kind's message from Alpha.
 func alpha(kind models.NotificationEventType, d billing.NotificationData) message.Message {
 	return compose(fact{EventType: string(kind), Data: d, OccurredAt: time.Date(2026, 11, 23, 15, 4, 0, 0, time.UTC),
-		CustomerID: uuid.New(), Customer: "Ada", Email: "ada@example.test", Profile: alphaProfile})
+		CustomerID: uuid.New(), Profile: alphaProfile})
 }
 
 // text is m as one string: title, body, fields and link.
@@ -54,15 +54,21 @@ func TestEveryEventTypeComposesAValidMessage(t *testing.T) {
 	for _, kind := range EventTypes() {
 		for _, d := range []billing.NotificationData{full, {}} {
 			m := alpha(models.NotificationEventType(kind), d)
+			if m.To.Email != "" || strings.HasPrefix(m.Body, "Hi ") || m.Value("customer_name") != "" {
+				t.Errorf("%s: a notice names no contact and greets no one: %+v", kind, m)
+			}
+			m = greet(m, "Ada")
+			m.To.Email = "ada@example.test"
 			if err := m.Validate(); err != nil {
 				t.Fatalf("%s: %v", kind, err)
 			}
-			if m.Category != "openrails."+kind || m.Locale != "en" || m.To.Email != "ada@example.test" || m.From.Email != "billing@alpha.example" ||
-				!strings.HasPrefix(m.Body, "Hi Ada,") || strings.Contains(m.Title, " to .") || strings.HasSuffix(m.Title, " ") {
+			if m.Category != "openrails."+kind || m.Locale != "en" || m.From.Email != "billing@alpha.example" ||
+				!strings.HasPrefix(m.Body, "Hi Ada,\n\n") || strings.Contains(m.Title, " to .") || strings.HasSuffix(m.Title, " ") {
 				t.Errorf("%s: %+v", kind, m)
 			}
 		}
-		bare := compose(fact{EventType: kind, OccurredAt: at, CustomerID: uuid.New(), Email: "ada@example.test"})
+		bare := greet(compose(fact{EventType: kind, OccurredAt: at, CustomerID: uuid.New()}), "")
+		bare.To.Email = "ada@example.test"
 		if err := bare.Validate(); err != nil || bare.From != nil || bare.Link != nil || !strings.HasPrefix(bare.Body, "Hi there,") {
 			t.Errorf("%s without a profile: %v %+v", kind, err, bare)
 		}
@@ -174,7 +180,7 @@ func sample(kind string) fact {
 	case models.NotificationAgreementRevoked:
 		d.EffectiveAt, d.AmountDue, d.InvoiceID = &at, amount(3_000_000), invoice
 	}
-	return fact{EventType: kind, Data: d, OccurredAt: at, CustomerID: uuid.New(), Customer: "Ada", Email: "ada@example.test",
+	return fact{EventType: kind, Data: d, OccurredAt: at, CustomerID: uuid.New(),
 		ProductName: "Pro plan", Profile: alphaProfile, CardLast4: "4242"}
 }
 
@@ -188,7 +194,7 @@ func TestKeyedFields(t *testing.T) {
 			}
 			seen[f.Key] = true
 		}
-		for _, key := range []string{"customer_name", "merchant_name", "support_url", "occurred_at", "card_last4"} {
+		for _, key := range []string{"merchant_name", "support_url", "occurred_at", "card_last4"} {
 			if m.Value(key) == "" {
 				t.Errorf("%s: no %s", kind, key)
 			}

@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,26 +23,31 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/notice"
 	uinotify "github.com/open-rails/user-intelligence/notify"
 	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 )
 
 // signedEndpoint is a merchant application's User Intelligence producer
-// route as OpenRails reaches it over HTTP: a batch is kept only when its
-// Standard Webhooks signature verifies with the endpoint's secret and it
-// arrives on the default producer's path. failing answers that many more
-// posts of a notice 503, by its key; refuse answers 400 invalid_request, the
-// inbox's refusal of the batch.
+// route as OpenRails reaches it over HTTP, answering as User Intelligence
+// does: a batch is kept only when its Standard Webhooks signature verifies
+// with the endpoint's secret (else 401 invalid_signature) and it arrives on
+// the default producer's path. failing answers that many more posts of a
+// notice 503, by its key, and down every post; refuse answers 400
+// invalid_request, the inbox's refusal of the batch.
 type signedEndpoint struct {
 	secret string
 
 	mu      sync.Mutex
 	failing map[string]int
+	down    bool
 	refuse  bool
-	// deny answers every post with this status: a credential or route the
-	// receiver refuses.
+	// deny answers every post with this status and error code.
 	deny     int
+	denyCode string
 	unsigned int
 	tries    map[string][]string // origin id → each post's webhook-id
 	kept     []endpointChange
@@ -95,7 +101,7 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	id, err := webhook.Verify(r.Header, body, time.Now(), secret)
 	if err != nil || r.Method != http.MethodPost || r.URL.Path != "/inbox/notifications/openrails" {
 		e.unsigned++
-		http.Error(rw, "unauthenticated", http.StatusUnauthorized)
+		inboxError(rw, http.StatusUnauthorized, "invalid_signature")
 		return
 	}
 	var batch struct {
@@ -115,8 +121,8 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case e.deny != 0:
-		http.Error(rw, "refused", e.deny)
-	case failing:
+		inboxError(rw, e.deny, e.denyCode)
+	case failing || e.down:
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
 	case e.refuse:
 		rw.Header().Set("Content-Type", "application/json")
@@ -126,6 +132,13 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		e.kept = append(e.kept, batch.Mutations...)
 		rw.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// inboxError answers as User Intelligence's producer route does.
+func inboxError(rw http.ResponseWriter, status int, code string) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(status)
+	_, _ = rw.Write([]byte(`{"error":{"code":"` + code + `","message":"refused"}}`))
 }
 
 // issuerEndpoint is a signedEndpoint named in alpha's merchant document for
@@ -469,10 +482,10 @@ func TestNoticeDestinations(t *testing.T) {
 		told(2)
 	})
 
-	t.Run("OR-J39-S77/a-broken-endpoint-raises-an-incident-at-once-and-its-notices-wait-until-it-is-fixed", func(t *testing.T) {
+	t.Run("OR-J39-S77/a-misconfigured-endpoint-raises-its-incident-at-once-and-its-fix-delivers-its-notices", func(t *testing.T) {
 		var endpoint *signedEndpoint
 		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint))
-		endpoint.set(func(e *signedEndpoint) { e.deny = http.StatusUnauthorized })
+		endpoint.set(func(e *signedEndpoint) { e.deny, e.denyCode = http.StatusForbidden, "forbidden" })
 		alice := customerOf(a.alice)
 		lines := messageSale(t, a)
 		paidExternally(t, a, alice, lines, "broken-one")
@@ -482,22 +495,13 @@ func TestNoticeDestinations(t *testing.T) {
 		eventually(t, func() bool {
 			broken = incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
 			return len(broken) == 1
-		}, 20*time.Second, 20*time.Millisecond, "the refusal raises the destination's incident at once")
+		}, 20*time.Second, 20*time.Millisecond, "a refused credential raises the destination's incident at once")
 		require.True(t, broken[0].NeedsPerson)
 		require.Equal(t, "default", broken[0].ItemKey)
-		var parked []*rivertype.JobRow
-		eventually(t, func() bool {
-			parked = customerNoticeJobs(t, a.world, rivertype.JobStateScheduled)
-			return len(parked) == 2
-		}, 20*time.Second, 20*time.Millisecond, "both notices wait")
-		for _, job := range parked {
-			require.Greater(t, job.ScheduledAt.Sub(riverNow(fleet)), 24*time.Hour, "a waiting notice does not poll its broken destination")
-		}
-		tries := 0
-		for _, id := range endpoint.keys() {
-			tries += len(endpoint.attempts(id))
-		}
-		require.LessOrEqual(t, tries, 2, "once broken, a destination is not called again")
+		require.Contains(t, broken[0].Action, "the endpoint answered HTTP 403 forbidden", "the incident says what the endpoint answered")
+		probe, waiting := circuitJobs(t, a.world, 2)
+		require.Less(t, probe.ScheduledAt.Sub(riverNow(fleet)), time.Hour, "one notice tries it again, within the hour")
+		require.Greater(t, waiting[0].ScheduledAt.Sub(riverNow(fleet)), 23*time.Hour, "the other waits for it without polling")
 		require.Empty(t, endpoint.to(alice.String()))
 
 		// The receiver is fixed and the incident resolved: its notices go.
@@ -512,31 +516,284 @@ func TestNoticeDestinations(t *testing.T) {
 		}
 	})
 
-	t.Run("OR-J39-S78/a-test-psp-fact-is-published-not-live-and-never-emailed-direct", func(t *testing.T) {
+	t.Run("OR-J39-S78/a-test-psp-fact-stays-not-live-after-its-psp-goes-live-and-is-never-emailed-direct", func(t *testing.T) {
 		// An endpoint takes the notice of a fact on a test PSP, marked as
-		// Stripe marks a test event: its receiver decides.
+		// Stripe marks a test event, even when the PSP is live by the time
+		// its job runs: its receiver decides.
 		var endpoint *signedEndpoint
 		a, p, sub := purchasedMembershipWith(t, 7*24, notificationsEndpoint(t, &endpoint))
-		fleet := startFleet(t, a.world)
+		fleet, held := heldFleet(t, a.world)
 		key := failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
-		eventually(t, func() bool { return len(endpoint.changes(key)) == 1 }, 20*time.Second, 20*time.Millisecond, "the failure is published")
+		pspsGoLive(t, a.world)
+		held.send(t, fleet)
+		require.Len(t, endpoint.changes(key), 1, "the failure is published")
 		told := noticeContent(t, endpoint.changes(key)[0].Data)
-		require.False(t, told.Livemode, "its PSP moves no real money")
+		require.False(t, told.Livemode, "its PSP moved no real money when the fact was recorded")
 		require.Equal(t, "Your payment to Alpha didn't go through", told.Title)
+		for _, args := range messageArgs(t, a.world) {
+			require.False(t, args.Livemode, "the job carries the livemode of its fact's time")
+		}
 
-		// A customer told direct is sent nothing of it, then or once the PSP
-		// is live: the notice was not.
+		// A customer told direct is sent nothing of it, though its PSP went
+		// live before the job ran.
 		mail := &alertMailbox{}
 		b, q, other := purchasedMembershipWith(t, 7*24, func(w *world) { w.deps.Email = mail; alphaProfile(w) })
-		held, release := heldFleet(t, b.world)
-		failedRenewal(t, b, q, other, func() { runRegistered(t, held, "openrails.billing_pass", 2) })
-		release.send(t, held)
+		heldB, releaseB := heldFleet(t, b.world)
+		failedRenewal(t, b, q, other, func() { runRegistered(t, heldB, "openrails.billing_pass", 2) })
+		pspsGoLive(t, b.world)
+		releaseB.send(t, heldB)
 		require.Empty(t, mail.all(), "a notice not in livemode is never emailed direct")
-		liveMoney(t, b.world)
-		release.send(t, held)
-		require.Empty(t, mail.all())
 		for _, job := range customerNoticeJobs(t, b.world) {
 			require.Equal(t, rivertype.JobStateCompleted, job.State, "its jobs complete: %v", job.Errors)
 		}
 	})
+
+	t.Run("OR-J39-S79/one-notice-probes-a-failing-endpoint-and-its-success-wakes-the-rest", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint))
+		endpoint.set(func(e *signedEndpoint) { e.down = true })
+		alice := customerOf(a.alice)
+		lines := messageSale(t, a)
+		for i := range 3 {
+			paidExternally(t, a, alice, lines, fmt.Sprintf("circuit-%d", i))
+		}
+		fleet := startFleet(t, a.world)
+		probe, waiting := circuitJobs(t, a.world, 3)
+		require.Less(t, probe.ScheduledAt.Sub(riverNow(fleet)), time.Hour, "one notice tries the endpoint again, within the hour")
+		for _, job := range waiting {
+			require.Greater(t, job.ScheduledAt.Sub(riverNow(fleet)), 23*time.Hour, "the rest wait for it without polling")
+		}
+		calls := endpoint.calls()
+		holds(t, func() bool { return endpoint.calls() == calls }, time.Second, 50*time.Millisecond, "a waiting notice does not call the endpoint")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", ""), "an endpoint failing for less than a day raises nothing")
+
+		// The endpoint is back: the probe's next try delivers its notice and
+		// wakes the rest.
+		endpoint.set(func(e *signedEndpoint) { e.down = false })
+		_, err := fleet.JobRetry(t.Context(), probe.ID)
+		require.NoError(t, err)
+		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 3 }, 20*time.Second, 20*time.Millisecond,
+			"the probe's success wakes the notices that waited")
+		noticesDelivered(t, a.world)
+		require.Len(t, endpoint.to(alice.String()), 3, "each delivered once")
+		require.Zero(t, noticeCircuits(t, a.world), "the circuit closed")
+	})
+
+	t.Run("OR-J39-S80/dismissing-an-endpoints-incident-parks-no-notice", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint))
+		endpoint.set(func(e *signedEndpoint) { e.deny, e.denyCode = http.StatusForbidden, "forbidden" })
+		alice := customerOf(a.alice)
+		lines := messageSale(t, a)
+		paidExternally(t, a, alice, lines, "dismissed-one")
+		fleet := startFleet(t, a.world)
+		var broken []billing.Incident
+		eventually(t, func() bool {
+			broken = incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
+			return len(broken) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the refused credential raises the destination's incident")
+		probe, _ := circuitJobs(t, a.world, 1)
+
+		// Staff accept the incident while the receiver is fixed: the probe's
+		// next try delivers, and a later notice goes at once.
+		_, err := invoke[*billing.Incident](t.Context(), a.alphaRemote, "DismissIncident", broken[0].ID, billing.DismissIncidentParams{Reason: "the receiver is being fixed"})
+		require.NoError(t, err)
+		endpoint.set(func(e *signedEndpoint) { e.deny = 0 })
+		_, err = fleet.JobRetry(t.Context(), probe.ID)
+		require.NoError(t, err)
+		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 1 }, 20*time.Second, 20*time.Millisecond,
+			"a dismissed incident holds back no notice")
+		paidExternally(t, a, alice, lines, "dismissed-two")
+		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 2 }, 20*time.Second, 20*time.Millisecond,
+			"a notice after it goes at once")
+		noticesDelivered(t, a.world)
+	})
+
+	t.Run("OR-J39-S81/a-retryable-refusal-backs-off-and-raises-its-incident-only-after-a-day", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint))
+		// User Intelligence's answer to a skewed clock, which the sender retries.
+		endpoint.set(func(e *signedEndpoint) { e.deny, e.denyCode = http.StatusUnauthorized, "stale_timestamp" })
+		alice := customerOf(a.alice)
+		paidExternally(t, a, alice, messageSale(t, a), "stale-timestamp")
+		fleet := startFleet(t, a.world)
+		probe, _ := circuitJobs(t, a.world, 1)
+		require.Less(t, probe.ScheduledAt.Sub(riverNow(fleet)), time.Hour, "it is tried again within the hour, not parked")
+		holds(t, func() bool { return len(incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")) == 0 }, time.Second, 50*time.Millisecond,
+			"a retryable answer raises nothing at once")
+
+		// A day of failures raises it. The circuit judges its age on the
+		// database's clock, so its opening is moved back a day.
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "notice_circuits"}.Sanitize()+
+			" SET opened_at = opened_at - interval '25 hours' WHERE merchant_id = $1", a.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		_, err = fleet.JobRetry(t.Context(), probe.ID)
+		require.NoError(t, err)
+		var late []billing.Incident
+		eventually(t, func() bool {
+			late = incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", "")
+			return len(late) == 1
+		}, 20*time.Second, 20*time.Millisecond, "an endpoint failing for a day raises its incident")
+		require.Contains(t, late[0].Action, "has failed for a day")
+		require.Contains(t, late[0].Action, "the endpoint answered HTTP 401 stale_timestamp")
+
+		// It takes the notice again: delivered, and the incident's item clears.
+		endpoint.set(func(e *signedEndpoint) { e.deny = 0 })
+		probe, _ = circuitJobs(t, a.world, 1)
+		_, err = fleet.JobRetry(t.Context(), probe.ID)
+		require.NoError(t, err)
+		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 1 }, 20*time.Second, 20*time.Millisecond, "delivered")
+		eventually(t, func() bool {
+			return len(incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", billing.IncidentResolved)) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the incident resolves with its delivery")
+	})
+
+	t.Run("OR-J39-S82/a-directory-outage-holds-a-direct-message-until-the-directory-answers", func(t *testing.T) {
+		directory := &switchedDirectory{}
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) {
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
+			w.deps.Email = mail
+		})
+		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "directory-outage")
+		directory.down.Store(true)
+		fleet := startFleet(t, a.world)
+		// It is tried past the attempts a failed send has, and never given up.
+		for range notice.Attempts + 2 {
+			var job *rivertype.JobRow
+			eventually(t, func() bool {
+				jobs := customerNoticeJobs(t, a.world)
+				require.Len(t, jobs, 1)
+				job = jobs[0]
+				return job.State == rivertype.JobStateScheduled || job.State == rivertype.JobStateRetryable || job.State == rivertype.JobStateDiscarded
+			}, 20*time.Second, 20*time.Millisecond, "the notice waits")
+			require.Equal(t, rivertype.JobStateScheduled, job.State, "held, not retried against its attempts: %v", job.Errors)
+			_, err := fleet.JobRetry(t.Context(), job.ID)
+			require.NoError(t, err)
+		}
+		require.Empty(t, mail.all())
+
+		directory.down.Store(false)
+		retryNotices(t, fleet, a.world)
+		eventually(t, func() bool { return len(mail.to(a.alice.Email)) == 1 }, 20*time.Second, 20*time.Millisecond,
+			"once the directory answers, the message is sent")
+		noticesDelivered(t, a.world)
+		require.Len(t, mail.all(), 1, "once")
+	})
+
+	t.Run("OR-J39-S83/an-endpoints-new-configuration-wakes-its-waiting-notices-on-a-replica-that-held-nothing-before", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint))
+		// The receiver rotated its signing secret; the merchant's document
+		// still names the old one.
+		rotated := webhook.NewSecret()
+		endpoint.set(func(e *signedEndpoint) { e.secret = rotated })
+		alice := customerOf(a.alice)
+		lines := messageSale(t, a)
+		paidExternally(t, a, alice, lines, "rotated-one")
+		paidExternally(t, a, alice, lines, "rotated-two")
+		fleet := startFleet(t, a.world)
+		circuitJobs(t, a.world, 2)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		require.NoError(t, fleet.Stop(ctx))
+
+		// Another process starts on the merchant's new document, the secret
+		// rotated, having served none before; its load wakes the notices.
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+			m := cfgMerchant(*cfg, "alpha")
+			n := *m.Notifications
+			n.Secrets.SigningSecret = rotated
+			m.Notifications = &n
+			setCfgMerchant(cfg, "alpha", m)
+		})
+		second := set.replicas[1]
+		second.river = engineRiver(t, second.engine, billingWorkers(2))
+		second.river.PeriodicJobs().Clear()
+		require.NoError(t, second.engine.Start(t.Context()))
+		mid := a.alpha.MerchantID()
+		_, err := engine.Graph(second.engine).Runtime.MerchantConfig.Reload(merchant.WithID(t.Context(), mid), mid)
+		require.NoError(t, err)
+		eventually(t, func() bool { return len(endpoint.to(alice.String())) == 2 }, 20*time.Second, 20*time.Millisecond,
+			"both notices are tried at the new configuration")
+		noticesDelivered(t, a.world)
+		require.Zero(t, noticeCircuits(t, a.world))
+	})
+
+	t.Run("OR-J39-S84/a-published-notice-names-its-customer-by-id-and-reads-no-contact", func(t *testing.T) {
+		directory := &switchedDirectory{}
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) {
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
+		})
+		alice := customerOf(a.alice)
+		paidExternally(t, a, alice, messageSale(t, a), "no-contact")
+		// Any contact lookup now fails: a publication makes none.
+		directory.down.Store(true)
+		startFleet(t, a.world)
+		noticesDelivered(t, a.world)
+		published := endpoint.to(alice.String())
+		require.Len(t, published, 1)
+		require.Equal(t, alice.String(), published[0].Recipient.ID, "addressed by the customer's id")
+		told := noticeContent(t, published[0].Data)
+		require.Equal(t, "Your receipt from Alpha", told.Title)
+		require.False(t, strings.HasPrefix(told.Body, "Hi "), "the receiver greets the customer from its own contacts: %q", told.Body)
+		require.Empty(t, noticeField(t, published[0].Data, "customer_name"))
+		require.NotContains(t, string(published[0].Data), a.alice.Email)
+	})
+}
+
+// circuitJobs waits until n of alpha's notice jobs wait, scheduled, one of
+// them the probe its default endpoint's circuit names, and returns the
+// probe and the rest.
+func circuitJobs(t *testing.T, w *world, n int) (*rivertype.JobRow, []*rivertype.JobRow) {
+	t.Helper()
+	var probe *rivertype.JobRow
+	var rest []*rivertype.JobRow
+	eventually(t, func() bool {
+		probe, rest = nil, nil
+		var event *string
+		err := w.pool.QueryRow(t.Context(), "SELECT probe_event_id FROM "+pgx.Identifier{w.schema, "notice_circuits"}.Sanitize()+
+			" WHERE merchant_id = $1 AND endpoint = 'default'", w.alpha.MerchantID().UUID()).Scan(&event)
+		if err != nil || event == nil {
+			return false
+		}
+		jobs := customerNoticeJobs(t, w, rivertype.JobStateScheduled)
+		if len(jobs) != n {
+			return false
+		}
+		for _, job := range jobs {
+			var args notice.Args
+			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+			if args.EventID == *event {
+				probe = job
+			} else {
+				rest = append(rest, job)
+			}
+		}
+		return probe != nil
+	}, 20*time.Second, 20*time.Millisecond, "one notice probes the endpoint and the rest wait")
+	return probe, rest
+}
+
+// noticeCircuits counts alpha's open notice circuits.
+func noticeCircuits(t *testing.T, w *world) int {
+	t.Helper()
+	var n int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "notice_circuits"}.Sanitize()+
+		" WHERE merchant_id = $1", w.alpha.MerchantID().UUID()).Scan(&n))
+	return n
+}
+
+// calls counts the posts the endpoint was sent.
+func (e *signedEndpoint) calls() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := e.unsigned
+	for _, tries := range e.tries {
+		n += len(tries)
+	}
+	return n
 }

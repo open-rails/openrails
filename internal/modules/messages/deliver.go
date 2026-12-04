@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -36,41 +35,58 @@ const (
 	skipReadOnly        = "readonly"
 )
 
-// ErrHeld is a notice that waits and is tried again, never given up: its
-// merchant's writes are readonly, or its destination did not take it.
+// ErrHeld is a notice that waits and is tried again with backoff, never
+// given up: its merchant's writes are readonly, or it probes a destination
+// that failed.
 var ErrHeld = notificationinbox.ErrHeld
 
-// ErrWaits is a notice whose destination takes none until a person fixes it
-// (notices.endpoint): it waits without trying, woken when the destination's
-// configuration changes or the incident closes.
+// ErrWaits is a notice that waits without trying until its destination's
+// probe succeeds (notificationinbox.EndpointError), or the destination's
+// configuration changes or its notices.endpoint incident closes.
 var ErrWaits = errors.New("customer notice waits for its destination")
 
-// Late is how long after its job was queued a notice its destination still
-// does not take raises notices.endpoint.
-const Late = 24 * time.Hour
+// ErrSendFailed is a direct send the sender failed: the one failure River's
+// backoff retries, notice.Attempts in all.
+var ErrSendFailed = errors.New("customer message send failed")
 
-// Deliver tells the customer the job's fact, queued at queued: it decides
-// what every destination is told, builds the notice and hands it to the
-// merchant's one publisher (Channels.Publisher), which takes it to the
-// destination the customer's issuer picks: a document endpoint, the embedded
-// host's publisher, or direct (Direct). Nothing is told of a fact erased or
-// pruned, a customer erased, an event type the merchant does not tell
-// (Published), a one-time fact recorded or told while the merchant's writes
-// are readonly, or a one-time fact MaxWait old (a backlog's). A notice of a
-// fact on a PSP that moves no real money carries livemode false: the
-// destination decides, and direct sends none. A withdrawal is always handed
-// on.
+// Deliver tells the customer the job's fact: it decides what every
+// destination is told, builds the notice and hands it to the merchant's one
+// publisher (Channels.Publisher), which takes it to the destination the
+// customer's issuer picks: a document endpoint, the embedded host's
+// publisher, or direct (Direct). Nothing is told of a fact erased or pruned,
+// a customer erased, an event type the merchant does not tell (Published), a
+// one-time fact recorded or told while the merchant's writes are readonly,
+// or a one-time fact MaxWait old (a backlog's, logged). A notice carries the
+// livemode its fact was recorded with (notice.Args): the destination
+// decides, and direct sends none not in livemode. A withdrawal is always
+// handed on. A publication names its recipient and looks up no contact: its
+// receiver holds the customer's.
 //
 // The publisher's failure is classified here: a refusal (notify.ErrInvalid,
-// notify.ErrConflict) cancels the job with notices.refused; a broken
-// destination (notificationinbox.EndpointError) raises notices.endpoint and
-// the notice waits for its fix (ErrWaits); a destination's other failure,
-// or a hold for readonly writes, waits and is tried again (ErrHeld), never
-// given up, raising notices.endpoint once the notice is Late; a direct
-// send's failure is retried with River's backoff.
-func (s *Service) Deliver(ctx context.Context, args notice.Args, queued time.Time) error {
+// notify.ErrConflict) cancels the job with notices.refused; an endpoint that
+// fails (notificationinbox.EndpointError) raises notices.endpoint at once
+// when misconfigured, else once it has failed for a day, and its notice
+// probes it (ErrHeld) or waits for its probe (ErrWaits); a direct send's
+// failure is ErrSendFailed. Anything else (the configuration, the database,
+// the directory) is returned as is, and the job holds it with backoff.
+//
+// A notice that ends without its endpoint's answer frees the endpoint's
+// probe it held (notificationinbox.ReleaseProbe).
+func (s *Service) Deliver(ctx context.Context, args notice.Args) error {
+	ctx = merchant.WithID(ctx, billing.MerchantID(args.MerchantID))
+	err := s.deliver(ctx, args)
+	var cancel *rivertype.JobCancelError
+	if err != nil && !errors.As(err, &cancel) {
+		return err
+	}
+	if released := notificationinbox.ReleaseProbe(ctx, s.DB, args.EventID); released != nil {
+		return errors.Join(err, released)
+	}
+	return err
+}
+
+func (s *Service) deliver(ctx context.Context, args notice.Args) error {
 	mid := billing.MerchantID(args.MerchantID)
-	ctx = merchant.WithID(ctx, mid)
 	q := s.DB.Gen(ctx)
 	fact, err := q.GetNoticeFact(ctx, gen.GetNoticeFactParams{MerchantID: args.MerchantID, ID: args.EventID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -92,7 +108,12 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args, queued time.Tim
 		change = notice.OneTime(fact.EventType, args.EventID)
 	}
 	oneTime := notice.OneTimeFact(fact.EventType, changesNotice)
-	if oneTime && (args.ReadOnly || s.Clock.Now().Sub(fact.RecordedAt) >= MaxWait) {
+	if oneTime && args.ReadOnly {
+		return nil
+	}
+	if age := s.Clock.Now().Sub(fact.RecordedAt); oneTime && age >= MaxWait {
+		s.Log.WarnContext(ctx, "customer notices: too old to tell; dropped", "merchant_id", mid, "event_id", args.EventID,
+			"event_type", fact.EventType, "age", age.Round(time.Minute).String())
 		return nil
 	}
 	row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: args.MerchantID, ID: customer})
@@ -110,7 +131,7 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args, queued time.Tim
 	publisher := s.Destinations.Publisher(s.DB, mid, s.Direct())
 	if change.Withdrawn {
 		err = publisher.Withdraw(notice.WithDelivery(ctx, delivery), []notify.Withdrawal{{RecipientID: customer.String(), ID: id, Sequence: sequence}})
-		return s.failed(ctx, args, change, customer, queued, err)
+		return s.failed(ctx, args, change, customer, err)
 	}
 	settings, err := s.Profiles.Messages(ctx)
 	if err != nil {
@@ -118,13 +139,6 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args, queued time.Tim
 	}
 	if !Published(settings, change.Kind, data, changesNotice) {
 		return nil
-	}
-	test, err := q.CustomerMessageOnTestPSP(ctx, gen.CustomerMessageOnTestPSPParams{
-		MerchantID: args.MerchantID, PaymentID: optional(data.PaymentID.UUID()),
-		InvoiceID: optional(data.InvoiceID.UUID()), SubscriptionID: optional(data.SubscriptionID.UUID()), PspID: optional(data.PSPID.UUID()),
-	})
-	if err != nil {
-		return err
 	}
 	posture, err := (controls.View{DB: s.DB}).Read(ctx, args.MerchantID)
 	if err != nil {
@@ -134,17 +148,17 @@ func (s *Service) Deliver(ctx context.Context, args notice.Args, queued time.Tim
 		return nil
 	}
 	delivery.Send = !notice.IsNoticeFact(fact.EventType) && !args.ReadOnly && Enabled(settings, fact.EventType, data)
-	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, !test, &delivery)
+	publication, ok, err := s.publication(ctx, change.Kind, data, fact, customer, args.Livemode, &delivery)
 	if err != nil || !ok {
 		return err
 	}
 	publication.ID, publication.Sequence = id, sequence
 	err = publisher.Publish(notice.WithDelivery(ctx, delivery), []notify.Publication{publication})
-	return s.failed(ctx, args, change, customer, queued, err)
+	return s.failed(ctx, args, change, customer, err)
 }
 
 // failed classifies the publisher's answer to one change (Deliver).
-func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Change, customer uuid.UUID, queued time.Time, err error) error {
+func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Change, customer uuid.UUID, err error) error {
 	var endpoint *notificationinbox.EndpointError
 	var snooze *rivertype.JobSnoozeError
 	switch {
@@ -157,34 +171,28 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 			return raised
 		}
 		return river.JobCancel(err)
-	case errors.Is(err, ErrHeld):
-		return err
 	case !errors.As(err, &endpoint):
 		return err
-	case endpoint.Broken:
-		if !endpoint.Waiting {
-			s.Log.WarnContext(ctx, "customer notices: the destination is broken; its notices wait", "event_id", args.EventID, "endpoint", endpoint.Endpoint, "error", err)
-			if raised := incidents.RecordNoticeEndpoint(ctx, s.DB, s.Clock.Now(), incidents.NoticeEndpoint{
-				Endpoint: endpoint.Endpoint, Digest: endpoint.Digest, Broken: true, Err: endpoint.Err}); raised != nil {
-				return raised
-			}
-		}
+	case endpoint.Waiting:
 		return fmt.Errorf("%w: %w", ErrWaits, err)
 	}
-	s.Log.WarnContext(ctx, "customer notices: the destination did not take a notice; it is tried again", "event_id", args.EventID,
-		"event_type", change.Kind, "endpoint", endpoint.Endpoint, "error", err)
-	if !queued.IsZero() && time.Now().Sub(queued) >= Late { //openrails:clock River queues on its own wall clock
+	s.Log.WarnContext(ctx, "customer notices: the destination did not take a notice", "event_id", args.EventID, "event_type", change.Kind,
+		"endpoint", endpoint.Endpoint, "probe", endpoint.Probe, "misconfigured", endpoint.Misconfigured, "error", err)
+	if endpoint.Misconfigured || endpoint.Late {
 		if raised := incidents.RecordNoticeEndpoint(ctx, s.DB, s.Clock.Now(), incidents.NoticeEndpoint{
-			Endpoint: endpoint.Endpoint, Digest: endpoint.Digest, Err: endpoint.Err}); raised != nil {
+			Endpoint: endpoint.Endpoint, Digest: endpoint.Digest, Detail: endpoint.Detail, Misconfigured: endpoint.Misconfigured}); raised != nil {
 			return raised
 		}
+	}
+	if !endpoint.Probe {
+		return fmt.Errorf("%w: %w", ErrWaits, err)
 	}
 	return fmt.Errorf("%w: %w", ErrHeld, err)
 }
 
 // publication is the fact's notice of kind to customer, its id and sequence
-// unset; false when its merchant is gone. It notes in d the customer's
-// contact and the message's sender, for a direct send.
+// unset; false when its merchant is gone. It names the customer by id only
+// and notes in d the message's sender, for a direct send.
 func (s *Service) publication(ctx context.Context, kind string, data billing.NotificationData, fact gen.GetNoticeFactRow, customer uuid.UUID, livemode bool, d *notice.Delivery) (notify.Publication, bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -197,17 +205,8 @@ func (s *Service) publication(ctx context.Context, kind string, data billing.Not
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
-	var contact identity.Contact
-	if s.Contacts != nil {
-		found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
-		if err != nil {
-			return notify.Publication{}, false, err
-		}
-		contact = found[customer]
-		d.Contact = &notice.Contact{Name: contact.Name, Email: contact.Email}
-	}
 	data.NoticeKind = ""
-	m, err := s.compose(ctx, mid.UUID(), kind, data, fact.OccurredAt, customer, contact)
+	m, err := s.compose(ctx, mid.UUID(), kind, data, fact.OccurredAt, customer)
 	if err != nil {
 		return notify.Publication{}, false, err
 	}
@@ -299,8 +298,8 @@ func (s *Service) Fate(ctx context.Context, merchantID, customerID uuid.UUID, ev
 	return s.recipient(ctx, merchantID, customerID, data)
 }
 
-// compose is the fact's message to contact, from the merchant's profile.
-func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data billing.NotificationData, at time.Time, customer uuid.UUID, contact identity.Contact) (message.Message, error) {
+// compose is the fact's message to customer, from the merchant's profile.
+func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType string, data billing.NotificationData, at time.Time, customer uuid.UUID) (message.Message, error) {
 	cfg, _, err := s.Profiles.Get(ctx)
 	if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
 		return message.Message{}, err
@@ -318,12 +317,8 @@ func (s *Service) compose(ctx context.Context, merchantID uuid.UUID, eventType s
 	if err != nil {
 		return message.Message{}, err
 	}
-	name := contact.Name
-	if name == "" {
-		name = contact.Username
-	}
 	return compose(fact{
-		EventType: eventType, Data: data, OccurredAt: at, CustomerID: customer, Customer: name, Email: contact.Email,
+		EventType: eventType, Data: data, OccurredAt: at, CustomerID: customer,
 		ProductName: product, Profile: cfg.Profile, Units: units, CardLast4: card,
 	}), nil
 }

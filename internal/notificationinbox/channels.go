@@ -62,16 +62,15 @@ const DefaultProducer = "openrails"
 // HostEndpoint names the host's channel among a merchant's destinations.
 const HostEndpoint = "host"
 
-// ErrBroken is an endpoint that takes no notice until a person fixes it: its
-// configuration is invalid, it answers OpenRails' credential or route with
-// an HTTP 4xx (but a refusal of the notice itself, 408 or 429) or a
-// misconfigured receiver's 500, or it resolves to an address an endpoint may
-// not reach.
-var ErrBroken = errors.New("notice endpoint broken")
+// ErrMisconfigured is an endpoint a person must fix: its entry is invalid, it
+// resolves to an address an endpoint may not reach, or it answers 403 or 401
+// invalid_signature. Its notices wait like any failing endpoint's; only its
+// incident is raised at once.
+var ErrMisconfigured = errors.New("notice endpoint misconfigured")
 
 // Channel is the destination of merchant's customers of issuer ("" for the
-// host's own users); nil when it has none. A document endpoint that cannot
-// be used is ErrBroken.
+// host's own users); nil when it has none. A document endpoint whose entry
+// is invalid is ErrMisconfigured, with its channel.
 func (c *Channels) Channel(ctx context.Context, merchant billing.MerchantID, issuer string) (*config.NotificationChannel, error) {
 	n, err := c.destination(ctx, merchant)
 	if err != nil {
@@ -123,6 +122,31 @@ func endpointOf(n *billing.NotificationsConfig, issuer string) (endpointEntry, b
 	return endpointEntry{name: "default", url: n.URL, producer: n.Producer, secret: n.Secrets.SigningSecret}, true
 }
 
+// digests are n's endpoints' configurations by name.
+func digests(n *billing.NotificationsConfig) map[string]string {
+	out := map[string]string{}
+	if n == nil {
+		return out
+	}
+	if e, ok := endpointOf(n, ""); ok {
+		out[e.name] = e.digest()
+	}
+	for _, i := range n.Issuers {
+		if e, ok := endpointOf(n, i.Issuer); ok && i.Issuer != "" {
+			out[e.name] = e.digest()
+		}
+	}
+	return out
+}
+
+// entryError is an endpoint entry that cannot be used: its own words name
+// what to fix.
+type entryError struct{ err error }
+
+func (e *entryError) Error() string { return "invalid notice endpoint: " + e.err.Error() }
+
+func (e *entryError) Unwrap() []error { return []error{ErrMisconfigured, e.err} }
+
 func (e endpointEntry) digest() string {
 	sum := sha256.Sum256([]byte(e.url + "\x00" + e.producer + "\x00" + e.secret))
 	return hex.EncodeToString(sum[:8])
@@ -141,7 +165,7 @@ func (c *Channels) endpoint(merchant billing.MerchantID, e endpointEntry, operat
 	if !ok || r.digest != ch.Digest {
 		if err := config.ValidateNotifications(&billing.NotificationsConfig{URL: e.url, Producer: e.producer,
 			Secrets: billing.NotificationsSecrets{SigningSecret: e.secret}}); err != nil {
-			return ch, fmt.Errorf("%w: %w", ErrBroken, err)
+			return ch, &entryError{err}
 		}
 		producer := e.producer
 		if producer == "" {
@@ -149,7 +173,7 @@ func (c *Channels) endpoint(merchant billing.MerchantID, e endpointEntry, operat
 		}
 		p, err := webhook.NewPublisher(webhook.Config{BaseURL: e.url, Producer: producer, Secret: e.secret, HTTPClient: c.client})
 		if err != nil {
-			return ch, fmt.Errorf("%w: %w", ErrBroken, err)
+			return ch, &entryError{err}
 		}
 		r = remote{digest: ch.Digest, publisher: classified{p}}
 		c.remote[key] = r

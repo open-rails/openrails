@@ -121,14 +121,23 @@ UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NUL
     usage_due_at = NULL, updated_at = now()
 WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
 
--- name: CountMerchantRowsCustomerContacts :one
-SELECT count(*) FROM billing.customers
-WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL);
+-- name: CountMerchantRowsNotifierContacts :one
+SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1;
 
--- name: PurgeMerchantRowsCustomerContacts :exec
-UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_directory_updated_at = NULL, contact_updated_at = NULL, invoice_billing_contacts = NULL
-WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL);
+-- name: PurgeMerchantRowsNotifierContacts :exec
+DELETE FROM billing.notifier_contacts WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsNoticeCircuits :one
+SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsNoticeCircuits :exec
+DELETE FROM billing.notice_circuits WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsCustomerBillingContacts :one
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL;
+
+-- name: PurgeMerchantRowsCustomerBillingContacts :exec
+UPDATE billing.customers SET invoice_billing_contacts = NULL WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL;
 
 -- name: CountMerchantRowsInvoiceBillingContacts :one
 SELECT count(*) FROM billing.invoices

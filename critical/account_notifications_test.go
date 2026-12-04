@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/user-intelligence/inbox"
 	uinotify "github.com/open-rails/user-intelligence/notify"
@@ -43,22 +41,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// accountInbox is the host's inbox in process, User Intelligence's store.
 func accountInbox(t *testing.T, destination **notifypg.Store) func(*world) {
-	t.Helper()
-	return heldInbox(t, destination, nil)
-}
-
-// heldInbox is accountInbox whose deliveries fail while held refuses them: a
-// notice job then retries, so a scenario decides the order its changes
-// arrive in.
-func heldInbox(t *testing.T, destination **notifypg.Store, held func(change) bool) func(*world) {
 	t.Helper()
 	return func(w *world) {
 		schema := inboxSchema(t, w)
 		var err error
 		*destination, err = notifypg.New(w.pool, notifypg.Config{Schema: schema, Scope: "accounts"})
 		require.NoError(t, err)
-		w.deps.Notifications = inboxChannels{store: *destination, held: held}
+		w.deps.Notifications = inboxChannels{store: *destination}
 	}
 }
 
@@ -80,7 +71,6 @@ func inboxSchema(t *testing.T, w *world) string {
 // Host/client authorization is the host's to test.
 type inboxChannels struct {
 	store     *notifypg.Store
-	held      func(change) bool
 	operators []string
 }
 
@@ -88,9 +78,6 @@ func (c inboxChannels) Channel(merchant billing.MerchantID) *openrails.Notificat
 	p, err := c.store.Publisher(uinotify.Producer{Origin: uinotify.OriginScope{System: "openrails", Scope: merchant.String()}, Visibility: uinotify.VisibilityTenant})
 	if err != nil {
 		return nil
-	}
-	if c.held != nil {
-		p = heldPublisher{Publisher: p, held: c.held}
 	}
 	return &openrails.NotificationChannel{Merchant: merchant, Publisher: p, Issuers: []string{authtest.Issuer}, Operators: c.operators}
 }
@@ -137,44 +124,11 @@ func incidentNoticesDelivered(t *testing.T, w *world) {
 	}, 30*time.Second, 20*time.Millisecond, "every incident notice job completes")
 }
 
-// change is one delivery to a notice as a test sees it.
-type change struct {
-	ID        string
-	Sequence  int64
-	Withdrawn bool
-	Data      json.RawMessage
-}
-
-type heldPublisher struct {
-	notify.Publisher
-	held func(change) bool
-}
-
-func (p heldPublisher) Publish(ctx context.Context, batch []notify.Publication, tx ...pgx.Tx) error {
-	for _, n := range batch {
-		if p.held(change{ID: n.ID, Sequence: n.Sequence, Data: n.Data}) {
-			return errors.New("test: the inbox holds this change")
-		}
-	}
-	return p.Publisher.Publish(ctx, batch, tx...)
-}
-
-func (p heldPublisher) Withdraw(ctx context.Context, batch []notify.Withdrawal, tx ...pgx.Tx) error {
-	for _, n := range batch {
-		if p.held(change{ID: n.ID, Sequence: n.Sequence, Withdrawn: true}) {
-			return errors.New("test: the inbox holds this change")
-		}
-	}
-	return p.Publisher.Withdraw(ctx, batch, tx...)
-}
-
 // remoteInbox is a User Intelligence inbox in another process: its producer
 // route, signed per Standard Webhooks, named as alpha's notice endpoint in its
-// merchant document. Publications of ongoing notices fail while refuse is
-// set; one-time notices and withdrawals pass.
+// merchant document.
 type remoteInbox struct {
-	store  *notifypg.Store
-	refuse atomic.Bool
+	store *notifypg.Store
 }
 
 func httpInbox(t *testing.T, box **remoteInbox) func(*world) {
@@ -190,19 +144,7 @@ func httpInbox(t *testing.T, box **remoteInbox) func(*world) {
 		b.store, err = notifypg.New(w.pool, notifypg.Config{Schema: schema, Scope: "accounts"})
 		require.NoError(t, err)
 		routes := in.Handler(func(*http.Request) (inbox.Viewer, error) { return inbox.Viewer{}, inbox.ErrUnauthenticated })
-		server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				http.Error(rw, err.Error(), http.StatusBadRequest)
-				return
-			}
-			if b.refuse.Load() && !strings.Contains(string(body), `"withdrawn":true`) && !strings.Contains(string(body), ":event:") {
-				http.Error(rw, "unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			routes.ServeHTTP(rw, r)
-		}))
+		server := httptest.NewServer(routes)
 		t.Cleanup(server.Close)
 		m := cfgMerchant(w.cfg, "alpha")
 		m.Notifications = &billing.NotificationsConfig{URL: server.URL, Producer: "billing", Secrets: billing.NotificationsSecrets{SigningSecret: secret}}
@@ -873,52 +815,40 @@ func TestNoticesFollowState(t *testing.T) {
 		var box *remoteInbox
 		a, p, sub := purchasedMembershipWith(t, 7*24, httpInbox(t, &box))
 		key := noticeOf(a.alpha, "subscription:"+sub.ID.UUID().String()+":payment_method_failed")
-		// The inbox is down for publications: the failure's notice job retries.
-		box.refuse.Store(true)
+		// The failure's delivery comes late: its job waits.
+		gate := &noticeGate{}
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
 		a.clock.advanceTo(due)
-		fleet := startFleet(t, a.world)
+		fleet := gatedFleet(t, a.world, gate)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, a, sub.ID, "past_due")
-		var held []int64
-		eventually(t, func() bool {
-			held = held[:0]
-			for _, job := range customerNoticeJobs(t, a.world, rivertype.JobStateScheduled) {
-				held = append(held, job.ID)
-			}
-			return len(held) > 0
-		}, 20*time.Second, 20*time.Millisecond, "the failure's delivery fails and waits, snoozed, to be tried again")
+		failed := loggedFacts(t, a.world, "payment_method_failed")
+		require.Len(t, failed, 1)
 
 		// The renewal is paid: the resolution reaches the inbox first.
 		p.core.SetDecline("4242", "")
 		a.clock.Advance(24 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
+		var resolutions []string
 		eventually(t, func() bool {
-			for _, job := range customerNoticeJobs(t, a.world) {
-				if !slices.Contains(held, job.ID) && job.State != rivertype.JobStateCompleted {
-					return false
-				}
+			resolutions = resolutions[:0]
+			for _, f := range loggedFacts(t, a.world, "notice_resolved") {
+				resolutions = append(resolutions, f.ID)
 			}
-			return true
-		}, 20*time.Second, 20*time.Millisecond, "the resolution is delivered")
+			return len(resolutions) > 0
+		}, 20*time.Second, 20*time.Millisecond, "the recovery resolves the notice")
+		gate.allow(resolutions...)
+		eventually(t, func() bool {
+			retryNotices(t, fleet, a.world)
+			return noticeJobsCompleted(t, a.world, resolutions...)
+		}, 20*time.Second, 100*time.Millisecond, "the resolution is delivered")
 
 		// Then the older failure's delivery succeeds, late.
-		box.refuse.Store(false)
-		for _, id := range held {
-			_, err := fleet.JobRetry(t.Context(), id)
-			require.NoError(t, err)
-		}
-		noticesDelivered(t, a.world)
-		for _, job := range customerNoticeJobs(t, a.world) {
-			if slices.Contains(held, job.ID) {
-				require.Equal(t, rivertype.JobStateCompleted, job.State, "the late failure was delivered, not given up: %v", job.Errors)
-			}
-		}
+		gate.allow(failed[0].ID)
+		noticesRedelivered(t, fleet, a.world)
 		require.Empty(t, accountNotices(t, box.store, a.alice.ID), "an older failure cannot revive a resolved notice")
-		failed := loggedFacts(t, a.world, "payment_method_failed")
-		require.Len(t, failed, 1)
 		var withdrawn bool
 		var sequence int64
 		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT withdrawn, producer_revision FROM "+pgx.Identifier{a.schema + "_inbox", "notifications"}.Sanitize()+
@@ -930,11 +860,11 @@ func TestNoticesFollowState(t *testing.T) {
 	t.Run("OR-J39-S56/a-failure-two-retries-and-a-recovery-delivered-out-of-order-end-withdrawn", func(t *testing.T) {
 		var inbox *notifypg.Store
 		gate := &noticeGate{}
-		a, p, sub := purchasedMembershipWith(t, 30*24, heldInbox(t, &inbox, gate.held))
+		a, p, sub := purchasedMembershipWith(t, 30*24, accountInbox(t, &inbox))
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
 		a.clock.advanceTo(due)
-		fleet := startFleet(t, a.world)
+		fleet := gatedFleet(t, a.world, gate)
 		var waiting *billing.Subscription
 		for failures := 1; failures <= 3; failures++ {
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
@@ -964,13 +894,13 @@ func TestNoticesFollowState(t *testing.T) {
 		require.Equal(t, *waiting.Dunning.RetriesLeft, *last.Data.RetriesLeft)
 
 		// The last update arrives first, then the older changes.
-		gate.allow(last.Sequence)
-		retryNotices(t, fleet, a.world)
+		gate.allow(last.ID)
 		eventually(t, func() bool {
+			retryNotices(t, fleet, a.world)
 			items := accountNotices(t, inbox, a.alice.ID)
 			return len(items) == 1 && retriesLeftOf(t, items[0]) == *last.Data.RetriesLeft && items[0].ReadAt == nil
 		}, 20*time.Second, 20*time.Millisecond, "the last update shows")
-		gate.allow(updates[0].Sequence, failed[0].Sequence)
+		gate.allow(updates[0].ID, failed[0].ID)
 		noticesRedelivered(t, fleet, a.world)
 		items := accountNotices(t, inbox, a.alice.ID)
 		require.Len(t, items, 1)
@@ -1285,28 +1215,55 @@ func authenticationNoticeClosed(t *testing.T, lost bool) {
 		"the challenge the invoice awaited is withdrawn when the retried invoice closes")
 }
 
-// noticeGate holds each ongoing notice's change until a scenario allows its
-// sequence; one-time notices pass.
+// noticeGate holds the job of each ongoing notice's change until a scenario
+// allows its fact; one-time notices pass. A held job snoozes without running,
+// so its change reaches the destination as late as the scenario says.
 type noticeGate struct {
+	river.MiddlewareDefaults
+	w       *world
 	mu      sync.Mutex
 	all     bool
-	allowed map[int64]bool
+	allowed map[string]bool
 }
 
-func (g *noticeGate) held(c change) bool {
+func (g *noticeGate) Work(ctx context.Context, job *rivertype.JobRow, doInner func(context.Context) error) error {
+	if job.Kind == notice.JobKind && g.holds(ctx, job) {
+		return river.JobSnooze(time.Hour)
+	}
+	return doInner(ctx)
+}
+
+func (g *noticeGate) holds(ctx context.Context, job *rivertype.JobRow) bool {
+	var args notice.Args
+	if err := json.Unmarshal(job.EncodedArgs, &args); err != nil {
+		return false
+	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	return !oneTime(c.ID) && !g.all && !g.allowed[c.Sequence]
+	open := g.all || g.allowed[args.EventID]
+	g.mu.Unlock()
+	if open {
+		return false
+	}
+	var eventType string
+	var raw []byte
+	if err := g.w.pool.QueryRow(ctx, "SELECT event_type, data FROM "+pgx.Identifier{g.w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.EventID).Scan(&eventType, &raw); err != nil {
+		return false
+	}
+	var data billing.NotificationData
+	_ = json.Unmarshal(raw, &data)
+	_, ongoing := notice.Of(eventType, data, args.EventID)
+	return ongoing || notice.IsNoticeFact(eventType)
 }
 
-func (g *noticeGate) allow(sequences ...int64) {
+func (g *noticeGate) allow(facts ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.allowed == nil {
-		g.allowed = map[int64]bool{}
+		g.allowed = map[string]bool{}
 	}
-	for _, s := range sequences {
-		g.allowed[s] = true
+	for _, f := range facts {
+		g.allowed[f] = true
 	}
 }
 
@@ -1316,6 +1273,15 @@ func (g *noticeGate) open() {
 	g.all = true
 }
 
+// gatedFleet starts w's engine with gate before its notice jobs.
+func gatedFleet(t *testing.T, w *world, gate *noticeGate) *river.Client[pgx.Tx] {
+	t.Helper()
+	gate.w = w
+	fleet := engineRiver(t, w.engine, billingWorkers(2), func(c *river.Config) { c.Middleware = []rivertype.Middleware{gate} })
+	require.NoError(t, w.engine.Start(t.Context()))
+	return fleet
+}
+
 // retryNotices makes every waiting notice job run now.
 func retryNotices(t *testing.T, fleet *river.Client[pgx.Tx], w *world) {
 	t.Helper()
@@ -1323,6 +1289,20 @@ func retryNotices(t *testing.T, fleet *river.Client[pgx.Tx], w *world) {
 		_, err := fleet.JobRetry(t.Context(), job.ID)
 		require.NoError(t, err)
 	}
+}
+
+// noticeJobsCompleted reports whether the notice jobs of facts have all
+// completed.
+func noticeJobsCompleted(t *testing.T, w *world, facts ...string) bool {
+	t.Helper()
+	for _, job := range customerNoticeJobs(t, w) {
+		var args notice.Args
+		require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
+		if slices.Contains(facts, args.EventID) && job.State != rivertype.JobStateCompleted {
+			return false
+		}
+	}
+	return true
 }
 
 // noticesRedelivered retries held notice jobs until every one is delivered:

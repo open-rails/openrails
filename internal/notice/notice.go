@@ -34,17 +34,20 @@ func IsNoticeFact(eventType string) bool { return eventType == Updated || eventT
 // JobKind delivers one fact to its merchant's notice destination.
 const JobKind = "openrails.customer_notice"
 
-// Attempts bounds the tries a notice's job spends: a direct send's, and a
-// destination's lookup. A destination that does not take a notice waits
-// without spending them.
+// Attempts bounds the tries a direct send spends. Anything else a notice
+// waits for (its destination, the merchant's configuration, the database or
+// the directory) holds it without spending them.
 const Attempts = 10
 
 // Args is one fact's delivery, one per fact: its event id in its merchant's
-// log, and whether the merchant's writes were readonly when it was recorded.
+// log, whether the merchant's writes were readonly when it was recorded, and
+// whether the fact moved real money then (livemode: false for a fact on a
+// test PSP, as Stripe marks a test event).
 type Args struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	EventID    string    `json:"event_id"`
 	ReadOnly   bool      `json:"readonly,omitempty"`
+	Livemode   bool      `json:"livemode"`
 }
 
 func (Args) Kind() string { return JobKind }
@@ -219,13 +222,6 @@ type Delivery struct {
 	From *message.Address
 	// Issuer is the customer's issuer, "" for the host's own users.
 	Issuer string
-	// Contact is the customer as the directory had them, when looked up.
-	Contact *Contact
-}
-
-// Contact is a customer's name and address, as the directory has them.
-type Contact struct {
-	Name, Email string
 }
 
 type deliveryKey struct{}

@@ -2,9 +2,12 @@
 // notification event) queues its notice job in the transaction that records
 // it (billingfact.Record); the job decides whether the fact is told, writes
 // its message.Message and delivers it to the merchant's notice destination:
-// published, without its recipient, to the merchant document's endpoint or
-// the embedded host's notify.Publisher, or sent direct through the
-// deployment's sender (Deps.Email). OpenRails keeps no record of what it told.
+// published, naming the customer by id only, to the merchant document's
+// endpoint or the embedded host's notify.Publisher, whose receiver holds the
+// customer's contact; or sent by the built-in notifier (Direct), which greets
+// the customer and sends through the deployment's sender (Deps.Email) to the
+// address its contact directory holds. OpenRails keeps no record of what it
+// told.
 package messages
 
 import (
@@ -134,8 +137,10 @@ type Service struct {
 	// Destinations are the merchants' publishing destinations; a merchant
 	// without one is sent direct.
 	Destinations *notificationinbox.Channels
-	Contacts     identity.Directory
-	Profiles     *merchantconfig.Store
+	// Contacts is the built-in notifier's directory: the host's live
+	// directory over the notifier's own contacts (identity.Kept).
+	Contacts identity.Directory
+	Profiles *merchantconfig.Store
 	// Abuse counts each customer's messages against RateCap.
 	Abuse *abusestate.Store
 	Clock clockwork.Clock

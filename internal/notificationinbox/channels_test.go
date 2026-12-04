@@ -31,8 +31,10 @@ func TestTheCustomersIssuerPicksItsEndpoint(t *testing.T) {
 	}
 }
 
-// What an endpoint answers decides whether a notice waits for a person's fix
-// (ErrBroken), is refused (notify.ErrInvalid) or is tried again.
+// What an endpoint answers decides whether it is misconfigured, raising its
+// incident at once (ErrMisconfigured: a refused credential or a blocked
+// address), refuses the notice (notify.ErrInvalid), or failed for now; and
+// what a person may read of it.
 func TestAnEndpointsAnswerClassifiesItsFailure(t *testing.T) {
 	var status int
 	var body string
@@ -53,27 +55,55 @@ func TestAnEndpointsAnswerClassifiesItsFailure(t *testing.T) {
 		return p.Publish(context.Background(), []notify.Publication{{RecipientID: uuid.NewString(), ID: "m:event:1", Sequence: 1, Kind: "openrails.receipt", CreatedAt: time.Now()}})
 	}
 	for _, c := range []struct {
-		status        int
-		body          string
-		broken, final bool
+		status               int
+		body                 string
+		misconfigured, final bool
+		detail               string
 	}{
-		{http.StatusNoContent, "", false, false},
-		{http.StatusUnauthorized, `{"error":{"code":"invalid_signature"}}`, true, false},
-		{http.StatusNotFound, `{"error":{"code":"not_found"}}`, true, false},
-		{http.StatusForbidden, `{"error":{"code":"forbidden"}}`, true, false},
-		{http.StatusBadRequest, `{"error":{"code":"invalid_request","message":"no title"}}`, false, true},
-		{http.StatusTooManyRequests, ``, false, false},
-		{http.StatusServiceUnavailable, ``, false, false},
-		{http.StatusInternalServerError, `{"error":{"code":"misconfigured"}}`, true, false},
-		{http.StatusInternalServerError, `{"error":{"code":"internal_error"}}`, false, false},
+		{http.StatusNoContent, "", false, false, ""},
+		{http.StatusUnauthorized, `{"error":{"code":"invalid_signature"}}`, true, false, "the endpoint answered HTTP 401 invalid_signature"},
+		{http.StatusForbidden, `{"error":{"code":"forbidden"}}`, true, false, "the endpoint answered HTTP 403 forbidden"},
+		{http.StatusUnauthorized, `{"error":{"code":"stale_timestamp"}}`, false, false, "the endpoint answered HTTP 401 stale_timestamp"},
+		{http.StatusBadRequest, `{"error":{"code":"malformed_batch"}}`, false, false, "the endpoint answered HTTP 400 malformed_batch"},
+		{http.StatusNotFound, `{"error":{"code":"not_found"}}`, false, false, "the endpoint answered HTTP 404 not_found"},
+		{http.StatusFound, ``, false, false, "the endpoint answered HTTP 302"},
+		{http.StatusBadRequest, `{"error":{"code":"invalid_request","message":"no title"}}`, false, true, ""},
+		{http.StatusTooManyRequests, ``, false, false, "the endpoint answered HTTP 429"},
+		{http.StatusServiceUnavailable, ``, false, false, "the endpoint answered HTTP 503"},
+		{http.StatusInternalServerError, `{"error":{"code":"internal_error"}}`, false, false, "the endpoint answered HTTP 500 internal_error"},
 	} {
 		status, body = c.status, c.body
 		err := publish(publisher(server.URL))
-		if errors.Is(err, ErrBroken) != c.broken || errors.Is(err, notify.ErrInvalid) != c.final || c.status < 300 && err != nil {
+		if errors.Is(err, ErrMisconfigured) != c.misconfigured || errors.Is(err, notify.ErrInvalid) != c.final || c.status < 300 && err != nil {
 			t.Errorf("HTTP %d %s: %v", c.status, c.body, err)
 		}
+		if c.detail != "" && FailureDetail(err) != c.detail {
+			t.Errorf("HTTP %d %s: detail %q, want %q", c.status, c.body, FailureDetail(err), c.detail)
+		}
 	}
-	if err := publish(publisher("http://10.255.255.1")); !errors.Is(err, ErrBroken) {
-		t.Errorf("a private address is a broken endpoint: %v", err)
+	err := publish(publisher("http://10.255.255.1"))
+	if !errors.Is(err, ErrMisconfigured) {
+		t.Errorf("a private address is a misconfigured endpoint: %v", err)
+	}
+	if got := FailureDetail(err); got != "destination address is not publicly routable" {
+		t.Errorf("a blocked address's detail: %q", got)
+	}
+	if got := FailureDetail(publish(publisher("http://localhost:1"))); got != "delivery failed: the destination could not be reached" {
+		t.Errorf("a refused connection's detail names no network: %q", got)
+	}
+}
+
+// Each endpoint's configuration digest is its own: a change to one issuer's
+// endpoint leaves the default's.
+func TestEachEndpointHasItsOwnDigest(t *testing.T) {
+	n := &billing.NotificationsConfig{URL: "https://default.example", Issuers: []billing.NotificationsIssuer{{Issuer: "https://one.example", URL: "https://one.example/inbox"}}}
+	before := digests(n)
+	if len(before) != 2 || before["default"] == "" || before["issuer:https://one.example"] == "" {
+		t.Fatalf("digests: %v", before)
+	}
+	n.Issuers[0].Secrets.SigningSecret = "rotated"
+	after := digests(n)
+	if after["default"] != before["default"] || after["issuer:https://one.example"] == before["issuer:https://one.example"] {
+		t.Errorf("a secret's rotation changes its endpoint's digest only: %v %v", before, after)
 	}
 }

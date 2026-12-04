@@ -14,7 +14,8 @@ import (
 
 // A published notice's data is its message without the recipient, in the
 // shape a receiving inbox decodes: the words, the keyed fields with their
-// types, the action and the merchant's brand.
+// types, the action and the merchant's brand. It names no contact and
+// greets no one: the receiver holds the customer's.
 func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	m := alpha(models.NotificationPaymentMethodFailed, billing.NotificationData{Currency: "USD", Amount: amount(9_990_000), ProductName: "Pro"})
 	raw, err := json.Marshal(contentOf(m, "alpha", false))
@@ -33,9 +34,8 @@ func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	}
 	fields, _ := got["fields"].([]any)
 	want := map[string]map[string]any{
-		"amount":        {"key": "amount", "value": "9.99 USD", "type": "data"},
-		"product_name":  {"key": "product_name", "value": "Pro", "type": "data"},
-		"customer_name": {"key": "customer_name", "value": "Ada", "type": "data"},
+		"amount":       {"key": "amount", "value": "9.99 USD", "type": "data"},
+		"product_name": {"key": "product_name", "value": "Pro", "type": "data"},
 	}
 	for _, f := range fields {
 		field := f.(map[string]any)
@@ -51,8 +51,8 @@ func TestAPublishedNoticeCarriesItsMessageWithoutTheRecipient(t *testing.T) {
 	if len(want) > 0 {
 		t.Errorf("fields lack %v: %s", want, raw)
 	}
-	if strings.Contains(string(raw), "ada@example.test") || got["to"] != nil {
-		t.Errorf("the recipient's address is published: %s", raw)
+	if strings.Contains(string(raw), "customer_name") || strings.HasPrefix(m.Body, "Hi ") || got["to"] != nil {
+		t.Errorf("the recipient's contact is published: %s", raw)
 	}
 }
 

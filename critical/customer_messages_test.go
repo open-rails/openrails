@@ -492,13 +492,13 @@ func TestCustomerMessages(t *testing.T) {
 			paidExternally(t, a, alice, messageSale(t, a), "outage-receipt")
 			args, service := messageJob(t, a)
 			for range 3 {
-				err := service.Deliver(t.Context(), args, time.Time{})
+				err := service.Deliver(t.Context(), args)
 				require.Error(t, err, "the job fails, to be retried with River's backoff")
 				var snooze *rivertype.JobSnoozeError
 				require.False(t, errors.As(err, &snooze))
 			}
 			server.Outage("")
-			require.NoError(t, service.Deliver(t.Context(), args, time.Time{}))
+			require.NoError(t, service.Deliver(t.Context(), args))
 			sent := server.Messages()
 			require.Len(t, sent, 1)
 			require.Equal(t, []string{a.alice.Email}, sent[0].To)
@@ -509,7 +509,7 @@ func TestCustomerMessages(t *testing.T) {
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = nil })
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "no-sender-receipt")
 			args, service := messageJob(t, a)
-			require.NoError(t, service.Deliver(t.Context(), args, time.Time{}), "nothing to send through: the job completes")
+			require.NoError(t, service.Deliver(t.Context(), args), "nothing to send through: the job completes")
 		})
 	})
 	t.Run("OR-J39-S43/an-enabled-renewal-email-shows-the-amount-charged", func(t *testing.T) {
@@ -618,11 +618,11 @@ func TestCustomerMessages(t *testing.T) {
 			a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = smtpSender(t, server) })
 			paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "outage-expires")
 			args, service := messageJob(t, a)
-			require.Error(t, service.Deliver(t.Context(), args, time.Time{}))
+			require.Error(t, service.Deliver(t.Context(), args))
 			// The fact's age is read on the database's clock, which ran on
 			// while the scenario's stood still.
 			a.clock.Advance(messages.MaxWait + time.Hour)
-			require.NoError(t, service.Deliver(t.Context(), args, time.Time{}), "too old to retry, it is dropped and its job completes")
+			require.NoError(t, service.Deliver(t.Context(), args), "too old to retry, it is dropped and its job completes")
 			server.Outage("")
 			require.Empty(t, server.Messages())
 		})
@@ -639,13 +639,13 @@ func TestCustomerMessages(t *testing.T) {
 			require.Len(t, all, 11)
 			service := embedded.Graph(a.engine).Runtime.Messages
 			for _, args := range all[:10] {
-				require.NoError(t, service.Deliver(t.Context(), args, time.Time{}))
+				require.NoError(t, service.Deliver(t.Context(), args))
 			}
 			var snooze *rivertype.JobSnoozeError
-			require.ErrorAs(t, service.Deliver(t.Context(), all[10], time.Time{}), &snooze, "past the cap it waits")
+			require.ErrorAs(t, service.Deliver(t.Context(), all[10]), &snooze, "past the cap it waits")
 			require.LessOrEqual(t, snooze.Duration, messages.RateWindow)
 			a.clock.Advance(messages.MaxWait + time.Hour)
-			require.NoError(t, service.Deliver(t.Context(), all[10], time.Time{}), "past the cap and too old to wait, it is dropped")
+			require.NoError(t, service.Deliver(t.Context(), all[10]), "past the cap and too old to wait, it is dropped")
 			require.Len(t, mail.to(a.alice.Email), 10)
 		})
 	})
@@ -1073,7 +1073,7 @@ func TestCustomerMessages(t *testing.T) {
 		// The erased fact's job, queued before the erasure, sends nothing.
 		require.Len(t, messageArgs(t, a.world), 2, "and queues no notice")
 		service := embedded.Graph(a.engine).Runtime.Messages
-		require.NoError(t, service.Deliver(t.Context(), notice.Args{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(factID)}, time.Time{}))
+		require.NoError(t, service.Deliver(t.Context(), notice.Args{MerchantID: a.alpha.MerchantID().UUID(), EventID: billingfact.EventID(factID)}))
 		require.Empty(t, mail.to("erased-facts@directory.invalid"))
 	})
 }
@@ -1093,11 +1093,23 @@ func alphaProfile(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", declaration)
 }
 
-// liveMoney declares alpha's PSPs live, as a live merchant's are, so the
-// messages of facts on them send: a world with test seams has test PSPs
-// only. A scenario calls it once its business is done and before its
-// messages' jobs run, so only the send job reads it.
+// liveMoney declares alpha's PSPs live, as a live merchant's are, and marks
+// the notices already queued live, as their facts would be recorded on a
+// live PSP (notice.Args.Livemode): a world with test seams has test PSPs
+// only, so a scenario calls it once its business is done and before its
+// messages' jobs run.
 func liveMoney(t *testing.T, w *world) {
+	t.Helper()
+	pspsGoLive(t, w)
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+
+		" SET args = jsonb_set(args, '{livemode}', 'true') WHERE kind = 'openrails.customer_notice' AND args->>'merchant_id' = $1::text"+
+		" AND state NOT IN ('completed', 'cancelled', 'discarded')", w.alpha.MerchantID().UUID())
+	require.NoError(t, err)
+}
+
+// pspsGoLive declares alpha's PSPs live; the facts recorded before keep the
+// livemode they were recorded with.
+func pspsGoLive(t *testing.T, w *world) {
 	t.Helper()
 	_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "psps"}.Sanitize()+" SET environment = 'live' WHERE merchant_id = $1", w.alpha.MerchantID().UUID())
 	require.NoError(t, err)

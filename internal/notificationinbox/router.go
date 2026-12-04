@@ -4,15 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/helpers/notify"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/notice"
 )
 
@@ -20,14 +25,19 @@ import (
 // holds while the merchant's writes are readonly (notice.Delivery.ReadOnly).
 var ErrHeld = errors.New("customer notice held")
 
-// EndpointError is one of a merchant's destinations failing to take a
-// notice: Endpoint and Digest name it (config.NotificationChannel), Broken
-// when only a person's fix changes it (ErrBroken), Waiting when it was not
-// called because an open notices.endpoint item records it broken at this
-// configuration.
+// EndpointError is one of a merchant's destinations not taking a notice:
+// Endpoint and Digest name it (config.NotificationChannel). Waiting: the
+// notice did not call it, its circuit being open and another notice its
+// probe; else the call failed, and Probe says whether this notice now probes
+// the endpoint. Misconfigured (ErrMisconfigured) needs a person's fix; Late:
+// the endpoint has failed for CircuitLate. Detail is what a person may read
+// of the failure (FailureDetail).
 type EndpointError struct {
 	Endpoint, Digest string
-	Broken, Waiting  bool
+	Waiting, Probe   bool
+	Misconfigured    bool
+	Late             bool
+	Detail           string
 	Err              error
 }
 
@@ -37,17 +47,26 @@ func (e *EndpointError) Error() string {
 
 func (e *EndpointError) Unwrap() error { return e.Err }
 
-// errWaiting is why a waiting destination was not called.
-var errWaiting = errors.New("it waits for its fix")
+// errWaiting is why a waiting notice did not call its endpoint.
+var errWaiting = errors.New("it waits for the endpoint's probe")
+
+// The circuit's timing: a failing endpoint is late once it has failed this
+// long, and a probe that has not called for ProbeStale is free to take.
+const (
+	CircuitLate = 24 * time.Hour
+	ProbeStale  = 2 * time.Hour
+)
 
 // Publisher is merchant's one notify.Publisher. Each change goes to the
 // destination its recipient's issuer picks (Channel): a document endpoint
 // or the host's channel, else direct, which takes every customer no other
 // does. A destination that keeps its notices' state holds a publication
-// while the merchant's writes are readonly (ErrHeld), and one recorded
-// broken is not called; its failures are EndpointError, a delivery clears
-// its notices.endpoint item. The issuer is the job's (notice.Delivery), else
-// the customer's row.
+// while the merchant's writes are readonly (ErrHeld). A destination that
+// fails has one circuit (billing.notice_circuits): its notice that failed
+// probes it, the others wait (EndpointError.Waiting); a call it takes, or a
+// refusal it answers, closes the circuit, clears its notices.endpoint item
+// and wakes the notices that waited. The issuer is the job's
+// (notice.Delivery), else the customer's row.
 func (c *Channels) Publisher(d *db.DB, merchant billing.MerchantID, direct notify.Publisher) notify.Publisher {
 	return router{channels: c, db: d, merchant: merchant, direct: direct}
 }
@@ -94,8 +113,11 @@ func (r router) to(ctx context.Context, recipient string, publication bool, call
 	}
 	ch, err := r.channels.Channel(ctx, r.merchant, issuer)
 	switch {
-	case errors.Is(err, ErrBroken):
-		return &EndpointError{Endpoint: ch.Endpoint, Digest: ch.Digest, Broken: true, Err: err}
+	case errors.Is(err, ErrMisconfigured):
+		if !known {
+			return err
+		}
+		return r.failed(ctx, ch, d.EventID, err)
 	case err != nil:
 		return err
 	case ch == nil || ch.Publisher == nil:
@@ -105,18 +127,129 @@ func (r router) to(ctx context.Context, recipient string, publication bool, call
 		return call(ctx, r.direct)
 	case publication && d.ReadOnly:
 		return ErrHeld
+	case !known:
+		return call(ctx, ch.Publisher)
 	}
-	waits, err := incidents.NoticeEndpointWaits(ctx, r.db.Gen(ctx), r.merchant.UUID(), ch.Endpoint, ch.Digest)
+	q := r.db.Gen(ctx)
+	admitted, err := q.AdmitNoticeCall(ctx, gen.AdmitNoticeCallParams{MerchantID: r.merchant.UUID(), Endpoint: ch.Endpoint,
+		Digest: digestOf(ch), Probe: d.EventID, StaleSeconds: ProbeStale.Seconds()})
 	if err != nil {
 		return err
 	}
-	if waits {
-		return &EndpointError{Endpoint: ch.Endpoint, Digest: ch.Digest, Broken: true, Waiting: true, Err: errWaiting}
+	if !admitted {
+		return &EndpointError{Endpoint: ch.Endpoint, Digest: ch.Digest, Waiting: true, Err: errWaiting}
 	}
-	if err := call(ctx, ch.Publisher); err != nil {
-		return &EndpointError{Endpoint: ch.Endpoint, Digest: ch.Digest, Broken: errors.Is(err, ErrBroken), Err: err}
+	err = call(ctx, ch.Publisher)
+	if err != nil && !errors.Is(err, notify.ErrInvalid) && !errors.Is(err, notify.ErrConflict) {
+		return r.failed(ctx, ch, d.EventID, err)
 	}
-	return incidents.ClearOn(ctx, r.db, incidents.NoticesEndpoint, "", ch.Endpoint)
+	// It answered: a refusal is the notice's own fault, not the endpoint's.
+	closed, closeErr := q.CloseNoticeCircuit(ctx, gen.CloseNoticeCircuitParams{MerchantID: r.merchant.UUID(), Endpoint: ch.Endpoint})
+	if closeErr == nil && closed > 0 {
+		closeErr = wakeIn(ctx, r.db)
+	}
+	if closeErr == nil {
+		closeErr = incidents.ClearOn(ctx, r.db, incidents.NoticesEndpoint, "", ch.Endpoint)
+	}
+	return errors.Join(err, closeErr)
+}
+
+// failed opens, or keeps open, ch's circuit after the notice of eventID
+// failed to call it.
+func (r router) failed(ctx context.Context, ch *config.NotificationChannel, eventID string, err error) error {
+	row, openErr := r.db.Gen(ctx).OpenNoticeCircuit(ctx, gen.OpenNoticeCircuitParams{MerchantID: r.merchant.UUID(), Endpoint: ch.Endpoint,
+		Digest: digestOf(ch), Probe: eventID, StaleSeconds: ProbeStale.Seconds(), LateSeconds: CircuitLate.Seconds()})
+	if openErr != nil {
+		return errors.Join(err, openErr)
+	}
+	return &EndpointError{Endpoint: ch.Endpoint, Digest: ch.Digest, Probe: row.Probe, Late: row.Late,
+		Misconfigured: errors.Is(err, ErrMisconfigured), Detail: FailureDetail(err), Err: err}
+}
+
+// digestOf is ch's configuration as its circuit names it; the host's
+// publisher has none.
+func digestOf(ch *config.NotificationChannel) *string {
+	if ch.Digest == "" {
+		return nil
+	}
+	return &ch.Digest
+}
+
+// ReleaseProbe frees the probe the notice of eventID holds of any of the
+// circuits of ctx's merchant, its job having ended without an answer from
+// the endpoint, and wakes the notices waiting there so one takes it.
+func ReleaseProbe(ctx context.Context, d *db.DB, eventID string) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	released, err := d.Gen(ctx).ReleaseNoticeProbe(ctx, gen.ReleaseNoticeProbeParams{MerchantID: mid.UUID(), Probe: eventID})
+	if err != nil || released == 0 {
+		return err
+	}
+	return wakeIn(ctx, d)
+}
+
+// Reconfigured closes the circuits of ctx's merchant whose endpoint n, its
+// configuration as loaded, no longer has at the configuration it failed
+// with, and wakes the notices that waited on them, whatever configuration
+// this process served before: they are tried at the new one. A process that
+// binds no River producer leaves them open, to the probe.
+func Reconfigured(ctx context.Context, d *db.DB, n *billing.NotificationsConfig) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	rows, err := d.Gen(ctx).ListNoticeCircuits(ctx, mid.UUID())
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	current := digests(n)
+	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		woken := false
+		for _, row := range rows {
+			if row.Endpoint == HostEndpoint {
+				continue
+			}
+			if digest, ok := current[row.Endpoint]; ok && row.Digest != nil && *row.Digest == digest {
+				continue
+			}
+			deleted, err := q.DeleteNoticeCircuit(ctx, gen.DeleteNoticeCircuitParams{MerchantID: mid.UUID(), Endpoint: row.Endpoint, Digest: row.Digest})
+			if err != nil {
+				return err
+			}
+			woken = woken || deleted > 0
+		}
+		if !woken {
+			return nil
+		}
+		return wake(ctx, q, mid.UUID())
+	})
+	if errors.Is(err, db.ErrNoRiverProducer) {
+		return nil
+	}
+	return err
+}
+
+// wakeIn wakes the waiting notices of ctx's merchant in a transaction of
+// d's. Should it fail, they wake within a day all the same, their longest
+// sleep.
+func wakeIn(ctx context.Context, d *db.DB) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return wake(ctx, gen.New(tx), mid.UUID()) })
+}
+
+// wake makes merchant's waiting notice jobs run now, in q's transaction,
+// which a process binding no River producer refuses
+// (db.ErrNoRiverProducer).
+func wake(ctx context.Context, q *gen.Queries, merchant uuid.UUID) error {
+	params := river.NewJobListParams().Kinds(notice.JobKind).States(rivertype.JobStateScheduled).
+		Where("args->>'merchant_id' = @merchant_id", river.NamedArgs{"merchant_id": merchant.String()})
+	return db.WakeRiverJobsWith(ctx, q, params, func(*rivertype.JobRow) error { return nil })
 }
 
 // issuer is the recipient customer's issuer; "" for the host's own users or

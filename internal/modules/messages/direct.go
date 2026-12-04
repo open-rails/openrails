@@ -16,17 +16,22 @@ import (
 	"github.com/open-rails/openrails/internal/notice"
 )
 
-// direct is the direct destination as a notify.Publisher: a notice's message
-// sent through Email to the customer's address. It sends a publication the
-// notice job says a message tells (notice.Delivery.Send), once: never an
-// update or a withdrawal, nothing while the merchant's writes are readonly,
-// and nothing of a notice not in livemode (a fact on a test PSP). It holds the direct sends' own policies: a message MaxWait old
-// is dropped, a customer is sent at most RateCap a RateWindow (past it the
-// job waits for the next window, with the merchant's messages.rate_limited
-// incident), and a destination the sender refuses for good is not retried.
+// direct is the built-in notifier: a notify.Publisher that sends a notice's
+// message, greeted, through Email to the address its contact directory
+// (Contacts: the host's live directory over the notifier's own contacts)
+// holds for the customer. It sends a publication the notice job says a
+// message tells (notice.Delivery.Send), once: never an update or a
+// withdrawal, nothing while the merchant's writes are readonly, and nothing
+// of a notice not in livemode (a fact on a test PSP). It holds the direct
+// sends' own policies: a message MaxWait old is dropped, a customer is sent
+// at most RateCap a RateWindow (past it the job waits for the next window,
+// with the merchant's messages.rate_limited incident), and a destination the
+// sender refuses for good is not retried. A failed lookup of the contact is
+// returned as is, held; a failed send is ErrSendFailed. No source gives a
+// customer's phone yet, so it sends email only.
 type direct struct{ s *Service }
 
-// Direct is s's direct destination.
+// Direct is s's built-in notifier.
 func (s *Service) Direct() notify.Publisher { return direct{s} }
 
 func (d direct) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) error { return nil }
@@ -63,21 +68,19 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 	if err != nil {
 		return fmt.Errorf("%w: recipient %q", notify.ErrInvalid, p.RecipientID)
 	}
-	address := ""
-	if del.Contact != nil {
-		address = del.Contact.Email
-	} else {
-		found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
-		if err != nil {
-			return err
-		}
-		address = found[customer].Email
-	}
-	if _, err := mail.ParseAddress(address); err != nil {
+	if s.Contacts == nil {
 		return nil
 	}
-	m := c.message(p.Kind)
-	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: address}, del.From
+	found, err := s.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
+	if err != nil {
+		return fmt.Errorf("customer messages: contact of %s: %w", customer, err)
+	}
+	contact := found[customer]
+	if _, err := mail.ParseAddress(contact.Email); err != nil {
+		return nil
+	}
+	m := greet(c.message(p.Kind), or(contact.Name, contact.Username))
+	m.ID, m.To, m.From = del.EventID, message.Recipient{UserID: p.RecipientID, Email: contact.Email}, del.From
 	key := fmt.Sprintf("customer_message:%s:%s", mid, customer)
 	if sent, left := s.Abuse.Count(ctx, key, 1, RateWindow); sent > RateCap {
 		s.Abuse.Count(ctx, key, -1, RateWindow)
@@ -94,7 +97,7 @@ func (d direct) send(ctx context.Context, p notify.Publication) error {
 			"event_type", p.Kind, "refused", message.IsRefused(err))
 		return nil
 	}
-	return err
+	return fmt.Errorf("%w: %w", ErrSendFailed, err)
 }
 
 // contentFromData is a publication's data.

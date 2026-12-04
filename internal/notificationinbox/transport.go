@@ -61,8 +61,9 @@ func (r recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, nil
 }
 
-// classified is an endpoint's publisher whose failures that a person must
-// fix are ErrBroken.
+// classified is an endpoint's publisher whose failures carry what the
+// endpoint answered (AnswerError); those a person must fix are
+// ErrMisconfigured.
 type classified struct{ notify.Publisher }
 
 func (p classified) Publish(ctx context.Context, batch []notify.Publication, tx ...pgx.Tx) error {
@@ -76,23 +77,52 @@ func (p classified) Withdraw(ctx context.Context, batch []notify.Withdrawal, tx 
 func classify(ctx context.Context, call func(context.Context) error) error {
 	a := &answer{}
 	err := call(context.WithValue(ctx, answerKey{}, a))
-	switch {
-	case err == nil, errors.Is(err, notify.ErrInvalid), errors.Is(err, notify.ErrConflict):
+	if err == nil || errors.Is(err, notify.ErrInvalid) || errors.Is(err, notify.ErrConflict) {
 		return err
-	case errors.Is(err, httpx.ErrBlockedAddress), broken(*a):
-		return fmt.Errorf("%w: %w", ErrBroken, err)
 	}
-	return err
+	return &AnswerError{Status: a.status, Code: a.code, misconfigured: errors.Is(err, httpx.ErrBlockedAddress) || misconfigured(*a), err: err}
 }
 
-// broken reports an answer only a person's fix changes: a 4xx but a
-// timeout's or a rate limit's, or a receiver reporting itself misconfigured.
-func broken(a answer) bool {
-	switch {
-	case a.status >= 400 && a.status < 500:
-		return a.status != http.StatusRequestTimeout && a.status != http.StatusTooManyRequests
-	case a.status == http.StatusInternalServerError:
-		return a.code == "misconfigured"
+// AnswerError is an endpoint's failure to take a call: its HTTP status and
+// error code, when it answered.
+type AnswerError struct {
+	Status        int
+	Code          string
+	misconfigured bool
+	err           error
+}
+
+func (e *AnswerError) Error() string { return e.err.Error() }
+
+func (e *AnswerError) Unwrap() []error {
+	if e.misconfigured {
+		return []error{ErrMisconfigured, e.err}
 	}
-	return false
+	return []error{e.err}
+}
+
+// misconfigured reports an answer only a person's fix changes: a refusal of
+// OpenRails' credential (403, or 401 invalid_signature). Any other answer,
+// a User Intelligence receiver's stale_timestamp or malformed_batch among
+// them, may pass.
+func misconfigured(a answer) bool {
+	return a.status == http.StatusForbidden || a.status == http.StatusUnauthorized && a.code == "invalid_signature"
+}
+
+// FailureDetail is what a person may read of a call's failure: what the
+// endpoint answered, what is wrong with its entry, or httpx.FailureDetail's
+// words for a transport error.
+func FailureDetail(err error) string {
+	var answered *AnswerError
+	var entry *entryError
+	switch {
+	case errors.As(err, &answered) && answered.Status != 0:
+		if answered.Code != "" {
+			return fmt.Sprintf("the endpoint answered HTTP %d %s", answered.Status, answered.Code)
+		}
+		return fmt.Sprintf("the endpoint answered HTTP %d", answered.Status)
+	case errors.As(err, &entry):
+		return entry.Error()
+	}
+	return httpx.FailureDetail(err)
 }
