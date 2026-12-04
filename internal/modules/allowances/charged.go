@@ -274,6 +274,9 @@ func (w *charger) place(at time.Time) (bool, error) {
 		return false, nil
 	}
 	if !FirstUse(d.UsagePeriod) {
+		if w.has && !at.Before(w.win.StartsAt) && (w.win.EndsAt == nil || at.Before(*w.win.EndsAt)) {
+			return true, nil
+		}
 		win, err := Locate(d.UsagePeriod, w.anchors, at)
 		if err != nil {
 			return false, err

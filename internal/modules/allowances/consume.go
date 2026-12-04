@@ -621,16 +621,8 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 			}
 		}
 	}
-	grant := Saved{Customer: c.CustomerID, Meter: applied.Meter, Stored: Stored{Key: applied.Key, Balance: addSat(balance, used), Terms: applied.Terms(), Window: window}}
-	if applied.Charge() {
-		// The window the refill replaces ends where the new one starts.
-		grant.Closed = s.Closed
-		if w := s.Window; FirstUse(applied.UsagePeriod) && w.Open && w.EndsAt != nil && w.StartsAt.Before(window.StartsAt) {
-			end := minTime(*w.EndsAt, window.StartsAt)
-			grant.Closed = append(grant.Closed, Window{StartsAt: w.StartsAt, EndsAt: &end, Open: true})
-		}
-	}
-	if err := SaveBalances(ctx, c.Q, c.MerchantID, []Saved{grant}); err != nil {
+	grant := Stored{Key: applied.Key, Balance: addSat(balance, used), Terms: applied.Terms(), Window: window}
+	if err := SaveBalances(ctx, c.Q, c.MerchantID, []Saved{{Customer: c.CustomerID, Meter: applied.Meter, Stored: grant}}); err != nil {
 		return applied, false, err
 	}
 	return applied, true, c.Q.InsertAllowanceLog(ctx, gen.InsertAllowanceLogParams{MerchantID: c.MerchantID, ID: id, CustomerID: c.CustomerID, Type: "refill",
