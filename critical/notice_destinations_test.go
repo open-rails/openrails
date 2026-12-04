@@ -50,6 +50,9 @@ type signedEndpoint struct {
 	// poison answers 503 to every batch naming this recipient.
 	poison string
 	refuse bool
+	// refuseOrigin answers 400 invalid_request to every batch naming this
+	// notice.
+	refuseOrigin string
 	// deny answers every post with this status and error code.
 	deny     int
 	denyCode string
@@ -116,8 +119,9 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	failing := false
+	failing, refused := false, false
 	for _, m := range batch.Mutations {
+		refused = refused || e.refuseOrigin != "" && m.Origin.ID == e.refuseOrigin
 		e.tries[m.Origin.ID] = append(e.tries[m.Origin.ID], id)
 		if e.failing[m.Origin.ID] > 0 {
 			e.failing[m.Origin.ID]--
@@ -130,7 +134,7 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		inboxError(rw, e.deny, e.denyCode)
 	case failing || e.down:
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
-	case e.refuse:
+	case e.refuse || refused:
 		rw.Header().Set("Content-Type", "application/json")
 		rw.WriteHeader(http.StatusBadRequest)
 		_, _ = rw.Write([]byte(`{"error":{"code":"invalid_request","message":"no such user"}}`))
@@ -196,6 +200,18 @@ func issuedCustomer(t *testing.T, a *authorityWorld, name, issuer string) billin
 		a.alpha.MerchantID().UUID(), id.UUID(), issuer)
 	require.NoError(t, err)
 	return id
+}
+
+// latestChanges is each notice's change with the highest sequence, as a
+// receiver applies them.
+func latestChanges(changes []endpointChange) map[string]endpointChange {
+	out := map[string]endpointChange{}
+	for _, c := range changes {
+		if last, ok := out[c.Origin.ID]; !ok || c.Sequence > last.Sequence {
+			out[c.Origin.ID] = c
+		}
+	}
+	return out
 }
 
 // changes are the kept mutations of the notice keyed id, in arrival order.
@@ -413,7 +429,60 @@ func TestNoticeDestinations(t *testing.T) {
 		noticesDelivered(t, a.world)
 		require.Len(t, endpoint.to(alice.String()), 1, "another customer's receipt is told")
 		require.Equal(t, "openrails."+receiptEvent, endpoint.to(alice.String())[0].Kind)
-		require.Empty(t, endpoint.to(erased.String()), "an erased customer is told nothing")
+		require.NotEmpty(t, endpoint.to(erased.String()), "its erasure withdraws the receipt it was never shown")
+		for _, m := range endpoint.to(erased.String()) {
+			require.True(t, m.Withdrawn, "an erased customer is published nothing")
+		}
+	})
+
+	t.Run("OR-J39-S89/an-erasure-withdraws-at-its-endpoint-every-notice-the-customers-facts-made", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, p, sub := purchasedMembershipWith(t, 7*24, notificationsEndpoint(t, &endpoint))
+		fleet := startFleet(t, a.world)
+		key := failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
+		other := keptCustomer(t, a, "kept-notices")
+		paidExternally(t, a, other, messageSale(t, a), "kept-notice")
+		noticesDelivered(t, a.world)
+		alice := a.alice.ID
+		shown := latestChanges(endpoint.to(alice))
+		require.Contains(t, shown, key)
+		require.False(t, shown[key].Withdrawn, "its payment notice is shown")
+		require.Greater(t, len(shown), 1, "with its purchase's notices")
+		require.Len(t, endpoint.to(other.String()), 1)
+
+		// Customer support erases the customer.
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customerOf(a.alice)))
+		noticesDelivered(t, a.world)
+		erasure := loggedFacts(t, a.world, erasedEvent)
+		require.Len(t, erasure, 1)
+		after := latestChanges(endpoint.to(alice))
+		for id := range shown {
+			require.True(t, after[id].Withdrawn, "notice %s is withdrawn", id)
+			require.Equal(t, erasure[0].Sequence, after[id].Sequence, "by the erasure, past every change of it")
+		}
+		for _, m := range endpoint.to(alice) {
+			require.True(t, m.Withdrawn || m.Sequence < erasure[0].Sequence, "nothing is published past the erasure")
+		}
+		require.Len(t, endpoint.to(other.String()), 1, "another customer's notices stay")
+	})
+
+	t.Run("OR-J39-S90/an-erasure-leaves-the-hosts-inbox-nothing-of-the-customers-notices", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
+		fleet := startFleet(t, a.world)
+		failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
+		noticesDelivered(t, a.world)
+		require.NotEmpty(t, accountNotices(t, inbox, a.alice.ID), "its payment notice is shown")
+		require.NotEmpty(t, oneTimeNotices(t, inbox, a.alice.ID), "and its purchase's")
+
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customerOf(a.alice)), "the host's own erasure, in process")
+		noticesDelivered(t, a.world)
+		require.Empty(t, accountNotices(t, inbox, a.alice.ID))
+		require.Empty(t, oneTimeNotices(t, inbox, a.alice.ID))
+		var content int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_inbox", "notifications"}.Sanitize()+
+			" WHERE recipient = $1::uuid AND (NOT withdrawn OR kind <> '' OR data <> '{}'::jsonb)", a.alice.ID).Scan(&content))
+		require.Zero(t, content, "the inbox keeps of them only each notice's withdrawal fence")
 	})
 
 	t.Run("OR-J39-S75/a-notice-its-endpoint-refuses-raises-an-incident-and-is-not-tried-again", func(t *testing.T) {

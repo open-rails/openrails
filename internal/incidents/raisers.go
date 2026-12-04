@@ -204,12 +204,15 @@ func RecordMessageRateLimit(ctx context.Context, database *db.DB, now time.Time,
 }
 
 // NoticeRefused is a customer notice its destination refused for good
-// (notify.ErrInvalid or notify.ErrConflict).
+// (notify.ErrInvalid or notify.ErrConflict), or an erasure's withdrawals it
+// refused (Notices).
 type NoticeRefused struct {
 	CustomerID uuid.UUID
-	// EventID is the fact's (ntf_<id>).
+	// EventID is the fact's (ntf_<id>), or the erasure's (hev_<id>).
 	EventID, EventType string
-	Err                error
+	// Notices are the refused withdrawals' notice ids, an erasure's.
+	Notices []string
+	Err     error
 }
 
 // RecordNoticeRefused raises the notice as an item of the merchant's
@@ -219,16 +222,49 @@ func RecordNoticeRefused(ctx context.Context, database *db.DB, now time.Time, r 
 		return fmt.Errorf("notice refused: database is required")
 	}
 	customer := billing.CustomerID(r.CustomerID).String()
-	raw, err := json.Marshal(map[string]any{"customer_id": customer, "event_id": r.EventID, "event_type": r.EventType,
-		"error": fmt.Sprint(r.Err), "observed_at": now.UTC().Format(time.RFC3339)})
+	evidence := map[string]any{"customer_id": customer, "event_id": r.EventID, "event_type": r.EventType,
+		"error": fmt.Sprint(r.Err), "observed_at": now.UTC().Format(time.RFC3339)}
+	action := fmt.Sprintf("The notice destination refused the %s notice of fact %s to customer %s: %v. Correct the destination, then resolve this; the notice is not sent again.",
+		r.EventType, r.EventID, customer, r.Err)
+	if len(r.Notices) > 0 {
+		evidence["notices"] = r.Notices
+		action = fmt.Sprintf("The notice destination refused to withdraw %d notices of customer %s, erased by %s: %v. The evidence names them; remove them at the destination, then resolve this.",
+			len(r.Notices), customer, r.EventID, r.Err)
+	}
+	raw, err := json.Marshal(evidence)
 	if err != nil {
 		return err
 	}
-	err = RaiseOn(ctx, database, Incident{Type: NoticesRefused, Evidence: raw,
-		Action: fmt.Sprintf("The notice destination refused the %s notice of fact %s to customer %s: %v. Correct the destination, then resolve this; the notice is not sent again.",
-			r.EventType, r.EventID, customer, r.Err)}, Item{Key: r.EventID, Body: raw})
+	err = RaiseOn(ctx, database, Incident{Type: NoticesRefused, Evidence: raw, Action: action}, Item{Key: r.EventID, Body: raw})
 	if err != nil {
 		return fmt.Errorf("notice refused: %w", err)
+	}
+	return nil
+}
+
+// ErasureHeld is a contact erasure the customer directory has not answered
+// for a day.
+type ErasureHeld struct {
+	ErasureID, CustomerID uuid.UUID
+	StartedAt             time.Time
+}
+
+// RecordErasureHeld raises the erasure as an item of the merchant's
+// erasures.held incident, named by the erasure.
+func RecordErasureHeld(ctx context.Context, database *db.DB, now time.Time, h ErasureHeld) error {
+	if database == nil {
+		return fmt.Errorf("erasure held: database is required")
+	}
+	raw, err := json.Marshal(map[string]any{"erasure_id": h.ErasureID.String(), "customer_id": billing.CustomerID(h.CustomerID).String(),
+		"started_at": h.StartedAt.UTC().Format(time.RFC3339), "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: ErasuresHeld, Evidence: raw,
+		Action: fmt.Sprintf("The erasure %s of customer %s has waited since %s for the customer directory, which does not answer it. Restore the directory; it is tried again every ten minutes.",
+			h.ErasureID, billing.CustomerID(h.CustomerID), h.StartedAt.UTC().Format(time.RFC3339))}, Item{Key: h.ErasureID.String(), Body: raw})
+	if err != nil {
+		return fmt.Errorf("erasure held: %w", err)
 	}
 	return nil
 }

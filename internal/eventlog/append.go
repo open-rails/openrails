@@ -133,15 +133,24 @@ func write(ctx context.Context, q *gen.Queries, events []Event) error {
 	return nil
 }
 
-// EraseCustomer clears a customer's notification facts in q's transaction.
-// It takes the stream's lock first, so a fact committing beside it is
-// cleared too; as with appends, that is the last lock a transaction takes.
-func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) error {
+// EraseCustomer clears a customer's notification facts in q's transaction
+// and returns them as they were, in log order (ID, Type and Data). It takes
+// the stream's lock first, so a fact committing beside it is cleared too; as
+// with appends, that is the last lock a transaction takes.
+func EraseCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) ([]Event, error) {
 	if scoped, ok := merchant.FromContext(ctx); ok && scoped.UUID() != merchantID {
-		return fmt.Errorf("event log: erasure merchant differs from the scoped merchant")
+		return nil, fmt.Errorf("event log: erasure merchant differs from the scoped merchant")
 	}
 	if err := q.LockEventLogStream(ctx, merchantID); err != nil {
-		return fmt.Errorf("event log: lock stream of %s: %w", merchantID, err)
+		return nil, fmt.Errorf("event log: lock stream of %s: %w", merchantID, err)
 	}
-	return q.EraseCustomerNotificationFacts(ctx, gen.EraseCustomerNotificationFactsParams{MerchantID: merchantID, CustomerID: customerID})
+	rows, err := q.ListCustomerNotificationFacts(ctx, gen.ListCustomerNotificationFactsParams{MerchantID: merchantID, CustomerID: customerID})
+	if err != nil {
+		return nil, err
+	}
+	facts := make([]Event, len(rows))
+	for i, r := range rows {
+		facts[i] = Event{MerchantID: merchantID, ID: r.ID, Source: "notification", Type: r.EventType, SubjectType: "customer", SubjectID: customerID.String(), Data: r.Data}
+	}
+	return facts, q.EraseCustomerNotificationFacts(ctx, gen.EraseCustomerNotificationFactsParams{MerchantID: merchantID, CustomerID: customerID})
 }

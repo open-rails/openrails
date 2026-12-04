@@ -6,36 +6,71 @@
 // claims are undated. So nothing goes before it runs: within the scope's
 // budget at once, otherwise once its hold is cleared and the queue drains
 // (Drain). It then takes the kept contact, notification facts, message log,
-// checkouts' attribution and usage's invoker and metadata together.
+// checkouts' attribution and usage's invoker and metadata together, records
+// customer.erased on the merchant's event log for hosts that keep the
+// customer's data, and withdraws the notices its facts made at the
+// customer's publishing destination (billingfact.EraseCustomer).
 package erasure
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/eventlog"
+	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/identity"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
+// ErrDirectory is a customer directory that did not answer an erasure. Its
+// admission is refused, to be asked again; a started erasure waits.
+var ErrDirectory = errors.New("erasure: the customer directory did not answer")
+
+// DirectoryLate is how long a started erasure waits for the customer
+// directory before it is an item of the merchant's erasures.held incident.
+const DirectoryLate = 24 * time.Hour
+
+// Eraser erases merchants' customers in DB, admitted by Admissions. Contacts
+// is the host's directory: the email it holds for a customer finds, with the
+// kept one, the import records that name it. Nil reads only the kept.
+type Eraser struct {
+	DB         *db.DB
+	Admissions *destructive.Admissions
+	Contacts   identity.Directory
+	Clock      clockwork.Clock
+}
+
 // Customer erases the customer's personal data and keeps its billing. A
-// customer the merchant has no record of has nothing to erase. A retry by the
-// same actor answers its erasure still pending, so it spends the budget once.
-func Customer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing.MerchantID, customer uuid.UUID) error {
+// customer the merchant has no record of has nothing to erase. Its email is
+// read when it is admitted, while the host still holds the person, and the
+// unmatched import records naming it are kept with the erasure; a directory
+// that does not answer refuses it (ErrDirectory). A retry by the same actor
+// answers its erasure still pending, so it spends the budget once.
+func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer uuid.UUID) error {
 	ctx = merchant.WithID(ctx, mid)
-	_, err := d.Gen(ctx).GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer})
+	q := e.DB.Gen(ctx)
+	_, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:
+		return err
+	}
+	emails, err := e.emails(ctx, mid, customer)
+	if err != nil {
 		return err
 	}
 	// Each call names a new erasure; a pending one answers it.
@@ -48,31 +83,34 @@ func Customer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid bill
 	if err != nil {
 		return err
 	}
-	action, found, err := a.FindPending(ctx, command.MerchantID, command.Target, command.Actor, command.Digest)
+	action, found, err := e.Admissions.FindPending(ctx, command.MerchantID, command.Target, command.Actor, command.Digest)
 	if err == nil && !found {
-		action, err = a.AdmitErasure(ctx, command)
+		command.ImportRecords, err = q.ListErasureImportRecords(ctx, gen.ListErasureImportRecordsParams{MerchantID: mid.UUID(), CustomerID: customer, Emails: emails})
+		if err == nil {
+			action, err = e.Admissions.AdmitErasure(ctx, command)
+		}
 	}
 	if err != nil {
 		return err
 	}
 	if action.State == destructive.StateStarted || action.State == destructive.StateUncertain {
-		return run(ctx, d, a, action)
+		return e.run(ctx, action, customer, emails)
 	}
 	return nil
 }
 
-// run runs a started erasure and records its outcome with it.
-func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destructive.Action) error {
-	customer, err := uuid.Parse(action.Target)
-	if err != nil {
-		return fmt.Errorf("erasure: an erasure names no customer: %w", err)
-	}
+// run runs a started erasure of customer and records its outcome with it:
+// its import records by its admission's ids and by emails and the kept email
+// now.
+func (e Eraser) run(ctx context.Context, action destructive.Action, customer uuid.UUID, emails []string) error {
+	d, a := e.DB, e.Admissions
 	ctx = merchant.WithID(ctx, billing.MerchantID(action.MerchantID))
 	var eraseNow bool
-	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		// Its imported records are found by its email too, before that goes.
-		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer,
+			Emails: emails, RecordIds: action.ImportRecords}); err != nil {
 			return err
 		}
 		// Dated by its arrival, so an older report cannot restore it.
@@ -96,7 +134,19 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 		if err := a.FinishTx(ctx, tx, action.MerchantID, action.ID, destructive.OutcomeSucceeded, ""); err != nil {
 			return err
 		}
-		return eventlog.EraseCustomer(ctx, q, action.MerchantID, customer)
+		if _, err := incidents.ClearSubject(ctx, q, action.MerchantID, incidents.ErasuresHeld, "", action.ID.String()); err != nil {
+			return err
+		}
+		at, err := q.TransactionStartedAt(ctx)
+		if err != nil {
+			return err
+		}
+		erased := hostevents.Fact{MerchantID: action.MerchantID, EventType: string(billing.HostEventCustomerErased), SubjectType: "customer",
+			SubjectID: customer, OccurredAt: at, DedupeKey: "customer.erased:" + action.ID.String()}
+		if err := hostevents.Record(ctx, q, erased); err != nil {
+			return err
+		}
+		return billingfact.EraseCustomer(ctx, q, action.MerchantID, customer, hostevents.ID(erased.DedupeKey))
 	})
 	if err != nil || !eraseNow {
 		return err
@@ -104,24 +154,71 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 	return usageerasure.Erase(ctx, d.EventStore(), customer)
 }
 
+// emails are the addresses the host's directory holds for customer, read
+// outside any transaction of the erasure's (ErrDirectory when it does not
+// answer).
+func (e Eraser) emails(ctx context.Context, mid billing.MerchantID, customer uuid.UUID) ([]string, error) {
+	if e.Contacts == nil {
+		return nil, nil
+	}
+	found, err := e.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDirectory, err)
+	}
+	if email := found[customer].Email; email != "" {
+		return []string{email}, nil
+	}
+	return nil, nil
+}
+
 // Drain runs the merchant's waiting erasures as far as its erasure scope's
-// budget allows while the scope is unheld. Waiting reports any left for a
+// budget allows while the scope is unheld, and those a crash or the
+// directory left started. One that fails holds back none of the rest. Held
+// reports any the directory did not answer, which wait to be tried again
+// (an item of erasures.held once DirectoryLate); waiting any left for a
 // later pass.
-func Drain(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing.MerchantID) (waiting bool, err error) {
+func (e Eraser) Drain(ctx context.Context, mid billing.MerchantID) (waiting, held bool, err error) {
 	for {
-		actions, waiting, err := a.StartErasures(ctx, mid.UUID(), 100)
+		actions, waiting, err := e.Admissions.StartErasures(ctx, mid.UUID(), 100)
+		if err != nil {
+			return false, false, err
+		}
+		var errs []error
+		for _, action := range actions {
+			wait, err := e.drained(ctx, action)
+			held = held || wait
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
+		// A failure is handed back started; the next pass tries it again.
+		if held || len(errs) > 0 || !waiting || len(actions) == 0 {
+			return waiting, held, errors.Join(errs...)
+		}
+	}
+}
+
+// drained runs a started erasure the drain hands back, reading its
+// customer's email first. held: the directory did not answer it.
+func (e Eraser) drained(ctx context.Context, action destructive.Action) (held bool, err error) {
+	customer, err := uuid.Parse(action.Target)
+	if err != nil {
+		return false, fmt.Errorf("erasure: an erasure names no customer: %w", err)
+	}
+	mid := billing.MerchantID(action.MerchantID)
+	ctx = merchant.WithID(ctx, mid)
+	emails, err := e.emails(ctx, mid, customer)
+	if !errors.Is(err, ErrDirectory) {
 		if err != nil {
 			return false, err
 		}
-		for _, action := range actions {
-			if err := run(ctx, d, a, action); err != nil {
-				return true, err
-			}
-		}
-		if !waiting || len(actions) == 0 {
-			return waiting, nil
-		}
+		return false, e.run(ctx, action, customer, emails)
 	}
+	now := timeutil.FirstClock(e.Clock).Now()
+	if action.StartedAt == nil || now.Sub(*action.StartedAt) < DirectoryLate {
+		return true, nil
+	}
+	return true, incidents.RecordErasureHeld(ctx, e.DB, now, incidents.ErasureHeld{ErasureID: action.ID, CustomerID: customer, StartedAt: *action.StartedAt})
 }
 
 // eraseUsage queues the erasure of the customer's usage from the event

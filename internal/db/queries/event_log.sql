@@ -73,6 +73,14 @@ SELECT sqlc.arg(merchant_id)::uuid, bump.position, sqlc.arg(id)::text, sqlc.arg(
        sqlc.arg(subject_type)::text, sqlc.arg(subject_id)::text, sqlc.arg(data)::jsonb
 FROM bump;
 
+-- name: ListCustomerNotificationFacts :many
+-- A customer's notification facts the log holds, in order: what its erasure
+-- clears.
+SELECT id, event_type, data FROM billing.eventlog_events
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subject_id = sqlc.arg(customer_id)::uuid::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+ORDER BY position;
+
 -- name: EraseCustomerNotificationFacts :exec
 -- A customer's erasure clears its notification facts' subject and data; each
 -- keeps its position and id, so a cursor resting on it still reads on.

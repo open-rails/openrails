@@ -1,0 +1,402 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/helpers/eventlog"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/destructive"
+	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/notice"
+)
+
+// erasedEvent is the customer.erased event type.
+const erasedEvent = "customer.erased"
+
+// erasureFact is one customer.erased fact as alpha's log holds it.
+type erasureFact struct {
+	ID, Source, SubjectType, SubjectID string
+	Data                               map[string]any
+	Sequence                           int64
+}
+
+// erasureFacts are alpha's customer.erased facts in log order.
+func erasureFacts(t *testing.T, a *authorityWorld) []erasureFact {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT id, source, subject_type, coalesce(subject_id, ''), data, recorded_at FROM "+
+		pgx.Identifier{a.schema, "eventlog_events"}.Sanitize()+" WHERE merchant_id = $1 AND event_type = $2 ORDER BY position",
+		a.alpha.MerchantID().UUID(), erasedEvent)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []erasureFact
+	for rows.Next() {
+		var f erasureFact
+		var data []byte
+		var at time.Time
+		require.NoError(t, rows.Scan(&f.ID, &f.Source, &f.SubjectType, &f.SubjectID, &data, &at))
+		require.NoError(t, json.Unmarshal(data, &f.Data))
+		f.Sequence = at.UnixMicro()
+		out = append(out, f)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// erasureDirectory is the host's directory with some users gone, as a host
+// that deleted them answers, and some failing, as one that cannot read them.
+type erasureDirectory struct {
+	userinfo.Lookup
+	mu            sync.Mutex
+	gone, failing map[string]bool
+}
+
+func (d *erasureDirectory) set(id string, gone, failing bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.gone == nil {
+		d.gone, d.failing = map[string]bool{}, map[string]bool{}
+	}
+	d.gone[id], d.failing[id] = gone, failing
+}
+
+func (d *erasureDirectory) Get(ctx context.Context, ids []string) (map[string]userinfo.User, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, id := range ids {
+		if d.failing[id] {
+			return nil, errors.New("directory unavailable")
+		}
+	}
+	found, err := d.Lookup.Get(ctx, ids)
+	for id := range found {
+		if d.gone[id] {
+			delete(found, id)
+		}
+	}
+	return found, err
+}
+
+// erasureState is the state of alpha's erasure of customer.
+func erasureState(t *testing.T, a *authorityWorld, customer billing.CustomerID) (id uuid.UUID, state string) {
+	t.Helper()
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id, state FROM "+pgx.Identifier{a.schema, "destructive_actions"}.Sanitize()+
+		" WHERE merchant_id = $1 AND kind = 'erase_contact' AND target = $2", a.alpha.MerchantID().UUID(), customer.UUID().String()).Scan(&id, &state))
+	return id, state
+}
+
+func TestCustomerErasure(t *testing.T) {
+	t.Run("OR-J07-S27/an-erasure-records-customer-erased-with-itself-naming-only-the-customer", func(t *testing.T) {
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
+		})
+		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		erased, waiting, hosted := keptCustomer(t, a, "erased-event"), keptCustomer(t, a, "waiting-event"), keptCustomer(t, a, "hosted-event")
+		contact := func(id billing.CustomerID) *billing.CustomerContact {
+			t.Helper()
+			read, err := a.alpha.Customers().Get(t.Context(), id)
+			require.NoError(t, err)
+			return read.Contact
+		}
+
+		// The fact commits with the erasure or neither does: refused, the
+		// erasure erases nothing, and its retry runs both.
+		restore := storageFault(t, a.world, a.schema, "eventlog_events", "NEW.event_type = '"+erasedEvent+"'")
+		require.Error(t, support.Customers().Delete(t.Context(), erased), "an erasure whose fact cannot be written fails")
+		require.NotNil(t, contact(erased), "and erases nothing")
+		restore()
+		require.Empty(t, erasureFacts(t, a))
+		require.NoError(t, support.Customers().Delete(t.Context(), erased), "its retry runs it")
+		require.Nil(t, contact(erased))
+		facts := erasureFacts(t, a)
+		require.Len(t, facts, 1, "one fact of the one erasure")
+		f := facts[0]
+		require.True(t, strings.HasPrefix(f.ID, "hev_"), f.ID)
+		require.Equal(t, "host", f.Source)
+		require.Equal(t, "customer", f.SubjectType)
+		require.Equal(t, erased.String(), f.SubjectID)
+		require.Equal(t, map[string]any{"customer_id": erased.String(), "account_id": erased.String(), "account_issuer": ""}, f.Data,
+			"it names the customer and nothing of its person")
+
+		// An erasure that waits for the budget has erased nothing, so it says
+		// nothing yet.
+		require.NoError(t, support.Customers().Delete(t.Context(), waiting))
+		require.NotNil(t, contact(waiting), "it waits")
+		require.Len(t, erasureFacts(t, a), 1, "a waiting erasure records no fact")
+
+		// The host's own erasure in process runs at once, and is recorded.
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), hosted))
+		require.Nil(t, contact(hosted))
+		facts = erasureFacts(t, a)
+		require.Len(t, facts, 2)
+		require.Equal(t, hosted.String(), facts[1].SubjectID)
+		require.Greater(t, facts[1].Sequence, facts[0].Sequence)
+	})
+
+	t.Run("OR-J07-S28/a-host-reading-its-event-log-sees-the-erasure-of-its-customer", func(t *testing.T) {
+		const issuer = "https://accounts.host-two.example"
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		erased := issuedCustomer(t, a, "read-erasure", issuer)
+		paidExternally(t, a, erased, messageSale(t, a), "read-erasure")
+		require.True(t, factEmitted(t, a.alpha, receiptEvent, erased))
+
+		// Each of the host's readers rests at the log's head.
+		readers := map[string]eventlog.Reader{"in process": a.alpha.Events(), "over HTTP": a.alphaRemote.Events()}
+		erasures := []string{erasedEvent}
+		cursors := map[string]string{}
+		for name, reader := range readers {
+			page, err := reader.ListEvents(t.Context(), eventlog.Query{Types: erasures})
+			require.NoError(t, err, name)
+			require.Empty(t, page.Events, name)
+			cursors[name] = page.NextCursor
+		}
+
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
+		for name, reader := range readers {
+			page, err := reader.ListEvents(t.Context(), eventlog.Query{After: cursors[name], Types: erasures})
+			require.NoError(t, err, name)
+			require.Len(t, page.Events, 1, "%s: the reader is told of the erasure", name)
+			e := page.Events[0]
+			require.Equal(t, erasedEvent, e.Type, name)
+			require.Equal(t, "host", e.Source, name)
+			require.Equal(t, a.alpha.MerchantID().String(), e.Scope, name)
+			require.Equal(t, eventlog.Subject{Type: "customer", ID: erased.String()}, e.Subject, name)
+			var data map[string]any
+			require.NoError(t, json.Unmarshal(e.Data, &data), name)
+			require.Equal(t, map[string]any{"customer_id": erased.String(), "account_id": erased.String(), "account_issuer": issuer}, data,
+				"%s: the customer as the issuer whose subject it is", name)
+			next, err := reader.ListEvents(t.Context(), eventlog.Query{After: page.NextCursor, Types: erasures})
+			require.NoError(t, err, name)
+			require.Empty(t, next.Events, "%s: read once", name)
+		}
+		require.False(t, factEmitted(t, a.alpha, receiptEvent, erased), "the customer's notification facts are gone; its erasure is told")
+		requireTypedHostFacts(t, eventLog(t, a.alpha))
+	})
+
+	t.Run("OR-J07-S29/an-erasure-scrubs-the-import-records-naming-the-email-the-hosts-directory-holds", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		alice := customerOf(a.alice)
+		_, err := a.alpha.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		require.NotContains(t, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), alice.UUID(), "OpenRails keeps no contact of hers")
+		read, err := a.alpha.Customers().Get(t.Context(), alice)
+		require.NoError(t, err)
+		require.NotNil(t, read.Contact)
+		require.Equal(t, a.alice.Email, deref(read.Contact.Email), "her email is the host directory's")
+
+		// A PSP import holds records naming her email, in another case, one
+		// of them matched to no customer.
+		linked, unmatched, other := importedCopies(t, a.world, alice.UUID(), strings.ToUpper(a.alice.Email))
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), alice))
+		requireRefsOnly(t, a.world, linked, unmatched)
+		facts, data := importedCopy(t, a.world, other)
+		require.Contains(t, facts, "name", "another person's record keeps its facts")
+		require.Contains(t, data, "evidence")
+	})
+
+	t.Run("OR-J07-S30/an-erasure-admitted-before-its-user-is-deleted-scrubs-the-records-naming-the-users-email", func(t *testing.T) {
+		directory := &erasureDirectory{}
+		a := newAuthorityWorld(t, func(w *world) {
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
+		})
+		startFleet(t, a.world)
+		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		spent, alice := keptCustomer(t, a, "budget-spent"), customerOf(a.alice)
+		_, err := a.alpha.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		linked, unmatched, other := importedCopies(t, a.world, alice.UUID(), strings.ToUpper(a.alice.Email))
+
+		// The first erasure spends the budget; hers is admitted and waits.
+		require.NoError(t, support.Customers().Delete(t.Context(), spent))
+		require.NoError(t, support.Customers().Delete(t.Context(), alice))
+		_, state := erasureState(t, a, alice)
+		require.Equal(t, "reserved", state)
+		facts, _ := importedCopy(t, a.world, unmatched)
+		require.Contains(t, facts, "name", "a waiting erasure erases nothing")
+
+		// The host then deletes her account: its directory holds her no more.
+		directory.set(a.alice.ID, true, false)
+		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw := a.request(t, http.MethodPost, resolveHoldPath(onlyErasureHold(t, a.alpha).ID), reviewer, billing.ResolveIncidentParams{Reason: "reviewed"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		eventually(t, func() bool {
+			_, state := erasureState(t, a, alice)
+			return state == "succeeded"
+		}, 30*time.Second, 100*time.Millisecond, "released, her erasure runs")
+		requireRefsOnly(t, a.world, linked, unmatched)
+		facts, data := importedCopy(t, a.world, other)
+		require.Contains(t, facts, "name", "another person's record keeps its facts")
+		require.Contains(t, data, "evidence")
+	})
+
+	t.Run("OR-J07-S31/an-erasure-the-directory-cannot-read-waits-holding-back-no-other-and-raises-its-item-after-a-day", func(t *testing.T) {
+		directory := &erasureDirectory{}
+		a := newAuthorityWorld(t, func(w *world) {
+			directory.Lookup = w.deps.UserInfo
+			w.deps.UserInfo = directory
+			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 2 }
+		})
+		fleet := startFleet(t, a.world)
+		support := a.remote(t, a.alpha.MerchantID(), roleKey(t, a, "customer-erasure", billing.MerchantCustomerManage))
+		spent, kept, alice := []billing.CustomerID{keptCustomer(t, a, "budget-one"), keptCustomer(t, a, "budget-two")}, keptCustomer(t, a, "read-fine"), customerOf(a.alice)
+		_, err := a.alpha.Customers().Update(t.Context(), alice, billing.UpdateCustomerParams{})
+		require.NoError(t, err)
+		keptContact := func() *billing.CustomerContact {
+			t.Helper()
+			read, err := a.alpha.Customers().Get(t.Context(), kept)
+			require.NoError(t, err)
+			return read.Contact
+		}
+
+		// Two spend the budget; hers waits, and the next behind it.
+		for _, id := range spent {
+			require.NoError(t, support.Customers().Delete(t.Context(), id))
+		}
+		require.NoError(t, support.Customers().Delete(t.Context(), alice))
+		require.NoError(t, support.Customers().Delete(t.Context(), kept))
+
+		// Released while the directory cannot read her: hers waits, the next
+		// runs, and the drain sleeps without spending its attempts.
+		directory.set(a.alice.ID, false, true)
+		reviewer := consoleStaff(t, a, "erasure-reviewer", billing.MerchantConfigManage, billing.MerchantCustomerManage)
+		status, raw := a.request(t, http.MethodPost, resolveHoldPath(onlyErasureHold(t, a.alpha).ID), reviewer, billing.ResolveIncidentParams{Reason: "reviewed"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		eventually(t, func() bool { return keptContact() == nil }, 30*time.Second, 100*time.Millisecond, "the erasure behind hers runs")
+		action, state := erasureState(t, a, alice)
+		require.Equal(t, "started", state, "hers waits for the directory")
+		drains := func() []*rivertype.JobRow {
+			t.Helper()
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(destructive.DrainErasuresKind).First(200))
+			require.NoError(t, err)
+			return jobs.Jobs
+		}
+		eventually(t, func() bool {
+			for _, job := range drains() {
+				if job.State == rivertype.JobStateScheduled && len(job.Errors) == 0 {
+					return true
+				}
+			}
+			return false
+		}, 30*time.Second, 100*time.Millisecond, "the drain sleeps to try again, its attempts unspent")
+		for _, job := range drains() {
+			require.NotContains(t, []rivertype.JobState{rivertype.JobStateDiscarded, rivertype.JobStateCancelled, rivertype.JobStateRetryable}, job.State, "drain %d: %v", job.ID, job.Errors)
+		}
+		require.Empty(t, incidentsOf(t, a.alpha, "erasures.held", "", ""), "not yet a day")
+
+		// A day on, it raises its item.
+		a.clock.Advance(25 * time.Hour)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, destructive.DrainErasuresKind)
+			return len(incidentsOf(t, a.alpha, "erasures.held", "", billing.IncidentOpen)) == 1
+		}, 30*time.Second, 200*time.Millisecond, "an erasure the directory has not answered for a day is an item")
+		held := incidentsOf(t, a.alpha, "erasures.held", "", billing.IncidentOpen)
+		require.Equal(t, action.String(), held[0].ItemKey, "named by its erasure")
+
+		// The directory answers: it runs, and its item clears.
+		directory.set(a.alice.ID, false, false)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, destructive.DrainErasuresKind)
+			_, state := erasureState(t, a, alice)
+			return state == "succeeded"
+		}, 30*time.Second, 200*time.Millisecond, "it runs once the directory answers")
+		eventually(t, func() bool { return len(incidentsOf(t, a.alpha, "erasures.held", "", billing.IncidentOpen)) == 0 },
+			30*time.Second, 100*time.Millisecond, "its item clears")
+	})
+
+	t.Run("OR-J07-S32/an-erasure-leaves-another-customers-records-that-share-its-address", func(t *testing.T) {
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		erased, sharer := keptCustomer(t, a, "shared-address"), billing.CustomerID(uuid.New())
+		declareContact(t, a.alpha, sharer, "shared-too", "Shared-Address@directory.invalid")
+		linked, unmatched, _ := importedCopies(t, a.world, erased.UUID(), "shared-address@directory.invalid")
+		theirs, _, _ := importedCopies(t, a.world, sharer.UUID(), "shared-address@directory.invalid")
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), erased))
+		requireRefsOnly(t, a.world, linked, unmatched)
+		facts, data := importedCopy(t, a.world, theirs)
+		require.Contains(t, facts, "email", "a record linked to another customer keeps its facts")
+		require.Contains(t, facts, "name")
+		require.Contains(t, data["remote"].([]any)[0], "email")
+	})
+
+	t.Run("OR-J39-S91/an-erasure-queues-no-withdrawal-for-a-customer-only-the-built-in-notifier-tells", func(t *testing.T) {
+		const issuer = "https://published.example"
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.UserInfo = nil
+			w.deps.Email = &alertMailbox{}
+			issuerEndpoint(t, w, issuer)
+		})
+		direct, published := keptCustomer(t, a, "direct-only"), issuedCustomer(t, a, "published", issuer)
+		paidExternally(t, a, direct, messageSale(t, a), "direct-only")
+		paidExternally(t, a, published, messageSale(t, a), "published")
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), direct))
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), published))
+		facts := erasureFacts(t, a)
+		require.Len(t, facts, 2)
+		var withdrawals []notice.Args
+		for _, args := range messageArgs(t, a.world) {
+			if len(args.Erased) > 0 {
+				withdrawals = append(withdrawals, args)
+			}
+		}
+		require.Len(t, withdrawals, 1, "only the published customer's erasure withdraws its notices")
+		require.Equal(t, facts[1].ID, withdrawals[0].EventID)
+		require.Equal(t, published.String(), facts[1].SubjectID)
+	})
+
+	t.Run("OR-J39-S92/an-erasure-withdraws-its-notices-in-batches-and-a-refused-batch-holds-back-none", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo = nil })
+		customer := keptCustomer(t, a, "many-notices")
+		database := engine.Graph(a.engine).Runtime.DB
+		var keys []string
+		require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
+			for range 150 {
+				fact := models.NotificationEvent{ID: uuid.New(), CustomerID: customer.UUID(), EventType: receiptEvent}
+				if err := subscriptions.CreateNotificationIfAbsent(ctx, database.NewWithPgxTx(tx), &fact); err != nil {
+					return err
+				}
+				keys = append(keys, noticeOf(a.alpha, "event:"+fact.ID.String()))
+			}
+			return nil
+		}), "150 receipts' facts, not yet told")
+		endpoint.set(func(e *signedEndpoint) { e.refuseOrigin = keys[0] })
+
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
+		startFleet(t, a.world)
+		noticesDelivered(t, a.world)
+		var withdrawn []string
+		for _, m := range endpoint.to(customer.String()) {
+			require.True(t, m.Withdrawn, "an erased customer is published nothing")
+			withdrawn = append(withdrawn, m.Origin.ID)
+		}
+		require.ElementsMatch(t, keys[100:], withdrawn, "the batch after the refused one is withdrawn")
+		first, last, next := endpoint.attempts(keys[0]), endpoint.attempts(keys[99]), endpoint.attempts(keys[100])
+		require.Len(t, first, 1, "a refused batch is not sent again")
+		require.Equal(t, first, last, "a hundred notices are one batch")
+		require.NotEqual(t, first, next, "the rest another")
+		refused := incidentsOf(t, a.alpha, incidents.NoticesRefused, "", "")
+		require.Len(t, refused, 1, "the refused batch is an item")
+		require.Equal(t, erasureFacts(t, a)[0].ID, refused[0].ItemKey, "named by the erasure")
+	})
+}
