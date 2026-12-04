@@ -2,9 +2,10 @@ package eventstore
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -21,12 +22,15 @@ type UsageOutcome string
 const (
 	UsageSucceeded UsageOutcome = "succeeded"
 	UsageFailed    UsageOutcome = "failed"
+	// UsageRefused is an item a sync refused: kept with its code, counted
+	// nowhere.
+	UsageRefused UsageOutcome = "refused"
 )
 
-// UsageEvent is one settled usage item as intake takes it in; its merchant is
-// the context's. usage_events keeps what was reported, its identity and its
-// meter cells; Limits only feed the rollups, and PeriodEndsAt, which the
-// store does not keep, dates the posting the delivery queues.
+// UsageEvent is one usage item as a sync settles it; its merchant is the
+// context's. usage_events keeps what was reported, its identity, its meter
+// cells and the limit windows that count it. PeriodEndsAt, which the store
+// does not keep, dates the posting the sync queues.
 type UsageEvent struct {
 	// EventID is the intake identity: StreamEventID of (merchant, stream, n), or
 	// RequestEventID of the request id.
@@ -37,14 +41,15 @@ type UsageEvent struct {
 	Invoker     string
 	InvokerType string
 	Outcome     UsageOutcome
-	Source      string
-	SourceID    string
+	// Refusal is a refused item's error code.
+	Refusal  billing.ErrorCode
+	Source   string
+	SourceID string
 	// StreamID and N number a synced item; zero for a direct capture.
 	StreamID       uuid.UUID
 	N              uint64
 	OccurredAt     time.Time
 	AdmittedAt     time.Time
-	IngestedAt     time.Time
 	PeriodStartsAt time.Time
 	PeriodEndsAt   time.Time
 	Dimensions     map[string]int64
@@ -76,36 +81,32 @@ type UsageLimit struct {
 	Units          int64
 }
 
-const insertUsage = "INSERT INTO {database}.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, source, source_id, stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, " +
+const insertUsage = "INSERT INTO {database}.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
+	"invoker_type, outcome, refusal, source, source_id, stream_id, n, occurred_at, admitted_at, period_starts_at, " +
 	"dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, " +
 	"`charges.quantity`, `charges.stated`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
-// InsertUsage waits for ClickHouse to apply the raw events and their rollups.
-// token names the insert: the same token again, from a resend, another
-// worker or a retry after the insert failed in some of the views, adds
-// nothing to a table that already took it (DedupWindow), so the first copy
-// counts, once, in every table. An insert's events never change under its
-// token.
-func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEvent) error {
+// InsertUsage has the store take a sync's events, waiting until it has. It
+// stamps each copy's ingested_at as it writes it. An event taken again is a
+// second copy of it: the earliest copy counts, once, wherever it is read. The
+// attempt gives up after InsertTimeout, well inside IngestMargin.
+func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	if len(events) == 0 {
 		return nil
 	}
-	if token == "" {
-		return errors.New("eventstore: a usage insert needs its deduplication token")
+	if err := s.Availability(); err != nil {
+		return err
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	ctx = clickhouse.Context(ctx, clickhouse.WithAsync(true), clickhouse.WithSettings(clickhouse.Settings{
-		"insert_deduplication_token":                         token,
-		"deduplicate_insert":                                 "enable",
-		"deduplicate_blocks_in_dependent_materialized_views": 1,
-	}))
+	ctx, cancel := context.WithTimeout(ctx, InsertTimeout)
+	defer cancel()
+	ctx = clickhouse.Context(ctx, clickhouse.WithAsync(true))
 	batch, err := s.conn.PrepareBatch(ctx, s.resolve(insertUsage))
 	if err != nil {
-		return fail("prepare usage insert", err)
+		return s.fail(ctx, "prepare usage insert", err)
 	}
 	defer func() { _ = batch.Abort() }()
 	for _, e := range events {
@@ -116,18 +117,101 @@ func (s *Store) InsertUsage(ctx context.Context, token string, events []UsageEve
 			dimensions = map[string]int64{}
 		}
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
-			e.InvokerType, string(e.Outcome), e.Source, e.SourceID, e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
-			e.IngestedAt.UTC(), e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
+			e.InvokerType, string(e.Outcome), string(e.Refusal), e.Source, e.SourceID, e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
+			e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
 			c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}
 	}
-	return fail("insert usage", batch.Send())
+	return s.fail(ctx, "insert usage", batch.Send())
 }
 
-// Ping reports whether the store answers now.
+// StoredSince are those of the events the store took at or after since, each
+// as its earliest copy holds it: a sync's earlier attempt that reached the
+// store before its commit failed. The first copy wins: the sync settles such
+// an item as stored. since is the earliest such an attempt could have been,
+// so the read stays on recent rows. The events are asked for storedChunk at
+// a time, so no query outgrows ClickHouse's max_query_size.
+func (s *Store) StoredSince(ctx context.Context, since time.Time, events []UsageEvent) (map[uuid.UUID]UsageEvent, error) {
+	out := map[uuid.UUID]UsageEvent{}
+	mid, err := s.merchant(ctx)
+	if err != nil || len(events) == 0 {
+		return out, err
+	}
+	for chunk := range slices.Chunk(events, storedChunk) {
+		customers, ids := map[uuid.UUID]bool{}, make([]string, 0, len(chunk))
+		for _, e := range chunk {
+			customers[uuid.UUID(e.CustomerID)] = true
+			ids = append(ids, "'"+e.EventID.String()+"'")
+		}
+		who := make([]string, 0, len(customers))
+		for c := range customers {
+			who = append(who, uuidLiteral(c))
+		}
+		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), stream_id, n, occurred_at,
+       period_starts_at, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
+       limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
+FROM {database}.usage_events
+WHERE merchant_id = %s AND customer_id IN (%s) AND ingested_at >= %s AND event_id IN (%s)
+ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
+			mid, strings.Join(who, ", "), timeLiteral(since), strings.Join(ids, ", "))
+		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
+			var e UsageEvent
+			var customer uuid.UUID
+			var outcome, refusal string
+			var meter, cell []string
+			var price []uuid.UUID
+			var quantity, stated []int64
+			var keys []string
+			var starts []time.Time
+			var ends []*time.Time
+			var units []int64
+			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.StreamID, &e.N, &e.OccurredAt,
+				&e.PeriodStartsAt, &e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
+				return err
+			}
+			e.CustomerID, e.Outcome, e.Refusal = billing.CustomerID(customer), UsageOutcome(outcome), billing.ErrorCode(refusal)
+			e.OccurredAt, e.PeriodStartsAt = e.OccurredAt.UTC(), e.PeriodStartsAt.UTC()
+			for i := range meter {
+				e.Charges = append(e.Charges, UsageCharge{Meter: meter[i], Cell: cell[i], PriceID: price[i], Quantity: quantity[i], Stated: stated[i]})
+			}
+			for i := range keys {
+				e.Limits = append(e.Limits, UsageLimit{Key: keys[i], WindowStartsAt: starts[i].UTC(), WindowEndsAt: ends[i], Units: units[i]})
+			}
+			out[e.EventID] = e
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// storedChunk bounds the events one StoredSince query names: each adds an
+// event id and at most a customer id, about 90 bytes of query.
+const storedChunk = 1500
+
+// Ping checks the connection for a caller without changing shared health.
 func (s *Store) Ping(ctx context.Context) error {
 	return fail("ping", s.conn.Ping(ctx))
+}
+
+// ProbeAvailability records the health monitor's probe and verifies the
+// identity of a recovering store before usage can resume.
+func (s *Store) ProbeAvailability(ctx context.Context) error {
+	err := s.conn.Ping(ctx)
+	if err == nil && s.down.Load() {
+		var id uuid.UUID
+		id, err = s.identity(ctx)
+		if err == nil && id != s.id {
+			err = fmt.Errorf("connected to event store %s, expected %s", id, s.id)
+		}
+	}
+	if ctx.Err() != context.Canceled {
+		s.down.Store(err != nil)
+	}
+	return fail("ping", err)
 }
 
 type charges struct {

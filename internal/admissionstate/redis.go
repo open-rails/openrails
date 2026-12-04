@@ -1,0 +1,308 @@
+package admissionstate
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+)
+
+// luaCommon formats integers with %d: Lua prints a large double in exponent
+// form.
+const luaCommon = `
+local function int(v) return string.format('%d', v) end
+`
+
+// replaceScript replaces one stream's holds on one customer. KEYS: the
+// holds. ARGV: stream, now (ms), lease (ms), idle (ms), holds, then each
+// hold's limit, unit and amount.
+var replaceScript = redis.NewScript(luaCommon + `
+local key, stream = KEYS[1], ARGV[1]
+local now, lease, idle, n = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4]), tonumber(ARGV[5])
+local suffix = '|' .. stream
+for _, k in ipairs(redis.call('HKEYS', key)) do
+  if string.sub(k, 1, 2) == 'h|' and string.sub(k, -#suffix) == suffix then redis.call('HDEL', key, k) end
+end
+redis.call('HDEL', key, 'x|' .. stream)
+for i = 1, n do
+  local a = 5 + (i - 1) * 3
+  redis.call('HSET', key, 'h|' .. ARGV[a + 1] .. '|' .. ARGV[a + 2] .. suffix, ARGV[a + 3])
+end
+if n > 0 then
+  redis.call('HSET', key, 'x|' .. stream, int(now + lease))
+  redis.call('PEXPIRE', key, idle)
+end
+return 1`)
+
+// countScript adds counts to throttles. KEYS: each count's throttle. ARGV:
+// now (ms), then each count's rate, window (s), bucket (s), capacity, at
+// (ms) and units.
+var countScript = redis.NewScript(luaCommon + `
+local now = tonumber(ARGV[1])
+for i = 1, #KEYS do
+  local a = 1 + (i - 1) * 6
+  local w, b, cap = tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4])
+  local at, units = tonumber(ARGV[a + 5]), tonumber(ARGV[a + 6])
+  local key = KEYS[i]
+  if ARGV[a + 1] == '1' then
+    if cap > 0 then
+      local tat = tonumber(redis.call('GET', key) or '0')
+      if tat < at then tat = at end
+      tat = tat + units * w * 1000 / cap
+      if tat > now then redis.call('SET', key, string.format('%.3f', tat), 'PX', int(math.ceil(tat - now) + 1000)) end
+    end
+  else
+    local start = math.floor(at / 1000 / b) * b
+    local keep = (start + b + w) * 1000 - now
+    if keep > 0 then
+      local fresh = redis.call('HEXISTS', key, int(start)) == 0
+      redis.call('HINCRBY', key, int(start), int(units))
+      if fresh then
+        -- A new bucket: drop the ones past every window.
+        local from = math.floor((now / 1000 - w) / b) * b
+        for _, f in ipairs(redis.call('HKEYS', key)) do
+          if tonumber(f) < from then redis.call('HDEL', key, f) end
+        end
+      end
+      if redis.call('PTTL', key) < keep then redis.call('PEXPIRE', key, int(keep)) end
+    end
+  end
+end
+return 1`)
+
+// readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
+// now (ms), then each throttle's rate, window (s), bucket (s) and capacity.
+var readScript = redis.NewScript(luaCommon + `
+local except, now = ARGV[1], tonumber(ARGV[2])
+local out = {}
+local f = redis.call('HGETALL', KEYS[1])
+local h = {}
+for i = 1, #f, 2 do h[f[i]] = f[i + 1] end
+local held = {}
+for k, v in pairs(h) do
+  if string.sub(k, 1, 2) == 'h|' then
+    local stream = string.match(k, '|([^|]*)$')
+    if stream ~= except and tonumber(h['x|' .. stream] or '0') > now then
+      local hk = string.sub(k, 3, #k - #stream - 1)
+      held[hk] = (held[hk] or 0) + tonumber(v)
+    end
+  end
+end
+local n = 0
+for _ in pairs(held) do n = n + 1 end
+table.insert(out, n)
+for hk, v in pairs(held) do
+  table.insert(out, hk)
+  table.insert(out, v)
+end
+for i = 2, #KEYS do
+  local a = 2 + (i - 2) * 4
+  local w, b, cap = tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4])
+  local key = KEYS[i]
+  if ARGV[a + 1] == '1' then
+    local tat = tonumber(redis.call('GET', key) or '0')
+    local used = 0
+    if cap > 0 and tat > now then used = math.ceil((tat - now) * cap / (w * 1000)) end
+    table.insert(out, used)
+    table.insert(out, 0)
+  else
+    local from = math.floor((now / 1000 - w) / b) * b
+    local g = redis.call('HGETALL', key)
+    local sum, oldest = 0, nil
+    for j = 1, #g, 2 do
+      local start = tonumber(g[j])
+      if start >= from then
+        local u = tonumber(g[j + 1])
+        sum = sum + u
+        if u ~= 0 and (oldest == nil or start < oldest) then oldest = start end
+      end
+    end
+    table.insert(out, sum)
+    if oldest == nil then table.insert(out, -1) else table.insert(out, oldest) end
+  end
+end
+return out`)
+
+// eval runs one script per call in a pipeline, loading it once when Redis
+// does not know it.
+func (s *Store) eval(ctx context.Context, script *redis.Script, calls []call) ([]*redis.Cmd, error) {
+	run := func() ([]*redis.Cmd, error) {
+		pipe := s.rdb.Pipeline()
+		cmds := make([]*redis.Cmd, len(calls))
+		for i, c := range calls {
+			cmds[i] = script.EvalSha(ctx, pipe, c.keys, c.args...)
+		}
+		_, err := pipe.Exec(ctx)
+		return cmds, err
+	}
+	cmds, err := run()
+	if err != nil && redis.HasErrorPrefix(err, "NOSCRIPT") {
+		if err := script.Load(ctx, s.rdb).Err(); err != nil {
+			return nil, fmt.Errorf("admissionstate: load script: %w", err)
+		}
+		cmds, err = run()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("admissionstate: %w", err)
+	}
+	return cmds, nil
+}
+
+type call struct {
+	keys []string
+	args []any
+}
+
+func flag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func (s *Store) redisCount(ctx context.Context, merchant, customer uuid.UUID, now time.Time, counts []Count) error {
+	c := call{args: []any{now.UnixMilli()}}
+	for _, n := range counts {
+		c.keys = append(c.keys, throttleKey(merchant, customer, n.Throttle))
+		c.args = append(c.args, flag(n.Rate), n.WindowSeconds, n.BucketSeconds(), clamp(n.Capacity), n.At.UnixMilli(), clamp(n.Units))
+	}
+	_, err := s.eval(ctx, countScript, []call{c})
+	return err
+}
+
+func (s *Store) redisRead(ctx context.Context, now time.Time, reqs []ReadRequest) ([]Read, error) {
+	calls := make([]call, len(reqs))
+	for i, r := range reqs {
+		c := call{keys: []string{holdsKey(r.Merchant, r.Customer)}, args: []any{exceptOf(r.Except), now.UnixMilli()}}
+		for j, t := range r.Throttles {
+			c.keys = append(c.keys, throttleKey(r.Merchant, r.Customer, t))
+			c.args = append(c.args, flag(t.Rate), t.WindowSeconds, t.BucketSeconds(), clamp(r.Capacities[j]))
+		}
+		calls[i] = c
+	}
+	cmds, err := s.eval(ctx, readScript, calls)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Read, len(reqs))
+	for i, r := range reqs {
+		got, err := cmds[i].Slice()
+		if err != nil {
+			return nil, fmt.Errorf("admissionstate: read: %w", err)
+		}
+		if out[i], err = decodeRead(r, got); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func decodeRead(r ReadRequest, got []any) (Read, error) {
+	bad := fmt.Errorf("admissionstate: read: unexpected reply %v", got)
+	at := 0
+	next := func() (int64, bool) {
+		if at >= len(got) {
+			return 0, false
+		}
+		v, ok := got[at].(int64)
+		at++
+		return v, ok
+	}
+	out := Read{Held: map[HoldKey]int64{}, Levels: make([]Level, len(r.Throttles))}
+	n, ok := next()
+	if !ok {
+		return Read{}, bad
+	}
+	for range n {
+		if at >= len(got) {
+			return Read{}, bad
+		}
+		name, ok := got[at].(string)
+		at++
+		amount, ok2 := next()
+		limit, unit, ok3 := strings.Cut(name, "|")
+		if !ok || !ok2 || !ok3 {
+			return Read{}, bad
+		}
+		out.Held[HoldKey{limit, unit}] = clamp(out.Held[HoldKey{limit, unit}] + amount)
+	}
+	for i := range r.Throttles {
+		used, ok1 := next()
+		oldest, ok2 := next()
+		if !ok1 || !ok2 {
+			return Read{}, bad
+		}
+		out.Levels[i].Used = used
+		if !r.Throttles[i].Rate && oldest >= 0 {
+			t := time.Unix(oldest, 0).UTC()
+			out.Levels[i].Oldest = &t
+		}
+	}
+	return out, nil
+}
+
+func exceptOf(id uuid.UUID) string {
+	if id == uuid.Nil {
+		return ""
+	}
+	return id.String()
+}
+
+func (s *Store) redisReplace(ctx context.Context, merchant, stream uuid.UUID, now time.Time, holds []Hold) error {
+	index := streamKey(merchant, stream)
+	old, err := s.rdb.SMembers(ctx, index).Result()
+	if err != nil {
+		return fmt.Errorf("admissionstate: replace holds: %w", err)
+	}
+	// Every customer the stream held on before or holds on now.
+	byCustomer := map[uuid.UUID][]Hold{}
+	var order []uuid.UUID
+	add := func(c uuid.UUID) {
+		if _, ok := byCustomer[c]; !ok {
+			byCustomer[c] = nil
+			order = append(order, c)
+		}
+	}
+	for _, m := range old {
+		if c, err := uuid.Parse(m); err == nil {
+			add(c)
+		}
+	}
+	for _, h := range holds {
+		add(h.Customer)
+		byCustomer[h.Customer] = append(byCustomer[h.Customer], h)
+	}
+	var members []any
+	for _, c := range order {
+		if len(byCustomer[c]) > 0 {
+			members = append(members, c.String())
+		}
+	}
+	calls := make([]call, 0, len(order))
+	for _, c := range order {
+		hs := byCustomer[c]
+		cl := call{keys: []string{holdsKey(merchant, c)}, args: []any{stream.String(), now.UnixMilli(), Lease.Milliseconds(), idle.Milliseconds(), len(hs)}}
+		for _, h := range hs {
+			cl.args = append(cl.args, h.Limit, h.Unit, h.Amount)
+		}
+		calls = append(calls, cl)
+	}
+	if len(calls) > 0 {
+		if _, err := s.eval(ctx, replaceScript, calls); err != nil {
+			return err
+		}
+	}
+	pipe := s.rdb.TxPipeline()
+	pipe.Del(ctx, index)
+	if len(members) > 0 {
+		pipe.SAdd(ctx, index, members...)
+		pipe.PExpire(ctx, index, idle)
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("admissionstate: replace holds: %w", err)
+	}
+	return nil
+}

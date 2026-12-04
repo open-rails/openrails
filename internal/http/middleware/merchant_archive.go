@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/archivewire"
 )
 
@@ -23,5 +24,15 @@ func requestBodyLimit(r *http.Request, ordinary int64) int64 {
 	if isMerchantArchiveImport(r) && ordinary == DefaultMaxBodyBytes {
 		return archivewire.MaxBytes
 	}
+	if isUsageSync(r) && ordinary == DefaultMaxBodyBytes {
+		return billing.MaxSyncBodyBytes
+	}
 	return ordinary
+}
+
+// isUsageSync is a usage stream's sync, which carries up to
+// billing.MaxSyncUsageBytes of usage.
+func isUsageSync(r *http.Request) bool {
+	return r != nil && r.URL != nil && r.Method == http.MethodPost && r.URL.Path == path.Clean(r.URL.Path) && r.URL.RawPath == "" &&
+		strings.HasSuffix(r.URL.Path, "/v1/app/usage/sync")
 }

@@ -821,7 +821,7 @@ type BillingMoneyAccount struct {
 	UsageDueAt *time.Time
 	// When its usage next posts and its draft usage invoice is issued: an hour's grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.
 	UsagePostDueAt *time.Time
-	// When a posting last found nothing of the account's to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A delivery clears it, so usage a lagging read missed is posted.
+	// When a posting last found nothing of the account's to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A sync that queues the account clears it, so usage a lagging read missed is posted.
 	UsagePostCheckedAt *time.Time
 	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
 	LowAlertedAt *time.Time
@@ -1514,32 +1514,7 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 }
 
-// Accepted stream usage awaiting ClickHouse. The row is deleted on acknowledgment. The stream may be pruned before delivery.
-type BillingUsageDelivery struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	StreamID    uuid.UUID
-	CustomerIds []uuid.UUID
-	Events      []byte
-	CreatedAt   time.Time
-	// When an attempt that may have reached ClickHouse first began: set, before its insert, by every attempt whose store answered its ping, and never cleared. An attempt refused before anything was sent leaves it.
-	AmbiguousSince *time.Time
-	// When it was parked: its first attempt that may have reached ClickHouse is older than the store keeps insert tokens (eventstore.ResendHorizon), so it is never inserted or resent, and stays for an operator.
-	ParkedAt *time.Time
-}
-
-// A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per usage stream; other gates count them against what is left. Retention: rows; each sync replaces its stream's rows, close clears them, and they go with the stream.
-type BillingUsageHold struct {
-	MerchantID uuid.UUID
-	StreamID   uuid.UUID
-	CustomerID uuid.UUID
-	LimitKey   string
-	Unit       string
-	Amount     int64
-	UpdatedAt  time.Time
-}
-
-// One reporter's (a usage gate's or a batch job's) numbered stream of usage: each item settles once, in order, and a resend answers its receipt. It is live 10 seconds after each sync, and its usage holds lapse with it. Retention: rows are deleted 61 days after last_sync_at.
+// One reporter's (a usage gate's or a batch job's) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
 type BillingUsageStream struct {
 	MerchantID uuid.UUID
 	// The UUID the client chose; ust_ on the wire.
@@ -1548,10 +1523,10 @@ type BillingUsageStream struct {
 	LastSyncAt time.Time
 	// The highest usage item number settled; items settle in order.
 	SettledThroughN int64
+	// When the stream was created or last settled further, by the database's clock. A gate sends its unsettled items from the next number on, the same or more each time, so every attempt of them came after it and after they occurred: an earlier copy in the event store is looked for no further back than the later of the two, and items whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.
+	SettledAt time.Time
 	// Usage against a closed stream still settles.
 	ClosedAt *time.Time
-	// The latest settlements' receipts, oldest first.
-	Receipts []byte
 }
 
 // Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store's running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.

@@ -8,6 +8,8 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
@@ -25,7 +27,8 @@ type Consumed struct {
 // live gates' reports). A customer holding no line on the meters is refused
 // allowance_not_granted, a line its meter's units do not fit limit_reached;
 // otherwise every limit counting a meter records a row of the consumption id
-// under idempotencyKey.
+// under idempotencyKey, but a rate limit, which counts in the admission store
+// once the transaction commits; a reversal leaves its count to its window.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
 	var counting []Definition
@@ -63,9 +66,14 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		}
 		return Consumed{Lines: lines, Refusal: refusal}, nil
 	}
+	var throttled []admissionstate.Count
 	for _, def := range counting {
 		claim, ok := claims[def.Key]
 		if !ok {
+			continue
+		}
+		if claim.Throttle() {
+			throttled = append(throttled, admissionstate.Count{Throttle: Counter(def.Meter, def.Reset), Capacity: claim.Capacity, At: c.Now, Units: units[def.Meter]})
 			continue
 		}
 		w := claim.Window
@@ -86,8 +94,24 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			return Consumed{}, err
 		}
 	}
+	if err := c.count(ctx, throttled); err != nil {
+		return Consumed{}, err
+	}
 	lines, err = c.Lines(ctx, counting)
 	return Consumed{Lines: lines}, err
+}
+
+// count adds counts to the customer's rate limits once the transaction
+// commits, or at once outside one OpenRails commits.
+func (c Customer) count(ctx context.Context, counts []admissionstate.Count) error {
+	if len(counts) == 0 || c.Admission == nil {
+		return nil
+	}
+	store, merchant, customer, now := c.Admission, c.MerchantID, c.CustomerID, c.Now
+	if db.AfterCommit(c.Q, func(ctx context.Context) { _ = store.Count(ctx, merchant, customer, now, counts) }) {
+		return nil
+	}
+	return store.Count(ctx, merchant, customer, now, counts)
 }
 
 // Bucketed is where a limit counts usage at at in window w: a rolling or

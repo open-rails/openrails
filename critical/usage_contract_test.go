@@ -30,14 +30,15 @@ func TestUsageContracts(t *testing.T) {
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
-		// A lost reply resends the item: it answers its receipt and settles
-		// nothing again.
+		// A lost reply resends the item: it answers that it settled and
+		// settles nothing again.
 		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.EqualValues(t, 1, replay.Usage.ThroughN)
 		require.Empty(t, replay.Usage.Refused)
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
-		// A changed payload under the settled number is refused.
+		// A changed payload under the settled number is not compared: the
+		// first copy stands and nothing settles again.
 		for _, change := range []func(*billing.UsageItem){
 			func(u *billing.UsageItem) { u.Dimensions = map[string]int64{"units": 99} },
 			func(u *billing.UsageItem) { u.Outcome, u.Amount = billing.UsageFailed, ptr(int64(201)) },
@@ -45,9 +46,8 @@ func TestUsageContracts(t *testing.T) {
 			changed := items[0]
 			change(&changed)
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}})
-			refused := refusedItem(t, out, 1)
-			require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
-			require.Equal(t, billing.CodeIdempotencyKeyReused, refused.Error.Code)
+			require.EqualValues(t, 1, out.Usage.ThroughN)
+			require.Empty(t, out.Usage.Refused)
 		}
 		balance(t, w.alpha, customer, 800, 200, 1000)
 
@@ -132,7 +132,7 @@ func TestUsageContracts(t *testing.T) {
 		require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
 
 		// Another merchant's credential names another stream under the same id:
-		// it sees none of the first merchant's receipts.
+		// it sees none of the first merchant's settlements.
 		foreign := syncUsage(t, a.betaRemote, billing.SyncUsageParams{StreamID: stream, Usage: numbered(1, usageInput(billing.CustomerID(uuid.New()), "beta-own", 1))})
 		require.EqualValues(t, 1, foreign.Usage.ThroughN)
 		require.Empty(t, foreign.Usage.Refused)
@@ -246,8 +246,8 @@ func TestUsageContracts(t *testing.T) {
 		grant("lot-b", 1000)
 		changed := first[0]
 		changed.Amount = ptr(int64(500))
-		refused := refusedItem(t, syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}}), 1)
-		require.Equal(t, billing.CodeIdempotencyKeyReused, refused.Error.Code)
+		require.Empty(t, syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}}).Usage.Refused,
+			"a changed payload under the settled number is not compared")
 		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: first})
 		require.Empty(t, replay.Usage.Refused)
 		require.EqualValues(t, 1, replay.Usage.ThroughN)

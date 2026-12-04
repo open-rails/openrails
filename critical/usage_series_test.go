@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/eventstore"
 )
 
 // seriesTotal sums a series' amounts, events and discount.
@@ -102,7 +103,7 @@ func TestUsageSeries(t *testing.T) {
 		late, early := usageInput(customer, "late-evening", 2), usageInput(customer, "after-midnight", 3)
 		late.OccurredAt, early.OccurredAt = base.Add(18*time.Hour+15*time.Minute), base.Add(18*time.Hour+45*time.Minute)
 		settleUsage(t, w.alpha, newStream(), numbered(1, late, early)...)
-		require.EqualValues(t, 2, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "two quarter hours")
+		require.Equal(t, 2, historyBuckets(t, w), "two quarter hours")
 
 		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
 			From: late.OccurredAt.Add(-time.Hour), To: early.OccurredAt.Add(time.Hour)}
@@ -130,19 +131,23 @@ func TestUsageSeries(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S78/usage-older-than-its-raw-events-stays-in-the-series-and-by-invoker-is-refused", func(t *testing.T) {
-		// The raw events' TTL, 7 days from their ingestion at the business
-		// clock, has passed on ClickHouse's own clock when the world catches up.
-		w := newWorld(t, behindWall(120*24*time.Hour, "ClickHouse expires raw events on its own clock"))
+		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		used := w.clock.Now().UTC()
 		app, phone := usageInput(customer, "app", 2), usageInput(customer, "phone", 3)
 		app.Invoker, phone.Invoker = "app", "phone"
-		settleUsage(t, w.alpha, streamMintedAt(used), numbered(1, app, phone)...)
-		w.clock.Advance(121 * 24 * time.Hour)
-		require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE `"+w.schema+"`.usage_events MATERIALIZE TTL SETTINGS mutations_sync = 2"))
+		settleUsage(t, w.alpha, newStream(), numbered(1, app, phone)...)
+		// The rollup job takes their window into history; eight days on, the
+		// raw events' TTL, 7 days from when the store took them by its own
+		// clock, drops them.
+		ageUsage(t, w, "1", 10*time.Minute)
+		rollUp(t, w)
+		ageUsage(t, w, "1", 8*24*time.Hour)
+		storeExec(t, w, "ALTER TABLE {db}.usage_events MATERIALIZE TTL SETTINGS mutations_sync = 2")
+		w.clock.Advance(8 * 24 * time.Hour)
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the raw events expired")
-		require.EqualValues(t, 2, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"), "history has no TTL")
+		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "history has no TTL")
 
 		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, From: used.Add(-time.Hour), To: w.clock.Now()}
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
@@ -284,10 +289,17 @@ func TestUsageSeries(t *testing.T) {
 		failed := usageInput(customer, "failed", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "ok", 2), failed)...)
-		require.EqualValues(t, 1, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "one row for the bucket's events")
-		require.EqualValues(t, 2, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"))
-		require.EqualValues(t, 1, storeCount(t, w, "SELECT toUInt64(sum(failed_requests)) FROM {db}.usage_history WHERE merchant_id = {m}"))
-		require.Zero(t, storeCount(t, w, "SELECT toUInt64(sum(failed_amount)) FROM {db}.usage_history WHERE merchant_id = {m}"), "no grace window: nothing charged")
+		store, ctx := usageStore(t, w)
+		history, err := store.UsageHistory(ctx, allTime)
+		require.NoError(t, err)
+		var events []eventstore.UsageBucket
+		for _, b := range history {
+			if b.Meter == "" {
+				events = append(events, b)
+			}
+		}
+		require.Len(t, events, 1, "one row for the bucket's events")
+		require.Equal(t, [3]int64{2, 1, 0}, [3]int64{events[0].Requests, events[0].FailedRequests, events[0].FailedAmount}, "no grace window: nothing charged")
 
 		now := w.clock.Now()
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: now.Add(-time.Hour), To: now.Add(time.Hour)})
@@ -309,24 +321,43 @@ func TestUsageSeries(t *testing.T) {
 		require.NoError(t, err)
 		grantTierKeys(t, w.alpha, "free", "weekly")
 		customer, _ := fundedCustomer(t, w)
-		// A gate's item admitted eight days ago, its first sync lost, sent
-		// again now: its calendar window is over.
+		// A batch job reports now, on a stream of its own, an item admitted
+		// eight days ago: its calendar window is over.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := usageInput(customer, "late", 2)
 		late.OccurredAt, late.AdmittedAt = admitted, ptr(admitted)
-		settleUsage(t, w.alpha, streamMintedAt(admitted), numbered(1, late)...)
-		windows := func(where string) uint64 {
-			return storeCount(t, w, "SELECT count() FROM {db}.limit_usage WHERE merchant_id = {m} AND "+where)
+		settleUsage(t, w.alpha, newStream(), numbered(1, late)...)
+		store, ctx := usageStore(t, w)
+		windows := func(since time.Time) int {
+			rows, err := store.LimitUsage(ctx, []billing.CustomerID{customer}, since)
+			require.NoError(t, err)
+			return len(rows)
 		}
-		require.Zero(t, windows("1"), "the ended window takes nothing and nothing opens")
+		require.Zero(t, windows(time.Unix(0, 0)), "the ended window takes nothing and nothing opens")
 		var rows int
 		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+fmt.Sprintf("%q", w.schema)+".limit_windows WHERE customer_id = $1", customer.UUID()).Scan(&rows))
 		require.Zero(t, rows)
 
 		// Usage admitted now counts toward the window it is in.
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "now", 1))...)
-		require.EqualValues(t, 1, windows("1"))
-		require.Zero(t, windows(fmt.Sprintf("window_ends_at <= toDateTime64(%d, 6, 'UTC')", w.clock.Now().Unix())))
+		require.Equal(t, 1, windows(time.Unix(0, 0)))
+		require.Equal(t, 1, windows(w.clock.Now()), "the window it counts in has not ended")
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
+}
+
+// historyBuckets counts the quarter hours alpha's usage history holds events
+// in, as billing reads it.
+func historyBuckets(t *testing.T, w *world) int {
+	t.Helper()
+	store, ctx := usageStore(t, w)
+	history, err := store.UsageHistory(ctx, allTime)
+	require.NoError(t, err)
+	buckets := map[time.Time]bool{}
+	for _, b := range history {
+		if b.Meter == "" {
+			buckets[b.BucketAt] = true
+		}
+	}
+	return len(buckets)
 }

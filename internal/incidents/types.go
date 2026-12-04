@@ -101,11 +101,11 @@ const (
 	// nothing more is posted or credited for it until the store catches up.
 	// Subject: <customer>:<currency>:<period>.
 	UsageStoreBehind = "usage.store_behind_postings"
-	// UsageDeliveryParked: a usage delivery envelope retried past the age
-	// the event store's dedup window covers is parked, not inserted, so it
-	// cannot count twice; its usage is not billed until a person delivers or
-	// discards it. Subject: <stream>:<batch range>.
-	UsageDeliveryParked = "usage.delivery_parked"
+	// UsageBatchExpired: a usage stream that had not settled for longer than
+	// the event store keeps raw events sent its unsettled items; an earlier
+	// attempt of them may have been stored and dropped since, so they were
+	// refused usage_expired and are not billed. Subject: <stream>:<first>-<last>.
+	UsageBatchExpired = "usage.batch_expired"
 )
 
 // What a PSP read found that it could not apply itself: the pull engine's
@@ -208,9 +208,8 @@ var registry = []Type{
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
-	{Name: UsageDeliveryParked, Label: "Usage delivery parked", Severity: High, Resolver: ByPerson,
-		Fix:     operator + "check whether the event store already holds the envelope's usage, then deliver or discard the envelope; its usage is billed once delivered.",
-		Actions: []Action{ActionDeliverEnvelope, ActionDiscardEnvelope}},
+	{Name: UsageBatchExpired, Label: "Usage refused as expired", Severity: High, Resolver: ByPerson,
+		Fix: operator + "find why the host's gate did not settle its usage for that long (an outage, a stopped process kept with its outbox); the refused items are kept in the event store with their code."},
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition,
 		Fix: operator + "find the schedule the provider receipt paid at the provider; it resolves when a read places it, or dismiss it saying why."},

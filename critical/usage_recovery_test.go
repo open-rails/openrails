@@ -13,7 +13,6 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
@@ -32,7 +31,7 @@ import (
 // erasureEvents starts the world's fleet and follows its job outcomes.
 func erasureEvents(t *testing.T, w *world) <-chan *river.Event {
 	t.Helper()
-	events, unsubscribe := quietFleet(t, w).Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed)
+	events, unsubscribe := quietFleet(t, w).Subscribe(river.EventKindJobCompleted, river.EventKindJobFailed, river.EventKindJobSnoozed)
 	t.Cleanup(unsubscribe)
 	return events
 }
@@ -242,21 +241,24 @@ func TestUsageRecovery(t *testing.T) {
 		w := a.world
 
 		// The erasure's job stops at the events' update; River runs it again.
-		history := func() [2]uint64 {
-			return [2]uint64{storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"),
-				storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}")}
+		history := func() [2]int64 {
+			read := readUsage(t, w, w.alpha.MerchantID())
+			return [2]int64{read.Requests, read.Quantity}
 		}
 		before := history()
 		events := erasureEvents(t, w)
 		stop := ".usage_events UPDATE"
 		conn.fail.Store(&stop)
 		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
-		require.Equal(t, river.EventKindJobFailed, awaitErasure(t, events), "the first run stops part way")
+		require.Equal(t, river.EventKindJobSnoozed, awaitErasure(t, events), "the first run stops part way")
+		store := embedded.Graph(w.engine).Runtime.DB.EventStore()
+		eventually(t, func() bool { return store.Availability() == nil }, 15*time.Second, 20*time.Millisecond, "event store probe clears transient unavailability")
+		w.clock.Advance(time.Minute)
 		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events), "the next finishes")
 
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"))
 		require.Equal(t, before, history(), "history names no invoker: erasure leaves it as it was")
-		require.EqualValues(t, [2]uint64{2, 5}, before, "each event once, quantities once")
+		require.Equal(t, [2]int64{2, 5}, before, "each event once, quantities once")
 		balance(t, a.alpha, customer, 500, 500, 1000)
 	})
 
@@ -269,7 +271,8 @@ func TestUsageRecovery(t *testing.T) {
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 
-		// The reply was lost: the gate resends, and the stream's receipts answer.
+		// The reply was lost: the gate resends, and the stream's settled number
+		// answers.
 		out := settleUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 2, out.Usage.ThroughN)
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the resend inserts nothing")
@@ -281,27 +284,29 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S73/a-sync-that-failed-before-its-commit-inserted-nothing-and-the-resend-adds-it-once", func(t *testing.T) {
-		w := newWorld(t, calendarMonthsAtMonthEnd)
-		// The first 100 units at 2, the rest at 1.
+		var conn *refusingInserts
+		w := newWorld(t, calendarMonthsAtMonthEnd, refusable(&conn))
+		// The first 100 units at 2, the rest at 1: 251 units cost 351.
 		pricedMeter(t, w.alpha, tiers(catalog.TierModeGraduated, 2, 1, 100))
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
-		items := unitItems(customer, 1, usagestreams.UsageChunkItems+1)
-		failAfterFirstChunk(t, stream)
+		items := unitItems(customer, 1, 251)
+		// The store refuses the sync's insert, its last step: the sync rolls
+		// back and answers 503.
+		conn.refuse.Store(1)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
-		require.Error(t, err)
-		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the store takes nothing a sync did not commit")
+		requireUnavailable(t, err)
+		storeAnswers(t, w)
+		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the store took nothing")
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
-		// The resend settles all of it: each item's price is pending once,
-		// priced from the period's start, as if the failed sync never ran, and
-		// the store counts each once.
+		// The resend settles all of it at once: each item's price is pending
+		// once, priced from the period's start, as if the failed sync never
+		// ran, and the store counts each once.
 		out := settleUsage(t, w.alpha, stream, items...)
-		require.EqualValues(t, usagestreams.UsageChunkItems+1, out.Usage.ThroughN)
-		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
-		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"))
-		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = ''"))
-		require.EqualValues(t, usagestreams.UsageChunkItems+1, storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = 'compute'"))
+		require.EqualValues(t, 251, out.Usage.ThroughN)
+		require.EqualValues(t, 251, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
+		require.Equal(t, billedUsage{Requests: 251, Quantity: 251, PeriodQuantity: 251}, readUsage(t, w, w.alpha.MerchantID()))
 		balance(t, w.alpha, customer, 649, 351, 1000)
 		fleet := startFleet(t, w)
 		nextDay(w)
@@ -310,15 +315,17 @@ func TestUsageRecovery(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S74/a-posting-before-the-resend-leaves-unsettled-usage-to-it", func(t *testing.T) {
-		w := newWorld(t, calendarMonthsAtMonthEnd)
+		var conn *refusingInserts
+		w := newWorld(t, calendarMonthsAtMonthEnd, refusable(&conn))
 		usageMeter(t, w.alpha, 1)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "settled", 10))...)
-		items := unitItems(customer, 2, usagestreams.UsageChunkItems+1)
-		failAfterFirstChunk(t, stream)
+		items := unitItems(customer, 2, 251)
+		conn.refuse.Store(1)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
-		require.Error(t, err)
+		requireUnavailable(t, err)
+		storeAnswers(t, w)
 		balance(t, w.alpha, customer, 990, 10, 1000)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the failed sync inserted nothing")
 
@@ -330,14 +337,11 @@ func TestUsageRecovery(t *testing.T) {
 		balance(t, w.alpha, customer, 990, 0, 990)
 
 		// The resend settles it: pending once, then posted once, at its own
-		// period's end, and each table of the store counts it once.
+		// period's end, and the store counts it once.
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 739, 251, 990)
-		for _, q := range []string{"SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}",
-			"SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''",
-			"SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = ''"} {
-			require.EqualValues(t, usagestreams.UsageChunkItems+2, storeCount(t, w, q), q)
-		}
+		require.EqualValues(t, 252, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
+		require.EqualValues(t, 252, readUsage(t, w, w.alpha.MerchantID()).Requests)
 		nextMonth(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 739, 0, 739)
@@ -352,55 +356,22 @@ func TestUsageRecovery(t *testing.T) {
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
-		// After the customer, these fill a chunk and start the next.
-		others := make([]billing.UsageItem, usagestreams.UsageChunkCustomers)
-		for i := range others {
-			others[i] = usageInput(billing.CustomerID(uuid.New()), fmt.Sprintf("other-%d", i), 1)
-		}
 
-		// A sync fails after the chunk that took a failure of 80; its resend
-		// reads no copy of it: all of it is within the 100 of grace.
+		// A sync's commit fails after the store took its failure of 80. The
+		// resend settles the same failure: the stored copy is that failure,
+		// not an earlier one, so all of it is within the 100 of grace.
 		stream := newStream()
-		items := numbered(1, append([]billing.UsageItem{failed("first", 80)}, others...)...)
-		failAfterFirstChunk(t, stream)
+		items := numbered(1, failed("first", 80))
+		failAfterStore(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
-		// One sync's failures in two chunks: the second chunk's grace counts
-		// the first's. 80 and 15 leave 5, so the last 15 is charged 10.
-		items = numbered(1, append(append([]billing.UsageItem{failed("second", 15)}, others...), failed("third", 15))...)
-		settleUsage(t, w.alpha, newStream(), items...)
+		// One sync's two failures: the second's grace counts the first's. 80
+		// and 15 leave 5, so the last 15 is charged 10.
+		settleUsage(t, w.alpha, newStream(), numbered(1, failed("second", 15), failed("third", 15))...)
 		balance(t, w.alpha, customer, 990, 0, 990)
-	})
-
-	t.Run("OR-J24-S75/a-resend-older-than-the-kept-receipts-settles-nothing-again", func(t *testing.T) {
-		w := newWorld(t, earlyInMonth)
-		usageMeter(t, w.alpha, 1)
-		customer, _ := fundedCustomer(t, w)
-		stream := newStream()
-		first := numbered(1, usageInput(customer, "first", 1))
-		settleUsage(t, w.alpha, stream, first...)
-		// One settlement per sync until the stream no longer keeps the first's
-		// receipt.
-		table := pgx.Identifier{w.schema, "usage_streams"}.Sanitize()
-		n := int64(1)
-		for kept := int64(1); kept == 1; {
-			n++
-			settleUsage(t, w.alpha, stream, numbered(n, usageInput(customer, fmt.Sprintf("item-%d", n), 1))...)
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT min((r->>'from_n')::bigint) FROM "+table+", jsonb_array_elements(receipts) r WHERE merchant_id = $1 AND id = $2",
-				w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&kept))
-			require.Less(t, n, int64(1000), "the stream keeps a bounded number of receipts")
-		}
-		balance(t, w.alpha, customer, 1000-n, n, 1000)
-
-		// Its settled number still covers it: nothing settles again.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: first})
-		require.Equal(t, n, out.Usage.ThroughN)
-		require.Empty(t, out.Usage.Refused)
-		require.EqualValues(t, n, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
-		balance(t, w.alpha, customer, 1000-n, n, 1000)
 	})
 }
 
@@ -413,27 +384,29 @@ func unitItems(customer billing.CustomerID, first int64, count int) []billing.Us
 	return numbered(first, items...)
 }
 
-// failAfterCommit stops the stream's next sync once it committed, before its
-// insert, as a crash there would.
+// failAfterCommit stops the stream's next sync once it committed, before
+// it answers, as a crash there would: its usage is stored and settled, and
+// its answer is lost.
 func failAfterCommit(t *testing.T, stream billing.UsageStreamID) {
 	t.Helper()
 	var failed atomic.Bool
 	t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
 		if site.Point == failpoint.Committed && site.Kind == usagestreams.FailpointKind && site.Operation == stream.UUID() && failed.CompareAndSwap(false, true) {
-			return errors.New("the sync stops between its commit and its insert")
+			return errors.New("the sync stops between its commit and its answer")
 		}
 		return nil
 	}))
 }
 
-// failAfterFirstChunk fails the stream's next sync once its transaction holds
-// its first chunk's settlement: the sync rolls back.
-func failAfterFirstChunk(t *testing.T, stream billing.UsageStreamID) {
+// failAfterStore fails the stream's next sync once the event store took its
+// usage, before it commits: the sync rolls back and the store keeps the
+// copies.
+func failAfterStore(t *testing.T, stream billing.UsageStreamID) {
 	t.Helper()
 	var failed atomic.Bool
 	t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-		if site.Point == failpoint.AfterChunk && site.Kind == usagestreams.FailpointKind && site.Operation == stream.UUID() && failed.CompareAndSwap(false, true) {
-			return errors.New("the sync fails after its first chunk")
+		if site.Point == failpoint.AfterStore && site.Kind == usagestreams.FailpointKind && site.Operation == stream.UUID() && failed.CompareAndSwap(false, true) {
+			return errors.New("the sync fails after the store took its usage")
 		}
 		return nil
 	}))

@@ -764,9 +764,13 @@ products:
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
 		a, _ := newPSPWorld(t)
 		usageMeter(t, a.alpha, 100)
+		hourlyComputeLimit(t, a.alpha)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "purged-funds", 1000)
 		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2))...)
+		// The rollup job has taken its window into the rollups.
+		ageUsage(t, a.world, "1", 10*time.Minute)
+		rollUp(t, a.world)
 		enableLifecycleMaintenance(t, a)
 		overlay := map[string]any{
 			"vault":      map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount},
@@ -796,15 +800,15 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		// The store refuses the deletion from a table it deletes before usage_history,
-		// one the purge's posting does not read.
+		// The store refuses the deletion from limit_usage, the last table it
+		// deletes from and one the purge's posting does not read.
 		store := "`" + a.schema + "`"
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_events TO "+store+".usage_events_away"))
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage TO "+store+".limit_usage_away"))
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)),
 			"the purge commits; the store's deletion is its job's")
-		require.NotZero(t, rows("usage_history"), "the store kept the merchant's usage")
-		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".usage_events_away TO "+store+".usage_events"))
+		require.NotZero(t, rows("limit_usage_away"), "the store kept the merchant's limit usage")
+		require.NoError(t, a.deps.ClickHouse.Exec(t.Context(), "RENAME TABLE "+store+".limit_usage_away TO "+store+".limit_usage"))
 
 		fleet := hostFleet(t, a.world)
 		require.NoError(t, a.engine.Start(t.Context()))

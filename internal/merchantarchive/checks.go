@@ -33,9 +33,7 @@ var excludedTables = map[string]string{
 	"replicas":            "the processes running OpenRails on this database; the destination's register their own",
 	"book_identity":       "the deployment's database and event store identity",
 	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads", "signal_counts": "telemetry",
-	"usage_deliveries":   "outstanding event-store delivery: an archive requires a complete usage snapshot",
 	"usage_streams":      "gates' usage streams: a live one refuses the archive, and gates sync new ones at the destination",
-	"usage_holds":        "live gates' usage holds: a live stream refuses the archive, and gates hold afresh at the destination",
 	"payment_attempts":   "decline analytics, kept 25 months; money is payments and provider_intents",
 	"idempotency_keys":   "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
 	"dashboard_configs":  "presentation",
@@ -61,9 +59,7 @@ var excludedColumns = map[string]string{
 	"merchants":           "id slug status permission_group_id created_at updated_at deleted_at permission_group_deleted_at catalog_revision tier_rules_revision tier_rules_digest tier_rules_generation tenant_id writes rebills_held destructive_armed catalog_source first_pull_completed_at manifest_bound_at cancel_window_started_at cancels_in_window",
 	"psp_sync_state":      "merchant_id psp_id custodian_id read_at failing_since failed_at failure stale_since notified_at caught_up_at catch_up last_webhook_at last_pull_at created_at updated_at",
 	"signal_counts":       "merchant_id signal subject hour_at count created_at updated_at",
-	"usage_deliveries":    "merchant_id id stream_id customer_ids events created_at ambiguous_since parked_at",
-	"usage_streams":       "merchant_id id created_at last_sync_at settled_through_n closed_at receipts",
-	"usage_holds":         "merchant_id stream_id customer_id limit_key unit amount updated_at",
+	"usage_streams":       "merchant_id id created_at last_sync_at settled_through_n settled_at closed_at",
 	"payment_attempts":    "id merchant_id customer_id psp_id rail kind owner card_entry source observed_via reason action response_code response_text transaction_id avs_result cvv_result card_brand card_last4 token_type amount currency attempted_at purchase_id purchase_target subscription_id payment_method_id payment_id provider_intent_id step created_at renewal_due_at provider_listed_at card_bin issuer_code issuer_text mandate_id sent_initial_transaction_id invoice_id outcome decline_cause advice_code network_advice_code client_network checkout_session_id",
 	"idempotency_keys":    "merchant_id operation idempotency_key status token claims result error lease_expires_at expires_at created_at updated_at",
 	"carts":               "merchant_id customer_id lines last_changed_at created_at",
@@ -293,7 +289,6 @@ var preflightChecks = []rowCheck{
 	// subscription; restore queues its wake.
 	{"provider_intents", "status IN ('pending','in_flight','requires_action','unknown_needs_verify','failed_retryable') AND NOT (intent_type='solana_pull' AND status='pending' AND attempts=0 AND result_evidence IS NULL)"},
 	{"payments", "status='pending'"},
-	{"usage_deliveries", "TRUE"},
 	{"webhook_events", "completed_at IS NULL"},
 	// A provider fact kept for its cause (an orphan) is no read's to restore:
 	// the archive refuses until its cause is fixed or a person discards it.
