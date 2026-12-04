@@ -59,16 +59,9 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 	return s.settle(ctx, d, invoice, nil)
 }
 
-// availableUnits is the customer's balance in the invoice's unit less its
-// pending usage and running charges' accrual.
+// availableUnits is what the customer's wallet in the invoice's unit may
+// spend now: its balance less its pending usage, running charges' accrual
+// and what live gates hold of it.
 func availableUnits(ctx context.Context, q *gen.Queries, invoice *Invoice, now time.Time) (int64, error) {
-	row, found, err := balance.New(q, invoice.MerchantID, func() time.Time { return now }).Get(ctx, invoice.CustomerID, invoice.Currency)
-	if err != nil || !found {
-		return 0, err
-	}
-	unposted, err := balance.ReadUnposted(ctx, q, balance.Ledger(q), invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
-	if err != nil {
-		return 0, err
-	}
-	return row.Balance - unposted.Pending - unposted.Accrued, nil
+	return balance.Available(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency, now)
 }

@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
 )
@@ -28,6 +30,7 @@ func TestWallets(t *testing.T) {
 	t.Run("OR-J40-S70/an-overpayment-lands-in-the-wallet-as-a-grant-naming-its-payment", overpaymentIsAGrant)
 	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
 	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
+	t.Run("OR-J48-S21/a-live-gate-hold-keeps-its-units-from-an-invoice-paid-from-the-wallet", heldUnitsPayNoInvoice)
 }
 
 // A paid pack expiring in five days, a staff grant expiring in three hundred
@@ -221,4 +224,31 @@ func amountDueAlert(t *testing.T) {
 	settings, err := a.alpha.Customers().Get(t.Context(), customer)
 	require.NoError(t, err)
 	require.Equal(t, []billing.AmountDueLine{{Currency: "USD", Amount: ptr(int64(10_000_000))}}, settings.Settings.AmountDueLines)
+}
+
+// A gate holds 80 of the 100 GOLD Alice holds: an invoice of 40 GOLD cannot
+// be paid from the wallet, and the 80 the hold's usage costs posts in full,
+// nothing forgiven.
+func heldUnitsPayNoInvoice(t *testing.T) {
+	s, _ := unitPaymentWorld(t, calendarMonthDeclared)
+	a := s.a
+	imageMeter(t, a)
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "GOLD", Amount: 100, Source: "critical", SourceID: "s21-gold"}})
+	require.NoError(t, err)
+	stream := newStream()
+	syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: s.alice, Limit: catalog.BalanceLimit, Unit: "GOLD", Amount: 80}}})
+	chest := s.item(t, "chest", catalog.OwnershipConsumable, 40, "GOLD")
+	status, raw := s.spend(t, chest, "s21-chest-under-a-hold")
+	require.Equal(t, http.StatusPaymentRequired, status, string(raw))
+	require.Contains(t, string(raw), string(billing.CodeInsufficientCredits))
+	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
+
+	settleUsage(t, a.alpha, stream, numbered(1, billing.UsageItem{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
+		Currency: "GOLD", EventType: "image", Dimensions: map[string]int64{"images": 20}, Source: "critical", SourceID: "s21-held-work"})...)
+	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 80, 100)
+	fleet := quietFleet(t, a.world)
+	nextMonth(a.world)
+	require.False(t, runPass(t, fleet))
+	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
+	require.Equal(t, [][]lineForgiveness{{{"images", 80, 0}}}, invoiceForgiveness(t, a, s.alice), "the hold's usage posted in full")
 }

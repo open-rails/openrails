@@ -3,6 +3,7 @@ package money
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -157,21 +158,52 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 // read from the admission store; empty without one or while it is out of
 // reach.
 func (s *MoneyService) balanceHeld(ctx context.Context, merchantID, customer uuid.UUID) map[string]int64 {
-	out := map[string]int64{}
-	if s.admission == nil {
-		return out
-	}
-	read, err := s.admission.Read(ctx, s.now(), []admissionstate.ReadRequest{{Merchant: merchantID, Customer: customer}})
+	out, err := s.walletHolds(ctx, merchantID, customer)
 	if err != nil {
 		if s.db.Log != nil {
 			s.db.Log.WarnContext(ctx, "balance limits: the admission store is out of reach; holds read as none", logx.Err(err))
 		}
-		return out
+		return map[string]int64{}
+	}
+	return out
+}
+
+// walletHolds is what live streams hold of each of the customer's wallets,
+// by currency: none without an admission store.
+func (s *MoneyService) walletHolds(ctx context.Context, merchantID, customer uuid.UUID) (map[string]int64, error) {
+	out := map[string]int64{}
+	if s.admission == nil {
+		return out, nil
+	}
+	read, err := s.admission.Read(ctx, s.now(), []admissionstate.ReadRequest{{Merchant: merchantID, Customer: customer}})
+	if err != nil {
+		return nil, err
 	}
 	for k, v := range read[0].Held {
 		if k.Limit == catalog.BalanceLimit {
 			out[k.Unit] = v
 		}
 	}
-	return out
+	return out, nil
+}
+
+// WalletAvailable is what a customer's wallet in currency may spend now that
+// a gate does not: its balance less its pending usage, its running charges'
+// accrual and what live gates hold of it. A spend outside the gates (an
+// invoice paid from the wallet) takes it; while the admission store is out
+// of reach it fails rather than spend what a gate may hold.
+func (s *MoneyService) WalletAvailable(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, now time.Time) (int64, error) {
+	row, found, err := s.balances(q, merchantID).Get(ctx, customer, currency)
+	if err != nil || !found {
+		return 0, err
+	}
+	unposted, err := balance.ReadUnposted(ctx, q, s, merchantID, customer, currency, now, nil)
+	if err != nil {
+		return 0, err
+	}
+	held, err := s.walletHolds(ctx, merchantID, customer)
+	if err != nil {
+		return 0, fmt.Errorf("wallet holds: %w", err)
+	}
+	return satSub(satSub(row.Balance, unposted.Pending), satAdd(unposted.Accrued, held[currency])), nil
 }
