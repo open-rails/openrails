@@ -16,9 +16,10 @@ import (
 
 // Migrate prepares OpenRails' schema and River's tables in database's
 // schemas, without constructing an engine: ahead of a deploy, after which
-// New's own migration is a no-op under the same lock. pool reaches
-// PostgreSQL directly, not through a transaction pooler: the migration holds
-// session locks.
+// New's own migration is a no-op under the same lock, or which a New with
+// Database.SkipMigrations requires; it migrates whatever SkipMigrations says.
+// pool reaches PostgreSQL directly, not through a transaction pooler: the
+// migration holds session locks.
 func Migrate(ctx context.Context, pool *pgxpool.Pool, database billing.DatabaseConfig) error {
 	return engine.Migrate(ctx, pool, billing.Config{Database: database}.WithDefaults())
 }

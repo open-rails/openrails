@@ -116,6 +116,7 @@ func AuthKit(cfg *billing.Config, opts Options) (authkit.Config, error) {
 	a.Issuer = base
 	a.Resource.ID = base
 	a.Database.Schema = config.SchemaName(cfg) + "_auth"
+	a.Database.SkipMigrations = cfg.Database.SkipMigrations
 	a.Registration = iam.RegistrationModeInviteOnly
 	a.TwoFactor = iam.TwoFactorRequired
 	if opts.Console {

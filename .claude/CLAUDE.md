@@ -214,7 +214,10 @@ through `host-four`; these are placeholders, not customer or repository names.
   history, risk, rollups, totals) are written by Go in the domain transaction, never by
   triggers or SQL functions; the metrics' aggregations stay SQL queries built in Go.
 - `New` applies the migrations; the pool it runs with owns every object (another owner is
-  the operator's `SET ROLE`). No grants, no runtime role.
+  the operator's `SET ROLE`). No grants, no runtime role. With `DatabaseConfig.SkipMigrations`
+  (`database.skip_migrations`, AuthKit's too) it applies nothing: `migrate.Validate` refuses a
+  missing migration or one recorded with other content (`ErrMigrationsRequired`) until
+  `Migrate` has run.
 - There is NO row-level security: tenant isolation is the explicit `merchant_id` (or
   `psp_id`) predicate on every tenant query, plus composite foreign keys and
   `PRIMARY KEY (merchant_id, id)` on tenant tables.
