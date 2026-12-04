@@ -208,27 +208,35 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, line)}, nil
 	}
 	if len(takes) > 0 && c.Admission != nil {
-		refused, err := c.Admission.Take(ctx, c.MerchantID, c.CustomerID, c.Now, takes)
+		refused, err := c.Admission.Take(ctx, c.MerchantID, c.CustomerID, c.Now, id.String(), takes)
 		if err != nil {
 			return Consumed{}, fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
 		}
 		if refused >= 0 {
 			return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, taking[refused])}, nil
 		}
-		store, merchant, customer, now := c.Admission, c.MerchantID, c.CustomerID, c.Now
-		db.AfterRollback(c.Q, func(ctx context.Context) { _ = store.Release(ctx, merchant, customer, now, takes) })
+		store, merchant, customer, now, takeID := c.Admission, c.MerchantID, c.CustomerID, c.Now, id.String()
+		db.AfterRollback(c.Q, func(ctx context.Context) { _, _ = store.Release(ctx, merchant, customer, now, takeID, takes) })
 	}
+	// One log row per meter, a balance's key where it has one: a replay, a
+	// read and a reversal find counters' takes by it too.
 	var saved []Saved
 	log := gen.InsertAllowanceLogParams{MerchantID: c.MerchantID, ID: id, CustomerID: c.CustomerID, Type: "consume", IdempotencyKey: &idempotencyKey, CreatedAt: c.Now}
-	for _, line := range lines {
-		def, n := line.Def, units[line.Def.Meter]
-		if def.Throttle() {
-			continue
+	logged := map[string]bool{}
+	for _, balanced := range []bool{true, false} {
+		for _, line := range lines {
+			def, n := line.Def, units[line.Def.Meter]
+			if def.Balanced() != balanced || logged[def.Meter] {
+				continue
+			}
+			logged[def.Meter] = true
+			if balanced {
+				s := settled[def.Meter].Spent(def, n, c.Now)
+				saved = append(saved, Saved{Customer: c.CustomerID, Meter: def.Meter, Stored: Stored{Key: def.Key, Balance: s.Balance, Amount: def.Amount, RefilledAt: s.Window.StartsAt}})
+				stored[def.Meter] = saved[len(saved)-1].Stored
+			}
+			log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, def.Meter), append(log.AllowanceKeys, def.Key), append(log.Units, -n)
 		}
-		s := settled[def.Meter].Spent(def, n, c.Now)
-		saved = append(saved, Saved{Customer: c.CustomerID, Meter: def.Meter, Stored: Stored{Key: def.Key, Balance: s.Balance, Amount: def.Amount, RefilledAt: s.Window.StartsAt}})
-		stored[def.Meter] = saved[len(saved)-1].Stored
-		log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, def.Meter), append(log.AllowanceKeys, def.Key), append(log.Units, -n)
 	}
 	if err := SaveBalances(ctx, c.Q, c.MerchantID, saved); err != nil {
 		return Consumed{}, err
@@ -276,6 +284,27 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 	if err != nil {
 		return err
 	}
+	// Counters give their take back while it is recorded, once.
+	released := map[string]bool{}
+	if c.Admission != nil {
+		var takes []admissionstate.Take
+		for _, t := range taken {
+			for _, def := range defs {
+				if def.Throttle() && def.Meter == t.Meter {
+					takes = append(takes, admissionstate.Take{Throttle: Counter(def.Meter, def.UsagePeriod), Allowance: def.Key, Capacity: def.Amount, Units: t.Units})
+				}
+			}
+		}
+		if len(takes) > 0 {
+			gave, err := c.Admission.Release(ctx, c.MerchantID, c.CustomerID, c.Now, id.String(), takes)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
+			}
+			for _, t := range taken {
+				released[t.Meter] = gave
+			}
+		}
+	}
 	var saved []Saved
 	log := gen.InsertAllowanceLogParams{MerchantID: c.MerchantID, ID: id, CustomerID: c.CustomerID, Type: "reversal", CreatedAt: c.Now}
 	for _, t := range taken {
@@ -296,6 +325,12 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 			}
 		} else if s, ok := stored[t.Meter]; ok {
 			key = s.Key
+		}
+		if i := slices.IndexFunc(defs, func(d Definition) bool { return d.Throttle() && d.Meter == t.Meter }); key == "" && i >= 0 {
+			key = defs[i].Key
+			if released[t.Meter] {
+				back = t.Units
+			}
 		}
 		if key == "" {
 			continue

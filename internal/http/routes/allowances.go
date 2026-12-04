@@ -31,7 +31,7 @@ var allowancesRoutes = []Route{
 	{Method: GET, Path: "/v1/app/allowances", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListCustomerAllowances",
 		Doc: "ListCustomerAllowances is where params.CustomerID stands on each of its lines in its current window, " +
 			"then a balance line per currency, in one page: each allowance on a named meter or rated spend at the amount " +
-			"its levels give the customer (the last level it qualifies for, else the base), leaving out those that give it none.",
+			"its levels give the customer (the last level it qualifies for, else the base), one at 0 included: it refuses what it counts.",
 		Query: billing.CustomerAllowanceListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerAllowance]{}}}, Errors: withCustomer(), Handler: h(handlers.ListCustomerAllowances)},
 	{Method: GET, Path: "/v1/me/allowances", Group: Customer, Auth: AuthCustomer,
 		Responses: []Reply{{200, billing.ListPage[billing.CustomerAllowance]{}}}, Handler: h(handlers.ListMyAllowances)},
@@ -50,7 +50,7 @@ var allowancesRoutes = []Route{
 		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced, billing.CodeServiceUnavailable), Handler: h(handlers.Consume)},
 	{Method: POST, Path: "/v1/app/consumptions/{id}/reverse", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "ReverseConsumption",
 		Doc: "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back " +
-			"to each balance whose window they were taken in still lasts. Reversing it again answers it reversed. " +
+			"to each balance whose window they were taken in still lasts, and to each counter whose take is still recorded. Reversing it again answers it reversed. " +
 			"The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
 		Responses: []Reply{{200, billing.Consumption{}}}, Errors: codes("invalid_param", billing.CodeConsumptionNotFound), Handler: h(handlers.ReverseConsumption)},
 	{Method: POST, Path: "/v1/app/usage/sync", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "SyncUsage",

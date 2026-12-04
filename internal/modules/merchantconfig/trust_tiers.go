@@ -1,12 +1,16 @@
 package merchantconfig
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -174,4 +178,19 @@ func UsageCollectionThreshold(currency string, p models.BillingPolicy, bound boo
 		return terms
 	}
 	return nil
+}
+
+// LevelTierRemoved names a trust tier an allowance's level names that order
+// (the tiers settings declare) no longer has, or "" when none.
+func LevelTierRemoved(ctx context.Context, q *gen.Queries, merchant uuid.UUID, order []string) (string, error) {
+	rows, err := q.ListAllowanceLevelTiers(ctx, merchant)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if !slices.Contains(order, r.Tier) {
+			return fmt.Sprintf("trust tier %q is named by a level of allowance %q: change the level first", r.Tier, r.AllowanceKey), nil
+		}
+	}
+	return "", nil
 }

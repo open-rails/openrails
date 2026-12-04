@@ -106,12 +106,17 @@ end
 return 1`)
 
 // takeScript is Take: every take fits its capacity less its counter's level
-// and the live holds of its allowance, or nothing is taken. KEYS: the holds,
-// then each take's throttle. ARGV: now (ms), then each take's kind, window
-// (s), bucket (s), capacity, allowance, units and admit-while-positive (1).
-// It answers the first take that does not fit (from 0), or -1.
+// and the live holds of its allowance, or nothing is taken; a counter two
+// takes share counts once. KEYS: the holds, the take's record, then each
+// take's throttle. ARGV: now (ms), the record's lifetime (ms), then each
+// take's kind, window (s), bucket (s), capacity, allowance, units and
+// admit-while-positive (1). It answers the first take that does not fit
+// (from 0), or -1, and records the answer and now; a recorded take answers
+// as first recorded.
 var takeScript = redis.NewScript(luaCommon + `
-local now = tonumber(ARGV[1])
+local now, keep = tonumber(ARGV[1]), tonumber(ARGV[2])
+local rec = redis.call('GET', KEYS[2])
+if rec then return tonumber(string.match(rec, '^(-?%d+)')) end
 local f = redis.call('HGETALL', KEYS[1])
 local h = {}
 for i = 1, #f, 2 do h[f[i]] = f[i + 1] end
@@ -125,19 +130,51 @@ for k, v in pairs(h) do
     end
   end
 end
-for i = 2, #KEYS do
-  local a = 1 + (i - 2) * 7
+local refused = -1
+for i = 3, #KEYS do
+  local a = 2 + (i - 3) * 7
   local kind, w, b, cap = ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4])
   local units, awp = tonumber(ARGV[a + 6]), ARGV[a + 7] == '1'
   local used = level(KEYS[i], kind, w, b, cap, now)
   local left = cap - used - (held[ARGV[a + 5]] or 0)
-  if awp and left <= 0 or not awp and left < units then return i - 2 end
+  if awp and left <= 0 or not awp and left < units then
+    refused = i - 3
+    break
+  end
 end
+if refused < 0 then
+  local done = {}
+  for i = 3, #KEYS do
+    if not done[KEYS[i]] then
+      local a = 2 + (i - 3) * 7
+      count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), now, tonumber(ARGV[a + 6]), now)
+      done[KEYS[i]] = true
+    end
+  end
+end
+redis.call('SET', KEYS[2], int(refused) .. ':' .. int(now), 'PX', int(keep))
+return refused`)
+
+// releaseScript is Release: a recorded take that took gives its units back
+// at the instant it took them, once. KEYS: the take's record, then each
+// take's throttle. ARGV: now (ms), then each take's kind, window (s), bucket
+// (s), capacity and units. It answers 1 when it gave back.
+var releaseScript = redis.NewScript(luaCommon + `
+local now = tonumber(ARGV[1])
+local rec = redis.call('GET', KEYS[1])
+if not rec then return 0 end
+redis.call('DEL', KEYS[1])
+local result, at = string.match(rec, '^(-?%d+):(%d+)$')
+if tonumber(result) ~= -1 then return 0 end
+local done = {}
 for i = 2, #KEYS do
-  local a = 1 + (i - 2) * 7
-  count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), now, tonumber(ARGV[a + 6]), now)
+  if not done[KEYS[i]] then
+    local a = 1 + (i - 2) * 5
+    count(KEYS[i], ARGV[a + 1], tonumber(ARGV[a + 2]), tonumber(ARGV[a + 3]), tonumber(ARGV[a + 4]), tonumber(at), -tonumber(ARGV[a + 5]), now)
+    done[KEYS[i]] = true
+  end
 end
-return -1`)
+return 1`)
 
 // readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
 // now (ms), then each throttle's kind, window (s), bucket (s) and capacity.
@@ -213,8 +250,8 @@ func (s *Store) redisCount(ctx context.Context, merchant, customer uuid.UUID, no
 	return err
 }
 
-func (s *Store) redisTake(ctx context.Context, merchant, customer uuid.UUID, now time.Time, takes []Take) (int, error) {
-	c := call{keys: []string{holdsKey(merchant, customer)}, args: []any{now.UnixMilli()}}
+func (s *Store) redisTake(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, takes []Take) (int, error) {
+	c := call{keys: []string{holdsKey(merchant, customer), takeKey(merchant, customer, id)}, args: []any{now.UnixMilli(), keepTake(takes).Milliseconds()}}
 	for _, t := range takes {
 		awp := "0"
 		if t.AdmitWhilePositive {
@@ -232,6 +269,23 @@ func (s *Store) redisTake(ctx context.Context, merchant, customer uuid.UUID, now
 		return 0, fmt.Errorf("admissionstate: take: %w", err)
 	}
 	return refused, nil
+}
+
+func (s *Store) redisRelease(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, takes []Take) (bool, error) {
+	c := call{keys: []string{takeKey(merchant, customer, id)}, args: []any{now.UnixMilli()}}
+	for _, t := range takes {
+		c.keys = append(c.keys, throttleKey(merchant, customer, t.Throttle))
+		c.args = append(c.args, t.kind(), t.WindowSeconds, t.BucketSeconds(), clamp(t.Capacity), clamp(t.Units))
+	}
+	cmds, err := s.eval(ctx, releaseScript, []call{c})
+	if err != nil {
+		return false, err
+	}
+	gave, err := cmds[0].Int()
+	if err != nil {
+		return false, fmt.Errorf("admissionstate: release: %w", err)
+	}
+	return gave == 1, nil
 }
 
 func (s *Store) redisRead(ctx context.Context, now time.Time, reqs []ReadRequest) ([]Read, error) {

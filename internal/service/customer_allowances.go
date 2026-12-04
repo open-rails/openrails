@@ -27,17 +27,18 @@ import (
 // connection as the allowance balances.
 func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (allowances.Customer, error) {
 	l := s.ledgerService().WithDatabase(database)
-	levels, err := l.CustomersTrustLevels(ctx, []uuid.UUID{customerID})
+	qualifying, err := l.CustomersQualifyingTiers(ctx, []uuid.UUID{customerID})
 	if err != nil {
 		return allowances.Customer{}, err
 	}
 	tiers := []string{merchantconfig.DefaultTrustLevel}
-	currencies := map[string]string{}
-	for _, level := range levels[customerID] {
-		if !slices.Contains(tiers, level.TrustLevel) {
-			tiers = append(tiers, level.TrustLevel)
+	currencies := qualifying[customerID]
+	for _, set := range currencies {
+		for _, tier := range set {
+			if !slices.Contains(tiers, tier) {
+				tiers = append(tiers, tier)
+			}
 		}
-		currencies[string(level.Currency)] = level.TrustLevel
 	}
 	order, err := l.TierOrder(ctx)
 	if err != nil {

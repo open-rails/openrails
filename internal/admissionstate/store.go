@@ -111,24 +111,40 @@ type Take struct {
 }
 
 // Take takes every take at now, all or none, in one step: refused is the
-// index of the first that does not fit (nothing taken), or -1.
-func (s *Store) Take(ctx context.Context, merchant, customer uuid.UUID, now time.Time, takes []Take) (refused int, err error) {
+// index of the first that does not fit (nothing taken), or -1. Takes that
+// share a counter (one meter, shape and window) are each checked and counted
+// once. The step is recorded under id while its counters last: a retry with
+// id answers the first result and takes nothing again.
+func (s *Store) Take(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, takes []Take) (refused int, err error) {
 	if len(takes) == 0 {
 		return -1, nil
 	}
 	if s.rdb == nil {
-		return s.mem.take(merchant, customer, now, takes), nil
+		return s.mem.take(merchant, customer, now, id, takes), nil
 	}
-	return s.redisTake(ctx, merchant, customer, now, takes)
+	return s.redisTake(ctx, merchant, customer, now, id, takes)
 }
 
-// Release gives back takes a rolled-back transaction made.
-func (s *Store) Release(ctx context.Context, merchant, customer uuid.UUID, now time.Time, takes []Take) error {
-	counts := make([]Count, len(takes))
-	for i, t := range takes {
-		counts[i] = Count{Throttle: t.Throttle, Capacity: t.Capacity, At: now, Units: -t.Units}
+// Release gives back what the take recorded under id took, at the instant
+// it took it, once: gave is false for a refused, released or lapsed take,
+// which gives nothing.
+func (s *Store) Release(ctx context.Context, merchant, customer uuid.UUID, now time.Time, id string, takes []Take) (gave bool, err error) {
+	if len(takes) == 0 {
+		return false, nil
 	}
-	return s.Count(ctx, merchant, customer, now, counts)
+	if s.rdb == nil {
+		return s.mem.release(merchant, customer, now, id, takes), nil
+	}
+	return s.redisRelease(ctx, merchant, customer, now, id, takes)
+}
+
+// keepTake is how long a take is recorded: past its longest counter.
+func keepTake(takes []Take) time.Duration {
+	longest := int64(0)
+	for _, t := range takes {
+		longest = max(longest, int64(t.WindowSeconds)+t.BucketSeconds())
+	}
+	return time.Duration(longest+1) * time.Second
 }
 
 // Hold is a usage hold a sync reports.
@@ -247,11 +263,17 @@ func throttleKey(merchant, customer uuid.UUID, t Throttle) string {
 	kind := "rolling:"
 	switch {
 	case t.Rate:
-		kind = "rate:"
+		// rate2: a level in units; rate: keys of the drain-time form lapse.
+		kind = "rate2:"
 	case t.Fixed:
 		kind = "fixed:"
 	}
 	return tag(merchant, customer) + kind + t.Meter + ":" + strconv.Itoa(t.WindowSeconds)
+}
+
+// takeKey records a take.
+func takeKey(merchant, customer uuid.UUID, id string) string {
+	return tag(merchant, customer) + "take:" + id
 }
 
 // streamKey indexes the customers a stream's holds are on.
