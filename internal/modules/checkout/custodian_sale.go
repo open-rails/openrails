@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // Custodian-held cards: a neutral vault holds the card and the NMI PSP's own
@@ -32,7 +33,7 @@ import (
 type CustodianSaleService struct {
 	Custodians          *custodians.Registry
 	CustodianTransports custodians.Transports
-	NMIClients          *railresolve.NMIFactory
+	RailsRegistry       *rails.Registry
 	DB                  *db.DB
 	clock               clockwork.Clock
 	Rails               railresolve.Source
@@ -86,11 +87,6 @@ func (s *CustodianSaleService) resolveConfig(ctx context.Context) (*custodialPSP
 	}, nil
 }
 
-// nmiFactory is the single PSP-scoped factory.
-func (s *CustodianSaleService) nmiFactory() *railresolve.NMIFactory {
-	return nmiFactoryOrDefault(s.NMIClients, s.DB, s.Log)
-}
-
 func (s *CustodianSaleService) resolveCustody(ctx context.Context, psp uuid.UUID) (*custodialPSP, custodians.Credentials, error) {
 	if s == nil {
 		return nil, custodians.Credentials{}, errors.New("custodian purchase is not configured")
@@ -121,20 +117,37 @@ func (s *CustodianSaleService) tokenCapture(ctx context.Context, psp uuid.UUID) 
 	return cfg, creds, adapter, nil
 }
 
-func (s *CustodianSaleService) gatewayTarget(cfg *custodialPSP) (custodians.GatewayTarget, error) {
-	posture, err := s.nmiFactory().ProxyPosture(cfg.MerchantID, cfg.Scope, cfg.Settings)
+func (s *CustodianSaleService) gatewayTarget(ctx context.Context, cfg *custodialPSP) (custodians.GatewayTarget, error) {
+	checkoutRail, ok := rails.As[rails.CardCheckoutAdapter](s.RailsRegistry, models.RailNMI)
+	if !ok {
+		return custodians.GatewayTarget{}, errors.New("nmi proxy target adapter is not configured")
+	}
+	target := rails.PSPTarget{
+		MerchantID:  cfg.MerchantID,
+		ID:          cfg.Scope.ID,
+		Key:         cfg.Scope.Key,
+		Rail:        models.RailNMI,
+		Environment: cfg.Scope.Environment,
+		AccountID:   cfg.Scope.AccountID,
+		Declared:    cfg.Scope.Declared,
+		Settings:    cfg.Scope.Settings,
+	}
+	if cfg.GatewaySecurityKey != "" {
+		target.Secrets = map[string]string{"security_key": cfg.GatewaySecurityKey}
+	}
+	proxyTarget, err := checkoutRail.ProxyTarget(ctx, target)
 	if err != nil {
 		return custodians.GatewayTarget{}, err
 	}
 	secKey := cfg.GatewaySecurityKey
 	if secKey == "" {
-		secKey = posture.SecurityKey
+		secKey = proxyTarget.Secret
 	}
 	return custodians.GatewayTarget{
-		Rail:        models.RailNMI,
-		Destination: posture.DirectPostURL,
+		Rail:        proxyTarget.Rail,
+		Destination: proxyTarget.Destination,
 		Secret:      secKey,
-		Gateway:     posture,
+		Gateway:     proxyTarget.Gateway,
 	}, nil
 }
 
@@ -143,7 +156,7 @@ func (s *CustodianSaleService) proxyCharger(ctx context.Context, cfg *custodialP
 	if !ok {
 		return nil, fmt.Errorf("custodian %s does not support proxy charging", cfg.Custody.Custodian)
 	}
-	target, err := s.gatewayTarget(cfg)
+	target, err := s.gatewayTarget(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}

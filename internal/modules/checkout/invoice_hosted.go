@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
 
@@ -18,11 +16,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -443,46 +440,25 @@ func (s *CollectionService) CloseInvoiceHosted(ctx context.Context, attemptID uu
 
 // stripeCheckoutSession reads (or, with expire, expires) a Checkout Session
 // on the context's Stripe PSP.
-func (s *CollectionService) stripeCheckoutSession(ctx context.Context, id string, expire bool) (stripeCheckoutSession, error) {
+func (s *CollectionService) stripeCheckoutSession(ctx context.Context, id string, expire bool) (rails.HostedCheckoutSession, error) {
 	purchase := s.purchaseService
-	if purchase == nil || purchase.StripeClients == nil {
-		return stripeCheckoutSession{}, errors.New("stripe is unavailable")
+	if purchase == nil {
+		return rails.HostedCheckoutSession{}, errors.New("stripe is unavailable")
 	}
-	_, secret, err := subscriptions.RequireStripeSecretKey(ctx, purchase.Rails)
-	if err != nil {
-		return stripeCheckoutSession{}, err
+	hosted, ok := rails.As[rails.HostedCheckoutAdapter](purchase.RailsRegistry, models.RailStripe)
+	if !ok {
+		return rails.HostedCheckoutSession{}, errors.New("stripe is unavailable")
 	}
-	method, path := http.MethodGet, "https://api.stripe.com/v1/checkout/sessions/"+id
+	mid, _ := merchant.Require(ctx)
+	target := rails.PSPTarget{MerchantID: mid, ID: db.PSPIDFromContext(ctx), Rail: models.RailStripe}
 	if expire {
-		method, path = http.MethodPost, path+"/expire"
+		return hosted.ExpireHostedCheckout(ctx, target, id)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, path, nil)
-	if err != nil {
-		return stripeCheckoutSession{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+secret)
-	if expire {
-		stripeapi.SetIdempotencyKey(req, stripeCheckoutIdempotencyKey("expire:"+id))
-	}
-	resp, err := purchase.StripeClients.Client(0).Do(req)
-	if err != nil {
-		return stripeCheckoutSession{}, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 400 {
-		// A session no longer open cannot be expired: read where it stands.
-		if expire && resp.StatusCode == http.StatusBadRequest {
-			return s.stripeCheckoutSession(ctx, id, false)
-		}
-		return stripeCheckoutSession{}, fmt.Errorf("stripe checkout session %s: %s", id, parseStripeError(body))
-	}
-	var out stripeCheckoutSession
-	return out, json.Unmarshal(body, &out)
+	return hosted.ReadHostedCheckout(ctx, target, id)
 }
 
 // CheckoutNextAction reads the current collection's customer action.
-func (s *CollectionService) CheckoutNextAction(ctx context.Context, session *Session, principal billingauth.Payer, resolver intents.StripeEngineServiceResolver) (*billing.NextAction, error) {
+func (s *CollectionService) CheckoutNextAction(ctx context.Context, session *Session, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
 	attempt, err := s.checkoutAttempt(ctx, session)
 	if err != nil || attempt == nil {
 		return nil, err
@@ -494,14 +470,20 @@ func (s *CollectionService) CheckoutNextAction(ctx context.Context, session *Ses
 		return invoiceHostedAction(*attempt), nil
 	}
 	purchase := s.purchaseService
-	if purchase == nil || resolver == nil {
+	if purchase == nil {
+		return nil, errors.New("checkout authentication is unavailable")
+	}
+	if railReg == nil {
+		railReg = purchase.RailsRegistry
+	}
+	if railReg == nil {
 		return nil, errors.New("checkout authentication is unavailable")
 	}
 	operation, err := s.InvoiceOperation(ctx, attempt.ID)
 	if err != nil {
 		return nil, err
 	}
-	return purchase.authenticateAction(ctx, operation, principal, resolver)
+	return purchase.authenticateAction(ctx, operation, principal, railReg)
 }
 
 // ConfirmCheckout verifies the current collection after the customer acted.

@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -17,124 +17,35 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/providerposture"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// StripeEnginePaymentParams is the immutable accepted operation, not browser input.
-// Initial requires customer-present recurring consent. Later payments require the
-// card's qualified recurring consent as its anchor: the initial PaymentIntent,
-// or the off-session SetupIntent that saved a replacement card.
-type StripeEnginePaymentParams struct {
-	CustomerInitiated bool // explicit customer retry of an existing recurring agreement
-	// OneTime is a customer-present purchase on a saved card: on-session, no
-	// recurring agreement anchor and no future-usage setup.
-	OneTime bool
-	// SavesNewCard, with OneTime, is a card just entered that the charge
-	// saves: its storing transaction.
-	SavesNewCard bool
-	// MerchantInitiated is an initial-membership change staff charge at the
-	// customer's request: off-session, under the card's recurring agreement.
-	MerchantInitiated bool
-
-	MerchantID, PSPID, CustomerID, OperationID uuid.UUID
-	Instrument                                 payments.FrozenInstrument
-	AmountMinor                                moneyutil.Cents
-	Currency                                   string
-	Initial                                    bool
-	Renewal                                    *StripeRenewal
-}
-
-type StripeEnginePaymentState string
-
-const (
-	StripeEnginePending                StripeEnginePaymentState = "pending"
-	StripeEngineAuthenticationRequired StripeEnginePaymentState = "authentication_required"
-	StripeEngineDeclined               StripeEnginePaymentState = "declined"
-	StripeEngineSucceeded              StripeEnginePaymentState = "succeeded"
+type (
+	StripeEnginePaymentParams = rails.EnginePaymentParams
+	StripeEnginePaymentState  = rails.EnginePaymentState
+	StripeEnginePaymentResult = rails.EnginePaymentResult
+	StripeEngineReceipt       = rails.EngineReceipt
+	StripeRenewal             = rails.EngineRenewal
 )
 
-// No client secret is persisted in results, receipts, logs or ledger evidence.
-type StripeEnginePaymentResult struct {
-	DeclineCode     string                   `json:"decline_code,omitempty"`
-	State           StripeEnginePaymentState `json:"state"`
-	PaymentIntentID string                   `json:"payment_intent_id"`
-	FailureCode     string                   `json:"failure_code,omitempty"`
-	Receipt         *StripeEngineReceipt     `json:"receipt,omitempty"`
-	// The decline's advice: Stripe's advice_code, the network's advice and
-	// response codes.
-	AdviceCode         string `json:"advice_code,omitempty"`
-	NetworkAdviceCode  string `json:"network_advice_code,omitempty"`
-	NetworkDeclineCode string `json:"network_decline_code,omitempty"`
-}
-
-type StripeEngineReceipt struct {
-	CustomerInitiated   bool            `json:"customer_initiated,omitempty"`
-	OneTime             bool            `json:"one_time,omitempty"`
-	RefundedAmountMinor moneyutil.Cents `json:"refunded_amount_minor,string,omitempty"`
-	Refunded            bool            `json:"refunded,omitempty"`
-	Disputed            bool            `json:"disputed,omitempty"`
-	PaymentIntentID     string          `json:"payment_intent_id"`
-	ChargeID            string          `json:"charge_id"`
-	CustomerRef         string          `json:"customer_ref"`
-	MethodRef           string          `json:"method_ref"`
-	AmountMinor         moneyutil.Cents `json:"amount_minor,string"`
-	Currency            string          `json:"currency"`
-	MerchantID          uuid.UUID       `json:"merchant_id"`
-	PSPID               uuid.UUID       `json:"psp_id"`
-	CustomerID          uuid.UUID       `json:"customer_id"`
-	OperationID         uuid.UUID       `json:"operation_id"`
-	Initial             bool            `json:"initial"`
-	RenewalTermsSHA256  string          `json:"renewal_terms_sha256,omitempty"`
-}
-
-func (p StripeEnginePaymentParams) validate() error {
-	if p.Initial && p.CustomerInitiated {
-		return errors.New("initial enrollment cannot be a customer retry")
-	}
-	if p.OneTime && (p.Initial || p.CustomerInitiated) {
-		return errors.New("one-time purchase cannot be a recurring payment")
-	}
-	if p.SavesNewCard && (!p.OneTime || p.Instrument.Mandate != nil) {
-		return errors.New("only a one-time purchase saves a new card")
-	}
-	if p.MerchantInitiated && (!p.Initial || !StripeAgreementRef(p.Instrument.Mandate)) {
-		return errors.New("a merchant-initiated change requires the card's recurring agreement")
-	}
-	if p.MerchantID == uuid.Nil || p.PSPID == uuid.Nil || p.CustomerID == uuid.Nil || p.OperationID == uuid.Nil || p.Instrument.PSPID != p.PSPID || p.Instrument.Custodian != models.CustodianStripe || p.Instrument.CustodianID == uuid.Nil || !stripeEngineID(p.Instrument.RailCustomerRef, "cus_") || !stripeEngineID(p.Instrument.RailMethodRef, "pm_") || p.AmountMinor <= 0 || p.AmountMinor > 99999999 {
-		return errors.New("incomplete Stripe engine operation binding")
-	}
-	if err := moneyutil.RequireFiatCurrency(p.Currency); err != nil {
-		return err
-	}
-	if !p.Initial && !p.OneTime && !StripeAgreementRef(p.Instrument.Mandate) {
-		return errors.New("Stripe engine payment lacks a qualified recurring agreement")
-	}
-	if p.Renewal != nil {
-		if p.Initial || p.OneTime || p.Renewal.Attempt < 0 {
-			return errors.New("invalid Stripe renewal binding")
-		}
-		if id, err := uuid.Parse(p.Renewal.Obligation); err != nil || id == uuid.Nil || id.String() != p.Renewal.Obligation {
-			return errors.New("invalid Stripe renewal obligation")
-		}
-		if len(p.Renewal.TermsSHA256) != 64 || strings.Trim(p.Renewal.TermsSHA256, "0123456789abcdef") != "" {
-			return errors.New("invalid Stripe renewal terms")
-		}
-	}
-	return nil
-}
+const (
+	StripeEnginePending                = rails.EnginePaymentPending
+	StripeEngineAuthenticationRequired = rails.EnginePaymentAuthenticationRequired
+	StripeEngineDeclined               = rails.EnginePaymentDeclined
+	StripeEngineSucceeded              = rails.EnginePaymentSucceeded
+)
 
 // StripeAgreementRef reports whether a cited mandate's storing transaction is
 // a Stripe PaymentIntent or SetupIntent that saved the card off session.
 func StripeAgreementRef(m *charge.Mandate) bool {
-	return m != nil && (stripeEngineID(m.InitialTransactionID, "pi_") || stripeEngineID(m.InitialTransactionID, "seti_"))
+	return rails.StripeAgreementRef(m)
 }
 
-// flow is the accepted operation's charge flow.
-func (p StripeEnginePaymentParams) flow() charge.Context {
+func engineParamsFlow(p StripeEnginePaymentParams) charge.Context {
 	switch {
 	case p.MerchantInitiated:
 		return charge.Merchant(charge.AgreementRecurring, p.Instrument.Mandate)
@@ -177,7 +88,7 @@ func stripeEngineID(id, prefix string) bool {
 	return true
 }
 func (s *StripeService) engineScoped(p StripeEnginePaymentParams) (*StripeService, error) {
-	if err := p.validate(); err != nil {
+	if err := p.Validate(); err != nil {
 		return nil, err
 	}
 	if s == nil || s.accountMerchantID != p.MerchantID || s.accountPSPID != p.PSPID || s.accountID == "" || s.accountSecret == "" {
@@ -192,7 +103,7 @@ func (s *StripeService) engineScoped(p StripeEnginePaymentParams) (*StripeServic
 // OpenRails operation that created it.
 const StripeOperationMetadata = "openrails_engine_operation"
 
-func (p StripeEnginePaymentParams) metadata() map[string]string {
+func engineParamsMetadata(p StripeEnginePaymentParams) map[string]string {
 	values := map[string]string{StripeOperationMetadata: p.OperationID.String(), "openrails_merchant": p.MerchantID.String(), "openrails_psp": p.PSPID.String(), "openrails_customer": p.CustomerID.String(), "openrails_initial": strconv.FormatBool(p.Initial)}
 	if m := p.Instrument.Mandate; m != nil {
 		values["openrails_agreement"], values["openrails_mandate"] = m.InitialTransactionID, m.ID.String()
@@ -223,10 +134,10 @@ func (s *StripeService) CreateEnginePayment(ctx context.Context, p StripeEngineP
 		return StripeEnginePaymentResult{}, fmt.Errorf("%w: %v", charge.ErrNotDispatched, err)
 	}
 	v := url.Values{"amount": {strconv.FormatInt(int64(p.AmountMinor), 10)}, "currency": {strings.ToLower(p.Currency)}, "customer": {p.Instrument.RailCustomerRef}, "payment_method": {p.Instrument.RailMethodRef}, "payment_method_types[]": {"card"}, "confirm": {"true"}, "capture_method": {"automatic"}, "confirmation_method": {"automatic"}}
-	for key, value := range StripeFlags(p.flow()) {
+	for key, value := range StripeFlags(engineParamsFlow(p)) {
 		v.Set(key, value)
 	}
-	for key, value := range p.metadata() {
+	for key, value := range engineParamsMetadata(p) {
 		v.Set("metadata["+key+"]", value)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stripeapi.APIBase+"/v1/payment_intents", strings.NewReader(v.Encode()))
@@ -308,7 +219,7 @@ func (pi stripeEngineIntent) matches(p StripeEnginePaymentParams) error {
 	if !stripeEngineID(pi.ID, "pi_") || rawID(pi.Customer) != p.Instrument.RailCustomerRef || methodMismatch || pi.Amount != int64(p.AmountMinor) || !strings.EqualFold(pi.Currency, p.Currency) || pi.CaptureMethod != "automatic" || pi.ConfirmationMethod != "automatic" || (p.Initial && !p.MerchantInitiated || p.SavesNewCard) && pi.SetupFutureUsage != "off_session" {
 		return errors.New("Stripe engine payment does not match frozen terms")
 	}
-	expected := p.metadata()
+	expected := engineParamsMetadata(p)
 	for k, v := range expected {
 		if pi.Metadata[k] != v {
 			return errors.New("Stripe engine payment does not match accepted operation")
@@ -521,21 +432,6 @@ func (s *StripeService) engineReceipt(ctx context.Context, p StripeEnginePayment
 	}
 	return r, nil
 }
-func (r StripeEngineReceipt) Matches(p StripeEnginePaymentParams) error {
-	if err := p.validate(); err != nil {
-		return err
-	}
-	if r.RefundedAmountMinor < 0 || r.RefundedAmountMinor > r.AmountMinor || (r.Refunded && r.RefundedAmountMinor != r.AmountMinor) {
-		return errors.New("Stripe charge reversal facts are inconsistent")
-	}
-	if !stripeEngineID(r.PaymentIntentID, "pi_") || !stripeEngineID(r.ChargeID, "ch_") || r.CustomerRef != p.Instrument.RailCustomerRef || r.MethodRef != p.Instrument.RailMethodRef || r.AmountMinor != p.AmountMinor || r.Currency != p.Currency || r.MerchantID != p.MerchantID || r.PSPID != p.PSPID || r.CustomerID != p.CustomerID || r.OperationID != p.OperationID || r.Initial != p.Initial || r.CustomerInitiated != p.CustomerInitiated || r.OneTime != p.OneTime {
-		return errors.New("Stripe engine receipt differs from accepted operation")
-	}
-	if p.Renewal != nil && r.RenewalTermsSHA256 != p.Renewal.TermsSHA256 || p.Renewal == nil && r.RenewalTermsSHA256 != "" {
-		return errors.New("Stripe engine receipt differs from accepted renewal coverage")
-	}
-	return nil
-}
 
 // EngineAuthenticationSecret returns only the original PI secret after exact
 // account/terms binding and explicit customer identity authorization. Callers
@@ -629,17 +525,4 @@ func (s *StripeService) CancelAbandonedEnginePayment(ctx context.Context, p Stri
 	}
 	closed, _, err := scoped.ReadEnginePayment(ctx, p, result.PaymentIntentID)
 	return closed, err
-}
-
-// ReversalKind preserves the original capture while withholding fresh access.
-// Existing refund/dispute convergence records the separate reversal after the
-// original charge is present locally; it must never be treated as a new charge.
-func (r StripeEngineReceipt) ReversalKind() string {
-	if r.Disputed {
-		return "dispute"
-	}
-	if r.Refunded || (r.AmountMinor > 0 && r.RefundedAmountMinor == r.AmountMinor) {
-		return "refund"
-	}
-	return ""
 }

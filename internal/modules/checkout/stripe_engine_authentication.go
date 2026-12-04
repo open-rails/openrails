@@ -8,8 +8,10 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -47,7 +49,7 @@ func (s *PurchaseService) ownedStripeEngineOperation(ctx context.Context, id uui
 // interactive customer only; zero when it waits on nothing. Credential scopes and
 // the immutable operation, not request fields, select the account and card.
 // The secret is read from Stripe on every answer and never stored.
-func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer, resolver intents.StripeEngineServiceResolver) (stripeAuthentication, error) {
+func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID, principal billingauth.Payer, railReg *rails.Registry) (stripeAuthentication, error) {
 	in, err := s.ownedStripeEngineOperation(ctx, id, principal)
 	if err != nil {
 		return stripeAuthentication{}, err
@@ -55,15 +57,20 @@ func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID
 	if in.Status == intents.StatusSucceeded || in.Status == intents.StatusFailedTerminal {
 		return stripeAuthentication{}, nil
 	}
-	if resolver == nil {
+	if railReg == nil && s != nil {
+		railReg = s.RailsRegistry
+	}
+	engine, ok := rails.As[rails.CardEngineAdapter](railReg, models.RailStripe)
+	if !ok {
 		return stripeAuthentication{}, errors.New("Stripe payment resolver unavailable")
 	}
-	service, found, err := resolver.ResolveStripeEngineService(ctx, in.MerchantID, in.PspID)
-	if err != nil {
-		return stripeAuthentication{}, err
-	}
-	if !found || service == nil {
+	if in.PspID == nil || *in.PspID == uuid.Nil {
 		return stripeAuthentication{}, errors.New("Stripe payment account unavailable")
+	}
+	target := rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.RailStripe,
 	}
 	params, err := intents.StripeEngineParams(in)
 	if err != nil {
@@ -80,7 +87,7 @@ func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID
 	if reference == "" {
 		return stripeAuthentication{}, apperr.Conflictf("payment identity is still being recovered")
 	}
-	secret, err := service.EngineAuthenticationSecret(ctx, params, reference, params.CustomerID)
+	secret, err := engine.ReadEngineAuthenticationSecret(ctx, target, params, reference, params.CustomerID)
 	if err != nil {
 		return stripeAuthentication{}, apperr.Conflictf("payment does not require customer authentication")
 	}
@@ -89,8 +96,8 @@ func (s *PurchaseService) stripeAuthentication(ctx context.Context, id uuid.UUID
 
 // authenticateAction is the next action of a Stripe engine payment awaiting
 // its customer's authentication; nil when none is outstanding.
-func (s *PurchaseService) authenticateAction(ctx context.Context, in gen.BillingProviderIntent, principal billingauth.Payer, resolver intents.StripeEngineServiceResolver) (*billing.NextAction, error) {
-	auth, err := s.stripeAuthentication(ctx, in.ID, principal, resolver)
+func (s *PurchaseService) authenticateAction(ctx context.Context, in gen.BillingProviderIntent, principal billingauth.Payer, railReg *rails.Registry) (*billing.NextAction, error) {
+	auth, err := s.stripeAuthentication(ctx, in.ID, principal, railReg)
 	if err != nil || auth.ClientSecret == "" {
 		return nil, err
 	}

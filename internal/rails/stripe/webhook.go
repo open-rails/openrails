@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -164,7 +163,7 @@ func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispa
 	if !webhooks.DispatchSignatureVerified(msg) {
 		return webhooks.MarkWebhookErrorNonRetryable(fmt.Errorf("stripe webhook signature was not verified before processing"))
 	}
-	var paymentState *payments.HTTPStripePaymentStateReader
+	var paymentState *HTTPStripePaymentStateReader
 	if stripeEventNeedsPaymentState(msg.EventType) {
 		if d.RailConfigs == nil {
 			return fmt.Errorf("stripe webhook rejected: rail resolution is not configured")
@@ -176,7 +175,7 @@ func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispa
 		if proc == nil || proc.Stripe == nil || strings.TrimSpace(proc.Stripe.SecretKey) == "" {
 			return fmt.Errorf("stripe webhook rejected: routed account %q has no secret key", msg.PspID)
 		}
-		reader := payments.NewHTTPStripePaymentStateReader(proc.Stripe.SecretKey)
+		reader := NewHTTPStripePaymentStateReader(proc.Stripe.SecretKey)
 		reader.HTTPClient = r.stripeClients().ReadOnlyClient(0)
 		paymentState = reader
 	}
@@ -200,7 +199,7 @@ func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, _ st
 	return fmt.Errorf("replay stripe %s: no such kept event", eventType)
 }
 
-func newWebhookService(d *webhooks.WebhookDispatcher, paymentState *payments.HTTPStripePaymentStateReader, log *slog.Logger) *StripeWebhookService {
+func newWebhookService(d *webhooks.WebhookDispatcher, paymentState *HTTPStripePaymentStateReader, log *slog.Logger) *StripeWebhookService {
 	return &StripeWebhookService{
 		DB:                           d.DB,
 		PriceService:                 d.PriceService,

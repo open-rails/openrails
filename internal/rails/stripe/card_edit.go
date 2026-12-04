@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"

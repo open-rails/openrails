@@ -16,7 +16,6 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -35,11 +34,11 @@ type NMICancelAdapter struct {
 	DB *db.DB
 	// Resolver arms the intent merchant's NMI client from the armed rail
 	// state at drain time.
-	Resolver railresolve.NMIClientResolver
+	Resolver NMIClientResolver
 	Clock    clockwork.Clock
 }
 
-func NewNMICancelAdapter(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMICancelAdapter {
+func NewNMICancelAdapter(d *db.DB, resolver NMIClientResolver, clock clockwork.Clock) *NMICancelAdapter {
 	return &NMICancelAdapter{DB: d, Resolver: resolver, Clock: clock}
 }
 

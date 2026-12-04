@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -9,7 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // StripeTierChangeKeyMetadata stamps the tier-change operation id on the
@@ -17,69 +18,18 @@ import (
 // operation.
 const StripeTierChangeKeyMetadata = "openrails_tier_change"
 
-// ErrStripeTierChangeMismatch reports a Stripe object that exists but is not
-// the operation's frozen outcome.
-var ErrStripeTierChangeMismatch = errors.New("stripe object does not match the tier change operation")
+// ErrStripeTierChangeMismatch aliases rails.ErrTierChangeMismatch.
+var ErrStripeTierChangeMismatch = rails.ErrTierChangeMismatch
 
-// StripeSubscriptionState is one Stripe subscription read back by its exact
-// id (or returned by the update that mutated it).
-type StripeSubscriptionState struct {
-	ID              string `json:"id"`
-	Status          string `json:"status"`
-	ItemID          string `json:"item_id"`
-	PriceID         string `json:"price_id"`
-	InternalPriceID string `json:"internal_price_id,omitempty"`
-	TierChangeKey   string `json:"tier_change_key,omitempty"`
-	ScheduleID      string `json:"schedule_id,omitempty"`
-	LatestInvoiceID string `json:"latest_invoice_id,omitempty"`
-	PeriodStart     int64  `json:"period_start,omitempty"`
-	PeriodEnd       int64  `json:"period_end,omitempty"`
-}
+type (
+	StripeSubscriptionState    = rails.StripeSubscriptionState
+	StripePriceChangeParams    = rails.StripePriceChangeParams
+	StripeSchedulePhase        = rails.StripeSchedulePhase
+	StripeScheduleState        = rails.StripeScheduleState
+	StripeSchedulePhasesParams = rails.StripeSchedulePhasesParams
+)
 
-// MatchesPriceChange is the one exact-receipt check for a Stripe price
-// change, shared by the submission, the verifier read-back and operator
-// resolution: the object must be the frozen subscription, carry the operation
-// key, and bill the frozen Stripe price mapped to the frozen local price.
-func (s StripeSubscriptionState) MatchesPriceChange(subscriptionID, key, stripePriceID, internalPriceID string) error {
-	switch {
-	case subscriptionID == "" || s.ID != subscriptionID:
-		return fmt.Errorf("%w: subscription %q is not %q", ErrStripeTierChangeMismatch, s.ID, subscriptionID)
-	case key == "" || s.TierChangeKey != key:
-		return fmt.Errorf("%w: subscription %s does not carry this operation's key", ErrStripeTierChangeMismatch, s.ID)
-	case stripePriceID == "" || s.PriceID != stripePriceID:
-		return fmt.Errorf("%w: subscription %s bills %q, not %q", ErrStripeTierChangeMismatch, s.ID, s.PriceID, stripePriceID)
-	case internalPriceID == "" || s.InternalPriceID != internalPriceID:
-		return fmt.Errorf("%w: subscription %s maps to local price %q, not %q", ErrStripeTierChangeMismatch, s.ID, s.InternalPriceID, internalPriceID)
-	}
-	return nil
-}
-
-// Period is the billing period Stripe reports for the subscription (its
-// first item's current period); ok=false when the object carries none.
-func (s StripeSubscriptionState) Period() (start, end time.Time, ok bool) {
-	if s.PeriodStart <= 0 || s.PeriodEnd <= s.PeriodStart {
-		return time.Time{}, time.Time{}, false
-	}
-	return time.Unix(s.PeriodStart, 0).UTC(), time.Unix(s.PeriodEnd, 0).UTC(), true
-}
-
-// StripePriceChangeParams is one frozen subscription price change. Key is
-// the operation id: it is the Stripe idempotency key and the metadata stamp.
-// PaymentBehavior "error_if_incomplete" makes Stripe refuse (402) an update
-// whose invoice cannot be paid instead of applying it with an open invoice
-// (its default, allow_incomplete).
-type StripePriceChangeParams struct {
-	SubscriptionID     string
-	ItemID             string
-	StripePriceID      string
-	InternalPriceID    string
-	Key                string
-	ProrationBehavior  string
-	BillingCycleAnchor string
-	PaymentBehavior    string
-}
-
-func (p StripePriceChangeParams) values() url.Values {
+func priceChangeValues(p StripePriceChangeParams) url.Values {
 	values := url.Values{}
 	values.Set("items[0][id]", p.ItemID)
 	values.Set("items[0][price]", p.StripePriceID)
@@ -104,7 +54,7 @@ func (s *StripeService) ChangeSubscriptionPrice(ctx context.Context, p StripePri
 	if strings.TrimSpace(p.SubscriptionID) == "" || strings.TrimSpace(p.ItemID) == "" || strings.TrimSpace(p.StripePriceID) == "" || strings.TrimSpace(p.InternalPriceID) == "" || strings.TrimSpace(p.Key) == "" {
 		return StripeSubscriptionState{}, errors.New("subscription, item, price, local price and operation key are required")
 	}
-	body, err := s.stripePostForm(ctx, "/v1/subscriptions/"+url.PathEscape(p.SubscriptionID), p.values(), p.Key+":update")
+	body, err := s.stripePostForm(ctx, "/v1/subscriptions/"+url.PathEscape(p.SubscriptionID), priceChangeValues(p), p.Key+":update")
 	if err != nil {
 		return StripeSubscriptionState{}, err
 	}
@@ -195,60 +145,6 @@ func stripeObjectID(raw json.RawMessage) string {
 	return strings.TrimSpace(obj.ID)
 }
 
-// StripeSchedulePhase is one phase of a subscription schedule.
-type StripeSchedulePhase struct {
-	StartDate int64  `json:"start_date"`
-	EndDate   int64  `json:"end_date"`
-	PriceID   string `json:"price_id"`
-	Quantity  int64  `json:"quantity"`
-}
-
-// StripeScheduleState is one Stripe subscription schedule read back by its
-// exact id (or returned by the write that produced it).
-type StripeScheduleState struct {
-	ID             string                `json:"id"`
-	SubscriptionID string                `json:"subscription_id"`
-	Status         string                `json:"status"`
-	EndBehavior    string                `json:"end_behavior,omitempty"`
-	TierChangeKey  string                `json:"tier_change_key,omitempty"`
-	Phases         []StripeSchedulePhase `json:"phases"`
-}
-
-// MatchesCreation checks a schedule adopted from the frozen subscription: it
-// must govern that subscription and start on the frozen current price.
-func (s StripeScheduleState) MatchesCreation(subscriptionID, currentPriceID string) error {
-	switch {
-	case subscriptionID == "" || s.SubscriptionID != subscriptionID:
-		return fmt.Errorf("%w: schedule %s governs %q, not %q", ErrStripeTierChangeMismatch, s.ID, s.SubscriptionID, subscriptionID)
-	case s.Status == "canceled" || s.Status == "released" || s.Status == "completed":
-		return fmt.Errorf("%w: schedule %s is %s", ErrStripeTierChangeMismatch, s.ID, s.Status)
-	case len(s.Phases) == 0 || currentPriceID == "" || s.Phases[0].PriceID != currentPriceID:
-		return fmt.Errorf("%w: schedule %s does not start on price %q", ErrStripeTierChangeMismatch, s.ID, currentPriceID)
-	}
-	return nil
-}
-
-// MatchesPhases is the exact-receipt check for a scheduled downgrade: the
-// schedule carries the operation key, governs the frozen subscription, keeps
-// the current price until the frozen period end and then bills the new price
-// for the same seats.
-func (s StripeScheduleState) MatchesPhases(subscriptionID, key, currentPriceID, newPriceID string, periodEnd int64) error {
-	if err := s.MatchesCreation(subscriptionID, currentPriceID); err != nil {
-		return err
-	}
-	switch {
-	case key == "" || s.TierChangeKey != key:
-		return fmt.Errorf("%w: schedule %s does not carry this operation's key", ErrStripeTierChangeMismatch, s.ID)
-	case len(s.Phases) < 2 || newPriceID == "" || s.Phases[1].PriceID != newPriceID:
-		return fmt.Errorf("%w: schedule %s does not continue on price %q", ErrStripeTierChangeMismatch, s.ID, newPriceID)
-	case s.Phases[1].Quantity != s.Phases[0].Quantity:
-		return fmt.Errorf("%w: schedule %s continues with %d seats, not %d", ErrStripeTierChangeMismatch, s.ID, s.Phases[1].Quantity, s.Phases[0].Quantity)
-	case periodEnd <= 0 || s.Phases[0].EndDate != periodEnd:
-		return fmt.Errorf("%w: schedule %s switches at %d, not %d", ErrStripeTierChangeMismatch, s.ID, s.Phases[0].EndDate, periodEnd)
-	}
-	return nil
-}
-
 // CreateScheduleFromSubscription attaches a schedule to the subscription
 // under the operation's idempotency key. Stripe copies the current phase
 // from the subscription; other parameters cannot be combined with
@@ -264,18 +160,7 @@ func (s *StripeService) CreateScheduleFromSubscription(ctx context.Context, subs
 	return parseStripeScheduleState(body)
 }
 
-// StripeSchedulePhasesParams is the frozen two-phase downgrade: the current
-// phase as Stripe recorded it at creation, then the new price.
-type StripeSchedulePhasesParams struct {
-	ScheduleID            string
-	Key                   string
-	Current               StripeSchedulePhase
-	NewPriceID            string
-	BillingCycleDays      *int
-	BillingIntervalMonths *int
-}
-
-func (p StripeSchedulePhasesParams) values() url.Values {
+func schedulePhasesValues(p StripeSchedulePhasesParams) url.Values {
 	values := schedulePhasesForm(p.Current, p.NewPriceID, p.BillingCycleDays, p.BillingIntervalMonths)
 	values.Set("metadata["+StripeTierChangeKeyMetadata+"]", p.Key)
 	return values
@@ -338,7 +223,7 @@ func (s *StripeService) SetSchedulePhases(ctx context.Context, p StripeScheduleP
 	if strings.TrimSpace(p.ScheduleID) == "" || strings.TrimSpace(p.Key) == "" || strings.TrimSpace(p.Current.PriceID) == "" || strings.TrimSpace(p.NewPriceID) == "" || p.Current.StartDate <= 0 || p.Current.EndDate <= p.Current.StartDate {
 		return StripeScheduleState{}, errors.New("schedule, operation key, current phase and new price are required")
 	}
-	body, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(p.ScheduleID), p.values(), p.Key+":phases")
+	body, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(p.ScheduleID), schedulePhasesValues(p), p.Key+":phases")
 	if err != nil {
 		return StripeScheduleState{}, err
 	}

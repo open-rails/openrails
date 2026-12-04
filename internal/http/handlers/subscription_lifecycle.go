@@ -228,18 +228,21 @@ func resumeStripe(ctx context.Context, r *httprequest.Request, sub *models.Subsc
 	if posture := (controls.View{DB: r.State.DB}).Posture(ctx, sub.MerchantID); posture.ReadOnly() {
 		return refuse(billing.CodeProviderWritesDisabled, "provider writes are off, so Stripe cannot be told of the resume: "+posture.Reason)
 	}
-	_, key, err := subscriptions.RequireStripeSecretKey(ctx, r.State.RailConfigs)
-	if err != nil {
+	checker, ok := rails.As[rails.WriteReadinessChecker](r.State.Rails, models.RailStripe)
+	if !ok {
+		return refuse(billing.CodeProviderWritesDisabled, "stripe configuration is not available")
+	}
+	if err := checker.CheckWritable(ctx, rails.PSPTarget{MerchantID: billing.MerchantID(sub.MerchantID), ID: sub.PspID, Rail: models.RailStripe}); err != nil {
+		if errors.Is(err, rails.ErrProviderReadOnly) {
+			return refuse(billing.CodeProviderWritesDisabled, "the Stripe key cannot write, so Stripe cannot be told of the resume: "+strings.TrimPrefix(err.Error(), rails.ErrProviderReadOnly.Error()+": "))
+		}
 		if origin == intents.OriginUser {
 			return refuse(billing.CodeProviderWritesDisabled, err.Error())
 		}
 		return err
 	}
-	if err := r.State.StripeClients.WriteDisarmed(ctx, key); err != nil {
-		return refuse(billing.CodeProviderWritesDisabled, "the Stripe key cannot write, so Stripe cannot be told of the resume: "+err.Error())
-	}
 	var operation uuid.UUID
-	_, err = r.State.SubscriptionLifecycleService.ResumeMembership(ctx, &subscriptions.ResumeMembershipParams{SubscriptionID: sub.ID,
+	_, err := r.State.SubscriptionLifecycleService.ResumeMembership(ctx, &subscriptions.ResumeMembershipParams{SubscriptionID: sub.ID,
 		Within: func(ctx context.Context, tx pgx.Tx, resumed *models.Subscription, canceledAt time.Time) error {
 			store := intents.NewStore(r.State.DB.NewWithPgxTx(tx))
 			// A cancel that never reached Stripe is undone before it is sent.

@@ -3,12 +3,12 @@ package ccbill
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // GenerateFlexFormURLParams are the inputs of a FlexForm subscription URL.
@@ -46,7 +46,7 @@ type CCBillClient struct {
 
 // ErrReadOnly refuses a FlexForm link of a merchant whose provider writes are
 // readonly.
-var ErrReadOnly = errors.New("ccbill: no FlexForm link is signed while the merchant's provider writes are readonly")
+var ErrReadOnly = rails.Sentinel("ccbill: no FlexForm link is signed while the merchant's provider writes are readonly", rails.ErrProviderReadOnly)
 
 func requireConfig(cfg *config.CCBillConfig) *config.CCBillConfig {
 	if cfg == nil {
@@ -62,7 +62,7 @@ const (
 )
 
 // ErrMissingSalt refuses a FlexForm client without its signing salt.
-var ErrMissingSalt = errors.New("ccbill salt is required to sign FlexForm links")
+var ErrMissingSalt = rails.Sentinel("ccbill salt is required to sign FlexForm links", rails.ErrMissingSalt)
 
 // NewClient creates a CCBill client; a sandbox PSP (cfg.Sandbox) uses
 // sandbox-api.ccbill.com over api.ccbill.com.

@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // A Stripe one-time sale charges the saved card through the engine
@@ -17,17 +21,27 @@ import (
 
 const stripeSaleIntentKey = "stripe_payment_intent_id"
 
-func (h *NMISaleIntentHandler) stripeService(ctx context.Context, in gen.BillingProviderIntent) (*subscriptions.StripeService, error) {
-	var resolver intents.StripeEngineServiceResolver
-	if h.Sale != nil {
-		resolver = h.Sale.StripeEngines
+func (h *NMISaleIntentHandler) stripeEngine(in gen.BillingProviderIntent) (rails.CardEngineAdapter, rails.PSPTarget, error) {
+	if h.Sale == nil || h.Sale.RailsRegistry == nil {
+		return nil, rails.PSPTarget{}, errors.New("Stripe sale account resolver unavailable")
 	}
-	return requireStripeEngineService(ctx, resolver, in.MerchantID, in.PspID, "Stripe sale account resolver unavailable", "Stripe sale account unavailable")
+	if in.PspID == nil || *in.PspID == uuid.Nil {
+		return nil, rails.PSPTarget{}, errors.New("Stripe sale account unavailable")
+	}
+	engine, ok := rails.As[rails.CardEngineAdapter](h.Sale.RailsRegistry, models.RailStripe)
+	if !ok {
+		return nil, rails.PSPTarget{}, errors.New("Stripe sale account resolver unavailable")
+	}
+	return engine, rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.RailStripe,
+	}, nil
 }
 
 // submitStripeSale runs only for the unique submission-fence winner.
 func (h *NMISaleIntentHandler) submitStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
-	service, err := h.stripeService(ctx, in)
+	engine, target, err := h.stripeEngine(in)
 	if err != nil {
 		return intents.Ambiguous("submitted Stripe sale account unavailable: " + err.Error())
 	}
@@ -35,7 +49,7 @@ func (h *NMISaleIntentHandler) submitStripeSale(ctx context.Context, in gen.Bill
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, err := service.CreateEnginePayment(ctx, params)
+	result, err := engine.CreateEnginePayment(ctx, target, params)
 	if errors.Is(err, charge.ErrNotDispatched) {
 		evidence := map[string]any{"request_refused": true}
 		if err := intents.NewStore(h.database()).RecordProgress(ctx, in.ID, evidence); err != nil {
@@ -65,7 +79,7 @@ func (h *NMISaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bil
 	if blocked, reason := intents.GateExecution(ctx, h.Sale.Posture, current.MerchantID, intents.ActingOrigin(current)); blocked {
 		return intents.Parked(reason)
 	}
-	service, err := h.stripeService(ctx, current)
+	engine, target, err := h.stripeEngine(current)
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
@@ -73,27 +87,27 @@ func (h *NMISaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bil
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, found, err := service.ReadEnginePayment(ctx, params, intents.EvidenceString(current, stripeSaleIntentKey))
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, intents.EvidenceString(current, stripeSaleIntentKey))
 	if err != nil || !found {
 		return intents.Ambiguous("submitted Stripe sale requires exact readback; no resend")
 	}
-	if result.State == subscriptions.StripeEngineAuthenticationRequired && h.authenticationAbandoned(current) {
+	if result.State == rails.EnginePaymentAuthenticationRequired && h.authenticationAbandoned(current) {
 		if err := intents.NewStore(h.database()).RecordProgress(ctx, current.ID, map[string]any{"decline_code": "authentication_required"}); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
-		if _, err := service.CancelAbandonedEnginePayment(ctx, params, result.PaymentIntentID); err != nil {
+		if _, err := engine.CancelAbandonedEnginePayment(ctx, target, params, result.PaymentIntentID); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
 		if current, err = intents.NewStore(h.database()).Get(ctx, current.ID); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
 	}
-	if result.State == subscriptions.StripeEngineDeclined && result.FailureCode != "canceled" {
+	if result.State == rails.EnginePaymentDeclined && result.FailureCode != "canceled" {
 		// Cancellation erases the decline reason at Stripe; retain it first.
 		if err := intents.NewStore(h.database()).RecordProgress(ctx, current.ID, map[string]any{"decline_code": result.FailureCode}); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
-		if _, err := service.FinalizeEngineDecline(ctx, params, result.PaymentIntentID); err != nil {
+		if _, err := engine.FinalizeEngineDecline(ctx, target, params, result.PaymentIntentID); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
 		if current, err = intents.NewStore(h.database()).Get(ctx, current.ID); err != nil {
@@ -105,7 +119,7 @@ func (h *NMISaleIntentHandler) recoverStripeSale(ctx context.Context, in gen.Bil
 
 // verifyStripeSale never writes to the provider.
 func (h *NMISaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
-	service, err := h.stripeService(ctx, in)
+	engine, target, err := h.stripeEngine(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
@@ -113,7 +127,7 @@ func (h *NMISaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bill
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, found, err := service.ReadEnginePayment(ctx, params, intents.EvidenceString(in, stripeSaleIntentKey))
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, intents.EvidenceString(in, stripeSaleIntentKey))
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
@@ -121,17 +135,17 @@ func (h *NMISaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bill
 		return intents.Ambiguous("Stripe sale is unresolved; no automatic resend")
 	}
 	store := intents.NewStore(h.database())
-	progress := map[string]any{stripeSaleIntentKey: result.PaymentIntentID, "authentication_required": result.State == subscriptions.StripeEngineAuthenticationRequired}
+	progress := map[string]any{stripeSaleIntentKey: result.PaymentIntentID, "authentication_required": result.State == rails.EnginePaymentAuthenticationRequired}
 	if err := store.RecordProgress(ctx, in.ID, progress); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	switch result.State {
-	case subscriptions.StripeEngineAuthenticationRequired:
+	case rails.EnginePaymentAuthenticationRequired:
 		if h.authenticationAbandoned(in) {
 			return intents.Retryable("abandoned authentication requires gated cancellation of the same payment")
 		}
 		return intents.Ambiguous("Stripe sale requires customer authentication")
-	case subscriptions.StripeEngineDeclined:
+	case rails.EnginePaymentDeclined:
 		if result.FailureCode != "canceled" {
 			return intents.Retryable("Stripe decline requires gated cancellation of the same payment")
 		}
@@ -144,8 +158,8 @@ func (h *NMISaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bill
 			return intents.Ambiguous("cannot retain sale refusal: " + err.Error())
 		}
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("sale declined", evidence))
-	case subscriptions.StripeEngineSucceeded:
-		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, service, result.PaymentIntentID)
+	case rails.EnginePaymentSucceeded:
+		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.Sale.RailsRegistry, result.PaymentIntentID)
 		if err != nil || !found {
 			return intents.Ambiguous("Stripe sale has no qualified captured receipt")
 		}
@@ -160,11 +174,10 @@ func (h *NMISaleIntentHandler) verifyStripeSale(ctx context.Context, in gen.Bill
 }
 
 func (h *NMISaleIntentHandler) resolveStripeSale(ctx context.Context, in gen.BillingProviderIntent, reference string) (intents.Outcome, error) {
-	service, err := h.stripeService(ctx, in)
-	if err != nil {
+	if _, _, err := h.stripeEngine(in); err != nil {
 		return intents.Outcome{}, err
 	}
-	receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, service, reference)
+	receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.Sale.RailsRegistry, reference)
 	if err != nil || !found {
 		return intents.Outcome{}, intents.RejectResolution("exact sale receipt is unavailable or contradicts accepted terms")
 	}

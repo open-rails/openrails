@@ -1,4 +1,4 @@
-package intents
+package nmi
 
 import (
 	"errors"
@@ -6,7 +6,7 @@ import (
 	"unicode"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 )
 
 type nmiCard struct {
@@ -29,20 +29,20 @@ func (c nmiCard) model() models.Card { return models.ParseCard(c.CardType, c.Las
 var errNMICardDataGap = errors.New("NMI billing entry returned incomplete masked card metadata")
 
 // billingEntry finds a vault billing entry by id.
-func billingEntry(customer nmi.V5Customer, billingID string) (nmi.V5CustomerBilling, bool) {
+func billingEntry(customer nmiint.V5Customer, billingID string) (nmiint.V5CustomerBilling, bool) {
 	ref := strings.TrimSpace(billingID)
 	for _, b := range customer.Billing {
 		if strings.TrimSpace(b.ID) == ref {
 			return b, true
 		}
 	}
-	return nmi.V5CustomerBilling{}, false
+	return nmiint.V5CustomerBilling{}, false
 }
 
 var errNMIBillingEntryAbsent = errors.New("billing entry absent")
 
 // entryCard is the masked card of one billing entry ("" = the primary).
-func entryCard(customer nmi.V5Customer, billingID string) (nmiCard, error) {
+func entryCard(customer nmiint.V5Customer, billingID string) (nmiCard, error) {
 	if strings.TrimSpace(billingID) == "" {
 		if primary := customer.PrimaryBilling(); primary != nil {
 			return billingCard(*primary)
@@ -58,7 +58,7 @@ func entryCard(customer nmi.V5Customer, billingID string) (nmiCard, error) {
 
 // NMIVaultCard is the masked card of one billing entry of an NMI vault ("" =
 // the primary).
-func NMIVaultCard(customer nmi.V5Customer, billingID string) (models.Card, error) {
+func NMIVaultCard(customer nmiint.V5Customer, billingID string) (models.Card, error) {
 	card, err := entryCard(customer, billingID)
 	if err != nil {
 		return models.Card{}, err
@@ -66,14 +66,14 @@ func NMIVaultCard(customer nmi.V5Customer, billingID string) (models.Card, error
 	return card.model(), nil
 }
 
-func billingCard(b nmi.V5CustomerBilling) (nmiCard, error) {
+func billingCard(b nmiint.V5CustomerBilling) (nmiCard, error) {
 	card := nmiCard{
 		LastFour:   maskedLastFour(b.PaymentDetails.CardNumber),
 		CardType:   strings.TrimSpace(b.PaymentDetails.CardType),
 		ExpiryDate: normalizeNMIExpiry(b.PaymentDetails.CardExp),
 	}
 	if card.CardType == "" {
-		card.CardType = nmi.CardBrandFromMaskedPAN(b.PaymentDetails.CardNumber)
+		card.CardType = nmiint.CardBrandFromMaskedPAN(b.PaymentDetails.CardNumber)
 	}
 	if !card.complete() {
 		return nmiCard{}, errNMICardDataGap

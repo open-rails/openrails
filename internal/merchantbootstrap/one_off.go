@@ -34,6 +34,7 @@ import (
 // cleanup.
 type Merchants struct {
 	Service       *merchants.Service
+	StripeClients *stripeapi.Factory
 	SolanaTransit solana.TransitClient
 	Close         func()
 }
@@ -74,7 +75,6 @@ func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, cl
 	}
 	svc.WithJobs(database)
 	stripeClients := stripeapi.NewFactory(stripe, controls.View{DB: database})
-	svc.StripeClients = stripeClients
 	if stripe != nil {
 		svc.WithFakeProviders("StripeTransport")
 	}
@@ -106,17 +106,17 @@ func OpenMerchants(ctx context.Context, cfg *billing.Config, database *db.DB, cl
 	})
 	cache.SetAnnounce(merchantdocs.Announcer(database))
 	database.SetMerchantConfig(svc)
-	return &Merchants{Service: svc, SolanaTransit: conn.SolanaTransit, Close: closeAll}, nil
+	return &Merchants{Service: svc, StripeClients: stripeClients, SolanaTransit: conn.SolanaTransit, Close: closeAll}, nil
 }
 
-// oneOffSync reconciles a loaded configuration and registers its Stripe PSPs'
+// oneOffSync reconciles a loaded configuration and registers its PSPs'
 // posture as a server does, so a one-off tool's write waits only for its PSP's
 // first check.
 func oneOffSync(svc *merchants.Service) merchantdocs.SyncFunc {
 	return func(ctx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
 		set, err := svc.SyncConfig(ctx, id, previous, loaded)
 		if err == nil {
-			merchants.RegisterStripePosture(svc.StripeClients, id, previous, set)
+			svc.SyncConfigPosture(id, previous, set)
 		}
 		return set, err
 	}

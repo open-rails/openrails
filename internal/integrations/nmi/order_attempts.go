@@ -9,29 +9,12 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/decline"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // OrderAttempts describes the visible transactions for one accepted attempt.
-// Any approved or unresolved transaction under the shared obligation order
-// prevents another submission. Renewal declines bind the exact attempt, not
-// timestamps which can overlap when a customer retries immediately.
-type OrderAttempts struct {
-	Transactions int
-	// Declined is set when the attempt's only transaction is one refused sale
-	// with a definite response code.
-	Declined             bool
-	DeclineCode          int
-	DeclineTransactionID string
-	// DeclineCardBrand and DeclineCardLast4 are the declined card as the
-	// report shows it.
-	DeclineCardBrand, DeclineCardLast4 string
-	// DeclineIssuer is the issuer's raw answer, the card's BIN and the
-	// gateway's response text.
-	DeclineIssuer decline.Evidence
-	// DeclineAt is when NMI declined the sale.
-	DeclineAt time.Time
-}
+type OrderAttempts = rails.OrderAttempts
 
 // at is the transaction's first action time; a transaction without one is
 // unreadable.
@@ -176,14 +159,7 @@ func (t QueryTransaction) definitiveSaleDecline() (QueryAction, int, bool) {
 
 // VaultTransaction is one transaction on a customer vault, of any order and
 // outcome.
-type VaultTransaction struct {
-	TransactionID string
-	OrderID       string
-	At            time.Time
-	// ApprovedMinor is the approved sale's amount; 0 when the transaction is
-	// not an approved sale.
-	ApprovedMinor int64
-}
+type VaultTransaction = rails.VaultTransaction
 
 const (
 	vaultPageSize = 100

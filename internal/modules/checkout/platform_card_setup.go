@@ -12,10 +12,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -80,15 +80,15 @@ func (s *PurchaseService) SaveTokenVaultCard(ctx context.Context, req billing.Cr
 				return SavedCard{}, readErr
 			}
 		}
-		target, targetErr := s.CustodianSaleService.gatewayTarget(cfg)
+		target, targetErr := s.CustodianSaleService.gatewayTarget(ctx, cfg)
 		if targetErr != nil {
 			return SavedCard{}, targetErr
 		}
 		reference, verifyErr := capture.VerifyCard(ctx, creds, target, token, "pms-"+id.String())
 		if verifyErr != nil {
-			var refusal *nmi.CustomerVaultError
-			if errors.As(verifyErr, &refusal) && !nmi.RequiresVerification(verifyErr) {
-				return SavedCard{}, &payments.PaymentMethodError{Err: verifyErr, Message: "card verification failed", Rail: "nmi", LocalizationID: refusal.LocalizationID}
+			var refusal *rails.CardRefusal
+			if errors.As(verifyErr, &refusal) && !rails.RequiresVerification(verifyErr) {
+				return SavedCard{}, &payments.PaymentMethodError{Err: verifyErr, Message: "card verification failed", Rail: "nmi", LocalizationID: refusal.Code}
 			}
 			return SavedCard{}, verifyErr
 		}

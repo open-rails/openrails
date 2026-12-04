@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
@@ -50,7 +49,7 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 	if merch == nil {
 		return reconcile.ArmedRail{}
 	}
-	factory := &railresolve.NMIFactory{Postures: controls.View{DB: database}, Log: logger}
+	factory := &NMIFactory{Postures: controls.View{DB: database}, Log: logger}
 	if clients := r.nmiClients(); clients != nil {
 		factory.Gateway, factory.Transport = clients.Gateway, clients.Transport
 	}

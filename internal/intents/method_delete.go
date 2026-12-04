@@ -9,14 +9,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 // TypeMethodDelete is the rail-agnostic payment-method removal operation;
@@ -40,9 +37,7 @@ type MethodDeleteAdapter interface {
 
 var (
 	methodDeleteCodecsMu sync.RWMutex
-	methodDeleteCodecs   = map[string]MethodDeleteAdapter{
-		string(models.RailNMI): (*nmiMethodDeleteAdapter)(nil),
-	}
+	methodDeleteCodecs   = map[string]MethodDeleteAdapter{}
 )
 
 // RegisterMethodDeleteCodec registers a stateless MethodDeleteAdapter for row
@@ -68,14 +63,9 @@ type MethodDeleteHandler struct {
 	adapters map[string]MethodDeleteAdapter
 }
 
-// NewMethodDeleteHandler constructs the payment-method removal handler,
-// always wiring the built-in NMI native-vault adapter plus any custodian
-// method-delete adapters supplied by the composition root.
-func NewMethodDeleteHandler(d *db.DB, rails *payments.RailPaymentMethodService, clock clockwork.Clock, extra ...MethodDeleteAdapter) *MethodDeleteHandler {
-	clock = timeutil.FirstClock(clock)
-	adapters := make([]MethodDeleteAdapter, 0, 1+len(extra))
-	adapters = append(adapters, newNMIMethodDeleteAdapter(d, rails, clock))
-	adapters = append(adapters, extra...)
+// NewMethodDeleteHandler constructs the payment-method removal handler from the
+// native-vault and custodian adapters supplied by the composition root.
+func NewMethodDeleteHandler(adapters ...MethodDeleteAdapter) *MethodDeleteHandler {
 	return newMethodDeleteHandler(DefaultBackoff, adapters...)
 }
 

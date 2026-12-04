@@ -10,7 +10,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 )
 
 // Charge routing values (payment_methods.charge_via).
@@ -104,7 +103,7 @@ func paymentForm(ctx context.Context, req charge.Request, src Source, gw Gateway
 	if len(req.OrderRef) > 50 {
 		return nil, fmt.Errorf("nmiproxy: order id %q exceeds NMI's 50-character limit", req.OrderRef)
 	}
-	sc, err := nmidirect.StoredCredentialFor(req.Context)
+	sc, err := nmi.StoredCredentialFor(req.Context)
 	if err != nil {
 		return nil, err
 	}

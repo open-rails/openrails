@@ -1,4 +1,4 @@
-package railresolve
+package nmi
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
 )
@@ -80,7 +80,7 @@ func (f *NMIFactory) Settings(ctx context.Context, secrets merchants.MerchantSec
 }
 
 // Client builds the PSP-bound client for scope.
-func (f *NMIFactory) Client(ctx context.Context, secrets merchants.MerchantSecretReader, mid billing.MerchantID, scope merchants.PSPScope) (*nmi.NMIClient, error) {
+func (f *NMIFactory) Client(ctx context.Context, secrets merchants.MerchantSecretReader, mid billing.MerchantID, scope merchants.PSPScope) (*nmiint.NMIClient, error) {
 	settings, err := f.Settings(ctx, secrets, mid, scope)
 	if err != nil {
 		return nil, err
@@ -91,8 +91,8 @@ func (f *NMIFactory) Client(ctx context.Context, secrets merchants.MerchantSecre
 // ClientFor binds already-read settings to scope (callers that hold the
 // credential set, such as a custodian proxy, still get the same client). The
 // client is readonly when the merchant's write posture is.
-func (f *NMIFactory) ClientFor(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, settings *config.NMIProviderSettings) (*nmi.NMIClient, error) {
-	client, err := nmi.NewAccountClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings)
+func (f *NMIFactory) ClientFor(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, settings *config.NMIProviderSettings) (*nmiint.NMIClient, error) {
+	client, err := nmiint.NewAccountClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings)
 	if err != nil {
 		return nil, fmt.Errorf("build NMI client for PSP %s: %w", scope.ID, err)
 	}
@@ -103,7 +103,7 @@ func (f *NMIFactory) ClientFor(ctx context.Context, mid billing.MerchantID, scop
 
 // Wire points a client at the factory's loopback gateway and transport, as
 // every client the factory builds; a credential probe built elsewhere uses it.
-func (f *NMIFactory) Wire(client *nmi.NMIClient) {
+func (f *NMIFactory) Wire(client *nmiint.NMIClient) {
 	if f == nil || client == nil {
 		return
 	}
@@ -120,6 +120,6 @@ func (f *NMIFactory) Wire(client *nmi.NMIClient) {
 
 // ProxyPosture is the posture identity of scope's credential forwarded by a
 // custodian proxy: the same identity, environment and destination rules.
-func (f *NMIFactory) ProxyPosture(mid billing.MerchantID, scope merchants.PSPScope, settings *config.NMIProviderSettings) (*nmi.NMIClient, error) {
-	return nmi.ProxyPostureClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings, f.gateway())
+func (f *NMIFactory) ProxyPosture(mid billing.MerchantID, scope merchants.PSPScope, settings *config.NMIProviderSettings) (*nmiint.NMIClient, error) {
+	return nmiint.ProxyPostureClient(f.Log, mid.UUID(), scope.ID, scope.AccountID, settings, f.gateway())
 }

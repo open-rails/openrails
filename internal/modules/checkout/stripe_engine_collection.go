@@ -4,25 +4,39 @@ import (
 	"context"
 	"errors"
 
+	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
-func (h *SubscriptionCollectionHandler) stripeEngineService(ctx context.Context, in gen.BillingProviderIntent) (*subscriptions.StripeService, error) {
-	var resolver intents.StripeEngineServiceResolver
-	if h.Resolver != nil {
-		resolver = h.Resolver
+func (h *SubscriptionCollectionHandler) stripeEngineAdapter(in gen.BillingProviderIntent) (rails.CardEngineAdapter, rails.PSPTarget, error) {
+	if h.Resolver == nil || h.Resolver.Rails == nil {
+		return nil, rails.PSPTarget{}, errors.New("Stripe engine resolver unavailable")
 	}
-	return requireStripeEngineService(ctx, resolver, in.MerchantID, in.PspID, "Stripe engine resolver unavailable", "Stripe engine account unavailable")
+	if in.PspID == nil || *in.PspID == uuid.Nil {
+		return nil, rails.PSPTarget{}, errors.New("Stripe engine account unavailable")
+	}
+	engine, ok := rails.As[rails.CardEngineAdapter](h.Resolver.Rails, models.RailStripe)
+	if !ok {
+		return nil, rails.PSPTarget{}, errors.New("Stripe engine resolver unavailable")
+	}
+	return engine, rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.RailStripe,
+	}, nil
 }
 
 func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload) intents.Outcome {
-	service, err := h.stripeEngineService(ctx, in)
+	engine, target, err := h.stripeEngineAdapter(in)
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
@@ -43,16 +57,16 @@ func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context,
 	if err := h.hit(ctx, in, failpoint.AfterFence); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	return h.dispatchStripe(ctx, in, p, service, params, proof)
+	return h.dispatchStripe(ctx, in, p, engine, target, params, proof)
 }
 
 // dispatchStripe creates the PaymentIntent under the operation's idempotency
 // key. Only the writer of a fresh submission or resend fence calls it.
-func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, service *subscriptions.StripeService, params subscriptions.StripeEnginePaymentParams, proof intents.CollectionNonexecutionProof) intents.Outcome {
+func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams, proof intents.CollectionNonexecutionProof) intents.Outcome {
 	if err := h.hit(ctx, in, failpoint.BeforeProvider); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	existing, found, err := service.ReadEngineRenewal(ctx, params)
+	existing, found, err := engine.ReadEngineRenewal(ctx, target, params)
 	if existing.PaymentIntentID != "" {
 		if retainErr := intents.NewStore(h.DB).RetainCollectionCandidate(ctx, in, intents.CollectionCandidate{TransactionID: existing.PaymentIntentID}); retainErr != nil {
 			return intents.Ambiguous("retain existing Stripe renewal: " + retainErr.Error())
@@ -83,7 +97,7 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 	if hitErr := h.hit(ctx, in, failpoint.BeforeProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())
 	}
-	result, err := service.CreateEnginePayment(ctx, params)
+	result, err := engine.CreateEnginePayment(ctx, target, params)
 	if hitErr := h.hit(ctx, in, failpoint.AfterProvider); hitErr != nil {
 		return intents.Ambiguous(hitErr.Error())
 	}
@@ -103,7 +117,7 @@ func (h *SubscriptionCollectionHandler) dispatchStripe(ctx context.Context, in g
 }
 
 func (h *SubscriptionCollectionHandler) verifyStripeEngine(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, reference string) intents.Outcome {
-	service, err := h.stripeEngineService(ctx, in)
+	engine, target, err := h.stripeEngineAdapter(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
@@ -111,7 +125,7 @@ func (h *SubscriptionCollectionHandler) verifyStripeEngine(ctx context.Context, 
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	result, found, err := service.ReadEnginePayment(ctx, params, reference)
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
 	if err != nil {
 		return h.unresolved(ctx, in, p, "Stripe engine receipt did not qualify: "+err.Error())
 	}
@@ -127,13 +141,13 @@ func (h *SubscriptionCollectionHandler) verifyStripeEngine(ctx context.Context, 
 		}
 	}
 	switch result.State {
-	case subscriptions.StripeEngineSucceeded:
-		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, service, result.PaymentIntentID)
+	case rails.EnginePaymentSucceeded:
+		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.Resolver.Rails, result.PaymentIntentID)
 		if err != nil || !found {
 			return intents.Ambiguous("Stripe captured payment did not qualify")
 		}
 		return h.completePaid(ctx, in, p, receipt)
-	case subscriptions.StripeEngineAuthenticationRequired:
+	case rails.EnginePaymentAuthenticationRequired:
 		deadline, err := p.AuthenticationDeadline()
 		if err != nil {
 			return intents.Ambiguous(err.Error())
@@ -145,11 +159,11 @@ func (h *SubscriptionCollectionHandler) verifyStripeEngine(ctx context.Context, 
 			return intents.Ambiguous(err.Error())
 		}
 		return intents.AmbiguousWithEvidence("Stripe engine payment requires customer authentication of the existing payment", map[string]any{"authentication_required": true, "stripe_payment_intent_id": result.PaymentIntentID})
-	case subscriptions.StripeEngineDeclined:
+	case rails.EnginePaymentDeclined:
 		if result.FailureCode != "canceled" {
 			return intents.Retryable("Stripe decline requires gated cancellation of the existing payment")
 		}
-		if err := intents.NewStore(h.DB).RetainStripeRecurringDecline(ctx, in, service, result.PaymentIntentID); err != nil {
+		if err := intents.NewStore(h.DB).RetainStripeRecurringDecline(ctx, in, h.Resolver.Rails, result.PaymentIntentID); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
 		return h.Verify(ctx, in)
@@ -171,7 +185,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.C
 	if blocked, reason := intents.GateExecution(ctx, controls.View{DB: h.DB}, current.MerchantID, intents.ActingOrigin(current)); blocked {
 		return intents.Parked(reason)
 	}
-	service, err := h.stripeEngineService(ctx, current)
+	engine, target, err := h.stripeEngineAdapter(current)
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
@@ -185,7 +199,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.C
 	} else if found {
 		reference = candidate.TransactionID
 	}
-	result, found, err := service.ReadEnginePayment(ctx, params, reference)
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
 	if err != nil {
 		return h.Verify(ctx, current)
 	}
@@ -193,9 +207,9 @@ func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.C
 		if reference != "" {
 			return h.Verify(ctx, current)
 		}
-		return h.resendLostStripeSubmission(ctx, current, service, params)
+		return h.resendLostStripeSubmission(ctx, current, engine, target, params)
 	}
-	if result.State == subscriptions.StripeEngineDeclined && result.FailureCode != "canceled" {
+	if result.State == rails.EnginePaymentDeclined && result.FailureCode != "canceled" {
 		// Cancellation erases the decline and its advice at Stripe; retain
 		// them first.
 		progress := map[string]any{"decline_code": result.FailureCode}
@@ -207,11 +221,11 @@ func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.C
 		if err := intents.NewStore(h.DB).RecordProgress(ctx, current.ID, progress); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
-		if _, err := service.FinalizeEngineDecline(ctx, params, result.PaymentIntentID); err != nil {
+		if _, err := engine.FinalizeEngineDecline(ctx, target, params, result.PaymentIntentID); err != nil {
 			return intents.Ambiguous(err.Error())
 		}
 	}
-	if result.State == subscriptions.StripeEngineAuthenticationRequired {
+	if result.State == rails.EnginePaymentAuthenticationRequired {
 		p, err := subscriptions.DecodeSubscriptionCollectionPayload(current)
 		if err != nil {
 			return intents.Ambiguous(err.Error())
@@ -221,7 +235,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.C
 			return intents.Ambiguous(err.Error())
 		}
 		if h.now().After(deadline) {
-			if _, err := service.CancelAbandonedEnginePayment(ctx, params, result.PaymentIntentID); err != nil {
+			if _, err := engine.CancelAbandonedEnginePayment(ctx, target, params, result.PaymentIntentID); err != nil {
 				return intents.Ambiguous(err.Error())
 			}
 		}
@@ -232,7 +246,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngineDecline(ctx context.C
 // resendLostStripeSubmission sends an armed resend with the original key only
 // inside its retention window. Persistent PaymentIntent readback remains usable
 // after that window; an empty read never permits an expired-key resend.
-func (h *SubscriptionCollectionHandler) resendLostStripeSubmission(ctx context.Context, in gen.BillingProviderIntent, service *subscriptions.StripeService, params subscriptions.StripeEnginePaymentParams) intents.Outcome {
+func (h *SubscriptionCollectionHandler) resendLostStripeSubmission(ctx context.Context, in gen.BillingProviderIntent, engine rails.CardEngineAdapter, target rails.PSPTarget, params rails.EnginePaymentParams) intents.Outcome {
 	attempt := armedResend(in)
 	if attempt == 0 {
 		return h.Verify(ctx, in)
@@ -254,5 +268,5 @@ func (h *SubscriptionCollectionHandler) resendLostStripeSubmission(ctx context.C
 	if err := h.hit(ctx, in, failpoint.AfterFence); err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	return h.dispatchStripe(ctx, in, p, service, params, proof)
+	return h.dispatchStripe(ctx, in, p, engine, target, params, proof)
 }

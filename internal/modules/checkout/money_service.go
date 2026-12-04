@@ -9,7 +9,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -23,10 +23,17 @@ func derefStr(s *string) string {
 type MoneyService struct {
 	destructiveAdmissions *destructive.Admissions
 	custodians            *custodians.Registry
+	rails                 *rails.Registry
 	hyperSwitchDeployment string
-	usageRecoveryResolver railresolve.NMIClientResolver
 	db                    *db.DB
 	clock                 clockwork.Clock
+}
+
+// SetRails wires the runtime rail capability registry.
+func (s *MoneyService) SetRails(reg *rails.Registry) {
+	if s != nil {
+		s.rails = reg
+	}
 }
 
 // SetCustodians wires the runtime custodian capability registry.

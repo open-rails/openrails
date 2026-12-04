@@ -13,13 +13,13 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -70,23 +70,24 @@ func (s *PurchaseService) scheduleTargetPlan(ctx context.Context, sub *models.Su
 	if err != nil {
 		return "", err
 	}
-	client, err := s.resolveNMIClient(db.WithPSPID(ctx, sub.PspID), nmiIntentClientName(rt.PSP, string(sub.Rail)))
-	if err != nil || client == nil {
+	changer, ok := rails.As[rails.SubscriptionChangeAdapter](s.RailsRegistry, sub.Rail)
+	if !ok {
 		return "", errTierChangeScheduleUnavailable
 	}
-	schedule, found, err := client.GetSubscription(ctx, sub.RailSubscriptionID)
-	if err != nil || !found {
+	pspTarget := rails.PSPTarget{MerchantID: billing.MerchantID(sub.MerchantID), ID: sub.PspID, Rail: sub.Rail}
+	schedule, err := changer.InspectSchedule(ctx, pspTarget, sub.RailSubscriptionID, target.Currency)
+	if err != nil || !schedule.Found {
 		return "", errTierChangeScheduleUnavailable
 	}
-	if !schedule.NamedPlan() {
+	if schedule.NamedPlanID == "" {
 		return "", nil
 	}
-	return linkedTargetPlan(ctx, client, target, pspLinkForTarget(target, rt))
+	return linkedTargetPlan(ctx, changer, pspTarget, target, pspLinkForTarget(target, rt))
 }
 
 // linkedTargetPlan is the target price's NMI plan on the account, verified at
 // NMI: same amount, exact day or calendar-month cycle, unlimited payments.
-func linkedTargetPlan(ctx context.Context, client *nmi.NMIClient, target *models.Price, link map[string]string) (string, error) {
+func linkedTargetPlan(ctx context.Context, changer rails.SubscriptionChangeAdapter, pspTarget rails.PSPTarget, target *models.Price, link map[string]string) (string, error) {
 	planID := strings.TrimSpace(link["plan_id"])
 	hours, months := target.RecurringCycleHours(), target.BillingIntervalMonths
 	if planID == "" || (hours == nil) == (months == nil) {
@@ -96,11 +97,8 @@ func linkedTargetPlan(ctx context.Context, client *nmi.NMIClient, target *models
 	if err != nil {
 		return "", err
 	}
-	plan, err := client.GetRecurringPlanDetailByID(ctx, planID, target.Currency)
-	if err != nil || !plan.Found || plan.AmountCents != int64(cents) ||
-		hours != nil && (plan.DayFrequency*24 != *hours || plan.MonthFrequency != 0) ||
-		months != nil && (plan.MonthFrequency != *months || plan.DayFrequency != 0) ||
-		(plan.Payments != nil && *plan.Payments != 0) {
+	ok, err := changer.VerifyNamedPlan(ctx, pspTarget, planID, target.Currency, cents, hours, months)
+	if err != nil || !ok {
 		return "", errTierChangeLinkedPlan
 	}
 	return planID, nil
