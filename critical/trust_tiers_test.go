@@ -35,10 +35,20 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 		document.WriteString(fmt.Sprintf("      - {tier: %s, amount: \"50 USD\"}\n", tier.Name))
 	}
 	applyAllowances(t, s.a.alpha, document.String())
-	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
-		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
-	}
+	onCredit(t, s.a.alpha, alice(s), bob(s))
 	return s
+}
+
+// onCredit gives each customer a $1,000 USD credit line of its own, before
+// any tier opens its account: dollars no wallet holds are spent on credit, so
+// a spend cap, not the balance, binds what they ask.
+func onCredit(t *testing.T, client *openrails.Client, customers ...billing.CustomerID) {
+	t.Helper()
+	require.NoError(t, client.Customers().Ensure(t.Context(), customers))
+	for _, c := range customers {
+		_, err := client.Customers().Update(t.Context(), c, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 1_000_000_000}}})
+		require.NoError(t, err)
+	}
 }
 
 // freeTier is the default tier.

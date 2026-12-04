@@ -64,11 +64,10 @@ func consumeOne(t *testing.T, client *openrails.Client, customer billing.Custome
 	return out
 }
 
-// tierOf makes the customer, funding its wallet, and assigns it tier in
-// USD.
+// tierOf makes the customer and assigns it tier in USD.
 func tierOf(t *testing.T, w *world, customer billing.CustomerID, tier string) {
 	t.Helper()
-	fund(t, w.alpha, customer, "tier-"+customer.String(), 1)
+	require.NoError(t, w.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{customer}))
 	setCustomerTier(t, w, customer, "USD", tier)
 }
 
@@ -270,9 +269,7 @@ func spendCapSales(t *testing.T, base string, tiers ...billing.TrustTier) *sales
 		document += fmt.Sprintf("{tier: %s, amount: \"50 USD\"}", tier.Name)
 	}
 	applyAllowances(t, s.a.alpha, document+"]}\n")
-	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
-		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
-	}
+	onCredit(t, s.a.alpha, alice(s), bob(s))
 	return s
 }
 

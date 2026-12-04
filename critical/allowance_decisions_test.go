@@ -513,7 +513,7 @@ func TestAllowanceDecisions(t *testing.T) {
 			require.EqualValues(t, 500, hour.Used)
 			epoch := time.Unix(0, 0).UTC()
 			same(t, ptr(epoch.Add(w.clock.Now().Sub(epoch)/time.Hour*time.Hour)), hour.WindowStartsAt)
-			requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(customer, "over", 100)), "hour")
+			requireAllowanceExhausted(t, admitOne(t, w.alpha, walletReservation(customer, "over", 100)), "hour")
 			// Rated spend keeps no window start of its own: no first-use window.
 			for _, reset := range []catalog.UsagePeriod{{Interval: "1 hour", Kind: "session"}, {Interval: "1 hour", Anchor: catalog.AnchorFirstUse}} {
 				_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "session", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Amount: "0.0005 USD", UsagePeriod: &reset})
