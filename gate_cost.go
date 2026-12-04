@@ -80,11 +80,11 @@ func admitRequest(p billing.AdmitParams) request {
 	if p.Usage == nil {
 		return request{amount: p.EstimatedAmount}
 	}
-	return request{usage: &allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Dimensions: p.Usage.Dimensions, Metadata: p.Usage.Metadata}, stated: p.Usage.Amount}
+	return request{usage: &allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}, stated: p.Usage.Amount}
 }
 
-func usageRequest(u billing.UsageItem) request {
-	return request{usage: &allowances.Usage{EventType: u.EventType, Dimensions: u.Dimensions, Metadata: u.Metadata}, stated: u.Amount}
+func usageRequest(u billing.UsageEvent) request {
+	return request{usage: &allowances.Usage{EventType: u.EventType, Properties: u.Properties}, stated: u.Amount}
 }
 
 // free reports a request of an event type no metered price prices: it costs

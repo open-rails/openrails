@@ -35,9 +35,9 @@ const KindPSPTransactions = "openrails.psp_transactions"
 // PSPTransactionsInterval is the daily read's cadence.
 const PSPTransactionsInterval = 24 * time.Hour
 
-// transactionsOverlap re-reads the end of the last window: providers may index
+// TransactionsOverlap re-reads the end of the last window: providers may index
 // a transaction some time after it happens, and recording is idempotent.
-const transactionsOverlap = time.Hour
+const TransactionsOverlap = time.Hour
 
 // PSPTransactionsArgs names one PSP; none is the daily pass. From and To,
 // when set, are a window a person asked to read again (ReadTransactionsWindow).
@@ -104,9 +104,9 @@ func (v *Verifier) ReadNewTransactions(ctx context.Context, mid billing.Merchant
 	})
 }
 
-// transactionsMarkOf is the instant through which the PSP's new transactions
+// TransactionsMarkOf is the instant through which the PSP's new transactions
 // are read; marked is false before its first read.
-func transactionsMarkOf(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) (time.Time, bool, error) {
+func TransactionsMarkOf(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) (time.Time, bool, error) {
 	row, err := q.GetPSPTransactionsMark(ctx, gen.GetPSPTransactionsMarkParams{MerchantID: merchantID, PspID: psp})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
@@ -135,7 +135,9 @@ func (v *Verifier) ReadTransactionsWindow(ctx context.Context, mid billing.Merch
 		if !ok {
 			return nil
 		}
-		to = minTime(to, now)
+		if now.Before(to) {
+			to = now
+		}
 		if !from.Before(to) {
 			return nil
 		}

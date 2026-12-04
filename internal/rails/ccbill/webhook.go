@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
+	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -183,20 +184,87 @@ func (r *Rail) Prepare(ctx context.Context, req rails.WebhookRequest, candidate 
 	}, nil
 }
 
+// Apply builds the CCBill webhook service from the dispatcher and runs it.
+// The CCBill client is built per merchant at dispatch time: the ctx merchant
+// plus the routed account id resolve through RailConfigs. An unarmed rail or
+// a resolution failure rejects the webhook, retryably, so the provider
+// redelivers once the rail is armed; never default-allow.
 func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispatchMessage) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {
 		return fmt.Errorf("ccbill webhook dispatcher is required")
 	}
-	return d.ApplyCCBillWebhook(ctx, msg)
+	service, err := newWebhookService(ctx, d, msg.PspID, webhooks.CCBillWebhookEvent{EventType: webhooks.CCBillWebhookEventType(msg.EventType), EventBody: json.RawMessage(msg.Payload)}, d.Log)
+	if err != nil {
+		return err
+	}
+	return service.HandleCCBillWebhook(ctx)
 }
 
+// ReplayOrphan replays a kept CCBill webhook event.
 func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, _ string, body json.RawMessage) error {
 	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
 	if !ok || d == nil {
 		return fmt.Errorf("ccbill webhook dispatcher is required")
 	}
-	return d.ReplayCCBillOrphan(ctx, eventType, body)
+	account, err := d.PSPAccount(ctx)
+	if err != nil {
+		return err
+	}
+	service, err := newWebhookService(ctx, d, account, webhooks.CCBillWebhookEvent{EventType: webhooks.CCBillWebhookEventType(eventType), EventBody: body}, d.Log)
+	if err != nil {
+		return err
+	}
+	return service.handleCCBillWebhookDispatch(ctx)
+}
+
+func newWebhookService(ctx context.Context, d *webhooks.WebhookDispatcher, accountID string, data webhooks.CCBillWebhookEvent, log *slog.Logger) (*CCBillWebhookService, error) {
+	if d.RailConfigs == nil {
+		return nil, fmt.Errorf("ccbill webhook rejected: rail resolution is not configured")
+	}
+	proc, err := d.RailConfigs.RailConfig(ctx, string(models.RailCCBill), accountID)
+	if err != nil {
+		return nil, fmt.Errorf("ccbill webhook rejected: %w", err)
+	}
+	ccbillConfig := proc.ToCCBillConfig()
+	if ccbillConfig.ClientAccNum == "" || ccbillConfig.ClientSubAcc == "" {
+		return nil, fmt.Errorf("ccbill webhook rejected: armed account %q is not a valid clientAccnum-clientSubacc pair", proc.EffectiveAccountID())
+	}
+	data.EventBody = canonicalCCBillTransaction(data.EventBody)
+	return &CCBillWebhookService{
+		Clock:                        d.Clock,
+		Data:                         data,
+		DB:                           d.DB,
+		CCBillClient:                 ccbillint.NewRESTClient(ccbillConfig),
+		ProductService:               d.ProductService,
+		PriceService:                 d.PriceService,
+		SubscriptionRepo:             d.SubscriptionRepo,
+		SubscriptionLifecycleService: d.SubscriptionLifecycleService,
+		ProfileRepo:                  d.ProfileRepo,
+		PaymentService:               d.PaymentService,
+		DeduplicationService:         d.DeduplicationService,
+		CollectionService:            d.CollectionService,
+		MoneyService:                 d.MoneyService,
+		Disputes:                     d.Disputes,
+		Log:                          log,
+	}, nil
+}
+
+// canonicalCCBillTransaction spells the body's transactionId as
+// ccbill.TransactionID does, so a callback and a DataLink read name one
+// charge alike.
+func canonicalCCBillTransaction(body json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	var id string
+	if json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["transactionId"], &id) != nil {
+		return body
+	}
+	fields["transactionId"], _ = json.Marshal(ccbillint.TransactionID(id))
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // tokenMatches compares digests, so the time taken reveals nothing of want,

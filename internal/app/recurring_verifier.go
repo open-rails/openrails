@@ -33,15 +33,11 @@ func (rt *Runtime) RecurringVerifier(merchantID uuid.UUID, origin intents.Origin
 		}
 		var ref string
 		var err error
-		if custodians.ProtocolOf(method.Custodian) == custodians.ProtocolBasisTheory {
+		if desc, ok := custodians.DescriptorOf(method.Custodian); ok && !desc.Bound {
 			if rt.CollectionResolver == nil {
 				return "", errors.New("platform card verification is unavailable")
 			}
-			proxy, resolveErr := rt.CollectionResolver.ResolveBasisTheoryNMICharge(ctx, method, psp)
-			if resolveErr != nil {
-				return "", resolveErr
-			}
-			ref, err = proxy.VerifyRecurring(ctx, invoice)
+			ref, err = rt.CollectionResolver.VerifyCustodianRecurring(ctx, method, psp, invoice)
 		} else {
 			client, ok, resolveErr := rt.CollectionResolver.ResolveNMIClient(ctx, merchantID, &psp)
 			if resolveErr != nil || !ok {

@@ -18,7 +18,7 @@ import (
 // takes it, a balance read adds the accrual from the charge's row.
 
 // runningChargeOwedSource is the usage invoice line of what running charges
-// leave
+// leave owed.
 const runningChargeOwedSource = "running_charge"
 
 // ledgerPosting is what a posting's balance write runs under: accrual is held

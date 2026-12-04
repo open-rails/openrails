@@ -28,6 +28,15 @@ const qualifiedReceiptKey = "qualified_receipt"
 // or a boolean. Load revalidates every field against the same canonical payload.
 type CollectedReceipt struct{ data collectedReceipt }
 
+// ReceiptBinding binds retained provider evidence to one accepted operation.
+type ReceiptBinding = receiptBinding
+
+// CollectionBinding returns the canonical binding for an accepted collection
+// or rebill operation.
+func CollectionBinding(in gen.BillingProviderIntent) (ReceiptBinding, error) {
+	return collectionBinding(in)
+}
+
 type receiptBinding struct {
 	OperationID   uuid.UUID `json:"operation_id"`
 	MerchantID    uuid.UUID `json:"merchant_id"`

@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -184,7 +183,7 @@ func queueRefund(ctx context.Context, d *db.DB, merchantID uuid.UUID, payment *m
 		}
 	case models.RailCCBill:
 		target, err = CCBillRefundTarget(ctx, d.Gen(ctx), payment, amount, refunded)
-		if errors.Is(err, ccbill.ErrRefundUnsupported) {
+		if errors.Is(err, ErrCCBillRefundUnsupported) {
 			return "", uuid.Nil, nil
 		}
 		if err != nil {

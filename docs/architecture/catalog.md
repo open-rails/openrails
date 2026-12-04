@@ -173,7 +173,7 @@ No catalog job is periodic (`internal/river/periodic.go`); the background work i
 
 Checks:
 - `EnqueueProviderObjectObserve` is called only from
-  `internal/modules/webhooks/stripe_catalog.go`.
+  `internal/rails/stripe/webhook_catalog.go`.
 - `catalogLocked` reads `readCatalogState` before, after, and again for
   `recordCatalogEdit`.
 - `ListMigrationPushesDue` reads a rule's provider-run subscribers whose period ends at or after its move, a page of 100 at a time.

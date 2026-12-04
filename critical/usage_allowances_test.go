@@ -464,10 +464,10 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, a.alphaRemote, customer, "free", 24*30)
 		grantAllowanceProduct(t, a.alphaRemote, customer, "pro", 24*30)
-		report := func(key string, units int64, admitted *time.Time) billing.UsageItem {
-			return billing.UsageItem{N: 1, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
-				Currency: "USD", EventType: "work", Dimensions: map[string]int64{"units": units}, Amount: ptr(int64(0)),
-				Source: "critical", SourceID: key, AdmittedAt: admitted}
+		report := func(key string, units int64, admitted *time.Time) billing.UsageEvent {
+			return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+				Currency: "USD", EventType: "work", Properties: billing.UsageProperties{"units": units}, Amount: ptr(int64(0)),
+				Source: "critical", ID: key, AdmittedAt: admitted}
 		}
 		settleUsage(t, a.alpha, newStream(), report("usage", 55, nil))
 		free := customerAllowance(t, a.alpha, customer, "month")

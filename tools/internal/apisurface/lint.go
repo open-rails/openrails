@@ -47,7 +47,7 @@ var verbs = []string{
 }
 
 // groups are the *Client's operation groups, each a type of its own.
-var groups = []string{"Client", "Catalog", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "Payments", "Charges", "Merchant"}
+var groups = []string{"Client", "Catalog", "Access", "Customers", "Subscriptions", "Checkouts", "Invoices", "Payments", "Charges", "Usage", "Merchant"}
 
 // stringParams are the names a *Client or group method's positional string may have.
 var stringParams = []string{"key", "reference", "requestID", "requestIDs", "idempotencyKey"}

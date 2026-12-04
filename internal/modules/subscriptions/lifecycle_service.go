@@ -1200,8 +1200,8 @@ func (s *SubscriptionLifecycleService) ResumeMembership(ctx context.Context, par
 			if err := payments.MayCharge(ctx, q, method, subscription.PspID); err != nil {
 				return fmt.Errorf("resume engine: %w", err)
 			}
-			protocol := custodians.ProtocolOf(method.Custodian)
-			if method.CustomerID != subscription.CustomerID || !payments.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && protocol != custodians.ProtocolBasisTheory) || method.RailMethodRef == nil || protocol == "" || observedInstrument.Matches(method) != nil {
+			desc, knownCustodian := custodians.DescriptorOf(method.Custodian)
+			if method.CustomerID != subscription.CustomerID || !payments.Chargeable(method) || method.Rail != string(subscription.Rail) || (method.RailCustomerRef == nil && desc.RequiresCustomerRef) || method.RailMethodRef == nil || !knownCustodian || observedInstrument.Matches(method) != nil {
 				return fmt.Errorf("resume engine: %w", ErrCardUnusable)
 			}
 			if _, err := payments.MandateForSubscription(ctx, q, subscription.MerchantID, subscription.CustomerID, subscription.ID, method.ID, subscription.PspID); err != nil {

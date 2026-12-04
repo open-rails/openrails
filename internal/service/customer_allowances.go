@@ -233,7 +233,7 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	if err != nil {
 		return nil, false, err
 	}
-	usage := allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Dimensions: p.Usage.Dimensions, Metadata: p.Usage.Metadata}
+	usage := allowances.Usage{EventType: strings.TrimSpace(p.Usage.EventType), Properties: p.Usage.Properties, Estimate: true}
 	customer := p.CustomerID.UUID()
 	err = s.rt.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		created = false

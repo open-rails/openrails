@@ -61,7 +61,11 @@ func DecodeInvoiceCollectionPayload(intent gen.BillingProviderIntent) (InvoiceCo
 	if p.Initiator != charge.InitiatorMerchant && p.Initiator != charge.InitiatorCustomer {
 		return p, errors.New("collection initiation is not established")
 	}
-	if p.Initiator == charge.InitiatorCustomer && (intent.Origin != string(OriginUser) || intent.Actor == nil || *intent.Actor != p.CustomerID.String() || p.Rail != "nmi" || (p.Instrument.Custodian != models.CustodianNMI && p.Instrument.Custodian != models.CustodianHyperSwitch) || !payments.CustomerPaymentKeyValid(TypeInvoiceCollection, p.CustomerID, intent.IdempotencyKey)) {
+	desc, descOK := custodians.DescriptorOf(p.Instrument.Custodian)
+	if !descOK || !desc.SupportsRail(models.Rail(p.Rail)) {
+		return p, errors.New("invoice collection custodian does not support its rail")
+	}
+	if p.Initiator == charge.InitiatorCustomer && (intent.Origin != string(OriginUser) || intent.Actor == nil || *intent.Actor != p.CustomerID.String() || !desc.SupportsCustomerInitiatedCollection || !payments.CustomerPaymentKeyValid(TypeInvoiceCollection, p.CustomerID, intent.IdempotencyKey)) {
 		return p, errors.New("customer collection has an unsupported authority or rail")
 	}
 	if err := p.Instrument.Validate(); err != nil {
@@ -69,9 +73,6 @@ func DecodeInvoiceCollectionPayload(intent gen.BillingProviderIntent) (InvoiceCo
 	}
 	if err := payments.ValidateCustodianBinding(nil, p.Instrument.Custodian, p.CustodianBinding); err != nil {
 		return p, err
-	}
-	if p.Instrument.Custodian == models.CustodianHyperSwitch && p.Rail != "nmi" {
-		return p, errors.New("HyperSwitch collection has no exact accepted custody binding")
 	}
 	if intent.PspID == nil || *intent.PspID != p.Instrument.PSPID {
 		return p, errors.New("invoice collection payload's provider account is not the operation's")

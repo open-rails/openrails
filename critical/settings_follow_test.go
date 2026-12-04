@@ -245,9 +245,9 @@ func TestSettingsFollow(t *testing.T) {
 		before := available()
 		late := usageInput(customer, "late-before-the-bill", 1)
 		dated := bill.Add(-10 * time.Minute)
-		late.OccurredAt, late.AdmittedAt = dated, ptr(dated)
+		late.Timestamp, late.AdmittedAt = dated, ptr(dated)
 		a.clock.Advance(10 * time.Minute)
-		settleUsage(t, a.alpha, streamMintedAt(dated), numbered(1, late)...)
+		settleUsage(t, a.alpha, streamMintedAt(dated), late)
 		require.EqualValues(t, 1_000_000, before-available(), "the late unit is priced in the period the bill ended, past the first band")
 
 		oneUsage(t, a.alpha, usageInput(customer, "after-the-bill", 1))

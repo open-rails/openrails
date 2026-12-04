@@ -66,8 +66,8 @@ func TestUsageSeries(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		// 01:30 before the clocks fall back and 01:30 after, an hour apart.
 		before, after := usageInput(customer, "before", 2), usageInput(customer, "after", 3)
-		before.OccurredAt, after.OccurredAt = day.Add(90*time.Minute), day.Add(150*time.Minute)
-		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), numbered(1, before, after)...)
+		before.Timestamp, after.Timestamp = day.Add(90*time.Minute), day.Add(150*time.Minute)
+		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), before, after)
 
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
 			Timezone: "America/New_York", From: day, To: next})
@@ -101,12 +101,12 @@ func TestUsageSeries(t *testing.T) {
 		// UTC hour, two Kolkata days.
 		base := w.clock.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
 		late, early := usageInput(customer, "late-evening", 2), usageInput(customer, "after-midnight", 3)
-		late.OccurredAt, early.OccurredAt = base.Add(18*time.Hour+15*time.Minute), base.Add(18*time.Hour+45*time.Minute)
-		settleUsage(t, w.alpha, newStream(), numbered(1, late, early)...)
+		late.Timestamp, early.Timestamp = base.Add(18*time.Hour+15*time.Minute), base.Add(18*time.Hour+45*time.Minute)
+		settleUsage(t, w.alpha, newStream(), late, early)
 		require.Equal(t, 2, historyBuckets(t, w), "two quarter hours")
 
 		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
-			From: late.OccurredAt.Add(-time.Hour), To: early.OccurredAt.Add(time.Hour)}
+			From: late.Timestamp.Add(-time.Hour), To: early.Timestamp.Add(time.Hour)}
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
 		require.NoError(t, err)
 		kolkataDay := base.Add(-24*time.Hour + 18*time.Hour + 30*time.Minute)
@@ -119,7 +119,7 @@ func TestUsageSeries(t *testing.T) {
 		// The report on Kolkata's days agrees; on the merchant's UTC days both
 		// are one day.
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", Timezone: "Asia/Kolkata",
-			From: late.OccurredAt, To: late.OccurredAt.Add(time.Minute)})
+			From: late.Timestamp, To: late.Timestamp.Add(time.Minute)})
 		require.NoError(t, err)
 		require.Equal(t, "Asia/Kolkata", report.Timezone)
 		require.Equal(t, compute(1, 200), report.Rows)
@@ -137,7 +137,7 @@ func TestUsageSeries(t *testing.T) {
 		used := w.clock.Now().UTC()
 		app, phone := usageInput(customer, "app", 2), usageInput(customer, "phone", 3)
 		app.Invoker, phone.Invoker = "app", "phone"
-		settleUsage(t, w.alpha, newStream(), numbered(1, app, phone)...)
+		settleUsage(t, w.alpha, newStream(), app, phone)
 		// The rollup job takes their window into history; eight days on, the
 		// raw events' TTL, 7 days from when the store took them by its own
 		// clock, drops them.
@@ -204,7 +204,7 @@ func TestUsageSeries(t *testing.T) {
 		a := newAuthorityWorld(t)
 		usageMeter(t, a.alphaRemote, 100)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
-		settleUsage(t, a.alphaRemote, newStream(), numbered(1, usageInput(alice, "alice-own", 2), usageInput(bob, "bob-own", 3))...)
+		settleUsage(t, a.alphaRemote, newStream(), usageInput(alice, "alice-own", 2), usageInput(bob, "bob-own", 3))
 		read := func(token string, extra url.Values) billing.UsageSeries {
 			t.Helper()
 			q := url.Values{"currency": {"USD"}, "interval": {"day"}}
@@ -243,15 +243,15 @@ func TestUsageSeries(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "first", 8))...)
+		settleUsage(t, w.alpha, stream, usageInput(customer, "first", 8))
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		// 12 units cost 60 at the cheaper band, 20 less than the 80 posted:
 		// the second item is taken at no price and a discount of 20.
 		second := usageInput(customer, "second", 4)
-		second.OccurredAt = day.Add(time.Hour)
-		settleUsage(t, w.alpha, stream, numbered(2, second)...)
+		second.Timestamp = day.Add(time.Hour)
+		settleUsage(t, w.alpha, stream, second)
 		nextMonth(w)
 		postDays(t, fleet)
 		w.clock.Advance(70 * 24 * time.Hour)
@@ -277,7 +277,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, posted, amount-discount, "so is the series'")
 		for _, b := range series.Buckets {
 			if b.Discount != 0 {
-				require.True(t, b.StartsAt.Equal(second.OccurredAt.Truncate(time.Hour)), "the discount is in the hour of the usage that crossed the band")
+				require.True(t, b.StartsAt.Equal(second.Timestamp.Truncate(time.Hour)), "the discount is in the hour of the usage that crossed the band")
 			}
 		}
 	})
@@ -288,7 +288,7 @@ func TestUsageSeries(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		failed := usageInput(customer, "failed", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "ok", 2), failed)...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "ok", 2), failed)
 		store, ctx := usageStore(t, w)
 		history, err := store.UsageHistory(ctx, allTime)
 		require.NoError(t, err)
@@ -331,13 +331,13 @@ func TestUsageSeries(t *testing.T) {
 		// whole.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := usageInput(customer, "late", 2)
-		late.OccurredAt, late.AdmittedAt = admitted, ptr(admitted)
-		settleUsage(t, w.alpha, newStream(), numbered(1, late)...)
+		late.Timestamp, late.AdmittedAt = admitted, ptr(admitted)
+		settleUsage(t, w.alpha, newStream(), late)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
 
 		// Usage admitted now is taken from the week it is in; neither leaves
 		// limit units in the store.
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "now", 1))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "now", 1))
 		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
 		balance(t, w.alpha, customer, 700, 300, 1000)

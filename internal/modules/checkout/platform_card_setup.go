@@ -8,21 +8,22 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// SaveBasisTheoryCard verifies a collected card without taking money and saves it
-// for this customer. It neither selects a default nor changes any subscription.
-func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.CreatePaymentMethodParams, user *CustomerIdentity) (SavedCard, error) {
+// SaveTokenVaultCard verifies a collected card without taking money and saves
+// it for this customer via the custodian's TokenCaptureAdapter. It neither
+// selects a default nor changes any subscription.
+func (s *PurchaseService) SaveTokenVaultCard(ctx context.Context, req billing.CreatePaymentMethodParams, user *CustomerIdentity) (SavedCard, error) {
 	token := strings.TrimSpace(req.Token)
 	collectedID, err := uuid.Parse(token)
 	if err != nil || collectedID == uuid.Nil || req.Card != nil || req.PSPID.IsZero() {
@@ -55,30 +56,35 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 	if err := refuseWhileReadOnly(ctx, d, mid.UUID()); err != nil {
 		return SavedCard{}, err
 	}
-	cfg, proxy, bt, err := s.CustodianSaleService.basisTheory(ctx, req.PSPID.UUID())
+	cfg, creds, capture, err := s.CustodianSaleService.tokenCapture(ctx, req.PSPID.UUID())
 	if err != nil {
 		return SavedCard{}, err
 	}
-	if cfg.Custody.Custodian != models.CustodianPlatform && cfg.Custody.Custodian != models.CustodianBasisTheory {
+	desc, ok := custodians.DescriptorOf(cfg.Custody.Custodian)
+	if !ok || desc.CaptureMode != custodians.CaptureTokenIntent {
 		return SavedCard{}, ErrCollectionValidation
 	}
 
-	// The token's fixed ID recovers a conversion even after BT's idempotency
-	// window or the collection intent expires. Its private metadata records the
-	// setup that was verified, never caller-supplied authorization facts.
-	saved, err := bt.GetToken(ctx, id.String())
-	if basistheory.IsNotFound(err) {
-		collected, readErr := bt.GetTokenIntent(ctx, token)
-		if basistheory.IsNotFound(readErr) {
-			return SavedCard{}, ErrPaymentMethodStale
+	// The token's fixed ID recovers a conversion even after the vault's
+	// idempotency window or the collection intent expires. Its private metadata
+	// records the setup that was verified, never caller-supplied authorization facts.
+	saved, err := capture.InspectStoredToken(ctx, creds, id.String())
+	if errors.Is(err, custodians.ErrTokenNotFound) {
+		if _, readErr := capture.InspectTokenIntent(ctx, creds, token); readErr != nil {
+			switch {
+			case errors.Is(readErr, custodians.ErrTokenIntentNotFound):
+				return SavedCard{}, ErrPaymentMethodStale
+			case errors.Is(readErr, custodians.ErrTokenOwnershipMismatch):
+				return SavedCard{}, apperr.Invalidf("payment.token was not collected in this merchant's vault").WithParam("payment.token")
+			default:
+				return SavedCard{}, readErr
+			}
 		}
-		if readErr != nil {
-			return SavedCard{}, readErr
+		target, targetErr := s.CustodianSaleService.gatewayTarget(cfg)
+		if targetErr != nil {
+			return SavedCard{}, targetErr
 		}
-		if err := validatePlatformCollection(cfg.Custody, collected); err != nil {
-			return SavedCard{}, err
-		}
-		reference, verifyErr := proxy.WithSource(nmiproxy.Source{TokenIntentID: token}).VerifyCard(ctx, "pms-"+id.String())
+		reference, verifyErr := capture.VerifyCard(ctx, creds, target, token, "pms-"+id.String())
 		if verifyErr != nil {
 			var refusal *nmi.CustomerVaultError
 			if errors.As(verifyErr, &refusal) && !nmi.RequiresVerification(verifyErr) {
@@ -86,24 +92,35 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 			}
 			return SavedCard{}, verifyErr
 		}
-		saved, err = bt.ConvertTokenIntent(ctx, token, basistheory.ConvertOpts{ID: id.String(), Container: cfg.Custody.Container, IdempotencyKey: "pmsetup:" + id.String(), Metadata: map[string]string{
-			"customer_id": customer.String(), "psp_id": req.PSPID.String(), "account_id": cfg.Scope.AccountID, "verification_id": reference,
-		}})
+		saved, err = capture.ConvertTokenIntent(ctx, creds, custodians.ConvertTokenIntentRequest{
+			TokenIntentID:  token,
+			ID:             id.String(),
+			IdempotencyKey: "pmsetup:" + id.String(),
+			Metadata: map[string]string{
+				"customer_id": customer.String(), "psp_id": req.PSPID.String(), "account_id": cfg.Scope.AccountID, "verification_id": reference,
+			},
+		})
+	}
+	if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+		return SavedCard{}, ErrCollectionConflict
 	}
 	if err != nil {
 		return SavedCard{}, err
 	}
-	if saved.ID != id.String() || saved.Type != "card" || saved.TenantID != cfg.Custody.AccountID || cfg.Custody.Container != "" && (len(saved.Containers) != 1 || saved.Containers[0] != cfg.Custody.Container) || saved.Metadata["customer_id"] != customer.String() || saved.Metadata["psp_id"] != req.PSPID.String() || saved.Metadata["account_id"] != cfg.Scope.AccountID || saved.Metadata["verification_id"] == "" {
+	if saved.ID != id.String() || saved.Metadata["customer_id"] != customer.String() || saved.Metadata["psp_id"] != req.PSPID.String() || saved.Metadata["account_id"] != cfg.Scope.AccountID || saved.Metadata["verification_id"] == "" {
 		return SavedCard{}, ErrCollectionConflict
 	}
-	if saved.Card == nil || saved.Card.Last4 == "" || saved.Card.ExpirationMonth < 1 || saved.Card.ExpirationMonth > 12 || saved.Card.ExpirationYear < 2000 {
+	if saved.Card == nil || saved.Card.Last4 == "" || saved.Card.ExpMonth < 1 || saved.Card.ExpMonth > 12 || saved.Card.ExpYear < 2000 {
 		return SavedCard{}, errors.New("platform vault returned incomplete card details")
 	}
 	now := s.now()
-	method := &models.PaymentMethod{ID: id, Status: payments.CardStatusActive, CustomerID: customer, Rail: models.RailNMI, Custodian: cfg.Custody.Custodian, CustodianID: custody,
-		RailMethodRef: saved.ID, Fingerprint: saved.Fingerprint, ChargeVia: nmiproxy.ViaPANProxy, CreatedAt: now, UpdatedAt: now,
-		Card: models.ParseCard(saved.Card.Brand, saved.Card.Last4, ""), BillingDetails: models.NormalizeBillingDetails(req.BillingDetails)}
-	method.Card.ExpMonth, method.Card.ExpYear = saved.Card.ExpirationMonth, saved.Card.ExpirationYear
+	method := &models.PaymentMethod{
+		ID: id, Status: payments.CardStatusActive, CustomerID: customer, Rail: models.RailNMI,
+		Custodian: cfg.Custody.Custodian, CustodianID: custody,
+		RailMethodRef: saved.ID, Fingerprint: saved.Fingerprint, ChargeVia: chargeViaPANProxy,
+		CreatedAt: now, UpdatedAt: now,
+		Card: *saved.Card, BillingDetails: models.NormalizeBillingDetails(req.BillingDetails),
+	}
 	result := SavedCard{Method: method}
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		td := d.NewWithPgxTx(tx)
@@ -132,8 +149,11 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 		if err := payments.NewPaymentMethodRepo(td).Create(ctx, method); err != nil {
 			return err
 		}
-		_, err = payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: mid.UUID(), CustomerID: customer, PaymentMethodID: id, PSPID: req.PSPID.UUID(),
-			Rail: "nmi", Kind: charge.AgreementCardOnFile, Lineage: &charge.Mandate{InitialTransactionID: saved.Metadata["verification_id"]}, AcceptedAt: now})
+		_, err = payments.CreateMandate(ctx, q, payments.MandateAgreement{
+			MerchantID: mid.UUID(), CustomerID: customer, PaymentMethodID: id, PSPID: req.PSPID.UUID(),
+			Rail: "nmi", Kind: charge.AgreementCardOnFile,
+			Lineage: &charge.Mandate{InitialTransactionID: saved.Metadata["verification_id"]}, AcceptedAt: now,
+		})
 		return err
 	})
 	if err != nil {

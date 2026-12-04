@@ -120,7 +120,7 @@ func traced(t *testing.T, counter *statementCounter) func(*world) {
 
 // syncStatements syncs items on a stream of their own and answers the
 // statements it ran, by name, and those that carried the counter's marker.
-func syncStatements(t *testing.T, w *world, counter *statementCounter, items []billing.UsageItem) (map[string]int, []string) {
+func syncStatements(t *testing.T, w *world, counter *statementCounter, items []billing.UsageEvent) (map[string]int, []string) {
 	t.Helper()
 	id := uuid.NewString()
 	counter.mu.Lock()
@@ -128,7 +128,7 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 	counter.mu.Unlock()
 	counter.request.Store(&id)
 	defer counter.request.Store(nil)
-	route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, items...)}})
+	route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Events: items}})
 	body, err := json.Marshal(in)
 	require.NoError(t, err)
 	var out billing.SyncUsageResult
@@ -136,8 +136,7 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 	require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
 		return json.NewDecoder(resp.Body).Decode(&out)
 	}))
-	require.Empty(t, out.Usage.Refused)
-	require.EqualValues(t, len(items), out.Usage.ThroughN)
+	require.Empty(t, out.Refused)
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
 	require.NotEmpty(t, counter.ran, "the sync's statements are counted")
@@ -184,7 +183,7 @@ func TestUsageCounting(t *testing.T) {
 		}))
 		done := make(chan error, 1)
 		go func() {
-			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Usage: unitItems(customer, 1, 2)})
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: unitItems(customer, 1, 2)})
 			done <- err
 		}()
 		<-entered
@@ -215,21 +214,18 @@ func TestUsageCounting(t *testing.T) {
 		// the sync takes nothing.
 		forgotten := billing.CustomerID(uuid.New())
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{
-			StreamID: streamMintedAt(w.clock.Now().Add(-retention.UsageStreams - time.Hour)), Usage: unitItems(forgotten, 1, 1)})
+			StreamID: streamMintedAt(w.clock.Now().Add(-retention.UsageStreams - time.Hour)), Events: unitItems(forgotten, 1, 1)})
 		require.Error(t, err)
 		require.Zero(t, accounts(forgotten), "a forgotten stream's customer")
 
-		// Items it refuses: dated outside the ingest window, or past a gap.
-		taken, dated, gapped := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		// An event it refuses: dated outside the ingest window.
+		taken, dated := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		old := usageInput(dated, "too-old", 1)
-		old.OccurredAt = w.clock.Now().Add(-retention.UsageIngestWindow - time.Hour)
-		items := append(numbered(1, usageInput(taken, "taken", 1), old), numbered(4, usageInput(gapped, "past-a-gap", 1))...)
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: items})
-		require.EqualValues(t, 2, out.Usage.ThroughN)
-		require.Len(t, out.Usage.Refused, 2)
-		require.Equal(t, 1, accounts(taken), "the taken item's customer")
-		require.Zero(t, accounts(dated), "an item dated outside the ingest window")
-		require.Zero(t, accounts(gapped), "an item past a gap")
+		old.Timestamp = w.clock.Now().Add(-retention.UsageIngestWindow - time.Hour)
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(taken, "taken", 1), old}})
+		require.Len(t, out.Refused, 1)
+		require.Equal(t, 1, accounts(taken), "the taken event's customer")
+		require.Zero(t, accounts(dated), "an event dated outside the ingest window")
 
 		// While the event store is known to be down, a sync settles nothing.
 		conn.down.Store(true)
@@ -239,7 +235,7 @@ func TestUsageCounting(t *testing.T) {
 		store, _ := usageStore(t, w)
 		require.Error(t, store.Availability(), "the failed read marked the store down")
 		down := billing.CustomerID(uuid.New())
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: unitItems(down, 1, 1)})
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: unitItems(down, 1, 1)})
 		requireUnavailable(t, err)
 		require.Zero(t, accounts(down), "a sync the store could not take")
 		conn.down.Store(false)
@@ -249,7 +245,7 @@ func TestUsageCounting(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-month", 1))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "last-month", 1))
 		// The period ends and its posting takes the account off the queue.
 		fleet := startFleet(t, w)
 		nextDay(w)
@@ -274,14 +270,14 @@ func TestUsageCounting(t *testing.T) {
 		}))
 		done := make(chan error, 1)
 		go func() {
-			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Usage: numbered(1, usageInput(customer, "held", 1))})
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Events: []billing.UsageEvent{usageInput(customer, "held", 1)}})
 			done <- err
 		}()
 		<-entered
 		// The account queues again in a short transaction of its own: the
 		// other stream's sync holds it only by key share.
 		started := time.Now()
-		settleUsage(t, w.alpha, other, numbered(1, usageInput(customer, "other", 1))...)
+		settleUsage(t, w.alpha, other, usageInput(customer, "other", 1))
 		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's queueing")
 		let()
 		require.NoError(t, <-done)
@@ -292,8 +288,8 @@ func TestUsageCounting(t *testing.T) {
 		counter := &statementCounter{}
 		w := newWorld(t, traced(t, counter))
 		usageMeter(t, w.alpha, 1)
-		customers := make([]billing.CustomerID, billing.MaxSyncUsageItems/2)
-		warm := make([]billing.UsageItem, len(customers))
+		customers := make([]billing.CustomerID, billing.MaxUsageEvents/2)
+		warm := make([]billing.UsageEvent, len(customers))
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
 			warm[i] = usageInput(customers[i], "first-use", 1)
@@ -301,13 +297,13 @@ func TestUsageCounting(t *testing.T) {
 		// Every customer's first usage makes its rows and queues its posting.
 		warmed := newStream()
 		for first := 0; first < len(warm); first += 1000 {
-			settleUsage(t, w.alpha, warmed, numbered(int64(first)+1, warm[first:first+1000]...)...)
+			settleUsage(t, w.alpha, warmed, warm[first:first+1000]...)
 		}
-		// Each item carries the marker in its source id and metadata: no
+		// Each event carries the marker in its id and properties: no
 		// statement may.
 		marker := "payload-" + uuid.NewString()[:8]
 		counter.marker.Store(&marker)
-		count := func(items []billing.UsageItem) map[string]int {
+		count := func(items []billing.UsageEvent) map[string]int {
 			t.Helper()
 			ran, carried := syncStatements(t, w, counter, items)
 			require.Empty(t, carried, "no statement carries an item's payload")
@@ -315,10 +311,10 @@ func TestUsageCounting(t *testing.T) {
 		}
 		// Two items a customer: ten of five customers, and the most a sync
 		// carries, of all of them.
-		few, many := make([]billing.UsageItem, 10), make([]billing.UsageItem, billing.MaxSyncUsageItems)
+		few, many := make([]billing.UsageEvent, 10), make([]billing.UsageEvent, billing.MaxUsageEvents)
 		for i := range many {
 			many[i] = usageInput(customers[i/2], marker+"-"+strconv.Itoa(i), 1)
-			many[i].Metadata = map[string]any{"note": marker}
+			many[i].Properties["note"] = marker
 		}
 		copy(few, many)
 		ranFew, ranMany := count(few), count(many)
@@ -340,7 +336,7 @@ func TestUsageCounting(t *testing.T) {
 			w.alpha.MerchantID().UUID(), customers[0].UUID())
 		require.NoError(t, err)
 		started := time.Now()
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customers[0], "while-locked", 1))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customers[0], "while-locked", 1))
 		require.Less(t, time.Since(started), time.Second, "intake takes no customer's lock")
 		require.NoError(t, tx.Rollback(t.Context()))
 	})
@@ -353,11 +349,11 @@ func TestUsageCounting(t *testing.T) {
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
 			grantAllowanceProduct(t, w.alpha, customers[i], "plan", 24)
-			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customers[i], "first-use", 1))...)
+			settleUsage(t, w.alpha, newStream(), usageInput(customers[i], "first-use", 1))
 		}
 		// Two items a customer, of one customer and of twenty: the
 		// customers' grants, balances and windows' anchors are read once.
-		few, many := make([]billing.UsageItem, 2), make([]billing.UsageItem, 2*len(customers))
+		few, many := make([]billing.UsageEvent, 2), make([]billing.UsageEvent, 2*len(customers))
 		for i := range many {
 			many[i] = usageInput(customers[i/2], "use-"+strconv.Itoa(i), 1)
 		}
@@ -371,11 +367,11 @@ func TestUsageCounting(t *testing.T) {
 		w := newWorld(t, lowAt600)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundForBalance(t, w, 1000, nil)
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "above-the-line", 3))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "above-the-line", 3))
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		require.Zero(t, lowNotices(t, w, customer))
 		// The store's total takes the available balance to the line.
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "crossing", 1))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "crossing", 1))
 		eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
 		checkLowActions(t, w, customer, 1)
 		balance(t, w.alpha, customer, 600, 400, 1000)
@@ -402,7 +398,7 @@ func TestUsageCounting(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "on-time", 2))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "on-time", 2))
 		fleet := startFleet(t, w)
 		_, end := monthOf(day)
 		// Half an hour after the period's end its invoice is still a draft.
@@ -410,8 +406,8 @@ func TestUsageCounting(t *testing.T) {
 		postDays(t, fleet)
 		require.Empty(t, usageDeductions(t, w.alpha, customer), "the period waits out its grace")
 		late := usageInput(customer, "in-the-grace", 1)
-		late.OccurredAt = end.Add(-time.Minute)
-		settleUsage(t, w.alpha, newStream(), numbered(1, late)...)
+		late.Timestamp = end.Add(-time.Minute)
+		settleUsage(t, w.alpha, newStream(), late)
 		// An hour after it the period posts, the late usage on its invoice.
 		w.clock.advanceTo(end.Add(UsageGrace + time.Minute))
 		postDays(t, fleet)
@@ -462,7 +458,7 @@ func TestUsageCounting(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "posted", 3))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "posted", 3))
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
@@ -500,13 +496,13 @@ func TestUsageCounting(t *testing.T) {
 		stream := newStream()
 		old := usageInput(customer, "old-card", 2)
 		old.Invoker = "old"
-		settleUsage(t, w.alpha, stream, numbered(1, old)...)
+		settleUsage(t, w.alpha, stream, old)
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
 		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
 		next := usageInput(customer, "new-card", 1)
 		next.Invoker = "new"
-		settleUsage(t, w.alpha, stream, numbered(2, next)...)
+		settleUsage(t, w.alpha, stream, next)
 		now := w.clock.Now()
 		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
 			From: now.Add(-time.Hour), To: now.Add(time.Hour)})

@@ -159,14 +159,16 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 	if err := ValidateCustodianBinding(nil, p.Instrument.Custodian, p.CustodianBinding); err != nil {
 		return errors.New("invoice sale custody contradicts its invoice")
 	}
-	custody := true
-	protocol := custodians.ProtocolOf(p.Instrument.Custodian)
-	switch protocol {
-	case custodians.ProtocolPSP:
+	desc, descOK := custodians.DescriptorOf(p.Instrument.Custodian)
+	custody := false
+	switch {
+	case !descOK:
+		custody = false
+	case desc.Bound:
 		custody = true
-	case custodians.ProtocolHyperSwitch:
-		custody = in.Rail == "nmi" && p.Recurring && !p.NewCard
-	case custodians.ProtocolBasisTheory:
+	case desc.CaptureMode == custodians.CaptureSession:
+		custody = desc.SupportsRail(models.Rail(in.Rail)) && p.Recurring && !p.NewCard
+	case desc.CaptureMode == custodians.CaptureTokenIntent:
 		source := p.Token != ""
 		if !p.NewCard && p.Token == "" {
 			consent := p.Instrument.Mandate
@@ -175,16 +177,16 @@ func validateInvoiceSale(in gen.BillingProviderIntent, p NMISalePayload, custome
 			}
 			source = consent != nil && consent.Kind == charge.AgreementCardOnFile && consent.InitialTransactionID != ""
 		}
-		custody = in.Rail == "nmi" && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
+		custody = desc.SupportsRail(models.Rail(in.Rail)) && source && p.Instrument.RailCustomerRef == "" && p.NewCard == (p.Instrument.RailMethodRef == "")
 	}
-	bt := protocol == custodians.ProtocolBasisTheory
-	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !bt || p.Instrument.Mandate != nil) {
+	tokenVault := descOK && desc.CaptureMode == custodians.CaptureTokenIntent
+	if p.ReuseConsent != nil && (!p.Recurring || p.NewCard || p.Token != "" || !tokenVault || p.Instrument.Mandate != nil) {
 		return errors.New("reuse consent is only for a saved platform card opening a recurring agreement")
 	}
 	if !custody {
 		return errors.New("invoice sale custody contradicts its invoice")
 	}
-	if p.Provider != in.Rail || !bt && ((p.Instrument.RailCustomerRef == "") != nmiToken || (p.Token != "") != nmiToken) || in.Rail == "stripe" && p.Instrument.RailMethodRef == "" ||
+	if p.Provider != in.Rail || !tokenVault && ((p.Instrument.RailCustomerRef == "") != nmiToken || (p.Token != "") != nmiToken) || in.Rail == "stripe" && p.Instrument.RailMethodRef == "" ||
 		p.PurchaseScoped != (p.NewCard && !p.Recurring && !p.Reuse) || p.Reuse && !p.NewCard || p.NewCard && p.Instrument.Mandate != nil {
 		return errors.New("invoice sale instrument contradicts its invoice")
 	}
@@ -200,10 +202,11 @@ func NMISaleOrderReference(id uuid.UUID, runID string) string {
 	return id.String()
 }
 
-// invalidInvoiceCustodianAddress: a sale of a Basis Theory or platform-held
-// card is addressed to exactly its custodian, any other sale to none.
+// invalidInvoiceCustodianAddress: a sale of a token-intent custodian card is
+// addressed to exactly its custodian, any other sale to none.
 func invalidInvoiceCustodianAddress(in gen.BillingProviderIntent, instrument FrozenInstrument) bool {
-	if custodians.ProtocolOf(instrument.Custodian) != custodians.ProtocolBasisTheory {
+	desc, ok := custodians.DescriptorOf(instrument.Custodian)
+	if !ok || desc.CaptureMode != custodians.CaptureTokenIntent {
 		return in.CustodianID != nil
 	}
 	return in.CustodianID == nil || *in.CustodianID != instrument.CustodianID

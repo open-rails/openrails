@@ -100,8 +100,8 @@ func (im *Importer) pull(ctx context.Context, row gen.BillingImport, scope merch
 		}
 		var opts rails.ImportSourceOptions
 		opts.Now = im.now
-		if im.WireDataLink != nil {
-			opts.WireClient = im.WireDataLink
+		if im.WireClient != nil {
+			opts.WireClient = im.WireClient
 		}
 		var err error
 		if src, err = provider.NewImportSource(ctx, target, opts); err != nil {

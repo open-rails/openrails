@@ -65,9 +65,8 @@ type gateState struct {
 	stopped      bool
 	recovered    bool
 
-	// The outbox writer numbers and stores captured usage in batches, so
-	// numbers never skip: a batch whose Put fails gives its numbers back.
-	// wclosed is a writer that stopped: it takes no more.
+	// The outbox writer stores captured events in batches. wclosed is a
+	// writer that stopped: it takes no more.
 	wmu     sync.Mutex
 	writes  []*write
 	wclosed bool
@@ -331,7 +330,7 @@ func (g *gateState) await(ctx context.Context, attrs string, p billing.AdmitPara
 }
 
 func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsage) error {
-	item := captureItem(t, u, time.Now())
+	item := captureEvent(t, u, time.Now())
 	_, _, pr := g.lookup(attrsKey(t.params), t.params)
 	lines := make([]*lineState, len(t.takes))
 	for i, tk := range t.takes {
@@ -380,9 +379,9 @@ func (g *gateState) release(t *Ticket) {
 	g.poke()
 }
 
-// record queues usage no admission held, counted in the view of its
+// record queues an event no admission held, counted in the view of its
 // attributes when the gate has one.
-func (g *gateState) record(ctx context.Context, item billing.UsageItem) error {
+func (g *gateState) record(ctx context.Context, item billing.UsageEvent) error {
 	g.ensureStarted()
 	p := billing.AdmitParams{CustomerID: item.CustomerID, Invoker: item.Invoker, InvokerType: item.InvokerType, Currency: item.Currency,
 		Usage: &billing.UsageEstimate{EventType: item.EventType}}
@@ -400,7 +399,7 @@ func (g *gateState) record(ctx context.Context, item billing.UsageItem) error {
 	return nil
 }
 
-func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing.UsageItem) (*custView, []take) {
+func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing.UsageEvent) (*custView, []take) {
 	g.vmu.RLock()
 	defer g.vmu.RUnlock()
 	set, v, pr := g.lookupLocked(attrs, p)
@@ -428,20 +427,18 @@ func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing
 	return v, takes
 }
 
-// usageQueue is a stream's unsettled usage, in order; next is the highest
-// number issued on it.
+// usageQueue is a stream's events not yet taken, in order.
 type usageQueue struct {
-	next  int64
 	items []*queued
 }
 
-// queued is one usage item, what it costs in its view, the view the sync
+// queued is one usage event, what it costs in its view, the view the sync
 // carrying it asks for, the sync count when it was captured, how many syncs
 // carried it, and whether its ticket was reported as a usage hold.
 type queued struct {
-	item billing.UsageItem
-	// size is the item's JSON length: a sync carries at most
-	// billing.MaxSyncUsageBytes of them.
+	item billing.UsageEvent
+	// size is the event's JSON length: a sync carries at most
+	// billing.MaxUsageEventBytes of them.
 	size  int
 	view  *custView
 	takes []take
@@ -467,17 +464,22 @@ func (g *gateState) queueLocked(stream billing.UsageStreamID) *usageQueue {
 	return q
 }
 
-// enqueue numbers an item on the stream and queues it for the next sync;
-// with an outbox it is stored first, in the writer's next batch. A ticket's
-// capture leaves the open tickets once its item is queued.
-func (g *gateState) enqueue(ctx context.Context, item billing.UsageItem, v *custView, takes []take, t *Ticket) error {
+// enqueue queues an event on the stream for the next sync; with an outbox
+// it is stored first, in the writer's next batch. A ticket's capture leaves
+// the open tickets once its event is queued.
+func (g *gateState) enqueue(ctx context.Context, item billing.UsageEvent, v *custView, takes []take, t *Ticket) error {
+	return g.enqueueSent(ctx, item, v, takes, t, 0)
+}
+
+// enqueueSent is enqueue for an event sends syncs already carried.
+func (g *gateState) enqueueSent(ctx context.Context, item billing.UsageEvent, v *custView, takes []take, t *Ticket, sends int) error {
 	g.ensureStarted()
 	g.mu.Lock()
 	if g.stopped {
 		g.mu.Unlock()
 		return errGateClosed
 	}
-	e := &queued{item: item, view: v, takes: takes, build: g.builds}
+	e := &queued{item: item, view: v, takes: takes, build: g.builds, sends: sends}
 	if t != nil && v != nil {
 		e.attrs, e.ask = attrsKey(t.params), viewParams(t.params)
 	}
@@ -486,8 +488,6 @@ func (g *gateState) enqueue(ctx context.Context, item billing.UsageItem, v *cust
 	e.held = t != nil && t.build < g.builds-1
 	if g.outbox == nil {
 		q := g.queueLocked(g.stream)
-		q.next++
-		e.item.N = q.next
 		q.items = append(q.items, e)
 		if t != nil {
 			delete(g.tickets, t)
@@ -523,9 +523,7 @@ func (g *gateState) enqueue(ctx context.Context, item billing.UsageItem, v *cust
 	return nil
 }
 
-// writer stores queued usage in the outbox in batches and numbers it on the
-// stream; a batch whose Put fails gives its numbers back, so the stream never
-// skips one.
+// writer stores queued events in the outbox in batches, on the stream.
 func (g *gateState) writer() {
 	for {
 		select {
@@ -549,21 +547,17 @@ func (g *gateState) writer() {
 			}
 			continue
 		}
-		q := g.queueLocked(g.stream)
 		items := make([]billing.OutboxItem, len(batch))
 		for i, w := range batch {
-			q.next++
-			w.q.item.N = q.next
-			items[i] = billing.OutboxItem{StreamID: g.stream, Usage: w.q.item}
+			items[i] = billing.OutboxItem{StreamID: g.stream, Event: w.q.item}
 		}
 		g.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		err := g.outbox.Put(ctx, items)
 		cancel()
 		g.mu.Lock()
-		if err != nil {
-			q.next -= int64(len(batch))
-		} else {
+		if err == nil {
+			q := g.queueLocked(g.stream)
 			for _, w := range batch {
 				q.items = append(q.items, w.q)
 			}
@@ -631,7 +625,8 @@ func (g *gateState) idle() bool {
 	return true
 }
 
-// recover queues the outbox's pending usage once, against its streams.
+// recover queues the outbox's pending events once, on their streams, each
+// marked sent: an earlier process may have sent it.
 func (g *gateState) recover() {
 	g.mu.Lock()
 	done := g.recovered
@@ -645,12 +640,7 @@ func (g *gateState) recover() {
 	if err != nil {
 		return
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].StreamID != items[j].StreamID {
-			return items[i].StreamID.String() < items[j].StreamID.String()
-		}
-		return items[i].Usage.N < items[j].Usage.N
-	})
+	sort.SliceStable(items, func(i, j int) bool { return items[i].StreamID.String() < items[j].StreamID.String() })
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, it := range items {
@@ -658,19 +648,16 @@ func (g *gateState) recover() {
 			continue
 		}
 		q := g.queueLocked(it.StreamID)
-		if n := len(q.items); n > 0 && q.items[n-1].item.N >= it.Usage.N {
-			continue
-		}
-		q.items = append(q.items, &queued{item: it.Usage})
-		q.next = it.Usage.N
+		q.items = append(q.items, &queued{item: it.Event, sends: 1})
 	}
 	g.recovered = true
 }
 
-// headLocked is a queue's first items, up to limit and, but for the first,
-// up to billing.MaxSyncUsageBytes. The queue changes only by settling its
-// head and adding at its tail, so a sync carries every item an earlier,
-// unsettled one did: the server finds an earlier attempt's copies by that.
+// headLocked is a queue's first events, up to limit and, but for the first,
+// up to billing.MaxUsageEventBytes. The queue changes only by taking its head
+// and adding at its tail, so a sync carries every event an earlier one whose
+// answer it did not get did: a sync carrying one sent before is marked a
+// resend, and the server finds the earlier copies by the events' ids.
 func headLocked(q *usageQueue, limit int) []*queued {
 	if q == nil {
 		return nil
@@ -681,7 +668,7 @@ func headLocked(q *usageQueue, limit int) []*queued {
 		if e.size == 0 {
 			e.size = itemSize(e.item)
 		}
-		if n > 0 && bytes+e.size > billing.MaxSyncUsageBytes {
+		if n > 0 && bytes+e.size > billing.MaxUsageEventBytes {
 			break
 		}
 		bytes += e.size
@@ -690,11 +677,11 @@ func headLocked(q *usageQueue, limit int) []*queued {
 	return q.items[:n]
 }
 
-// itemSize is an item's length as JSON.
-func itemSize(item billing.UsageItem) int {
+// itemSize is an event's length as JSON.
+func itemSize(item billing.UsageEvent) int {
 	raw, err := json.Marshal(item)
 	if err != nil {
-		return billing.MaxSyncUsageBytes
+		return billing.MaxUsageEventBytes
 	}
 	return len(raw)
 }
@@ -764,14 +751,14 @@ func (g *gateState) syncOnce() {
 	// which carries it, so every other sync at worst does. A full batch is
 	// carried anyway: behind a backlog, settling comes first. What a sync
 	// leaves is neither sent nor settled, never lost or counted twice.
-	head := headLocked(g.queues[g.stream], billing.MaxSyncUsageItems)
-	coldOnly := !closing && !g.deferred && len(head) < billing.MaxSyncUsageItems && g.coldLocked()
+	head := headLocked(g.queues[g.stream], billing.MaxUsageEvents)
+	coldOnly := !closing && !g.deferred && len(head) < billing.MaxUsageEvents && g.coldLocked()
 	g.deferred = coldOnly
 	if coldOnly {
 		head = nil
 	}
 	carried := map[*queued]bool{}
-	usage := make([]billing.UsageItem, len(head))
+	usage := make([]billing.UsageEvent, len(head))
 	for i, e := range head {
 		carried[e] = true
 		usage[i] = e.item
@@ -783,8 +770,8 @@ func (g *gateState) syncOnce() {
 		}
 	}
 	holds := g.holdsLocked(carried, build-1)
-	// An item sent before and not settled may be in the store: the server
-	// looks for its copy only when told.
+	// An event sent before and not acknowledged may be in the store: the
+	// server looks for its copy only when told.
 	resend := false
 	for _, e := range head {
 		resend = resend || e.sends > 0
@@ -802,12 +789,12 @@ func (g *gateState) syncOnce() {
 	g.active = false
 	g.mu.Unlock()
 
-	params := billing.SyncUsageParams{StreamID: g.stream, Usage: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
+	params := billing.SyncUsageParams{StreamID: g.stream, Events: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	res, err := g.c.syncUsage(ctx, params)
 	cancel()
-	acks := g.apply(params, keys, res, err, build, sent)
+	acks := g.apply(params, head, keys, res, err, build, sent)
 	g.write(acks)
 	g.mu.Lock()
 	// A view this sync asked for and the server deferred is asked again at
@@ -820,7 +807,7 @@ func (g *gateState) syncOnce() {
 			break
 		}
 	}
-	more := fresh && err == nil || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || len(usage) == billing.MaxSyncUsageItems || partial(usage, res, err))
+	more := fresh && err == nil || len(headLocked(g.queues[g.stream], 1)) > 0 && (coldOnly || len(usage) == billing.MaxUsageEvents)
 	g.mu.Unlock()
 	if more {
 		g.poke()
@@ -840,16 +827,10 @@ func (g *gateState) coldLocked() bool {
 	return false
 }
 
-// partial reports a sync that settled some of its usage and not the rest,
-// which the server left for the next sync.
-func partial(usage []billing.UsageItem, res *billing.SyncUsageResult, err error) bool {
-	return err == nil && len(usage) > 0 && res.Usage.ThroughN >= usage[0].N && res.Usage.ThroughN < usage[len(usage)-1].N
-}
-
-// apply takes in the answer of sync number build, or its failure: settled
-// usage leaves the views it was counted in at the moment the same views are
-// replaced, and the requests waiting for a view are answered.
-func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *billing.SyncUsageResult, err error, build int64, sent time.Time) []billing.UsageItemRef {
+// apply takes in the answer of sync number build, or its failure: the events
+// it carried (head) leave the views they were counted in at the moment the
+// same views are replaced, and the requests waiting for a view are answered.
+func (g *gateState) apply(params billing.SyncUsageParams, head []*queued, keys []string, res *billing.SyncUsageResult, err error, build int64, sent time.Time) []billing.UsageEventRef {
 	if err == nil && len(res.AllowanceSets) != len(params.Views) {
 		err = fmt.Errorf("%w: a sync answered %d allowance sets for %d views", billing.ErrUnreachable, len(res.AllowanceSets), len(params.Views))
 	}
@@ -875,7 +856,7 @@ func (g *gateState) apply(params billing.SyncUsageParams, keys []string, res *bi
 	g.failure, g.unreachable, g.failedAt, g.downSince = nil, false, time.Time{}, time.Time{}
 	g.gates, g.holding = res.Gates, len(params.Holds) > 0
 	g.streamClosed = g.streamClosed || params.Close
-	acks, settled := g.settleLocked(g.stream, res.Usage)
+	acks, settled := g.settleLocked(g.stream, head, res.Refused)
 	g.applied = build
 	g.writing++
 	g.mu.Unlock()
@@ -1079,44 +1060,44 @@ func (v *custView) busyLocked() bool {
 	return false
 }
 
-// settledItem is a settled item's view and costs.
+// settledItem is a taken event's view and costs.
 type settledItem struct {
 	takes []take
 }
 
-// settleLocked takes a stream's settled usage off its queue: the outbox refs
-// to acknowledge and each view's settled costs. A refused item posted
-// nothing; it leaves its view the same way.
-func (g *gateState) settleLocked(stream billing.UsageStreamID, r billing.UsageItemsResult) ([]billing.UsageItemRef, map[*custView][]settledItem) {
+// settleLocked takes a sync's events (head, the queue's head when it was
+// sent) off the stream's queue: the outbox refs to acknowledge and each
+// view's settled costs. A refused event posted nothing; it leaves its view
+// the same way.
+func (g *gateState) settleLocked(stream billing.UsageStreamID, head []*queued, refusals []billing.UsageEventRefusal) ([]billing.UsageEventRef, map[*custView][]settledItem) {
 	q := g.queues[stream]
-	if q == nil {
+	if q == nil || len(head) == 0 {
 		return nil, nil
 	}
-	refused := map[int64]billing.UsageItemRefusal{}
-	for _, f := range r.Refused {
-		if f.N <= r.ThroughN {
-			refused[f.N] = f
-		}
+	refused := map[int]billing.UsageEventRefusal{}
+	for _, f := range refusals {
+		refused[f.Index] = f
 	}
-	var acks []billing.UsageItemRef
+	taken := make(map[*queued]bool, len(head))
+	var acks []billing.UsageEventRef
 	settled := map[*custView][]settledItem{}
-	for len(q.items) > 0 && q.items[0].item.N <= r.ThroughN {
-		e := q.items[0]
-		q.items = q.items[1:]
-		acks = append(acks, billing.UsageItemRef{StreamID: stream, N: e.item.N})
-		if f, ok := refused[e.item.N]; ok {
+	for i, e := range head {
+		taken[e] = true
+		acks = append(acks, billing.UsageEventRef{StreamID: stream, Source: e.item.Source, ID: e.item.ID})
+		if f, ok := refused[i]; ok {
 			cause := error(fmt.Errorf("%w: status %d", billing.ErrUnreachable, f.Status))
 			if f.Error != nil {
 				cause = &billing.StatusError{Status: f.Status, ErrorDetails: *f.Error}
 			}
 			if len(g.refused) < maxRefusedErrors {
-				g.refused = append(g.refused, fmt.Errorf("openrails: gate: usage %d (%s %s) refused: %w", e.item.N, e.item.Source, e.item.SourceID, cause))
+				g.refused = append(g.refused, fmt.Errorf("openrails: gate: usage event %q (source %q) refused: %w", e.item.ID, e.item.Source, cause))
 			}
 		}
 		if e.view != nil {
 			settled[e.view] = append(settled[e.view], settledItem{takes: e.takes})
 		}
 	}
+	q.items = slices.DeleteFunc(q.items, func(e *queued) bool { return taken[e] })
 	if len(q.items) == 0 && stream != g.stream {
 		delete(g.queues, stream)
 	}
@@ -1127,7 +1108,7 @@ const maxRefusedErrors = 100
 
 // write acknowledges a settlement in the outbox, then wakes the flushes
 // waiting for it.
-func (g *gateState) write(acks []billing.UsageItemRef) {
+func (g *gateState) write(acks []billing.UsageEventRef) {
 	if g.outbox != nil && len(acks) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 		_ = g.outbox.Ack(ctx, acks)
@@ -1140,12 +1121,12 @@ func (g *gateState) write(acks []billing.UsageItemRef) {
 	g.mu.Unlock()
 }
 
-// resendEarlier sends the usage of earlier streams, read from the outbox at
-// start, in usage-only syncs that close them (their processes are gone),
-// each stream until its queue is empty or a sync settles nothing. Items an
-// earlier stream cannot settle (a forgotten stream, or past a gap its outbox
-// lost) are stored again on the current stream: their old refs are acked
-// first, so a crash loses them rather than bill them twice.
+// resendEarlier sends the events of earlier streams, read from the outbox
+// at start, in event-only syncs marked as resends that close them (their
+// processes are gone), each stream until its queue is empty or a sync takes
+// nothing. The events of a stream the server has forgotten are stored again
+// on the current stream, marked sent, then their old refs are acked: a crash
+// between resends them twice under their own ids, counted once.
 func (g *gateState) resendEarlier() {
 	g.mu.Lock()
 	var streams []billing.UsageStreamID
@@ -1168,12 +1149,12 @@ func (g *gateState) resendEarlier() {
 	}
 }
 
-// resendOnce is one usage-only sync of an earlier stream: whether it settled
+// resendOnce is one event-only sync of an earlier stream: whether it took
 // or moved anything, and false when OpenRails could not be reached.
 func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool) {
 	g.mu.Lock()
-	head := headLocked(g.queues[stream], billing.MaxSyncUsageItems)
-	usage := make([]billing.UsageItem, len(head))
+	head := headLocked(g.queues[stream], billing.MaxUsageEvents)
+	usage := make([]billing.UsageEvent, len(head))
 	for i, e := range head {
 		usage[i] = e.item
 	}
@@ -1183,57 +1164,41 @@ func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	// An earlier process may have sent it: always a resend.
-	res, err := g.c.syncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: usage, Close: true, Resend: true})
+	res, err := g.c.syncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Events: usage, Close: true, Resend: true})
 	cancel()
 	if err != nil && unreachable(err) {
 		return false, false
 	}
 	var moved []*queued
-	var acks []billing.UsageItemRef
+	var acks []billing.UsageEventRef
 	g.mu.Lock()
 	g.writing++
 	switch {
 	case err != nil:
 		if code, ok := billing.ErrorCodeFrom(err); ok && code == billing.CodeUsageStreamNotFound {
-			moved = g.takeLocked(stream, 0)
+			moved = g.takeLocked(stream)
 		}
 	default:
-		acks, _ = g.settleLocked(stream, res.Usage)
-		for _, f := range res.Usage.Refused {
-			if f.N > res.Usage.ThroughN && f.Error != nil && f.Error.Code == billing.CodeUsageOutOfOrder {
-				moved = g.takeLocked(stream, f.N)
-				break
-			}
-		}
+		acks, _ = g.settleLocked(stream, head, res.Refused)
 	}
 	g.mu.Unlock()
 	for _, e := range moved {
-		acks = append(acks, billing.UsageItemRef{StreamID: stream, N: e.item.N})
+		if g.enqueueSent(context.Background(), e.item, nil, nil, nil, 1) == nil {
+			acks = append(acks, billing.UsageEventRef{StreamID: stream, Source: e.item.Source, ID: e.item.ID})
+		}
 	}
 	g.write(acks)
-	for _, e := range moved {
-		e.item.N = 0
-		_ = g.enqueue(context.Background(), e.item, nil, nil, nil)
-	}
 	return len(acks) > 0, true
 }
 
-// takeLocked takes a stream's queued items from number n on.
-func (g *gateState) takeLocked(stream billing.UsageStreamID, n int64) []*queued {
+// takeLocked takes a stream's queued events.
+func (g *gateState) takeLocked(stream billing.UsageStreamID) []*queued {
 	q := g.queues[stream]
 	if q == nil {
 		return nil
 	}
-	i := slices.IndexFunc(q.items, func(e *queued) bool { return e.item.N >= n })
-	if i < 0 {
-		return nil
-	}
-	out := slices.Clone(q.items[i:])
-	q.items = q.items[:i]
-	if len(q.items) == 0 {
-		delete(g.queues, stream)
-	}
-	return out
+	delete(g.queues, stream)
+	return q.items
 }
 
 // flush waits until the usage queued before the call has settled, or a
@@ -1335,7 +1300,7 @@ func (g *gateState) unsent(cause error) error {
 			continue
 		}
 		n += len(q.items)
-		held = append(held, fmt.Sprintf("stream %s items %d to %d", stream, q.items[0].item.N, q.items[len(q.items)-1].item.N))
+		held = append(held, fmt.Sprintf("stream %s: %d events", stream, len(q.items)))
 	}
 	g.mu.Unlock()
 	if n == 0 {
@@ -1345,7 +1310,7 @@ func (g *gateState) unsent(cause error) error {
 		cause = ErrUnavailable
 	}
 	slices.Sort(held)
-	return fmt.Errorf("openrails: gate: closed with %d usage items unsent (%s): %w", n, strings.Join(held, "; "), cause)
+	return fmt.Errorf("openrails: gate: closed with %d usage events unsent (%s): %w", n, strings.Join(held, "; "), cause)
 }
 
 // closeStream waits for a sync that closes the stream; one built after it

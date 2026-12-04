@@ -23,13 +23,13 @@ import (
 // rollupTables are the rollups, in the job's order.
 var rollupTables = []string{"usage_periods", "usage_history", "limit_usage"}
 
-// seedUsage takes alpha's event whose source_id is source again as a new
-// event, sourceID, as if the store had taken it at at.
-func seedUsage(t *testing.T, w *world, source string, at time.Time, sourceID string) {
+// seedUsage takes alpha's event whose id is source again as a new event,
+// id, as if the store had taken it at at.
+func seedUsage(t *testing.T, w *world, source string, at time.Time, id string) {
 	t.Helper()
-	// The subquery selects it: a WHERE beside REPLACE reads the new source_id.
-	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (generateUUIDv4() AS event_id, toDateTime64('%s', 6, 'UTC') AS ingested_at, '%s' AS source_id) "+
-		"FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND source_id = '%s')", at.UTC().Format("2006-01-02 15:04:05.000000"), sourceID, source))
+	// The subquery selects it: a WHERE beside REPLACE reads the new id.
+	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (generateUUIDv4() AS event_id, toDateTime64('%s', 6, 'UTC') AS ingested_at, '%s' AS id) "+
+		"FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND id = '%s')", at.UTC().Format("2006-01-02 15:04:05.000000"), id, source))
 }
 
 // usageSums are usage's requests, meter quantity and limit units (failed
@@ -116,7 +116,7 @@ func TestUsageRollup(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		computeQuota(t, w.alpha)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "template", 1))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "template", 1))
 		// The window whose recheck falls due 20 to 80 seconds from now, the
 		// store's first.
 		now := storeNow(t, w)
@@ -152,7 +152,7 @@ func TestUsageRollup(t *testing.T) {
 		computeQuota(t, w.alpha)
 		alice, _ := fundedCustomer(t, w)
 		bob, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(alice, "alice", 1), usageInput(bob, "bob", 2))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(alice, "alice", 1), usageInput(bob, "bob", 2))
 		// Raw events across two hours of windows, the store's first.
 		now := storeNow(t, w)
 		for k := range 24 {

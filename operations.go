@@ -352,6 +352,24 @@ func (g Charges) List(ctx context.Context, params billing.RunningChargeListParam
 	return paged(ctx, g.c, "GET /v1/app/running-charges", &params, &params.Cursor, (*service.Service).ListRunningCharges)
 }
 
+// Usage is the merchant's usage events, sent in batches. A Gate sends its
+// own, with its decisions; this is for usage no gate admits.
+type Usage struct{ c *Client }
+
+// Usage is the handle's usage event operations.
+func (c *Client) Usage() Usage { return Usage{c} }
+
+// Create sends a batch of usage events (billing.UsageEvent), all of them or
+// none, answering the refused ones by index. An event is its source and id:
+// one sent again counts once and is answered as its first copy was, so a
+// retry of a batch whose answer was lost is safe; an event with no id is
+// given one, and its retry counts again.
+func (g Usage) Create(ctx context.Context, params billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error) {
+	return call(ctx, g.c, "POST /v1/app/usage/events", nil, "", params, func(ctx context.Context, s *service.Service) (*billing.CreateUsageEventsResult, error) {
+		return s.CreateUsageEvents(ctx, params, func(billing.CustomerID) bool { return true })
+	})
+}
+
 // Merchant is the merchant's own configuration and operator controls.
 type Merchant struct{ c *Client }
 

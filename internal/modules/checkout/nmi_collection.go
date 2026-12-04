@@ -27,7 +27,7 @@ func NewNMICollectionAdapter(client *nmi.NMIClient) *NMICollectionAdapter {
 func (a *NMICollectionAdapter) Prepare(_ context.Context, method gen.BillingPaymentMethod, req ChargeRequest) (PreparedCharge, error) {
 	// No default: a guessed currency would mint a real charge in a currency
 	// nobody established.
-	currency := normalizeCurrency(req.Currency)
+	currency := moneyutil.NormalizeCurrency(req.Currency)
 	if err := moneyutil.RequireFiatCurrency(currency); err != nil {
 		return nil, fmt.Errorf("nmi collection: refusing to charge without an established currency: %w", err)
 	}

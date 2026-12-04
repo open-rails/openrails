@@ -86,33 +86,31 @@ ORDER BY customer_id, limit_key, window_starts_at`},
 
 // archivedEvent is a usage_events row as the archive carries it.
 type archivedEvent struct {
-	EventID        uuid.UUID        `json:"event_id"`
-	CustomerID     uuid.UUID        `json:"customer_id"`
-	Currency       string           `json:"currency"`
-	EventType      string           `json:"event_type"`
-	Invoker        string           `json:"invoker"`
-	InvokerType    string           `json:"invoker_type"`
-	Outcome        string           `json:"outcome"`
-	Refusal        string           `json:"refusal,omitempty"`
-	Source         string           `json:"source"`
-	SourceID       string           `json:"source_id"`
-	StreamID       uuid.UUID        `json:"stream_id"`
-	N              uint64           `json:"n"`
-	OccurredAt     time.Time        `json:"occurred_at"`
-	AdmittedAt     time.Time        `json:"admitted_at"`
-	IngestedAt     time.Time        `json:"ingested_at"`
-	PeriodStartsAt time.Time        `json:"period_starts_at"`
-	Dimensions     map[string]int64 `json:"dimensions"`
-	Metadata       string           `json:"metadata"`
-	Stated         *int64           `json:"stated"`
-	Charged        int64            `json:"charged"`
-	Forgiven       int64            `json:"forgiven"`
-	Charges        []UsageCharge    `json:"charges"`
-	Limits         []UsageLimit     `json:"limits,omitempty"`
+	EventID        uuid.UUID     `json:"event_id"`
+	CustomerID     uuid.UUID     `json:"customer_id"`
+	Currency       string        `json:"currency"`
+	EventType      string        `json:"event_type"`
+	Invoker        string        `json:"invoker"`
+	InvokerType    string        `json:"invoker_type"`
+	Outcome        string        `json:"outcome"`
+	Refusal        string        `json:"refusal,omitempty"`
+	Source         string        `json:"source"`
+	ID             string        `json:"id"`
+	StreamID       uuid.UUID     `json:"stream_id"`
+	OccurredAt     time.Time     `json:"occurred_at"`
+	AdmittedAt     time.Time     `json:"admitted_at"`
+	IngestedAt     time.Time     `json:"ingested_at"`
+	PeriodStartsAt time.Time     `json:"period_starts_at"`
+	Properties     string        `json:"properties"`
+	Stated         *int64        `json:"stated"`
+	Charged        int64         `json:"charged"`
+	Forgiven       int64         `json:"forgiven"`
+	Charges        []UsageCharge `json:"charges"`
+	Limits         []UsageLimit  `json:"limits,omitempty"`
 }
 
-const eventColumns = "event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, source_id, stream_id, n, occurred_at, admitted_at, " +
-	"ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, " +
+const eventColumns = "event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, id, stream_id, occurred_at, admitted_at, " +
+	"ingested_at, period_starts_at, properties, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, " +
 	"`limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`"
 
 // ExportUsage streams the context's merchant's usage to emit, table by
@@ -122,8 +120,8 @@ func (s *Store) ExportUsage(ctx context.Context, emit func(table string, values 
 	if err != nil {
 		return err
 	}
-	rows, err := s.conn.Query(ctx, s.resolve(`SELECT event_id, customer_id, currency, event_type, invoker, invoker_type, toString(outcome), toString(refusal), source, source_id,
-       stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven,
+	rows, err := s.conn.Query(ctx, s.resolve(`SELECT event_id, customer_id, currency, event_type, invoker, invoker_type, toString(outcome), toString(refusal), source, id,
+       stream_id, occurred_at, admitted_at, ingested_at, period_starts_at, properties, stated, charged, forgiven,
        charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
        limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
 FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer_id, occurred_at, event_id`))
@@ -139,8 +137,8 @@ FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer
 		var limitStarts []time.Time
 		var limitEnds []*time.Time
 		var limitUnits []int64
-		if err := rows.Scan(&e.EventID, &e.CustomerID, &e.Currency, &e.EventType, &e.Invoker, &e.InvokerType, &e.Outcome, &e.Refusal, &e.Source, &e.SourceID,
-			&e.StreamID, &e.N, &e.OccurredAt, &e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Dimensions, &e.Metadata, &e.Stated,
+		if err := rows.Scan(&e.EventID, &e.CustomerID, &e.Currency, &e.EventType, &e.Invoker, &e.InvokerType, &e.Outcome, &e.Refusal, &e.Source, &e.ID,
+			&e.StreamID, &e.OccurredAt, &e.AdmittedAt, &e.IngestedAt, &e.PeriodStartsAt, &e.Properties, &e.Stated,
 			&e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &limitKeys, &limitStarts, &limitEnds, &limitUnits); err != nil {
 			rows.Close()
 			return fail("export usage", err)
@@ -284,16 +282,12 @@ func (s *Store) ImportUsage(ctx context.Context, table string, rows [][]*string)
 				return fmt.Errorf("eventstore: invalid archived usage event")
 			}
 			c, l := chargeColumns(e.Charges), limitColumns(e.Limits)
-			dimensions := e.Dimensions
-			if dimensions == nil {
-				dimensions = map[string]int64{}
-			}
 			taken := e.IngestedAt.UTC()
 			if taken.After(latest) {
 				taken = latest
 			}
-			if err := batch.Append(merchant, e.EventID, e.CustomerID, e.Currency, e.EventType, e.Invoker, e.InvokerType, e.Outcome, e.Refusal, e.Source, e.SourceID,
-				e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(), taken, e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated,
+			if err := batch.Append(merchant, e.EventID, e.CustomerID, e.Currency, e.EventType, e.Invoker, e.InvokerType, e.Outcome, e.Refusal, e.Source, e.ID,
+				e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(), taken, e.PeriodStartsAt.UTC(), e.Properties, e.Stated,
 				e.Charged, e.Forgiven, c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 				return fail("restore usage", err)
 			}

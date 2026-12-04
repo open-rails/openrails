@@ -1,22 +1,26 @@
--- Usage, the first event family. usage_events is the record: a sync inserts
--- each item into it, and into nothing else. The rollups are derived from it
+-- Usage, the first event family. usage_events is the record: intake inserts
+-- each event into it, and into nothing else. The rollups are derived from it
 -- by the rollup job (rollup.go), one ingest window at a time. Every key leads
 -- with merchant_id. Times are UTC microseconds.
 
--- Raw usage: what was reported, its identity (event_id: the merchant, usage
--- stream and number), its meter cells, each under the price version in force,
--- in its pricing period (quantities, never prices), and the limit windows
--- that count it. A refused item is kept with its error code and counts
--- nowhere. ingested_at is when the store took this copy, stamped by
--- ClickHouse as it writes it: the rollup job's clock. A copy taken again
--- (a sync retried after its insert landed) collapses on the event's identity
--- (the sort key, whatever else an attempt stamped, such as the occurred_at
--- intake dates an item with none), and the earliest copy wins (version), so
--- an event stays in the window that first took it. Kept the deployment's Config.ClickHouse.EventsKeptDays after
--- ingestion (Open sets the TTL; 7 days here), whole days at a time: usage
--- dated back to the late window still reaches the rollups. by_ingest indexes
--- the rows by ingested_at for the rollup job and the reads of the tail it has
--- not rolled up yet. What varies per event compresses with ZSTD.
+-- Raw usage: what was reported, its identity (event_id: a name-based UUID
+-- of the merchant, source and id), its meter cells, each under the price
+-- version in force, in its pricing period (quantities, never prices), and
+-- the limit windows that count it. stream_id is the gate's stream that sent
+-- it, zero for an event sent to the endpoint. A refused event is kept with
+-- its error code and counts nowhere. properties are the event's own, as
+-- compact JSON. ingested_at is when the store took this copy, stamped by
+-- ClickHouse as it writes it: the rollup job's clock. A copy taken again (a
+-- retry, through any path, after an earlier copy landed) collapses on the
+-- event's identity (the sort key, whatever else an attempt stamped, such as
+-- the timestamp intake dates an event with none), and the earliest copy wins
+-- (version), so an event stays in the window that first took it. Kept the
+-- deployment's Config.ClickHouse.EventsKeptDays after ingestion (Open sets
+-- the TTL; 7 days here), whole days at a time: usage dated back to the late
+-- window still reaches the rollups. by_ingest indexes the rows by
+-- ingested_at for the rollup job and the reads of the tail it has not rolled
+-- up yet; by_event by event id, for intake's lookup of an earlier copy under
+-- whichever customer. What varies per event compresses with ZSTD.
 CREATE TABLE IF NOT EXISTS {database}.usage_events (
     merchant_id UUID,
     event_id UUID,
@@ -28,15 +32,13 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     outcome Enum8('succeeded' = 1, 'failed' = 2, 'refused' = 3),
     refusal LowCardinality(String),
     source LowCardinality(String),
-    source_id String CODEC(ZSTD(1)),
+    id String CODEC(ZSTD(1)),
     stream_id UUID CODEC(ZSTD(1)),
-    n UInt64 CODEC(ZSTD(1)),
     occurred_at DateTime64(6, 'UTC') CODEC(ZSTD(1)),
     admitted_at DateTime64(6, 'UTC') CODEC(ZSTD(1)),
     ingested_at DateTime64(6, 'UTC') DEFAULT now64(6) CODEC(ZSTD(1)),
     period_starts_at DateTime64(6, 'UTC'),
-    dimensions Map(LowCardinality(String), Int64),
-    metadata String CODEC(ZSTD(3)),
+    properties String CODEC(ZSTD(3)),
     stated Nullable(Int64),
     charged Int64,
     forgiven Int64,
@@ -50,7 +52,8 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     `limits.window_ends_at` Array(Nullable(DateTime64(6, 'UTC'))),
     `limits.units` Array(Int64),
     version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at)),
-    PROJECTION by_ingest (SELECT _part_offset ORDER BY ingested_at)
+    PROJECTION by_ingest (SELECT _part_offset ORDER BY ingested_at),
+    PROJECTION by_event (SELECT _part_offset ORDER BY merchant_id, event_id)
 ) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, customer_id, event_id)

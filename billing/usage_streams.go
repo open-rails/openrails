@@ -8,8 +8,8 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// UsageStreamID names one reporter's usage stream. The client picks the
-// UUID: a gate when it starts, a batch job once for its whole stream.
+// UsageStreamID names one gate's usage stream, its session with OpenRails:
+// the gate picks the UUID when it starts.
 type UsageStreamID uuid.UUID
 
 const usageStreamIDPrefix = "ust_"
@@ -30,40 +30,35 @@ func (id *UsageStreamID) UnmarshalText(text []byte) error {
 	return err
 }
 
-// Bounds of one SyncUsage call: at most MaxSyncUsageItems items, whose JSON
-// takes at most MaxSyncUsageBytes, and a request body of at most
-// MaxSyncBodyBytes with its holds and views.
+// Bounds of one SyncUsage call beyond its events (MaxUsageEvents,
+// MaxUsageEventBytes): a request body of at most MaxSyncBodyBytes with its
+// holds and views.
 const (
-	MaxSyncUsageItems = 10_000
-	MaxSyncUsageBytes = 4 << 20
-	MaxSyncBodyBytes  = 8 << 20
-	MaxSyncViews      = 1000
-	MaxSyncHolds      = 10_000
+	MaxSyncBodyBytes = 8 << 20
+	MaxSyncViews     = 1000
+	MaxSyncHolds     = 10_000
 )
 
-// MaxUsageMetadataBytes bounds a usage item's metadata, as compact JSON: a
-// longer one is refused (invalid_param, metadata).
-const MaxUsageMetadataBytes = 1024
-
-// SyncUsageParams is one sync of a usage stream: the usage it settles, its
-// gate's usage holds beyond it, and the views it asks for. The first sync
-// under a new StreamID creates the stream (its id must be a UUIDv7 no older
-// than the replay horizon); every later one renews it, until one with Close:
-// that sync settles its usage, clears its usage holds and ends it. Usage
-// against a closed stream still settles. A process resending an earlier
-// stream's usage sends Close.
+// SyncUsageParams is one sync of a gate's usage stream, its session: the
+// events it stores, its usage holds, and the views it asks for. The first
+// sync under a new StreamID creates the stream (its id must be a UUIDv7 no
+// older than the replay horizon); every later one renews it, until one with
+// Close: that sync stores its events, clears its usage holds and ends it.
+// Events sent on a closed stream are still stored. A process resending an
+// earlier stream's events sends Close.
 type SyncUsageParams struct {
 	StreamID UsageStreamID `json:"stream_id"`
-	Usage    []UsageItem   `json:"usage"`
+	Events   []UsageEvent  `json:"events"`
 	// Holds replace the stream's last holds; null or empty clears them.
 	Holds []UsageHold  `json:"holds"`
 	Views []ViewParams `json:"views"`
 	Close bool         `json:"close,omitempty"`
-	// Resend says an earlier attempt of some of the usage may have reached
+	// Resend says an earlier attempt of some of the events may have reached
 	// the event store: it was sent, and its outcome is unknown. Such a sync
-	// finds those copies and settles each item as its first copy says; a
-	// first send stores without looking. A resend not marked so is settled
-	// anew: what it decides may differ from the copy the store counts.
+	// finds those copies by the events' ids and answers each as its first
+	// copy says; a first send stores without looking. An event the stream
+	// could first have sent longer ago than the store keeps raw events (less
+	// a day) is refused usage_expired.
 	Resend bool `json:"resend,omitempty"`
 }
 
@@ -83,50 +78,6 @@ type UsageHold struct {
 	Amount    int64  `json:"amount,string"`
 }
 
-// UsageItem is one usage item of a stream, numbered once per stream and sent
-// in order. N decides duplicates: an item at or below the stream's settled
-// number settled before and answers nothing again (a changed payload under
-// it is not detected: the first copy counts), and a gap is refused
-// usage_out_of_order. SourceID is the merchant's call id; Amount the
-// stated amount a dynamic card charges. Roles and Resource describe the
-// invoker and request.
-// AdmittedAt places the usage in the allowance windows current when its request
-// was admitted; null, in those current when it settles. An item names its
-// customer by CustomerID or by CustomerKey, the merchant's own key for it
-// (UpdateCustomerParams.Key), exactly one (invalid_param); a key no customer
-// of the merchant holds refuses the item customer_not_found.
-type UsageItem struct {
-	N           int64            `json:"n"`
-	CustomerID  CustomerID       `json:"customer_id"`
-	CustomerKey string           `json:"customer_key,omitempty"`
-	Invoker     string           `json:"invoker"`
-	InvokerType InvokerType      `json:"invoker_type"`
-	Roles       []uuid.UUID      `json:"roles"`
-	Resource    *string          `json:"resource"`
-	Currency    catalog.Currency `json:"currency"`
-	Source      string           `json:"source"`
-	SourceID    string           `json:"source_id"`
-	Outcome     UsageOutcome     `json:"outcome"`
-	EventType   string           `json:"event_type"`
-	Dimensions  map[string]int64 `json:"dimensions"`
-	Metadata    map[string]any   `json:"metadata"`
-	Amount      *int64           `json:"amount,string"`
-	OccurredAt  time.Time        `json:"occurred_at"`
-	AdmittedAt  *time.Time       `json:"admitted_at"`
-}
-
-// UsageItemRef names one usage item of a stream.
-type UsageItemRef struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	N        int64         `json:"n"`
-}
-
-// OutboxItem is one usage item of a stream, as a gate's outbox stores it.
-type OutboxItem struct {
-	StreamID UsageStreamID `json:"stream_id"`
-	Usage    UsageItem     `json:"usage"`
-}
-
 // ViewParams names a customer and the invoker attributes of its requests, as
 // AdmitParams names them, whose view a sync answers. EventType is null for
 // requests that state an amount.
@@ -140,17 +91,18 @@ type ViewParams struct {
 	EventType   *string          `json:"event_type"`
 }
 
-// SyncUsageResult answers a sync: the stream, what its usage settled, a view
-// of each customer and currency it named (read after its usage settled), the
+// SyncUsageResult answers a sync: the stream, the events it refused (every
+// other event it carried is stored), a view of each customer and currency it
+// named (read after its events were stored), the
 // allowance set of each ViewParams in order (null when the sync ran out of time
 // for it: ask again, or when RefusedViews names it), the pricing of each
 // customer, currency and event type named, and how many of the merchant's
 // streams are live.
 type SyncUsageResult struct {
-	Stream        UsageStream      `json:"stream"`
-	Usage         UsageItemsResult `json:"usage"`
-	Views         []View           `json:"views"`
-	AllowanceSets []*AllowanceSet  `json:"allowance_sets"`
+	Stream        UsageStream         `json:"stream"`
+	Refused       []UsageEventRefusal `json:"refused"`
+	Views         []View              `json:"views"`
+	AllowanceSets []*AllowanceSet     `json:"allowance_sets"`
 	// RefusedViews are the ViewParams refused alone, as Admit would refuse
 	// their requests; the rest of the sync stands.
 	RefusedViews []ViewRefusal `json:"refused_views"`
@@ -172,22 +124,6 @@ type ViewRefusal struct {
 type UsageStream struct {
 	ID        UsageStreamID `json:"id"`
 	ExpiresAt time.Time     `json:"expires_at"`
-}
-
-// UsageItemsResult is the stream's highest settled item and the items the
-// sync refused, which posted nothing. A sync settles a prefix of its items:
-// one past ThroughN that it did not refuse is unsettled, to send again.
-type UsageItemsResult struct {
-	ThroughN int64              `json:"through_n"`
-	Refused  []UsageItemRefusal `json:"refused"`
-}
-
-// UsageItemRefusal is one refused usage item: Status is what it alone
-// answers, with Error.
-type UsageItemRefusal struct {
-	N      int64         `json:"n"`
-	Status int           `json:"status"`
-	Error  *ErrorDetails `json:"error"`
 }
 
 // View is where one customer stands on every allowance its requests in

@@ -20,9 +20,12 @@ import (
 // first read of NMI or CCBill that dates the subscription's paid-through
 // settles it (subscriptions.SettleBookAccess).
 
-// paidEvidence is what a read states of a subscription's paid-through: its
+// PaidEvidence is what a read states of a subscription's paid-through: its
 // latest charge, and the end its provider states outright.
-type paidEvidence struct{ charged, stated *time.Time }
+type PaidEvidence struct {
+	Charged *time.Time
+	Stated  *time.Time
+}
 
 // latestCharge is the latest successful charge among txns, nil for none. A
 // reversed one counts: its reversal's access is its own flow's.
@@ -42,22 +45,22 @@ func latestCharge(txns []RemoteTransaction) *time.Time {
 // could not settle.
 func settleReadBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, subs []*models.Subscription, reads map[uuid.UUID]*PSPRead, settled map[uuid.UUID]bool, now time.Time) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
-	evidence := map[uuid.UUID]paidEvidence{}
+	evidence := map[uuid.UUID]PaidEvidence{}
 	for _, sub := range subs {
 		r := reads[sub.ID]
 		if !settled[sub.ID] || r == nil || r.Unheld || r.Snapshot == nil {
 			continue
 		}
 		ids = append(ids, sub.ID)
-		evidence[sub.ID] = paidEvidence{charged: latestCharge(r.Snapshot.Transactions)}
+		evidence[sub.ID] = PaidEvidence{Charged: latestCharge(r.Snapshot.Transactions)}
 	}
-	return settleBookAccess(ctx, d, merchantID, psp, ids, evidence, now)
+	return SettleBookAccess(ctx, d, merchantID, psp, ids, evidence, now)
 }
 
-// settleBookAccess settles the access books supplied ids against what their
+// SettleBookAccess settles the access books supplied ids against what their
 // reads dated, each subscription in its own transaction, and answers those it
 // could not settle.
-func settleBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, ids []uuid.UUID, evidence map[uuid.UUID]paidEvidence, now time.Time) ([]uuid.UUID, error) {
+func SettleBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, ids []uuid.UUID, evidence map[uuid.UUID]PaidEvidence, now time.Time) ([]uuid.UUID, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -79,7 +82,7 @@ func settleBookAccess(ctx context.Context, d *db.DB, merchantID, psp uuid.UUID, 
 			if err != nil {
 				return err
 			}
-			_, _, err = subscriptions.SettleBookAccess(ctx, txdb, sub, ev.charged, ev.stated, now)
+			_, _, err = subscriptions.SettleBookAccess(ctx, txdb, sub, ev.Charged, ev.Stated, now)
 			return err
 		})
 		if err != nil {

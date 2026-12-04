@@ -170,7 +170,7 @@ func TestDelinquency(t *testing.T) {
 		// once (OR-J26-S56). Its creation tells the grace no pass told.
 		a.clock.Advance(30 * time.Minute)
 		late := usageInput(customer, "reaches-the-floor", 3)
-		late.OccurredAt = start.Add(time.Hour)
+		late.Timestamp = start.Add(time.Hour)
 		oneUsage(t, a.alpha, late)
 		runUsageDue(t, fleet)
 		invoices := usageInvoicesOf(t, a, customer)

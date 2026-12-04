@@ -289,7 +289,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			customer := billing.CustomerID(invoice.CustomerID)
 			roundingKey := "invoice-observed-rounding:" + key
 			description := "Rounding credit from recovered invoice " + billing.InvoiceID(invoiceID).String()
-			if _, err = ledger.NewService(s.db, s.clock).DepositTx(ctx, s.db.NewWithPgxTx(tx), ledger.DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,
+			if _, err = ledger.NewService(s.db, s.CanCollectUsage, s.clock).DepositTx(ctx, s.db.NewWithPgxTx(tx), ledger.DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,
 				Source: "invoice_rounding_purchase", SourceID: &roundingKey, Description: &description, Funding: ledger.Purchase}); err != nil {
 				return err
 			}

@@ -46,8 +46,9 @@ const (
 	// consume's retry with its Idempotency-Key replays it, and its reversal
 	// finds it, that long.
 	AllowanceLog = 90 * Day
-	// UsageStreams keeps a usage stream 61 days past its last sync, so its late
-	// reports and replays still resolve.
+	// UsageStreams keeps a usage stream 61 days past its last sync, past the
+	// ingest window: an event a forgotten stream's gate moves to its current
+	// stream is older than the window, and refused.
 	UsageStreams = 61 * Day
 	// UsageReadWindow is how long after its start a pricing period's usage
 	// is read: past its longest length, the ingest window and a margin for

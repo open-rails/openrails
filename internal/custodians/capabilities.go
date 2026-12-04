@@ -5,9 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
 )
@@ -37,6 +42,19 @@ var (
 	// ErrAccountUpdaterUnauthorized is a holder refusing the merchant's
 	// credentials for account-updater requests.
 	ErrAccountUpdaterUnauthorized = errors.New("custodians: account updater credentials refused")
+	// ErrTokenNotFound reports that a stored card token does not exist in the vault.
+	ErrTokenNotFound = errors.New("custodians: token not found")
+	// ErrTokenIntentNotFound reports that a single-use token intent does not exist or expired.
+	ErrTokenIntentNotFound = errors.New("custodians: token intent not found")
+	// ErrTokenOwnershipMismatch reports that a vault token or intent belongs to
+	// another tenant, container, or collection application.
+	ErrTokenOwnershipMismatch = errors.New("custodians: token ownership mismatch")
+	// ErrProxyContractUnavailable reports that a custodian's proxy or capture
+	// contract check failed.
+	ErrProxyContractUnavailable = errors.New("custodians: proxy contract unavailable")
+	// ErrCaptureSessionInvalid reports that a capture session or token reference
+	// does not match the custodian's session state.
+	ErrCaptureSessionInvalid = errors.New("custodians: capture session invalid")
 )
 
 // CSPSources declares the Content-Security-Policy origins a custodian's
@@ -69,6 +87,9 @@ type Credentials struct {
 	// Container is the vault container boundary for hosted vaults that isolate
 	// merchants inside one shared tenant (for example, platform custody).
 	Container string
+	// CollectionApplicationID identifies the merchant-specific browser
+	// collection application for hosted vaults whose intents share a tenant.
+	CollectionApplicationID string
 	// Transport optionally substitutes the outbound HTTP wire for test
 	// environments. Live credentials must refuse a custom transport.
 	Transport http.RoundTripper
@@ -90,6 +111,17 @@ func (c Credentials) Secret(name string) string {
 		}
 	}
 	return ""
+}
+
+// CanonicalDeploymentURL validates and normalizes an operator-configured
+// custodian deployment base URL.
+func CanonicalDeploymentURL(raw string) (string, error) {
+	canonical := strings.TrimRight(raw, "/")
+	u, err := url.Parse(canonical)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") || strings.TrimSpace(raw) != raw {
+		return "", fmt.Errorf("%w: custodian deployment binding is invalid", ErrInvalidBinding)
+	}
+	return canonical, nil
 }
 
 // FrozenBinding is an opaque, immutable custody policy binding frozen into
@@ -224,4 +256,166 @@ type NetworkTokenResult struct {
 // this custodian.
 type NetworkTokenProvider interface {
 	ProvisionNetworkToken(ctx context.Context, creds Credentials, methodRef, idempotencyKey string) (NetworkTokenResult, error)
+}
+
+// GatewayTarget identifies the destination payment gateway a custodian proxy
+// forwards a detokenized card to. Gateway carries the rail-specific gateway
+// client (for example, *nmi.NMIClient) whose posture and rate-pacing guard the
+// forward.
+type GatewayTarget struct {
+	Rail        models.Rail
+	Destination string
+	Secret      string
+	Gateway     any
+}
+
+// ProxyChargeSource selects the card credential presented through a proxy.
+type ProxyChargeSource struct {
+	CustomerRef    string
+	MethodRef      string
+	TokenIntentID  string
+	ChargeVia      string
+	NetworkTokenID string
+}
+
+// ProxyChargeMandate carries a stored-credential mandate's lineage references
+// for a proxied charge without depending on internal/modules/payments/charge.
+type ProxyChargeMandate struct {
+	ID                   uuid.UUID
+	Kind                 string
+	InitialTransactionID string
+	NetworkTransactionID string
+	TransactionLinkID    string
+}
+
+// ProxyChargeRequest describes one proxied charge against a custodian-held card.
+type ProxyChargeRequest struct {
+	PaymentMethodID  uuid.UUID
+	Rail             string
+	CustomerRef      string
+	MethodRef        string
+	AmountMinor      int64
+	Currency         string
+	Description      string
+	OrderRef         string
+	Initiator        string
+	Agreement        string
+	Mandate          *ProxyChargeMandate
+	CustodianBinding FrozenBinding
+}
+
+// ProxyChargeResult is the normalized outcome of a proxied charge.
+type ProxyChargeResult struct {
+	TransactionID  string
+	TokenType      string
+	CapturedRef    string
+	Declined       bool
+	FailureCode    *string
+	FailureMessage *string
+	// Refusal carries the rail-specific parsed hard-decline error when the
+	// gateway refused the charge (for example, *nmi.CustomerVaultError).
+	Refusal error
+}
+
+// ProxyChargerOptions configures a proxy charger armed by ProxyChargerProvider.
+type ProxyChargerOptions struct {
+	Credentials     Credentials
+	Target          GatewayTarget
+	Source          ProxyChargeSource
+	AcceptedBinding FrozenBinding
+	// VerifyStored checks that the stored card exists in the vault and belongs
+	// to this merchant/custodian before returning the charger.
+	VerifyStored bool
+	// CheckContract runs the custodian's pre-fence proxy contract check before
+	// returning the charger.
+	CheckContract bool
+}
+
+// ProxyCharger executes charges and recurring verifications through a neutral
+// custodian's detokenizing proxy.
+type ProxyCharger interface {
+	Binding() FrozenBinding
+	WithSource(src ProxyChargeSource) ProxyCharger
+	CheckContract(ctx context.Context) error
+	Charge(ctx context.Context, req ProxyChargeRequest) (ProxyChargeResult, error)
+	ChargeInitialRecurring(ctx context.Context, req ProxyChargeRequest) (ProxyChargeResult, error)
+	ChargeRecurringMIT(ctx context.Context, req ProxyChargeRequest) (ProxyChargeResult, error)
+	Sale(ctx context.Context, req ProxyChargeRequest) (ProxyChargeResult, error)
+	VerifyRecurring(ctx context.Context, orderRef string) (string, error)
+}
+
+// ProxyChargerProvider arms a ProxyCharger for a card held by this custodian.
+type ProxyChargerProvider interface {
+	NewProxyCharger(ctx context.Context, opts ProxyChargerOptions) (ProxyCharger, error)
+}
+
+// InspectedTokenIntent is the vendor-verified metadata of a collected token intent.
+type InspectedTokenIntent struct {
+	ID          string
+	Fingerprint string
+	Card        *models.Card
+}
+
+// StoredToken is the vendor-verified metadata of a persistent vault card token.
+type StoredToken struct {
+	ID          string
+	Fingerprint string
+	Card        *models.Card
+	Metadata    map[string]string
+}
+
+// ConvertTokenIntentRequest configures converting a single-use token intent
+// into a durable vault card token.
+type ConvertTokenIntentRequest struct {
+	TokenIntentID  string
+	ID             string
+	IdempotencyKey string
+	Metadata       map[string]string
+}
+
+// TokenCaptureAdapter implements token-intent card capture (CaptureTokenIntent)
+// for vaults like Basis Theory and the hosted platform vault.
+type TokenCaptureAdapter interface {
+	InspectTokenIntent(ctx context.Context, creds Credentials, tokenIntentID string) (InspectedTokenIntent, error)
+	InspectStoredToken(ctx context.Context, creds Credentials, tokenID string) (StoredToken, error)
+	VerifyCard(ctx context.Context, creds Credentials, target GatewayTarget, tokenIntentID, orderRef string) (string, error)
+	ConvertTokenIntent(ctx context.Context, creds Credentials, req ConvertTokenIntentRequest) (StoredToken, error)
+}
+
+// CaptureSessionStart is the vendor session opened by BeginCaptureSession.
+type CaptureSessionStart struct {
+	VendorCustomerID string
+	VendorSessionID  string
+	SDKAuthorization string
+	ExpiresAt        time.Time
+}
+
+// ConfirmedCaptureMethod is the verified stored card returned by ConfirmCaptureSession.
+type ConfirmedCaptureMethod struct {
+	VendorMethodID string
+	Card           models.Card
+}
+
+// CaptureRenderInput carries the verified capture state needed to render a
+// browser NextAction payload for an open session capture.
+type CaptureRenderInput struct {
+	Kind             string
+	CustodianID      string
+	SessionID        string
+	CustomerID       string
+	APIBaseURL       string
+	SDKURL           string
+	PublicAPIKey     string
+	SDKAuthorization string
+	ExpiresAt        time.Time
+}
+
+// SessionCaptureAdapter implements stateful session-based card capture
+// (CaptureSession) for vaults like HyperSwitch.
+type SessionCaptureAdapter interface {
+	DeploymentConfig(environment string) (apiBaseURL, sdkURL string, ok bool)
+	CheckCaptureContract(ctx context.Context, creds Credentials) error
+	BeginCaptureSession(ctx context.Context, creds Credentials, customerRef, name, email string) (CaptureSessionStart, error)
+	ConfirmCaptureSession(ctx context.Context, creds Credentials, sessionID, customerID, token string, now time.Time) (ConfirmedCaptureMethod, error)
+	RenderCaptureState(in CaptureRenderInput) map[string]string
 }

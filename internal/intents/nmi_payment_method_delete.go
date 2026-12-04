@@ -555,6 +555,11 @@ func (h *nmiMethodDeleteAdapter) Admit(ctx context.Context, store *Store, pm *mo
 	})
 }
 
+func (*nmiMethodDeleteAdapter) ValidateRequest(in gen.BillingProviderIntent) error {
+	_, err := decodeNMIVaultDeletePayload(in)
+	return err
+}
+
 func (*nmiMethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
 	p, err := decodeNMIVaultDeletePayload(in)
 	return err == nil && p.PaymentMethodID == pm.ID && p.UserID == pm.CustomerID.String()

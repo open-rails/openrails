@@ -172,6 +172,11 @@ func ReadNMIIssuerAnswer(ctx context.Context, logger *slog.Logger, in gen.Billin
 	return readIssuerAnswer(ctx, logger, client, transactionID, customer)
 }
 
+// ReadIssuerAnswer reads the issuer decline evidence for an NMI transaction.
+func ReadIssuerAnswer(ctx context.Context, logger *slog.Logger, client *nmi.NMIClient, transactionID string, customer bool) decline.Evidence {
+	return readIssuerAnswer(ctx, logger, client, transactionID, customer)
+}
+
 func readIssuerAnswer(ctx context.Context, logger *slog.Logger, client *nmi.NMIClient, transactionID string, customer bool) decline.Evidence {
 	if strings.TrimSpace(transactionID) == "" {
 		return decline.Evidence{}

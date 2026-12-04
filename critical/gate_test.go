@@ -216,11 +216,11 @@ func newGate(t *testing.T, client *openrails.Client, cfg openrails.GateDeps) *op
 
 func gateWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
 	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		Usage: &billing.UsageEstimate{EventType: "work", Dimensions: map[string]int64{"units": units}, Amount: ptr(int64(0))}}
+		Usage: &billing.UsageEstimate{EventType: "work", Properties: billing.UsageProperties{"units": units}, Amount: ptr(int64(0))}}
 }
 
 func workUsage(units int64) billing.CaptureUsage {
-	return billing.CaptureUsage{Dimensions: map[string]int64{"units": units}}
+	return billing.CaptureUsage{Properties: billing.UsageProperties{"units": units}}
 }
 
 func gateAdmit(t *testing.T, g *openrails.Gate, p billing.AdmitParams) *openrails.Ticket {
@@ -248,14 +248,14 @@ func gateCustomer(t *testing.T, a *authorityWorld) billing.CustomerID {
 // memOutbox is the host's durable store, as a map that outlives its gates.
 type memOutbox struct {
 	mu    sync.Mutex
-	items map[billing.UsageItemRef]billing.UsageItem
+	items map[billing.UsageEventRef]billing.OutboxItem
 }
 
 func (o *memOutbox) Put(_ context.Context, items []billing.OutboxItem) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, it := range items {
-		o.items[billing.UsageItemRef{StreamID: it.StreamID, N: it.Usage.N}] = it.Usage
+		o.items[it.Ref()] = it
 	}
 	return nil
 }
@@ -264,13 +264,13 @@ func (o *memOutbox) Pending(context.Context) ([]billing.OutboxItem, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	out := make([]billing.OutboxItem, 0, len(o.items))
-	for ref, u := range o.items {
-		out = append(out, billing.OutboxItem{StreamID: ref.StreamID, Usage: u})
+	for _, it := range o.items {
+		out = append(out, it)
 	}
 	return out, nil
 }
 
-func (o *memOutbox) Ack(_ context.Context, refs []billing.UsageItemRef) error {
+func (o *memOutbox) Ack(_ context.Context, refs []billing.UsageEventRef) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, r := range refs {
@@ -288,7 +288,7 @@ func (o *memOutbox) len() int {
 // computeWork is one compute request of units (usageMeter).
 func computeWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
 	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		Usage: &billing.UsageEstimate{EventType: "compute", Dimensions: map[string]int64{"units": units}}}
+		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": units}}}
 }
 
 func TestGate(t *testing.T) {
@@ -391,7 +391,7 @@ func TestGate(t *testing.T) {
 		applyAllowances(t, a.alpha, gatePlan)
 		customer := gateCustomer(t, a)
 
-		// A lost reply is resent under the same numbers and settles once.
+		// A lost reply is resent under the same ids and counts once.
 		// The usage waits out a sync that cannot reach OpenRails, so the
 		// flush's own sync carries it and loses the reply.
 		client, wire := gateRemote(t, a)
@@ -423,7 +423,7 @@ func TestGate(t *testing.T) {
 
 		// A process stops with unsent usage: with an outbox a new process
 		// resends it against the old stream; without one it is never billed.
-		outbox := &memOutbox{items: map[billing.UsageItemRef]billing.UsageItem{}}
+		outbox := &memOutbox{items: map[billing.UsageEventRef]billing.OutboxItem{}}
 		durableClient, durableWire := gateRemote(t, a)
 		durable := newGate(t, durableClient, openrails.GateDeps{Outbox: outbox})
 		plainClient, plainWire := gateRemote(t, a)
@@ -469,10 +469,10 @@ func TestGate(t *testing.T) {
 		g := newGate(t, a.alpha, openrails.GateDeps{})
 		chat := func(id string, tokens int64) billing.AdmitParams {
 			return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
-				Usage: &billing.UsageEstimate{EventType: "chat", Dimensions: map[string]int64{"input_tokens": tokens}, Metadata: map[string]any{"model": "large"}, Amount: ptr(int64(0))}}
+				Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"input_tokens": tokens, "model": "large"}, Amount: ptr(int64(0))}}
 		}
 		capture := func(tokens int64) billing.CaptureUsage {
-			return billing.CaptureUsage{Dimensions: map[string]int64{"input_tokens": tokens}, Metadata: map[string]any{"model": "large"}}
+			return billing.CaptureUsage{Properties: billing.UsageProperties{"input_tokens": tokens, "model": "large"}}
 		}
 
 		long := gateAdmit(t, g, chat("long", 100))

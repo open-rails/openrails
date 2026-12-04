@@ -10,10 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // UsageAccountDue is an account a sync's usage counts in, and the earliest
@@ -44,24 +42,17 @@ const openedAccountsKept = 200_000
 
 // NewUsageAccounts are the accounts items count in that this replica has
 // not opened and queued, or whose posting has fallen due since, each with its
-// items' earliest instant (now for an item naming none). It reads nothing.
-func (s *Service) NewUsageAccounts(ctx context.Context, merchantID uuid.UUID, items []billing.UsageItem, now time.Time) []UsageAccountDue {
+// items' earliest instant. The items passed UsageCurrencies.Check. It reads
+// nothing.
+func (s *Service) NewUsageAccounts(merchantID uuid.UUID, items []UsageItem, now time.Time) []UsageAccountDue {
 	var out []UsageAccountDue
 	index := map[openedAccount]int{}
-	units := s.UsageCurrencies()
 	for _, it := range items {
-		currency := NormalizeCurrency(string(it.Currency))
-		if it.CustomerID.IsZero() || (moneyutil.ValidateCurrency(currency) != nil && !units.Supported(ctx, currency)) {
-			continue
-		}
-		k := openedAccount{merchantID, it.CustomerID.UUID(), currency}
+		k := openedAccount{merchantID, it.Customer.UUID(), it.Currency}
 		if s.opened.queued(k, now) {
 			continue
 		}
 		at := it.OccurredAt.UTC()
-		if at.IsZero() {
-			at = now
-		}
 		if i, ok := index[k]; ok {
 			if at.Before(out[i].OccurredAt) {
 				out[i].OccurredAt = at
@@ -69,7 +60,7 @@ func (s *Service) NewUsageAccounts(ctx context.Context, merchantID uuid.UUID, it
 			continue
 		}
 		index[k] = len(out)
-		out = append(out, UsageAccountDue{Customer: k.customer, Currency: currency, OccurredAt: at})
+		out = append(out, UsageAccountDue{Customer: k.customer, Currency: it.Currency, OccurredAt: at})
 	}
 	return out
 }

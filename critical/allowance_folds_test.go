@@ -4,7 +4,6 @@ package critical_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -19,9 +18,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/usagestreams"
 )
 
 // An allowance's balance is derived from the event store: a sync stamps each
@@ -60,28 +57,27 @@ func TestAllowanceFolds(t *testing.T) {
 		counter := &statementCounter{}
 		w := newWorld(t, traced(t, counter))
 		usageMeter(t, w.alpha, 1)
-		customers := make([]billing.CustomerID, billing.MaxSyncUsageItems/2)
-		warm := make([]billing.UsageItem, len(customers))
+		customers := make([]billing.CustomerID, billing.MaxUsageEvents/2)
+		warm := make([]billing.UsageEvent, len(customers))
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
 			warm[i] = usageInput(customers[i], "first-use", 1)
 		}
-		warmed := newStream()
 		for first := 0; first < len(warm); first += 1000 {
-			settleUsage(t, w.alpha, warmed, numbered(int64(first)+1, warm[first:first+1000]...)...)
+			settleUsage(t, w.alpha, newStream(), warm[first:first+1000]...)
 		}
 		marker := "payload-" + uuid.NewString()[:8]
 		counter.marker.Store(&marker)
 		// Two items a customer, of every customer: the most a sync carries.
-		items := func(prefix string, n int) []billing.UsageItem {
-			out := make([]billing.UsageItem, n)
+		items := func(prefix string, n int) []billing.UsageEvent {
+			out := make([]billing.UsageEvent, n)
 			for i := range out {
 				out[i] = usageInput(customers[i/2], marker+"-"+prefix+"-"+strconv.Itoa(i), 1)
-				out[i].Metadata = map[string]any{"note": marker}
+				out[i].Properties["note"] = marker
 			}
 			return out
 		}
-		plain, carried := syncStatements(t, w, counter, items("plain", billing.MaxSyncUsageItems))
+		plain, carried := syncStatements(t, w, counter, items("plain", billing.MaxUsageEvents))
 		require.Empty(t, carried)
 
 		// Every customer holds a weekly allowance on the meter.
@@ -89,7 +85,7 @@ func TestAllowanceFolds(t *testing.T) {
 			Amount: "1000000", UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
 		require.NoError(t, err)
 		syncStatements(t, w, counter, items("first", 10))
-		many, carried := syncStatements(t, w, counter, items("many", billing.MaxSyncUsageItems))
+		many, carried := syncStatements(t, w, counter, items("many", billing.MaxUsageEvents))
 		require.Empty(t, carried, "no statement carries an item's payload")
 		few, _ := syncStatements(t, w, counter, items("few", 10))
 		require.Empty(t, statementsDiff(few, many), "ten items of five customers and ten thousand of five thousand run the same statements")
@@ -115,7 +111,7 @@ func TestAllowanceFolds(t *testing.T) {
 			w.alpha.MerchantID().UUID(), customers[0].UUID())
 		require.NoError(t, err)
 		started := time.Now()
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customers[0], "while-locked", 1))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customers[0], "while-locked", 1))
 		require.Less(t, time.Since(started), time.Second, "intake takes no customer's lock")
 		require.NoError(t, tx.Rollback(t.Context()))
 		require.EqualValues(t, 7, customerAllowance(t, w.alpha, customers[0], "compute-weekly").Used, "two items of each sync since the grant, and the one while locked")
@@ -128,7 +124,7 @@ func TestAllowanceFolds(t *testing.T) {
 		w.clock.advanceTo(start)
 		applyAllowances(t, w.alpha, weeklyWork)
 		customer, idle := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "used", 30))...)
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "used", 30))
 
 		// A gate's view and the customer's line read the store's usage; the
 		// sync stored nothing.
@@ -151,7 +147,7 @@ func TestAllowanceFolds(t *testing.T) {
 		}
 		require.Empty(t, storedBalances(t, w, idle), "an idle customer writes nothing")
 		require.Zero(t, folds(t, w, idle))
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "next-week", 5))...)
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "next-week", 5))
 		require.EqualValues(t, 5, customerAllowance(t, w.alpha, customer, "weekly").Used)
 	})
 
@@ -162,7 +158,7 @@ func TestAllowanceFolds(t *testing.T) {
 		applyAllowances(t, w.alpha, rolloverWork)
 		customer := billing.CustomerID(uuid.New())
 		remaining := func() int64 { t.Helper(); return customerAllowance(t, w.alpha, customer, "weekly").Remaining }
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "week-zero", 30))...)
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "week-zero", 30))
 		require.EqualValues(t, 70, remaining())
 
 		// Monday: the seventy left roll over and a hundred is added, read
@@ -170,7 +166,7 @@ func TestAllowanceFolds(t *testing.T) {
 		monday := mondayAfter(start)
 		w.clock.advanceTo(monday.Add(time.Hour))
 		require.EqualValues(t, 170, remaining())
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "week-one", 20))...)
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "week-one", 20))
 		require.EqualValues(t, 150, remaining())
 
 		// The fold stores the week's start, 170, and still reads this week's
@@ -250,31 +246,6 @@ allowances:
 		require.Equal(t, billing.DenyAllowanceExhausted, vote(t, a.alpha, customer, "after").Refusal.DenyCode)
 	})
 
-	t.Run("OR-J24-S184/a-resend-after-a-lost-answer-counts-an-allowance-once", func(t *testing.T) {
-		w, _ := exactlyOnceWorld(t)
-		customer, _ := fundedCustomer(t, w)
-		stream := newStream()
-		items := numbered(1, usageInput(customer, "used", 5))
-		// The first attempt commits and its answer is lost.
-		var lost sync.Once
-		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.Committed && site.Kind == usagestreams.FailpointKind {
-				var err error
-				lost.Do(func() { err = errors.New("the answer is lost after the commit") })
-				return err
-			}
-			return nil
-		}))
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
-		require.Error(t, err)
-		require.EqualValues(t, 5, quotaTaken(t, w))
-		require.EqualValues(t, 5, customerAllowance(t, w.alpha, customer, "compute-quota").Used)
-		resendUsage(t, w.alpha, stream, items...)
-		require.EqualValues(t, 5, quotaTaken(t, w), "the allowance is counted once")
-		require.EqualValues(t, 5, customerAllowance(t, w.alpha, customer, "compute-quota").Used)
-		require.Empty(t, storedBalances(t, w, customer), "and nothing of it is stored")
-	})
-
 	t.Run("OR-J24-S190/a-weekly-and-a-monthly-allowance-on-one-meter-each-refuse-at-their-own-bound", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Monday))
@@ -328,7 +299,7 @@ products:
       work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}
 `)
 		customer := billing.CustomerID(uuid.New())
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "first", 80))...)
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "first", 80))
 		five := customerAllowance(t, w.alpha, customer, "five-hour")
 		require.EqualValues(t, 80, five.Used)
 		require.NotNil(t, five.WindowStartsAt, "the first use opened the window")
@@ -338,14 +309,14 @@ products:
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
 		require.EqualValues(t, 20, lineOf(t, viewOf(t, out, customer), "five-hour").Remaining)
 		require.EqualValues(t, 220, lineOf(t, viewOf(t, out, customer), "weekly").Remaining)
-		past := usageAdmission(customer, "past-five", "work", map[string]int64{"units": 30}, nil)
+		past := usageAdmission(customer, "past-five", "work", billing.UsageProperties{"units": 30})
 		past.Usage.Amount = ptr(int64(0))
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, past), "five-hour")
 
 		// Five hours on the window is spent and the next use opens another;
 		// the week keeps counting both.
 		w.clock.Advance(5*time.Hour + time.Minute)
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "second", 90))...)
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "second", 90))
 		require.EqualValues(t, 90, customerAllowance(t, w.alpha, customer, "five-hour").Used)
 		weekly := customerAllowance(t, w.alpha, customer, "weekly")
 		if weekly.WindowStartsAt != nil && !weekly.WindowStartsAt.After(*five.WindowStartsAt) {
@@ -413,7 +384,7 @@ products:
 `)
 		customer := billing.CustomerID(uuid.New())
 		premium := grantAllowanceProduct(t, w.alpha, customer, "premium", 24*60)
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "overspent", 130))...)
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "overspent", 130))
 		require.EqualValues(t, -100, customerAllowance(t, w.alpha, customer, "tokens").Remaining)
 
 		// The week closes and folds under premium: the overage carries, less

@@ -818,6 +818,12 @@ func fencedOut(ctx context.Context, logEntry *slog.Logger, err error, status, re
 	return true
 }
 
+// PinIntentAddress puts the account the intent is addressed to on the context,
+// so rail lookups and DB queries stay pinned to the intent's accepted PSP.
+func PinIntentAddress(ctx context.Context, intent gen.BillingProviderIntent) context.Context {
+	return pinIntentAddress(ctx, intent)
+}
+
 // pinIntentAddress puts the account the intent is addressed to on the context,
 // so every mirror row a handler or verifier writes inherits the intent's
 // provenance instead of re-resolving it. An intent names a PSP, a custodian,

@@ -812,8 +812,7 @@ func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription,
 // enqueueManualRebill queues an NMI schedule's recovery charge for its own
 // job to run (parked under a limited write posture).
 func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool) (dunningOutcome, error) {
-	producer := intents.NewManualRebillHandler(w.DB, w.Config, w.NMIResolver, w.Clock)
-	intent, err := producer.EnqueueScheduled(ctx, sub.ID)
+	intent, err := intents.EnqueueScheduledManualRebill(ctx, w.DB, w.Clock, sub.ID)
 	if errors.Is(err, payments.ErrAgreementRequired) {
 		// Only the member can fix this: wait for a card they agree to.
 		reason, code := "payment_method_unusable", payments.AgreementRequiredCode

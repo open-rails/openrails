@@ -2,9 +2,7 @@ package webhooks
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,12 +13,12 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// quietUnknownObject reports whether a webhook about a provider object no
+// QuietUnknownObject reports whether a webhook about a provider object no
 // record names is informational: the book that created it (carried, "" for
 // none) is another, or the PSP moves no money and the object predates the tag.
 // The webhook then answers 200 and is only logged; an object this book
 // created and lost keeps failing, so the provider redelivers it.
-func quietUnknownObject(ctx context.Context, logger *slog.Logger, database *db.DB, carried string, subject string) bool {
+func QuietUnknownObject(ctx context.Context, logger *slog.Logger, database *db.DB, carried string, subject string) bool {
 	mid, ok := merchant.FromContext(ctx)
 	psp := db.PSPIDFromContext(ctx)
 	if !ok || psp == uuid.Nil || database == nil {
@@ -40,15 +38,4 @@ func quietUnknownObject(ctx context.Context, logger *slog.Logger, database *db.D
 	}
 	logger.InfoContext(ctx, "webhook names a provider object no record of this merchant names and this book did not create; answered quietly", "psp_id", psp.String(), "provenance", string(provenance), "object", subject)
 	return true
-}
-
-// nmiBookID reads the book id from a webhook's merchant-defined fields, which
-// NMI sends as an object by field id; anything else reads as none.
-func nmiBookID(raw json.RawMessage) string {
-	var fields map[string]any
-	if json.Unmarshal(raw, &fields) != nil {
-		return ""
-	}
-	value, _ := fields[booktag.NMIFieldID].(string)
-	return strings.TrimSpace(value)
 }

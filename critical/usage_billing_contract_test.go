@@ -96,6 +96,26 @@ func usageBillingAccountAt(t *testing.T, manual bool, hour time.Duration, config
 	return a, p, customer
 }
 
+// vaultUsageBillingAccount is usageBillingAccount on a merchant whose
+// configuration Vault holds, which an operator command reads too: alice's
+// default card on its NMI PSP, a $30 USD credit line under the usage terms,
+// usage at $10 a unit. configure runs as the world is built.
+func vaultUsageBillingAccount(t *testing.T, configure ...func(*world)) (*authorityWorld, billing.CustomerID) {
+	t.Helper()
+	a, p := vaultNMIWorld(t, configure...)
+	psp := takingPSP(t, a.alphaRemote, nmiAccount("nmi", "critical-gateway"))
+	_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{DisplayName: ptr("Alpha"), MerchantSettings: &billing.MerchantSettings{
+		UsageBilling: &billing.UsageBillingSettings{BillingDay: 25, Currencies: []billing.UsageBillingCurrency{{Currency: "USD", CreditLimit: 30_000_000, MinimumInvoiceAmount: 1_000_000}}}}})
+	require.NoError(t, err)
+	usageMeter(t, a.alpha, 10_000_000)
+	status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{PSPID: psp.ID, Token: p.core.Tokenize(nmimock.Card{Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001")})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	var saved billing.PaymentMethod
+	require.NoError(t, json.Unmarshal(raw, &saved))
+	setDefaultCard(t, a, a.aliceToken, saved.ID)
+	return a, billing.CustomerID(uuid.MustParse(a.alice.ID))
+}
+
 // dayOfMonth is the first day-th of a month, 00:00 UTC, at or after at.
 func dayOfMonth(at time.Time, day int) time.Time {
 	at = at.UTC()
@@ -210,7 +230,7 @@ func meterIn(t *testing.T, client *openrails.Client, currency catalog.Currency, 
 	require.NoError(t, err)
 }
 
-func usageIn(customer billing.CustomerID, currency catalog.Currency, id string, units int64) billing.UsageItem {
+func usageIn(customer billing.CustomerID, currency catalog.Currency, id string, units int64) billing.UsageEvent {
 	in := usageInput(customer, id, units)
 	in.Currency, in.EventType = currency, "compute-"+strings.ToLower(string(currency))
 	return in
@@ -620,7 +640,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, false)
 		// $30 reaches the credit line: the account is checked at once, and no
 		// pass runs before the archive.
-		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Usage: numbered(1, usageInput(customer, "pulled-forward", 3))})
+		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Events: []billing.UsageEvent{usageInput(customer, "pulled-forward", 3)}})
 		exported := usageDueAt(t, a.world, customer)
 		require.NotNil(t, exported)
 		require.False(t, exported.After(a.clock.Now()), "the crossing checks it at once, before its bill date")
@@ -827,7 +847,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// invoice, its line naming its own period.
 		a.clock.Advance(time.Hour)
 		late := usageInput(customer, "late", 3)
-		late.OccurredAt = start.Add(time.Hour)
+		late.Timestamp = start.Add(time.Hour)
 		oneUsage(t, a.alpha, late)
 		runUsageDue(t, fleet)
 		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
@@ -843,7 +863,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.False(t, owedAccruedAt(t, a.world, second.ID).Before(first.Usage.PeriodEndsAt), "late usage is owed after the invoice that billed its day")
 		require.True(t, second.Usage.PeriodEndsAt.After(first.Usage.PeriodEndsAt))
 		require.True(t, second.Usage.PeriodStartsAt.Equal(first.Usage.PeriodEndsAt), "the next period's invoice: %s", second.Usage.PeriodStartsAt)
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 30_000_000}}, periodless(t, late.OccurredAt, &second), "its line's period covers it")
+		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 30_000_000}}, periodless(t, late.Timestamp, &second), "its line's period covers it")
 	})
 	t.Run("OR-J26-S57/a-period-that-ends-within-a-day-bills-that-days-usage-in-it", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
@@ -1198,11 +1218,11 @@ func TestUsageBillingContracts(t *testing.T) {
 			require.Len(t, me.Balances, 1)
 			require.Equal(t, catalog.Currency("USD"), me.Balances[0].Currency)
 			require.Equal(t, customer.mode, me.Balances[0].BillingMode)
-			limits, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alphaRemote, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer.id})
+			allowances, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.alphaRemote, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer.id})
 			require.NoError(t, err)
-			require.Empty(t, limits.Next)
+			require.Empty(t, allowances.Next)
 			var balanceLine billing.CustomerAllowance
-			for _, line := range limits.Items {
+			for _, line := range allowances.Items {
 				if line.Allowance == catalog.BalanceAllowance && line.Unit == "USD" {
 					balanceLine = line
 					break

@@ -194,11 +194,11 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `unknown_field` | 400 | `invalid_request_error` | The JSON body names a field the route does not accept; param is the field. |
 | `unsupported_media_type` | 415 | `invalid_request_error` | The request body is not application/json. |
 | `usage_events_expired` | 400 | `invalid_request_error` | Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start. |
-| `usage_expired` | 422 | `invalid_request_error` | The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed. |
+| `usage_expired` | 422 | `invalid_request_error` | The gate's stream could first have sent the event longer ago than the event store keeps raw usage; it is refused and not billed. |
 | `usage_meter_invalid` | 400 | `invalid_request_error` | The meter definition is invalid. |
 | `usage_meter_not_found` | 404 | `invalid_request_error` | The usage meter does not exist. |
 | `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field. |
-| `usage_out_of_order` | 409 | `invalid_request_error` | A usage item skips a number its stream has not settled; send the items in order. |
 | `usage_stream_not_found` | 404 | `invalid_request_error` | No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream. |
+| `usage_value_missing` | 422 | `invalid_request_error` | The usage event lacks the property its sum meter reads as its value (value_property, by default value). |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
 | `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

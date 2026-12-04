@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 )
 
 // stripeAPIBase is the ONE host thin-event hydration may reach. Not derived
@@ -58,7 +57,7 @@ func hydrateThinEvent(ctx context.Context, secretKey, accountID string, body []b
 		return nil, validateEventScope(notice, accountID)
 	}
 	eventType := strings.TrimPrefix(notice.Type, "v1.")
-	if !strings.HasPrefix(notice.Type, "v1.") || !slices.Contains(webhooks.HandledStripeEventTypes, eventType) {
+	if !strings.HasPrefix(notice.Type, "v1.") || !slices.Contains(HandledStripeEventTypes, eventType) {
 		return nil, fmt.Errorf("unsupported stripe thin event type %q", notice.Type)
 	}
 	if !stripeIdentifier(notice.ID, "evt_") || !stripeIdentifier(accountID, "acct_") || strings.TrimSpace(secretKey) == "" {

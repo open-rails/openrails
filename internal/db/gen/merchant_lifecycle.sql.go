@@ -83,6 +83,17 @@ func (q *Queries) CountMerchantRowsCustomerBillingContacts(ctx context.Context, 
 	return count, err
 }
 
+const countMerchantRowsCustomerKeys = `-- name: CountMerchantRowsCustomerKeys :one
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND key IS NOT NULL
+`
+
+func (q *Queries) CountMerchantRowsCustomerKeys(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerKeys, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsDisputes = `-- name: CountMerchantRowsDisputes :one
 SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 `
@@ -335,6 +346,17 @@ UPDATE billing.customers SET invoice_billing_contacts = NULL WHERE merchant_id =
 
 func (q *Queries) PurgeMerchantRowsCustomerBillingContacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerBillingContacts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsCustomerKeys = `-- name: PurgeMerchantRowsCustomerKeys :exec
+UPDATE billing.customers SET key = NULL WHERE merchant_id = $1 AND key IS NOT NULL
+`
+
+// A key is the merchant's own name for a customer, often an email or account
+// id: it goes with the merchant's personal data.
+func (q *Queries) PurgeMerchantRowsCustomerKeys(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerKeys, merchantID)
 	return err
 }
 

@@ -540,7 +540,7 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 	units := w.spec.Units[0] + rand.Int64N(w.spec.Units[1]-w.spec.Units[0]+1)
 	id := fmt.Sprintf("%s-%d", w.spec.Prefix, w.seq.Add(1))
 	p := billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		Usage: &billing.UsageEstimate{EventType: "compute", Dimensions: map[string]int64{"units": units}}}
+		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": units}}}
 	pr := &probe{}
 	ctx := context.WithValue(w.ctx, probeKey{}, pr)
 	phase := w.phaseName()
@@ -609,7 +609,7 @@ func (w *worker) request(m *mrun, customer billing.CustomerID, drain bool) {
 		_ = t.Release(w.ctx)
 		return
 	}
-	if err := t.Capture(w.ctx, &billing.CaptureUsage{Dimensions: map[string]int64{"units": units}}); err != nil {
+	if err := t.Capture(w.ctx, &billing.CaptureUsage{Properties: billing.UsageProperties{"units": units}}); err != nil {
 		w.count("capture_errors|"+phase+"|"+class, 1)
 		w.noteErr(fmt.Errorf("capture: %w", err))
 		return
@@ -656,16 +656,16 @@ func (w *worker) report(done <-chan struct{}) {
 type fileOutbox struct {
 	mu      sync.Mutex
 	f       *os.File
-	pending map[billing.UsageItemRef]billing.UsageItem
+	pending map[billing.UsageEventRef]billing.OutboxItem
 }
 
 type outboxRecord struct {
-	Put []billing.OutboxItem   `json:"put,omitempty"`
-	Ack []billing.UsageItemRef `json:"ack,omitempty"`
+	Put []billing.OutboxItem    `json:"put,omitempty"`
+	Ack []billing.UsageEventRef `json:"ack,omitempty"`
 }
 
 func openOutbox(path string) (*fileOutbox, error) {
-	o := &fileOutbox{pending: map[billing.UsageItemRef]billing.UsageItem{}}
+	o := &fileOutbox{pending: map[billing.UsageEventRef]billing.OutboxItem{}}
 	if data, err := os.ReadFile(path); err == nil {
 		for line := range strings.SplitSeq(string(data), "\n") {
 			var r outboxRecord
@@ -673,7 +673,7 @@ func openOutbox(path string) (*fileOutbox, error) {
 				continue
 			}
 			for _, it := range r.Put {
-				o.pending[billing.UsageItemRef{StreamID: it.StreamID, N: it.Usage.N}] = it.Usage
+				o.pending[it.Ref()] = it
 			}
 			for _, ref := range r.Ack {
 				delete(o.pending, ref)
@@ -706,7 +706,7 @@ func (o *fileOutbox) Put(_ context.Context, items []billing.OutboxItem) error {
 		return err
 	}
 	for _, it := range items {
-		o.pending[billing.UsageItemRef{StreamID: it.StreamID, N: it.Usage.N}] = it.Usage
+		o.pending[it.Ref()] = it
 	}
 	return nil
 }
@@ -715,13 +715,13 @@ func (o *fileOutbox) Pending(context.Context) ([]billing.OutboxItem, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	out := make([]billing.OutboxItem, 0, len(o.pending))
-	for ref, u := range o.pending {
-		out = append(out, billing.OutboxItem{StreamID: ref.StreamID, Usage: u})
+	for _, it := range o.pending {
+		out = append(out, it)
 	}
 	return out, nil
 }
 
-func (o *fileOutbox) Ack(_ context.Context, refs []billing.UsageItemRef) error {
+func (o *fileOutbox) Ack(_ context.Context, refs []billing.UsageEventRef) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := o.write(outboxRecord{Ack: refs}); err != nil {

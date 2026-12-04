@@ -11,6 +11,8 @@ OpenRails is a billing engine you add to an existing application. It holds a mer
 | SaaS | on the hosted platform | the same `*openrails.Client` over HTTP, with a console API key | [Client: credentials](client.md#credentials) |
 | HTTP only | any of the three | JSON over HTTP from any language | [Without the Go client](client.md#without-the-go-client) |
 
+Usage arrives as events, in the shape Stripe meters and OpenMeter take: [sending usage events](usage-events.md).
+
 Your customers never sign in to OpenRails; who presents which credential, in each path, is [authentication](authentication.md).
 
 Every path serves the same HTTP API and the same browser SDK,

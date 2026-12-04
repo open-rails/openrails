@@ -69,42 +69,6 @@ export type AgreementSubscription = {
   next_charge_at: string | null
 }
 
-export type Allowance = {
-  key: string
-  meter: string | null
-  amount: string
-  levels: AllowanceLevel[]
-  usage_period: UsagePeriod | null
-  overage: "charge" | "refuse"
-  overrun: "admit_while_positive" | "require_estimate"
-  max_rollover_amount: string
-  min_rollover_amount: string
-  preserve_overage_at_reset: boolean
-  revision: number
-  created_at: string
-  updated_at: string
-}
-
-export type AllowanceLevel = {
-  tier: string | null
-  entitlement: string | null
-  amount: string
-  max_rollover_amount: string | null
-  min_rollover_amount: string | null
-}
-
-export type AllowanceSet = {
-  customer_id: string
-  currency: string
-  trust_level: string
-  trust_level_source: "default" | "explicit" | "rule"
-  allowances: string[]
-  spend_rates: Record<string, number> | null
-  credit_line: string
-  balance_deny_code: "allowance_exhausted" | "allowance_not_granted" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
-  refusal: Refusal | null
-}
-
 export type Application = {
   schema_version: number
   entitlement_replacements?: EntitlementReplacement[]
@@ -112,19 +76,7 @@ export type Application = {
   tier_entitlements?: Record<string, string[]>
   products?: Record<string, ApplyProduct>
   meters?: Record<string, ApplyMeter>
-  allowances?: Record<string, ApplyAllowance>
-}
-
-export type ApplyAllowance = {
-  meter?: string | null
-  amount?: string | null
-  levels?: AllowanceLevel[] | null
-  usage_period?: UsagePeriod | null
-  overage?: "charge" | "refuse" | null
-  overrun?: "admit_while_positive" | "require_estimate" | null
-  max_rollover_amount?: string | null
-  min_rollover_amount?: string | null
-  preserve_overage_at_reset?: boolean | null
+  limits?: Record<string, ApplyLimit>
 }
 
 export type ApplyFixedPrice = {
@@ -135,6 +87,16 @@ export type ApplyFixedPrice = {
   customer_amount?: CustomerAmount | null
   quantity?: Quantity | null
   sell_via?: ("card" | "solana")[] | null
+}
+
+export type ApplyLimit = {
+  meter?: string | null
+  unit?: string | null
+  capacity?: string | null
+  reset?: LimitReset | null
+  overrun?: "admit_while_positive" | "require_estimate" | null
+  rollover?: boolean | null
+  max_balance?: string | null
 }
 
 export type ApplyMeter = {
@@ -363,7 +325,7 @@ export type CatalogApplicationReceipt = {
 }
 
 export type CatalogChange = {
-  object: "allowance" | "entitlement_replacements" | "grant" | "meter" | "price" | "product"
+  object: "entitlement_replacements" | "grant" | "limit" | "meter" | "price" | "product"
   key: string
   product_key: string | null
   fields: string[]
@@ -371,7 +333,7 @@ export type CatalogChange = {
 }
 
 export type CatalogFailure = {
-  object: "allowance" | "entitlement_replacements" | "grant" | "meter" | "price" | "product"
+  object: "entitlement_replacements" | "grant" | "limit" | "meter" | "price" | "product"
   key: string
   product_key: string | null
   message: string
@@ -498,7 +460,7 @@ export type Consumption = {
   id: string
   customer_id: string
   units: Record<string, number> | null
-  allowances: CustomerAllowance[]
+  limits: CustomerLimit[]
   refusal: Refusal | null
   consumed_at: string | null
   reversed_at: string | null
@@ -663,6 +625,14 @@ export type CreateProviderReadParams = {
   to?: string
 }
 
+export type CreateUsageEventsParams = {
+  events?: UsageEvent[]
+}
+
+export type CreateUsageEventsResult = {
+  refused: UsageEventRefusal[]
+}
+
 export type CreditGrant = {
   id: string
   customer_id: string
@@ -738,19 +708,6 @@ export type CustomerAccount = {
   low_balance_lines: EffectiveLowBalanceLine[]
 }
 
-export type CustomerAllowance = {
-  customer_id: string
-  allowance: string
-  meter: string
-  unit: string
-  capacity: string
-  used: string
-  held: string
-  remaining: string
-  window_starts_at: string | null
-  resets_at: string | null
-}
-
 export type CustomerAmount = {
   min_amount: string
   max_amount: string
@@ -785,6 +742,19 @@ export type CustomerEntitlement = {
   customer_id: string
   entitlement: string
   quantity: number | null
+}
+
+export type CustomerLimit = {
+  customer_id: string
+  limit: string
+  meter: string
+  unit: string
+  capacity: string
+  used: string
+  held: string
+  remaining: string
+  window_starts_at: string | null
+  resets_at: string | null
 }
 
 export type CustomerSettings = {
@@ -1059,7 +1029,7 @@ export type EntitlementReplacement = {
 
 export type ErrorDetails = {
   type: "api_error" | "authentication_error" | "authorization_error" | "card_error" | "invalid_request_error" | "rate_limit_error"
-  code: "allowance_not_found" | "allowance_not_granted" | "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "billing_policy_not_found" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "catalog_apply_failed" | "catalog_benefit_overlap" | "catalog_managed_by_dashboard" | "catalog_managed_by_file" | "catalog_revision_conflict" | "checkout_session_not_draft" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "consumption_not_found" | "credential_expired" | "credential_revoked" | "credit_grant_not_found" | "csrf_origin_denied" | "currency_unsupported" | "custodian_capture_unavailable" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_key_taken" | "customer_not_found" | "customer_payment_unsupported" | "customer_session_required" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "host_event_not_found" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "incident_action_failed" | "incident_facts_moved" | "incident_not_actionable" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "metered_price_overlap" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_found" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_key_not_found" | "price_migration_in_progress" | "price_migration_not_found" | "price_not_found" | "price_not_sellable" | "product_in_use" | "product_not_found" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_not_found" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "running_charge_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_not_found" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "trust_tier_pending" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_expired" | "usage_meter_invalid" | "usage_meter_not_found" | "usage_not_priced" | "usage_out_of_order" | "usage_stream_not_found" | "webhook_account_mismatch" | "webhook_invalid"
+  code: "allowance_not_granted" | "allowance_reset_mismatch" | "already_owned" | "application_required" | "as_of_required" | "authentication_required" | "authentication_unavailable" | "authorization_unavailable" | "billing_archive_integrity" | "billing_archive_invalid_artifact" | "billing_archive_merchant_mismatch" | "billing_archive_not_empty" | "billing_archive_platform_cards" | "billing_archive_unavailable" | "billing_archive_unsupported_state" | "billing_details_required" | "billing_policy_not_found" | "cancel_unsupported_on_rail" | "captcha_invalid" | "captcha_required" | "card_attempts_blocked" | "card_declined" | "card_not_saved" | "card_requires_https" | "catalog_apply_failed" | "catalog_benefit_overlap" | "catalog_managed_by_dashboard" | "catalog_managed_by_file" | "catalog_revision_conflict" | "checkout_session_not_draft" | "checkout_session_not_expirable" | "checkout_session_not_payable" | "consumption_not_found" | "credential_expired" | "credential_revoked" | "credit_grant_not_found" | "csrf_origin_denied" | "currency_unsupported" | "custodian_capture_unavailable" | "customer_action_required" | "customer_email_required" | "customer_issuer_mismatch" | "customer_key_taken" | "customer_not_found" | "customer_payment_unsupported" | "customer_session_required" | "dashboard_invalid" | "database_busy" | "default_payment_method_invalid" | "default_payment_method_required" | "embed_origins_required" | "entitlement_required" | "event_cursor_expired" | "event_store_required" | "expected_count_mismatch" | "host_event_not_found" | "host_principal_invalid" | "idempotency_key_in_use" | "idempotency_key_required" | "idempotency_key_reused" | "incident_action_failed" | "incident_facts_moved" | "incident_not_actionable" | "insufficient_credits" | "insufficient_funds" | "internal_error" | "invalid_cursor" | "invalid_customer_id" | "invalid_param" | "invalid_payment_method" | "invalid_psp_reference" | "invalid_query" | "invalid_request_body" | "invalid_settlement_status_request" | "invoice_action_not_allowed" | "invoice_has_recurring_line" | "invoice_not_payable" | "invoice_not_voidable" | "invoker_scoped_principal" | "limit_not_found" | "line_unavailable" | "merchant_config_read_only" | "merchant_mismatch" | "merchant_unit_unsupported" | "merchant_unresolved" | "meter_in_use" | "meter_price_conflict" | "meter_priced" | "metered_price_overlap" | "method_not_allowed" | "metrics_query_invalid" | "pay_url_attempts_exhausted" | "pay_url_expired" | "pay_url_not_found" | "pay_url_unavailable" | "payment_duplicate_refused" | "payment_exceeds_due" | "payment_failed" | "payment_idempotency_conflict" | "payment_in_progress" | "payment_method_delete_failed" | "payment_method_delete_unsupported" | "payment_method_not_psp_vaulted" | "payment_method_not_usable" | "payment_method_psp_mismatch" | "payment_method_required" | "payment_method_same_vault" | "payment_method_stale" | "payment_method_update_failed" | "payment_method_update_unsupported" | "payment_not_found" | "payment_not_refundable" | "payment_not_retryable" | "payment_option_unavailable" | "payment_provider_rejected" | "permission_required" | "person_required" | "platform_vault_mixed_class" | "platform_vault_unavailable" | "price_change_currency_mismatch" | "price_change_target_archived" | "price_key_cadence_conflict" | "price_key_not_found" | "price_migration_in_progress" | "price_migration_not_found" | "price_not_found" | "price_not_sellable" | "product_in_use" | "product_not_found" | "product_tier_group_conflict" | "product_tier_group_in_use" | "provider_outcome_unknown" | "provider_price_unreadable" | "provider_writes_disabled" | "psp_claim_requires_proof" | "psp_credentials_rejected" | "psp_environment_refused" | "psp_exists" | "psp_import_in_progress" | "psp_key_taken" | "psp_last_active" | "psp_not_found" | "psp_probe_limited" | "purchase_review_resolved" | "quantity_not_allowed" | "rate_limit_exceeded" | "rebill_terms_committed" | "refund_failed" | "refund_rail_unavailable" | "refund_unsupported" | "request_body_too_large" | "resource_access_denied" | "resource_conflict" | "resource_not_found" | "revision_mismatch" | "route_not_found" | "running_charge_not_found" | "scheduled_change_exists" | "service_credential_customer_scope_denied" | "service_unavailable" | "solana_rpc_unavailable" | "solana_transaction_refused" | "step_up_required" | "step_up_unavailable" | "stored_credential_required" | "subscription_change_already_scheduled" | "subscription_change_cadence_unsupported" | "subscription_change_credit_exceeds_price" | "subscription_change_cycle_unknown" | "subscription_change_idempotency_conflict" | "subscription_change_idempotency_key_required" | "subscription_change_in_flight" | "subscription_change_period_unknown" | "subscription_change_provider_conflict" | "subscription_change_refused" | "subscription_change_renewal_due" | "subscription_change_requires_linked_plan" | "subscription_change_target_inactive" | "subscription_change_unsupported_on_rail" | "subscription_not_active" | "subscription_not_found" | "subscription_paid_through" | "subscription_resumable" | "too_many_buckets" | "total_changed" | "trust_tier_pending" | "unknown_field" | "unsupported_media_type" | "usage_events_expired" | "usage_expired" | "usage_meter_invalid" | "usage_meter_not_found" | "usage_not_priced" | "usage_stream_not_found" | "usage_value_missing" | "webhook_account_mismatch" | "webhook_invalid"
   message: string
   request_id?: string
   param?: string
@@ -1224,6 +1194,7 @@ export type IncidentItem = {
   acted_at: string | null
   operation_ids: string[]
   action_failed: boolean
+  failed_operation_ids: string[]
   actions: string[]
 }
 
@@ -1335,6 +1306,38 @@ export type InvoiceUsage = {
   delinquent: boolean
 }
 
+export type Limit = {
+  key: string
+  meter: string
+  unit: string
+  capacity: string
+  reset: LimitReset
+  overrun: "admit_while_positive" | "require_estimate"
+  rollover: boolean
+  max_balance: string | null
+  revision: number
+  created_at: string
+  updated_at: string
+}
+
+export type LimitReset = {
+  kind: "billing_period" | "fixed" | "lifetime" | "month" | "rate" | "rolling" | "session" | "week"
+  window_seconds?: number
+  anchor?: "first_use" | "subscription"
+}
+
+export type LimitSet = {
+  customer_id: string
+  currency: string
+  trust_level: string
+  trust_level_source: "default" | "explicit" | "rule"
+  limits: string[]
+  spend_rates: Record<string, number> | null
+  credit_line: string
+  balance_deny_code: "allowance_not_granted" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
+  refusal: Refusal | null
+}
+
 export type LineParams = {
   price_id?: string
   quantity?: number
@@ -1359,7 +1362,7 @@ export type LogEntry = {
   occurred_at: string
   actor: "file" | "system" | "vault"
   source: "api" | "catalog_apply" | "cli" | "console" | "customer" | "job" | "provider_read" | "reload" | "webhook"
-  object_type: "allowance" | "controls" | "custodian" | "grant" | "merchant" | "messages" | "meter" | "price" | "product" | "psp"
+  object_type: "controls" | "custodian" | "grant" | "limit" | "merchant" | "messages" | "meter" | "price" | "product" | "psp"
   object_id: string
   action: "archive" | "create" | "delete" | "key_add" | "key_remove" | "key_rename" | "move" | "unarchive" | "update"
   changes: unknown | null
@@ -2299,12 +2302,6 @@ export type RecordExternalPaymentParams = {
   paid_at?: string
 }
 
-export type RefillCustomerAllowanceParams = {
-  allowance?: string
-  source_id?: string
-  reason?: string
-}
-
 export type RefundPaymentParams = {
   amount?: string
   full?: boolean
@@ -2314,8 +2311,8 @@ export type RefundPaymentParams = {
 }
 
 export type Refusal = {
-  deny_code: "allowance_exhausted" | "allowance_not_granted" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "outstanding_cap_reached"
-  allowance: string | null
+  deny_code: "allowance_not_granted" | "delegated_spend_not_allowed" | "delinquent_unpaid_invoice" | "failure_rate_limited" | "insufficient_balance" | "insufficient_credit" | "limit_reached" | "outstanding_cap_reached"
+  limit: string | null
   resets_at: string | null
   retry_after_seconds: number | null
 }
@@ -2338,6 +2335,12 @@ export type Renewal = {
   recovered_by: string
   closes_at: string
   attempts: PaymentAttempt[]
+}
+
+export type ResetCustomerLimitParams = {
+  limit?: string
+  source_id?: string
+  reason?: string
 }
 
 export type ResolveIncidentParams = {
@@ -2418,19 +2421,6 @@ export type ServiceSummary = {
   links: ServiceLinks
 }
 
-export type SetAllowanceParams = {
-  meter?: string
-  amount?: string
-  levels?: AllowanceLevel[]
-  usage_period?: UsagePeriod
-  overage?: "charge" | "refuse"
-  overrun?: "admit_while_positive" | "require_estimate"
-  max_rollover_amount?: string
-  min_rollover_amount?: string
-  preserve_overage_at_reset?: boolean
-  expected_revision?: number
-}
-
 export type SetCustodianParams = {
   expected_revision?: number
   kind?: "basis_theory" | "hyperswitch"
@@ -2451,6 +2441,17 @@ export type SetDefaultPaymentMethodParams = {
 export type SetDraftLineParams = {
   quantity?: number
   amount?: string
+}
+
+export type SetLimitParams = {
+  meter?: string
+  unit?: string
+  capacity?: string
+  reset?: LimitReset
+  overrun?: "admit_while_positive" | "require_estimate"
+  rollover?: boolean
+  max_balance?: string
+  expected_revision?: number
 }
 
 export type SetLowBalanceLineParams = {
@@ -2753,7 +2754,7 @@ export type SubscriptionTerms = {
 
 export type SyncUsageParams = {
   stream_id?: string
-  usage?: UsageItem[]
+  events?: UsageEvent[]
   holds?: UsageHold[]
   views?: ViewParams[]
   close?: boolean
@@ -2762,9 +2763,9 @@ export type SyncUsageParams = {
 
 export type SyncUsageResult = {
   stream: UsageStream
-  usage: UsageItemsResult
+  refused: UsageEventRefusal[]
   views: View[]
-  allowance_sets: AllowanceSet[]
+  limit_sets: LimitSet[]
   refused_views: ViewRefusal[]
   pricing: ViewPricing[]
   gates: number
@@ -2921,52 +2922,37 @@ export type UsageBucket = {
 export type UsageEstimate = {
   amount?: string
   event_type?: string
-  dimensions?: Record<string, number>
-  metadata?: Record<string, unknown>
+  properties?: Record<string, unknown>
 }
 
-export type UsageHold = {
-  customer_id?: string
-  allowance?: string
-  unit?: string
-  amount?: string
-}
-
-export type UsageItem = {
-  n?: number
+export type UsageEvent = {
+  id?: string
+  source?: string
   customer_id?: string
   customer_key?: string
+  event_type?: string
+  timestamp?: string
+  properties?: Record<string, unknown>
+  currency?: string
+  outcome?: "failed" | "succeeded"
   invoker?: string
   invoker_type?: "customer" | "delegated"
-  roles?: string[]
-  resource?: string | null
-  currency?: string
-  source?: string
-  source_id?: string
-  outcome?: "failed" | "succeeded"
-  event_type?: string
-  dimensions?: Record<string, number> | null
-  metadata?: Record<string, unknown> | null
-  amount?: string | null
-  occurred_at?: string
-  admitted_at?: string | null
+  amount?: string
+  admitted_at?: string
 }
 
-export type UsageItemRefusal = {
-  n: number
+export type UsageEventRefusal = {
+  index: number
+  id: string
   status: number
   error: ErrorDetails | null
 }
 
-export type UsageItemsResult = {
-  through_n: number
-  refused: UsageItemRefusal[]
-}
-
-export type UsagePeriod = {
-  interval: string
-  anchor?: "calendar" | "first_use" | "subscription"
-  kind?: "fixed" | "rate" | "rolling"
+export type UsageHold = {
+  customer_id?: string
+  limit?: string
+  unit?: string
+  amount?: string
 }
 
 export type UsageRow = {
@@ -2997,14 +2983,22 @@ export type View = {
   customer_id: string
   currency: string
   as_of: string
-  allowances: ViewAllowance[]
+  limits: ViewLimit[]
 }
 
-export type ViewAllowance = {
-  allowance: string
+export type ViewCount = {
+  limit: string
+  meter: string
+  event_type: string
+  value_property: string
+  aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
+}
+
+export type ViewLimit = {
+  limit: string
   meter: string
   unit: string
-  usage_period: UsagePeriod | null
+  reset: LimitReset | null
   overrun: "admit_while_positive" | "require_estimate"
   capacity: string
   used: string
@@ -3015,14 +3009,6 @@ export type ViewAllowance = {
   resets_at: string | null
   next: ViewWindow | null
   drain_per_hour: string
-}
-
-export type ViewCount = {
-  allowance: string
-  meter: string
-  event_type: string
-  value_property: string
-  aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
 }
 
 export type ViewMeteredPrice = {

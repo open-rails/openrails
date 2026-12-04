@@ -81,6 +81,12 @@ var retiredFields = map[reflect.Type]map[string]string{
 	reflect.TypeFor[UsagePeriod]():    retiredUsagePeriodFields,
 }
 
+// renamedFields are the fields a catalog record took a new name for: the old
+// name is refused naming the new one.
+var renamedFields = map[reflect.Type]map[string]string{
+	reflect.TypeFor[ApplyMeter](): {"group_by": "dimensions"},
+}
+
 // encoding/json accepts case-insensitive aliases for struct fields. Catalog
 // declarations deliberately require exact schema names, while opaque map keys
 // (entitlement names, provider names, dimensions) retain their original case.
@@ -115,6 +121,9 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 			}
 			if hint, retired := retiredFields[shape][name]; !ok && retired {
 				return fmt.Errorf("%s", hint)
+			}
+			if to, renamed := renamedFields[shape][name]; !ok && renamed {
+				return fmt.Errorf("field %q was renamed %q", name, to)
 			}
 			if !ok {
 				if meant := configdocument.NearMiss(name, slices.Collect(maps.Keys(fields))); meant != "" {

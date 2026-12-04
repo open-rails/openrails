@@ -52,19 +52,19 @@ type GateDeps struct {
 	Outbox UsageOutbox
 }
 
-// UsageOutbox stores a gate's captured usage until OpenRails settles it. It
-// must be safe for concurrent use.
+// UsageOutbox stores a gate's captured usage events until OpenRails has
+// taken them. It must be safe for concurrent use.
 //
+// Each item's event has its id before Put, so a resend sends the same id.
 // Put stores all of its items or none: an error means it stored nothing. A
 // Capture or Record whose Put fails fails, and its usage is never billed; an
-// outbox that stored an item and still returned an error has it refused as a
-// changed item when it is resent, never billed twice. Pending is read when a
-// gate starts and resent against the original streams. Ack follows
-// settlement.
+// outbox that stored an item and still returned an error resends it under
+// the same id, counted once. Pending is read when a gate starts and resent
+// on the original streams. Ack follows the sync that took them.
 type UsageOutbox interface {
 	Put(ctx context.Context, items []billing.OutboxItem) error
 	Pending(ctx context.Context) ([]billing.OutboxItem, error)
-	Ack(ctx context.Context, items []billing.UsageItemRef) error
+	Ack(ctx context.Context, events []billing.UsageEventRef) error
 }
 
 // ErrUnavailable is a decision the gate could not make because OpenRails
@@ -172,19 +172,21 @@ func (g *Gate) admitStrict(ctx context.Context, p billing.AdmitParams) (*Ticket,
 	return t, nil
 }
 
-// Record reports usage no ticket admitted, sent on the next sync. It counts
-// toward the customer's allowances and is billed as the server prices it. Every
-// Record that returns nil posts once, and one that returns an error stored
-// nothing, so a retry posts once.
-func (g *Gate) Record(ctx context.Context, u billing.UsageParams) error {
+// Record reports a usage event no ticket admitted, sent on the next sync. It
+// counts toward the customer's allowances and is billed as the server prices
+// it. An event with no id is given a UUIDv7 and one with no timestamp is
+// dated now, before it is queued, so every resend of it is the same event.
+// Every Record that returns nil posts once; one that returns an error stored
+// nothing, and a retry under the same id posts once.
+func (g *Gate) Record(ctx context.Context, e billing.UsageEvent) error {
 	if g.isClosed() {
 		return errGateClosed
 	}
-	item, err := recordItem(u)
+	event, err := recordEvent(e)
 	if err != nil {
 		return err
 	}
-	return g.g.record(ctx, item)
+	return g.g.record(ctx, event)
 }
 
 // Allowances is where the customer stands on each allowance, for display: its
@@ -197,10 +199,10 @@ func (g *Gate) Allowances(ctx context.Context, customer billing.CustomerID) ([]b
 	return g.g.allowances(ctx, customer)
 }
 
-// Flush syncs now and returns once every usage item captured before the call
-// is settled (and acked in the Outbox), or with ErrUnavailable, the sync's
+// Flush syncs now and returns once every usage event captured before the
+// call is taken (and acked in the Outbox), or with ErrUnavailable, the sync's
 // refusal or ctx's error; under a ctx with no deadline it gives up after a
-// bound with ErrUnavailable. It returns the errors of items OpenRails
+// bound with ErrUnavailable. It returns the errors of events OpenRails
 // refused since the last Flush; those posted nothing.
 func (g *Gate) Flush(ctx context.Context) error {
 	return g.g.flush(ctx, false)
@@ -285,11 +287,11 @@ func (t *Ticket) Refusal() *billing.Refusal {
 	return &out
 }
 
-// Capture reports the request's usage, sent on the next sync (with an
+// Capture reports the request's usage event, sent on the next sync (with an
 // Outbox, stored before Capture returns); nil captures the usage it was
-// admitted with. Its event type is the admitted one, Source defaults to
-// "admit" and SourceID to the request id. A dynamic card charges the
-// request's stated amount. A Strict ticket already took its units: Capture
+// admitted with. Its event type is the admitted one, its source defaults to
+// "admit" and its id to the request id, so a capture sent again, by any path,
+// counts once. A dynamic card charges the request's stated amount. A Strict ticket already took its units: Capture
 // confirms it. A capture that fails leaves the ticket open, to capture again
 // or release.
 func (t *Ticket) Capture(ctx context.Context, usage *billing.CaptureUsage) error {
@@ -303,7 +305,7 @@ func (t *Ticket) Capture(ctx context.Context, usage *billing.CaptureUsage) error
 	case p.Usage == nil:
 		return invalidParam("usage", "a request admitted without usage captures its own")
 	default:
-		u = billing.CaptureUsage{EventType: p.Usage.EventType, Resource: p.Resource, Metadata: p.Usage.Metadata, Source: p.Source, SourceID: p.RequestID, Dimensions: p.Usage.Dimensions}
+		u = billing.CaptureUsage{EventType: p.Usage.EventType, Properties: p.Usage.Properties, Source: p.Source, ID: p.RequestID}
 	}
 	if err := t.captureUsage(&u); err != nil {
 		return err
@@ -376,8 +378,8 @@ func (t *Ticket) captureUsage(u *billing.CaptureUsage) error {
 	if u.Source == "" {
 		u.Source = "admit"
 	}
-	if u.SourceID == "" {
-		u.SourceID = t.params.RequestID
+	if u.ID == "" {
+		u.ID = t.params.RequestID
 	}
 	return nil
 }
@@ -395,75 +397,48 @@ func statedAmount(p billing.AdmitParams) *int64 {
 	return nil
 }
 
-// captureItem is a ticket's usage as a stream reports it, numbered later: the
-// invoker attributes it was admitted with, and when.
-func captureItem(t *Ticket, u billing.CaptureUsage, now time.Time) billing.UsageItem {
+// captureEvent is a ticket's usage event: the invoker attributes it was
+// admitted with, and when.
+func captureEvent(t *Ticket, u billing.CaptureUsage, now time.Time) billing.UsageEvent {
 	p := t.params
-	item := billing.UsageItem{
-		CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Roles: p.Roles, Currency: p.Currency,
-		Source: u.Source, SourceID: u.SourceID, Outcome: billing.UsageSucceeded, EventType: u.EventType,
-		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: statedAmount(p), OccurredAt: now.UTC(),
-	}
-	res := p.Resource
-	if r := strings.TrimSpace(u.Resource); r != "" {
-		res = r
-	}
-	if res != "" {
-		item.Resource = &res
-	}
 	at := t.admittedAt.UTC()
-	item.AdmittedAt = &at
-	return item
+	return billing.UsageEvent{ID: u.ID, Source: u.Source, CustomerID: p.CustomerID, Invoker: p.Invoker, InvokerType: p.InvokerType, Currency: p.Currency,
+		Outcome: billing.UsageSucceeded, EventType: u.EventType, Properties: u.Properties, Amount: statedAmount(p), Timestamp: now.UTC(), AdmittedAt: &at}
 }
 
-func recordItem(u billing.UsageParams) (billing.UsageItem, error) {
-	u.Currency = catalog.Currency(normalizeCurrency(string(u.Currency)))
-	u.EventType = strings.TrimSpace(u.EventType)
+// recordEvent checks an event a gate records, and gives it the id and
+// timestamp its resends keep.
+func recordEvent(e billing.UsageEvent) (billing.UsageEvent, error) {
+	e.Currency = catalog.Currency(normalizeCurrency(string(e.Currency)))
+	e.EventType = strings.TrimSpace(e.EventType)
 	switch {
-	case u.CustomerID.IsZero():
-		return billing.UsageItem{}, invalidParam("customer_id", "customer_id is required")
-	case u.Currency == "":
-		return billing.UsageItem{}, invalidParam("currency", "currency is required")
-	case moneyutil.ValidateBalanceCurrency(string(u.Currency)) != nil:
-		return billing.UsageItem{}, currencyUnsupported()
-	case !validInvokerType(u.InvokerType):
-		return billing.UsageItem{}, invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
-	case u.EventType == "":
-		return billing.UsageItem{}, invalidParam("event_type", "event_type is required")
-	case strings.TrimSpace(u.Source) == "" || strings.TrimSpace(u.SourceID) == "":
-		return billing.UsageItem{}, invalidParam("source_id", "source and source_id are required")
-	case u.Amount != nil && *u.Amount < 0:
-		return billing.UsageItem{}, invalidParam("amount", "amount must be nonnegative")
+	case e.CustomerID.IsZero() == (e.CustomerKey == ""):
+		return billing.UsageEvent{}, invalidParam("customer_id", "name the customer by customer_id or customer_key, exactly one")
+	case e.Currency != "" && moneyutil.ValidateBalanceCurrency(string(e.Currency)) != nil:
+		return billing.UsageEvent{}, currencyUnsupported()
+	case !validInvokerType(e.InvokerType):
+		return billing.UsageEvent{}, invalidParam("invoker_type", `invoker_type must be "customer" or "delegated"`)
+	case e.EventType == "":
+		return billing.UsageEvent{}, invalidParam("event_type", "event_type is required")
+	case len(e.ID) > 255 || len(e.Source) > 255:
+		return billing.UsageEvent{}, invalidParam("id", "id and source must be at most 255 bytes")
+	case e.Amount != nil && *e.Amount < 0:
+		return billing.UsageEvent{}, invalidParam("amount", "amount must be nonnegative")
 	}
-	if u.InvokerType == "" {
-		u.InvokerType = billing.InvokerTypeCustomer
+	if e.ID == "" {
+		e.ID = uuid.Must(uuid.NewV7()).String()
 	}
-	if u.Outcome == "" {
-		u.Outcome = billing.UsageSucceeded
+	if e.InvokerType == "" {
+		e.InvokerType = billing.InvokerTypeCustomer
 	}
-	at := time.Now().UTC()
-	if u.OccurredAt != nil {
-		at = u.OccurredAt.UTC()
+	if e.Outcome == "" {
+		e.Outcome = billing.UsageSucceeded
 	}
-	return billing.UsageItem{
-		CustomerID: u.CustomerID, Invoker: u.Invoker, InvokerType: u.InvokerType, Currency: u.Currency,
-		Source: u.Source, SourceID: u.SourceID, Outcome: u.Outcome, EventType: u.EventType,
-		Dimensions: nonNilDims(u.Dimensions), Metadata: nonNilMeta(u.Metadata), Amount: u.Amount, OccurredAt: at,
-	}, nil
-}
-
-func nonNilDims(m map[string]int64) map[string]int64 {
-	if m == nil {
-		return map[string]int64{}
+	if e.Timestamp.IsZero() {
+		e.Timestamp = time.Now().UTC()
 	}
-	return m
-}
-
-func nonNilMeta(m map[string]any) map[string]any {
-	if m == nil {
-		return map[string]any{}
-	}
-	return m
+	e.Timestamp = e.Timestamp.UTC()
+	return e, nil
 }
 
 // normalizeGateAdmit checks what a gate decision needs of a request.
