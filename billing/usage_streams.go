@@ -143,11 +143,15 @@ type View struct {
 // streams' usage holds claim; Remaining is Capacity − Used − Held (for
 // balance, what the customer may spend before any credit line). A
 // first-use window not yet open has none. A null UsagePeriod never resets.
+// Overage charge includes its meter's usage while every charge allowance on
+// the meter has room, and refuses nothing: what is beyond costs the meter's
+// metered price, and spends balance.
 type ViewAllowance struct {
 	Allowance      string               `json:"allowance"`
 	Meter          string               `json:"meter"`
 	Unit           string               `json:"unit"`
 	UsagePeriod    *catalog.UsagePeriod `json:"usage_period"`
+	Overage        catalog.Overage      `json:"overage"`
 	Overrun        catalog.Overrun      `json:"overrun"`
 	Capacity       int64                `json:"capacity,string"`
 	Used           int64                `json:"used,string"`

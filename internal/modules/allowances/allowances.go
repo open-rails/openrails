@@ -73,9 +73,10 @@ func (d Definition) Restriction() bool { return d.Meter == catalog.RatedSpendMet
 func (d Definition) Credit() bool { return d.Meter == "" }
 
 // Throttle reports a counter allowance on a named meter, counted in the
-// admission store.
+// admission store: a refuse allowance of a day or less. A charge allowance
+// is never one: its excess is money, which a counter cannot price.
 func (d Definition) Throttle() bool {
-	return !d.Restriction() && !d.Credit() && IsThrottle(d.UsagePeriod)
+	return !d.Restriction() && !d.Credit() && !d.Charge() && IsThrottle(d.UsagePeriod)
 }
 
 // Never reports a usage period that never resets.
@@ -655,6 +656,11 @@ func (c Customer) anchors(ctx context.Context, def Definition, _ []Definition) (
 		return out, err
 	}
 	return out, nil
+}
+
+// Anchors place the customer's windows of def.
+func (c Customer) Anchors(ctx context.Context, def Definition) (Anchors, error) {
+	return c.anchors(ctx, def, nil)
 }
 
 // window is the current window of a rate allowance or a rated-spend allowance.

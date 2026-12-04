@@ -210,22 +210,55 @@ type outage struct {
 
 func (o outage) on() bool { return !o.since.IsZero() }
 
-// decision is a view's verdict on one request and, admitted, its takes.
+// decision is a view's verdict on one request and, admitted, its takes; err
+// is a request its pricing refused.
 type decision struct {
 	verdict verdict
 	refusal *billing.Refusal
 	takes   []take
+	err     error
+}
+
+// pricer is what a request takes of each allowance, given what of each
+// meter's usage allowances with overage charge still include.
+type pricer func(included free) ([]int64, error)
+
+// fixedCosts prices a request whatever is included.
+func fixedCosts(costs []int64) pricer { return func(free) ([]int64, error) { return costs, nil } }
+
+// charges reports a line of an allowance with overage charge: it includes
+// what fits and refuses nothing.
+func (l *lineState) charges() bool { return l.line.Overage == catalog.OverageCharge }
+
+// included is what the charge lines among lines, in spans at now, still
+// include of each meter's usage: the least room any of them that gives the
+// customer an amount has.
+func included(lines []*lineState, spans []*span, now time.Time) free {
+	return func(meter string) int64 {
+		room, found := int64(0), false
+		for i, l := range lines {
+			if !l.charges() || l.meter != meter || spans[i] == nil || l.line.Capacity == 0 {
+				continue
+			}
+			if r := max(l.room(spans[i], now, 0), 0); !found || r < room {
+				room = r
+			}
+			found = true
+		}
+		return room
+	}
 }
 
 // decide takes a request's costs from every allowance its set claims, or from
 // none, against the view less what the gate holds: an allowance refuses
 // a request that does not fit it, and the first refusal in the set's order
-// wins. Nothing is decided on the server, so what other gates admit unseen
+// wins; one with overage charge refuses nothing, and its money costs only
+// what is past it. Nothing is decided on the server, so what other gates admit unseen
 // may take an allowance past its line, by about what they admit in four sync
 // intervals. Offline, an allowance fits only within the gate's share of it, of a
 // view answered about when the outage began. A stale view decides one
 // request (probe) and holds the rest for a sync.
-func (v *custView) decide(set billing.AllowanceSet, costs []int64, now time.Time, down outage) decision {
+func (v *custView) decide(set billing.AllowanceSet, price pricer, now time.Time, down outage) decision {
 	offline := down.on()
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -243,14 +276,25 @@ func (v *custView) decide(set billing.AllowanceSet, costs []int64, now time.Time
 	}
 	out := decision{verdict: verdictLocal}
 	takes := make([]take, len(lines))
+	spans := make([]*span, len(lines))
 	for i, l := range lines {
 		s, ok := l.spanAt(now)
 		if !ok {
 			return decision{verdict: verdictCold}
 		}
-		c := costs[i]
+		spans[i] = s
+	}
+	costs, err := price(included(lines, spans, now))
+	if err != nil {
+		return decision{err: err}
+	}
+	for i, l := range lines {
+		s, c := spans[i], costs[i]
 		awp := l.line.Overrun == catalog.OverrunAdmitWhilePositive
 		takes[i] = takeOf(l, s, c)
+		if l.charges() {
+			continue
+		}
 		r := l.room(s, now, set.CreditLine)
 		if awp && r <= 0 || !awp && r < c {
 			if out.verdict != verdictRefuse {
@@ -376,6 +420,27 @@ func sameTime(a, b *time.Time) bool {
 		return a == nil && b == nil
 	}
 	return a.Equal(*b)
+}
+
+// freeOf is what the charge lines among lines still include of each meter's
+// usage, as the view stands now.
+func (v *custView) freeOf(lines []*lineState, now time.Time) free {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	spans := make([]*span, len(lines))
+	rooms := map[string]int64{}
+	for i, l := range lines {
+		if s, ok := l.spanAt(now); ok && l.charges() {
+			spans[i] = s
+		}
+	}
+	f := included(lines, spans, now)
+	for _, l := range lines {
+		if l.charges() {
+			rooms[l.meter] = f(l.meter)
+		}
+	}
+	return func(meter string) int64 { return rooms[meter] }
 }
 
 // display is the customer's resource quotas in the last view, including

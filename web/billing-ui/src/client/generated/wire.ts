@@ -2969,6 +2969,7 @@ export type ViewAllowance = {
   meter: string
   unit: string
   usage_period: UsagePeriod | null
+  overage: "charge" | "refuse"
   overrun: "admit_while_positive" | "require_estimate"
   capacity: string
   used: string

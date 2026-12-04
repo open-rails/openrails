@@ -76,6 +76,8 @@ func (s *Service) history(ctx context.Context, events bool, f eventstore.History
 // shared across the bucket's rows by quantity. A positive part
 // is the row's Amount, a negative one (a volume tier's fall) its Discount,
 // so a period's rows less their discounts sum to the price of its total.
+// What allowances with overage charge include of a period's line is its
+// first usage, free, so the period's rows sum to what posts.
 func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f eventstore.HistoryFilter, rows []eventstore.UsageBucket) error {
 	type cell struct {
 		customer         billing.CustomerID
@@ -83,6 +85,8 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 		meter, cell      string
 	}
 	cells := map[cell][]int{}
+	periods := map[cell]time.Time{}
+	var customers []uuid.UUID
 	var from time.Time
 	var ids []uuid.UUID
 	for i, r := range rows {
@@ -91,6 +95,10 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 		}
 		k := cell{r.CustomerID, r.Currency, r.PeriodStartsAt.Format(time.RFC3339Nano), r.Meter, r.Cell}
 		cells[k] = append(cells[k], i)
+		periods[k] = r.PeriodStartsAt.UTC()
+		if c := r.CustomerID.UUID(); !slices.Contains(customers, c) {
+			customers = append(customers, c)
+		}
 		ids = append(ids, r.PriceID)
 		if from.IsZero() || r.PeriodStartsAt.Before(from) {
 			from = r.PeriodStartsAt
@@ -123,15 +131,24 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 	if err != nil {
 		return err
 	}
+	included, err := s.readIncluded(ctx, s.db.Gen(ctx), mid.UUID(), customers, s.now(), time.Time{})
+	if err != nil {
+		return err
+	}
 	for k, idx := range cells {
 		cum := start[k]
 		if cum == nil {
 			cum = map[uuid.UUID]*versionQuantity{}
 		}
+		inc, _ := included.lines[k.customer.UUID()].of(k.currency)
 		price := func() (map[uuid.UUID]int64, error) {
 			qs := make([]versionQuantity, 0, len(cum))
 			for _, v := range cum {
-				qs = append(qs, *v)
+				q := *v
+				if free := inc.get(periods[k], lineKey{k.meter, k.cell, q.version}); free != nil {
+					q.quantity, q.stated = max(q.quantity-free.quantity, 0), max(q.stated-free.stated, 0)
+				}
+				qs = append(qs, q)
 			}
 			amounts, err := versions.cellPrice(k.cell, qs)
 			if err != nil {

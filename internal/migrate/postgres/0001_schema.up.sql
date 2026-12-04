@@ -893,7 +893,7 @@ CREATE TABLE billing.catalog_allowances (
     usage_period_interval text CHECK (usage_period_interval ~ '^[1-9][0-9]{0,8} (minute|hour|day|week|month)s?$' OR usage_period_interval = 'billing_period'),
     usage_period_anchor text CHECK (usage_period_anchor IN ('calendar', 'subscription', 'first_use')),
     usage_period_kind text CHECK (usage_period_kind IN ('fixed', 'rolling', 'rate')),
-    overage text NOT NULL CHECK (overage = 'refuse'),
+    overage text NOT NULL CHECK (overage IN ('refuse', 'charge')),
     overrun text NOT NULL CHECK (overrun IN ('require_estimate', 'admit_while_positive')),
     max_rollover_amount bigint NOT NULL CHECK (max_rollover_amount >= 0),
     min_rollover_amount bigint NOT NULL CHECK (min_rollover_amount >= 0 AND min_rollover_amount <= max_rollover_amount),
@@ -914,9 +914,14 @@ CREATE TABLE billing.catalog_allowances (
     CONSTRAINT catalog_allowances_rated_spend_check CHECK (NOT rated_spend OR usage_period_anchor IS DISTINCT FROM 'first_use'),
     CONSTRAINT catalog_allowances_rollover_check CHECK (
         max_rollover_amount = 0 AND NOT preserve_overage_at_reset
-        OR NOT rated_spend AND usage_period_kind = 'fixed')
+        OR NOT rated_spend AND usage_period_kind = 'fixed'),
+    CONSTRAINT catalog_allowances_charge_check CHECK (
+        overage = 'refuse'
+        OR meter_key IS NOT NULL AND overrun = 'require_estimate' AND NOT preserve_overage_at_reset
+           AND usage_period_kind IS DISTINCT FROM 'rolling' AND usage_period_kind IS DISTINCT FROM 'rate')
 );
 COMMENT ON TABLE billing.catalog_allowances IS 'An allowance, a metered entitlement: what spends it (a meter''s count, rated spend, or credit in a declared unit), the amount every customer gets per usage period and the levels that raise it. A balance that refills (allowance_balances), or a counter in Redis for a refuse allowance of a day or less (rolling and rate included); on rated spend a cap on what usage cost.';
+COMMENT ON COLUMN billing.catalog_allowances.overage IS 'What happens once it is used up: refuse refuses; charge includes the usage that fits it, and usage beyond it continues, priced by the meter''s metered price (included_usage_marks).';
 COMMENT ON COLUMN billing.catalog_allowances.meter_key IS 'The declared meter it counts; NULL on rated spend or for credit.';
 COMMENT ON COLUMN billing.catalog_allowances.currency IS 'The currency its amounts name: rated spend''s real currency, or a credit allowance''s declared unit; NULL on a declared meter.';
 COMMENT ON COLUMN billing.catalog_allowances.amount IS 'The base: what every customer gets each usage period, in native units of its currency or its meter''s units.';
@@ -2953,6 +2958,31 @@ COMMENT ON COLUMN billing.allowance_balances.window_ends_at IS 'The window''s en
 CREATE INDEX allowance_balances_allowance_key_idx ON billing.allowance_balances (merchant_id, allowance_key);
 COMMENT ON INDEX billing.allowance_balances_allowance_key_idx IS 'Whether an allowance has balances, before its meter or usage period may change.';
 
+CREATE TABLE billing.included_usage_marks (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    allowance_key text NOT NULL CHECK (allowance_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
+    meter_key text NOT NULL,
+    decided_through timestamptz NOT NULL,
+    balance bigint NOT NULL,
+    used bigint NOT NULL CHECK (used >= 0),
+    amount bigint NOT NULL CHECK (amount >= 0),
+    max_rollover_amount bigint NOT NULL CHECK (max_rollover_amount >= 0),
+    min_rollover_amount bigint NOT NULL CHECK (min_rollover_amount >= 0),
+    window_starts_at timestamptz NOT NULL,
+    window_ends_at timestamptz CHECK (window_ends_at >= window_starts_at),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id, allowance_key),
+    CONSTRAINT included_usage_marks_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT included_usage_marks_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT
+);
+COMMENT ON TABLE billing.included_usage_marks IS 'Where an allowance with overage charge stands in deciding what of its meter''s usage it includes: the event store''s quarter hours before decided_through are decided (usage_totals.included), and the walk over later ones resumes from here. Written under the customer lock by a fold or a posting, ahead of it; a customer whose metered usage no fold or posting reached has no row.';
+COMMENT ON COLUMN billing.included_usage_marks.decided_through IS 'The quarter hour the decided ones end at; every charge allowance on the meter is decided through the same instant.';
+COMMENT ON COLUMN billing.included_usage_marks.balance IS 'What the allowance held at window_starts_at, under amount and the rollover amounts.';
+COMMENT ON COLUMN billing.included_usage_marks.used IS 'The meter''s priced usage of the window before decided_through, in the event store''s quarter hours.';
+COMMENT ON COLUMN billing.included_usage_marks.window_ends_at IS 'The window''s end; NULL for one that never ends, equal to window_starts_at when a first-use window closed and none is open.';
+
 CREATE TABLE billing.allowance_log (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL,
@@ -3021,16 +3051,20 @@ CREATE TABLE billing.usage_totals (
     price_id uuid NOT NULL,
     quantity bigint NOT NULL CHECK (quantity >= 0),
     stated bigint NOT NULL CHECK (stated >= 0),
+    included bigint NOT NULL CHECK (included >= 0),
+    included_stated bigint NOT NULL CHECK (included_stated >= 0),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id),
     CONSTRAINT usage_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT usage_totals_price_id_fkey FOREIGN KEY (merchant_id, price_id) REFERENCES billing.prices (merchant_id, id),
     CONSTRAINT usage_totals_period_check CHECK (period_ends_at > period_starts_at)
 );
-COMMENT ON TABLE billing.usage_totals IS 'Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store''s running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.';
+COMMENT ON TABLE billing.usage_totals IS 'Usage per customer, currency, pricing period (its start), meter cell and price version: the posted positions, the quantity and stated amount postings took of the event store''s running totals (usage_periods) less what allowances with overage charge included, written by postings; and what those allowances included, written as folds and postings decide it. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.';
 COMMENT ON COLUMN billing.usage_totals.cell IS 'The meter''s matrix cell; empty without one.';
 COMMENT ON COLUMN billing.usage_totals.price_id IS 'The immutable price version in force for the usage: posting prices the period''s quantity with its terms, so a later version never re-rates it.';
-COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postings took: the next takes the event store''s total less it.';
+COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postings took, past what allowances included: the next takes the event store''s total less included, less it.';
+COMMENT ON COLUMN billing.usage_totals.included IS 'What allowances with overage charge included of the line, decided a quarter hour at a time in time order by folds and postings (included_usage_marks): pending usage and postings price only the rest. Usage that reaches a decided quarter hour later is priced.';
+COMMENT ON COLUMN billing.usage_totals.included_stated IS 'Under a dynamic price, the stated amounts of the included usage, pro rata within each quarter hour.';
 COMMENT ON COLUMN billing.usage_totals.period_ends_at IS 'The period''s end as the last posting billed it, from the account; a period is named by its start.';
 
 CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_starts_at);

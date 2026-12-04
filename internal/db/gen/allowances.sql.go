@@ -295,6 +295,64 @@ func (q *Queries) ListConsumedByKey(ctx context.Context, arg ListConsumedByKeyPa
 	return items, nil
 }
 
+const listIncludedUsageMarks = `-- name: ListIncludedUsageMarks :many
+SELECT customer_id, allowance_key, meter_key, decided_through, balance, used, amount, max_rollover_amount, min_rollover_amount, window_starts_at, window_ends_at
+FROM billing.included_usage_marks
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+ORDER BY customer_id, allowance_key
+`
+
+type ListIncludedUsageMarksParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+}
+
+type ListIncludedUsageMarksRow struct {
+	CustomerID        uuid.UUID
+	AllowanceKey      string
+	MeterKey          string
+	DecidedThrough    time.Time
+	Balance           int64
+	Used              int64
+	Amount            int64
+	MaxRolloverAmount int64
+	MinRolloverAmount int64
+	WindowStartsAt    time.Time
+	WindowEndsAt      *time.Time
+}
+
+func (q *Queries) ListIncludedUsageMarks(ctx context.Context, arg ListIncludedUsageMarksParams) ([]ListIncludedUsageMarksRow, error) {
+	rows, err := q.db.Query(ctx, listIncludedUsageMarks, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIncludedUsageMarksRow
+	for rows.Next() {
+		var i ListIncludedUsageMarksRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.AllowanceKey,
+			&i.MeterKey,
+			&i.DecidedThrough,
+			&i.Balance,
+			&i.Used,
+			&i.Amount,
+			&i.MaxRolloverAmount,
+			&i.MinRolloverAmount,
+			&i.WindowStartsAt,
+			&i.WindowEndsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const saveAllowanceBalances = `-- name: SaveAllowanceBalances :exec
 INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, allowance_key, remaining, amount, max_rollover_amount, min_rollover_amount,
     preserve_overage_at_reset, window_starts_at, window_ends_at)
@@ -336,6 +394,57 @@ func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBa
 		arg.MaxRolloverAmounts,
 		arg.MinRolloverAmounts,
 		arg.PreserveOverages,
+		arg.WindowStartsAts,
+		arg.WindowEndsAts,
+	)
+	return err
+}
+
+const saveIncludedUsageMarks = `-- name: SaveIncludedUsageMarks :exec
+INSERT INTO billing.included_usage_marks AS m (merchant_id, customer_id, allowance_key, meter_key, decided_through, balance, used, amount,
+    max_rollover_amount, min_rollover_amount, window_starts_at, window_ends_at)
+SELECT $1::uuid, x.customer_id, x.allowance_key, x.meter_key, x.decided_through, x.balance, x.used, x.amount,
+    x.max_rollover_amount, x.min_rollover_amount, x.window_starts_at, NULLIF(x.window_ends_at, 'epoch'::timestamptz)
+FROM unnest($2::uuid[], $3::text[], $4::text[], $5::timestamptz[],
+    $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[],
+    $10::bigint[], $11::timestamptz[], $12::timestamptz[])
+    AS x(customer_id, allowance_key, meter_key, decided_through, balance, used, amount, max_rollover_amount, min_rollover_amount, window_starts_at, window_ends_at)
+ORDER BY x.customer_id, x.allowance_key
+ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
+    meter_key = EXCLUDED.meter_key, decided_through = EXCLUDED.decided_through, balance = EXCLUDED.balance, used = EXCLUDED.used,
+    amount = EXCLUDED.amount, max_rollover_amount = EXCLUDED.max_rollover_amount, min_rollover_amount = EXCLUDED.min_rollover_amount,
+    window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now()
+WHERE m.decided_through < EXCLUDED.decided_through
+`
+
+type SaveIncludedUsageMarksParams struct {
+	MerchantID         uuid.UUID
+	CustomerIds        []uuid.UUID
+	AllowanceKeys      []string
+	MeterKeys          []string
+	DecidedThroughs    []time.Time
+	Balances           []int64
+	Useds              []int64
+	Amounts            []int64
+	MaxRolloverAmounts []int64
+	MinRolloverAmounts []int64
+	WindowStartsAts    []time.Time
+	WindowEndsAts      []time.Time
+}
+
+// A window without an end is sent as the epoch.
+func (q *Queries) SaveIncludedUsageMarks(ctx context.Context, arg SaveIncludedUsageMarksParams) error {
+	_, err := q.db.Exec(ctx, saveIncludedUsageMarks,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.AllowanceKeys,
+		arg.MeterKeys,
+		arg.DecidedThroughs,
+		arg.Balances,
+		arg.Useds,
+		arg.Amounts,
+		arg.MaxRolloverAmounts,
+		arg.MinRolloverAmounts,
 		arg.WindowStartsAts,
 		arg.WindowEndsAts,
 	)

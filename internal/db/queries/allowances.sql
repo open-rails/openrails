@@ -23,6 +23,29 @@ ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
     min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
     window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now();
 
+-- name: ListIncludedUsageMarks :many
+SELECT customer_id, allowance_key, meter_key, decided_through, balance, used, amount, max_rollover_amount, min_rollover_amount, window_starts_at, window_ends_at
+FROM billing.included_usage_marks
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+ORDER BY customer_id, allowance_key;
+
+-- A window without an end is sent as the epoch.
+-- name: SaveIncludedUsageMarks :exec
+INSERT INTO billing.included_usage_marks AS m (merchant_id, customer_id, allowance_key, meter_key, decided_through, balance, used, amount,
+    max_rollover_amount, min_rollover_amount, window_starts_at, window_ends_at)
+SELECT sqlc.arg(merchant_id)::uuid, x.customer_id, x.allowance_key, x.meter_key, x.decided_through, x.balance, x.used, x.amount,
+    x.max_rollover_amount, x.min_rollover_amount, x.window_starts_at, NULLIF(x.window_ends_at, 'epoch'::timestamptz)
+FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(allowance_keys)::text[], sqlc.arg(meter_keys)::text[], sqlc.arg(decided_throughs)::timestamptz[],
+    sqlc.arg(balances)::bigint[], sqlc.arg(useds)::bigint[], sqlc.arg(amounts)::bigint[], sqlc.arg(max_rollover_amounts)::bigint[],
+    sqlc.arg(min_rollover_amounts)::bigint[], sqlc.arg(window_starts_ats)::timestamptz[], sqlc.arg(window_ends_ats)::timestamptz[])
+    AS x(customer_id, allowance_key, meter_key, decided_through, balance, used, amount, max_rollover_amount, min_rollover_amount, window_starts_at, window_ends_at)
+ORDER BY x.customer_id, x.allowance_key
+ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
+    meter_key = EXCLUDED.meter_key, decided_through = EXCLUDED.decided_through, balance = EXCLUDED.balance, used = EXCLUDED.used,
+    amount = EXCLUDED.amount, max_rollover_amount = EXCLUDED.max_rollover_amount, min_rollover_amount = EXCLUDED.min_rollover_amount,
+    window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now()
+WHERE m.decided_through < EXCLUDED.decided_through;
+
 -- Merchants declaring an allowance on a named meter, with where the fold
 -- job read their ended windows through.
 -- name: ListAllowanceFoldMerchants :many

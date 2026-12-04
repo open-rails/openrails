@@ -19,13 +19,16 @@ import (
 )
 
 // The event store's running totals (usage_periods) are what usage counts:
-// intake stamps, the store sums, and a posting takes a period's total less
-// what earlier postings took (usage_totals, the posted positions), so each
-// event posts once and late usage on the next posting. Pending usage is that
+// intake stamps, the store sums, and a posting takes a period's total, less
+// what allowances with overage charge include (usage_included.go), less what
+// earlier postings took (usage_totals, the posted positions), so each event
+// posts once and late usage on the next posting. Pending usage is that
 // difference priced, per period never below zero: a volume tier's fall is
-// credited when it posts, not before. A total below what posted (a store
-// restored from an older copy) is read as what posted: nothing is credited
-// back, and the posting raises usage.store_behind_postings.
+// credited when it posts, not before. What posted stays posted: an
+// allowance that includes more later credits nothing back. A total below
+// what posted and was decided included (a store restored from an older
+// copy) is read as what posted, and the posting raises
+// usage.store_behind_postings.
 
 // UsageReadLag is how long a read of the event store may miss an insert it
 // acknowledged (a replica catching up, a copy committed late into a window
@@ -49,8 +52,14 @@ func usageOpenSince(now time.Time) time.Time { return now.Add(-retention.UsageRe
 // totals and the posted positions, by period (its start), meter cell and
 // price version.
 type customerUsage struct {
+	// total is what is billable: the store's totals less what allowances
+	// include, never below what posted.
 	total  periodTotals
 	posted periodTotals
+	// included is what allowances include of the totals; charged the meters
+	// an allowance with overage charge includes.
+	included periodTotals
+	charged  map[string]bool
 	// recorded is when each posted position was written.
 	recorded map[periodLine]time.Time
 	// behind are the posted lines the store's totals are under.
@@ -121,29 +130,50 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 		}
 		u.total.add(r.PeriodStartsAt, lineKey{r.Meter, r.Cell, r.PriceID}, r.Quantity, r.Stated)
 	}
-	for _, u := range out {
-		u.settle()
+	inc, err := s.readIncluded(ctx, q, merchantID, customers, now, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	for c, u := range out {
+		all, decided := inc.lines[c].of(currency)
+		u.charged = inc.charged
+		u.settle(all, decided)
 	}
 	return out, nil
 }
 
-// settle reads a total below what posted, none included, as what posted,
-// each of quantity and stated at least its posted part, recording it, and
-// gives every posted line a total.
-func (u *customerUsage) settle() {
+// settle makes the totals billable: each line's total less what allowances
+// include of it, never below what posted. A total below what posted and was
+// decided included (a store restored from an older copy) is recorded, and
+// read as what posted.
+func (u *customerUsage) settle(included, decided periodTotals) {
+	u.included = included
 	for period, lines := range u.posted {
 		for k, p := range lines {
 			t := u.total.get(period, k)
-			if t != nil && t.quantity >= p.quantity && t.stated >= p.stated {
-				continue
-			}
 			if t == nil {
 				t = &periodQuantity{period: period, key: k}
+				u.total.set(period, k, 0, 0)
 			}
-			if t.quantity < p.quantity || t.stated < p.stated {
+			var d periodQuantity
+			if v := decided.get(period, k); v != nil {
+				d = *v
+			}
+			if t.quantity < addSat(p.quantity, d.quantity) || t.stated < addSat(p.stated, d.stated) {
 				u.behind = append(u.behind, behindLine{stored: *t, posted: *p, recorded: u.recorded[periodLine{period, k}]})
 			}
-			u.total.set(period, k, max(t.quantity, p.quantity), max(t.stated, p.stated))
+		}
+	}
+	for period, lines := range u.total {
+		for k, t := range lines {
+			quantity, stated := t.quantity, t.stated
+			if inc := included.get(period, k); inc != nil {
+				quantity, stated = max(quantity-inc.quantity, 0), max(stated-inc.stated, 0)
+			}
+			if p := u.posted.get(period, k); p != nil {
+				quantity, stated = max(quantity, p.quantity), max(stated, p.stated)
+			}
+			t.quantity, t.stated = quantity, stated
 		}
 	}
 }

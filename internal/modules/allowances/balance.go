@@ -18,9 +18,9 @@ import (
 // bound.
 
 // Balanced reports an allowance kept as a balance: on a named meter, it
-// refills, neither a counter nor rated spend.
+// refills, neither a counter nor rated spend. A charge allowance always is.
 func (d Definition) Balanced() bool {
-	return !d.Restriction() && !d.Credit() && !IsThrottle(d.UsagePeriod)
+	return !d.Restriction() && !d.Credit() && (d.Charge() || !IsThrottle(d.UsagePeriod))
 }
 
 // Terms are what a grant issues each window and keeps of an ending balance

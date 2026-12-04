@@ -4145,6 +4145,7 @@ pkg openrails/billing, type ViewAllowance struct, DrainPerHour int64 `json:"drai
 pkg openrails/billing, type ViewAllowance struct, Held int64 `json:"held,string"`
 pkg openrails/billing, type ViewAllowance struct, Meter string `json:"meter"`
 pkg openrails/billing, type ViewAllowance struct, Next *ViewWindow `json:"next"`
+pkg openrails/billing, type ViewAllowance struct, Overage catalog.Overage `json:"overage"`
 pkg openrails/billing, type ViewAllowance struct, Overrun catalog.Overrun `json:"overrun"`
 pkg openrails/billing, type ViewAllowance struct, Remaining int64 `json:"remaining,string"`
 pkg openrails/billing, type ViewAllowance struct, ResetsAt *time.Time `json:"resets_at"`

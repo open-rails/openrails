@@ -63,7 +63,7 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: ListUsagePositions :many
 -- Customers' posted positions in a currency, of the pricing periods that
 -- start at or after started_from: what postings took of the event store's
--- totals, and when.
+-- totals, past what allowances included, and when.
 SELECT customer_id, period_starts_at, meter_key, cell, price_id, quantity, stated, updated_at
 FROM billing.usage_totals
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND currency = sqlc.arg(currency)::text
@@ -75,15 +75,39 @@ ORDER BY customer_id, period_starts_at, meter_key, cell, price_id;
 -- customer's lock: the next posting takes the event store's total less them.
 -- A period is its start; its end is the one the posting billed.
 INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
-    quantity, stated, updated_at)
+    quantity, stated, included, included_stated, updated_at)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
-       m.price_id, m.quantity, m.stated, sqlc.arg(now)::timestamptz
+       m.price_id, m.quantity, m.stated, 0, 0, sqlc.arg(now)::timestamptz
 FROM unnest(sqlc.arg(period_starts_ats)::timestamptz[], sqlc.arg(period_ends_ats)::timestamptz[], sqlc.arg(meter_keys)::text[], sqlc.arg(cells)::text[],
     sqlc.arg(price_ids)::uuid[], sqlc.arg(quantities)::bigint[], sqlc.arg(stateds)::bigint[])
     AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated)
 ORDER BY m.period_starts_at, m.meter_key, m.cell, m.price_id
 ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
     period_ends_at = EXCLUDED.period_ends_at, quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at;
+
+-- name: AddIncludedUsage :exec
+-- What a decision found allowances with overage charge include, added to
+-- each line's, in key order under the customers' locks. A line no posting
+-- took yet is written with nothing posted.
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
+    quantity, stated, included, included_stated, updated_at)
+SELECT sqlc.arg(merchant_id)::uuid, m.customer_id, m.currency, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
+       m.price_id, 0, 0, m.included, m.included_stated, sqlc.arg(now)::timestamptz
+FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[], sqlc.arg(period_starts_ats)::timestamptz[], sqlc.arg(period_ends_ats)::timestamptz[],
+    sqlc.arg(meter_keys)::text[], sqlc.arg(cells)::text[], sqlc.arg(price_ids)::uuid[], sqlc.arg(includeds)::bigint[], sqlc.arg(included_stateds)::bigint[])
+    AS m(customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, included, included_stated)
+ORDER BY m.customer_id, m.currency, m.period_starts_at, m.meter_key, m.cell, m.price_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
+    included = t.included + EXCLUDED.included, included_stated = t.included_stated + EXCLUDED.included_stated;
+
+-- name: ListIncludedUsage :many
+-- What allowances with overage charge included of customers' usage of the
+-- pricing periods that start at or after started_from, in every currency.
+SELECT customer_id, currency, period_starts_at, meter_key, cell, price_id, included, included_stated
+FROM billing.usage_totals
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND period_starts_at >= sqlc.arg(started_from)::timestamptz AND (included > 0 OR included_stated > 0)
+ORDER BY customer_id, currency, period_starts_at, meter_key, cell, price_id;
 
 -- name: ListUsagePriceVersions :many
 -- The price versions usage was priced under, with the price (product and

@@ -140,7 +140,8 @@ type usageAccount struct {
 
 // lockUsage takes the customer's lock and its queued account's (every sync
 // that queued the customer's usage committed, its usage in the store, and
-// later ones wait), then its draft.
+// later ones wait), decides what allowances include of its usage, then
+// takes its draft.
 func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
 	a := &usageAccount{merchant: merchantID, customer: customer, currency: currency, now: s.now()}
 	// The merchant's configuration is read before the balance moves: a first
@@ -150,6 +151,11 @@ func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 		return nil, err
 	}
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
+		return nil, err
+	}
+	// What allowances include of the usage before the quarter hours a sync
+	// may still reach is decided first: the posting is final for it.
+	if err := s.DecideIncluded(ctx, q, merchantID, []uuid.UUID{customer}, a.now, a.now.Add(-AllowanceFoldDelay)); err != nil {
 		return nil, err
 	}
 	key := gen.LockUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
@@ -385,11 +391,17 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 			was := u.posted.get(period, k)
 			target := *t
 			if !everything {
-				// What occurred before the cut, never less than what posted.
+				// What occurred before the cut, less all an allowance includes
+				// of the period (what it includes before the cut, at most),
+				// never less than what posted.
 				o := occurred.get(period, k)
 				target.quantity, target.stated = 0, 0
 				if o != nil {
-					target.quantity, target.stated = min(o.quantity, t.quantity), min(o.stated, t.stated)
+					quantity, stated := o.quantity, o.stated
+					if inc := u.included.get(period, k); inc != nil {
+						quantity, stated = max(quantity-inc.quantity, 0), max(stated-inc.stated, 0)
+					}
+					target.quantity, target.stated = min(quantity, t.quantity), min(stated, t.stated)
 				}
 				if was != nil {
 					target.quantity, target.stated = max(target.quantity, was.quantity), max(target.stated, was.stated)

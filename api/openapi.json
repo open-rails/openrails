@@ -30468,6 +30468,13 @@
               }
             ]
           },
+          "overage": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "refuse"
+            ]
+          },
           "overrun": {
             "type": "string",
             "enum": [
@@ -30544,6 +30551,7 @@
           "meter",
           "unit",
           "usage_period",
+          "overage",
           "overrun",
           "capacity",
           "used",

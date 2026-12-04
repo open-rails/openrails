@@ -12,6 +12,53 @@ import (
 	"github.com/google/uuid"
 )
 
+const addIncludedUsage = `-- name: AddIncludedUsage :exec
+INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
+    quantity, stated, included, included_stated, updated_at)
+SELECT $1::uuid, m.customer_id, m.currency, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
+       m.price_id, 0, 0, m.included, m.included_stated, $2::timestamptz
+FROM unnest($3::uuid[], $4::text[], $5::timestamptz[], $6::timestamptz[],
+    $7::text[], $8::text[], $9::uuid[], $10::bigint[], $11::bigint[])
+    AS m(customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id, included, included_stated)
+ORDER BY m.customer_id, m.currency, m.period_starts_at, m.meter_key, m.cell, m.price_id
+ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, cell, price_id) DO UPDATE SET
+    included = t.included + EXCLUDED.included, included_stated = t.included_stated + EXCLUDED.included_stated
+`
+
+type AddIncludedUsageParams struct {
+	MerchantID      uuid.UUID
+	Now             time.Time
+	CustomerIds     []uuid.UUID
+	Currencies      []string
+	PeriodStartsAts []time.Time
+	PeriodEndsAts   []time.Time
+	MeterKeys       []string
+	Cells           []string
+	PriceIds        []uuid.UUID
+	Includeds       []int64
+	IncludedStateds []int64
+}
+
+// What a decision found allowances with overage charge include, added to
+// each line's, in key order under the customers' locks. A line no posting
+// took yet is written with nothing posted.
+func (q *Queries) AddIncludedUsage(ctx context.Context, arg AddIncludedUsageParams) error {
+	_, err := q.db.Exec(ctx, addIncludedUsage,
+		arg.MerchantID,
+		arg.Now,
+		arg.CustomerIds,
+		arg.Currencies,
+		arg.PeriodStartsAts,
+		arg.PeriodEndsAts,
+		arg.MeterKeys,
+		arg.Cells,
+		arg.PriceIds,
+		arg.Includeds,
+		arg.IncludedStateds,
+	)
+	return err
+}
+
 const getUsagePosting = `-- name: GetUsagePosting :one
 SELECT usage_post_due_at::timestamptz AS due_at FROM billing.money_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
@@ -80,6 +127,62 @@ func (q *Queries) ListDueUsagePostings(ctx context.Context, arg ListDueUsagePost
 			&i.MerchantID,
 			&i.CustomerID,
 			&i.Currency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncludedUsage = `-- name: ListIncludedUsage :many
+SELECT customer_id, currency, period_starts_at, meter_key, cell, price_id, included, included_stated
+FROM billing.usage_totals
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND period_starts_at >= $3::timestamptz AND (included > 0 OR included_stated > 0)
+ORDER BY customer_id, currency, period_starts_at, meter_key, cell, price_id
+`
+
+type ListIncludedUsageParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	StartedFrom time.Time
+}
+
+type ListIncludedUsageRow struct {
+	CustomerID     uuid.UUID
+	Currency       string
+	PeriodStartsAt time.Time
+	MeterKey       string
+	Cell           string
+	PriceID        uuid.UUID
+	Included       int64
+	IncludedStated int64
+}
+
+// What allowances with overage charge included of customers' usage of the
+// pricing periods that start at or after started_from, in every currency.
+func (q *Queries) ListIncludedUsage(ctx context.Context, arg ListIncludedUsageParams) ([]ListIncludedUsageRow, error) {
+	rows, err := q.db.Query(ctx, listIncludedUsage, arg.MerchantID, arg.CustomerIds, arg.StartedFrom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListIncludedUsageRow
+	for rows.Next() {
+		var i ListIncludedUsageRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.PeriodStartsAt,
+			&i.MeterKey,
+			&i.Cell,
+			&i.PriceID,
+			&i.Included,
+			&i.IncludedStated,
 		); err != nil {
 			return nil, err
 		}
@@ -186,7 +289,7 @@ type ListUsagePositionsRow struct {
 
 // Customers' posted positions in a currency, of the pricing periods that
 // start at or after started_from: what postings took of the event store's
-// totals, and when.
+// totals, past what allowances included, and when.
 func (q *Queries) ListUsagePositions(ctx context.Context, arg ListUsagePositionsParams) ([]ListUsagePositionsRow, error) {
 	rows, err := q.db.Query(ctx, listUsagePositions,
 		arg.MerchantID,
@@ -359,9 +462,9 @@ func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingPa
 
 const setUsagePositions = `-- name: SetUsagePositions :exec
 INSERT INTO billing.usage_totals AS t (merchant_id, customer_id, currency, period_starts_at, period_ends_at, meter_key, cell, price_id,
-    quantity, stated, updated_at)
+    quantity, stated, included, included_stated, updated_at)
 SELECT $1::uuid, $2::uuid, $3::text, m.period_starts_at, m.period_ends_at, m.meter_key, m.cell,
-       m.price_id, m.quantity, m.stated, $4::timestamptz
+       m.price_id, m.quantity, m.stated, 0, 0, $4::timestamptz
 FROM unnest($5::timestamptz[], $6::timestamptz[], $7::text[], $8::text[],
     $9::uuid[], $10::bigint[], $11::bigint[])
     AS m(period_starts_at, period_ends_at, meter_key, cell, price_id, quantity, stated)

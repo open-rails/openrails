@@ -316,7 +316,8 @@ type Consumed struct {
 // the event store's usage. The caller holds the customer's lock. No line on
 // the meters, or one whose amount is 0 for the customer, is refused
 // allowance_not_granted; a line its meter's units do not fit
-// allowance_exhausted. Counters decide in the admission store, in one step
+// allowance_exhausted. A charge allowance refuses neither: what does not fit
+// it continues, its balance below zero. Counters decide in the admission store, in one step
 // that takes from every counter or none less live holds, before the
 // transaction commits; a rollback gives the take back, and a store that
 // cannot answer refuses (ErrAdmissionUnavailable). A reversal leaves a
@@ -350,7 +351,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	var taking []Line
 	for _, line := range lines {
 		def, want := line.Def, units[line.Def.Meter]
-		if def.Amount == 0 {
+		if def.Amount == 0 && !def.Charge() {
 			// An allowance that gives the customer none refuses what it counts.
 			key := def.Key
 			return Consumed{Lines: customerAllowances(lines), Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}}, nil
@@ -361,6 +362,9 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 				return Consumed{}, err
 			}
 			settled[def.Key] = s
+		}
+		if def.Charge() {
+			continue
 		}
 		awp := def.Overrun == catalog.OverrunAdmitWhilePositive
 		if def.Throttle() {

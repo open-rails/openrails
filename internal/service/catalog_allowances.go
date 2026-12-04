@@ -160,6 +160,14 @@ func validateAllowance(d allowances.Definition) error {
 		return apperr.Invalidf("allowance %q: only a balance rolls over or keeps an overspend: a named meter whose usage period is longer than a day, or anchored to a subscription or first use, or credit", d.Key).WithParam("max_rollover_amount")
 	case d.MinRolloverAmount > d.MaxRolloverAmount:
 		return apperr.Invalidf("allowance %q: min_rollover_amount cannot exceed max_rollover_amount", d.Key).WithParam("min_rollover_amount")
+	case d.Charge() && (d.Credit() || d.Restriction()):
+		return apperr.Invalidf("allowance %q: overage charge includes a meter's usage, which its metered price rates past it: name a meter", d.Key).WithParam("overage")
+	case d.Charge() && (period.Rolling() || period.Rate()):
+		return apperr.Invalidf("allowance %q: an allowance with overage charge resets in fixed windows or at first use, never rolling or rate", d.Key).WithParam("usage_period")
+	case d.Charge() && d.Overrun == catalogwire.OverrunAdmitWhilePositive:
+		return apperr.Invalidf("allowance %q: overrun is how a refuse allowance admits; one with overage charge refuses nothing", d.Key).WithParam("overrun")
+	case d.Charge() && d.PreserveOverageAtReset:
+		return apperr.Invalidf("allowance %q: the usage past an allowance with overage charge is paid, never carried into the next period", d.Key).WithParam("preserve_overage_at_reset")
 	}
 	for i, l := range d.Levels {
 		low, high := cmp.Or(l.MinRolloverAmount, &d.MinRolloverAmount), cmp.Or(l.MaxRolloverAmount, &d.MaxRolloverAmount)

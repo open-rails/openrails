@@ -126,6 +126,17 @@ func (q *Queries) CountMerchantRowsImportRecordContacts(ctx context.Context, mer
 	return count, err
 }
 
+const countMerchantRowsIncludedUsageMarks = `-- name: CountMerchantRowsIncludedUsageMarks :one
+SELECT count(*) FROM billing.included_usage_marks WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsIncludedUsageMarks(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsIncludedUsageMarks, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsInvoiceBillingContacts = `-- name: CountMerchantRowsInvoiceBillingContacts :one
 SELECT count(*) FROM billing.invoices
 WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb
@@ -390,6 +401,15 @@ WHERE r.merchant_id = $1 AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM 
 // contact and raw record, and its evidence goes.
 func (q *Queries) PurgeMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsImportRecordContacts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsIncludedUsageMarks = `-- name: PurgeMerchantRowsIncludedUsageMarks :exec
+DELETE FROM billing.included_usage_marks WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsIncludedUsageMarks(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsIncludedUsageMarks, merchantID)
 	return err
 }
 

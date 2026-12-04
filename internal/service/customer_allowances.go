@@ -138,6 +138,9 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 		if !def.Balanced() {
 			return apperr.Invalidf("allowance %q must keep a balance (a named meter whose usage period is longer than a day, or anchored to a subscription or first use) to refill", key).WithParam("allowance")
 		}
+		if def.Charge() {
+			return apperr.Invalidf("allowance %q has overage charge: the usage past it is paid, and a refill would not give it back", key).WithParam("allowance")
+		}
 		// Order refills, consumptions and synced usage under the same
 		// customer lock.
 		if err := lockCustomer(ctx, q, mid.UUID(), customer.UUID()); err != nil {

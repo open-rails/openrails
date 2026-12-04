@@ -51,7 +51,7 @@ allowances:
 		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                                      "counts its units",
 		"allowances:\n  a: {amount: \"10\"}\n":                                                                            "names a meter, or an amount in a declared unit",
 		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                                        "names a real currency",
-		"allowances:\n  a: {meter: votes, amount: \"1\", overage: charge}\n":                                              "not available yet",
+		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                             "overage must be refuse or charge",
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                    "exactly one of tier and entitlement",
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: t, amount: \"2\"}, {tier: t, amount: \"3\"}]}\n": "repeats",
 		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                        "must take the form",

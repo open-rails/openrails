@@ -89,6 +89,12 @@ SELECT count(*) FROM billing.allowance_balances WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsAllowanceBalances :exec
 DELETE FROM billing.allowance_balances WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsIncludedUsageMarks :one
+SELECT count(*) FROM billing.included_usage_marks WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsIncludedUsageMarks :exec
+DELETE FROM billing.included_usage_marks WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 

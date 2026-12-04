@@ -1326,11 +1326,11 @@ func TestGateSharesNormalizedSpend(t *testing.T) {
 	admit := func(v *custView, amount int64, rates map[string]float64) decision {
 		t.Helper()
 		set := billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance, quota.Allowance}, SpendRates: rates}
-		costs, err := price.costs(v.claimed(&set), request{amount: amount}, v.key.currency, rates)
+		costs, err := price.costs(v.claimed(&set), request{amount: amount}, v.key.currency, rates, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return v.decide(set, costs, now, outage{})
+		return v.decide(set, fixedCosts(costs), now, outage{})
 	}
 	dollars := admit(usd, 50, nil)
 	if dollars.verdict != verdictLocal {
@@ -1397,10 +1397,10 @@ func TestGateOfflineShare(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			costs := func(n int64) []int64 { return slices.Repeat([]int64{n}, len(c.set.Allowances)) }
-			if d := c.v.decide(c.set, costs(c.refused), c.at, down(c.gates)); d.verdict != verdictShort {
+			if d := c.v.decide(c.set, fixedCosts(costs(c.refused)), c.at, down(c.gates)); d.verdict != verdictShort {
 				t.Fatalf("%d past the share: verdict %d", c.refused, d.verdict)
 			}
-			if d := c.v.decide(c.set, costs(c.fits), c.at, down(c.gates)); d.verdict != verdictLocal {
+			if d := c.v.decide(c.set, fixedCosts(costs(c.fits)), c.at, down(c.gates)); d.verdict != verdictLocal {
 				t.Fatalf("%d within the share: verdict %d", c.fits, d.verdict)
 			}
 		})
@@ -1409,7 +1409,7 @@ func TestGateOfflineShare(t *testing.T) {
 		v := viewOf(balance(100, 0))
 		set := billing.AllowanceSet{Allowances: []string{catalog.BalanceAllowance}}
 		late := outage{since: t0.Add(8 * time.Minute), gates: 1}
-		if d := v.decide(set, []int64{1}, t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
+		if d := v.decide(set, fixedCosts([]int64{1}), t0.Add(8*time.Minute+time.Second), late); d.verdict != verdictShort {
 			t.Fatalf("an eight-minute-old view decided offline: verdict %d", d.verdict)
 		}
 	})

@@ -77,6 +77,7 @@ var Tables = map[string]Table{
 	"catalog_allowances":     {Class: State},
 	"catalog_grants":         {Class: State},
 	"allowance_balances":     {Class: State},
+	"included_usage_marks":   {Class: State},
 	"payment_methods":        {Class: State},
 	"subscriptions":          {Class: State},
 	"stored_card_checks":     {Class: State},

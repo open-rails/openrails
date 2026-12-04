@@ -72,7 +72,9 @@ func (s *Service) FoldAllowances(ctx context.Context, since time.Time) error {
 // is read first, from the grants as they stood then, so no lock is held
 // across it; under their locks, taken at once, the grants are read again
 // (they only move forward, so what was read covers them) with the
-// customers' grants and tiers, once for all of them.
+// customers' grants and tiers, once for all of them. A merchant with an
+// allowance with overage charge reads its usage history under the locks:
+// what it includes is decided through at before the grants move.
 func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, customers []uuid.UUID, store *eventstore.Store, at time.Time) error {
 	q := s.db.Gen(ctx)
 	defs, err := allowances.Definitions(ctx, q, merchantID)
@@ -95,6 +97,11 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 		s := s.WithDatabase(s.db.NewWithPgxTx(tx))
 		q := gen.New(tx)
 		if err := q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: merchantID, CustomerIds: customers}); err != nil {
+			return err
+		}
+		// What allowances with overage charge include is decided through the
+		// fold first, from the grants as they stood.
+		if err := s.DecideIncluded(ctx, q, merchantID, customers, s.now(), at); err != nil {
 			return err
 		}
 		levels, err := s.CustomersTrustLevels(ctx, customers)

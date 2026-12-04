@@ -110,3 +110,49 @@ func (s *Store) AllowanceUnfolded(ctx context.Context, key string, after time.Ti
 	}, []any{&one}, func() { found = true })
 	return found, err
 }
+
+// MeterBuckets are the customers' usage history of meters, by quarter hour,
+// meter cell, price version and pricing period, from each customer's floor:
+// what an allowance with overage charge decides its included usage over, in
+// time order.
+func (s *Store) MeterBuckets(ctx context.Context, floors map[billing.CustomerID]time.Time, meters []string) ([]UsageBucket, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(meters) == 0 {
+		return nil, nil
+	}
+	named := make([]string, len(meters))
+	for i, m := range meters {
+		named[i] = stringLiteral(m)
+	}
+	customers := make([]billing.CustomerID, 0, len(floors))
+	for c := range floors {
+		customers = append(customers, c)
+	}
+	slices.SortFunc(customers, func(a, b billing.CustomerID) int { return strings.Compare(a.String(), b.String()) })
+	var out []UsageBucket
+	for chunk := range slices.Chunk(customers, allowanceChunk) {
+		ids := make([]string, len(chunk))
+		seconds := make([]string, len(chunk))
+		for i, c := range chunk {
+			ids[i] = stringLiteral(uuid.UUID(c).String())
+			seconds[i] = "toInt64(" + strconv.FormatInt(floors[c].UTC().Unix(), 10) + ")"
+		}
+		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
+		filter := fmt.Sprintf("%s AND meter IN (%s) AND toInt64(toUnixTimestamp(bucket_at)) >= transform(toString(customer_id), [%s], [%s], toInt64(0))",
+			who, strings.Join(named, ", "), strings.Join(ids, ", "), strings.Join(seconds, ", "))
+		rows, err := s.historyBuckets(ctx, HistoryFilter{}, who, func(src string) string {
+			return `SELECT merchant_id, customer_id, bucket_at AS b, currency, event_type, meter, cell, price_id, period_starts_at, '',
+       sum(requests), sum(quantity), sum(stated), sum(failed_requests), sum(failed_amount), sum(forgiven), max(rolled_through)
+FROM (` + src + `) WHERE ` + orMark(filter) + `
+GROUP BY merchant_id, customer_id, b, currency, event_type, meter, cell, price_id, period_starts_at`
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
