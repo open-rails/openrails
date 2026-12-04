@@ -69,7 +69,7 @@ func (s *Service) spendBalanceThenOwedTx(
 		spendable += lot.Available
 	}
 	// Admitted usage in a merchant's unit takes what the lots hold, whatever
-	// else is pending: it is never
+	// else is pending: it is never owed.
 	if available > spendable || preAuthorized && IsMerchantUnit(cur) {
 		available = spendable
 	}
@@ -185,7 +185,7 @@ func (s *Service) owedParts(key IdempotencyKey, owed int64) []owedPart {
 
 // spendableUnits is what a customer's lots in a merchant's unit can take now,
 // those live just before a posting's cut: what a charge in the unit forgives
-// beyond it is never
+// beyond it is never owed.
 func (s *Service) spendableUnits(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string) (int64, error) {
 	lots, err := q.ListSpendableCreditLots(ctx, gen.ListSpendableCreditLotsParams{
 		MerchantID: merchantID, CustomerID: customer, Currency: unit, AsOf: s.now(), LiveAt: s.lotsLiveAt(),
