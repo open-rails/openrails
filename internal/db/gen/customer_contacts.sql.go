@@ -39,9 +39,13 @@ func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerCon
 
 const eraseCustomerImportRecordContacts = `-- name: EraseCustomerImportRecordContacts :exec
 WITH erased AS (
-  SELECT c.id, (SELECT lower(n.email) FROM billing.notifier_contacts n WHERE n.merchant_id = c.merchant_id AND n.customer_id = c.id) AS email
-  FROM billing.customers c
+  SELECT c.id FROM billing.customers c
   WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid
+), emails AS (
+  SELECT lower(n.email) AS email FROM billing.notifier_contacts n
+  WHERE n.merchant_id = $1::uuid AND n.customer_id = $2::uuid AND n.email IS NOT NULL
+  UNION
+  SELECT lower(e) FROM unnest($3::text[]) AS e
 ), scrubbed AS (
   SELECT r.id,
     CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
@@ -55,7 +59,7 @@ WITH erased AS (
   WHERE r.merchant_id = $1::uuid
     AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id
       OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
-        WHERE lower(e.v) = erased.email))
+        JOIN emails ON emails.email = lower(e.v)))
 )
 UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
 FROM scrubbed s
@@ -65,15 +69,17 @@ WHERE r.merchant_id = $1::uuid AND r.id = s.id AND (r.facts, r.data) IS DISTINCT
 type EraseCustomerImportRecordContactsParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
+	Emails     []string
 }
 
 // The erased customer's imported records keep only their refs, their
 // provider copies lose its contact and raw record, and their evidence goes:
-// the records linked to it, and any naming its kept email (an unmatched or
-// conflicting one names no customer; a fact holds a list of values), so it
-// runs before the contact goes.
+// the records linked to it, and any naming, in any case, its kept email or
+// one of emails, the host directory's (an unmatched or conflicting one names
+// no customer; a fact holds a list of values), so it runs before the contact
+// goes.
 func (q *Queries) EraseCustomerImportRecordContacts(ctx context.Context, arg EraseCustomerImportRecordContactsParams) error {
-	_, err := q.db.Exec(ctx, eraseCustomerImportRecordContacts, arg.MerchantID, arg.CustomerID)
+	_, err := q.db.Exec(ctx, eraseCustomerImportRecordContacts, arg.MerchantID, arg.CustomerID, arg.Emails)
 	return err
 }
 

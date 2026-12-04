@@ -8,7 +8,6 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/erasure"
 )
@@ -21,15 +20,14 @@ const erasureRecheck = 10 * time.Minute
 // its erasure budget, and comes back while any wait.
 type ContactErasureWorker struct {
 	WorkerDefaults[destructive.DrainErasuresArgs]
-	DB         *db.DB
-	Admissions *destructive.Admissions
+	Eraser erasure.Eraser
 }
 
 func (w *ContactErasureWorker) Work(ctx context.Context, job *river.Job[destructive.DrainErasuresArgs]) error {
-	if w.DB == nil || w.Admissions == nil {
+	if w.Eraser.DB == nil || w.Eraser.Admissions == nil {
 		return fmt.Errorf("contact erasure worker is not wired")
 	}
-	waiting, err := erasure.Drain(ctx, w.DB, w.Admissions, billing.MerchantID(job.Args.MerchantID))
+	waiting, err := w.Eraser.Drain(ctx, billing.MerchantID(job.Args.MerchantID))
 	if err != nil {
 		return err
 	}

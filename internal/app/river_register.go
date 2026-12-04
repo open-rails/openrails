@@ -11,6 +11,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/erasure"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/intents"
@@ -230,7 +231,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
 		return fmt.Errorf("add event notice worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.ContactErasureWorker{DB: r.DB, Admissions: r.DestructiveAdmissions}); err != nil {
+	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Contacts: r.Contacts}}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.PriceMigrationNoticesWorker{Migrations: r.PriceMigrationService}); err != nil {

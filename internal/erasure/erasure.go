@@ -26,16 +26,26 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/hostevents"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/usageerasure"
 )
 
+// Eraser erases merchants' customers in DB, admitted by Admissions. Contacts
+// is the host's directory: the email it holds for a customer finds the
+// import records that name it, with the kept one. Nil reads only the kept.
+type Eraser struct {
+	DB         *db.DB
+	Admissions *destructive.Admissions
+	Contacts   identity.Directory
+}
+
 // Customer erases the customer's personal data and keeps its billing. A
 // customer the merchant has no record of has nothing to erase. A retry by the
 // same actor answers its erasure still pending, so it spends the budget once.
-func Customer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing.MerchantID, customer uuid.UUID) error {
+func (e Eraser) Customer(ctx context.Context, mid billing.MerchantID, customer uuid.UUID) error {
 	ctx = merchant.WithID(ctx, mid)
-	_, err := d.Gen(ctx).GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer})
+	_, err := e.DB.Gen(ctx).GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
@@ -52,31 +62,38 @@ func Customer(ctx context.Context, d *db.DB, a *destructive.Admissions, mid bill
 	if err != nil {
 		return err
 	}
-	action, found, err := a.FindPending(ctx, command.MerchantID, command.Target, command.Actor, command.Digest)
+	action, found, err := e.Admissions.FindPending(ctx, command.MerchantID, command.Target, command.Actor, command.Digest)
 	if err == nil && !found {
-		action, err = a.AdmitErasure(ctx, command)
+		action, err = e.Admissions.AdmitErasure(ctx, command)
 	}
 	if err != nil {
 		return err
 	}
 	if action.State == destructive.StateStarted || action.State == destructive.StateUncertain {
-		return run(ctx, d, a, action)
+		return e.run(ctx, action)
 	}
 	return nil
 }
 
-// run runs a started erasure and records its outcome with it.
-func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destructive.Action) error {
+// run runs a started erasure and records its outcome with it. A directory
+// that does not answer leaves it to run again.
+func (e Eraser) run(ctx context.Context, action destructive.Action) error {
+	d, a := e.DB, e.Admissions
 	customer, err := uuid.Parse(action.Target)
 	if err != nil {
 		return fmt.Errorf("erasure: an erasure names no customer: %w", err)
 	}
-	ctx = merchant.WithID(ctx, billing.MerchantID(action.MerchantID))
+	mid := billing.MerchantID(action.MerchantID)
+	ctx = merchant.WithID(ctx, mid)
+	emails, err := e.emails(ctx, mid, customer)
+	if err != nil {
+		return err
+	}
 	var eraseNow bool
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		// Its imported records are found by its email too, before that goes.
-		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer}); err != nil {
+		if err := q.EraseCustomerImportRecordContacts(ctx, gen.EraseCustomerImportRecordContactsParams{MerchantID: action.MerchantID, CustomerID: customer, Emails: emails}); err != nil {
 			return err
 		}
 		// Dated by its arrival, so an older report cannot restore it.
@@ -117,17 +134,33 @@ func run(ctx context.Context, d *db.DB, a *destructive.Admissions, action destru
 	return usageerasure.Erase(ctx, d.EventStore(), customer)
 }
 
+// emails are the addresses the host's directory holds for customer, read
+// outside the erasure's transaction.
+func (e Eraser) emails(ctx context.Context, mid billing.MerchantID, customer uuid.UUID) ([]string, error) {
+	if e.Contacts == nil {
+		return nil, nil
+	}
+	found, err := e.Contacts.Contacts(ctx, mid, []uuid.UUID{customer})
+	if err != nil {
+		return nil, fmt.Errorf("erasure: the customer's contact: %w", err)
+	}
+	if email := found[customer].Email; email != "" {
+		return []string{email}, nil
+	}
+	return nil, nil
+}
+
 // Drain runs the merchant's waiting erasures as far as its erasure scope's
 // budget allows while the scope is unheld. Waiting reports any left for a
 // later pass.
-func Drain(ctx context.Context, d *db.DB, a *destructive.Admissions, mid billing.MerchantID) (waiting bool, err error) {
+func (e Eraser) Drain(ctx context.Context, mid billing.MerchantID) (waiting bool, err error) {
 	for {
-		actions, waiting, err := a.StartErasures(ctx, mid.UUID(), 100)
+		actions, waiting, err := e.Admissions.StartErasures(ctx, mid.UUID(), 100)
 		if err != nil {
 			return false, err
 		}
 		for _, action := range actions {
-			if err := run(ctx, d, a, action); err != nil {
+			if err := e.run(ctx, action); err != nil {
 				return true, err
 			}
 		}
