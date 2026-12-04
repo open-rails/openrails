@@ -117,7 +117,9 @@ func TestMeters(t *testing.T) {
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, map[string]string{"model": "model", "tier": "$.plan.tier"}, meter.Dimensions)
-		pro := func(model string) map[string]any { return map[string]any{"model": model, "plan": map[string]any{"tier": "pro"}} }
+		pro := func(model string) map[string]any {
+			return map[string]any{"model": model, "plan": map[string]any{"tier": "pro"}}
+		}
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1,
 			chatEvent(customer, "x", map[string]int64{"tokens": 5}, pro("gpt-x")),
 			chatEvent(customer, "y", map[string]int64{"tokens": 2}, pro("gpt-y")),

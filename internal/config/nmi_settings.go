@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // A PSP's card_entry setting: where a new card is typed.

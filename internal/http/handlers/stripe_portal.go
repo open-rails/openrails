@@ -10,7 +10,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // StripePortalSession is where the customer manages the subscriptions Stripe
@@ -51,7 +51,12 @@ func CreateStripePortalSession(r *httprequest.Request) {
 		return
 	}
 	returnURL += "/account"
-	urlStr, err := subscriptions.CreateStripePortalSession(r.Request.Context(), r.State.StripeClients, r.State.RailConfigs, customerID, returnURL)
+	portal, ok := rails.As[rails.BillingPortalProvider](r.State.Rails, models.RailStripe)
+	if !ok {
+		r.ErrorCode(billing.CodeRouteNotFound, "")
+		return
+	}
+	urlStr, err := portal.CreateBillingPortalSession(r.Request.Context(), customerID, returnURL)
 	if err != nil {
 		writeRefusal(r, err, "billing portal unavailable")
 		return

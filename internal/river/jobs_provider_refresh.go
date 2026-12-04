@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
@@ -408,7 +409,8 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 		return out
 	}
 
-	qualifiedRecovery := provider == reconcile.ProviderNMI || provider == reconcile.ProviderStripe
+	desc, _ := rails.Lookup(models.Rail(provider))
+	qualifiedRecovery := desc.QualifiedFinancialRecovery
 	var since time.Time
 	var err error
 	if qualifiedRecovery {
@@ -462,7 +464,7 @@ func (w *ProviderRefreshWorker) runProviderEventWindows(ctx context.Context, mid
 		Chain:       chain,
 		Scope:       scope,
 	}
-	if provider == reconcile.ProviderStripe {
+	if desc.SupportsReversalsPullLane {
 		w.runReversals(ctx, engine, params, provider, pspID, horizon, now, &out)
 	}
 	applied := func() bool {

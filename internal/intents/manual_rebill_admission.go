@@ -9,7 +9,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/rails"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"

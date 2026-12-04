@@ -20,9 +20,9 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // Invoice collection arms rail credentials per merchant from the
@@ -36,13 +36,12 @@ import (
 // merchant's collection adapter at charge time. MerchantsFn is late-bound (Runtime.Merchants is wired after the
 // charger is constructed); a nil fn/service = nothing armable.
 type MerchantCollectionAdapterBuilder struct {
-	BasisTheoryTransport http.RoundTripper
-	CustodianTransports  custodians.Transports
-	Custodians           *custodians.Registry
-	StripeClients        *stripeapi.Factory
-	Config               *billing.Config
-	DB                   *db.DB
-	MerchantsFn          func() *merchants.Service
+	CustodianTransports custodians.Transports
+	Custodians          *custodians.Registry
+	StripeClients       *stripeapi.Factory
+	Config              *billing.Config
+	DB                  *db.DB
+	MerchantsFn         func() *merchants.Service
 	// NMIClients is the runtime's single PSP-scoped NMI factory; nil builds
 	// one from Config.
 	NMIClients *railresolve.NMIFactory
@@ -60,13 +59,7 @@ func (b *MerchantCollectionAdapterBuilder) custodianTransport(kind string) http.
 	if b == nil {
 		return nil
 	}
-	if t := b.CustodianTransports.TransportFor(kind); t != nil {
-		return t
-	}
-	if custodians.ProtocolOf(kind) == custodians.ProtocolBasisTheory {
-		return b.BasisTheoryTransport
-	}
-	return nil
+	return b.CustodianTransports.TransportFor(kind)
 }
 
 func (b *MerchantCollectionAdapterBuilder) merchants() *merchants.Service {
