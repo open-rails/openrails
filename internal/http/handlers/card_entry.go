@@ -11,7 +11,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // refuseCardNumber writes the PAN firewall's refusal of a request body with a
@@ -32,7 +32,7 @@ func refuseCardNumber(r *httprequest.Request, body any) bool {
 // resolved.
 func cardFieldAdmitted(r *httprequest.Request, hasToken bool) bool {
 	if hasToken {
-		r.ErrorCode(billing.CodeInvalidParam, paymentmethods.ErrCardWithToken.Error())
+		r.ErrorCode(billing.CodeInvalidParam, payments.ErrCardWithToken.Error())
 		return false
 	}
 	if !r.SecureTransport() && !noLivePSP(r) {
@@ -61,11 +61,11 @@ func noLivePSP(r *httprequest.Request) bool {
 // itself; false means err is not one.
 func writeCardEntryError(r *httprequest.Request, err error) bool {
 	switch {
-	case errors.Is(err, paymentmethods.ErrCardEntryNotEnabled):
-		r.ErrorCode(billing.CodeInvalidParam, paymentmethods.ErrCardEntryNotEnabled.Error())
-	case errors.Is(err, paymentmethods.ErrCardWithToken):
-		r.ErrorCode(billing.CodeInvalidParam, paymentmethods.ErrCardWithToken.Error())
-	case errors.Is(err, paymentmethods.ErrCardNotSaved):
+	case errors.Is(err, payments.ErrCardEntryNotEnabled):
+		r.ErrorCode(billing.CodeInvalidParam, payments.ErrCardEntryNotEnabled.Error())
+	case errors.Is(err, payments.ErrCardWithToken):
+		r.ErrorCode(billing.CodeInvalidParam, payments.ErrCardWithToken.Error())
+	case errors.Is(err, payments.ErrCardNotSaved):
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeAPI, billing.CodeCardNotSaved, "The card was not saved. Enter it again."))
 	default:
 		return false

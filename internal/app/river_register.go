@@ -22,7 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -83,7 +83,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	// Stored cards a vault must be asked about: one refresh per card, queued on
 	// an expired or reissued decline and ahead of each renewal.
-	var updaters paymentmethods.AccountUpdaters
+	var updaters payments.AccountUpdaters
 	if r.CollectionResolver != nil {
 		updaters = r.CollectionResolver
 	}

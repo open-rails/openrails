@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -42,7 +42,7 @@ type MethodDeleteHandler struct {
 	adapters map[string]MethodDeleteAdapter
 }
 
-func NewMethodDeleteHandler(d *db.DB, cfg *billing.Config, rails *paymentmethods.RailPaymentMethodService, clocks ...clockwork.Clock) *MethodDeleteHandler {
+func NewMethodDeleteHandler(d *db.DB, cfg *billing.Config, rails *payments.RailPaymentMethodService, clocks ...clockwork.Clock) *MethodDeleteHandler {
 	clock := timeutil.FirstClock(clocks...)
 	return newMethodDeleteHandler(DefaultBackoff,
 		newNMIMethodDeleteAdapter(d, rails, clock),

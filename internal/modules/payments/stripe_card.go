@@ -16,8 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -76,7 +74,7 @@ func SnapshotPaymentCard(ctx context.Context, database *db.DB, txnIDs []string, 
 	}
 	// A brand moves a card sale to its network's activity.
 	for _, f := range filled {
-		if err := paymentlog.ChangedFrom(ctx, q, merchantID.UUID(), f.ID, func(p *gen.BillingPayment) { p.CardBrand, p.CardLast4 = f.OldCardBrand, nil }); err != nil {
+		if err := LogChangedFrom(ctx, q, merchantID.UUID(), f.ID, func(p *gen.BillingPayment) { p.CardBrand, p.CardLast4 = f.OldCardBrand, nil }); err != nil {
 			return fmt.Errorf("snapshot payment card: %w", err)
 		}
 	}
@@ -198,10 +196,10 @@ func UpsertStripeCardForCustomer(
 		now = clock.Now()
 	}
 
-	methods := paymentmethods.NewPaymentMethodRepo(database)
+	methods := NewPaymentMethodRepo(database)
 	pm, err = methods.GetByRailMethodRefForPSP(ctx, string(models.RailStripe), pspID, paymentMethodID)
 	switch {
-	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
+	case errors.Is(err, ErrPaymentMethodNotFound):
 		pm = &models.PaymentMethod{
 			ID:              uuidutil.NewV7(),
 			CustomerID:      customer.UUID(),
@@ -211,7 +209,7 @@ func UpsertStripeCardForCustomer(
 			RailMethodRef:   paymentMethodID,
 			Fingerprint:     method.Fingerprint,
 			Card:            *card,
-			Status:          paymentmethods.StatusActive,
+			Status:          CardStatusActive,
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}

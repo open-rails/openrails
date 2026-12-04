@@ -24,10 +24,10 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -374,11 +374,11 @@ func (h *Handler) recordPullAttempt(ctx context.Context, row *models.SolanaSubsc
 	if pullIntent != uuid.Nil {
 		intent = &pullIntent
 	}
-	if err := attempts.Record(ctx, h.DB.Gen(ctx), attempts.Attempt{
+	if err := payments.RecordAttempt(ctx, h.DB.Gen(ctx), payments.Attempt{
 		MerchantID: row.MerchantID, CustomerID: plan.customerID, PSPID: plan.pspID, Rail: string(models.RailSolana),
-		Kind: attempts.RebillKind(false, plan.retryAttempts), Owner: attempts.OwnerOf(plan.policy),
+		Kind: payments.RebillKind(false, plan.retryAttempts), Owner: payments.OwnerOf(plan.policy),
 		Answer: decline.Evidence{Code: code, Text: text}, Amount: plan.fiatAmount, Currency: plan.currency, At: h.now(),
-		SubscriptionID: &row.SubscriptionID, Renewal: &attempts.Renewal{SubscriptionID: row.SubscriptionID, DueAt: *plan.periodEnd},
+		SubscriptionID: &row.SubscriptionID, Renewal: &payments.RenewalAttempt{SubscriptionID: row.SubscriptionID, DueAt: *plan.periodEnd},
 		ProviderIntentID: intent, Step: "pull",
 	}); err != nil {
 		return err

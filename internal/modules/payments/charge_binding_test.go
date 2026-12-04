@@ -1,4 +1,4 @@
-package charge_test
+package payments_test
 
 import (
 	"encoding/json"
@@ -10,7 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 type mockSpreedlyCustodian struct {
@@ -41,7 +41,7 @@ func TestValidateEngineInstrumentRefusesUnknownProtocol(t *testing.T) {
 	}
 	reg := custodians.NewRegistry(spreedly)
 	validBinding := custodians.FrozenBinding(`{"account_id":"env_1"}`)
-	inst := charge.FrozenInstrument{
+	inst := payments.FrozenInstrument{
 		PSPID:           uuid.New(),
 		Custodian:       "spreedly",
 		CustodianID:     uuid.New(),
@@ -49,21 +49,21 @@ func TestValidateEngineInstrumentRefusesUnknownProtocol(t *testing.T) {
 		RailMethodRef:   "pm_spreedly_1",
 	}
 
-	require.True(t, charge.RequiresCustodianBinding(reg, "spreedly"))
-	require.Error(t, charge.ValidateCustodianBinding(reg, "spreedly", nil))
-	require.NoError(t, charge.ValidateCustodianBinding(reg, "spreedly", validBinding))
+	require.True(t, payments.RequiresCustodianBinding(reg, "spreedly"))
+	require.Error(t, payments.ValidateCustodianBinding(reg, "spreedly", nil))
+	require.NoError(t, payments.ValidateCustodianBinding(reg, "spreedly", validBinding))
 
 	// Admission must refuse an unbound custodian whose protocol execution
 	// cannot charge, even with a valid frozen binding.
-	require.Error(t, charge.ValidateEngineInstrumentWith(reg, string(models.RailNMI), inst, nil))
-	require.Error(t, charge.ValidateEngineInstrumentWith(reg, string(models.RailStripe), inst, validBinding))
-	require.Error(t, charge.ValidateEngineInstrumentWith(reg, string(models.RailNMI), inst, validBinding))
+	require.Error(t, payments.ValidateEngineInstrumentWith(reg, string(models.RailNMI), inst, nil))
+	require.Error(t, payments.ValidateEngineInstrumentWith(reg, string(models.RailStripe), inst, validBinding))
+	require.Error(t, payments.ValidateEngineInstrumentWith(reg, string(models.RailNMI), inst, validBinding))
 }
 
 func TestHyperSwitchBindingFailsClosedWithoutFreezer(t *testing.T) {
 	staticReg := custodians.DefaultStatic()
 	validBinding := custodians.FrozenBinding(`{"account_id":"acct_1","profile_id":"prof_1","api_base_url":"https://hs.example"}`)
-	inst := charge.FrozenInstrument{
+	inst := payments.FrozenInstrument{
 		PSPID:           uuid.New(),
 		Custodian:       models.CustodianHyperSwitch,
 		CustodianID:     uuid.New(),
@@ -80,20 +80,20 @@ func TestHyperSwitchBindingFailsClosedWithoutFreezer(t *testing.T) {
 	}
 
 	// Descriptor declares RequiresBinding even on the static registry.
-	require.True(t, charge.RequiresCustodianBinding(staticReg, models.CustodianHyperSwitch))
-	require.False(t, charge.RequiresCustodianBinding(staticReg, models.CustodianBasisTheory))
+	require.True(t, payments.RequiresCustodianBinding(staticReg, models.CustodianHyperSwitch))
+	require.False(t, payments.RequiresCustodianBinding(staticReg, models.CustodianBasisTheory))
 
 	// Static registry has no BindingFreezer registered: every binding path
 	// must fail closed rather than silently passing.
-	require.Error(t, charge.ValidateCustodianBinding(staticReg, models.CustodianHyperSwitch, nil))
-	require.Error(t, charge.ValidateCustodianBinding(staticReg, models.CustodianHyperSwitch, validBinding))
-	require.Error(t, charge.ValidateEngineInstrumentWith(staticReg, string(models.RailNMI), inst, nil))
-	require.Error(t, charge.ValidateEngineInstrumentWith(staticReg, string(models.RailNMI), inst, validBinding))
-	_, err := charge.FreezeCustodianBindingFromScope(staticReg, scope, "https://hs.example")
+	require.Error(t, payments.ValidateCustodianBinding(staticReg, models.CustodianHyperSwitch, nil))
+	require.Error(t, payments.ValidateCustodianBinding(staticReg, models.CustodianHyperSwitch, validBinding))
+	require.Error(t, payments.ValidateEngineInstrumentWith(staticReg, string(models.RailNMI), inst, nil))
+	require.Error(t, payments.ValidateEngineInstrumentWith(staticReg, string(models.RailNMI), inst, validBinding))
+	_, err := payments.FreezeCustodianBindingFromScope(staticReg, scope, "https://hs.example")
 	require.Error(t, err)
 
 	// Nil registry (stateless decoder path) still requires and validates the
 	// HyperSwitch binding.
-	require.Error(t, charge.ValidateEngineInstrument(string(models.RailNMI), inst, nil))
-	require.NoError(t, charge.ValidateEngineInstrument(string(models.RailNMI), inst, validBinding))
+	require.Error(t, payments.ValidateEngineInstrument(string(models.RailNMI), inst, nil))
+	require.NoError(t, payments.ValidateEngineInstrument(string(models.RailNMI), inst, validBinding))
 }

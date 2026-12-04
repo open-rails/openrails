@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -20,31 +20,31 @@ const TypeTierChange = "tier_change"
 // RecurringAmount; a downgrade charges nothing, moves the amount (NMI bills it
 // from the next renewal) and schedules the local price for that renewal.
 type NMIUpgradePayload struct {
-	Staff                     *StaffChange            `json:"staff,omitempty"`
-	AccessDurationHours       *int                    `json:"access_duration_hours"`
-	ProviderAccessDefault     bool                    `json:"provider_access_default,omitempty"`
-	Action                    string                  `json:"action"` // upgrade | downgrade
-	Instrument                charge.FrozenInstrument `json:"instrument"`
-	RequestedPrice            string                  `json:"requested_price"`
-	PSP                       string                  `json:"psp"`
-	UserID                    string                  `json:"user_id"`
-	Email                     string                  `json:"email"`
-	OldSubscriptionID         uuid.UUID               `json:"old_subscription_id"`
-	OldPriceID                uuid.UUID               `json:"old_price_id"`
-	OldProviderSubscriptionID string                  `json:"old_provider_subscription_id"`
-	NewPaymentID              uuid.UUID               `json:"new_payment_id"`
-	PriceID                   uuid.UUID               `json:"price_id"`
-	ProductID                 uuid.UUID               `json:"product_id"`
-	ProductName               string                  `json:"product_name"`
-	PaymentMethodID           uuid.UUID               `json:"payment_method_id"`
-	RecurringIntervalHours    int                     `json:"recurring_interval_hours"`
-	RecurringIntervalMonths   int                     `json:"recurring_interval_months,omitempty"`
-	CalendarAnchor            *time.Time              `json:"calendar_anchor,omitempty"`
-	RecurringAmount           int64                   `json:"recurring_amount,string"`
-	ProrationAmount           int64                   `json:"proration_amount,string"`
-	Currency                  string                  `json:"currency"`
-	PeriodStart               time.Time               `json:"period_start"`
-	PeriodEnd                 time.Time               `json:"period_end"`
+	Staff                     *StaffChange              `json:"staff,omitempty"`
+	AccessDurationHours       *int                      `json:"access_duration_hours"`
+	ProviderAccessDefault     bool                      `json:"provider_access_default,omitempty"`
+	Action                    string                    `json:"action"` // upgrade | downgrade
+	Instrument                payments.FrozenInstrument `json:"instrument"`
+	RequestedPrice            string                    `json:"requested_price"`
+	PSP                       string                    `json:"psp"`
+	UserID                    string                    `json:"user_id"`
+	Email                     string                    `json:"email"`
+	OldSubscriptionID         uuid.UUID                 `json:"old_subscription_id"`
+	OldPriceID                uuid.UUID                 `json:"old_price_id"`
+	OldProviderSubscriptionID string                    `json:"old_provider_subscription_id"`
+	NewPaymentID              uuid.UUID                 `json:"new_payment_id"`
+	PriceID                   uuid.UUID                 `json:"price_id"`
+	ProductID                 uuid.UUID                 `json:"product_id"`
+	ProductName               string                    `json:"product_name"`
+	PaymentMethodID           uuid.UUID                 `json:"payment_method_id"`
+	RecurringIntervalHours    int                       `json:"recurring_interval_hours"`
+	RecurringIntervalMonths   int                       `json:"recurring_interval_months,omitempty"`
+	CalendarAnchor            *time.Time                `json:"calendar_anchor,omitempty"`
+	RecurringAmount           int64                     `json:"recurring_amount,string"`
+	ProrationAmount           int64                     `json:"proration_amount,string"`
+	Currency                  string                    `json:"currency"`
+	PeriodStart               time.Time                 `json:"period_start"`
+	PeriodEnd                 time.Time                 `json:"period_end"`
 	// TargetPlanID is the named NMI plan the schedule switches to when it is
 	// on a named plan (NMI applies plan_amount only to custom schedules).
 	// Empty means the schedule's amount is set directly.

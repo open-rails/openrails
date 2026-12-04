@@ -26,12 +26,9 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
@@ -252,7 +249,7 @@ func (s *CollectionService) CustomerInvoiceOptions(ctx context.Context, customer
 	}
 	var ids []uuid.UUID
 	for _, method := range methods {
-		if custodians.ProtocolOf(method.Custodian) == custodians.ProtocolBasisTheory && method.Rail == string(models.RailNMI) && paymentmethods.Chargeable(method) && method.RailMethodRef != nil && *method.RailMethodRef != "" {
+		if custodians.ProtocolOf(method.Custodian) == custodians.ProtocolBasisTheory && method.Rail == string(models.RailNMI) && payments.Chargeable(method) && method.RailMethodRef != nil && *method.RailMethodRef != "" {
 			ids = append(ids, method.ID)
 		}
 	}
@@ -266,7 +263,7 @@ func (s *CollectionService) CustomerInvoiceOptions(ctx context.Context, customer
 	reuse := []string{string(charge.AgreementCardOnFile)}
 	for _, agreement := range agreements {
 		for i := range options {
-			if options[i].Rail == string(models.RailNMI) && mandates.Cites(agreement, options[i].PSPID, reuse) {
+			if options[i].Rail == string(models.RailNMI) && payments.MandateCites(agreement, options[i].PSPID, reuse) {
 				options[i].SavedPaymentMethodIDs = append(options[i].SavedPaymentMethodIDs, *agreement.PaymentMethodID)
 			}
 		}
@@ -469,7 +466,7 @@ func (s *CollectionService) invoiceComplete(ctx context.Context, id uuid.UUID) b
 
 // newCard is a card just entered, as the invoice's charge saves it.
 type newCard struct {
-	instrument  charge.FrozenInstrument
+	instrument  payments.FrozenInstrument
 	token       string
 	billing     *payments.NewCardBilling
 	card        *models.Card
@@ -570,14 +567,14 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 		}
 	}
 	if card == nil {
-		method, err := paymentmethods.NewPaymentMethodRepo(s.db).ValidatePaymentMethodOperation(ctx, methodID, in.User.ID)
+		method, err := payments.NewPaymentMethodRepo(s.db).ValidatePaymentMethodOperation(ctx, methodID, in.User.ID)
 		if err != nil {
-			if errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) || errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied) {
+			if errors.Is(err, payments.ErrPaymentMethodNotFound) || errors.Is(err, payments.ErrPaymentMethodAccessDenied) {
 				return InvoiceCharge{}, fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
 			}
 			return InvoiceCharge{}, err
 		}
-		if method.Status != paymentmethods.StatusActive || (method.Rail != models.RailNMI && method.Rail != models.RailStripe) {
+		if method.Status != payments.CardStatusActive || (method.Rail != models.RailNMI && method.Rail != models.RailStripe) {
 			return InvoiceCharge{}, fmt.Errorf("%w: the payment method cannot pay this invoice", ErrPaymentMethodStale)
 		}
 		// A HyperSwitch-held card pays an invoice that opens a subscription
@@ -587,7 +584,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 		if collected != "" {
 			// A fresh collection presents the saved card on the PSP it was
 			// collected for.
-			if err := charge.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, chosen.PSPID); err != nil {
+			if err := payments.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, chosen.PSPID); err != nil {
 				return InvoiceCharge{}, err
 			}
 		}
@@ -615,7 +612,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 				if !rails.SameRail(method.Rail, models.Rail(o.Rail)) || !method.InPSPVault() && (o.CustodianID == nil || *o.CustodianID != method.CustodianID) {
 					continue
 				}
-				if err := charge.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, o.PSPID); errors.Is(err, charge.ErrPSPCannotCharge) {
+				if err := payments.MayChargeCard(ctx, s.db.Gen(ctx), mid.UUID(), method, o.PSPID); errors.Is(err, payments.ErrPSPCannotCharge) {
 					refused = err
 					continue
 				} else if err != nil {
@@ -673,12 +670,12 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 			// that starts a subscription stores its own agreement
 			// (setup_future_usage), as an enrollment does, and Stripe links the
 			// rest.
-			instrument, agreement := charge.FreezeInstrument(row, chosen.PSPID), charge.AgreementCardOnFile
+			instrument, agreement := payments.FreezeInstrument(row, chosen.PSPID), charge.AgreementCardOnFile
 			if document.recurring {
 				agreement = charge.AgreementRecurring
 			}
 			if custodians.ProtocolOf(row.Custodian) == custodians.ProtocolBasisTheory && collected == "" {
-				consent, err := mandates.CitableOf(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
+				consent, err := payments.CitableMandateOf(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
 				if err != nil {
 					return err
 				}
@@ -691,7 +688,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 					instrument.Mandate = consent
 				}
 			} else if !(document.recurring && row.Rail == string(models.RailStripe)) {
-				if instrument.Mandate, err = mandates.Citable(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, row.Rail, agreement); err != nil {
+				if instrument.Mandate, err = payments.CitableMandate(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, row.Rail, agreement); err != nil {
 					return err
 				}
 			}
@@ -699,7 +696,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 			if s.config != nil {
 				deploymentURL = s.config.HyperSwitch.APIBaseURL
 			}
-			binding, err := charge.FreezeCustodianBinding(ctx, s.custodians, q, charge.CustodyOf(d), row, chosen.PSPID, deploymentURL)
+			binding, err := payments.FreezeCustodianBinding(ctx, s.custodians, q, payments.CustodyOf(d), row, chosen.PSPID, deploymentURL)
 			if err != nil {
 				return fmt.Errorf("%w: %w", ErrPaymentMethodStale, err)
 			}
@@ -788,14 +785,14 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 	if err != nil {
 		return nil, err
 	}
-	instrument, err := charge.PSPVaultInstrument(ctx, s.db.Gen(ctx), mid.UUID(), option.PSPID)
+	instrument, err := payments.PSPVaultInstrument(ctx, s.db.Gen(ctx), mid.UUID(), option.PSPID)
 	if err != nil {
 		return nil, err
 	}
 	out := &newCard{instrument: instrument}
 	if models.Rail(option.Rail) != models.RailStripe {
 		out.token, out.billing = token, newCardBilling(details, in.User)
-		out.reuse = mandates.KeepsNewCard(in.Card.Reusable, billingCountry, "")
+		out.reuse = payments.KeepsNewCard(in.Card.Reusable, billingCountry, "")
 		return out, nil
 	}
 	if sale.StripeEngines == nil {
@@ -841,7 +838,7 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 	}
 	out.instrument.RailCustomerRef, out.instrument.RailMethodRef = customerRef, token
 	out.card, out.fingerprint = method.Card, method.Fingerprint
-	out.reuse = mandates.KeepsNewCard(in.Card.Reusable, billingCountry, method.CardCountry)
+	out.reuse = payments.KeepsNewCard(in.Card.Reusable, billingCountry, method.CardCountry)
 	return out, nil
 }
 
@@ -891,14 +888,14 @@ func (s *CollectionService) prepareBasisTheoryCard(ctx context.Context, purchase
 		held, err := s.db.Gen(ctx).GetPaymentMethodByFingerprint(ctx, gen.GetPaymentMethodByFingerprintParams{MerchantID: mid.UUID(), CustomerID: customer,
 			CustodianID: *option.CustodianID, Fingerprint: fingerprint})
 		switch {
-		case err == nil && paymentmethods.Chargeable(held):
+		case err == nil && payments.Chargeable(held):
 			return &newCard{saved: held.ID, collected: token}, nil
 		case err != nil && !db.IsNotFound(err):
 			return nil, err
 		}
 	}
-	out := &newCard{instrument: charge.FrozenInstrument{PSPID: option.PSPID, Custodian: option.Custodian, CustodianID: *option.CustodianID},
-		token: token, reuse: mandates.KeepsNewCard(in.Card.Reusable, billingCountry, "")}
+	out := &newCard{instrument: payments.FrozenInstrument{PSPID: option.PSPID, Custodian: option.Custodian, CustodianID: *option.CustodianID},
+		token: token, reuse: payments.KeepsNewCard(in.Card.Reusable, billingCountry, "")}
 	if intent.Card != nil {
 		card := models.ParseCard(intent.Card.Brand, intent.Card.Last4, "")
 		out.card = &card
@@ -1170,7 +1167,7 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 			if saved != nil {
 				// Saved at the sale's instant, the clock every reader dates it by.
 				saved.CreatedAt, saved.UpdatedAt = now, now
-				if err := paymentmethods.NewPaymentMethodRepo(d).Create(ctx, saved); err != nil {
+				if err := payments.NewPaymentMethodRepo(d).Create(ctx, saved); err != nil {
 					return err
 				}
 				method = &saved.ID
@@ -1207,7 +1204,7 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 		if err != nil {
 			return err
 		}
-		if err := recordSaleAttempt(ctx, d, in, p, customer, method, attempts.Attempt{Approved: true, TransactionID: receipt.TransactionID(), PaymentID: &p.PaymentID, SubscriptionID: payment.SubscriptionID}, now); err != nil {
+		if err := recordSaleAttempt(ctx, d, in, p, customer, method, payments.Attempt{Approved: true, TransactionID: receipt.TransactionID(), PaymentID: &p.PaymentID, SubscriptionID: payment.SubscriptionID}, now); err != nil {
 			return err
 		}
 		// The agreements the charge stored on its card name its attempt.
@@ -1228,7 +1225,7 @@ func (h *NMISaleIntentHandler) completeCardSale(ctx context.Context, d *db.DB, i
 			code = evidenceText(evidence, "decline_code")
 		}
 		answer := decline.Evidence{Code: code, AVS: evidenceText(evidence, "avs_response"), CVV: evidenceText(evidence, "cvv_response"), CardBrand: evidenceText(evidence, "card_brand"), CardLast4: evidenceText(evidence, "card_last4")}
-		if err := recordSaleAttempt(ctx, d, in, p, customer, method, attempts.Attempt{Answer: answer, TransactionID: evidenceText(evidence, "decline_transaction_id")}, now); err != nil {
+		if err := recordSaleAttempt(ctx, d, in, p, customer, method, payments.Attempt{Answer: answer, TransactionID: evidenceText(evidence, "decline_transaction_id")}, now); err != nil {
 			return err
 		}
 	}
@@ -1275,7 +1272,7 @@ func (h *NMISaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billing
 	if entry == nil {
 		return nil, fmt.Errorf("vault %s holds no card", vault)
 	}
-	method.RailCustomerRef, method.RailMethodRef, method.Card = vault, strings.TrimSpace(entry.ID), paymentmethods.VaultedCard(entry.PaymentDetails)
+	method.RailCustomerRef, method.RailMethodRef, method.Card = vault, strings.TrimSpace(entry.ID), payments.VaultedCard(entry.PaymentDetails)
 	if b := p.Billing; b != nil {
 		if name := cardholdername.Canonical("", b.FirstName, b.LastName); name != "" {
 			method.BillingDetails = &billing.BillingDetails{Name: &name}

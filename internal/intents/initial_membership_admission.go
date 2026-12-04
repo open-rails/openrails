@@ -11,9 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -93,17 +91,17 @@ func (s *Store) enqueueInitialMembership(ctx context.Context, p EnqueueParams) (
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != customer || method.Rail != p.Provider || !paymentmethods.Chargeable(method) {
+		if method.CustomerID != customer || method.Rail != p.Provider || !payments.Chargeable(method) {
 			return apperr.Conflictf("initial enrollment instrument changed before admission")
 		}
 		if err := terms.Instrument.Matches(method); err != nil {
 			return err
 		}
-		if err := mandates.Recheck(ctx, d.Gen(ctx), p.MerchantID, terms.Instrument.Mandate); err != nil {
+		if err := payments.RecheckMandate(ctx, d.Gen(ctx), p.MerchantID, terms.Instrument.Mandate); err != nil {
 			return err
 		}
 		if terms.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-			if err := charge.RecheckCustodianBinding(ctx, nil, d.Gen(ctx), charge.CustodyOf(d), method, terms.Instrument.PSPID, "", terms.CustodianBinding); err != nil {
+			if err := payments.RecheckCustodianBinding(ctx, nil, d.Gen(ctx), payments.CustodyOf(d), method, terms.Instrument.PSPID, "", terms.CustodianBinding); err != nil {
 				return err
 			}
 		}

@@ -11,9 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -23,16 +21,16 @@ const TypeNMIRecurringConfirmation = "nmi_recurring_confirmation"
 // confirmationTerms identifies one missing-agreement episode. Request keys do
 // not create new attempts for the same card and unpaid period.
 type confirmationTerms struct {
-	SubscriptionID  uuid.UUID               `json:"subscription_id"`
-	CustomerID      uuid.UUID               `json:"customer_id"`
-	PaymentMethodID uuid.UUID               `json:"payment_method_id"`
-	FollowsDefault  bool                    `json:"follows_default"`
-	CardVersion     int64                   `json:"card_version"`
-	MandateID       uuid.UUID               `json:"mandate_id"`
-	Instrument      charge.FrozenInstrument `json:"instrument"`
-	Rail            string                  `json:"rail"`
-	Schedule        string                  `json:"schedule"`
-	PeriodEnd       time.Time               `json:"period_end"`
+	SubscriptionID  uuid.UUID                 `json:"subscription_id"`
+	CustomerID      uuid.UUID                 `json:"customer_id"`
+	PaymentMethodID uuid.UUID                 `json:"payment_method_id"`
+	FollowsDefault  bool                      `json:"follows_default"`
+	CardVersion     int64                     `json:"card_version"`
+	MandateID       uuid.UUID                 `json:"mandate_id"`
+	Instrument      payments.FrozenInstrument `json:"instrument"`
+	Rail            string                    `json:"rail"`
+	Schedule        string                    `json:"schedule"`
+	PeriodEnd       time.Time                 `json:"period_end"`
 }
 type recurringConfirmation struct {
 	confirmationTerms
@@ -109,15 +107,15 @@ func confirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscriptio
 	if err != nil {
 		return p, false, err
 	}
-	if method.CustomerID != sub.CustomerID || method.Custodian != models.CustodianNMI || !paymentmethods.Chargeable(method) || method.Rail != string(sub.Rail) {
+	if method.CustomerID != sub.CustomerID || method.Custodian != models.CustodianNMI || !payments.Chargeable(method) || method.Rail != string(sub.Rail) {
 		return p, false, nil
 	}
-	if err := charge.MayCharge(ctx, d.Gen(ctx), method, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
+	if err := payments.MayCharge(ctx, d.Gen(ctx), method, sub.PspID); errors.Is(err, payments.ErrPSPCannotCharge) {
 		return p, false, nil
 	} else if err != nil {
 		return p, false, err
 	}
-	instrument := charge.FreezeInstrument(method, sub.PspID)
+	instrument := payments.FreezeInstrument(method, sub.PspID)
 	if instrument.RailCustomerRef == "" {
 		return p, false, nil
 	}
@@ -131,7 +129,7 @@ func confirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscriptio
 	case err != nil:
 		return p, false, err
 	default:
-		if agreement.Status != mandates.StatusActive || agreement.CustomerID != sub.CustomerID || agreement.PaymentMethodID == nil || *agreement.PaymentMethodID != method.ID || agreement.PspID != sub.PspID || agreement.InitialTransactionID != nil {
+		if agreement.Status != payments.MandateStatusActive || agreement.CustomerID != sub.CustomerID || agreement.PaymentMethodID == nil || *agreement.PaymentMethodID != method.ID || agreement.PspID != sub.PspID || agreement.InitialTransactionID != nil {
 			return p, false, nil
 		}
 		p.MandateID = agreement.ID

@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -149,7 +148,7 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 
 func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args SubscriptionConvergeArgs) (uuid.UUID, error) {
 	if args.EventType != "" {
-		ctx = attempts.ObservedVia(ctx, "webhook") // the provider answers it fetches were announced by a webhook
+		ctx = payments.ObservedVia(ctx, "webhook") // the provider answers it fetches were announced by a webhook
 	}
 	switch {
 	case args.Rail == string(models.RailStripe):

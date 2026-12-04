@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	paycharge "github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -261,7 +260,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		return "", err
 	}
 	if charge != nil && !charge.Manual && charge.Reuse {
-		if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
+		if err := payments.RecordStoredMandate(ctx, q, payments.StoredMandate{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
 			Rail: charge.Rail, Lineage: *charge.lineage(), AcceptedAt: now}); err != nil {
 			return "", err
 		}
@@ -481,7 +480,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		// The engine's card agreement; a provider holds its own.
 		if charge.Enrolled == nil && charge.PaymentMethodID != uuid.Nil {
-			if _, err := mandates.Create(ctx, q, mandates.Agreement{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
+			if _, err := payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
 				Rail: charge.Rail, Kind: paycharge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: charge.lineage(), AcceptedAt: now}); err != nil {
 				return err
 			}

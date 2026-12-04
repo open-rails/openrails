@@ -12,8 +12,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	paymentattempts "github.com/open-rails/openrails/internal/modules/attempts"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -240,7 +238,7 @@ func (h *NMITierChangeAdapter) advance(ctx context.Context, in gen.BillingProvid
 			var refusal *nmi.CustomerVaultError
 			if errors.As(callErr, &refusal) {
 				answer := decline.Evidence{Code: strconv.Itoa(refusal.ResponseCode), AVS: refusal.AVSResponse, CVV: refusal.CVVResponse, Text: refusal.ResponseText}
-				if err := h.recordProration(ctx, in, p, paymentattempts.Attempt{Answer: answer, TransactionID: refusal.TransactionID}); err != nil {
+				if err := h.recordProration(ctx, in, p, payments.Attempt{Answer: answer, TransactionID: refusal.TransactionID}); err != nil {
 					return intents.AmbiguousWithEvidence("record proration decline: "+err.Error(), evidence())
 				}
 			}
@@ -492,7 +490,7 @@ func (h *NMITierChangeAdapter) absentProration(ctx context.Context, in gen.Billi
 	case order.Declined:
 		refusal := &nmi.CustomerVaultError{Message: "sale declined", ResponseCode: order.DeclineCode, LocalizationID: decline.NMILocalizationID(order.DeclineCode)}
 		step.refuse(refusal)
-		if err := h.recordProration(ctx, in, p, paymentattempts.Attempt{Answer: decline.Evidence{Code: strconv.Itoa(order.DeclineCode)}, ObservedVia: "pull"}); err != nil {
+		if err := h.recordProration(ctx, in, p, payments.Attempt{Answer: decline.Evidence{Code: strconv.Itoa(order.DeclineCode)}, ObservedVia: "pull"}); err != nil {
 			return intents.Ambiguous("record proration decline: " + err.Error())
 		}
 	default:
@@ -674,13 +672,13 @@ func (h *NMITierChangeAdapter) recordPaidProration(ctx context.Context, in gen.B
 		if stored.CustomerID != customer || stored.SubscriptionID == nil || *stored.SubscriptionID != p.OldSubscriptionID || stored.PspID == nil || *stored.PspID != *in.PspID || stored.Rail != models.RailNMI || stored.TransactionID != receipt.TransactionID() || stored.Amount != p.ProrationAmount || stored.Currency != p.Currency || !stored.IsCharge() || !stored.OccurredAt.Equal(p.PeriodStart) || stored.Metadata["upgrade_intent_id"] != in.ID.String() {
 			return errors.New("recorded proration contradicts the accepted tier change")
 		}
-		if err := recordProrationAttempt(ctx, d, in, p, customer, paymentattempts.Attempt{Approved: true, TransactionID: payment.TransactionID, PaymentID: &payment.ID}, h.Purchases.now()); err != nil {
+		if err := recordProrationAttempt(ctx, d, in, p, customer, payments.Attempt{Approved: true, TransactionID: payment.TransactionID, PaymentID: &payment.ID}, h.Purchases.now()); err != nil {
 			return err
 		}
 		if p.Instrument.Mandate != nil {
 			return nil
 		}
-		return mandates.RecordStored(ctx, d.Gen(ctx), mandates.Stored{MerchantID: in.MerchantID, CustomerID: customer, PaymentMethodID: p.PaymentMethodID, PSPID: *in.PspID,
+		return payments.RecordStoredMandate(ctx, d.Gen(ctx), payments.StoredMandate{MerchantID: in.MerchantID, CustomerID: customer, PaymentMethodID: p.PaymentMethodID, PSPID: *in.PspID,
 			Rail: in.Rail, Lineage: charge.Mandate{InitialTransactionID: payment.TransactionID}, AcceptedAt: h.Purchases.now()})
 	})
 }
@@ -758,7 +756,7 @@ func (h *NMITierChangeAdapter) terminal(ctx context.Context, in gen.BillingProvi
 
 // recordProration records a refused proration charge; an approved one is
 // recorded separately from its qualified receipt before the tier changes.
-func (h *NMITierChangeAdapter) recordProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, a paymentattempts.Attempt) error {
+func (h *NMITierChangeAdapter) recordProration(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, a payments.Attempt) error {
 	customer, err := customerIDFromUser(p.UserID)
 	if err != nil {
 		return err
@@ -767,11 +765,11 @@ func (h *NMITierChangeAdapter) recordProration(ctx context.Context, in gen.Billi
 	return recordProrationAttempt(ctx, database, in, p, customer, a, h.Purchases.now())
 }
 
-func recordProrationAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, customer uuid.UUID, a paymentattempts.Attempt, at time.Time) error {
+func recordProrationAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.NMIUpgradePayload, customer uuid.UUID, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
-	a.Kind, a.Owner, a.At, a.Target, a.Step = paymentattempts.Upgrade, paymentattempts.OwnerNMISchedule, at, p.PriceID.String(), "proration"
+	a.Kind, a.Owner, a.At, a.Target, a.Step = payments.AttemptKindUpgrade, payments.OwnerNMISchedule, at, p.PriceID.String(), "proration"
 	a.Amount, a.Currency, a.TokenType = p.ProrationAmount, p.Currency, charge.TokenTypePSPToken
 	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.OldSubscriptionID, &p.PaymentMethodID, &in.ID
 	a.Sent = p.Instrument.Mandate
-	return paymentattempts.Record(ctx, d.Gen(ctx), a)
+	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }

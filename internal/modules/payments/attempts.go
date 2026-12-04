@@ -1,7 +1,7 @@
-// Package attempts records every authorization a PSP answered: the $0 card
+// Payment attempts record every authorization a PSP answered: the $0 card
 // verification, sales, rebills and retries, approved or not, classified by
 // internal/decline. It is written in the transaction that retains the answer.
-package attempts
+package payments
 
 import (
 	"context"
@@ -22,33 +22,33 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-// Kind is what an attempt tries to do.
-type Kind string
+// AttemptKind is what an attempt tries to do.
+type AttemptKind string
 
 const (
-	// Verify is the $0 card verification at card save or replacement.
-	Verify  Kind = "verify"
-	Initial Kind = "initial"
-	Upgrade Kind = "upgrade"
-	// Rebill is a renewal's first attempt, whoever sent it.
-	Rebill        Kind = "rebill"
-	DunningRetry  Kind = "dunning_retry"
-	CustomerRetry Kind = "customer_retry"
-	Collection    Kind = "collection"
+	// AttemptKindVerify is the $0 card verification at card save or replacement.
+	AttemptKindVerify  AttemptKind = "verify"
+	AttemptKindInitial AttemptKind = "initial"
+	AttemptKindUpgrade AttemptKind = "upgrade"
+	// AttemptKindRebill is a renewal's first attempt, whoever sent it.
+	AttemptKindRebill        AttemptKind = "rebill"
+	AttemptKindDunningRetry  AttemptKind = "dunning_retry"
+	AttemptKindCustomerRetry AttemptKind = "customer_retry"
+	AttemptKindCollection    AttemptKind = "collection"
 )
 
-// Owner is who collects the subscription an attempt is for.
-type Owner string
+// CollectionOwner is who collects the subscription an attempt is for.
+type CollectionOwner string
 
 const (
-	OwnerEngine      Owner = "engine"
-	OwnerNMISchedule Owner = "nmi_schedule"
-	OwnerProvider    Owner = "provider"
-	OwnerNone        Owner = "none"
+	OwnerEngine      CollectionOwner = "engine"
+	OwnerNMISchedule CollectionOwner = "nmi_schedule"
+	OwnerProvider    CollectionOwner = "provider"
+	OwnerNone        CollectionOwner = "none"
 )
 
 // OwnerOf is the owner of a subscription's collection.
-func OwnerOf(policy models.CollectionPolicy) Owner {
+func OwnerOf(policy models.CollectionPolicy) CollectionOwner {
 	switch policy {
 	case models.CollectionPolicyEngine:
 		return OwnerEngine
@@ -70,9 +70,9 @@ const purchaseGap = time.Hour
 type Attempt struct {
 	MerchantID, CustomerID, PSPID uuid.UUID
 	Rail                          string
-	Kind                          Kind
+	Kind                          AttemptKind
 	// Owner defaults to none.
-	Owner Owner
+	Owner CollectionOwner
 	// NewCard: the card was entered in this checkout or card add. A charge in
 	// the purchase that verified its card is new without saying so.
 	NewCard bool
@@ -104,7 +104,7 @@ type Attempt struct {
 	Step      string
 	TokenType string
 	// Renewal is the renewal a rebill, dunning or customer retry attempts.
-	Renewal *Renewal
+	Renewal *RenewalAttempt
 	// Sent is the mandate whose lineage the attempt referenced, nil for a
 	// storing transaction or a purchase.
 	Sent *charge.Mandate
@@ -113,24 +113,24 @@ type Attempt struct {
 	ClientNetwork string
 }
 
-// Renewal is the subscription's paid period that came due at DueAt. Its
+// RenewalAttempt is the subscription's paid period that came due at DueAt. Its
 // attempts are the renewal; it bills its first stated amount, else the
 // subscription's price.
-type Renewal struct {
+type RenewalAttempt struct {
 	SubscriptionID uuid.UUID
 	DueAt          time.Time
 }
 
 // RebillKind is a renewal charge's kind: the customer paying now, the
 // renewal's first try, or a later scheduled retry.
-func RebillKind(customer bool, failures int) Kind {
+func RebillKind(customer bool, failures int) AttemptKind {
 	switch {
 	case customer:
-		return CustomerRetry
+		return AttemptKindCustomerRetry
 	case failures == 0:
-		return Rebill
+		return AttemptKindRebill
 	}
-	return DunningRetry
+	return AttemptKindDunningRetry
 }
 
 type observedKey struct{}
@@ -154,17 +154,17 @@ var (
 	binShape   = regexp.MustCompile(`^[0-9]{6,8}$`)
 )
 
-// Record writes an attempt once: a replay with the same transaction id, or the
+// RecordAttempt writes an attempt once: a replay with the same transaction id, or the
 // same operation step, is a no-op. A host's report of the same transaction
 // gives way to it.
-func Record(ctx context.Context, q *gen.Queries, a Attempt) error {
-	_, err := Insert(ctx, q, a)
+func RecordAttempt(ctx context.Context, q *gen.Queries, a Attempt) error {
+	_, err := InsertAttempt(ctx, q, a)
 	return err
 }
 
-// Insert is Record, reporting whether it wrote the attempt: false for a
+// InsertAttempt is RecordAttempt, reporting whether it wrote the attempt: false for a
 // replay.
-func Insert(ctx context.Context, q *gen.Queries, a Attempt) (bool, error) {
+func InsertAttempt(ctx context.Context, q *gen.Queries, a Attempt) (bool, error) {
 	if q == nil || a.MerchantID == uuid.Nil || a.CustomerID == uuid.Nil || a.PSPID == uuid.Nil || a.Kind == "" || a.At.IsZero() {
 		return false, errors.New("attempt: merchant, customer, PSP, kind and time are required")
 	}
@@ -228,13 +228,13 @@ func Insert(ctx context.Context, q *gen.Queries, a Attempt) (bool, error) {
 		row.RenewalDueAt, row.SubscriptionID = &due, &a.Renewal.SubscriptionID
 		// A provider that retries its own declines (Stripe, CCBill): its first
 		// charge of the renewal is the rebill, the rest are its retries.
-		if a.ProviderSchedule && a.Kind == Rebill && a.Owner == OwnerProvider {
+		if a.ProviderSchedule && a.Kind == AttemptKindRebill && a.Owner == OwnerProvider {
 			tried, err := q.RenewalHasAttempt(ctx, gen.RenewalHasAttemptParams{MerchantID: a.MerchantID, SubscriptionID: a.Renewal.SubscriptionID, DueAt: due})
 			if err != nil {
 				return false, err
 			}
 			if tried {
-				row.Kind = string(DunningRetry)
+				row.Kind = string(AttemptKindDunningRetry)
 			}
 		}
 	}
@@ -244,7 +244,7 @@ func Insert(ctx context.Context, q *gen.Queries, a Attempt) (bool, error) {
 			return false, err
 		}
 		row.PurchaseID, row.PurchaseTarget = &purchase, &a.Target
-		if !a.NewCard && a.Kind != Verify && a.PaymentMethodID != nil {
+		if !a.NewCard && a.Kind != AttemptKindVerify && a.PaymentMethodID != nil {
 			verified, err := q.PurchaseVerifiedPaymentMethod(ctx, gen.PurchaseVerifiedPaymentMethodParams{
 				MerchantID: a.MerchantID, CustomerID: a.CustomerID, PurchaseTarget: a.Target, PurchaseID: purchase, PaymentMethodID: *a.PaymentMethodID,
 			})
@@ -313,18 +313,18 @@ func purchaseFor(ctx context.Context, q *gen.Queries, a Attempt) (uuid.UUID, err
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if last.Outcome == string(billing.AttemptApproved) && closes(Kind(last.Kind), a.Target) {
+	if last.Outcome == string(billing.AttemptApproved) && closes(AttemptKind(last.Kind), a.Target) {
 		return uuidutil.NewV7(), nil
 	}
 	return last.PurchaseID, nil
 }
 
 // closes reports whether an approval of kind completes the target.
-func closes(kind Kind, target string) bool {
+func closes(kind AttemptKind, target string) bool {
 	if target == CardSave {
-		return kind == Verify
+		return kind == AttemptKindVerify
 	}
-	return kind == Initial || kind == Upgrade
+	return kind == AttemptKindInitial || kind == AttemptKindUpgrade
 }
 
 func optional(s string) *string {

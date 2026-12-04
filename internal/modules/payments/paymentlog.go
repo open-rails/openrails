@@ -1,9 +1,9 @@
-// Package paymentlog keeps what a write of a payment changes beside it, in
+// Payment log helpers keep what a write of a payment changes beside it, in
 // the write's transaction: the customer's earned tier and the host's
-// payment.settled. Every insert, update and delete
-// of a payment calls it with the row before and after; a restore refreshes
-// the tiers (Rebuild).
-package paymentlog
+// payment.settled. Every insert, update and delete of a payment calls
+// LogChanged with the row before and after; a restore refreshes the tiers
+// (RebuildPaymentLog).
+package payments
 
 import (
 	"context"
@@ -24,9 +24,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
-// Changed keeps what one payment's write changed: old is the row before it
+// LogChanged keeps what one payment's write changed: old is the row before it
 // (nil for an insert), updated after it (nil for a delete).
-func Changed(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayment) error {
+func LogChanged(ctx context.Context, q *gen.Queries, old, updated *gen.BillingPayment) error {
 	if err := refreshEarnedTiers(ctx, q, old, updated); err != nil {
 		return err
 	}
@@ -115,11 +115,11 @@ func refreshEarnedTiers(ctx context.Context, q *gen.Queries, old, updated *gen.B
 	return u.Refresh(ctx, accounts)
 }
 
-// rebuildPage is how many rows Rebuild reads at a time.
+// rebuildPage is how many rows RebuildPaymentLog reads at a time.
 const rebuildPage = 1000
 
-// Rebuild restores a merchant's derived tiers from its payments.
-func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.Time) error {
+// RebuildPaymentLog restores a merchant's derived tiers from its payments.
+func RebuildPaymentLog(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.Time) error {
 	accounts := map[string]merchantconfig.TierAccount{}
 	var after uuid.UUID
 	for {
@@ -152,10 +152,10 @@ func Rebuild(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.T
 	return nil
 }
 
-// ChangedFrom keeps what a write changed of payment id as it now stands, the
+// LogChangedFrom keeps what a write changed of payment id as it now stands, the
 // row before it being this one with prior applied: for a write that returned
 // only the values it replaced.
-func ChangedFrom(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, prior func(*gen.BillingPayment)) error {
+func LogChangedFrom(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, prior func(*gen.BillingPayment)) error {
 	rows, err := q.GetPaymentsAnyState(ctx, gen.GetPaymentsAnyStateParams{MerchantID: merchant, Ids: []uuid.UUID{id}})
 	if err != nil {
 		return fmt.Errorf("paymentlog: read payment %s: %w", id, err)
@@ -166,11 +166,11 @@ func ChangedFrom(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID, pr
 	updated := rows[0]
 	old := updated
 	prior(&old)
-	return Changed(ctx, q, &old, &updated)
+	return LogChanged(ctx, q, &old, &updated)
 }
 
-// Inserted keeps what inserting payment id changed.
-func Inserted(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID) error {
+// LogInserted keeps what inserting payment id changed.
+func LogInserted(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID) error {
 	rows, err := q.GetPaymentsAnyState(ctx, gen.GetPaymentsAnyStateParams{MerchantID: merchant, Ids: []uuid.UUID{id}})
 	if err != nil {
 		return fmt.Errorf("paymentlog: read payment %s: %w", id, err)
@@ -178,5 +178,5 @@ func Inserted(ctx context.Context, q *gen.Queries, merchant, id uuid.UUID) error
 	if len(rows) != 1 {
 		return fmt.Errorf("paymentlog: payment %s is gone", id)
 	}
-	return Changed(ctx, q, nil, &rows[0])
+	return LogChanged(ctx, q, nil, &rows[0])
 }

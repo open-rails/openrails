@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -51,7 +50,7 @@ type collectedTerms struct {
 	Rail                string
 	Currency            string
 	AmountMinor         moneyutil.Cents
-	Instrument          charge.FrozenInstrument
+	Instrument          payments.FrozenInstrument
 	ProviderCustomerRef string
 	OrderReference      string
 	// NewVault: an NMI token sale that saves its card names the vault it

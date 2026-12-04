@@ -60,7 +60,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -148,7 +147,7 @@ type Runtime struct {
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	PaymentService           *payments.PaymentService
-	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
+	RailPaymentMethodService *payments.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their
 	// renewal.
 	PriceMigrationService *subscriptions.PriceMigrationService

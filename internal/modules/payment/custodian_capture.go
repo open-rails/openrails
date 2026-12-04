@@ -26,7 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -192,7 +192,7 @@ func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.C
 	request, _ := json.Marshal([]any{req.PSPID, name, email, req.BillingDetails})
 	fingerprint := captureTokenHash(string(request))
 	id := captureMethodID(owner, customer, key)
-	repo := paymentmethods.NewPaymentMethodRepo(s.db)
+	repo := payments.NewPaymentMethodRepo(s.db)
 	if method, err := repo.GetByID(ctx, id); err == nil {
 		state, err := captureFromMethod(owner, method)
 		if err != nil {
@@ -202,7 +202,7 @@ func (s *CollectionService) SaveCustodianCard(ctx context.Context, req billing.C
 			return SavedCard{}, ErrCollectionConflict
 		}
 		return s.renderCapturedCard(ctx, method)
-	} else if !errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) {
+	} else if !errors.Is(err, payments.ErrPaymentMethodNotFound) {
 		return SavedCard{}, err
 	}
 	if err = s.requireProviderWrites(ctx); err != nil {
@@ -271,7 +271,7 @@ func (s *CollectionService) renderCapturedCard(ctx context.Context, method *mode
 	}
 	if state.PaymentMethodID != uuid.Nil {
 		if state.PaymentMethodID != method.ID {
-			method, err = paymentmethods.NewPaymentMethodRepo(s.db).GetByID(ctx, state.PaymentMethodID)
+			method, err = payments.NewPaymentMethodRepo(s.db).GetByID(ctx, state.PaymentMethodID)
 			if err != nil {
 				return SavedCard{}, err
 			}
@@ -314,13 +314,13 @@ func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UU
 	if err != nil {
 		return SavedCard{}, err
 	}
-	repo := paymentmethods.NewPaymentMethodRepo(s.db)
+	repo := payments.NewPaymentMethodRepo(s.db)
 	method, err := repo.GetByID(ctx, id)
 	if err != nil {
 		return SavedCard{}, err
 	}
 	if method.CustomerID.String() != user.ID {
-		return SavedCard{}, paymentmethods.ErrPaymentMethodNotFound
+		return SavedCard{}, payments.ErrPaymentMethodNotFound
 	}
 	state, err := captureFromMethod(owner, method)
 	if err != nil {
@@ -362,12 +362,12 @@ func (s *CollectionService) ConfirmCustodianCard(ctx context.Context, id uuid.UU
 		if _, err := q.LockCustomerForSpend(c, gen.LockCustomerForSpendParams{MerchantID: owner.UUID(), ID: method.CustomerID}); err != nil {
 			return err
 		}
-		handle := paymentmethods.CustodianHandle{Custodian: state.CustodianID, Method: instrument.ID}
-		if err := paymentmethods.LockCustodianHandles(c, q, owner.UUID(), handle); err != nil {
+		handle := payments.CustodianHandle{Custodian: state.CustodianID, Method: instrument.ID}
+		if err := payments.LockCustodianHandles(c, q, owner.UUID(), handle); err != nil {
 			return err
 		}
-		if err := paymentmethods.RequireCustodianHandleAvailable(c, q, owner.UUID(), handle); err != nil {
-			if errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing) || errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe) {
+		if err := payments.RequireCustodianHandleAvailable(c, q, owner.UUID(), handle); err != nil {
+			if errors.Is(err, payments.ErrPaymentMethodDeleteProcessing) || errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe) {
 				return ErrCollectionConflict
 			}
 			return err

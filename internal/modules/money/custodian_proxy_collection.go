@@ -7,7 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 )
 
@@ -30,7 +30,7 @@ func (a *CustodianProxyCollectionAdapter) Prepare(_ context.Context, method gen.
 	if strings.TrimSpace(models.DerefStr(method.RailMethodRef)) == "" {
 		return nil, fmt.Errorf("custodian-held payment method missing its custodian token reference")
 	}
-	if !paymentmethods.Chargeable(method) {
+	if !payments.Chargeable(method) {
 		return nil, fmt.Errorf("custodian-held instrument cannot be charged")
 	}
 	charger := a.Charger.WithSource(nmiproxy.Source{

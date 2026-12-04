@@ -21,8 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -213,11 +212,11 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != terms.CustomerID || method.Rail != string(sub.Rail) || !paymentmethods.Chargeable(method) {
-			return charge.ErrInstrumentChanged
+		if method.CustomerID != terms.CustomerID || method.Rail != string(sub.Rail) || !payments.Chargeable(method) {
+			return payments.ErrInstrumentChanged
 		}
-		if err := charge.MayCharge(ctx, d.Gen(ctx), method, terms.PSPID); errors.Is(err, charge.ErrPSPCannotCharge) {
-			return fmt.Errorf("%w: %w", charge.ErrInstrumentChanged, err)
+		if err := payments.MayCharge(ctx, d.Gen(ctx), method, terms.PSPID); errors.Is(err, payments.ErrPSPCannotCharge) {
+			return fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
 		} else if err != nil {
 			return err
 		}
@@ -225,11 +224,11 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 		if s.Config != nil {
 			deploymentURL = s.Config.HyperSwitch.APIBaseURL
 		}
-		binding, err := charge.FreezeCustodianBinding(ctx, s.Custodians, d.Gen(ctx), charge.CustodyOf(d), method, terms.PSPID, deploymentURL)
+		binding, err := payments.FreezeCustodianBinding(ctx, s.Custodians, d.Gen(ctx), payments.CustodyOf(d), method, terms.PSPID, deploymentURL)
 		if err != nil {
 			return err
 		}
-		if err := charge.ValidateEngineInstrumentWith(s.Custodians, method.Rail, charge.FreezeInstrument(method, terms.PSPID), binding); err != nil {
+		if err := payments.ValidateEngineInstrumentWith(s.Custodians, method.Rail, payments.FreezeInstrument(method, terms.PSPID), binding); err != nil {
 			return err
 		}
 		if _, err := d.Gen(ctx).GetPSPForCutoverWrite(ctx, gen.GetPSPForCutoverWriteParams{MerchantID: mid.UUID(), ID: terms.PSPID}); err != nil {
@@ -279,7 +278,7 @@ func (s *PurchaseService) engineUpgradeRefusal(ctx context.Context, err error, s
 		return errTierChangeRenewalDue
 	case errors.Is(err, subscriptions.ErrUpgradeReplacedChanged):
 		return errTierChangeMoved
-	case errors.Is(err, charge.ErrInstrumentChanged):
+	case errors.Is(err, payments.ErrInstrumentChanged):
 		return ErrPaymentMethodStale
 	}
 	var inFlight *TierChangeInFlightError

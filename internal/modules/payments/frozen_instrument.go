@@ -1,4 +1,4 @@
-package charge
+package payments
 
 import (
 	"errors"
@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
@@ -22,16 +23,12 @@ type FrozenInstrument struct {
 	RailMethodRef   string    `json:"rail_method_ref"`
 	// Mandate is the lineage the charge cites, as admission found it; nil
 	// when the charge is its agreement's storing transaction.
-	Mandate *Mandate `json:"mandate,omitempty"`
+	Mandate *charge.Mandate `json:"mandate,omitempty"`
 }
 
 // ErrInstrumentChanged: the payment method no longer matches the
 // instrument its operation froze. Raised before any provider traffic.
 var ErrInstrumentChanged = errors.New("payment method no longer matches the operation's frozen instrument")
-
-// ErrNotDispatched proves this call refused before attempting a provider write.
-// It says nothing about any earlier call or durable submission marker.
-var ErrNotDispatched = errors.New("charge refused before provider dispatch")
 
 // FreezeInstrument freezes a saved method's instrument for a charge through
 // psp: the PSP whose own vault holds the card, or the one routing picked for
@@ -82,7 +79,7 @@ func (i FrozenInstrument) ValidateWith(reg *custodians.Registry) error {
 func (i FrozenInstrument) Proxied() bool { return Proxied(i.Custodian) }
 
 // Matches checks the method still has the custody the operation froze. The
-// mandate it cites is rechecked against its own row (mandates.Recheck).
+// mandate it cites is rechecked against its own row (RecheckMandate).
 func (i FrozenInstrument) Matches(method gen.BillingPaymentMethod) error {
 	cur := FreezeInstrument(method, i.PSPID)
 	heldElsewhere := method.PspID != nil && *method.PspID != i.PSPID
@@ -95,6 +92,6 @@ func (i FrozenInstrument) Matches(method gen.BillingPaymentMethod) error {
 
 // Cites is the flow of a charge citing the frozen mandate: a storing
 // transaction of agreement a when none was frozen.
-func (i FrozenInstrument) Cites(initiator Initiator, a Agreement) Context {
-	return Context{Initiator: initiator, Agreement: a, Cites: i.Mandate}
+func (i FrozenInstrument) Cites(initiator charge.Initiator, a charge.Agreement) charge.Context {
+	return charge.Context{Initiator: initiator, Agreement: a, Cites: i.Mandate}
 }

@@ -1,4 +1,4 @@
-package charge
+package payments
 
 import (
 	"context"
@@ -39,7 +39,7 @@ func MayCharge(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMetho
 		}
 		return nil
 	}
-	vault, custodian, err := neutralVault(ctx, q, card)
+	vault, custodian, err := loadNeutralVault(ctx, q, card)
 	if err != nil {
 		return err
 	}
@@ -58,7 +58,7 @@ func MayChargeCard(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ca
 	return MayCharge(ctx, q, gen.BillingPaymentMethod{ID: card.ID, MerchantID: merchantID, PspID: card.PspID, Custodian: card.Custodian, CustodianID: card.CustodianID}, psp)
 }
 
-func neutralVault(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMethod) (gen.BillingCustodian, custodians.Custodian, error) {
+func loadNeutralVault(ctx context.Context, q *gen.Queries, card gen.BillingPaymentMethod) (gen.BillingCustodian, custodians.Custodian, error) {
 	custodian, ok := custodians.Of(card.Custodian)
 	if !ok || custodian.Bound() {
 		return gen.BillingCustodian{}, nil, fmt.Errorf("%w: card %s names no PSP and no neutral vault", ErrPSPCannotCharge, card.ID)

@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -100,7 +100,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 		return outcome
 	}
 	if _, err := h.validateAndFence(ctx, in, p, false); err != nil {
-		if errors.Is(err, errRebillSuperseded) || errors.Is(err, charge.ErrInstrumentChanged) {
+		if errors.Is(err, errRebillSuperseded) || errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.finalizeNotExecuted(ctx, in, p, err.Error())
 		}
 		return Parked("validate accepted rebill: " + err.Error())
@@ -110,7 +110,7 @@ func (h *ManualRebillHandler) Execute(ctx context.Context, in gen.BillingProvide
 	}
 	first, err := h.validateAndFence(ctx, in, p, true)
 	if err != nil {
-		if errors.Is(err, errRebillSuperseded) || errors.Is(err, charge.ErrInstrumentChanged) {
+		if errors.Is(err, errRebillSuperseded) || errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.finalizeNotExecuted(ctx, in, p, err.Error())
 		}
 		return Parked("record rebill submission fence: " + err.Error())
@@ -225,8 +225,8 @@ func (h *ManualRebillHandler) validateAndFence(ctx context.Context, in gen.Billi
 		if method.CustomerID != p.Renewal.CustomerID {
 			return errRebillSuperseded
 		}
-		if err := mandates.Recheck(ctx, d.Gen(ctx), in.MerchantID, p.Instrument.Mandate); err != nil {
-			return errors.Join(charge.ErrInstrumentChanged, err)
+		if err := payments.RecheckMandate(ctx, d.Gen(ctx), in.MerchantID, p.Instrument.Mandate); err != nil {
+			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
 		if fence {
 			first, err = NewStore(d).RecordProgressIfAbsent(ctx, in.ID, rebillSubmittedAt, h.now().Format(time.RFC3339Nano))

@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -155,8 +155,8 @@ func (s *Service) SubscriptionRecovery(ctx context.Context, customer billing.Cus
 		out.BlockedReason = "customer_payment_unsupported"
 		return out, nil
 	}
-	if _, err := mandates.ForSubscription(ctx, s.rt.DB.Gen(ctx), mid.UUID(), sub.CustomerID, sub.ID, method.ID, sub.PspID); err != nil {
-		if !errors.Is(err, mandates.ErrMissing) && !errors.Is(err, mandates.ErrNotActive) {
+	if _, err := payments.MandateForSubscription(ctx, s.rt.DB.Gen(ctx), mid.UUID(), sub.CustomerID, sub.ID, method.ID, sub.PspID); err != nil {
+		if !errors.Is(err, payments.ErrMandateMissing) && !errors.Is(err, payments.ErrMandateNotActive) {
 			return nil, err
 		}
 		kind := intents.TypeNMIRecurringConfirmation
