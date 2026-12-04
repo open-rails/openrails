@@ -117,8 +117,9 @@ func opensAtUse(r *catalog.UsagePeriod) bool { return r != nil && r.FirstUse() }
 func before(now time.Time, end *time.Time) bool { return end == nil || now.Before(*end) }
 
 // spanAt is the line's window a request at now counts in: the answered one
-// while it lasts, else the next (a tile the view named, or a session opened
-// at this use). ok is false when the gate does not know it.
+// while it lasts, else the next (a tile the view named, or a first-use window
+// this use opens, on billing's bucket). ok is false when the gate does not
+// know it.
 func (l *lineState) spanAt(now time.Time) (*span, bool) {
 	open := l.cur != nil && (l.cur.end != nil || !opensAtUse(l.line.UsagePeriod))
 	if open && before(now, l.cur.end) {
@@ -140,7 +141,8 @@ func (l *lineState) spanAt(now time.Time) (*span, bool) {
 		if l.line.Next != nil {
 			remaining = l.line.Next.Remaining
 		}
-		start := now.UTC().Truncate(time.Second)
+		// Opened where billing opens it: the bucket now falls in.
+		start := allowances.FirstUseStart(*l.line.UsagePeriod, now)
 		end := start.Add(time.Duration(l.line.UsagePeriod.Seconds()) * time.Second)
 		l.next = &span{start: &start, end: &end, remaining: remaining, local: true, avail: remaining}
 	default:

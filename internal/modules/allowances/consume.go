@@ -286,6 +286,38 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 	return line, nil
 }
 
+// chargeLine is where the customer stands on a charge allowance, as
+// billing's walk stands for a use now (s): Capacity is the most it gives in
+// now's bucket, Used the meter's usage of the window a use now counts in,
+// Remaining what it still includes less what live streams hold. A first-use
+// window none is open has no window: the next use opens it.
+func (c Customer) chargeLine(ctx context.Context, defs []Definition, def Definition, s ChargeStanding) (Line, error) {
+	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
+		Capacity: s.Amount, Used: s.Used, Held: c.Holds[def.Key]}}
+	if s.Allowance == "" {
+		line.Capacity = def.Amount
+	}
+	line.Remaining = subSat(subSat(line.Capacity, line.Used), line.Held)
+	if s.Window == nil || s.Window.EndsAt == nil {
+		return line, nil
+	}
+	line.WindowStartsAt, line.WindowEndsAt, line.ResetsAt = ptr(s.Window.StartsAt), s.Window.EndsAt, s.Window.EndsAt
+	line.Next = &billing.ViewWindow{Remaining: def.Amount}
+	if FirstUse(def.UsagePeriod) {
+		return line, nil
+	}
+	anchors, err := c.anchors(ctx, def, defs)
+	if err != nil {
+		return line, err
+	}
+	next, err := clockWindow(def, anchors, *s.Window.EndsAt)
+	if err != nil || next == nil {
+		return line, err
+	}
+	line.Next.StartsAt, line.Next.EndsAt = s.Window.EndsAt, next.EndsAt
+	return line, nil
+}
+
 // Folded is what a fold moved of one customer's grant of one allowance.
 type Folded struct {
 	Customer   uuid.UUID
