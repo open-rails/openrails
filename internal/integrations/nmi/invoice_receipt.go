@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -17,11 +17,7 @@ var ErrNotInvoiceReceipt = errors.New("NMI transaction does not identify an invo
 
 // InvoiceSaleEvidence is read from the authenticated account, never a request's
 // proposed amount or customer. The MoneyService seals it before local recovery.
-type InvoiceSaleEvidence struct {
-	InvoiceID uuid.UUID
-	Sale      SaleEvidence
-	PaidAt    time.Time
-}
+type InvoiceSaleEvidence = rails.InvoiceSaleEvidence
 
 // ReadInvoiceSaleEvidence qualifies one observed full invoice sale. Description
 // identifies the retained invoice; order still identifies the original operation.

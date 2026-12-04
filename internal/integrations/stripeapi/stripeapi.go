@@ -2,7 +2,6 @@ package stripeapi
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,16 +13,17 @@ import (
 	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // ErrProviderReadOnly is returned for every mutating Stripe request of a
 // readonly client or of a merchant whose write posture is readonly. It
 // survives *url.Error wrapping, so errors.Is works on the error from
 // (*http.Client).Do.
-var ErrProviderReadOnly = errors.New("stripe: provider writes are blocked (readonly)")
+var ErrProviderReadOnly = rails.Sentinel("stripe: provider writes are blocked (readonly)", rails.ErrProviderReadOnly)
 
 // ErrKeyRefused is Stripe refusing a read's key (401) or its permission (403).
-var ErrKeyRefused = errors.New("stripe refused the key")
+var ErrKeyRefused = rails.ErrKeyRefused
 
 // DefaultTimeout is applied when a caller passes timeout <= 0.
 const DefaultTimeout = 20 * time.Second

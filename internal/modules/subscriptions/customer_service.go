@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/pagination"
-	"github.com/open-rails/openrails/internal/railresolve"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -50,8 +49,6 @@ type CustomerSubscriptionService struct {
 	PriceService       *catalog.PriceService
 	PaymentService     *payments.PaymentService
 	EntitlementService *entitlements.EntitlementService
-	// NMIResolver arms store-scoped NMI clients per merchant.
-	NMIResolver railresolve.NMIClientResolver
 	// Breaker admits a customer's own cancel against the destructive-action
 	// quotas. nil refuses every cancel.
 	Breaker  *destructive.Admissions
@@ -488,12 +485,10 @@ func NewCustomerSubscriptionService(logger *slog.Logger,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
 	entitlementService *entitlements.EntitlementService,
-	nmiResolver railresolve.NMIClientResolver,
 	postures controls.View,
 	clocks ...clockwork.Clock,
 ) *CustomerSubscriptionService {
 	return &CustomerSubscriptionService{
-		NMIResolver:        nmiResolver,
 		SubscriptionRepo:   subscriptionRepo,
 		ProductService:     productService,
 		PriceService:       priceService,

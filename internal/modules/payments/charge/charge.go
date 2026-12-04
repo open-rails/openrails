@@ -19,6 +19,8 @@ package charge
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -29,6 +31,52 @@ import (
 // ErrNotDispatched proves this call refused before attempting a provider write.
 // It says nothing about any earlier call or durable submission marker.
 var ErrNotDispatched = errors.New("charge refused before provider dispatch")
+
+// ValidateRecurringAccount keeps NMI references on their source gateway account
+// until cross-account reference handling is confirmed. Vault access alone does
+// not establish that a destination can continue an existing recurring payment.
+func ValidateRecurringAccount(source, destination uuid.UUID) error {
+	if source == uuid.Nil || source != destination {
+		return errors.New("NMI recurring reference requires its original gateway account")
+	}
+	return nil
+}
+
+// ValidateContext validates a charge flow's agreement, initiator, and cited
+// stored-credential mandate before submitting to a provider.
+func ValidateContext(c Context) error {
+	switch c.Agreement {
+	case AgreementNone:
+		if c.Initiator != InitiatorCustomer || c.Cites != nil {
+			return errors.New("only a customer-present purchase runs without an agreement")
+		}
+		return nil
+	case AgreementRecurring, AgreementUnscheduled, AgreementCardOnFile:
+	default:
+		return fmt.Errorf("unknown agreement %q", c.Agreement)
+	}
+	switch c.Initiator {
+	case InitiatorCustomer:
+	case InitiatorMerchant:
+		if c.Agreement == AgreementCardOnFile {
+			return errors.New("card-on-file consent never covers a merchant-initiated charge")
+		}
+		if c.Cites == nil || strings.TrimSpace(c.Cites.InitialTransactionID) == "" {
+			return errors.New("merchant-initiated charge requires stored credential initial transaction id")
+		}
+	default:
+		return errors.New("charge initiation is not established")
+	}
+	if c.Cites != nil {
+		if c.Cites.Kind.Sequence() != c.Agreement.Sequence() {
+			return errors.New("stored-credential references do not cross the recurring and unscheduled sequences")
+		}
+		if strings.TrimSpace(c.Cites.InitialTransactionID) == "" {
+			return errors.New("reused stored credential requires initial transaction id")
+		}
+	}
+	return nil
+}
 
 // Initiator is who initiates a charge on a stored credential.
 type Initiator string

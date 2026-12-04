@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -169,7 +169,7 @@ func portableRenewalAccount(ctx context.Context, q *gen.Queries, configuration *
 		}
 		switch account.Rail {
 		case string(models.RailNMI):
-			if agreement.Rail != account.Rail || nmidirect.ValidateRecurringAccount(agreement.PspID, account.ID) != nil || account.Secret("security_key") == "" {
+			if agreement.Rail != account.Rail || charge.ValidateRecurringAccount(agreement.PspID, account.ID) != nil || account.Secret("security_key") == "" {
 				continue
 			}
 			return account.ID, nil

@@ -45,6 +45,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/pagination"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -111,15 +112,14 @@ type PriceMigrationService struct {
 	prices        *catalog.PriceService
 	subscriptions *SubscriptionRepo
 	config        *merchantconfig.Store
-	stripe        *StripeService
-	nmi           *NMIPlanPusher
+	rails         *rails.Registry
 	pushes        MigrationPushes
 	clock         clockwork.Clock
 	Log           *slog.Logger
 }
 
-func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionRepo, config *merchantconfig.Store, stripe *StripeService, nmi *NMIPlanPusher, clock clockwork.Clock) *PriceMigrationService {
-	return &PriceMigrationService{db: d, prices: prices, subscriptions: subscriptions, config: config, stripe: stripe, nmi: nmi, clock: timeutil.FirstClock(clock), Log: d.Log}
+func NewPriceMigrationService(d *db.DB, prices *catalog.PriceService, subscriptions *SubscriptionRepo, config *merchantconfig.Store, railReg *rails.Registry, clock clockwork.Clock) *PriceMigrationService {
+	return &PriceMigrationService{db: d, prices: prices, subscriptions: subscriptions, config: config, rails: railReg, clock: timeutil.FirstClock(clock), Log: d.Log}
 }
 
 func (s *PriceMigrationService) now() time.Time { return s.clock.Now() }
@@ -128,6 +128,11 @@ func (s *PriceMigrationService) now() time.Time { return s.clock.Now() }
 func (s *PriceMigrationService) WithPushes(p MigrationPushes) *PriceMigrationService {
 	s.pushes = p
 	return s
+}
+
+// SetRails binds the runtime rail capability registry.
+func (s *PriceMigrationService) SetRails(reg *rails.Registry) {
+	s.rails = reg
 }
 
 // migrationPlan is a resolved request.

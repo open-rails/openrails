@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -19,6 +20,43 @@ type EnrollmentEvidence struct {
 	OrderReference string         `json:"order_reference"`
 	PONumber       string         `json:"po_number"`
 	NextChargeDate string         `json:"next_charge_date"`
+}
+
+// ToRails converts EnrollmentEvidence into the wire-identical Layer-0
+// rails.EnrollmentEvidence representation.
+func (e EnrollmentEvidence) ToRails() rails.EnrollmentEvidence {
+	var plan *rails.EnrollmentPlan
+	if e.Subscription.Plan != nil {
+		p := *e.Subscription.Plan
+		plan = &rails.EnrollmentPlan{
+			Object:         p.Object,
+			ID:             p.ID,
+			PlanName:       p.PlanName,
+			PlanAmount:     p.PlanAmount,
+			PlanPayments:   p.PlanPayments,
+			DayFrequency:   p.DayFrequency,
+			MonthFrequency: p.MonthFrequency,
+			DayOfMonth:     p.DayOfMonth,
+		}
+	}
+	return rails.EnrollmentEvidence{
+		VaultBillingID: e.VaultBillingID,
+		Subscription: rails.EnrollmentSubscription{
+			Object:                e.Subscription.Object,
+			ID:                    e.Subscription.ID,
+			StartDate:             e.Subscription.StartDate,
+			NextBillingDate:       e.Subscription.NextBillingDate,
+			Amount:                e.Subscription.Amount,
+			CustomerVaultID:       e.Subscription.CustomerVaultID,
+			DelayedCondition:      e.Subscription.DelayedCondition,
+			MerchantDefinedFields: e.Subscription.MerchantDefinedFields,
+			PausedSubscription:    e.Subscription.PausedSubscription,
+			Plan:                  plan,
+		},
+		OrderReference: e.OrderReference,
+		PONumber:       e.PONumber,
+		NextChargeDate: e.NextChargeDate,
+	}
 }
 
 func (e EnrollmentEvidence) ScheduleAmountMinor(currency string) (moneyutil.Cents, error) {

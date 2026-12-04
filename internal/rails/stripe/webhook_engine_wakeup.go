@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 type stripeEngineNotification struct {
@@ -74,7 +73,7 @@ func qualifyStripeEngineNotification(operation gen.BillingProviderIntent, event 
 	if err != nil {
 		return err
 	}
-	if err := subscriptions.ValidateStripeEnginePaymentNotification(raw, params, environment); err != nil {
+	if err := ValidateStripeEnginePaymentNotification(raw, params, environment); err != nil {
 		return err
 	}
 	if candidate, found, err := intents.LoadCollectionCandidate(operation); err != nil {

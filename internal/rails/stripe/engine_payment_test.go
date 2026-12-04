@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"io"
@@ -14,14 +14,14 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
 func enginePayment(merchant, psp uuid.UUID) StripeEnginePaymentParams {
 	return StripeEnginePaymentParams{OneTime: true, MerchantID: merchant, PSPID: psp, CustomerID: uuid.New(), OperationID: uuid.New(),
-		Instrument: payments.FrozenInstrument{PSPID: psp, Custodian: models.CustodianStripe, CustodianID: uuid.New(), RailCustomerRef: "cus_engine", RailMethodRef: "pm_engine"}, AmountMinor: 1000, Currency: "USD"}
+		Instrument: rails.EngineInstrument{PSPID: psp, Custodian: models.CustodianStripe, CustodianID: uuid.New(), RailCustomerRef: "cus_engine", RailMethodRef: "pm_engine"}, AmountMinor: 1000, Currency: "USD"}
 }
 
 // A payment the posture gate refuses sent nothing, so it is not dispatched:

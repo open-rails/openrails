@@ -398,7 +398,6 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	if r == nil || svc == nil {
 		return
 	}
-	svc.StripeClients = r.StripeClients
 	svc.Changed = r.MerchantChanged
 	if r.Rails != nil {
 		svc.WithRails(r.Rails)

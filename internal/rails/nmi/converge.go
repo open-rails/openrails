@@ -35,10 +35,7 @@ func (r *Rail) ConvergeSubscription(ctx context.Context, rawEnv any, req rails.S
 	if !ok || env == nil {
 		return uuid.Nil, fmt.Errorf("nmi converge: environment is required")
 	}
-	if env.NMIResolver == nil {
-		return uuid.Nil, fmt.Errorf("converge: rail client not configured (nmi rail %q)", req.Rail)
-	}
-	client, found, err := env.NMIResolver.ResolveNMIClient(ctx, req.MerchantID, &req.PSPID)
+	client, found, err := r.armer().ResolveNMIClient(ctx, req.MerchantID, &req.PSPID)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("converge: rail client not configured (nmi rail %q): %w", req.Rail, err)
 	}

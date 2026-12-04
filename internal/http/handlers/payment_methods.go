@@ -19,7 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -31,6 +30,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
+	"github.com/open-rails/openrails/internal/rails"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -356,14 +356,13 @@ func pspRail(r *httprequest.Request, merchantID, pspID uuid.UUID) string {
 
 // saveStripeCard saves a card the page's Stripe fields tokenized.
 func saveStripeCard(r *httprequest.Request, user *checkout.CustomerIdentity, psp uuid.UUID, token string) {
-	resolver := r.State.StripeEngines()
-	if resolver == nil || r.State.PurchaseService == nil {
+	if r.State.Rails == nil || r.State.PurchaseService == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "Stripe card save unavailable")
 		return
 	}
 	ctx, cancel := r.Budget(createPaymentMethodTimeout)
 	defer cancel()
-	saved, err := r.State.PurchaseService.SaveStripeCard(ctx, psp, token, user, resolver)
+	saved, err := r.State.PurchaseService.SaveStripeCard(ctx, psp, token, user, r.State.Rails)
 	writeSavedCard(r, user, http.StatusCreated, saved, err)
 }
 
@@ -404,12 +403,11 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeInvalidParam, "capture belongs to a custodian payment method")
 		return
 	}
-	resolver := r.State.StripeEngines()
-	if resolver == nil || r.State.PurchaseService == nil {
+	if r.State.Rails == nil || r.State.PurchaseService == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "Stripe card save unavailable")
 		return
 	}
-	saved, err := r.State.PurchaseService.ConfirmStripeCard(r.Request.Context(), id.UUID(), user, resolver)
+	saved, err := r.State.PurchaseService.ConfirmStripeCard(r.Request.Context(), id.UUID(), user, r.State.Rails)
 	writeSavedCard(r, user, http.StatusOK, saved, err)
 }
 
@@ -457,7 +455,7 @@ func writeSavedCard(r *httprequest.Request, user *checkout.CustomerIdentity, sta
 // may or may not have made; nil for any other error. The provider's own text
 // is never echoed.
 func createPaymentMethodProviderError(err error) *api.APIError {
-	if !nmi.IsTransportAmbiguous(err) {
+	if !rails.IsTransportAmbiguous(err) {
 		return nil
 	}
 	return api.Coded(billing.CodeProviderOutcomeUnknown, "The payment provider did not confirm whether the card was saved. Refresh your payment methods before trying again.")

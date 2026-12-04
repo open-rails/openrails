@@ -28,7 +28,7 @@ func MirrorAttachedStripePaymentMethod(
 	ctx context.Context,
 	database *db.DB,
 	clock clockwork.Clock,
-	reader *HTTPStripePaymentStateReader,
+	reader StripePaymentStateReader,
 	paymentMethodID string,
 	source CardSource,
 ) (*models.PaymentMethod, CardLifecycle, error) {
@@ -81,7 +81,7 @@ func ConvergeStripeCustomerPaymentState(
 	ctx context.Context,
 	database *db.DB,
 	clock clockwork.Clock,
-	reader *HTTPStripePaymentStateReader,
+	reader StripePaymentStateReader,
 	customerID string,
 ) error {
 	queryMerchant, queryScopeErr := merchant.Require(ctx)

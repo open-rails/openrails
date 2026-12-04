@@ -16,11 +16,10 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -54,13 +53,14 @@ type SavedCard struct {
 
 // stripeCardSave is the account and customer one Stripe card is saved to.
 type stripeCardSave struct {
-	service  *subscriptions.StripeService
-	params   subscriptions.StripeEngineSetupParams
+	vault    rails.CardVaultAdapter
+	target   rails.PSPTarget
+	params   rails.CardSetupParams
 	customer uuid.UUID
 	psp      uuid.UUID
 }
 
-func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, user *CustomerIdentity, resolver intents.StripeEngineServiceResolver) (*stripeCardSave, error) {
+func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, user *CustomerIdentity, railReg *rails.Registry) (*stripeCardSave, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -69,22 +69,32 @@ func (s *PurchaseService) stripeCardAccount(ctx context.Context, psp uuid.UUID, 
 	if err != nil || customer == uuid.Nil {
 		return nil, errors.New("Stripe card save needs its customer")
 	}
-	if s == nil || s.SubscriptionRepo == nil || s.Config == nil || resolver == nil {
+	if railReg == nil && s != nil {
+		railReg = s.RailsRegistry
+	}
+	if s == nil || s.SubscriptionRepo == nil || s.Config == nil || railReg == nil {
 		return nil, errors.New("Stripe card save unavailable")
 	}
 	account, err := s.SubscriptionRepo.Database().Gen(ctx).GetPSP(ctx, gen.GetPSPParams{MerchantID: mid.UUID(), ID: psp})
 	if err != nil || account.Rail != string(models.RailStripe) {
 		return nil, ErrCollectionValidation
 	}
-	service, found, err := resolver.ResolveStripeEngineService(ctx, mid.UUID(), &psp)
-	if err != nil {
-		return nil, err
-	}
-	if !found || service == nil {
+	vault, ok := rails.As[rails.CardVaultAdapter](railReg, models.RailStripe)
+	if !ok {
 		return nil, errors.New("Stripe account unavailable")
 	}
-	return &stripeCardSave{service: service, customer: customer, psp: psp,
-		params: subscriptions.StripeEngineSetupParams{MerchantID: mid.UUID(), PSPID: psp, CustomerID: customer}}, nil
+	target := rails.PSPTarget{MerchantID: mid, ID: psp, Rail: models.RailStripe}
+	if checker, ok := rails.As[rails.WriteReadinessChecker](railReg, models.RailStripe); ok {
+		armed, err := checker.CheckArmed(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if !armed {
+			return nil, errors.New("Stripe account unavailable")
+		}
+	}
+	return &stripeCardSave{vault: vault, target: target, customer: customer, psp: psp,
+		params: rails.CardSetupParams{MerchantID: mid.UUID(), PSPID: psp, CustomerID: customer}}, nil
 }
 
 // StripeCardID is the method a customer's token becomes: a retry of the same
@@ -95,48 +105,52 @@ func StripeCardID(merchantID, customer uuid.UUID, token string) uuid.UUID {
 
 // SaveStripeCard saves the card behind token, a pm_ the page's Stripe fields
 // made, to the customer.
-func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, token string, user *CustomerIdentity, resolver intents.StripeEngineServiceResolver) (SavedCard, error) {
+func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, token string, user *CustomerIdentity, railReg *rails.Registry) (SavedCard, error) {
 	token = strings.TrimSpace(token)
-	account, err := s.stripeCardAccount(ctx, psp, user, resolver)
+	account, err := s.stripeCardAccount(ctx, psp, user, railReg)
 	if err != nil {
 		return SavedCard{}, err
 	}
 	d := s.SubscriptionRepo.Database()
 	id := StripeCardID(account.params.MerchantID, account.customer, token)
 	if existing, err := d.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: account.params.MerchantID, ID: id}); err == nil {
-		return s.ConfirmStripeCard(ctx, existing.ID, user, resolver)
+		return s.ConfirmStripeCard(ctx, existing.ID, user, railReg)
 	} else if !db.IsNotFound(err) {
 		return SavedCard{}, err
 	}
 	if (controls.View{DB: d}).Posture(ctx, account.params.MerchantID).ReadOnly() {
 		return SavedCard{}, errors.New("Stripe card save unavailable: provider writes are disabled")
 	}
-	account.params.CustomerRef, err = resolveStripeCustomerWith(ctx, d, account.service, user)
+	account.params.CustomerRef, err = resolveStripeCustomerWith(ctx, d, account.vault, account.target, user)
 	if err != nil {
 		return SavedCard{}, err
 	}
 	if account.params.CustomerRef == "" {
 		return SavedCard{}, errors.New("Stripe customer mapping unavailable")
 	}
-	read, err := account.service.ReadPaymentMethodCard(ctx, token)
+	read, found, err := account.vault.ReadVaultedCard(ctx, account.target, token)
 	if err != nil {
 		return SavedCard{}, err
 	}
-	if read == nil || read.Card == nil || read.CustomerID != "" && read.CustomerID != account.params.CustomerRef {
+	if !found || read.Card.Last4 == "" || read.CustomerRef != "" && read.CustomerRef != account.params.CustomerRef {
 		return SavedCard{}, fmt.Errorf("%w: Stripe has no card %s for this customer", ErrPaymentMethodStale, token)
 	}
 	account.params.SessionID = id
-	setup, err := account.service.ConfirmEngineSetup(ctx, account.params, token)
-	var declined *subscriptions.StripeSetupDeclined
+	setup, err := account.vault.ConfirmCardSetup(ctx, account.target, account.params, token)
+	var declined *rails.CardRefusal
 	if errors.As(err, &declined) {
-		return SavedCard{}, &payments.PaymentMethodError{Err: err, LocalizationID: declined.DeclineCode, Message: "card verification failed", Rail: string(models.RailStripe)}
+		code := declined.DeclineCode
+		if code == "" {
+			code = declined.Code
+		}
+		return SavedCard{}, &payments.PaymentMethodError{Err: err, LocalizationID: code, Message: "card verification failed", Rail: string(models.RailStripe)}
 	}
 	if err != nil {
 		return SavedCard{}, err
 	}
 	now := s.now()
 	method := &models.PaymentMethod{ID: id, CustomerID: account.customer, PspID: &account.psp, Rail: models.RailStripe,
-		RailCustomerRef: account.params.CustomerRef, RailMethodRef: token, Card: *read.Card, Fingerprint: read.Fingerprint, CreatedAt: now, UpdatedAt: now}
+		RailCustomerRef: account.params.CustomerRef, RailMethodRef: token, Card: read.Card, Fingerprint: read.Fingerprint, CreatedAt: now, UpdatedAt: now}
 	switch setup.Status {
 	case "succeeded":
 	case "requires_action":
@@ -170,7 +184,7 @@ func (s *PurchaseService) SaveStripeCard(ctx context.Context, psp uuid.UUID, tok
 // ConfirmStripeCard reads the SetupIntent of a card the bank asked to
 // authenticate: succeeded saves it; still waiting answers its next action; a
 // refusal removes it.
-func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.UUID, user *CustomerIdentity, resolver intents.StripeEngineServiceResolver) (SavedCard, error) {
+func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.UUID, user *CustomerIdentity, railReg *rails.Registry) (SavedCard, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return SavedCard{}, err
@@ -201,7 +215,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 		method, err = models.PaymentMethodFromGen(row)
 		return SavedCard{Method: method}, err
 	}
-	account, err := s.stripeCardAccount(ctx, *row.PspID, user, resolver)
+	account, err := s.stripeCardAccount(ctx, *row.PspID, user, railReg)
 	if err != nil {
 		return SavedCard{}, err
 	}
@@ -209,7 +223,7 @@ func (s *PurchaseService) ConfirmStripeCard(ctx context.Context, methodID uuid.U
 	// Recovery uses the customer accepted when this card was saved. Resolving
 	// a customer again could create one while provider writes are held.
 	account.params.CustomerRef = method.RailCustomerRef
-	setup, found, err := account.service.ReadEngineSetup(ctx, account.params, method.SetupRef)
+	setup, found, err := account.vault.ReadCardSetup(ctx, account.target, account.params, method.SetupRef)
 	if err != nil {
 		return SavedCard{}, err
 	}
@@ -253,7 +267,7 @@ func merchantOf(ctx context.Context) uuid.UUID {
 
 // stripeSetupAction is the bank's authentication of a card being saved,
 // which Stripe.js runs in the page (handleNextAction).
-func stripeSetupAction(psp uuid.UUID, setup subscriptions.StripeEngineSetup) *billing.NextAction {
+func stripeSetupAction(psp uuid.UUID, setup rails.CardSetupResult) *billing.NextAction {
 	id := billing.PSPID(psp)
 	return &billing.NextAction{Type: "authenticate", PSPID: &id, Transactions: []string{},
 		Payload: map[string]string{"client_secret": setup.ClientSecret, "setup_intent_id": setup.ID}}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -226,7 +227,7 @@ func (s V5Subscription) Paused() bool {
 // ErrProviderReadOnly is returned by every NMI mutation when the provider is
 // read-only. A reactive operation that needed the write has failed and must
 // surface as an error.
-var ErrProviderReadOnly = errors.New("nmi: provider writes are blocked (readonly write posture)")
+var ErrProviderReadOnly = rails.Sentinel("nmi: provider writes are blocked (readonly write posture)", rails.ErrProviderReadOnly)
 
 // DeleteRecurringSubscription cancels a subscription via
 // DELETE /v5/subscriptions/{id}. A 404 surfaces as ErrV5NotFound — callers on

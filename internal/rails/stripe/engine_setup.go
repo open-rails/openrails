@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // StripeEngineSetupParams binds a nonfinancial card setup to an owned purchase
@@ -151,6 +152,26 @@ func (s *StripeService) decodeEngineSetup(ctx context.Context, p StripeEngineSet
 type StripeSetupDeclined struct{ DeclineCode string }
 
 func (e *StripeSetupDeclined) Error() string { return "Stripe declined the card: " + e.DeclineCode }
+
+// As converts StripeSetupDeclined into a Layer-0 *rails.CardRefusal.
+func (e *StripeSetupDeclined) As(target any) bool {
+	if e == nil {
+		return false
+	}
+	dst, ok := target.(**rails.CardRefusal)
+	if !ok {
+		return false
+	}
+	*dst = &rails.CardRefusal{
+		Rail:        "stripe",
+		StatusCode:  http.StatusPaymentRequired,
+		Code:        e.DeclineCode,
+		DeclineCode: e.DeclineCode,
+		Message:     e.Error(),
+		HardDecline: true,
+	}
+	return true
+}
 
 // ConfirmEngineSetup saves a card the page tokenized (methodRef, a pm_) to
 // the customer in one call: a SetupIntent OpenRails creates and confirms.

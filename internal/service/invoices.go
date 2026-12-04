@@ -191,7 +191,7 @@ func (s *Service) replayInvoiceAnswer(ctx context.Context, rt *invoiceRuntime, a
 		if err != nil {
 			return InvoiceAnswer{}, err
 		}
-		if result.Invoice.Payment.NextAction, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.StripeEngines()); err != nil {
+		if result.Invoice.Payment.NextAction, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.Rails); err != nil {
 			return InvoiceAnswer{}, err
 		}
 	}
@@ -486,7 +486,7 @@ func (s *Service) viewOf(ctx context.Context, rt *invoiceRuntime, actor InvoiceA
 	var err error
 	var next *billing.NextAction
 	if invoice.CollectionOwner == string(billing.InvoiceCollectionEngine) && invoice.AwaitsCustomer() {
-		if next, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.StripeEngines()); err != nil {
+		if next, err = rt.Attempts.InvoiceNextAction(ctx, invoice, actor.Principal, s.rt.Rails); err != nil {
 			return nil, err
 		}
 	}

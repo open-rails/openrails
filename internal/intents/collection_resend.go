@@ -6,15 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // Stripe engine charges may retry the original idempotency key after a settle
@@ -135,24 +133,23 @@ func (s *Store) BeginLostSubmissionResend(ctx context.Context, in gen.BillingPro
 
 // ReadNMIOrderAttempts reads this attempt's transactions under the
 // obligation's shared order from its accepted account.
-func ReadNMIOrderAttempts(ctx context.Context, in gen.BillingProviderIntent, resolver railresolve.NMIClientResolver) (nmi.OrderAttempts, error) {
+func ReadNMIOrderAttempts(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry) (rails.OrderAttempts, error) {
 	p, err := decodeCollectedTerms(in)
 	if err != nil {
-		return nmi.OrderAttempts{}, err
+		return rails.OrderAttempts{}, err
 	}
-	client, err := resolveReceiptNMIClient(ctx, resolver, in)
+	target, err := intentPSPTarget(in)
 	if err != nil {
-		return nmi.OrderAttempts{}, err
+		return rails.OrderAttempts{}, err
 	}
-	accepted := nmi.SaleParams{
-		OrderID: p.OrderReference, OrderDescription: subscriptions.SubscriptionCollectionDescription(in.ID),
-		Amount: p.AmountMinor, Currency: p.Currency,
+	checkout, ok := rails.As[rails.CardCheckoutAdapter](railReg, target.Rail)
+	if !ok {
+		return rails.OrderAttempts{}, errors.New("card checkout adapter is not configured")
 	}
-	if p.Instrument.Proxied() {
-		return client.ReadCustodianOrderAttempts(ctx, accepted)
-	}
-	accepted.CustomerVaultID, accepted.BillingID = p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef
-	return client.ReadRecurringOrderAttempts(ctx, accepted)
+	return checkout.ReadOrderAttempts(
+		ctx, target, p.OrderReference, subscriptions.SubscriptionCollectionDescription(in.ID),
+		p.AmountMinor, p.Currency, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef, p.Instrument.Proxied(),
+	)
 }
 
 // CustomerIssuerRead bounds the issuer read of a decline a customer waits on;
@@ -163,40 +160,23 @@ const CustomerIssuerRead = 2 * time.Second
 // operation's accepted account, read from the Query API; empty when the read
 // fails, which leaves NMI's own code to classify the decline. customer: the
 // customer is waiting, so the read gives up after CustomerIssuerRead.
-func ReadNMIIssuerAnswer(ctx context.Context, logger *slog.Logger, in gen.BillingProviderIntent, resolver railresolve.NMIClientResolver, transactionID string, customer bool) decline.Evidence {
-	client, err := resolveReceiptNMIClient(ctx, resolver, in)
+func ReadNMIIssuerAnswer(ctx context.Context, logger *slog.Logger, in gen.BillingProviderIntent, railReg *rails.Registry, transactionID string, customer bool) decline.Evidence {
+	target, err := intentPSPTarget(in)
 	if err != nil {
 		logger.WarnContext(ctx, "NMI decline classified without the issuer's answer", "transaction_id", transactionID, logx.Err(err))
 		return decline.Evidence{}
 	}
-	return readIssuerAnswer(ctx, logger, client, transactionID, customer)
-}
-
-// ReadIssuerAnswer reads the issuer decline evidence for an NMI transaction.
-func ReadIssuerAnswer(ctx context.Context, logger *slog.Logger, client *nmi.NMIClient, transactionID string, customer bool) decline.Evidence {
-	return readIssuerAnswer(ctx, logger, client, transactionID, customer)
-}
-
-func readIssuerAnswer(ctx context.Context, logger *slog.Logger, client *nmi.NMIClient, transactionID string, customer bool) decline.Evidence {
-	if strings.TrimSpace(transactionID) == "" {
+	checkout, ok := rails.As[rails.CardCheckoutAdapter](railReg, target.Rail)
+	if !ok {
+		logger.WarnContext(ctx, "NMI decline classified without the issuer's answer", "transaction_id", transactionID)
 		return decline.Evidence{}
 	}
-	if customer {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, CustomerIssuerRead)
-		defer cancel()
-	}
-	issuer, err := client.IssuerAnswer(ctx, transactionID)
-	if err != nil {
-		logger.WarnContext(ctx, "NMI decline classified without the issuer's answer", "transaction_id", transactionID, logx.Err(err))
-		return decline.Evidence{}
-	}
-	return issuer
+	return checkout.ReadIssuerAnswer(ctx, target, transactionID, customer)
 }
 
 // ReadNMIVaultTransactions reads every transaction on the operation's frozen
 // vault since since, of any order and outcome.
-func ReadNMIVaultTransactions(ctx context.Context, in gen.BillingProviderIntent, resolver railresolve.NMIClientResolver, since time.Time) ([]nmi.VaultTransaction, error) {
+func ReadNMIVaultTransactions(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, since time.Time) ([]rails.VaultTransaction, error) {
 	p, err := decodeCollectedTerms(in)
 	if err != nil {
 		return nil, err
@@ -204,11 +184,15 @@ func ReadNMIVaultTransactions(ctx context.Context, in gen.BillingProviderIntent,
 	if p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" {
 		return nil, errors.New("operation has no NMI vault to read")
 	}
-	client, err := resolveReceiptNMIClient(ctx, resolver, in)
+	target, err := intentPSPTarget(in)
 	if err != nil {
 		return nil, err
 	}
-	return client.ReadVaultTransactions(ctx, p.Instrument.RailCustomerRef, since)
+	checkout, ok := rails.As[rails.CardCheckoutAdapter](railReg, target.Rail)
+	if !ok {
+		return nil, errors.New("card checkout adapter is not configured")
+	}
+	return checkout.ReadVaultTransactions(ctx, target, p.Instrument.RailCustomerRef, since)
 }
 
 func evidenceInt(in gen.BillingProviderIntent, key string) int {

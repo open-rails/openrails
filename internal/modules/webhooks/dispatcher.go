@@ -60,9 +60,7 @@ type WebhookDispatcher struct {
 	// RailConfigs resolves per-merchant armed rail credentials at dispatch
 	// time: the only rail-credential source in this package. The merchant
 	// comes from ctx; an unarmed rail fails closed.
-	RailConfigs railresolve.Source
-	// NMIResolver arms an NMI account's client for the reads a notice needs.
-	NMIResolver       railresolve.NMIClientResolver
+	RailConfigs       railresolve.Source
 	CollectionService *checkout.CollectionService
 	MoneyService      *checkout.MoneyService
 	// ConvergeEnqueuer schedules the coalesced fetch-and-converge job the

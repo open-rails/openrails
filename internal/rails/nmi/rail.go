@@ -16,7 +16,6 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -26,8 +25,8 @@ const credentialProbeTimeout = 15 * time.Second
 type Deps struct {
 	DB           *db.DB
 	MerchantsFn  func() *merchants.Service
-	NMIClients   *railresolve.NMIFactory
-	NMIClientsFn func() *railresolve.NMIFactory
+	NMIClients   *NMIFactory
+	NMIClientsFn func() *NMIFactory
 	Log          *slog.Logger
 }
 
@@ -53,7 +52,7 @@ func (r *Rail) merchants() *merchants.Service {
 	return r.deps.MerchantsFn()
 }
 
-func (r *Rail) nmiClients() *railresolve.NMIFactory {
+func (r *Rail) nmiClients() *NMIFactory {
 	if r == nil {
 		return nil
 	}
@@ -85,8 +84,8 @@ func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (mercha
 	return scope, nil
 }
 
-func (r *Rail) armer() *railresolve.NMIArmer {
-	return &railresolve.NMIArmer{
+func (r *Rail) armer() *NMIArmer {
+	return &NMIArmer{
 		DB:          r.deps.DB,
 		MerchantsFn: r.deps.MerchantsFn,
 		Factory:     r.nmiClients(),

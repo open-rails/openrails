@@ -12,12 +12,12 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -45,12 +45,12 @@ type receiptBinding struct {
 	PayloadSHA256 string    `json:"payload_sha256"`
 }
 type collectedReceipt struct {
-	Version      int                                    `json:"version"`
-	Family       string                                 `json:"family"`
-	Binding      receiptBinding                         `json:"binding"`
-	NMI          *nmi.SaleEvidence                      `json:"nmi,omitempty"`
-	Stripe       *subscriptions.StripeCollectionReceipt `json:"stripe,omitempty"`
-	StripeEngine *subscriptions.StripeEngineReceipt     `json:"stripe_engine,omitempty"`
+	Version      int                            `json:"version"`
+	Family       string                         `json:"family"`
+	Binding      receiptBinding                 `json:"binding"`
+	NMI          *rails.SaleEvidence            `json:"nmi,omitempty"`
+	Stripe       *rails.StripeCollectionReceipt `json:"stripe,omitempty"`
+	StripeEngine *rails.EngineReceipt           `json:"stripe_engine,omitempty"`
 }
 
 // Each kind decodes its own accepted payload. These private expected fields
@@ -129,9 +129,32 @@ func collectionBinding(in gen.BillingProviderIntent) (receiptBinding, error) {
 	return receiptBinding{in.ID, in.MerchantID, *in.PspID, in.IntentType, hex.EncodeToString(digest[:])}, nil
 }
 
-// ReadNMICollectionReceipt resolves the accepted PSP and reads the actual order
-// match and exact transaction from that account. Terms are never caller inputs.
-func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, resolver railresolve.NMIClientResolver, reference string) (CollectedReceipt, bool, error) {
+func intentPSPTarget(in gen.BillingProviderIntent) (rails.PSPTarget, error) {
+	if in.PspID == nil || *in.PspID == uuid.Nil {
+		return rails.PSPTarget{}, errors.New("operation has no accepted provider account")
+	}
+	return rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.Rail(in.Rail),
+	}, nil
+}
+
+// QualifyNMICollectionReceipt binds and validates sale evidence already read
+// from the accepted account against the immutable operation terms.
+func QualifyNMICollectionReceipt(in gen.BillingProviderIntent, facts rails.SaleEvidence) (CollectedReceipt, error) {
+	binding, err := collectionBinding(in)
+	if err != nil {
+		return CollectedReceipt{}, err
+	}
+	receipt := CollectedReceipt{collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, NMI: &facts}}
+	return receipt, receipt.Validate(in)
+}
+
+// ReadNMICollectionReceipt resolves the accepted PSP through the rail registry
+// and reads the actual order match and exact transaction from that account.
+// Terms are never caller inputs.
+func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return CollectedReceipt{}, false, err
@@ -140,17 +163,23 @@ func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent,
 	if p.Rail == "stripe" {
 		return CollectedReceipt{}, false, errors.New("Stripe operation cannot accept an NMI receipt")
 	}
-	client, err := resolveReceiptNMIClient(ctx, resolver, in)
+	target, err := intentPSPTarget(in)
 	if err != nil {
 		return CollectedReceipt{}, false, err
 	}
-	var facts nmi.SaleEvidence
-	var found bool
-	if engineCollectionOperation(in) && !p.Instrument.Proxied() {
-		facts, found, err = client.ReadRecurringSaleEvidence(ctx, p.OrderReference, reference, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef)
-	} else {
-		facts, found, err = client.ReadSaleEvidence(ctx, p.OrderReference, reference)
+	checkout, ok := rails.As[rails.CardCheckoutAdapter](railReg, target.Rail)
+	if !ok {
+		return CollectedReceipt{}, false, errors.New("card checkout adapter is not configured")
 	}
+	query := rails.CollectionReceiptQuery{
+		OrderReference:  p.OrderReference,
+		Reference:       reference,
+		CustomerRef:     p.Instrument.RailCustomerRef,
+		MethodRef:       p.Instrument.RailMethodRef,
+		EngineRecurring: engineCollectionOperation(in) && !p.Instrument.Proxied(),
+		Proxied:         p.Instrument.Proxied(),
+	}
+	facts, found, err := checkout.ReadCardSaleReceipt(ctx, target, query)
 	if err != nil || !found {
 		return CollectedReceipt{}, found, err
 	}
@@ -158,27 +187,31 @@ func ReadNMICollectionReceipt(ctx context.Context, in gen.BillingProviderIntent,
 	return receipt, true, receipt.Validate(in)
 }
 
-// ReadStripeCollectionReceipt accepts an account-scoped reader, whose PSP must
-// be the immutable account resolved by the credential plane. It never accepts
+// ReadStripeCollectionReceipt resolves the accepted Stripe account through the
+// rail registry and reads back the collected invoice receipt. It never accepts
 // caller-supplied amount/customer terms or a boolean settled verdict.
-func ReadStripeCollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, service *subscriptions.StripeService, reference string) (CollectedReceipt, bool, error) {
+func ReadStripeCollectionReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (CollectedReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return CollectedReceipt{}, false, err
 	}
 	p, _ := decodeCollectedTerms(in)
-	if p.Rail != "stripe" || service == nil {
+	if p.Rail != "stripe" {
 		return CollectedReceipt{}, false, errors.New("Stripe receipt reader does not match accepted provider account")
 	}
-	accountMerchant, accountPSP := service.AccountIdentity()
-	if accountMerchant != in.MerchantID || accountPSP != *in.PspID {
-		return CollectedReceipt{}, false, errors.New("Stripe reader is armed for another provider account")
+	target, err := intentPSPTarget(in)
+	if err != nil {
+		return CollectedReceipt{}, false, err
 	}
-	facts, found, err := service.GetCollectedInvoice(ctx, reference)
-	if err != nil || !found {
+	provider, ok := rails.As[rails.CollectionAdapterProvider](railReg, models.RailStripe)
+	if !ok {
+		return CollectedReceipt{}, false, errors.New("Stripe collection adapter is not configured")
+	}
+	read, found, err := provider.ReadCollectionReceipt(ctx, target, rails.CollectionReceiptQuery{Reference: reference})
+	if err != nil || !found || read.Stripe == nil {
 		return CollectedReceipt{}, found, err
 	}
-	receipt := CollectedReceipt{collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, Stripe: &facts}}
+	receipt := CollectedReceipt{collectedReceipt{Version: 1, Family: "collected_payment", Binding: binding, Stripe: read.Stripe}}
 	return receipt, true, receipt.Validate(in)
 }
 
@@ -224,23 +257,23 @@ func (r CollectedReceipt) Validate(in gen.BillingProviderIntent) error {
 		}
 		facts := r.data.NMI
 		if engineCollectionOperation(in) && !p.Instrument.Proxied() && (facts.VaultBillingID == "" || facts.VaultBillingID != p.Instrument.RailMethodRef) {
-			return fmt.Errorf("%w: sale does not match frozen billing entry", nmi.ErrReceiptMismatch)
+			return fmt.Errorf("%w: sale does not match frozen billing entry", rails.ErrReceiptMismatch)
 		}
 
 		if facts.TransactionID == "" || facts.OrderReference != p.OrderReference || !facts.Approved || facts.Amount != p.AmountMinor || !strings.EqualFold(facts.Currency, p.Currency) {
-			return fmt.Errorf("%w: sale does not match frozen operation", nmi.ErrReceiptMismatch)
+			return fmt.Errorf("%w: sale does not match frozen operation", rails.ErrReceiptMismatch)
 		}
 		switch {
 		case p.NewVault:
 			if facts.CustomerVaultID == "" {
-				return fmt.Errorf("%w: the sale saved no card", nmi.ErrReceiptMismatch)
+				return fmt.Errorf("%w: the sale saved no card", rails.ErrReceiptMismatch)
 			}
 		case p.NoVault:
 			if facts.CustomerVaultID != "" {
-				return fmt.Errorf("%w: a purchase-scoped sale saved its card", nmi.ErrReceiptMismatch)
+				return fmt.Errorf("%w: a purchase-scoped sale saved its card", rails.ErrReceiptMismatch)
 			}
 		case !p.Instrument.Proxied() && (p.Instrument.RailCustomerRef == "" || facts.CustomerVaultID != p.Instrument.RailCustomerRef):
-			return fmt.Errorf("%w: sale does not match frozen vault", nmi.ErrReceiptMismatch)
+			return fmt.Errorf("%w: sale does not match frozen vault", rails.ErrReceiptMismatch)
 		}
 	}
 	return nil

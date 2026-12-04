@@ -17,6 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/rails"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -25,7 +27,8 @@ import (
 // refused for want of one.
 func TestAOneOffToolsStripeWriteIsSentOnItsPSPsCheck(t *testing.T) {
 	stripe := stripemock.NewUnstarted(stripemock.Options{})
-	svc := &merchants.Service{StripeClients: stripeapi.NewWiredFactory(stripe, controls.Fixed(controls.Full))}
+	factory := stripeapi.NewWiredFactory(stripe, controls.Fixed(controls.Full))
+	svc := (&merchants.Service{}).WithRails(rails.NewRegistry(striperail.New(striperail.Deps{StripeClients: factory})))
 	id := billing.MerchantID(uuid.New())
 	name := strings.ReplaceAll(uuid.NewString(), "-", "")
 	key := "sk_test_acct_" + name
@@ -37,7 +40,7 @@ func TestAOneOffToolsStripeWriteIsSentOnItsPSPsCheck(t *testing.T) {
 	req, err := http.NewRequestWithContext(merchant.WithID(context.Background(), id), http.MethodPost, stripeapi.APIBase+"/v1/refunds", strings.NewReader("payment_intent=pi_tool&amount=100"))
 	require.NoError(t, err)
 	req.Header.Set("Authorization", "Bearer "+key)
-	response, err := svc.StripeClients.Client(0).Do(req)
+	response, err := factory.Client(0).Do(req)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	require.Len(t, stripe.Submitted("/v1/refunds"), 1)

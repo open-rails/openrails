@@ -14,18 +14,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -43,17 +41,51 @@ func decodeInitialMembershipPayload(in gen.BillingProviderIntent) (InitialMember
 
 type InitialMembershipIntentHandler struct {
 	Purchases *PurchaseService
-	Resolver  railresolve.NMIClientResolver
+	Rails     *rails.Registry
 	Policy    intents.BackoffPolicy
 	Log       *slog.Logger
 }
 
-func NewInitialMembershipIntentHandler(logger *slog.Logger, s *PurchaseService, resolvers ...railresolve.NMIClientResolver) *InitialMembershipIntentHandler {
+func NewInitialMembershipIntentHandler(logger *slog.Logger, s *PurchaseService, railRegs ...*rails.Registry) *InitialMembershipIntentHandler {
 	h := &InitialMembershipIntentHandler{Purchases: s, Policy: intents.DefaultBackoff, Log: logger}
-	if len(resolvers) > 0 {
-		h.Resolver = resolvers[0]
+	if len(railRegs) > 0 && railRegs[0] != nil {
+		h.Rails = railRegs[0]
+	} else if s != nil {
+		h.Rails = s.RailsRegistry
 	}
 	return h
+}
+
+func (h *InitialMembershipIntentHandler) railRegistry() *rails.Registry {
+	if h == nil {
+		return nil
+	}
+	if h.Rails != nil {
+		return h.Rails
+	}
+	if h.Purchases != nil {
+		return h.Purchases.RailsRegistry
+	}
+	return nil
+}
+
+func (h *InitialMembershipIntentHandler) cardCheckout(in gen.BillingProviderIntent) (rails.CardCheckoutAdapter, rails.PSPTarget, error) {
+	reg := h.railRegistry()
+	if reg == nil {
+		return nil, rails.PSPTarget{}, errors.New("initial membership account resolver unavailable")
+	}
+	if in.PspID == nil || *in.PspID == uuid.Nil {
+		return nil, rails.PSPTarget{}, errors.New("initial membership account unavailable")
+	}
+	adapter, ok := rails.As[rails.CardCheckoutAdapter](reg, models.Rail(in.Rail))
+	if !ok {
+		return nil, rails.PSPTarget{}, errors.New("initial membership account resolver unavailable")
+	}
+	return adapter, rails.PSPTarget{
+		MerchantID: billing.MerchantID(in.MerchantID),
+		ID:         *in.PspID,
+		Rail:       models.Rail(in.Rail),
+	}, nil
 }
 func (h *InitialMembershipIntentHandler) Type() string { return TypeInitialMembership }
 func (h *InitialMembershipIntentHandler) Backoff(attempts int32) time.Duration {
@@ -69,30 +101,6 @@ func (h *InitialMembershipIntentHandler) database() *db.DB {
 		return nil
 	}
 	return h.Purchases.SubscriptionRepo.Database()
-}
-func (h *InitialMembershipIntentHandler) client(ctx context.Context, in gen.BillingProviderIntent, p InitialMembershipPayload) (*nmi.NMIClient, error) {
-	var client *nmi.NMIClient
-	var err error
-	if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-		if h.Resolver == nil {
-			return nil, errors.New("initial membership account resolver unavailable")
-		}
-		var found bool
-		client, found, err = h.Resolver.ResolveNMIClient(ctx, in.MerchantID, in.PspID)
-		if err == nil && (!found || client == nil) {
-			return nil, errors.New("initial membership account unavailable")
-		}
-	} else {
-		client, err = h.Purchases.resolveNMIClient(db.WithPSPID(ctx, *in.PspID), p.PSP)
-	}
-	if err != nil {
-		return nil, err
-	}
-	owner, account := client.AccountIdentity()
-	if owner != in.MerchantID || account != *in.PspID {
-		return nil, errors.New("enrollment client differs from accepted account")
-	}
-	return client, nil
 }
 
 func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
@@ -138,12 +146,15 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 	if in.Rail == "stripe" {
 		return h.executeStripeInitial(ctx, in, p)
 	}
-	client, err := h.client(ctx, in, p)
+	checkoutRail, target, err := h.cardCheckout(in)
 	if err != nil {
 		return intents.Parked(err.Error())
 	}
-	if client.ReadOnly {
-		return intents.Parked("native enrollment account is read-only")
+	if err := checkoutRail.CheckWritable(ctx, target); err != nil {
+		if errors.Is(err, rails.ErrProviderReadOnly) {
+			return intents.Parked("native enrollment account is read-only")
+		}
+		return intents.Parked(err.Error())
 	}
 	var proxy *proxyChargeBridge
 	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); ok && !desc.Bound {
@@ -151,11 +162,15 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		if h.Purchases != nil && h.Purchases.CustodianSaleService != nil {
 			transports = h.Purchases.CustodianSaleService.CustodianTransports
 		}
-		proxy, err = armCustodianProxyFromInstrument(ctx, h.Purchases.Custodians, h.Purchases.Config, h.database(), transports, p.CustodianBinding, p.Instrument, client, true, true)
+		proxyTarget, err := checkoutRail.ProxyTarget(ctx, target)
 		if err != nil {
 			return intents.Parked(err.Error())
 		}
-	} else if _, err = client.ReadSingleCardVaultBilling(ctx, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
+		proxy, err = armCustodianProxyFromInstrument(ctx, h.Purchases.Custodians, h.Purchases.Config, h.database(), transports, p.CustodianBinding, p.Instrument, proxyTarget, true, true)
+		if err != nil {
+			return intents.Parked(err.Error())
+		}
+	} else if _, err = checkoutRail.VerifySingleCardVault(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef); err != nil {
 		return intents.Parked("enrollment instrument readback unavailable or unqualified")
 	}
 	proof, submitted, err := h.fenceInitialMembership(ctx, in, p)
@@ -184,7 +199,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 			return intents.Ambiguous("initial membership charge requires provider verification")
 		}
 		if refusal != nil {
-			if err := intents.NewStore(h.database()).RetainInitialMembershipDecline(ctx, in, refusal); err != nil {
+			if err := intents.NewStore(h.database()).RetainInitialMembershipDecline(ctx, in, h.railRegistry(), refusal); err != nil {
 				return intents.Ambiguous(err.Error())
 			}
 		} else {
@@ -198,7 +213,14 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		return h.Verify(ctx, in)
 	}
 	if p.Terms.CollectionPolicy == models.CollectionPolicyEngine {
-		direct := nmidirect.New(client)
+		engine, ok := rails.As[rails.RecurringEngineAdapter](h.railRegistry(), target.Rail)
+		if !ok {
+			return intents.Ambiguous("initial native charge adapter unavailable")
+		}
+		direct, err := engine.PrepareRecurringCharge(ctx, target, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef)
+		if err != nil {
+			return intents.Ambiguous("prepare initial native charge: " + err.Error())
+		}
 		execute := direct.ChargeInitialRecurring
 		if p.Staff != nil {
 			execute = direct.ChargeRecurringMIT
@@ -211,7 +233,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 			return intents.Ambiguous("initial native charge requires verification")
 		}
 		if refusal != nil {
-			if err := intents.NewStore(h.database()).RetainInitialMembershipDecline(ctx, in, refusal); err != nil {
+			if err := intents.NewStore(h.database()).RetainInitialMembershipDecline(ctx, in, h.railRegistry(), refusal); err != nil {
 				return intents.Ambiguous(err.Error())
 			}
 		} else {
@@ -271,14 +293,14 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	if in.Rail == "stripe" {
 		return h.verifyStripeInitial(ctx, in, p)
 	}
-	client, err := h.client(ctx, in, p)
+	checkoutRail, target, err := h.cardCheckout(in)
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
 	store := intents.NewStore(h.database())
 	var paymentErr error
 	if p.Terms.Amount > 0 && !paid {
-		paymentErr = h.retainInitialPayment(ctx, in, client)
+		paymentErr = h.retainInitialPayment(ctx, in, checkoutRail, target)
 	}
 	if p.NativeSchedule == nil {
 		if paymentErr != nil {
@@ -289,7 +311,7 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	if !scheduled {
 		refs := []string{intents.EvidenceString(in, "provider_subscription_id")}
 		if refs[0] == "" {
-			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Purchases.SubscriptionRepo, client, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
+			roster, err := scanRemoteSubscriptions(db.WithPSPID(ctx, *in.PspID), h.Purchases.SubscriptionRepo, checkoutRail, target, "nmi", p.Instrument.RailCustomerRef, p.NativeSchedule.PlanID, intents.NMIEnrollmentOrder(in))
 			if err != nil {
 				return intents.Ambiguous(err.Error())
 			}
@@ -300,7 +322,7 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 			if ref == "" {
 				continue
 			}
-			candidate, found, err := intents.ReadNMIEnrollmentReceipt(ctx, in, upgradeReceiptResolver{client}, ref)
+			candidate, found, err := intents.ReadNMIEnrollmentReceipt(ctx, in, h.railRegistry(), ref)
 			if err != nil || !found {
 				continue
 			}
@@ -321,17 +343,17 @@ func (h *InitialMembershipIntentHandler) Verify(ctx context.Context, in gen.Bill
 	return h.complete(ctx, in, intents.Succeeded(map[string]any{"provider_subscription_id": schedule.SubscriptionID()}))
 }
 
-func (h *InitialMembershipIntentHandler) retainInitialPayment(ctx context.Context, in gen.BillingProviderIntent, client *nmi.NMIClient) error {
+func (h *InitialMembershipIntentHandler) retainInitialPayment(ctx context.Context, in gen.BillingProviderIntent, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget) error {
 	var err error
 	ref := intents.EvidenceString(in, "transaction_id")
 	if ref == "" {
 		var found bool
-		ref, found, err = client.FindSuccessfulSaleByOrderID(ctx, intents.NMIEnrollmentOrder(in))
+		ref, found, err = checkoutRail.FindSuccessfulSaleByOrder(ctx, target, intents.NMIEnrollmentOrder(in))
 		if err != nil || !found {
 			return errors.New("initial payment has no qualified transaction candidate")
 		}
 	}
-	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, ref)
+	receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), ref)
 	if err != nil || !found {
 		return errors.New("initial payment does not match accepted money and instrument")
 	}
@@ -367,11 +389,10 @@ func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.Bil
 	}
 	p, _ := decodeInitialMembershipPayload(in)
 	if in.Rail == "stripe" {
-		service, err := h.stripeEngineService(ctx, in)
-		if err != nil {
+		if _, _, err := h.stripeEngine(in); err != nil {
 			return intents.Outcome{}, err
 		}
-		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, service, resolution.ProviderReference)
+		receipt, found, err := intents.ReadStripeEngineReceipt(ctx, in, h.railRegistry(), resolution.ProviderReference)
 		if err != nil || !found {
 			return intents.Outcome{}, intents.RejectResolution("payment does not prove accepted membership")
 		}
@@ -380,12 +401,11 @@ func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.Bil
 		}
 		return h.Verify(ctx, in), nil
 	}
-	client, err := h.client(ctx, in, p)
-	if err != nil {
+	if _, _, err := h.cardCheckout(in); err != nil {
 		return intents.Outcome{}, err
 	}
 	if p.NativeSchedule == nil {
-		receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, upgradeReceiptResolver{client}, resolution.ProviderReference)
+		receipt, found, err := intents.ReadNMICollectionReceipt(ctx, in, h.railRegistry(), resolution.ProviderReference)
 		if err != nil || !found {
 			return intents.Outcome{}, intents.RejectResolution("payment does not prove accepted membership")
 		}
@@ -394,7 +414,7 @@ func (h *InitialMembershipIntentHandler) Resolve(ctx context.Context, in gen.Bil
 		}
 		return h.Verify(ctx, in), nil
 	}
-	schedule, found, err := intents.ReadNMIEnrollmentReceipt(ctx, in, upgradeReceiptResolver{client}, resolution.ProviderReference)
+	schedule, found, err := intents.ReadNMIEnrollmentReceipt(ctx, in, h.railRegistry(), resolution.ProviderReference)
 	if err != nil || !found {
 		return intents.Outcome{}, intents.RejectResolution("schedule does not prove accepted enrollment")
 	}
@@ -644,38 +664,24 @@ type rosterMatches struct {
 
 // scanRemoteSubscriptions scans the NMI recurring roster for subscriptions on
 // (vault, plan) and classifies them by local evidence.
-func scanRemoteSubscriptions(ctx context.Context, subs *subscriptions.SubscriptionRepo, client *nmi.NMIClient, provider, railCustomerRef, planID, orderID string) (rosterMatches, error) {
+func scanRemoteSubscriptions(ctx context.Context, subs *subscriptions.SubscriptionRepo, checkoutRail rails.CardCheckoutAdapter, target rails.PSPTarget, provider, railCustomerRef, planID, orderID string) (rosterMatches, error) {
 	var out rosterMatches
-	cursor := ""
-	for {
-		page, perr := client.ListSubscriptionsPage(ctx, cursor, 0)
-		if perr != nil {
-			return out, fmt.Errorf("subscription roster read failed: %w", perr)
+	matches, err := checkoutRail.ScanRemoteSubscriptions(ctx, target, strings.TrimSpace(railCustomerRef), strings.TrimSpace(planID))
+	if err != nil {
+		return out, fmt.Errorf("subscription roster read failed: %w", err)
+	}
+	for _, sub := range matches {
+		local, lerr := subs.GetByPSPSubscriptionID(ctx, provider, sub.ID)
+		if lerr != nil {
+			if !db.IsNotFound(lerr) {
+				return out, fmt.Errorf("local subscription lookup failed: %w", lerr)
+			}
+			out.unregistered = append(out.unregistered, sub.ID)
+			continue
 		}
-		for _, sub := range page.Subscriptions {
-			if strings.TrimSpace(sub.CustomerVaultID) != strings.TrimSpace(railCustomerRef) {
-				continue
-			}
-			if sub.Plan == nil || strings.TrimSpace(sub.Plan.ID) != strings.TrimSpace(planID) {
-				continue
-			}
-			local, lerr := subs.GetByPSPSubscriptionID(ctx, provider, sub.ID)
-			if lerr != nil {
-				if !db.IsNotFound(lerr) {
-					return out, fmt.Errorf("local subscription lookup failed: %w", lerr)
-				}
-				out.unregistered = append(out.unregistered, sub.ID)
-				continue
-			}
-			if orderID != "" && local.ProviderOrderRef == orderID {
-				out.registered = append(out.registered, sub.ID)
-			}
+		if orderID != "" && local.ProviderOrderRef == orderID {
+			out.registered = append(out.registered, sub.ID)
 		}
-		next := string(page.NextCursor)
-		if !page.HasMore || next == "" {
-			break
-		}
-		cursor = next
 	}
 	return out, nil
 }

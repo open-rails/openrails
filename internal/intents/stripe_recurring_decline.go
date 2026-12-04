@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 const stripeRecurringDeclineKey = "stripe_recurring_decline"
@@ -74,7 +75,7 @@ func LoadStripeRecurringDecline(in gen.BillingProviderIntent) (StripeRecurringDe
 	}
 	return StripeRecurringDecline{Code: code, PaymentIntentID: fact.PaymentIntentID, AdviceCode: fact.AdviceCode, NetworkAdviceCode: fact.NetworkAdviceCode, NetworkDecline: fact.NetworkDeclineCode}, true, nil
 }
-func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.BillingProviderIntent, service *subscriptions.StripeService, reference string) error {
+func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) error {
 	if in.IntentType != subscriptions.TypeSubscriptionCollection {
 		return errors.New("not recurring Stripe collection")
 	}
@@ -82,14 +83,19 @@ func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.Billing
 	if err != nil {
 		return err
 	}
-	if service == nil {
-		return errors.New("Stripe recurring reader unavailable")
-	}
-	result, found, err := service.ReadEnginePayment(ctx, params, reference)
+	target, err := intentPSPTarget(in)
 	if err != nil {
 		return err
 	}
-	if !found || result.State != subscriptions.StripeEngineDeclined || result.FailureCode != "canceled" {
+	engine, ok := rails.As[rails.CardEngineAdapter](railReg, target.Rail)
+	if !ok {
+		return errors.New("Stripe recurring adapter unavailable")
+	}
+	result, found, err := engine.ReadEnginePayment(ctx, target, params, reference)
+	if err != nil {
+		return err
+	}
+	if !found || result.State != rails.EnginePaymentDeclined || result.FailureCode != "canceled" {
 		return errors.New("Stripe recurring decline is still executable")
 	}
 	if result.DeclineCode == "" {
@@ -118,7 +124,7 @@ func (s *Store) RetainStripeRecurringDecline(ctx context.Context, in gen.Billing
 // retainedDecline is the issuer's decline code and advice the execute leg
 // retained before canceling: Stripe clears them from the canceled
 // PaymentIntent.
-func (s *Store) retainedDecline(ctx context.Context, in gen.BillingProviderIntent, result subscriptions.StripeEnginePaymentResult) subscriptions.StripeEnginePaymentResult {
+func (s *Store) retainedDecline(ctx context.Context, in gen.BillingProviderIntent, result rails.EnginePaymentResult) rails.EnginePaymentResult {
 	current, err := s.Get(ctx, in.ID)
 	if err != nil {
 		return result

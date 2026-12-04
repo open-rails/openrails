@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // RequireStripeSecretKey resolves the ctx merchant's armed Stripe account (the
@@ -171,14 +172,8 @@ func (s *StripeService) FindCustomerIDByAppUserID(ctx context.Context, appUserID
 	return strings.TrimSpace(out.Data[0].ID), nil
 }
 
-// StripeSubscriptionSummary is a minimal view of a Stripe subscription used by
-// the webhook-independent duplicate guard.
-type StripeSubscriptionSummary struct {
-	ID        string
-	Status    string
-	PriceID   string
-	LookupKey string
-}
+// StripeSubscriptionSummary aliases rails.StripeSubscriptionSummary.
+type StripeSubscriptionSummary = rails.StripeSubscriptionSummary
 
 // ListActiveSubscriptionsForCustomer returns the customer's active and trialing
 // Stripe subscriptions. It queries both statuses because a subscription in a

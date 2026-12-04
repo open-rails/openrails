@@ -1,4 +1,4 @@
-package merchants
+package stripe
 
 import (
 	"context"
@@ -11,10 +11,12 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/providerposture"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -34,16 +36,16 @@ func newStripeLoad() *stripeLoad {
 	return &stripeLoad{stripe: stripe, factory: stripeapi.NewWiredFactory(stripe, controls.Fixed(controls.Full)), merchant: billing.MerchantID(uuid.New()), name: name, key: "sk_test_acct_" + name}
 }
 
-func (l *stripeLoad) set(psps map[string]merchantdocs.PSP) merchantdocs.Set {
-	out := merchantdocs.Set{PSPs: map[string]merchantdocs.Doc[merchantdocs.PSP]{}}
-	for key, p := range psps {
-		out.PSPs[key] = merchantdocs.Doc[merchantdocs.PSP]{Value: p}
+func (l *stripeLoad) psp(key, account string, archived bool) rails.PSPPostureConfig {
+	return rails.PSPPostureConfig{
+		Key:         key,
+		ID:          merchants.PspID("stripe", "test", account),
+		Rail:        models.RailStripe,
+		Environment: "test",
+		AccountID:   account,
+		Archived:    archived,
+		Secrets:     map[string]string{"secret_key": l.key},
 	}
-	return out
-}
-
-func (l *stripeLoad) psp(account string, archived bool) merchantdocs.PSP {
-	return merchantdocs.PSP{Rail: "stripe", Environment: "test", AccountID: account, Archived: archived, Secrets: map[string]string{"secret_key": l.key}}
 }
 
 // refund is a refund the merchant's key writes; nil when Stripe got it.
@@ -64,7 +66,7 @@ func (l *stripeLoad) refund(t *testing.T) error {
 // out on its own check's verdict.
 func TestAnArchivedStripePSPsRefundAfterARestartIsSent(t *testing.T) {
 	l := newStripeLoad()
-	RegisterStripePosture(l.factory, l.merchant, merchantdocs.Set{}, l.set(map[string]merchantdocs.PSP{"retired": l.psp("acct_"+l.name, true)}))
+	RegisterPosture(l.factory, l.merchant, nil, map[string]rails.PSPPostureConfig{"retired": l.psp("retired", "acct_"+l.name, true)})
 	require.NoError(t, l.refund(t))
 	require.Len(t, l.stripe.Submitted("/v1/refunds"), 1)
 }
@@ -73,12 +75,12 @@ func TestAnArchivedStripePSPsRefundAfterARestartIsSent(t *testing.T) {
 // writes again without a restart.
 func TestACorrectedStripeAccountArmsWithoutARestart(t *testing.T) {
 	l := newStripeLoad()
-	typo := l.set(map[string]merchantdocs.PSP{"stripe": l.psp("acct_typo"+l.name, false)})
-	RegisterStripePosture(l.factory, l.merchant, merchantdocs.Set{}, typo)
+	typo := map[string]rails.PSPPostureConfig{"stripe": l.psp("stripe", "acct_typo"+l.name, false)}
+	RegisterPosture(l.factory, l.merchant, nil, typo)
 	err := l.refund(t)
 	require.ErrorIs(t, err, providerposture.ErrDisarmed)
 	require.ErrorContains(t, err, "mismatched")
-	RegisterStripePosture(l.factory, l.merchant, typo, l.set(map[string]merchantdocs.PSP{"stripe": l.psp("acct_"+l.name, false)}))
+	RegisterPosture(l.factory, l.merchant, typo, map[string]rails.PSPPostureConfig{"stripe": l.psp("stripe", "acct_"+l.name, false)})
 	require.NoError(t, l.refund(t))
 	require.Len(t, l.stripe.Submitted("/v1/refunds"), 1)
 }
@@ -87,10 +89,13 @@ func TestACorrectedStripeAccountArmsWithoutARestart(t *testing.T) {
 // disarms only itself; once the original is gone, nothing proves the key.
 func TestAWrongDuplicateDoesNotDisarmTheOriginal(t *testing.T) {
 	l := newStripeLoad()
-	both := l.set(map[string]merchantdocs.PSP{"stripe": l.psp("acct_"+l.name, false), "copy": l.psp("acct_wrong"+l.name, false)})
-	RegisterStripePosture(l.factory, l.merchant, merchantdocs.Set{}, both)
+	both := map[string]rails.PSPPostureConfig{
+		"stripe": l.psp("stripe", "acct_"+l.name, false),
+		"copy":   l.psp("copy", "acct_wrong"+l.name, false),
+	}
+	RegisterPosture(l.factory, l.merchant, nil, both)
 	require.NoError(t, l.refund(t))
-	RegisterStripePosture(l.factory, l.merchant, both, l.set(map[string]merchantdocs.PSP{"copy": l.psp("acct_wrong"+l.name, false)}))
+	RegisterPosture(l.factory, l.merchant, both, map[string]rails.PSPPostureConfig{"copy": l.psp("copy", "acct_wrong"+l.name, false)})
 	require.ErrorIs(t, l.refund(t), providerposture.ErrDisarmed)
 	require.Len(t, l.stripe.Submitted("/v1/refunds"), 1)
 }

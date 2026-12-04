@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // ReadEngineRenewal reconciles the persistent provider objects for a new
@@ -53,7 +55,7 @@ func (s *StripeService) ReadEngineRenewal(ctx context.Context, p StripeEnginePay
 		if err != nil || attempt < 0 || strconv.Itoa(attempt) != pi.Metadata["openrails_renewal_attempt"] ||
 			pi.Metadata["openrails_merchant"] != p.MerchantID.String() || pi.Metadata["openrails_psp"] != p.PSPID.String() ||
 			pi.Metadata["openrails_customer"] != p.CustomerID.String() || rawID(pi.Customer) != p.Instrument.RailCustomerRef ||
-			pi.Metadata["openrails_engine_operation"] != renewalOperationID(p.MerchantID, p.PSPID, p.Renewal.Obligation, attempt).String() {
+			pi.Metadata["openrails_engine_operation"] != subscriptions.RenewalOperationID(p.MerchantID, p.PSPID, p.Renewal.Obligation, attempt).String() {
 			return errors.New("Stripe renewal history has conflicting attempt identity")
 		}
 		if attempt >= p.Renewal.Attempt || pi.Status != "canceled" || pi.AmountReceived != 0 {

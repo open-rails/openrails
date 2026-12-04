@@ -17,7 +17,6 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // intents.TypeNMISchedulePause pauses or resumes an NMI schedule. NMI never stops a
@@ -30,12 +29,12 @@ import (
 //   - an uncertain write is resolved by reading the flag, never resent blind.
 type NMISchedulePauseHandler struct {
 	DB       *db.DB
-	Resolver railresolve.NMIClientResolver
+	Resolver NMIClientResolver
 	Clock    clockwork.Clock
 	Policy   intents.BackoffPolicy
 }
 
-func NewNMISchedulePauseHandler(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMISchedulePauseHandler {
+func NewNMISchedulePauseHandler(d *db.DB, resolver NMIClientResolver, clock clockwork.Clock) *NMISchedulePauseHandler {
 	return &NMISchedulePauseHandler{DB: d, Resolver: resolver, Clock: clock, Policy: intents.DefaultBackoff}
 }
 

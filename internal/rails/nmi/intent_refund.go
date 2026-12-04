@@ -14,14 +14,13 @@ import (
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/providerposture"
-	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // resolveIntentClient arms the intent merchant's NMI client from the armed
 // rail state: the stamped provenance account when present, else the
 // merchant's pull scope. ok=false = no declared NMI account; err = declared
 // but not armable (fail closed: the caller parks, never charges).
-func resolveIntentClient(ctx context.Context, r railresolve.NMIClientResolver, intent gen.BillingProviderIntent) (*nmiint.NMIClient, bool, error) {
+func resolveIntentClient(ctx context.Context, r NMIClientResolver, intent gen.BillingProviderIntent) (*nmiint.NMIClient, bool, error) {
 	if r == nil {
 		return nil, false, errors.New("nmi client resolver is not configured")
 	}
@@ -37,11 +36,11 @@ type refundAdapter struct {
 	intents.RefundReservations
 	// Resolver arms the intent merchant's NMI client from the armed rail
 	// state at drain time.
-	Resolver railresolve.NMIClientResolver
+	Resolver NMIClientResolver
 }
 
 // NewRefundAdapter constructs the NMI RefundAdapter.
-func NewRefundAdapter(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) intents.RefundAdapter {
+func NewRefundAdapter(d *db.DB, resolver NMIClientResolver, clock clockwork.Clock) intents.RefundAdapter {
 	return &refundAdapter{
 		RefundReservations: intents.RefundReservations{DB: d, Clock: clock},
 		Resolver:           resolver,

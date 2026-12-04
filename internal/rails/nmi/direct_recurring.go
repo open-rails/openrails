@@ -1,4 +1,4 @@
-package nmidirect
+package nmi
 
 import (
 	"context"
@@ -9,24 +9,23 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // ValidateRecurringAccount keeps NMI references on their source gateway account
-// until cross-account reference handling is confirmed. Vault access alone does
-// not establish that a destination can continue an existing recurring payment.
+// until cross-account reference handling is confirmed.
 func ValidateRecurringAccount(source, destination uuid.UUID) error {
-	if source == uuid.Nil || source != destination {
-		return errors.New("NMI recurring reference requires its original gateway account")
-	}
-	return nil
+	return charge.ValidateRecurringAccount(source, destination)
 }
+
+var _ rails.RecurringCharger = (*DirectCharger)(nil)
 
 // ChargeInitialRecurring executes the direct sale leg of an accepted engine
 // enrollment. Its caller owns consent, the durable submission fence, qualified
 // receipt custody and atomic membership completion. No remote schedule is made.
-func (c *Charger) ChargeInitialRecurring(ctx context.Context, req charge.Request) (charge.Result, *nmi.CustomerVaultError, error) {
+func (c *DirectCharger) ChargeInitialRecurring(ctx context.Context, req charge.Request) (charge.Result, *rails.RecurringRefusal, error) {
 	if req.Context.Initiator != charge.InitiatorCustomer {
 		return recurringNotDispatched(errors.New("native recurring enrollment requires customer initiation"))
 	}
@@ -35,18 +34,18 @@ func (c *Charger) ChargeInitialRecurring(ctx context.Context, req charge.Request
 
 // ChargeRecurringMIT charges one accepted engine period against its recurring
 // anchor. It never invokes rebill_subscription and never retries a sale.
-func (c *Charger) ChargeRecurringMIT(ctx context.Context, req charge.Request) (charge.Result, *nmi.CustomerVaultError, error) {
+func (c *DirectCharger) ChargeRecurringMIT(ctx context.Context, req charge.Request) (charge.Result, *rails.RecurringRefusal, error) {
 	if req.Context.Initiator != charge.InitiatorMerchant || req.Context.Cites == nil {
 		return recurringNotDispatched(errors.New("native recurring renewal requires its mandate's merchant initiation"))
 	}
 	return c.chargeRecurring(ctx, req)
 }
 
-func recurringNotDispatched(err error) (charge.Result, *nmi.CustomerVaultError, error) {
+func recurringNotDispatched(err error) (charge.Result, *rails.RecurringRefusal, error) {
 	return charge.Result{}, nil, errors.Join(charge.ErrNotDispatched, err)
 }
 
-func (c *Charger) chargeRecurring(ctx context.Context, req charge.Request) (charge.Result, *nmi.CustomerVaultError, error) {
+func (c *DirectCharger) chargeRecurring(ctx context.Context, req charge.Request) (charge.Result, *rails.RecurringRefusal, error) {
 	if c == nil || c.Client == nil {
 		return recurringNotDispatched(errors.New("native recurring transport unavailable"))
 	}
@@ -59,7 +58,7 @@ func (c *Charger) chargeRecurring(ctx context.Context, req charge.Request) (char
 	if err != nil {
 		return recurringNotDispatched(err)
 	}
-	if _, err := nmi.WireAmount(req.AmountMinor, req.Currency); err != nil {
+	if _, err := nmiint.WireAmount(req.AmountMinor, req.Currency); err != nil {
 		return recurringNotDispatched(err)
 	}
 	// Reads can fail before the financial request. Such failures prove this call
@@ -67,15 +66,15 @@ func (c *Charger) chargeRecurring(ctx context.Context, req charge.Request) (char
 	if err := c.Client.PrepareRecurringSale(ctx, req.Instrument.CustomerRef, req.Instrument.MethodRef); err != nil {
 		return recurringNotDispatched(err)
 	}
-	sale, err := c.Client.RunSale(ctx, nmi.SaleParams{
+	sale, err := c.Client.RunSale(ctx, nmiint.SaleParams{
 		CustomerVaultID: req.Instrument.CustomerRef, BillingID: req.Instrument.MethodRef,
 		Amount: req.AmountMinor, Currency: req.Currency, OrderID: req.OrderRef,
 		OrderDescription: req.Description, StoredCredential: sc,
 	})
-	if errors.Is(err, nmi.ErrNotDispatched) {
+	if errors.Is(err, nmiint.ErrNotDispatched) {
 		return recurringNotDispatched(err)
 	}
-	if errors.Is(err, nmi.ErrDuplicateTransaction) && req.Context.Initiator == charge.InitiatorCustomer {
+	if errors.Is(err, nmiint.ErrDuplicateTransaction) && req.Context.Initiator == charge.InitiatorCustomer {
 		// A customer-present request refused unprocessed resolves as not
 		// executed; the customer sees the refusal and may try again.
 		return recurringNotDispatched(err)
@@ -84,7 +83,7 @@ func (c *Charger) chargeRecurring(ctx context.Context, req charge.Request) (char
 	// matching card and amount charge may be this period's payment, so a new
 	// order is never sent until a provider read settles it.
 	if err != nil {
-		var refusal *nmi.CustomerVaultError
+		var refusal *nmiint.CustomerVaultError
 		if !errors.As(err, &refusal) || !IsHardDecline(refusal.ResponseCode) {
 			return charge.Result{}, nil, err
 		}
@@ -102,10 +101,25 @@ func (c *Charger) chargeRecurring(ctx context.Context, req charge.Request) (char
 				answer.Set(key, value)
 			}
 		}
-		clean := &nmi.CustomerVaultError{Message: "The payment provider refused the charge", ResponseCode: refusal.ResponseCode, LocalizationID: refusal.LocalizationID, RawResponse: answer.Encode(),
-			TransactionID: refusal.TransactionID, AVSResponse: refusal.AVSResponse, CVVResponse: refusal.CVVResponse}
+		clean := &nmiint.CustomerVaultError{
+			Message: "The payment provider refused the charge", ResponseCode: refusal.ResponseCode,
+			LocalizationID: refusal.LocalizationID, RawResponse: answer.Encode(),
+			TransactionID: refusal.TransactionID, AVSResponse: refusal.AVSResponse, CVVResponse: refusal.CVVResponse,
+		}
 		failureCode, message := FailureCode(clean), clean.Message
-		return charge.Result{TokenType: charge.TokenTypePSPToken, Declined: true, FailureCode: &failureCode, FailureMessage: &message}, clean, nil
+		cardRefusal := &rails.RecurringRefusal{
+			Rail:          "nmi",
+			ResponseCode:  clean.ResponseCode,
+			Code:          failureCode,
+			Message:       clean.Message,
+			RawResponse:   clean.RawResponse,
+			TransactionID: clean.TransactionID,
+			AVS:           clean.AVSResponse,
+			CVV:           clean.CVVResponse,
+			HardDecline:   true,
+			SaleRefusal:   nmiint.IsSaleRefusalCode(clean.ResponseCode),
+		}
+		return charge.Result{TokenType: charge.TokenTypePSPToken, Declined: true, FailureCode: &failureCode, FailureMessage: &message}, cardRefusal, nil
 	}
 	if sale == nil || strings.TrimSpace(sale.TransactionID) == "" || strings.TrimSpace(sale.TransactionID) != sale.TransactionID {
 		return charge.Result{}, nil, errors.New("native recurring sale has no exact transaction reference; verification required")

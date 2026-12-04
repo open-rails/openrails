@@ -11,10 +11,9 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -25,8 +24,8 @@ const qualifiedEnrollmentKey = "qualified_enrollment"
 type NMIEnrollmentReceipt struct{ data enrollmentReceipt }
 
 type enrollmentReceipt struct {
-	Binding receiptBinding         `json:"binding"`
-	Facts   nmi.EnrollmentEvidence `json:"facts"`
+	Binding receiptBinding           `json:"binding"`
+	Facts   rails.EnrollmentEvidence `json:"facts"`
 }
 
 func NMIEnrollmentOrder(in gen.BillingProviderIntent) string {
@@ -113,7 +112,7 @@ func (r NMIEnrollmentReceipt) Validate(in gen.BillingProviderIntent) error {
 	return nil
 }
 
-func ReadNMIEnrollmentReceipt(ctx context.Context, in gen.BillingProviderIntent, resolver railresolve.NMIClientResolver, reference string) (NMIEnrollmentReceipt, bool, error) {
+func ReadNMIEnrollmentReceipt(ctx context.Context, in gen.BillingProviderIntent, railReg *rails.Registry, reference string) (NMIEnrollmentReceipt, bool, error) {
 	binding, err := collectionBinding(in)
 	if err != nil {
 		return NMIEnrollmentReceipt{}, false, err
@@ -121,23 +120,27 @@ func ReadNMIEnrollmentReceipt(ctx context.Context, in gen.BillingProviderIntent,
 	if _, err := decodeEnrollmentTerms(in); err != nil {
 		return NMIEnrollmentReceipt{}, false, err
 	}
-	client, err := resolveReceiptNMIClient(ctx, resolver, in)
+	target, err := intentPSPTarget(in)
 	if err != nil {
 		return NMIEnrollmentReceipt{}, false, err
 	}
-	facts, found, err := client.ReadEnrollmentEvidence(ctx, reference)
-	if err != nil || !found {
-		return NMIEnrollmentReceipt{}, false, err
+	checkout, ok := rails.As[rails.CardCheckoutAdapter](railReg, target.Rail)
+	if !ok {
+		return NMIEnrollmentReceipt{}, false, errors.New("card checkout adapter is not configured")
 	}
+	var requireSingleBilling bool
+	var customerRef, methodRef string
 	if in.IntentType == subscriptions.TypeInitialMembership {
 		p, err := subscriptions.DecodeInitialMembershipPayload(in)
 		if err != nil {
 			return NMIEnrollmentReceipt{}, false, err
 		}
-		facts.VaultBillingID, err = client.ReadSingleCardVaultBilling(ctx, p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef)
-		if err != nil {
-			return NMIEnrollmentReceipt{}, false, err
-		}
+		requireSingleBilling = true
+		customerRef, methodRef = p.Instrument.RailCustomerRef, p.Instrument.RailMethodRef
+	}
+	facts, found, err := checkout.ReadEnrollmentReceipt(ctx, target, reference, requireSingleBilling, customerRef, methodRef)
+	if err != nil || !found {
+		return NMIEnrollmentReceipt{}, false, err
 	}
 	receipt := NMIEnrollmentReceipt{enrollmentReceipt{binding, facts}}
 	if err := receipt.Validate(in); err != nil {

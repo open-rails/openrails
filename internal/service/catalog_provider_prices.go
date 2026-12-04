@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -615,7 +616,8 @@ func (s *Service) verifyProviderPrice(ctx context.Context, price *models.Price, 
 		return
 	}
 	account, found, err := merchants.Of(s.catalogDatabase()).PSPScopeByID(ctx, mid, pspID)
-	if err != nil || !found || models.Rail(account.Rail) == models.RailCCBill {
+	desc, knownRail := rails.Lookup(models.Rail(account.Rail))
+	if err != nil || !found || !knownRail || !desc.SupportsCatalogSync {
 		out.SyncStatus = billing.SyncStatusSyncDisabled
 		return
 	}

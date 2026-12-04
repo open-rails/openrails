@@ -1,0 +1,155 @@
+package ccbill
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/models"
+	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/rails"
+)
+
+var (
+	_ rails.HostedCheckoutAdapter  = (*Rail)(nil)
+	_ rails.RefundReadinessChecker = (*Rail)(nil)
+)
+
+// CheckRefundReady verifies that the CCBill PSP has an armed DataLink login.
+func (r *Rail) CheckRefundReady(ctx context.Context, target rails.PSPTarget) error {
+	if r == nil || r.deps.RailConfigsFn == nil {
+		return fmt.Errorf("ccbill refunds are unavailable: the payment's PSP has no armed DataLink login: %w", rails.ErrAccountNotArmed)
+	}
+	if target.ID != uuid.Nil {
+		ctx = db.WithPSPID(ctx, target.ID)
+	}
+	if err := intents.CCBillRefundsReady(ctx, r.deps.RailConfigsFn()); err != nil {
+		return fmt.Errorf("ccbill refunds are unavailable: the payment's PSP has no armed DataLink login: %w", rails.ErrAccountNotArmed)
+	}
+	return nil
+}
+
+func (r *Rail) flexFormClient(ctx context.Context, target rails.PSPTarget) (*ccbillint.CCBillClient, error) {
+	svc := r.merchants()
+	if svc == nil {
+		return nil, errors.New("missing scoped merchant CCBill PSP resolver")
+	}
+	var scope merchants.PSPScope
+	var ok bool
+	var err error
+	if target.ID != uuid.Nil {
+		scope, ok, err = svc.PSPScopeByID(ctx, target.MerchantID, target.ID)
+	} else {
+		scope, ok, err = svc.ActivePSPScope(ctx, target.MerchantID, string(models.RailCCBill))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !ok || scope.Rail != string(models.RailCCBill) {
+		return nil, errors.New("missing scoped merchant CCBill PSP")
+	}
+	cfg := &config.CCBillConfig{
+		Sandbox: scope.Environment == config.EnvironmentSandbox,
+	}
+	cfg.ClientAccNum, cfg.ClientSubAcc, err = config.SplitCCBillAccountID(scope.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	readSecret := func(key string) (string, error) {
+		ref, err := scope.SecretRef(key)
+		if err != nil {
+			return "", err
+		}
+		sec, err := merchants.ReadSecretRef(ctx, svc.Secrets(), target.MerchantID, ref)
+		if errors.Is(err, merchants.ErrSecretNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("load merchant CCBill %s: %w", key, err)
+		}
+		return strings.TrimSpace(sec.Value), nil
+	}
+	if cfg.Salt, err = readSecret("salt"); err != nil {
+		return nil, err
+	}
+	if cfg.DataLinkUsername, err = readSecret("datalink_username"); err != nil {
+		return nil, err
+	}
+	if cfg.DataLinkPassword, err = readSecret("datalink_password"); err != nil {
+		return nil, err
+	}
+	if (cfg.DataLinkUsername == "") != (cfg.DataLinkPassword == "") {
+		return nil, errors.New("merchant CCBill DataLink requires both datalink_username and datalink_password")
+	}
+	if cfg.Salt == "" {
+		return nil, ccbillint.ErrMissingSalt
+	}
+	client, err := ccbillint.NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	client.ReadOnly = r.deps.DB == nil || (controls.View{DB: r.deps.DB}).Posture(ctx, target.MerchantID.UUID()).ReadOnly()
+	return client, nil
+}
+
+// CreateHostedCheckout signs a CCBill FlexForm URL for a subscription signup.
+func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget, req rails.HostedCheckoutRequest) (rails.HostedCheckoutResult, error) {
+	client, err := r.flexFormClient(ctx, target)
+	if err != nil {
+		return rails.HostedCheckoutResult{}, err
+	}
+	link, err := client.GenerateFlexFormURL(&ccbillint.GenerateFlexFormURLParams{
+		Username:      strings.TrimSpace(req.CustomerUsername),
+		Email:         strings.TrimSpace(req.CustomerEmail),
+		FlexID:        req.FlexID,
+		ReservationID: billing.ProviderIntentID(req.OperationID).String(),
+		Currency:      req.Currency,
+	})
+	if err != nil {
+		return rails.HostedCheckoutResult{}, err
+	}
+	return rails.HostedCheckoutResult{
+		URL:       link.RedirectURL,
+		ExpiresAt: req.ExpiresAt,
+	}, nil
+}
+
+// CreateHostedUpgrade signs a CCBill FlexForm upgrade URL.
+func (r *Rail) CreateHostedUpgrade(ctx context.Context, target rails.PSPTarget, req rails.HostedUpgradeRequest) (string, error) {
+	client, err := r.flexFormClient(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.GenerateUpgradeFlexFormURL(&ccbillint.GenerateUpgradeFlexFormURLParams{
+		Username:               req.Username,
+		Email:                  req.Email,
+		FlexID:                 req.FlexID,
+		Currency:               req.Currency,
+		OriginalSubscriptionID: req.ExistingSubscriptionRef,
+	})
+	if err != nil {
+		return "", err
+	}
+	return resp.RedirectURL, nil
+}
+
+func (r *Rail) ReadHostedCheckout(context.Context, rails.PSPTarget, string) (rails.HostedCheckoutSession, error) {
+	return rails.HostedCheckoutSession{}, errors.New("ccbill does not support hosted checkout session reads")
+}
+
+func (r *Rail) ExpireHostedCheckout(context.Context, rails.PSPTarget, string) (rails.HostedCheckoutSession, error) {
+	return rails.HostedCheckoutSession{}, errors.New("ccbill does not support hosted checkout session expiration")
+}
+
+func (r *Rail) SaleSubscriptionMetadataKey() string {
+	return ccbillint.SaleSubscriptionKey
+}

@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/railresolve"
 
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -89,6 +90,29 @@ func (e *StripeAPIError) IsHardDecline() bool {
 	default:
 		return false
 	}
+}
+
+// As converts StripeAPIError into a Layer-0 *rails.CardRefusal.
+func (e *StripeAPIError) As(target any) bool {
+	if e == nil {
+		return false
+	}
+	dst, ok := target.(**rails.CardRefusal)
+	if !ok {
+		return false
+	}
+	*dst = &rails.CardRefusal{
+		Rail:               "stripe",
+		StatusCode:         e.StatusCode,
+		Code:               e.FailureCode(),
+		DeclineCode:        e.DeclineCode,
+		Message:            e.Error(),
+		AdviceCode:         e.AdviceCode,
+		NetworkAdviceCode:  e.NetworkAdviceCode,
+		NetworkDeclineCode: e.NetworkDeclineCode,
+		HardDecline:        e.IsHardDecline(),
+	}
+	return true
 }
 
 // CollectInvoice runs one operation's Stripe sequence. The invoice is created
@@ -295,27 +319,8 @@ type stripeCollectionInvoice struct {
 	Metadata       map[string]string
 }
 
-// StripeCollectionReceipt is one Stripe invoice read back for reconciliation.
-type StripeCollectionReceipt struct {
-	ChargeInvoiceID       string `json:"charge_invoice_id"`
-	ChargePaymentIntentID string `json:"charge_payment_intent_id"`
-	ChargedAmount         int64  `json:"charged_amount,string"`
-	ChargeCurrency        string `json:"charge_currency"`
-	ChargeCustomerID      string `json:"charge_customer_id"`
-	ChargePaid            bool   `json:"charge_paid"`
-	ChargeCaptured        bool   `json:"charge_captured"`
-	ChargeStatus          string `json:"charge_status"`
-	CustomerID            string `json:"customer_id"`
-	PaymentMethodID       string `json:"payment_method_id"`
-	InvoiceID             string `json:"invoice_id"`
-	Status                string `json:"status"`
-	AmountPaid            int64  `json:"amount_paid,string"`
-	Currency              string `json:"currency"`
-	ChargeID              string `json:"charge_id"`
-	PaymentIntentID       string `json:"payment_intent_id"`
-	// CollectionKey is the operation identity stamped at creation.
-	CollectionKey string `json:"collection_key"`
-}
+// StripeCollectionReceipt aliases rails.StripeCollectionReceipt.
+type StripeCollectionReceipt = rails.StripeCollectionReceipt
 
 func (i stripeCollectionInvoice) receipt() StripeCollectionReceipt {
 	r := StripeCollectionReceipt{CustomerID: i.CustomerID, PaymentMethodID: i.PaymentMethodID, InvoiceID: i.ID, Status: i.Status, AmountPaid: i.AmountPaid, Currency: i.Currency,
@@ -326,26 +331,7 @@ func (i stripeCollectionInvoice) receipt() StripeCollectionReceipt {
 
 // ErrStripeReceiptMismatch reports a Stripe invoice that exists but is not
 // the operation's settled charge.
-var ErrStripeReceiptMismatch = errors.New("stripe invoice does not match the operation")
-
-// MatchesOperation is the ONE exact-receipt check for a Stripe collection,
-// shared by the collection sequence (first submission and idempotent replay)
-// and operator resolution: the invoice must carry the operation key, be
-// paid, in the frozen currency, for exactly the frozen amount.
-func (r StripeCollectionReceipt) MatchesOperation(key string, amount moneyutil.Cents, currency string) error {
-	key = strings.TrimSpace(key)
-	switch {
-	case key == "" || r.CollectionKey != key:
-		return fmt.Errorf("%w: invoice %s does not carry this operation's collection key", ErrStripeReceiptMismatch, r.InvoiceID)
-	case !strings.EqualFold(r.Status, "paid"):
-		return fmt.Errorf("%w: invoice %s is %s, not paid", ErrStripeReceiptMismatch, r.InvoiceID, r.Status)
-	case strings.TrimSpace(currency) == "" || !strings.EqualFold(strings.TrimSpace(r.Currency), strings.TrimSpace(currency)):
-		return fmt.Errorf("%w: invoice %s is in %s, not %s", ErrStripeReceiptMismatch, r.InvoiceID, r.Currency, currency)
-	case amount <= 0 || moneyutil.Cents(r.AmountPaid) != amount:
-		return fmt.Errorf("%w: invoice %s paid %d, not %d", ErrStripeReceiptMismatch, r.InvoiceID, r.AmountPaid, amount)
-	}
-	return nil
-}
+var ErrStripeReceiptMismatch = rails.Sentinel("stripe invoice does not match the operation", rails.ErrReceiptMismatch)
 
 // GetCollectionInvoice reads one Stripe invoice by its exact id. found=false
 // on 404.

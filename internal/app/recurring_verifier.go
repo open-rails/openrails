@@ -13,11 +13,10 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -39,15 +38,19 @@ func (rt *Runtime) RecurringVerifier(merchantID uuid.UUID, origin intents.Origin
 			}
 			ref, err = rt.CollectionResolver.VerifyCustodianRecurring(ctx, method, psp, invoice)
 		} else {
-			client, ok, resolveErr := rt.CollectionResolver.ResolveNMIClient(ctx, merchantID, &psp)
-			if resolveErr != nil || !ok {
-				return "", fmt.Errorf("resolve the card's NMI account: %w", resolveErr)
+			vault, ok := rails.As[rails.CardVaultAdapter](rt.Rails, models.RailNMI)
+			if !ok {
+				return "", errors.New("resolve the card's NMI account: NMI rail adapter is not wired")
 			}
-			ref, err = client.VerifyStoredCredential(ctx, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), invoice, true)
+			target := rails.PSPTarget{MerchantID: billing.MerchantID(merchantID), ID: psp, Rail: models.RailNMI}
+			ref, err = vault.VerifyStoredCredential(ctx, target, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), invoice, true)
+			if errors.Is(err, rails.ErrAccountNotArmed) {
+				return "", fmt.Errorf("resolve the card's NMI account: %w", err)
+			}
 		}
-		var refusal *nmi.CustomerVaultError
-		if errors.As(err, &refusal) && !nmi.UncertainResponseCode(refusal.ResponseCode) {
-			return "", &payments.PaymentMethodError{Err: err, LocalizationID: nmidirect.FailureCode(refusal), Rail: "nmi"}
+		var refusal *rails.CardRefusal
+		if errors.As(err, &refusal) && refusal.HardDecline {
+			return "", &payments.PaymentMethodError{Err: err, LocalizationID: refusal.Code, Rail: "nmi"}
 		}
 		return ref, err
 	}
