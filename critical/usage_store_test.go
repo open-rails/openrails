@@ -332,6 +332,19 @@ func requireUnavailable(t *testing.T, err error) {
 }
 
 func TestUsageStore(t *testing.T) {
+	t.Run("OR-J24-S216/the-event-store-migrates-on-a-small-deployments-clickhouse", func(t *testing.T) {
+		database := criticalSchema()
+		conn := criticalClickHouse(t, database)
+		// The fixture runs as a small deployment does (CI's clickhouse-small):
+		// fewer merge tasks than MergeTree's built-in pool thresholds, up to
+		// 25, which ClickHouse checks a projection against.
+		var tasks float64
+		require.NoError(t, conn.QueryRow(t.Context(), `SELECT toFloat64(anyIf(value, name = 'background_pool_size'))
+    * toFloat64(anyIf(value, name = 'background_merges_mutations_concurrency_ratio')) FROM system.server_settings`).Scan(&tasks))
+		require.Less(t, tasks, 25.0, "OPENRAILS_CRITICAL_CLICKHOUSE_ADDR names a ClickHouse configured by .github/actions/clickhouse-small/small.xml")
+		require.NoError(t, eventstore.Migrate(t.Context(), conn, database, eventstore.Options{}))
+	})
+
 	t.Run("OR-J24-S47/committed-usage-survives-a-crash-and-counts-without-a-resend", func(t *testing.T) {
 		w := newWorld(t, meteredPolicy, calendarMonthsAtMonthEnd)
 		holdMerges(t, w)

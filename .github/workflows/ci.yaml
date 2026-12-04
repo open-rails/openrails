@@ -446,9 +446,10 @@ jobs:
           --tmpfs /var/lib/postgresql:rw,size=2g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d openrails_test"
           --health-interval 2s --health-timeout 5s --health-retries 60
-      # The event store: the default user without a password. Each critical
-      # world creates its own database. Port 19000, not 9000: the server's
-      # default clickhouse.url must find nothing there.
+      # The event store: the default user without a password, on a small
+      # merge pool (clickhouse-small, after checkout). Each critical world
+      # creates its own database. Port 19000, not 9000: the server's default
+      # clickhouse.url must find nothing there.
       clickhouse:
         image: mirror.gcr.io/clickhouse/clickhouse-server@sha256:d426d2f612e1e189c90f9a3f8dcd85a03c6851273833817a296bb327e63aa7a7 # 26.8.36.3
         env:
@@ -462,6 +463,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/clickhouse-small
+        with:
+          container: ${{ job.services.clickhouse.id }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
@@ -590,9 +594,10 @@ jobs:
           --tmpfs /var/lib/postgresql:rw,size=2g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d openrails_test"
           --health-interval 2s --health-timeout 5s --health-retries 60
-      # The event store: the default user without a password. Each critical
-      # world creates its own database. Port 19000, not 9000: the server's
-      # default clickhouse.url must find nothing there.
+      # The event store: the default user without a password, on a small
+      # merge pool (clickhouse-small, after checkout). Each critical world
+      # creates its own database. Port 19000, not 9000: the server's default
+      # clickhouse.url must find nothing there.
       clickhouse:
         image: mirror.gcr.io/clickhouse/clickhouse-server@sha256:d426d2f612e1e189c90f9a3f8dcd85a03c6851273833817a296bb327e63aa7a7 # 26.8.36.3
         env:
@@ -625,6 +630,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: ./.github/actions/clickhouse-small
+        with:
+          container: ${{ job.services.clickhouse.id }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
