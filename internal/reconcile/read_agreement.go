@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -46,7 +46,7 @@ func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 	live, err := q.GetLiveRecurringMandateForShare(ctx, gen.GetLiveRecurringMandateForShareParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
 	switch {
 	case err == nil && live.InitialTransactionID == nil:
-		return mandates.SetLineage(ctx, q, sub.MerchantID, live.ID, charge.Mandate{Kind: charge.AgreementRecurring, InitialTransactionID: anchor})
+		return payments.SetMandateLineage(ctx, q, sub.MerchantID, live.ID, charge.Mandate{Kind: charge.AgreementRecurring, InitialTransactionID: anchor})
 	case err == nil && *live.InitialTransactionID != anchor:
 		return fmt.Errorf("%w: mandate %s cites %s, NMI's history %s", ErrAgreementConflict, live.ID, *live.InitialTransactionID, anchor)
 	case err == nil:
@@ -58,7 +58,7 @@ func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []
 	if err != nil || method == nil {
 		return err
 	}
-	_, err = mandates.Create(ctx, q, mandates.Agreement{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: *method, PSPID: sub.PspID,
+	_, err = payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: *method, PSPID: sub.PspID,
 		Rail: string(sub.Rail), Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: &charge.Mandate{Kind: charge.AgreementRecurring, InitialTransactionID: anchor}})
 	return err
 }

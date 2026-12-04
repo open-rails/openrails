@@ -10,8 +10,8 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -34,7 +34,7 @@ type CustomerChangeSubscriptionParams struct {
 }
 
 // changeRequest validates a change body and the subscription it names.
-func changeRequest(r *httprequest.Request, priceID *billing.PriceID, quantity *int) (*payment.SubscriptionChangeRequest, bool) {
+func changeRequest(r *httprequest.Request, priceID *billing.PriceID, quantity *int) (*checkout.SubscriptionChangeRequest, bool) {
 	if priceID == nil && quantity == nil {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "a change names a price_id, a quantity or both"))
 		return nil, false
@@ -56,7 +56,7 @@ func changeRequest(r *httprequest.Request, priceID *billing.PriceID, quantity *i
 		r.ErrorCode(billing.CodeInternalError, "purchase service unavailable")
 		return nil, false
 	}
-	req := &payment.SubscriptionChangeRequest{SubscriptionID: id.UUID(), Quantity: quantity}
+	req := &checkout.SubscriptionChangeRequest{SubscriptionID: id.UUID(), Quantity: quantity}
 	if priceID != nil {
 		req.PriceID = priceID.String()
 	}
@@ -140,7 +140,7 @@ func ConfirmSubscriptionChange(r *httprequest.Request) {
 // writeTierChangeResponse answers a durable change: 202 while the provider
 // outcome is unresolved (the same Idempotency-Key replays the result), 200
 // otherwise.
-func writeTierChangeResponse(r *httprequest.Request, resp *payment.TierChangeResponse) {
+func writeTierChangeResponse(r *httprequest.Request, resp *checkout.TierChangeResponse) {
 	if resp.Status == "processing" {
 		r.JSON(http.StatusAccepted, resp)
 		return
@@ -203,40 +203,40 @@ func writeChangeTierError(r *httprequest.Request, err error) {
 		r.APIError(refusal)
 		return
 	}
-	var inFlight *payment.TierChangeInFlightError
+	var inFlight *checkout.TierChangeInFlightError
 	if errors.As(err, &inFlight) {
 		r.ErrorCode(billing.CodeSubscriptionChangeInFlight, inFlight.Error())
 		return
 	}
-	var tierErr *payment.TierChangeError
+	var tierErr *checkout.TierChangeError
 	if errors.As(err, &tierErr) {
 		r.ErrorCode(tierErr.Code, tierErr.Message)
 		return
 	}
-	var declined *payment.TierChangeDeclinedError
+	var declined *checkout.TierChangeDeclinedError
 	if errors.As(err, &declined) {
 		r.APIError(railPaymentRefusalError(declined.Rail, declined.FailureCode, declined.Reason))
 		return
 	}
 
-	var pmErr *paymentmethods.PaymentMethodError
+	var pmErr *payments.PaymentMethodError
 	if errors.As(err, &pmErr) {
 		writePaymentMethodError(r, pmErr)
 		return
 	}
-	if errors.Is(err, payment.ErrPaymentMethodStale) {
+	if errors.Is(err, checkout.ErrPaymentMethodStale) {
 		writePaymentMethodStale(r)
 		return
 	}
 
 	switch {
-	case errors.Is(err, payment.ErrTierChangeNoSubscription):
+	case errors.Is(err, checkout.ErrTierChangeNoSubscription):
 		r.ErrorCode(billing.CodeResourceNotFound, "no active subscription found")
-	case errors.Is(err, payment.ErrTierChangePending), errors.Is(err, payment.ErrPurchaseProcessing), errors.Is(err, payment.ErrNoChangeToConfirm):
+	case errors.Is(err, checkout.ErrTierChangePending), errors.Is(err, checkout.ErrPurchaseProcessing), errors.Is(err, checkout.ErrNoChangeToConfirm):
 		r.ErrorCode(billing.CodeResourceConflict, err.Error())
-	case errors.Is(err, payment.ErrTierChangeSameProduct):
+	case errors.Is(err, checkout.ErrTierChangeSameProduct):
 		r.ErrorCode(billing.CodeResourceConflict, "already on this plan")
-	case errors.Is(err, payment.ErrTierChangeDifferentGroup):
+	case errors.Is(err, checkout.ErrTierChangeDifferentGroup):
 		r.ErrorCode(billing.CodeInvalidParam, "cannot change to a different tier group")
 	case errors.Is(err, subscriptions.ErrPriceCurrencyMismatch):
 		r.ErrorCode(billing.CodeInvalidParam, "cannot change to a plan in a different currency")

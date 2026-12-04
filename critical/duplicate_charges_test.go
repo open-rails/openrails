@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -13,7 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	gateholds "github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -105,6 +110,64 @@ func TestDuplicateCharges(t *testing.T) {
 
 		w.converge(t)
 		require.Empty(t, incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, ""), "refunded, the period is charged once")
+	})
+
+	t.Run("OR-J15-S304/an-approved-refund-its-psps-hold-parks-waits-through-a-converge-and-resolves-as-its-approvers", func(t *testing.T) {
+		w := newChargedTwice(t)
+		armDestructive(t, w.a, true)
+		found, record := w.record(t)
+		// NMI stops answering: writes to it wait on its PSP's hold, while the
+		// merchant's own writes, a converge's, go on.
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), w.a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		require.Len(t, psps.Items, 1)
+		psp, mid := psps.Items[0].ID.UUID(), w.a.alpha.MerchantID()
+		database, err := producerDB(w.a.pool, w.a.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), mid)
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			return db.Atomic(ctx, database.Gen(ctx), func(q *gen.Queries) error {
+				_, err := gateholds.Park(ctx, q, gateholds.PSPUnavailable(mid.UUID(), psp, w.a.clock.Now().Add(-2*time.Hour)))
+				return err
+			})
+		}))
+
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found.ID, incidents.ActionRefundCharge, billing.IncidentActionParams{Items: []string{record.Key}, Reason: "charged twice"})
+		require.NoError(t, err)
+		require.Equal(t, "queued", res.Done[0].Execution["refund"], "its PSP's hold parks the refund")
+		require.Len(t, res.Done[0].Operations, 1)
+		wakeJobs(t, w.fleet, "openrails.provider_operation")
+		settleOperations(t, w.fleet)
+		require.Equal(t, []int64{0, 0, 0}, refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), "no refund reaches NMI")
+
+		// A converge counts the waiting refund and no longer sees the extra
+		// charge, but the approved record waits on its refund.
+		w.converge(t)
+		waiting, item := w.record(t)
+		require.Equal(t, found.ID, waiting.ID)
+		require.Equal(t, found.Episode, waiting.Episode)
+		require.NotNil(t, item.ActedBy)
+		require.Equal(t, res.Done[0].Operations, item.Operations)
+		require.Nil(t, item.ClearedAt, "it clears once its refund ran")
+
+		// NMI answers again: the refund runs, and the record clears as its
+		// approver's.
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			_, err := incidents.Resolve(ctx, database.Gen(ctx), mid.UUID(), incidents.PSPUnavailable, &psp, "")
+			return err
+		}))
+		eventually(t, func() bool {
+			wakeJobs(t, w.fleet, "openrails.provider_operation")
+			return slicesEqual(refundedCents(w.p.core, []nmimock.Sale{w.first, w.second, w.extra}), []int64{0, 0, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds the extra charge alone")
+		eventually(t, func() bool {
+			return len(incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, "")) == 0
+		}, time.Minute, 200*time.Millisecond, "its refund ran: the record clears and its incident resolves")
+		resolved := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateCharges, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.Equal(t, found.Episode, resolved[0].Episode)
+		require.NotNil(t, resolved[0].ResolvedBy, "as its approver's")
+		require.Equal(t, *item.ActedBy, *resolved[0].ResolvedBy)
 	})
 
 	t.Run("OR-J15-S31/a-read-only-merchants-approval-holds-the-extra-charges-refund", func(t *testing.T) {

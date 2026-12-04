@@ -10,7 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/railresolve"
 
 	"github.com/google/uuid"
@@ -23,9 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -102,8 +100,8 @@ type SubscriptionConvergeWorker struct {
 	SubscriptionRepo             *subscriptions.SubscriptionRepo
 	SubscriptionLifecycleService *subscriptions.SubscriptionLifecycleService
 	PaymentService               *payments.PaymentService
-	MoneyService                 *money.MoneyService
-	CollectionService            *payment.CollectionService
+	MoneyService                 *checkout.MoneyService
+	CollectionService            *checkout.CollectionService
 	// Importer adopts live NMI subscriptions OpenRails does not hold.
 	Importer func() *pspimport.Importer
 	Log      *slog.Logger
@@ -149,7 +147,7 @@ func (w *SubscriptionConvergeWorker) Work(ctx context.Context, job *river.Job[Su
 
 func (w *SubscriptionConvergeWorker) convergeOne(ctx context.Context, args SubscriptionConvergeArgs) (uuid.UUID, error) {
 	if args.EventType != "" {
-		ctx = attempts.ObservedVia(ctx, "webhook") // the provider answers it fetches were announced by a webhook
+		ctx = payments.ObservedVia(ctx, "webhook") // the provider answers it fetches were announced by a webhook
 	}
 	switch {
 	case args.Rail == string(models.RailStripe):

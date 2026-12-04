@@ -16,7 +16,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 )
@@ -162,13 +162,13 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 	}
 	paymentMethodID := move.Target
 
-	paymentMethod, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(ctx, paymentMethodID, targetUserID)
+	paymentMethod, err := payments.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(ctx, paymentMethodID, targetUserID)
 	if err != nil {
 		switch {
-		case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
+		case errors.Is(err, payments.ErrPaymentMethodNotFound):
 			r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 			return
-		case errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied):
+		case errors.Is(err, payments.ErrPaymentMethodAccessDenied):
 			r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 			return
 		default:
@@ -229,7 +229,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 			// The durable seam re-read the target under its row lock and found
 			// it attributed to another PSP: a refusal, not a fault.
 			writePaymentMethodPSPMismatch(r)
-		case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
+		case errors.Is(err, payments.ErrPaymentMethodNotFound):
 			r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 		default:
 			writeRefusal(r, err, "Failed to update payment method")
@@ -259,7 +259,7 @@ func updateSubscriptionPaymentMethod(r *httprequest.Request, authenticatedUserID
 // writeMoveRefusal answers a refused card move: a declined verification, or
 // a typed refusal.
 func writeMoveRefusal(r *httprequest.Request, err error, internalMessage string) {
-	var refused *paymentmethods.PaymentMethodError
+	var refused *payments.PaymentMethodError
 	if errors.As(err, &refused) {
 		writePaymentMethodError(r, refused)
 		return

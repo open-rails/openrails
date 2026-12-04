@@ -98,8 +98,9 @@ const (
 	// ActionRefundCharge refunds an item's charge: its payment, the amount
 	// the item names or the whole charge.
 	ActionRefundCharge Action = "refund_charge"
-	// ActionCancelAndRefund cancels an item's subscription (its provider
-	// schedule stops) and refunds the charges the item names.
+	// ActionCancelAndRefund cancels an item's duplicate subscription (its
+	// provider schedule stops) and refunds what it charged since the
+	// subscription kept began.
 	ActionCancelAndRefund Action = "cancel_and_refund"
 	// ActionCancelProviderSchedule stops the provider schedule of an item's
 	// ended subscription.
@@ -116,7 +117,8 @@ const (
 	// named, else all) the approver's requests: what holds only the system's
 	// work then lets them run.
 	ActionReleaseHeld Action = "release_held"
-	// ActionDiscardHeld cancels the named operations a hold holds.
+	// ActionDiscardHeld cancels the operations a hold holds (those named,
+	// else all) that never reached their provider.
 	ActionDiscardHeld Action = "discard_held"
 )
 
@@ -126,7 +128,7 @@ type Target int
 const (
 	// OnItems: the incident's items it names, or its one open item.
 	OnItems Target = iota
-	// OnOperations: the operations its hold holds, by id.
+	// OnOperations: the operations its hold holds, those named or every one.
 	OnOperations
 )
 
@@ -136,19 +138,17 @@ type ActionSpec struct {
 	Merchant billing.Permission
 	Root     billing.Permission
 	On       Target
-	// Named: it acts only on the items or operations the call names.
-	Named bool
 }
 
 var actionSpecs = map[Action]ActionSpec{
-	ActionRefundCharge:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
-	ActionCancelAndRefund:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
-	ActionCancelProviderSchedule: {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
-	ActionRevokeAccess:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
-	ActionGrantAccess:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems, false},
-	ActionCancelOperation:        {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnItems, false},
-	ActionReleaseHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations, false},
-	ActionDiscardHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations, true},
+	ActionRefundCharge:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionCancelAndRefund:        {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionCancelProviderSchedule: {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionRevokeAccess:           {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionGrantAccess:            {billing.MerchantCustomerManage, billing.RootCustomerManage, OnItems},
+	ActionCancelOperation:        {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnItems},
+	ActionReleaseHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
+	ActionDiscardHeld:            {billing.MerchantPendingActionsManage, billing.RootPendingActionsManage, OnOperations},
 }
 
 // Spec is action's spec; false for an unknown action.

@@ -17,9 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/lifecycle"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -230,9 +229,9 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 			return nil
 		}
 		now := h.Clock.Now()
-		if err := attempts.Record(ctx, d.Gen(ctx), attempts.Attempt{
+		if err := payments.RecordAttempt(ctx, d.Gen(ctx), payments.Attempt{
 			MerchantID: in.MerchantID, CustomerID: p.CustomerID, PSPID: p.Instrument.PSPID, Rail: p.Rail,
-			Kind: attempts.Verify, Owner: attempts.OwnerNMISchedule, Approved: approved,
+			Kind: payments.AttemptKindVerify, Owner: payments.OwnerNMISchedule, Approved: approved,
 			Answer: decline.Evidence{Code: strconv.Itoa(answer.ResponseCode)}, TransactionID: answer.TransactionID,
 			SubscriptionID: &p.SubscriptionID, PaymentMethodID: &p.PaymentMethodID, ProviderIntentID: &in.ID,
 			Step: "verify", At: now, TokenType: charge.TokenTypePSPToken,
@@ -254,7 +253,7 @@ func (h *NMIRecurringConfirmationHandler) complete(ctx context.Context, in gen.B
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
 		}
-		_, err = mandates.Replace(ctx, d.Gen(ctx), mandates.Agreement{MerchantID: in.MerchantID, CustomerID: p.CustomerID, PaymentMethodID: p.PaymentMethodID, PSPID: p.Instrument.PSPID, Rail: p.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: &charge.Mandate{InitialTransactionID: answer.TransactionID}, AcceptedAt: p.AcceptedAt}, now)
+		_, err = payments.ReplaceMandate(ctx, d.Gen(ctx), payments.MandateAgreement{MerchantID: in.MerchantID, CustomerID: p.CustomerID, PaymentMethodID: p.PaymentMethodID, PSPID: p.Instrument.PSPID, Rail: p.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: &charge.Mandate{InitialTransactionID: answer.TransactionID}, AcceptedAt: p.AcceptedAt}, now)
 		if err != nil {
 			return err
 		}

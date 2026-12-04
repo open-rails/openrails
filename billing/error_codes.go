@@ -180,7 +180,6 @@ const (
 	CodePermissionRequired                   ErrorCode = "permission_required"
 	CodeMerchantUnresolved                   ErrorCode = "merchant_unresolved"
 	CodeCustomerIssuerMismatch               ErrorCode = "customer_issuer_mismatch"
-	CodeCustomerTenantMismatch               ErrorCode = "customer_tenant_mismatch"
 	CodeInvokerScopedPrincipal               ErrorCode = "invoker_scoped_principal"
 	CodeApplicationRequired                  ErrorCode = "application_required"
 	CodeStepUpRequired                       ErrorCode = "step_up_required"
@@ -375,7 +374,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePermissionRequired, 403, authz, "The credential lacks the permission the route requires."},
 	{CodeMerchantUnresolved, 403, authz, "The credential is bound to no merchant here."},
 	{CodeCustomerIssuerMismatch, 403, authz, "The customer belongs to another issuer's user with the same subject."},
-	{CodeCustomerTenantMismatch, 403, authz, "The signed-in account does not belong to this merchant's tenant."},
 	{CodeServiceCredentialCustomerScopeDenied, 403, authz, "The service credential may not act for this customer."},
 	{CodeInvokerScopedPrincipal, 403, authz, "An invoker-scoped credential spends a customer's balance but may not manage the account."},
 	{CodeApplicationRequired, 403, authz, "The route is your backend's: it takes an application's credential, never a person's."},
@@ -524,7 +522,7 @@ var errorCodes = []ErrorCodeInfo{
 	// Incidents.
 	{CodeIncidentNotActionable, 422, invalid, "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases."},
 	{CodeIncidentActionFailed, 502, fault, "Running the incident's action failed; the incident stays open with the error as its reason."},
-	{CodeExpectedCountMismatch, 409, invalid, "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again."},
+	{CodeExpectedCountMismatch, 409, invalid, "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again."},
 	{CodeIncidentFactsMoved, 409, invalid, "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it."},
 
 	// Merchant configuration and PSPs.

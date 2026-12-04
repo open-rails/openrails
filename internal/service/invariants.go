@@ -6,9 +6,8 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
 )
 
 func (s *Service) ledgerService() *ledger.Service {
@@ -18,7 +17,7 @@ func (s *Service) ledgerService() *ledger.Service {
 	return s.rt.LedgerService
 }
 
-func (s *Service) moneyService() *money.MoneyService {
+func (s *Service) moneyService() *checkout.MoneyService {
 	if s == nil || s.rt == nil {
 		return nil
 	}
@@ -74,7 +73,7 @@ func (s *Service) requirePriceService() (*catalog.PriceService, error) {
 	return rt.PriceService, nil
 }
 
-func (s *Service) requireCollectionService() (*payment.CollectionService, error) {
+func (s *Service) requireCollectionService() (*checkout.CollectionService, error) {
 	rt, err := s.runtime()
 	if err != nil {
 		return nil, err

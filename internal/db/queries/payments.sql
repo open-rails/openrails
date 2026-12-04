@@ -310,23 +310,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND deleted_at IS NULL
 RETURNING id, old.card_brand AS old_card_brand;
 
--- name: MergeStripePaymentMetadata :exec
-UPDATE billing.payments
-SET metadata = COALESCE(metadata, '{}'::jsonb) || sqlc.arg(patch)::jsonb
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND rail = 'stripe'
-  AND transaction_id = sqlc.arg(transaction_id)
-  AND deleted_at IS NULL;
-
--- name: GetStripeAliasCardSnapshot :one
-SELECT card_brand, card_last4 FROM billing.payments
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-  AND rail = 'stripe'
-  AND transaction_id = ANY(sqlc.arg(transaction_ids)::text[])
-  AND card_last4 IS NOT NULL
-  AND deleted_at IS NULL
-LIMIT 1;
-
 -- name: LockPaymentForRefund :one
 SELECT id FROM billing.payments
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND id=sqlc.arg(payment_id)::uuid

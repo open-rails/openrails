@@ -382,7 +382,7 @@ func TestRefundApprovals(t *testing.T) {
 		// Customer A's item recommends cancel_and_refund, customer B's,
 		// raised after it, refund_charge: the incident's evidence is B's.
 		itemA, itemB := "ownership:"+subA.CustomerID.String()+":a", "ownership:"+subB.CustomerID.String()+":b"
-		incident := raiseRecommendation(t, a, itemA, recommend.CancelAndRefundRec(subA.ID, customerPayment(t, a, subA.CustomerID).ID))
+		incident := raiseRecommendation(t, a, itemA, recommend.CancelDuplicateRec(subA.ID, subB.ID))
 		require.Equal(t, incident, raiseRecommendation(t, a, itemB, recommend.RefundChargeRec(customerPayment(t, a, subB.CustomerID).ID, 0, billing.RefundDuplicate)))
 		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
 
@@ -404,18 +404,18 @@ func TestRefundApprovals(t *testing.T) {
 			require.Nil(t, item.ClearedAt, "%s stays open", item.Key)
 		}
 	})
-	t.Run("OR-J20-S208/a-duplicate-purchases-cancel-and-refund-after-the-kept-one-ended-sends-nothing", func(t *testing.T) {
+	t.Run("OR-J20-S208/a-duplicate-purchases-refund-after-the-kept-one-ended-sends-nothing", func(t *testing.T) {
 		a, p := newNMIWorld(t)
 		armDestructive(t, a, true)
 		kept := buyNMIEngine(t, a, p, a.aliceToken, "owned-kept", "1111")
 		dup := buyNMIEngine(t, a, p, a.aliceToken, "owned-again", "1111")
 		item := "ownership:" + dup.CustomerID.String() + ":owned"
-		incident := raiseRecommendation(t, a, item, recommend.CancelAndRefundRec(dup.ID, subscriptionPayment(t, a, dup).ID).Keeping(subscriptionAccess(t, a, kept).UUID().String()))
+		incident := raiseRecommendation(t, a, item, recommend.RefundChargeRec(subscriptionPayment(t, a, dup).ID, 0, billing.RefundDuplicate).Keeping(subscriptionAccess(t, a, kept).UUID().String()))
 		// The purchase the item keeps ends with its access before anyone acts.
 		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+kept.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		person := consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage)
-		status, raw = actOn(t, a, person, incident, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Reason: "bought twice"})
+		status, raw = actOn(t, a, person, incident, incidents.ActionRefundCharge, billing.IncidentActionParams{Reason: "bought twice"})
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"incident_facts_moved"`)
 		subscriptionState(t, a, dup.ID, "active")

@@ -94,7 +94,7 @@ func newAuthorityWorldWithAuth(t *testing.T, configureAuth func(*authkit.Config)
 			require.NoError(t, err)
 		})
 		a.auth, _ = authtest.New(t, authtest.WithConfig(func(c *authkit.Config) {
-			// Merchants bind one per tenant: this world has several.
+			// Several user bases sign in at one issuer (TestIssuerTenants).
 			c.Tenancy, c.DefaultTenantID = authkit.TenancyMulti, a.tenant
 			c.Database.Schema, c.Database.RiverSchema = authSchema, authSchema
 			c.Roles = roles

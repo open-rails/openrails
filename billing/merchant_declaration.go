@@ -48,19 +48,23 @@ type MerchantDocument struct {
 type MerchantDeclaration struct {
 	MerchantDocument `yaml:",inline"`
 	// Issuer binds the credentials of one issuer to this merchant: every
-	// request whose Identity names it as issuer, and whose credential is
-	// bound to no scope, acts on this merchant, as its customer or its
-	// staff. It is the host's own auth's issuer (AuthKit's Token.Issuer)
-	// where the host serves this one merchant with it: an absolute https URL
-	// (http on a loopback host), declared by one merchant of an engine at
-	// most. Its users are the merchant's own customers. A document never
-	// carries it, since several hosts with their own issuers may share one.
-	// Empty binds by scope only: a credential must be bound to the merchant's
-	// group (authkit/auth Bound), whose id is the merchant's.
+	// request whose Identity names it as issuer (and one of Tenants, when
+	// set), and whose credential is bound to no scope, acts on this merchant,
+	// as its customer or its staff. It is the host's own auth's issuer (AuthKit's
+	// Token.Issuer): an absolute https URL (http on a loopback host). Its
+	// users are the merchant's own customers. A document never carries it,
+	// since several hosts with their own issuers may share one. Empty binds by
+	// scope only: a credential must be bound to the merchant's group
+	// (authkit/auth Bound), whose id is the merchant's.
 	Issuer string `yaml:"-"`
-	// Binding selects an already adopted merchant by immutable ID and tenant.
-	// Nil provisions the merchant by its slug.
-	Binding *MerchantBinding `yaml:"-"`
+	// Tenants narrow Issuer to the users of those tenants: a credential acts
+	// on this merchant only when its Identity's TenantID is one of them, each
+	// a canonical UUID. One AuthKit signs every tenant's users as one issuer,
+	// so merchants sharing an issuer each name their own tenants. New refuses
+	// a tenant two merchants of one issuer name, and an issuer several
+	// merchants declare where one names none. Empty takes every user of
+	// Issuer.
+	Tenants []string `yaml:"-"`
 }
 
 // NotificationsConfig is a merchant's notice endpoints: User Intelligence

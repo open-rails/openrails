@@ -23,11 +23,10 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -83,7 +82,7 @@ type DunningWorker struct {
 	NMIResolver railresolve.NMIClientResolver
 	// EngineCollections admits stored engine obligations; the existing
 	// provider-intent fleet performs the accepted charge and receipt recovery.
-	EngineCollections *money.MoneyService
+	EngineCollections *checkout.MoneyService
 	Lifecycle         *subscriptions.SubscriptionLifecycleService
 	// Readers arms a PSP's reader: an overdue renewal is asked about only
 	// where its PSP can be read. Zero arms nothing and asks anyway.
@@ -776,18 +775,18 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 	if errors.Is(err, subscriptions.ErrRenewalHeldByUpgrade) {
 		return dunningOutcomeRefused, nil
 	}
-	if errors.Is(err, money.ErrEngineMethodUnusable) {
+	if errors.Is(err, checkout.ErrEngineMethodUnusable) {
 		// Only the member can fix this: their renewal is an open invoice
 		// they pay with a usable card, on the dunning clock, under the
 		// merchant's dunning access policy.
 		w.Log.WarnContext(ctx, "renewal: the payment method cannot be charged; the member pays the renewal invoice", logx.Err(err), "subscription_id", sub.ID)
 		code := "payment_method_unusable"
-		if errors.Is(err, charge.ErrAgreementRequired) {
-			code = charge.AgreementRequiredCode
+		if errors.Is(err, payments.ErrAgreementRequired) {
+			code = payments.AgreementRequiredCode
 		}
 		return w.awaitCard(ctx, sub, lifecycle, code)
 	}
-	if errors.Is(err, money.ErrEngineCollectionNotDue) || errors.Is(err, controls.ErrRebillsHeld) {
+	if errors.Is(err, checkout.ErrEngineCollectionNotDue) || errors.Is(err, controls.ErrRebillsHeld) {
 		// Settled by another writer after this pass read it, or the
 		// merchant's rebills were held since: nothing to do now.
 		return dunningOutcomeSettled, nil
@@ -815,9 +814,9 @@ func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription,
 func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool) (dunningOutcome, error) {
 	producer := intents.NewManualRebillHandler(w.DB, w.Config, w.NMIResolver, w.Clock)
 	intent, err := producer.EnqueueScheduled(ctx, sub.ID)
-	if errors.Is(err, charge.ErrAgreementRequired) {
+	if errors.Is(err, payments.ErrAgreementRequired) {
 		// Only the member can fix this: wait for a card they agree to.
-		reason, code := "payment_method_unusable", charge.AgreementRequiredCode
+		reason, code := "payment_method_unusable", payments.AgreementRequiredCode
 		if err := lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: sub.Rail, SubscriptionID: &sub.ID, FailureID: subscriptions.RenewalFailureID(sub, reason),
 			FailureReason: &reason, FailureCode: &code, Decline: decline.FixPaymentMethod}); err != nil {
 			return dunningOutcomeFailed, fmt.Errorf("await a payment method: %w", err)

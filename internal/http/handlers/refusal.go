@@ -13,10 +13,10 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -46,8 +46,8 @@ func setRetryAfter(r *httprequest.Request, err error) {
 // refusal refusalOf knows. Nil is an internal failure.
 func Refusal(err error) *api.APIError {
 	var line *invoices.LineError
-	var blocked *payment.CardAttemptsBlockedError
-	var refused *paymentmethods.PaymentMethodError
+	var blocked *checkout.CardAttemptsBlockedError
+	var refused *payments.PaymentMethodError
 	var lastActive *merchants.LastActivePSPError
 	var limited *merchants.ProbeLimitedError
 	var catalogFailed *service.CatalogApplyError
@@ -79,7 +79,7 @@ func Refusal(err error) *api.APIError {
 		return cardAttemptsBlocked(blocked.RetryAfter)
 	case errors.As(err, &refused):
 		return railPaymentRefusalError(refused.Rail, strings.TrimSpace(refused.LocalizationID), refused.Reason)
-	case errors.Is(err, payment.ErrPaymentMethodStale):
+	case errors.Is(err, checkout.ErrPaymentMethodStale):
 		return paymentMethodStale()
 	case errors.Is(err, ledger.ErrIdempotencyKeyReused):
 		return api.Coded(billing.CodeIdempotencyKeyReused, err.Error())
@@ -89,7 +89,7 @@ func Refusal(err error) *api.APIError {
 		return api.Coded(billing.CodeInsufficientCredits, err.Error())
 	case errors.Is(err, ledger.ErrCreditGrantNotFound):
 		return api.Coded(billing.CodeCreditGrantNotFound, err.Error())
-	case errors.Is(err, payment.ErrCollectionValidation):
+	case errors.Is(err, checkout.ErrCollectionValidation):
 		return api.Coded(billing.CodeInvalidParam, err.Error())
 	case errors.Is(err, billing.ErrMerchantUnresolved):
 		return api.Coded(billing.CodeMerchantUnresolved, "")

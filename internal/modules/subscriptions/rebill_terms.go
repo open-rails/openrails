@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -23,18 +24,18 @@ const TypeManualRebill = "manual_rebill"
 type ManualRebillPayload struct {
 	// InvoiceCaptchaSubjects preserves a customer retry's HTTP subjects for its
 	// decline's captcha count.
-	InvoiceCaptchaSubjects   []string                `json:"order_captcha_subjects,omitempty"`
-	Initiator                charge.Initiator        `json:"initiator"`
-	RequestedPaymentMethodID *uuid.UUID              `json:"requested_payment_method_id,omitempty"`
-	Renewal                  RenewalTerms            `json:"renewal"`
-	PaymentMethodID          uuid.UUID               `json:"payment_method_id"`
-	Instrument               charge.FrozenInstrument `json:"instrument"`
-	Rail                     string                  `json:"rail"`
-	RailSubscriptionID       string                  `json:"rail_subscription_id"`
-	OrderReference           string                  `json:"order_reference"`
-	Attempt                  int                     `json:"attempt"`
-	FailureCount             int                     `json:"failure_count"`
-	AmountMinor              moneyutil.Cents         `json:"amount_minor,string"`
+	InvoiceCaptchaSubjects   []string                  `json:"order_captcha_subjects,omitempty"`
+	Initiator                charge.Initiator          `json:"initiator"`
+	RequestedPaymentMethodID *uuid.UUID                `json:"requested_payment_method_id,omitempty"`
+	Renewal                  RenewalTerms              `json:"renewal"`
+	PaymentMethodID          uuid.UUID                 `json:"payment_method_id"`
+	Instrument               payments.FrozenInstrument `json:"instrument"`
+	Rail                     string                    `json:"rail"`
+	RailSubscriptionID       string                    `json:"rail_subscription_id"`
+	OrderReference           string                    `json:"order_reference"`
+	Attempt                  int                       `json:"attempt"`
+	FailureCount             int                       `json:"failure_count"`
+	AmountMinor              moneyutil.Cents           `json:"amount_minor,string"`
 }
 
 func ManualRebillIdempotencyKey(subscriptionID uuid.UUID, periodEnd time.Time, rail string, attempt int) string {
@@ -63,7 +64,7 @@ func DecodeManualRebillPayload(in gen.BillingProviderIntent) (ManualRebillPayloa
 	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeManualRebill || in.PriceID == nil || *in.PriceID != p.Renewal.PriceID || in.SubscriptionID == nil || *in.SubscriptionID != p.Renewal.SubscriptionID || in.PspID == nil || *in.PspID != p.Instrument.PSPID || p.Renewal.PSPID != p.Instrument.PSPID || in.CustodianID != nil {
 		return p, errors.New("rebill operation identity contradicts accepted terms")
 	}
-	if p.Rail != "nmi" || p.Rail != in.Rail || p.RailSubscriptionID == "" || p.PaymentMethodID == uuid.Nil || p.Attempt < 0 || p.FailureCount < 0 || p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || charge.ValidateRenewalMandate(p.Instrument) != nil {
+	if p.Rail != "nmi" || p.Rail != in.Rail || p.RailSubscriptionID == "" || p.PaymentMethodID == uuid.Nil || p.Attempt < 0 || p.FailureCount < 0 || p.Instrument.Proxied() || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || payments.ValidateRenewalMandate(p.Instrument) != nil {
 		return p, errors.New("rebill instrument or recurring agreement is incomplete")
 	}
 	key := ManualRebillIdempotencyKey(p.Renewal.SubscriptionID, p.Renewal.PeriodStart, p.Rail, p.Attempt)
@@ -73,7 +74,7 @@ func DecodeManualRebillPayload(in gen.BillingProviderIntent) (ManualRebillPayloa
 			return p, errors.New("scheduled rebill identity contradicts accepted terms")
 		}
 	case charge.InitiatorCustomer:
-		if in.Origin != "user" || in.Actor == nil || *in.Actor != p.Renewal.CustomerID.String() || !charge.CustomerPaymentKeyValid(TypeManualRebill, p.Renewal.CustomerID, in.IdempotencyKey) || (p.RequestedPaymentMethodID != nil && *p.RequestedPaymentMethodID != p.PaymentMethodID) {
+		if in.Origin != "user" || in.Actor == nil || *in.Actor != p.Renewal.CustomerID.String() || !payments.CustomerPaymentKeyValid(TypeManualRebill, p.Renewal.CustomerID, in.IdempotencyKey) || (p.RequestedPaymentMethodID != nil && *p.RequestedPaymentMethodID != p.PaymentMethodID) {
 			return p, errors.New("customer rebill identity contradicts accepted terms")
 		}
 	default:

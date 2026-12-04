@@ -21,9 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -169,20 +167,20 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 	}
 	switch {
 	case pay.card != nil:
-		option, err := payment.NewCardOption(options, pay.card.PSPID)
+		option, err := checkout.NewCardOption(options, pay.card.PSPID)
 		if err != nil {
 			return err
 		}
 		_, err = s.rt.CollectionService.NewCardBilling(ctx, *option, pay.card.Billing)
 		return err
 	case pay.solana != nil:
-		_, err := payment.SolanaOption(options, pay.solana.PSPID)
+		_, err := checkout.SolanaOption(options, pay.solana.PSPID)
 		return err
 	case pay.hosted != nil:
 		if err := s.rt.CollectionService.CheckReturnURL(ctx, pay.hosted.ReturnURL); err != nil {
 			return err
 		}
-		option, err := payment.HostedOption(options, pay.hosted.PSPID)
+		option, err := checkout.HostedOption(options, pay.hosted.PSPID)
 		if err != nil {
 			return err
 		}
@@ -191,12 +189,12 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		}
 		return nil
 	}
-	pm, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
+	pm, err := payments.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
 	if err != nil {
-		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
+		return fmt.Errorf("%w: %w", checkout.ErrPaymentMethodStale, err)
 	}
-	if pm.Status != paymentmethods.StatusActive {
-		return fmt.Errorf("%w: the card is %s", payment.ErrPaymentMethodStale, pm.Status)
+	if pm.Status != payments.CardStatusActive {
+		return fmt.Errorf("%w: the card is %s", checkout.ErrPaymentMethodStale, pm.Status)
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -213,11 +211,11 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		if !strings.EqualFold(string(pm.Rail), o.Rail) {
 			continue
 		}
-		err := charge.MayChargeCard(ctx, s.rt.DB.Gen(ctx), mid.UUID(), pm, o.PSPID)
+		err := payments.MayChargeCard(ctx, s.rt.DB.Gen(ctx), mid.UUID(), pm, o.PSPID)
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+		if !errors.Is(err, payments.ErrPSPCannotCharge) {
 			return err
 		}
 		refused = err
@@ -441,9 +439,9 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, key); err != nil {
 		return nil, false, err
 	}
-	user := &payment.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
-	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
-	outcome, err := s.rt.CollectionService.PayCheckout(ctx, session, payment.InvoicePayInput{
+	user := &checkout.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
+	identify := func(ctx context.Context, user *checkout.CustomerIdentity) error { return s.identify(ctx, actor, user) }
+	outcome, err := s.rt.CollectionService.PayCheckout(ctx, session, checkout.InvoicePayInput{
 		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana, KeepDefault: pay.keepDefault,
 		User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
 	})

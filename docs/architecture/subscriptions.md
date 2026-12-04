@@ -197,7 +197,7 @@ Journeys:
 - Related: OR-J04-S42, OR-J04-S70, OR-J34-S05/S06, OR-J27-S08, OR-J37-S64–S68, OR-J37-S79 (an upgrade after a pulled renewal credits what the pull paid).
 
 Other tests: none; `internal/lifecycle`, `internal/modules/subscriptions` and
-`internal/modules/payment` have no package tests.
+`internal/modules/checkout` have no package tests.
 
 Gaps:
 - No table test of `lifecycle.Apply`; rare transitions run only in scenarios.

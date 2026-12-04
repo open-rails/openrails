@@ -25,7 +25,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -58,23 +58,23 @@ const (
 // StoredCardRefreshWorker refreshes one stored card from a holder that must be
 // asked. A decline queues it with Declined; the ahead-of-renewal pass without.
 type StoredCardRefreshWorker struct {
-	WorkerDefaults[paymentmethods.StoredCardRefreshArgs]
+	WorkerDefaults[payments.StoredCardRefreshArgs]
 	DB        *db.DB
 	Clock     clockwork.Clock
-	Updaters  paymentmethods.AccountUpdaters
+	Updaters  payments.AccountUpdaters
 	Intents   *intents.Runner
 	Lifecycle *subscriptions.SubscriptionLifecycleService
 	Log       *slog.Logger
 }
 
-func (StoredCardRefreshWorker) Kind() string { return paymentmethods.KindStoredCardRefresh }
+func (StoredCardRefreshWorker) Kind() string { return payments.KindStoredCardRefresh }
 
-func (w *StoredCardRefreshWorker) Work(ctx context.Context, job *river.Job[paymentmethods.StoredCardRefreshArgs]) error {
+func (w *StoredCardRefreshWorker) Work(ctx context.Context, job *river.Job[payments.StoredCardRefreshArgs]) error {
 	if w.DB == nil || w.Updaters == nil || w.Intents == nil || w.Lifecycle == nil {
 		return errors.New("stored card refresh: not wired")
 	}
 	args := job.Args
-	final := job.Attempt >= paymentmethods.StoredCardRefreshAttempts
+	final := job.Attempt >= payments.StoredCardRefreshAttempts
 	return w.DB.RunInMerchantScope(ctx, billing.MerchantID(args.MerchantID), "stored card refresh", func(ctx context.Context) error {
 		err := w.refresh(ctx, args, final)
 		if err != nil && args.Declined && final {
@@ -86,7 +86,7 @@ func (w *StoredCardRefreshWorker) Work(ctx context.Context, job *river.Job[payme
 	})
 }
 
-func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmethods.StoredCardRefreshArgs, final bool) error {
+func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args payments.StoredCardRefreshArgs, final bool) error {
 	method, err := w.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: args.MerchantID, ID: args.PaymentMethodID})
 	if db.IsNotFound(err) {
 		return nil
@@ -94,7 +94,7 @@ func (w *StoredCardRefreshWorker) refresh(ctx context.Context, args paymentmetho
 	if err != nil {
 		return err
 	}
-	if method.Status != paymentmethods.StatusActive {
+	if method.Status != payments.CardStatusActive {
 		return nil
 	}
 	now := workerNow(w.Clock)
@@ -175,7 +175,7 @@ func (w *StoredCardRefreshWorker) request(ctx context.Context, method gen.Billin
 
 // askUnlessReissued asks for a card still as the job found it; a reissue
 // already woke the renewals waiting on it, and a closed card asked already.
-func (w *StoredCardRefreshWorker) askUnlessReissued(ctx context.Context, args paymentmethods.StoredCardRefreshArgs) error {
+func (w *StoredCardRefreshWorker) askUnlessReissued(ctx context.Context, args payments.StoredCardRefreshArgs) error {
 	now := workerNow(w.Clock)
 	return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := w.DB.NewWithPgxTx(tx)
@@ -183,7 +183,7 @@ func (w *StoredCardRefreshWorker) askUnlessReissued(ctx context.Context, args pa
 		if db.IsNotFound(err) {
 			return nil
 		}
-		if err != nil || current.Status != paymentmethods.StatusActive || args.Card != "" && paymentmethods.ReissueKey(current) != args.Card {
+		if err != nil || current.Status != payments.CardStatusActive || args.Card != "" && payments.ReissueKey(current) != args.Card {
 			return err
 		}
 		_, err = w.Lifecycle.AskForDeclinedCard(ctx, d, args.MerchantID, args.PaymentMethodID, now)
@@ -202,7 +202,7 @@ type accountUpdaterPayload struct {
 type AccountUpdaterHandler struct {
 	DB        *db.DB
 	Clock     clockwork.Clock
-	Updaters  paymentmethods.AccountUpdaters
+	Updaters  payments.AccountUpdaters
 	Lifecycle *subscriptions.SubscriptionLifecycleService
 	Policy    intents.BackoffPolicy
 	Log       *slog.Logger
@@ -236,7 +236,7 @@ func (h *AccountUpdaterHandler) method(ctx context.Context, p accountUpdaterPayl
 	if err != nil {
 		return m, false, err
 	}
-	return m, m.Status == paymentmethods.StatusActive && models.DerefStr(m.RailMethodRef) == p.RailMethodRef, nil
+	return m, m.Status == payments.CardStatusActive && models.DerefStr(m.RailMethodRef) == p.RailMethodRef, nil
 }
 
 func (h *AccountUpdaterHandler) CheckRelevance(ctx context.Context, in gen.BillingProviderIntent) (intents.Relevance, error) {
@@ -288,9 +288,9 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	switch {
 	case errors.Is(err, custodians.ErrProviderReadOnly):
 		return intents.Parked("vault writes are blocked (readonly write posture)")
-	case errors.Is(err, paymentmethods.ErrAccountUpdaterUnauthorized):
+	case errors.Is(err, payments.ErrAccountUpdaterUnauthorized):
 		return h.holdVault(ctx, m, err)
-	case errors.Is(err, paymentmethods.ErrAccountUpdateRefused):
+	case errors.Is(err, payments.ErrAccountUpdateRefused):
 		if err := h.stamp(ctx, m); err != nil {
 			return intents.Retryable("record refused account update: " + err.Error())
 		}
@@ -306,7 +306,7 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	if err != nil {
 		// The vault answers a repeat of this key with the same result; an
 		// answer that keeps failing is left for an operator.
-		if in.Attempts < paymentmethods.StoredCardRefreshAttempts {
+		if in.Attempts < payments.StoredCardRefreshAttempts {
 			return intents.Retryable("apply account update: " + err.Error())
 		}
 		return h.unapplied(ctx, m, update, err)
@@ -316,18 +316,18 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 
 // apply records the answer as a card version and stamps the card checked, in
 // one transaction.
-func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingProviderIntent, m gen.BillingPaymentMethod, update paymentmethods.AccountUpdate) (paymentmethods.CardChange, error) {
+func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingProviderIntent, m gen.BillingPaymentMethod, update payments.AccountUpdate) (payments.CardChange, error) {
 	now := workerNow(h.Clock)
-	var life paymentmethods.CardLifecycle
+	var life payments.CardLifecycle
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
 		if !update.Empty() {
-			source := paymentmethods.SourceProviderRead
+			source := payments.SourceProviderRead
 			if desc, ok := custodians.DescriptorOf(m.Custodian); ok && desc.CardChangeSource != "" {
-				source = paymentmethods.CardSource(desc.CardChangeSource)
+				source = payments.CardSource(desc.CardChangeSource)
 			}
 			var err error
-			life, _, err = h.Lifecycle.ApplyCardLifecycle(ctx, d, paymentmethods.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
+			life, _, err = h.Lifecycle.ApplyCardLifecycle(ctx, d, payments.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
 				Source: source, Card: update.Card, Advice: update.Advice, At: now})
 			if err != nil {
 				return err
@@ -362,7 +362,7 @@ func (h *AccountUpdaterHandler) holdVault(ctx context.Context, m gen.BillingPaym
 
 // unapplied gives up on an answer that cannot be applied: the card is marked
 // checked so the pass waits for its next cycle, and an operator is told.
-func (h *AccountUpdaterHandler) unapplied(ctx context.Context, m gen.BillingPaymentMethod, update paymentmethods.AccountUpdate, cause error) intents.Outcome {
+func (h *AccountUpdaterHandler) unapplied(ctx context.Context, m gen.BillingPaymentMethod, update payments.AccountUpdate, cause error) intents.Outcome {
 	evidence, _ := json.Marshal(map[string]any{"payment_method_id": m.ID, "result_code": update.ResultCode, "error": cause.Error()})
 	action := "the card vault reported a change to this card that could not be applied; review the card and its vault token"
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -423,7 +423,7 @@ type StoredCardRefreshDueWorker struct {
 	// Posture holds a merchant's checks while its provider writes are held.
 	Posture intents.ModeView
 	// Tokens provisions a renewing card's network token.
-	Tokens paymentmethods.NetworkTokens
+	Tokens payments.NetworkTokens
 	Log    *slog.Logger
 }
 
@@ -627,7 +627,7 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		if err != nil {
 			return queued, err
 		}
-		if m.Status != paymentmethods.StatusActive {
+		if m.Status != payments.CardStatusActive {
 			if err := drop(id); err != nil {
 				return queued, err
 			}
@@ -651,7 +651,7 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 		if len(renewals) > 0 && v.networkTokens && m.NetworkTokenID == nil {
 			w.provisionNetworkToken(ctx, m, now)
 		}
-		if !v.armed || !paymentmethods.AsksForUpdates(m) || len(renewals) == 0 {
+		if !v.armed || !payments.AsksForUpdates(m) || len(renewals) == 0 {
 			// Unarmed or paying nothing: the next renewal change marks it again.
 			if err := drop(id); err != nil {
 				return queued, err
@@ -666,7 +666,7 @@ func (w StoredCardRefreshDueWorker) lookAtMerchant(ctx context.Context, mid uuid
 			err = drop(id) // checked for this renewal
 		default:
 			err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				args := paymentmethods.StoredCardRefreshFor(m, false, "")
+				args := payments.StoredCardRefreshFor(m, false, "")
 				opts := args.InsertOpts()
 				opts.ScheduledAt = now.Add(jitter(id))
 				if _, err := w.DB.InsertRiverJobTx(ctx, tx, args, &opts); err != nil {
@@ -696,8 +696,8 @@ func (w StoredCardRefreshDueWorker) provisionNetworkToken(ctx context.Context, m
 	card, ok, err := w.Tokens.NetworkToken(ctx, m, "network-token:"+m.ID.String()+":"+models.DerefStr(m.RailMethodRef))
 	if err == nil && ok {
 		err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := paymentmethods.ApplyCardLifecycle(ctx, gen.New(tx), paymentmethods.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
-				Source: paymentmethods.SourceNetworkToken, Card: card, At: now})
+			_, err := payments.ApplyCardLifecycle(ctx, gen.New(tx), payments.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
+				Source: payments.SourceNetworkToken, Card: card, At: now})
 			return err
 		})
 	}

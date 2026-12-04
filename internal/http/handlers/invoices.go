@@ -16,7 +16,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -64,7 +64,7 @@ func signedInPerson(r *httprequest.Request) bool {
 		r.ErrorCode(billing.CodeAuthenticationRequired, "")
 		return false
 	}
-	own, declared := r.State.IssuerMerchant(c.Issuer)
+	own, declared := r.State.IssuerMerchant(c.Issuer, c.TenantID)
 	bound, isBound := v.(auth.Bound)
 	if !scope.Present() || c.Credential.Kind != billingauth.CredentialSession && c.Credential.Kind != billingauth.CredentialDeviceKey ||
 		isBound && bound.BoundScope() != (billingauth.Scope{}) || !declared || own != scope.Merchant() {
@@ -381,7 +381,7 @@ func payURLPayment(r *httprequest.Request, body billing.PayParams) bool {
 	if pm := body.Payment.PaymentMethodID; pm != nil {
 		offered := false
 		if c.SavedPaymentMethods {
-			methods, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ListByIDs(ctx, c.CustomerID.UUID(), []uuid.UUID{pm.UUID()})
+			methods, err := payments.NewPaymentMethodRepo(r.State.DB).ListByIDs(ctx, c.CustomerID.UUID(), []uuid.UUID{pm.UUID()})
 			if err != nil {
 				r.InternalError("failed to read the payment method", err)
 				return false

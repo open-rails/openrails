@@ -58,9 +58,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/metrics"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -148,7 +145,7 @@ type Runtime struct {
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	PaymentService           *payments.PaymentService
-	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
+	RailPaymentMethodService *payments.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their
 	// renewal.
 	PriceMigrationService *subscriptions.PriceMigrationService
@@ -167,7 +164,7 @@ type Runtime struct {
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
 	LedgerService        *ledger.Service
-	MoneyService         *money.MoneyService
+	MoneyService         *checkout.MoneyService
 	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
 	// Disputes records disputes and fraud warnings and evaluates the card
@@ -196,7 +193,7 @@ type Runtime struct {
 	// class's published key, fetched over the Basis Theory wire.
 	BasisTheoryWebhooks *basistheory.WebhookVerifiers
 
-	MoneyCharger *money.ScopedCharger
+	MoneyCharger *checkout.ScopedCharger
 	Merchants    *merchants.Service
 	// Vault is the runtime's Vault connection: the merchant configuration
 	// mount when one is named, and Transit signing.
@@ -215,7 +212,7 @@ type Runtime struct {
 	// CollectionResolver is the ONE store-armed per-merchant
 	// credential resolver (invoice collection adapters + NMI clients for rebills,
 	// cancels, refunds and admin actions).
-	CollectionResolver *money.MerchantCollectionAdapterBuilder
+	CollectionResolver *checkout.MerchantCollectionAdapterBuilder
 	// RailConfigs is the ONE rail resolution seam: every
 	// decision-time rail credential/armed-state read resolves the ctx
 	// merchant's psps row + scoped secrets through it.
@@ -263,8 +260,8 @@ type Runtime struct {
 	WebhookDispatcher            *webhooks.WebhookDispatcher
 	DeduplicationService         *webhooks.DeduplicationService
 
-	PurchaseService   *payment.PurchaseService
-	CollectionService *payment.CollectionService
+	PurchaseService   *checkout.PurchaseService
+	CollectionService *checkout.CollectionService
 	// Invoices are purchases.
 	Invoices  *invoices.Service
 	Checkouts *checkout.Service
@@ -321,17 +318,21 @@ func (r *Runtime) MerchantConfigManageable() bool {
 }
 
 // declaredMerchants are the merchants Config declares: their ids, and the
-// one each declared issuer binds.
+// one each declared issuer (and tenant) binds.
 type declaredMerchants struct {
 	ids     []billing.MerchantID
-	issuers map[string]billing.MerchantID
+	issuers map[IssuerTenant]billing.MerchantID
 }
 
+// IssuerTenant is a declared merchant's Issuer and one of its Tenants;
+// Tenant is empty for a merchant that takes every user of its issuer.
+type IssuerTenant struct{ Issuer, Tenant string }
+
 // DeclareMerchants records the merchants Config declares, before routes or
-// workers run: ids in declaration order, and for each MerchantDeclaration.
-// Issuer the merchant its credentials are bound to. Nothing else binds a
-// request to a merchant by default.
-func (r *Runtime) DeclareMerchants(ids []billing.MerchantID, issuers map[string]billing.MerchantID) {
+// workers run: ids in declaration order, and for each MerchantDeclaration's
+// Issuer and each of its Tenants the merchant its credentials are bound to.
+// Nothing else binds a request to a merchant by default.
+func (r *Runtime) DeclareMerchants(ids []billing.MerchantID, issuers map[IssuerTenant]billing.MerchantID) {
 	r.declared.Store(&declaredMerchants{ids: slices.Clone(ids), issuers: maps.Clone(issuers)})
 }
 
@@ -347,9 +348,10 @@ func (r *Runtime) DeclaredMerchants() []billing.MerchantID {
 	return nil
 }
 
-// IssuerMerchant is the merchant that declares issuer as its own: every
-// credential of that issuer bound to no scope acts at it.
-func (r *Runtime) IssuerMerchant(issuer string) (billing.MerchantID, bool) {
+// IssuerMerchant is the merchant that declares issuer as its own, naming
+// tenant or no tenants: every credential of that issuer and tenant bound to
+// no scope acts at it. New refuses a set where two could match.
+func (r *Runtime) IssuerMerchant(issuer, tenant string) (billing.MerchantID, bool) {
 	if r == nil || issuer == "" {
 		return billing.MerchantID{}, false
 	}
@@ -357,7 +359,10 @@ func (r *Runtime) IssuerMerchant(issuer string) (billing.MerchantID, bool) {
 	if d == nil {
 		return billing.MerchantID{}, false
 	}
-	id, ok := d.issuers[issuer]
+	id, ok := d.issuers[IssuerTenant{issuer, tenant}]
+	if !ok {
+		id, ok = d.issuers[IssuerTenant{Issuer: issuer}]
+	}
 	return id, ok && !id.IsZero()
 }
 
@@ -367,9 +372,9 @@ func (r *Runtime) MerchantIssuer(mid billing.MerchantID) string {
 		return ""
 	}
 	if d := r.declared.Load(); d != nil {
-		for issuer, id := range d.issuers {
+		for key, id := range d.issuers {
 			if id == mid {
-				return issuer
+				return key.Issuer
 			}
 		}
 	}

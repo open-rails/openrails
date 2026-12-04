@@ -261,7 +261,6 @@
     "TestSubscriptions": 11.1,
     "TestTakesNewPayments": 7.3,
     "TestTeamRoles": 2.5,
-    "TestTenantBinding": 4,
     "TestTimeConsistency": 16.1,
     "TestTransactionPooler": 15.7,
     "TestTrustTiers": 78.7,

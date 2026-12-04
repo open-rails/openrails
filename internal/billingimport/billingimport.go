@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -525,15 +524,15 @@ func (l *landing) paymentMethods(ctx context.Context) error {
 			if _, err := l.q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: l.merchant, ID: pm.Customer.UUID()}); err != nil {
 				return err
 			}
-			if err := paymentmethods.LockNativeVault(ctx, l.q, l.merchant, psp, pm.RailCustomerRef); err != nil {
+			if err := payments.LockNativeVault(ctx, l.q, l.merchant, psp, pm.RailCustomerRef); err != nil {
 				return err
 			}
-			err := paymentmethods.RequireNativeVaultAvailable(ctx, l.q, l.merchant, psp, pm.RailCustomerRef, pm.RailMethodRef)
+			err := payments.RequireNativeVaultAvailable(ctx, l.q, l.merchant, psp, pm.RailCustomerRef, pm.RailMethodRef)
 			switch {
-			case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing):
+			case errors.Is(err, payments.ErrPaymentMethodDeleteProcessing):
 				l.blocked(recordPaymentMethod, pm.SourceID, billing.ImportReasonDeleting, "the card is being deleted at its provider")
 				continue
-			case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):
+			case errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe):
 				l.blocked(recordPaymentMethod, pm.SourceID, billing.ImportReasonInvalid, "the card was erased, or its refs are padded")
 				continue
 			case err != nil:

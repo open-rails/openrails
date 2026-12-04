@@ -11,18 +11,14 @@ import (
 )
 
 // TestLedgerLayerDependencies pins that internal/modules/ledger sits at Layer 1
-// with zero imports of payments, paymentmethods, subscriptions, intents,
-// custodians, money collection, or external integrations.
+// with zero imports of payments, subscriptions, intents, custodians, checkout,
+// or external integrations.
 func TestLedgerLayerDependencies(t *testing.T) {
 	forbidden := []string{
 		"github.com/open-rails/openrails/internal/modules/payments",
-		"github.com/open-rails/openrails/internal/modules/paymentmethods",
 		"github.com/open-rails/openrails/internal/modules/subscriptions",
-		"github.com/open-rails/openrails/internal/modules/mandates",
-		"github.com/open-rails/openrails/internal/modules/attempts",
 		"github.com/open-rails/openrails/internal/modules/entitlements",
-		"github.com/open-rails/openrails/internal/modules/money",
-		"github.com/open-rails/openrails/internal/modules/payment",
+		"github.com/open-rails/openrails/internal/modules/checkout",
 		"github.com/open-rails/openrails/internal/modules/solana",
 		"github.com/open-rails/openrails/internal/intents",
 		"github.com/open-rails/openrails/internal/custodians",

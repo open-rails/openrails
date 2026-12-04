@@ -4,9 +4,9 @@
 // bound to its PSP (custodians.psp_id): the card names that PSP too and only
 // it charges the card. A neutral vault (basis_theory, hyperswitch, platform)
 // is bound to none: any PSP of the merchant on a rail it reaches, in its
-// money class, may charge its cards (charge.MayCharge), and a
+// money class, may charge its cards (payments.MayCharge), and a
 // charge no obligation binds routes to the one live PSP naming it
-// (charge.RoutePSP, else ErrNoRoute). Custodian answers what each kind means
+// (payments.RoutePSP, else ErrNoRoute). Custodian answers what each kind means
 // to the money paths. CCBill and Solana produce no payment_methods row: no
 // row means no stored instrument. charge_via (pan_proxy, network_token) is
 // how the credential is presented; payments.token_type records what went out.

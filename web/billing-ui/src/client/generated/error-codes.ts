@@ -48,7 +48,6 @@ export type OpenRailsErrorCode =
   | "customer_not_found"
   | "customer_payment_unsupported"
   | "customer_session_required"
-  | "customer_tenant_mismatch"
   | "dashboard_invalid"
   | "database_busy"
   | "default_payment_method_invalid"
@@ -254,7 +253,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   customer_not_found: { status: 404, type: "invalid_request_error", meaning: "The customer does not exist." },
   customer_payment_unsupported: { status: 400, type: "invalid_request_error", meaning: "Customer-present payment is unsupported for this rail or method." },
   customer_session_required: { status: 403, type: "authorization_error", meaning: "The operation needs the customer's interactive session." },
-  customer_tenant_mismatch: { status: 403, type: "authorization_error", meaning: "The signed-in account does not belong to this merchant's tenant." },
   dashboard_invalid: { status: 400, type: "invalid_request_error", meaning: "The dashboard is invalid; metadata.errors lists why." },
   database_busy: { status: 503, type: "api_error", meaning: "No database connection is available; retry shortly." },
   default_payment_method_invalid: { status: 400, type: "invalid_request_error", meaning: "The card cannot be the customer's default." },
@@ -263,7 +261,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   entitlement_required: { status: 403, type: "invalid_request_error", meaning: "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks." },
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },
   event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off." },
-  expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again." },
+  expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again." },
   host_event_not_found: { status: 404, type: "invalid_request_error", meaning: "The host event does not exist." },
   host_principal_invalid: { status: 401, type: "authentication_error", meaning: "The in-process host principal is bound to no merchant, or names an invalid invoker." },
   idempotency_key_in_use: { status: 409, type: "invalid_request_error", meaning: "The request first sent with this Idempotency-Key is still running; retry once it finishes." },

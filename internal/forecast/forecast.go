@@ -34,10 +34,10 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/messages"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
@@ -47,7 +47,7 @@ type Forecaster struct {
 	DB *db.DB
 	// Dunning is the billing pass's due scan, as the fleet runs it.
 	Dunning   *riverjobs.DunningWorker
-	Money     *money.MoneyService
+	Money     *checkout.MoneyService
 	Lifecycle *subscriptions.SubscriptionLifecycleService
 	// Runner is the intent runner whose gates a queued operation meets.
 	Runner   *intents.Runner
@@ -264,12 +264,12 @@ func (r *run) engineCollection(ctx context.Context, d *db.DB, observed *models.S
 	}
 	quote, err := r.f.Money.QuoteDueSubscriptionCollection(ctx, d, sub, r.at)
 	switch {
-	case errors.Is(err, money.ErrEngineCollectionNotDue):
+	case errors.Is(err, checkout.ErrEngineCollectionNotDue):
 		return nil
 	case errors.Is(err, subscriptions.ErrRenewalHeldByUpgrade):
 		r.held(billing.ForecastCharge, kind, sub, "an upgrade of this customer's tier group owns the membership")
 		return nil
-	case errors.Is(err, money.ErrEngineMethodUnusable):
+	case errors.Is(err, checkout.ErrEngineMethodUnusable):
 		r.change(sub, r.dueAt(sub), "awaiting_method", "its card cannot be charged: the renewal becomes an invoice the customer pays with a usable card", r.passBlockers(billing.ForecastCharge))
 		return nil
 	case err != nil:
@@ -289,7 +289,7 @@ func (r *run) manualRebill(ctx context.Context, d *db.DB, observed *models.Subsc
 	switch {
 	case errors.Is(err, intents.ErrRebillNotRetryable):
 		return nil
-	case errors.Is(err, charge.ErrAgreementRequired):
+	case errors.Is(err, payments.ErrAgreementRequired):
 		r.change(sub, r.dueAt(sub), "awaiting_method", "its card's agreement does not cover recovery charges: it waits for a card the customer agrees to", r.passBlockers(billing.ForecastCharge))
 		return nil
 	case err != nil:

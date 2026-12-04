@@ -748,8 +748,6 @@ type BillingMerchant struct {
 	TierRulesDigest *string
 	// Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.
 	TierRulesGeneration int64
-	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.
-	TenantID *uuid.UUID
 	// Provider writes: limited holds what the system initiates; readonly sends nothing.
 	Writes string
 	// While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.

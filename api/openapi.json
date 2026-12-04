@@ -14735,7 +14735,7 @@
           "merchant_config"
         ],
         "operationId": "ActOnIncident",
-        "description": "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held (those params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, releasing nothing, when they do not) and discard_held on the operations a hold holds, and need merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs through provider_intents, admitted as the person's destructive action; each item records who approved it and clears once its work completes. Only a person signed in, or the in-process host, approves.",
+        "description": "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held and discard_held on the operations a hold holds (those params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, acting on none, when they do not), and need merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs through provider_intents, admitted as the person's destructive action; each item records who approved it and clears once its work completes. A refund or cancel whose every operation failed may be approved again, sending operations of its own; while any may still run, approving it again answers them. Only a person signed in, or the in-process host, approves.",
         "parameters": [
           {
             "name": "id",
@@ -20234,7 +20234,6 @@
               "customer_not_found",
               "customer_payment_unsupported",
               "customer_session_required",
-              "customer_tenant_mismatch",
               "dashboard_invalid",
               "database_busy",
               "default_payment_method_invalid",
@@ -31051,7 +31050,6 @@
       "credential_expired",
       "credential_revoked",
       "customer_issuer_mismatch",
-      "customer_tenant_mismatch",
       "database_busy",
       "internal_error",
       "invalid_param",
@@ -31346,11 +31344,6 @@
       "type": "authorization_error",
       "meaning": "The operation needs the customer's interactive session."
     },
-    "customer_tenant_mismatch": {
-      "status": 403,
-      "type": "authorization_error",
-      "meaning": "The signed-in account does not belong to this merchant's tenant."
-    },
     "dashboard_invalid": {
       "status": 400,
       "type": "invalid_request_error",
@@ -31394,7 +31387,7 @@
     "expected_count_mismatch": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again."
+      "meaning": "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again."
     },
     "host_event_not_found": {
       "status": 404,

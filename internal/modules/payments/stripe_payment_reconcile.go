@@ -16,8 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -32,21 +30,21 @@ func MirrorAttachedStripePaymentMethod(
 	clock clockwork.Clock,
 	reader *HTTPStripePaymentStateReader,
 	paymentMethodID string,
-	source paymentmethods.CardSource,
-) (*models.PaymentMethod, paymentmethods.CardLifecycle, error) {
+	source CardSource,
+) (*models.PaymentMethod, CardLifecycle, error) {
 	if reader == nil {
-		return nil, paymentmethods.CardLifecycle{}, errors.New("stripe payment state reader is not configured")
+		return nil, CardLifecycle{}, errors.New("stripe payment state reader is not configured")
 	}
 	truth, err := reader.PaymentMethod(ctx, paymentMethodID)
 	if err != nil {
-		return nil, paymentmethods.CardLifecycle{}, err
+		return nil, CardLifecycle{}, err
 	}
 	if truth == nil || strings.TrimSpace(truth.CustomerID) == "" || truth.Card == nil {
-		return nil, paymentmethods.CardLifecycle{}, nil
+		return nil, CardLifecycle{}, nil
 	}
 	pm, created, err := UpsertStripeCardForCustomer(ctx, database, clock, truth.CustomerID, truth)
 	if err != nil || pm == nil || created {
-		return pm, paymentmethods.CardLifecycle{}, err
+		return pm, CardLifecycle{}, err
 	}
 	life, err := ObserveStripeCard(ctx, database, clock, pm.ID, truth, source)
 	if err != nil {
@@ -59,21 +57,21 @@ func MirrorAttachedStripePaymentMethod(
 // ObserveStripeCard applies the card Stripe holds for a mirrored method.
 // Stripe reissues under the same pm_ and reports a brand change the same way,
 // so brand and fingerprint are compared on every observation.
-func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clock, methodID uuid.UUID, truth *StripePaymentMethodState, source paymentmethods.CardSource) (paymentmethods.CardLifecycle, error) {
+func ObserveStripeCard(ctx context.Context, database *db.DB, clock clockwork.Clock, methodID uuid.UUID, truth *StripePaymentMethodState, source CardSource) (CardLifecycle, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return paymentmethods.CardLifecycle{}, err
+		return CardLifecycle{}, err
 	}
 	if truth == nil || truth.Card == nil {
-		return paymentmethods.CardLifecycle{}, errors.New("stripe card observation carries no card")
+		return CardLifecycle{}, errors.New("stripe card observation carries no card")
 	}
 	now := time.Now().UTC() //openrails:clock default, replaced by the supplied clock
 	if clock != nil {
 		now = clock.Now()
 	}
-	return paymentmethods.ApplyCardLifecycle(ctx, database.Gen(ctx), paymentmethods.CardEvent{
+	return ApplyCardLifecycle(ctx, database.Gen(ctx), CardEvent{
 		MerchantID: mid.UUID(), PaymentMethodID: methodID, Source: source, At: now,
-		Card: paymentmethods.Card{Card: *truth.Card, Fingerprint: truth.Fingerprint},
+		Card: Card{Card: *truth.Card, Fingerprint: truth.Fingerprint},
 	})
 }
 
@@ -165,9 +163,9 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 	if paymentMethodID == "" {
 		return nil, nil
 	}
-	repo := paymentmethods.NewPaymentMethodRepo(database)
+	repo := NewPaymentMethodRepo(database)
 	method, err := repo.GetByRailMethodRefForPSP(ctx, string(models.RailStripe), pspID, paymentMethodID)
-	if errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) {
+	if errors.Is(err, ErrPaymentMethodNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -183,7 +181,7 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 	if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, queryMerchant.UUID(), method.ID); err != nil {
 		return nil, err
 	}
-	if _, err := mandates.EndForPaymentMethod(ctx, q, queryMerchant.UUID(), method.ID, mandates.EndPaymentMethodRemoved, now); err != nil {
+	if _, err := EndMandatesForPaymentMethod(ctx, q, queryMerchant.UUID(), method.ID, MandateEndPaymentMethodRemoved, now); err != nil {
 		return nil, fmt.Errorf("end detached stripe payment method mandates: %w", err)
 	}
 	ids, err := q.ListStripeSubscriptionIDsOnPaymentMethod(ctx, gen.ListStripeSubscriptionIDsOnPaymentMethodParams{MerchantID: queryMerchant.UUID(), PspID: pspID, PaymentMethodID: method.ID})
@@ -200,7 +198,7 @@ func RemoveDetachedStripePaymentMethod(ctx context.Context, database *db.DB, pay
 	}); err != nil {
 		return nil, fmt.Errorf("clear detached stripe payment method links: %w", err)
 	}
-	method.Status = paymentmethods.StatusRemoved
+	method.Status = CardStatusRemoved
 	return method, nil
 }
 

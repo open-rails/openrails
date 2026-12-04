@@ -12,8 +12,8 @@ import (
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/checkout"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -107,9 +107,9 @@ func customerPaymentError(r *httprequest.Request, err error) {
 		return
 	}
 	switch {
-	case errors.Is(err, money.ErrUsageRecoveryHeld):
+	case errors.Is(err, checkout.ErrUsageRecoveryHeld):
 		r.ErrorCode(billing.CodeServiceUnavailable, "this invoice needs its provider payment history to be verified")
-	case errors.Is(err, money.ErrCustomerSessionRequired):
+	case errors.Is(err, checkout.ErrCustomerSessionRequired):
 		r.APIError(api.NewAPIError(http.StatusForbidden, billing.ErrorTypeAuthorization, billing.CodeCustomerActionRequired, "verified customer action required"))
 	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, subscriptions.ErrSubscriptionNotFound):
 		r.APIError(api.NewAPIError(http.StatusNotFound, billing.ErrorTypeInvalidRequest, billing.CodeResourceNotFound, "billing resource not found"))
@@ -117,13 +117,13 @@ func customerPaymentError(r *httprequest.Request, err error) {
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentIdempotencyConflict, "key belongs to another payment request"))
 	case errors.Is(err, intents.ErrRebillInProgress):
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentInProgress, "a payment is already unresolved; read this resource before retrying"))
-	case errors.Is(err, money.ErrCustomerPaymentUnsupported), errors.Is(err, intents.ErrRebillUnsupported):
+	case errors.Is(err, checkout.ErrCustomerPaymentUnsupported), errors.Is(err, intents.ErrRebillUnsupported):
 		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeCustomerPaymentUnsupported, "customer-present payment is unsupported for this rail or method"))
 	case errors.Is(err, intents.ErrRetryNeedsNewMethod):
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentNotRetryable, "this card is not charged again for this renewal; set another payment method on the subscription"))
 	case errors.Is(err, intents.ErrRebillNotRetryable):
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentNotRetryable, "resource is not payable now"))
-	case errors.Is(err, money.ErrDefaultPaymentMethodInvalid), errors.Is(err, money.ErrDefaultPaymentMethodRequired), errors.Is(err, charge.ErrAgreementRequired):
+	case errors.Is(err, checkout.ErrDefaultPaymentMethodInvalid), errors.Is(err, checkout.ErrDefaultPaymentMethodRequired), errors.Is(err, payments.ErrAgreementRequired):
 		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeInvalidPaymentMethod, "payment method is not eligible"))
 	default:
 		r.InternalError("customer payment failed", err)

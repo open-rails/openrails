@@ -18,9 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/attempts"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -208,12 +206,12 @@ func (s *SubscriptionLifecycleService) preferPSP(ctx context.Context, q *gen.Que
 		if psp == sub.PspID {
 			return nil
 		}
-		err := charge.MayCharge(ctx, q, method, psp)
+		err := payments.MayCharge(ctx, q, method, psp)
 		if err == nil {
 			sub.PspID = psp
 			return nil
 		}
-		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+		if !errors.Is(err, payments.ErrPSPCannotCharge) {
 			return err
 		}
 	}
@@ -230,11 +228,11 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 		return gen.BillingPaymentMethod{}, err
 	}
 	if observed.PspID == nil {
-		handle := paymentmethods.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
-		if err := paymentmethods.LockCustodianHandles(ctx, q, merchantID, handle); err != nil {
+		handle := payments.CustodianHandle{Custodian: observed.CustodianID, Method: models.DerefStr(observed.RailMethodRef)}
+		if err := payments.LockCustodianHandles(ctx, q, merchantID, handle); err != nil {
 			return gen.BillingPaymentMethod{}, err
 		}
-		if err := paymentmethods.RequireCustodianHandleAvailable(ctx, q, merchantID, handle); err != nil {
+		if err := payments.RequireCustodianHandleAvailable(ctx, q, merchantID, handle); err != nil {
 			return gen.BillingPaymentMethod{}, err
 		}
 	}
@@ -249,13 +247,13 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 	if method.Rail != string(sub.Rail) {
 		return method, fmt.Errorf("%w: subscription %s", ErrCardNotForSubscription, billing.SubscriptionID(sub.ID))
 	}
-	if err := charge.MayCharge(ctx, q, method, sub.PspID); err != nil {
+	if err := payments.MayCharge(ctx, q, method, sub.PspID); err != nil {
 		return method, err
 	}
-	if !paymentmethods.Chargeable(method) || method.ChargeVia != "pan_proxy" {
+	if !payments.Chargeable(method) || method.ChargeVia != "pan_proxy" {
 		return method, ErrCardUnusable
 	}
-	if err := charge.FreezeInstrument(observed, sub.PspID).Matches(method); err != nil {
+	if err := payments.FreezeInstrument(observed, sub.PspID).Matches(method); err != nil {
 		return method, err
 	}
 	configuration := merchants.Of(d)
@@ -274,7 +272,7 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 		if s.Config == nil || s.Config.HyperSwitch == (billing.HyperSwitchConfig{}) {
 			return method, errors.New("HyperSwitch deployment is unavailable")
 		}
-		frozen, err := charge.FreezeCustodianBinding(ctx, configuration.Custodians(), q, configuration, method, sub.PspID, s.Config.HyperSwitch.APIBaseURL)
+		frozen, err := payments.FreezeCustodianBinding(ctx, configuration.Custodians(), q, configuration, method, sub.PspID, s.Config.HyperSwitch.APIBaseURL)
 		if err != nil {
 			return method, err
 		}
@@ -287,7 +285,7 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 			return method, apperr.Conflictf("payment custodian is archived")
 		}
 	}
-	if err := charge.ValidateEngineInstrumentWith(configuration.Custodians(), method.Rail, charge.FreezeInstrument(method, sub.PspID), binding); err != nil {
+	if err := payments.ValidateEngineInstrumentWith(configuration.Custodians(), method.Rail, payments.FreezeInstrument(method, sub.PspID), binding); err != nil {
 		return method, ErrRecurringAgreementRequired
 	}
 	return method, nil
@@ -306,7 +304,7 @@ type verification struct {
 // method cites: the card's own recurring lineage on sub's account, else
 // verified. Without either, an NMI card held by the PSP or platform needs a verification.
 func recurringLineage(ctx context.Context, q *gen.Queries, sub *models.Subscription, method gen.BillingPaymentMethod, verified *charge.Mandate) (*charge.Mandate, *verification, error) {
-	lineage, err := mandates.Citable(ctx, q, sub.MerchantID, sub.CustomerID, method.ID, sub.PspID, method.Rail, charge.AgreementRecurring)
+	lineage, err := payments.CitableMandate(ctx, q, sub.MerchantID, sub.CustomerID, method.ID, sub.PspID, method.Rail, charge.AgreementRecurring)
 	if err != nil || lineage != nil {
 		return lineage, nil, err
 	}
@@ -331,12 +329,12 @@ func (s *SubscriptionLifecycleService) verifyRecurring(ctx context.Context, veri
 		return nil, err
 	}
 	tokenType := charge.TokenTypePSPToken
-	if charge.Proxied(v.method.Custodian) {
+	if payments.Proxied(v.method.Custodian) {
 		tokenType = charge.TokenTypePANViaProxy
 	}
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return attempts.Record(ctx, s.DB.NewWithPgxTx(tx).Gen(ctx), attempts.Attempt{MerchantID: v.method.MerchantID, CustomerID: v.method.CustomerID, PSPID: v.psp, Rail: v.method.Rail,
-			Kind: attempts.Verify, Approved: true, TransactionID: ref, PaymentMethodID: &v.method.ID, Step: "verify", At: s.now(), TokenType: tokenType})
+		return payments.RecordAttempt(ctx, s.DB.NewWithPgxTx(tx).Gen(ctx), payments.Attempt{MerchantID: v.method.MerchantID, CustomerID: v.method.CustomerID, PSPID: v.psp, Rail: v.method.Rail,
+			Kind: payments.AttemptKindVerify, Approved: true, TransactionID: ref, PaymentMethodID: &v.method.ID, Step: "verify", At: s.now(), TokenType: tokenType})
 	})
 	if err != nil {
 		return nil, err
@@ -357,7 +355,7 @@ func (s *SubscriptionLifecycleService) moveRecurring(ctx context.Context, d *db.
 		}
 		paidEnrollment = !history
 	}
-	if _, err := mandates.Replace(ctx, d.Gen(ctx), mandates.Agreement{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: methodID, PSPID: sub.PspID, Rail: string(sub.Rail),
+	if _, err := payments.ReplaceMandate(ctx, d.Gen(ctx), payments.MandateAgreement{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: methodID, PSPID: sub.PspID, Rail: string(sub.Rail),
 		Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage, AcceptedAt: now}, now); err != nil {
 		return err
 	}

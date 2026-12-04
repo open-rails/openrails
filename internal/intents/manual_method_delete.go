@@ -10,8 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
@@ -58,7 +57,7 @@ func revivable(in gen.BillingProviderIntent) bool {
 // removalOf reports whether in is the admitted removal of card: its key names
 // the card, and the admission ended the card (removalEnds).
 func removalOf(in gen.BillingProviderIntent, card gen.BillingPaymentMethod) bool {
-	return methodDeleteKeyMatches(in.IdempotencyKey, card.ID) && card.Status != paymentmethods.StatusActive && card.Status != paymentmethods.StatusRequiresAction
+	return methodDeleteKeyMatches(in.IdempotencyKey, card.ID) && card.Status != payments.CardStatusActive && card.Status != payments.CardStatusRequiresAction
 }
 
 // removalEnds ends a card in its removal's admitting transaction: a live one
@@ -74,7 +73,7 @@ func removalEnds(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.
 
 // removalErased ends the card's mandates once its vault confirmed the erasure.
 func removalErased(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
-	_, err := mandates.EndForPaymentMethod(ctx, q, merchantID, methodID, mandates.EndPaymentMethodRemoved, now)
+	_, err := payments.EndMandatesForPaymentMethod(ctx, q, merchantID, methodID, payments.MandateEndPaymentMethodRemoved, now)
 	return err
 }
 
@@ -128,7 +127,7 @@ func (t *PaymentMethodDeleteThrough) existingDelete(ctx context.Context, pm *mod
 		return row, false, err
 	}
 	if !deleteRecordMatches(row, pm) {
-		return row, false, paymentmethods.ErrPaymentMethodDeleteUnsafe
+		return row, false, payments.ErrPaymentMethodDeleteUnsafe
 	}
 	return row, true, nil
 }

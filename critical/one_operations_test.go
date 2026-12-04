@@ -20,7 +20,7 @@ import (
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -453,6 +453,6 @@ func TestOneOperationsTable(t *testing.T) {
 		status, response := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 		require.Equal(t, http.StatusOK, status, "a refusal is acknowledged, as redelivery cannot change it: %s", response)
 		require.Contains(t, response, `"status":"refused"`, "never mistaken for acceptance")
-		require.Contains(t, response, `"code":"`+payment.StripeCheckoutUnhonored+`"`)
+		require.Contains(t, response, `"code":"`+checkout.StripeCheckoutUnhonored+`"`)
 	})
 }

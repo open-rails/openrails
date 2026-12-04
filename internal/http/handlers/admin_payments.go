@@ -13,7 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
 
@@ -200,7 +200,7 @@ func RecordExternalPayment(r *httprequest.Request) {
 	case errors.Is(err, billing.ErrIdempotencyKeyReused):
 		r.ErrorCode(billing.CodeIdempotencyKeyReused, "transaction_id was already recorded with other terms")
 		return
-	case errors.Is(err, money.ErrPaymentExceedsDue):
+	case errors.Is(err, checkout.ErrPaymentExceedsDue):
 		r.ErrorCode(billing.CodePaymentExceedsDue, err.Error())
 		return
 	default:
