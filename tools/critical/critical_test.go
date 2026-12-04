@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,9 +12,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
-const shards = 8 // ci.yaml's CRITICAL_SHARDS
+const shards = 12 // ci.yaml's CRITICAL_SHARDS
 
 func repo(t *testing.T) *suite {
 	t.Helper()
@@ -36,12 +38,19 @@ func TestShardsCoverThePackageOnce(t *testing.T) {
 			if err := s.plan(&sel); err != nil {
 				t.Fatal(err)
 			}
-			if want := map[bool]string{true: "-skip", false: "-run"}[k == count]; sel.testArgs[0] != want {
-				t.Fatalf("shard %d/%d selects with %s; want %s", k, count, sel.testArgs[0], want)
+			// The last shard skips the others' tests; the only one runs all.
+			runs := func(string) bool { return true }
+			args := sel.testArgs(nil)
+			want := map[bool]string{true: "-skip", false: "-run"}[k == count]
+			switch {
+			case len(args) == 2 && args[0] == want:
+				re := regexp.MustCompile(args[1])
+				runs = func(test string) bool { return re.MatchString(test) != (k == count) }
+			case len(args) != 0 || count != 1:
+				t.Fatalf("shard %d/%d selects with %v; want %s", k, count, args, want)
 			}
-			re := regexp.MustCompile(sel.testArgs[1])
 			for test := range s.tests {
-				if re.MatchString(test) != (k == count) {
+				if runs(test) {
 					covered[test]++
 				}
 			}
@@ -316,5 +325,116 @@ func TestADuplicatedKeyIsRefused(t *testing.T) {
 	}
 	if err := uniqueKeys(json.NewDecoder(strings.NewReader(`{"a": {"a": [1, {"b": 2}]}}`))); err != nil {
 		t.Error(err)
+	}
+}
+
+// A test past its limit is stopped with every goroutine's stack and fails;
+// the tests after it still run, and none runs twice.
+func TestTheWatchdogStopsAStuckTestAndRunsTheRest(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod": "module " + pkg + "\n\ngo 1.24\n",
+		"stuck_test.go": `package critical
+
+import (
+	"testing"
+	"time"
+)
+
+func TestBefore(t *testing.T) {}
+
+func TestStuck(t *testing.T) { time.Sleep(time.Hour) }
+
+func TestAfter(t *testing.T) {}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var report, log strings.Builder
+	w := &watch{dir: dir, report: &report, out: io.Discard, log: &log, limit: func(test string) time.Duration {
+		return map[bool]time.Duration{true: 2 * time.Second, false: time.Minute}[test == "TestStuck"]
+	}}
+	stopped, err := w.run(func(timeout time.Duration, done map[string]bool) []string {
+		return append(append([]string{"test", "-json", "-count=1", "-timeout", timeout.String()}, selection{skip: map[string]bool{}}.testArgs(done)...), ".")
+	}, time.Now().Add(5*time.Minute))
+	if !slices.Equal(stopped, []string{"TestStuck"}) || err == nil {
+		t.Fatalf("stopped %v, err %v; want TestStuck stopped and an error", stopped, err)
+	}
+	results := map[string][]string{}
+	dump := false
+	for _, line := range strings.Split(strings.TrimSpace(report.String()), "\n") {
+		var e struct{ Action, Package, Test, Output string }
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("%q: %v", line, err)
+		}
+		if e.Action == "pass" || e.Action == "fail" {
+			results[e.Test] = append(results[e.Test], e.Action)
+		}
+		dump = dump || strings.Contains(e.Output, "critical.TestStuck(")
+	}
+	for test, want := range map[string][]string{"TestBefore": {"pass"}, "TestStuck": {"fail"}, "TestAfter": {"pass"}} {
+		if !slices.Equal(results[test], want) {
+			t.Errorf("%s: %v; want %v", test, results[test], want)
+		}
+	}
+	if !dump {
+		t.Error("no goroutine dump names TestStuck")
+	}
+	if !strings.Contains(log.String(), "::error title=TestStuck stopped::") {
+		t.Errorf("the log does not name the stopped test:\n%s", log.String())
+	}
+	for seconds, want := range map[float64]time.Duration{12: 2 * time.Minute, 100: 5 * time.Minute, -1: 10 * time.Minute} {
+		measured := map[string]float64{}
+		if seconds >= 0 {
+			measured["TestX"] = seconds
+		}
+		if got := limit(measured, "TestX"); got != want {
+			t.Errorf("limit after %vs: %s; want %s", seconds, got, want)
+		}
+	}
+}
+
+// durations keeps each test's longest pass across reports, keeps the
+// measurement of a test that only failed, and drops tests the source lost.
+func TestDurationsKeepTheLongestPass(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.MkdirAll("critical", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := "//go:build integration\n\npackage critical_test\n\nimport \"testing\"\n\nfunc TestAlpha(t *testing.T) {}\n\nfunc TestBeta(t *testing.T) {}\n"
+	if err := os.WriteFile("critical/a_test.go", []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("critical/durations.json", []byte(`{"seconds": {"TestAlpha": 5, "TestBeta": 7, "TestGone": 9}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var reports []string
+	for i, events := range [][]event{
+		{{Action: "pass", Package: pkg, Test: "TestAlpha", Elapsed: 10}, {Action: "fail", Package: pkg, Test: "TestBeta", Elapsed: 99}},
+		{{Action: "pass", Package: pkg, Test: "TestAlpha", Elapsed: 12.04}, {Action: "pass", Package: pkg, Test: "TestAlpha/case", Elapsed: 50}},
+	} {
+		var b strings.Builder
+		for _, e := range events {
+			line, _ := json.Marshal(e)
+			b.Write(append(line, '\n'))
+		}
+		path := filepath.Join(dir, fmt.Sprintf("run%d.jsonl", i))
+		if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		reports = append(reports, path)
+	}
+	if err := durations(reports); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readDurations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]float64{"TestAlpha": 12, "TestBeta": 7}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("durations: %v; want %v", got, want)
 	}
 }

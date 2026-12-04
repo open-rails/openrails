@@ -232,7 +232,7 @@ jobs:
           CHANGES: ${{ toJSON(steps.changes.outputs) }}
           CRITICAL: ${{ inputs.critical }}
           # The whole suite runs on this many runners.
-          CRITICAL_SHARDS: 8
+          CRITICAL_SHARDS: 12
         run: |
           set -euo pipefail
           on() { [[ "$(jq -r --arg f "$1" '.[$f] // "false"' <<<"$CHANGES")" == true ]]; }
@@ -557,7 +557,8 @@ jobs:
       - run: task check:browser
 
   # The whole suite on CRITICAL_SHARDS runners (the Scope job), or a
-  # focused selection on one.
+  # focused selection on one. The runner stops a top-level test past its
+  # limit (three times its measured seconds, at least 2m) and runs the rest.
   critical:
     name: Critical journeys ${{ matrix.shard }}
     needs: scope
@@ -660,11 +661,16 @@ jobs:
       # it: server-side prepared statements off, four server connections for
       # the critical database (OPENRAILS_CRITICAL_PGBOUNCER_DSN), so its
       # scenarios reach every one. 6440: the Debian package starts its own
-      # instance on 6432. Before the browser install: both use apt.
+      # instance on 6432. Before the browser install: both use apt, whose
+      # mirror can stall, so each gets a time limit and one more try.
       - name: Start PgBouncer
+        timeout-minutes: 7
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends pgbouncer
+          get_pgbouncer() {
+            sudo timeout 90 apt-get update -qq &&
+              sudo DEBIAN_FRONTEND=noninteractive timeout 90 apt-get install -y -qq --no-install-recommends pgbouncer
+          }
+          get_pgbouncer || { echo "::warning::apt stalled installing PgBouncer; trying again"; get_pgbouncer; }
           dir="$RUNNER_TEMP/pgbouncer"
           mkdir -p "$dir"
           printf '"postgres" "postgres"\n' > "$dir/userlist.txt"
@@ -687,7 +693,10 @@ jobs:
           /usr/sbin/pgbouncer -d "$dir/pgbouncer.ini"
           timeout 60 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/6440) 2>/dev/null; do sleep 1; done'
       - name: Install the browser used by public client cases
-        run: pnpm --dir web/billing-ui exec playwright install --with-deps chromium
+        timeout-minutes: 12
+        run: |
+          get_browser() { timeout 300 pnpm --dir web/billing-ui exec playwright install --with-deps chromium; }
+          get_browser || { echo "::warning::the browser install stalled; trying again"; get_browser; }
       - name: Build the real standalone fixture once
         working-directory: critical/server-fixture
         env:

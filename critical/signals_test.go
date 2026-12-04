@@ -272,7 +272,7 @@ func TestSignalRules(t *testing.T) {
 					for _, kv := range p.Attributes.ToSlice() {
 						require.True(t, allowed[kv.Key], "%s labels %s", m.Name, kv.Key)
 						for _, id := range private {
-							require.NotContains(t, kv.Value.Emit(), id, "%s names a merchant, PSP or customer", m.Name)
+							require.NotContains(t, kv.Value.String(), id, "%s names a merchant, PSP or customer", m.Name)
 						}
 					}
 					switch m.Name {
