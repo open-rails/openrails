@@ -37,7 +37,8 @@ LEFT JOIN billing.money_accounts a ON a.merchant_id = c.merchant_id AND a.custom
 -- name: ListOverdueUsageMerchants :many
 -- CROSS-MERCHANT: the merchants owed an open usage invoice past its due date.
 SELECT m.id FROM billing.merchants m
-WHERE EXISTS (SELECT 1 FROM billing.invoices o
+WHERE m.deleted_at IS NULL
+  AND EXISTS (SELECT 1 FROM billing.invoices o
               WHERE o.merchant_id = m.id AND o.status = 'open' AND o.payment_status <> 'processing' AND o.due_at < sqlc.arg(now)::timestamptz AND o.origin = 'usage')
 ORDER BY m.id;
 

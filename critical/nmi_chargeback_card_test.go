@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
@@ -68,6 +69,24 @@ func TestNMIChargebackCard(t *testing.T) {
 				require.Equal(t, *dispute.ReversalPaymentID, payment.Refunds[0].ID)
 			})
 		}
+	})
+
+	t.Run("OR-J46-S302/an-unreadable-nmi-chargeback-batch-is-recorded-for-a-person-not-dropped", func(t *testing.T) {
+		a, _ := newNMIWorld(t)
+		// Its chargebacks are no list: nothing is booked, the delivery is
+		// answered once, and the batch waits on a person.
+		event := map[string]any{"event_id": "unreadable-batch", "event_type": "chargeback.batch.complete", "event_body": map[string]any{
+			"merchant": map[string]string{"id": "critical-gateway"}, "count": 1, "chargebacks": "not a list"}}
+		for _, nonce := range []string{"unreadable-first", "unreadable-again"} {
+			status, body := nmiSignedDelivery(t, a, event, nonce)
+			require.Equal(t, http.StatusOK, status, body)
+		}
+		cases, err := invoke[*billing.ListPage[billing.Dispute]](t.Context(), a.alpha, "ListDisputes", billing.DisputeListParams{})
+		require.NoError(t, err)
+		require.Empty(t, cases.Items)
+		unbooked := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
+		require.Len(t, unbooked, 1)
+		require.Equal(t, "nmi:chargeback_batch:unreadable-batch", unbooked[0].ItemKey)
 	})
 }
 

@@ -510,7 +510,7 @@ var jsonRules = map[string]jsonRule{
 	"provider_intents.stripe_refund.payload":         refundPayloadJSON,
 	"provider_intents.nmi_refund.result_evidence":    refundEvidenceJSON,
 	"provider_intents.stripe_refund.result_evidence": refundEvidenceJSON,
-	"provider_intents.result_evidence":               nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue, "operator_resolution": operatorResolutionJSON})),
+	"provider_intents.result_evidence":               nullable(object(map[string]jsonRule{"code": textValue, "transaction_id": textValue, "response_code": integerValue, "retokenize": booleanValue, "verified_absent": booleanValue, "object_id": textValue, "already_inactive": booleanValue, "archived": booleanValue, "verified_inactive": booleanValue, "plan_pda": textValue, "already_sunset": booleanValue, "sunset": booleanValue, "signature": textValue, "verified_sunset": booleanValue, "operator_resolution": operatorResolutionJSON, "push_sent_at": textValue})),
 	// A Solana plan change's frozen agreement, and how its chain outcome ended.
 	"provider_intents.solana_tier_change.payload": object(map[string]jsonRule{
 		"reference": textValue, "last_valid_block_height": unsignedValue, "old_subscription_id": uuidValue, "customer_id": uuidValue, "old_period_ends_at": nullable(textValue),

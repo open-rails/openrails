@@ -101,15 +101,21 @@ func decodePayload(intent gen.BillingProviderIntent) (Payload, error) {
 	return p, nil
 }
 
+// recordedSignature is the intent's signed pull still to resolve: none once
+// the chain proved it never moved money (reverted_transaction_id).
 func recordedSignature(intent gen.BillingProviderIntent) (string, error) {
 	if len(intent.ResultEvidence) == 0 {
 		return "", nil
 	}
 	var evidence struct {
-		TransactionID string `json:"transaction_id"`
+		TransactionID         string `json:"transaction_id"`
+		RevertedTransactionID string `json:"reverted_transaction_id"`
 	}
 	if err := json.Unmarshal(intent.ResultEvidence, &evidence); err != nil {
 		return "", fmt.Errorf("decode solana pull evidence: %w", err)
+	}
+	if evidence.TransactionID == evidence.RevertedTransactionID {
+		return "", nil
 	}
 	return evidence.TransactionID, nil
 }
@@ -195,6 +201,15 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 			}
 			return h.repairFromSignature(ctx, p.Agreement, intent, sig)
 		case sigVerdictNotLanded:
+			// The revert final since the pull was sent is judged now: only an
+			// operational one is pulled again.
+			out, judged := h.judgeRecordedRevert(ctx, intent, p, sig, result)
+			if judged != nil {
+				return *judged
+			}
+			if out.kind != crankRetry {
+				return h.revertedOutcome(ctx, intent.ID, sig, out)
+			}
 			// Release only this exact signature after a positive chain revert.
 			// A later signer outage must not block a cancel of an unpaid period.
 			if err := h.recordRevertedSignature(ctx, intent.ID, sig); err != nil {
@@ -341,8 +356,9 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 	}
 }
 
-// Verify repairs successful pulls and retries reverted transactions. A missing
-// transaction stays unresolved until its expiry is proven (expiredUnseen).
+// Verify repairs successful pulls and judges reverted ones: only an
+// operational revert is pulled again. A missing transaction stays unresolved
+// until its expiry is proven (expiredUnseen).
 func (h *Handler) Verify(ctx context.Context, intent gen.BillingProviderIntent) intents.Outcome {
 	p, err := decodePayload(intent)
 	if err != nil {
@@ -366,10 +382,17 @@ func (h *Handler) Verify(ctx context.Context, intent gen.BillingProviderIntent) 
 		}
 		return intents.Retryable("recorded transaction expired without landing; safe to re-pull")
 	case sigVerdictNotLanded:
+		out, judged := h.judgeRecordedRevert(ctx, intent, p, sig, result)
+		if judged != nil {
+			return *judged
+		}
+		if out.kind != crankRetry {
+			return h.revertedOutcome(ctx, intent.ID, sig, out)
+		}
 		if err := h.recordRevertedSignature(ctx, intent.ID, sig); err != nil {
 			return intents.Parked("could not retain pull nonexecution evidence: " + err.Error())
 		}
-		return intents.Retryable("recorded transaction reverted; safe to re-pull")
+		return intents.Retryable("recorded transaction reverted operationally; safe to re-pull")
 	}
 	if err := verifyPullMemoMatchesIntent(result, intent.ID); err != nil {
 		return intents.Parked("recorded pull signature landed but " + err.Error())
@@ -378,6 +401,50 @@ func (h *Handler) Verify(ctx context.Context, intent gen.BillingProviderIntent) 
 		return intents.Parked("landed pull has no qualified accepted agreement: " + err.Error())
 	}
 	return h.repairFromSignature(ctx, p.Agreement, intent, sig)
+}
+
+// judgeRecordedRevert judges the finalized revert of the intent's recorded
+// pull under the agreement it was signed with. A non-nil outcome is the
+// intent's when the revert cannot be judged.
+func (h *Handler) judgeRecordedRevert(ctx context.Context, intent gen.BillingProviderIntent, p Payload, sig string, failed *rpc.GetTransactionResult) (crankOutcome, *intents.Outcome) {
+	if h.Lifecycle == nil {
+		out := intents.Parked("solana cranker not fully wired (no lifecycle)")
+		return crankOutcome{}, &out
+	}
+	if err := p.Agreement.validate(intent, p); err != nil {
+		out := intents.Parked("reverted pull has no qualified accepted agreement: " + err.Error())
+		return crankOutcome{}, &out
+	}
+	judged, err := h.judgeRevert(ctx, &p.Agreement.Row, p.Agreement.plan(), intent.ID, failed, retryLevelFor(intent.ID))
+	if err != nil {
+		out := intents.Ambiguous("apply the reverted pull " + sig + ": " + err.Error())
+		return crankOutcome{}, &out
+	}
+	if judged.kind != crankNotDue && judged.kind != crankRetry {
+		retryNoted.Clear(intent.ID)
+	}
+	return judged, nil
+}
+
+// revertedOutcome is the intent outcome of a judged revert of sig: a pull
+// that waits keeps its intent, any other ends it.
+func (h *Handler) revertedOutcome(ctx context.Context, id uuid.UUID, sig string, out crankOutcome) intents.Outcome {
+	evidence := map[string]any{}
+	for k, v := range out.evidence {
+		evidence[k] = v
+	}
+	evidence["transaction_id"] = sig
+	if out.kind == crankUnqualifiedPaid {
+		return intents.TerminalWithEvidence(out.reason, evidence)
+	}
+	if err := h.recordRevertedSignature(ctx, id, sig); err != nil {
+		return intents.Parked("could not retain pull nonexecution evidence: " + err.Error())
+	}
+	if out.kind == crankNotDue {
+		return intents.Deferred(out.reason, out.retryAt)
+	}
+	evidence["reverted_transaction_id"] = sig
+	return intents.TerminalWithEvidence(out.reason, evidence)
 }
 
 // The proof names its exact signature. A subsequent signed pull has a new

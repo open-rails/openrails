@@ -177,6 +177,55 @@ func TestStandaloneAuthSurface(t *testing.T) {
 		require.Contains(t, string(raw), string(billing.CodeMerchantMismatch))
 	})
 
+	t.Run("OR-J01-S67/an-issuer-locks-out-only-its-own-staff", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		// Two merchants' apps vouch for a staff member with the same id.
+		id := uuid.NewString()
+		staffAs := func(slug, id string) string {
+			var token billing.CustomerToken
+			w.command(t, map[string]any{"Op": "external-user-token", "Merchant": slug, "ID": id, "Scopes": []string{billing.ScopeMerchant}, "Permissions": []string{string(billing.MerchantCustomerManage)}}, &token)
+			return token.AccessToken
+		}
+		alpha, beta := staffAs("alpha", id), staffAs("beta", id)
+		record := func(token string) (int, []byte) {
+			return w.request(t, http.MethodPost, "/v1/admin/payments", token, map[string]any{})
+		}
+		// Ten off-channel changes a minute; the eleventh locks alpha's out.
+		for range 10 {
+			status, raw := record(alpha)
+			require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+		}
+		status, raw := record(alpha)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, string(raw), string(billing.CodeRateLimitExceeded))
+		status, raw = record(beta)
+		require.NotEqual(t, http.StatusTooManyRequests, status, "beta's staff member is not alpha's: %s", raw)
+		// The operator ends it by the issuer and subject it was logged under.
+		require.Contains(t, w.commandError(t, map[string]any{"Op": "unlock-admin", "ID": id}), "<issuer>|<subject>")
+		var unlocked bool
+		w.command(t, map[string]any{"Op": "unlock-admin", "ID": "https://alpha.critical.invalid|" + id}, &unlocked)
+		require.True(t, unlocked)
+		status, raw = record(alpha)
+		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+
+		// A subject holding a | (Auth0's) is logged escaped, so no issuer's
+		// subject reads as another's; its unescaped form is ambiguous.
+		piped := "auth0|" + uuid.NewString()
+		auth0 := staffAs("alpha", piped)
+		for range 10 {
+			status, raw := record(auth0)
+			require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+		}
+		status, raw = record(auth0)
+		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
+		require.Contains(t, w.commandError(t, map[string]any{"Op": "unlock-admin", "ID": "https://alpha.critical.invalid|" + piped}), "%7C")
+		unlocked = false
+		w.command(t, map[string]any{"Op": "unlock-admin", "ID": "https://alpha.critical.invalid|" + strings.ReplaceAll(piped, "|", "%7C")}, &unlocked)
+		require.True(t, unlocked)
+		status, raw = record(auth0)
+		require.NotEqual(t, http.StatusTooManyRequests, status, string(raw))
+	})
+
 	t.Run("OR-J01-S33/the-server-listens-on-loopback-and-refuses-the-development-operator-beyond-it", listenHost)
 
 	t.Run("OR-J01-S32/the-console-signs-staff-in-only-with-the-servers-own-accounts", func(t *testing.T) {
@@ -208,13 +257,32 @@ func TestStandaloneAuthSurface(t *testing.T) {
 			{"issuer": "https://app.critical.invalid", "jwks_uri": "https://10.0.0.5/jwks.json"},
 			{"issuer": "https://app.critical.invalid", "jwks_uri": "https://keys.svc.cluster.local/jwks.json"},
 			{"issuer": "http://127.0.0.1:9"},
+			// AuthKit reads keys in any case, and the last of a repeated one.
+			{"ISSUER": "http://127.0.0.1:9"},
+			{"issuer": "https://app.critical.invalid", "JWKS_URI": "https://keys.svc.cluster.local/jwks.json"},
+			// An update that drops the keys sends the server to the issuer.
+			{"issuer": "http://127.0.0.1:9", "jwks_uri": "https://app.critical.invalid/jwks.json"},
 		} {
 			status, raw := w.request(t, http.MethodPost, path, w.AliceToken, private)
 			require.Equal(t, http.StatusBadRequest, status, "%v: %s", private, raw)
 			require.Contains(t, string(raw), "invalid_remote_application")
 		}
+		for _, repeated := range []string{
+			`{"issuer": "https://app.critical.invalid", "jwks_uri": "https://app.critical.invalid/jwks.json", "Jwks_Uri": "https://10.0.0.5/jwks.json"}`,
+			// A repeated null leaves AuthKit's string as it was.
+			`{"issuer": "https://app.critical.invalid", "jwks_uri": "https://10.0.0.5/jwks.json", "jwks_uri": null}`,
+		} {
+			status, _, raw := w.exchange(t, http.MethodPost, path, w.AliceToken, []byte(repeated), map[string]string{"Content-Type": "application/json"})
+			require.Equal(t, http.StatusBadRequest, status, "%s: %s", repeated, raw)
+			require.Contains(t, string(raw), "invalid_remote_application")
+		}
 		status, raw := w.request(t, http.MethodPost, path, w.AliceToken, map[string]any{"issuer": "https://app.critical.invalid", "jwks_uri": "https://app.critical.invalid/jwks.json"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
+		var app struct{ ID string }
+		require.NoError(t, json.Unmarshal(raw, &app))
+		status, raw = w.request(t, http.MethodPatch, path+"/"+app.ID, w.AliceToken, map[string]any{"JWKS_URI": "http://127.0.0.1:9/jwks.json"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), "invalid_remote_application")
 		// The operator declares one on a private network.
 		body, err := json.Marshal(iam.RemoteApplication{Issuer: "https://cluster.critical.invalid", Mode: iam.RemoteApplicationModeJWKS, JWKSURI: "http://127.0.0.1:9/jwks.json"})
 		require.NoError(t, err)

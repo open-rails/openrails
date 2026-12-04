@@ -9,6 +9,7 @@ import (
 	"time"
 
 	solanago "github.com/gagliardetto/solana-go"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -309,6 +310,56 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
 		settleOperations(t, fleet)
 		require.Equal(t, sends, s.wire.sends(), "the old period is never pulled")
+		require.Empty(t, s.unbooked(t))
+	})
+	t.Run("OR-J37-S91/an-operator-cancel-leaves-a-plan-change-the-wallet-may-still-land", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		fleet := startFleet(t, s.world)
+		settleOperations(t, fleet)
+		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+
+		// The wallet holds the transaction: no cancel ends the change.
+		change, tx := s.prepareChange(t, sub, gold)
+		var id uuid.UUID
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE intent_type = 'solana_tier_change'").Scan(&id))
+		for _, filter := range []billing.CancelProviderIntentsParams{
+			{Type: "solana_tier_change", Reason: "set aside"},
+			{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(id)}, Reason: "set aside"},
+		} {
+			result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", filter)
+			require.NoError(t, err)
+			require.Empty(t, result.Canceled)
+			require.Len(t, result.Skipped, 1)
+		}
+		require.Equal(t, []string{"pending"}, s.changeOperations(t))
+
+		// It lands after all and is recorded, its charge with it.
+		sig, err := s.node.Land(tx, s.clock.Now())
+		require.NoError(t, err)
+		s.look(t, fleet, 10*time.Second)
+		s.changedTo(t, sub, gold)
+		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
+		require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()))
+
+		// One proven never to land is canceled.
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), s.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		var psp billing.PSPID
+		for _, p := range psps.Items {
+			if p.Rail == billing.RailSolana {
+				psp = p.ID
+			}
+		}
+		var expired uuid.UUID
+		require.NoError(t, s.pool.QueryRow(t.Context(), "INSERT INTO "+operations+
+			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence)"+
+			" VALUES ($1, 'solana', 'solana_tier_change', $2, 'pending', now() + interval '1 day', 'user', $3, jsonb_build_object('never_landed', now()::text)) RETURNING id",
+			s.alpha.MerchantID().UUID(), "critical-"+uuid.NewString(), psp.UUID()).Scan(&expired))
+		result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(expired)}, Reason: "expired"})
+		require.NoError(t, err)
+		require.Len(t, result.Canceled, 1)
 		require.Empty(t, s.unbooked(t))
 	})
 	t.Run("OR-J37-S79/an-upgrade-after-a-pulled-renewal-credits-what-the-pull-paid", func(t *testing.T) {

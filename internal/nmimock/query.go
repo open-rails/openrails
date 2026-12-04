@@ -61,8 +61,8 @@ type xmlTransaction struct {
 	AVSResponse           string   `xml:"avs_response"`
 	CSCResponse           string   `xml:"csc_response"`
 	PartialPaymentBalance string   `xml:"partial_payment_balance"`
-	CustomerVaultID       string   `xml:"customer_vault_id"`
-	// CustomerID is the vault as live reports name it.
+	// CustomerID is the vault, named as live reports name it (older ones said
+	// customer_vault_id).
 	CustomerID string `xml:"customerid"`
 	// SubscriptionID names the schedule a sale was made on, when the
 	// gateway names schedules (NameSchedules).
@@ -102,7 +102,7 @@ func cardTransaction(id, condition, order, vault, currency string, c Card, a xml
 		a.NetworkTokenUsed = "1"
 	}
 	return xmlTransaction{TransactionID: id, TransactionType: "cc", Condition: condition, OrderID: order, CCNumber: maskedNumber(c), CCBin: binFor(c), CCType: c.Brand,
-		AVSResponse: c.AVS, CSCResponse: c.CVV, CustomerVaultID: vault, CustomerID: vault, Currency: currency, Actions: []xmlAction{a}}
+		AVSResponse: c.AVS, CSCResponse: c.CVV, CustomerID: vault, Currency: currency, Actions: []xmlAction{a}}
 }
 
 func binFor(c Card) string {
@@ -148,7 +148,7 @@ func (m *Mock) search(form url.Values) string {
 	var rows []xmlTransaction
 	var changed []time.Time
 	add := func(t xmlTransaction, at time.Time, schedule string) {
-		if !match("order_id", t.OrderID) || !match("order_description", t.OrderDescription) || !match("transaction_id", t.TransactionID) || !match("customer_vault_id", t.CustomerVaultID) ||
+		if !match("order_id", t.OrderID) || !match("order_description", t.OrderDescription) || !match("transaction_id", t.TransactionID) || !match("customer_vault_id", t.CustomerID) ||
 			!slices.ContainsFunc(t.Actions, func(a xmlAction) bool { return match("action_type", a.ActionType) }) || !match("subscription_id", schedule) || !inRange(at) {
 			return
 		}

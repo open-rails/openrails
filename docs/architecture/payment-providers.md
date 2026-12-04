@@ -212,9 +212,11 @@ keyed by the provider bill they record (`invoices.source_kind`,
 - **Held PSP** (`psphold`): a declared PSP whose credentials are missing is a known state, not a failure: its hold is a `hold.psp_credentials` incident. A provider operation or a queued read (`psp_reads`) that needs it waits on that incident (`blocked_by`) and nothing polls it; another job that needs it (a subscription converge) parks a day (`psphold.Recheck`) with no error and no attempt; the process logs it once per PSP, and once when it is no longer held. A change of the PSP's configuration resolves the incident, which releases what waited on it, wakes what parked and queues its catch-up (`followPSPPosture`), and a merchant with a held PSP has its Vault configuration read again every minute, so a key added outside OpenRails is seen though nothing else reads the merchant. The pull plane, the verifier and the posture pass log an unarmed PSP once per state; a verify batch does not retry one.
 - A second live PSP with another's key (`psps.credential_fingerprint`) stays
   disarmed (`config.invalid`). Objects OpenRails creates
-  at NMI and Stripe carry the book id (`internal/booktag`).
+  at NMI and Stripe carry the book id (`internal/booktag`), a card custodian's
+  proxied NMI sale too; an NMI refund does not (v5's refund takes no
+  merchant-defined fields).
 
-Other tables: `psp_sync_state`. Solana keeps no tables of its own: a Solana Pay collection's watch of its reference is on its collection (`provider_intents.rail_state`), a credited transfer is its payment, and money not credited an item of `ledger.unbooked` under the transfer; a Solana subscription is its `subscriptions` row (`rail_subscription_id`, `rail_state`) and its price's binding.
+Other tables: `psp_sync_state`. Solana keeps no tables of its own: a Solana Pay collection's watch of its reference is on its collection (`provider_intents.rail_state`); past its end, a watch no read can finish (no RPC armed, a node without the history, or reads failing for a day) stops as an `operation.unsettled` item and settles or expires nothing, a credited transfer is its payment, and money not credited an item of `ledger.unbooked` under the transfer; a Solana subscription is its `subscriptions` row (`rail_subscription_id`, `rail_state`) and its price's binding.
 
 ## Interfaces
 

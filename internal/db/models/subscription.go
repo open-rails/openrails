@@ -222,6 +222,7 @@ func (s *Subscription) ActivateWithPrice(price *Price) error {
 	s.ProviderEndedAt = nil
 	s.PriceID = price.ID
 	s.ProductID = price.ProductID // Update product when price changes (upgrade/downgrade)
+	s.AccessDurationHoursSnapshot, s.ProviderAccessDefaultSnapshot = price.AccessDurationHours, price.ProviderAccessDefault
 	s.Status = StatusActive
 	s.decision = "paid_upgrade"
 

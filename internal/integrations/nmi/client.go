@@ -72,6 +72,23 @@ const (
 	nmiReadTimeout     = 10 * time.Second
 )
 
+// The most a response may hold: a Direct Post answer is a short form, a
+// Query API page a thousand transactions, a v5 answer one object or page.
+const (
+	maxDirectResponse = 1 << 20
+	maxQueryResponse  = 64 << 20
+	maxV5Response     = 32 << 20
+)
+
+// readBounded reads r whole, refusing more than limit bytes.
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err == nil && int64(len(raw)) > limit {
+		err = fmt.Errorf("response exceeds %d bytes", limit)
+	}
+	return raw, err
+}
+
 type CustomerVaultError struct {
 	Message        string
 	ResponseCode   int
@@ -345,7 +362,12 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		return "", errors.Join(ErrNotDispatched, ErrProviderReadOnly)
 	}
 
-	body = c.tagged(ctx, requestType, body)
+	tagged := c.tagged(ctx, requestType, body)
+	if cap(tagged) != cap(body) {
+		// The tag moved the body to a new array; the caller wipes only its own.
+		defer clear(tagged[:cap(tagged)])
+	}
+	body = tagged
 	// Local validation and arming precede pacing; pacing precedes the
 	// request's own deadline.
 	if err := c.requireArmed(ctx, c.DirectPostURL); err != nil {
@@ -392,7 +414,7 @@ func (c *NMIClient) sendDirectBody(ctx context.Context, requestType string, body
 		return "", ambiguous(fmt.Errorf("unexpected status code: %d", resp.StatusCode))
 	}
 
-	answer, err := io.ReadAll(resp.Body)
+	answer, err := readBounded(resp.Body, maxDirectResponse)
 	if err != nil {
 		return "", ambiguous(fmt.Errorf("failed to read response: %w", err))
 	}
@@ -417,7 +439,7 @@ var createsObject = map[string]bool{"sale": true, "auth": true, "credit": true, 
 
 // tagged appends the book id to a request that creates an object. The result
 // may share body's array, which a caller holding a card wipes whole; one that
-// had to grow is wiped here.
+// had to grow is sendDirectBody's to wipe.
 func (c *NMIClient) tagged(ctx context.Context, requestType string, body []byte) []byte {
 	if !createsObject[requestType] || bytes.Contains(body, []byte(booktag.NMIField+"=")) {
 		return body
@@ -427,6 +449,17 @@ func (c *NMIClient) tagged(ctx context.Context, requestType string, body []byte)
 		return body
 	}
 	return append(body, "&"+booktag.NMIField+"="+url.QueryEscape(id)...)
+}
+
+// TagBook sets the book id on a sale or validate form a card custodian's
+// proxy sends to NMI as this account, as tagged does on a direct one.
+func (c *NMIClient) TagBook(ctx context.Context, form url.Values) {
+	if c == nil {
+		return
+	}
+	if id := booktag.For(c.accountMerchantID).ID(ctx); id != "" {
+		form.Set(booktag.NMIField, id)
+	}
 }
 
 // sendQueryRequest posts to the Query API: a POST on the wire but a read, so
@@ -489,7 +522,7 @@ func (c *NMIClient) queryOnce(ctx context.Context, pace *pacer, body string) (_ 
 		return "", nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readBounded(resp.Body, maxQueryResponse)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to read query response: %w", err)
 	}

@@ -229,12 +229,13 @@ func ProxyPostureClient(logger *slog.Logger, merchantID, pspID uuid.UUID, accoun
 }
 
 // RequireArmedFor gates a mutation that carries securityKey to destination
-// through another transport (a custodian proxy).
+// through another transport (a custodian proxy): only the verified account's
+// credential and destination, live or not.
 func (c *NMIClient) RequireArmedFor(ctx context.Context, destination, securityKey string) error {
 	if c == nil {
 		return fmt.Errorf("%w: NMI proxy has no posture identity", providerposture.ErrDisarmed)
 	}
-	if !c.Live() && (destination != c.DirectPostURL || securityKey != c.SecurityKey) {
+	if destination != c.DirectPostURL || securityKey != c.SecurityKey {
 		return fmt.Errorf("%w: proxy credential or destination is not the verified NMI account", providerposture.ErrDisarmed)
 	}
 	if c.proxyFixture {

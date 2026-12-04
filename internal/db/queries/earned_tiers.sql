@@ -73,7 +73,7 @@ FOR NO KEY UPDATE SKIP LOCKED;
 -- CROSS-MERCHANT: directory of merchants with a tier due, or computed under
 -- rules since replaced: one indexed probe of each per merchant.
 SELECT m.id FROM billing.merchants m
-WHERE m.id > sqlc.arg(after_merchant)::uuid AND (
+WHERE m.deleted_at IS NULL AND m.id > sqlc.arg(after_merchant)::uuid AND (
     EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_next_at <= sqlc.arg(at)::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_rules_generation < m.tier_rules_generation))
 ORDER BY m.id LIMIT sqlc.arg(row_limit)::int;

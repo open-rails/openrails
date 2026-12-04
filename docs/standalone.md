@@ -801,7 +801,7 @@ A provider operation that has not run is a pending action, a forecast item namin
 | Action | What it does |
 |---|---|
 | `release_held` | Each waiting system operation it holds (those `operations` names, else every one, which must number `expect`, the count its `operations` evidence showed: `expected_count_mismatch` releases nothing) becomes the approver's request, naming who approved it and why (`approved_by`, `approval_reason`). Under `limited` it runs at once and held rebills no longer hold it; under `readonly` it waits for writes above readonly; destructive arming still holds a destructive one. |
-| `discard_held` | Cancels each operation `operations` names that never reached its provider, as `openrails intents cancel` does (`canceled`). A renewal's collection is an obligation and is not discarded. |
+| `discard_held` | Cancels each operation `operations` names that never reached its provider, as `openrails intents cancel` does (`canceled`). A collection (a renewal's, or one paying an invoice or checkout) is an obligation and is not discarded. |
 
 Reading the forecast needs `merchant:pending-actions:read`; releasing and discarding need `merchant:pending-actions:manage` and `merchant:config:manage` and a person (or their `root:` twins); the merchant's owner holds them.
 
@@ -841,7 +841,7 @@ Counting is per minute, per bucket and per client IP (IPv6: the /64); a request 
 
 - **Captcha.** With captcha on, a subject reaching three times a purchase, payment or subscribe limit in a window is challenged for 15 minutes: `403 captcha_required` with `X-Captcha-Required: true` until it sends a valid `X-Captcha-Token`. Staff, console and server-to-server routes never see a captcha. A client's subject is a keyed hash of its address (HMAC-SHA256 under a random key the abuse state replaces weekly, which lifts every address's challenge at once), so neither the limiter's state nor a charge awaiting its answer holds the address.
 - **Card testing.** A decline counts against the customer and the client address (IPv6: the /64). Before any provider call, a card save or payment is refused (`429 card_attempts_blocked`) when its customer or its address has 6 declines in 15 minutes (blocked for the window) or 10 in 24 hours (for the day): a saved-card payment by a customer with no declines in either window is not refused for its address; a card save or new-card payment still is. 100 declines in 24 hours from at least 25 customers and 25 addresses is attack mode for the merchant: with captcha on, every request to its card routes must solve one, and a single decline in the last 15 minutes, by the customer or from its address, refuses the attempt, with the same exception for a saved-card payment by a customer with no declines in either window.
-- **Admin lockouts.** A person making more than 100 staff grants in a minute, counted by item (credits, access, limit resets, customer updates), or more than 10 off-channel changes (recorded payments, subscription changes) is locked out of them for an hour; `openrails admin-lockouts unlock <user-id>` ends one (with Redis; without it a lockout lives in the serving process).
+- **Admin lockouts.** A person making more than 100 staff grants in a minute, counted by item (credits, access, limit resets, customer updates), or more than 10 off-channel changes (recorded payments, subscription changes) is locked out of them for an hour, by issuer and subject; `openrails admin-lockouts unlock '<issuer>|<subject>'`, as the lockout's log names it (a `|` or `%` inside either written `%7C` or `%25`), ends one (with Redis; without it a lockout lives in the serving process).
 
 ## Provider intents
 
@@ -861,7 +861,7 @@ openrails intents cancel --merchant <name> [--intent <id>]… [--type T] [--orig
 ```
 
 `intents` shows each row's `executes_under` mode and the drain forecast; `--format json` adds who asked, the approval and cancel, when it executed and the evidence.
-`cancel` cancels queued intents that never ran: the pending and retry-waiting ones its filters name together. Each becomes `superseded`, its reason naming who and why, and keeps who canceled it and why (`canceled_by`, `cancel_reason`) if it is queued again. One in flight, unknown or past its submission may have reached its provider, so it is left and reported as skipped. `--dry-run` reports what it would cancel. The route is `POST /v1/merchant/provider-intents/cancel`, for a person holding `merchant:config:manage` or `root:config:manage`.
+`cancel` cancels queued intents that never ran: the pending and retry-waiting ones its filters name together. Each becomes `superseded`, its reason naming who and why, and keeps who canceled it and why (`canceled_by`, `cancel_reason`) if it is queued again. One in flight, unknown or past its submission may have reached its provider, so it is left and reported as skipped, as is a collection (a renewal's, or one paying an invoice or checkout) and a Solana plan change whose transaction may still land. A canceled refund releases what it reserved. `--dry-run` reports what it would cancel. The route is `POST /v1/merchant/provider-intents/cancel`, for a person holding `merchant:config:manage` or `root:config:manage`.
 `resolve` closes an `unknown_needs_verify` operation from an exact provider
 receipt or provider-confirmed non-execution. For an NMI checkout sale, an empty
 order search also allows release with an actor and reason attesting release
@@ -1054,7 +1054,7 @@ the merchant the token is bound to.
 | `openrails intents`, `openrails intents resolve`, `openrails intents cancel` | the provider intent ledger |
 | `openrails prune`, `openrails prune list` | retire what a PSP no longer lists and inspect recorded runs |
 | `openrails holds list`, `openrails holds resolve` | open holds; resetting a breaker trip or an erasure hold |
-| `openrails admin-lockouts unlock <user-id>` | end an administrator's lockout |
+| `openrails admin-lockouts unlock '<issuer>\|<subject>'` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
 | `openrails balance-audit [--merchant NAME] [--format json]` | check that each credit lot's remaining units and each customer's balance and owed equal their balance transactions; non-zero on any drift. Nothing schedules it |
 

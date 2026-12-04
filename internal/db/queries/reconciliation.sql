@@ -62,7 +62,7 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid AND 
 SELECT p.live::boolean AS live,
     (EXISTS(SELECT 1 FROM billing.subscriptions s
             WHERE s.merchant_id=p.merchant_id AND s.psp_id=p.id AND sqlc.narg(subscription_ref)::text IS NOT NULL
-              AND s.rail_subscription_key=billing.rail_subscription_key(p.rail, sqlc.narg(subscription_ref)::text))
+              AND s.rail_subscription_key=billing.rail_subscription_key(p.rail, sqlc.narg(subscription_ref)::text) AND s.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.payment_methods pm
             WHERE pm.merchant_id=p.merchant_id AND pm.psp_id=p.id AND sqlc.narg(customer_ref)::text IS NOT NULL
               AND pm.rail_customer_ref=sqlc.narg(customer_ref)::text)
@@ -74,7 +74,7 @@ SELECT p.live::boolean AS live,
               AND b.plan_id=sqlc.narg(plan_id)::text)
      OR EXISTS(SELECT 1 FROM billing.payments pay
             WHERE pay.merchant_id=p.merchant_id AND pay.psp_id=p.id AND sqlc.narg(transaction_id)::text IS NOT NULL
-              AND pay.transaction_id=sqlc.narg(transaction_id)::text)
+              AND pay.transaction_id=sqlc.narg(transaction_id)::text AND pay.deleted_at IS NULL)
      OR EXISTS(SELECT 1 FROM billing.invoices o
             WHERE o.merchant_id=p.merchant_id AND sqlc.narg(reference_id)::uuid IS NOT NULL AND o.id=sqlc.narg(reference_id)::uuid)
      OR EXISTS(SELECT 1 FROM billing.provider_intents i
@@ -100,6 +100,8 @@ SELECT subscriptions.id, subscriptions.customer_id, subscriptions.price_id, subs
        subscriptions.access_duration_hours_snapshot, subscriptions.provider_access_default_snapshot,
        subscriptions.pending_price_id AS scheduled_price_id,
        price.currency AS price_currency,
+       price.billing_interval_hours AS price_billing_interval_hours,
+       price.billing_interval_months AS price_billing_interval_months,
        COALESCE(subscriptions.terms_source, '')::text AS accepted_schedule_source,
        EXISTS (SELECT 1 FROM billing.provider_intents ri
                WHERE ri.merchant_id = subscriptions.merchant_id AND ri.subscription_id = subscriptions.id
@@ -159,7 +161,7 @@ ORDER BY p.created_at, p.id;
 -- Open pull.charge.unconfirmed incidents of the PSP whose payment a read has
 -- since listed under its subscription.
 SELECT f.id FROM billing.incidents f
-JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.subject
+JOIN billing.payments p ON p.merchant_id = f.merchant_id AND p.psp_id = f.psp_id AND p.transaction_id = f.subject AND p.deleted_at IS NULL
 JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.id = p.subscription_id
 WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.psp_id = sqlc.arg(psp_id)::uuid
   AND f.type = 'pull.charge.unconfirmed' AND f.state = 'open'
@@ -482,6 +484,7 @@ WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > sqlc.arg(after_mer
                AND i.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
                AND CASE WHEN i.status = 'pending' AND i.last_failure_reason IS NULL THEN i.next_attempt_at ELSE i.created_at END <= sqlc.arg(stuck_before)::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.product_access e WHERE e.merchant_id = m.id AND e.deleted_at IS NULL
+               AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > sqlc.arg(lapsed_since)::timestamptz
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= sqlc.arg(now)::timestamptz))
 ORDER BY m.id
