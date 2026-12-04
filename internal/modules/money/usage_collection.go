@@ -10,6 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
@@ -315,8 +316,8 @@ func (s *MoneyService) enqueueUsageCollection(ctx context.Context, customer bill
 				InvoiceCaptchaSubjects: intents.InvoiceCaptchaSubjects(ctx),
 				InvoiceID:              invoiceID, CustomerID: customer.UUID(), PaymentID: paymentID, PaymentMethodID: method.ID, Initiator: opts.initiator,
 				Rail: normalizeRail(method.Rail), Instrument: instrument,
-				HyperSwitch: custody,
-				Currency:    invoice.Currency, Amount: due, AmountMinor: amountMinor,
+				CustodianBinding: custody,
+				Currency:         invoice.Currency, Amount: due, AmountMinor: amountMinor,
 				ProviderCustomerRef: providerCustomerRef,
 				// The provider's description names the invoice as the invoice it
 				// renders; recovery finds a collection's sale by it.
@@ -383,7 +384,7 @@ type usageCharge struct {
 	kind                usageChargeKind
 	method              *gen.BillingPaymentMethod
 	psp                 uuid.UUID
-	custody             *charge.HyperSwitchBinding
+	custody             custodians.FrozenBinding
 	instrument          charge.FrozenInstrument
 	due                 int64
 	amountMinor         moneyutil.Cents
@@ -441,13 +442,9 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 			return usageCharge{kind: usageChargeObserved, method: method, psp: psp, receipt: receipt}, nil
 		}
 	}
-	var custody *charge.HyperSwitchBinding
-	if method.Custodian == models.CustodianHyperSwitch {
-		binding, err := charge.FreezeHyperSwitchBinding(ctx, q, charge.CustodyOf(s.db), *method, psp, s.hyperSwitchDeployment)
-		if err != nil {
-			return usageCharge{}, err
-		}
-		custody = &binding
+	custody, err := charge.FreezeCustodianBinding(ctx, s.custodiansRegistry(), q, charge.CustodyOf(s.db), *method, psp, s.hyperSwitchDeployment)
+	if err != nil {
+		return usageCharge{}, err
 	}
 	instrument, err := collectionInstrument(ctx, q, *method, psp, opts.initiator)
 	if err != nil {

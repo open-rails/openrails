@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -20,12 +21,14 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	boot "github.com/open-rails/openrails/internal/merchantbootstrap"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // providerRuntime is a one-off provider read's world. Rail clients arm per
 // merchant from Merchants, so it holds no process-wide rail client.
 type providerRuntime struct {
+	Rails         *rails.Registry
 	StripeClients *stripeapi.Factory
 	DB            *db.DB
 	Config        *billing.Config
@@ -77,7 +80,16 @@ func newProviderRuntime(ctx context.Context, logger *slog.Logger, opts providerR
 	if opened.Service != nil {
 		stripeClients = opened.Service.StripeClients
 	}
+	rt := &app.Runtime{
+		DB:            database,
+		Config:        cfg,
+		Merchants:     opened.Service,
+		StripeClients: stripeClients,
+		Log:           logger,
+	}
+	rt.WireRails()
 	return &providerRuntime{
+		Rails:         rt.Rails,
 		StripeClients: stripeClients,
 		DB:            database,
 		Config:        cfg,

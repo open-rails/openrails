@@ -37,6 +37,8 @@ import (
 // charger is constructed); a nil fn/service = nothing armable.
 type MerchantCollectionAdapterBuilder struct {
 	BasisTheoryTransport http.RoundTripper
+	CustodianTransports  custodians.Transports
+	Custodians           *custodians.Registry
 	StripeClients        *stripeapi.Factory
 	Config               *billing.Config
 	DB                   *db.DB
@@ -45,6 +47,26 @@ type MerchantCollectionAdapterBuilder struct {
 	// one from Config.
 	NMIClients *railresolve.NMIFactory
 	Log        *slog.Logger
+}
+
+func (b *MerchantCollectionAdapterBuilder) custodiansRegistry() *custodians.Registry {
+	if b != nil && b.Custodians != nil {
+		return b.Custodians
+	}
+	return custodians.DefaultStatic()
+}
+
+func (b *MerchantCollectionAdapterBuilder) custodianTransport(kind string) http.RoundTripper {
+	if b == nil {
+		return nil
+	}
+	if t := b.CustodianTransports.TransportFor(kind); t != nil {
+		return t
+	}
+	if custodians.ProtocolOf(kind) == custodians.ProtocolBasisTheory {
+		return b.BasisTheoryTransport
+	}
+	return nil
 }
 
 func (b *MerchantCollectionAdapterBuilder) merchants() *merchants.Service {
@@ -109,7 +131,11 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 		return nil, false, nil // no declared account → nothing armable for this rail
 	}
 	var adapter CollectionAdapter
-	switch protocol := custodians.ProtocolOf(method.Custodian); {
+	custodian, ok := b.custodiansRegistry().Lookup(method.Custodian)
+	if !ok || !custodian.Reaches(models.Rail(rail)) {
+		return nil, false, fmt.Errorf("custodian %s has no qualified invoice collection transport", method.Custodian)
+	}
+	switch protocol := custodian.Protocol(); {
 	case isStripe:
 		adapter, err = b.stripeAdapter(ctx, svc, mid, scope)
 	case protocol == custodians.ProtocolBasisTheory:

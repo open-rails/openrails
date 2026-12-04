@@ -425,18 +425,17 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.EqualValues(t, 2, customerLimit(t, w.alpha, gold, "hourly").Used, "one capture of 200 USD native units at a 1:1 rate is 2 JPY native units")
 	})
 
-	t.Run("OR-J24-S43/usage-counts-on-the-correct-side-of-a-millisecond-limit-reset", func(t *testing.T) {
+	t.Run("OR-J24-S43/rated-spend-counts-usage-on-the-correct-side-of-a-millisecond-week-boundary", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		setTierSpendLimit(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.LimitReset{Kind: catalog.ResetWeek})
 		customer, _ := fundedCustomer(t, w)
-		boundary := w.clock.Now().Truncate(time.Second).Add(time.Second + 500*time.Millisecond)
-		w.clock.advanceTo(boundary)
-		_, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
-		require.NoError(t, err)
-		w.clock.Advance(2 * time.Second)
+		today := w.clock.Now().UTC().Truncate(24 * time.Hour)
+		boundary := today.AddDate(0, 0, 7-(int(today.Weekday())+6)%7)
+		w.clock.advanceTo(boundary.Add(2 * time.Second))
 		// Rated spend is what usage that occurred in the window cost: each
-		// item occurred as it was admitted.
+		// item occurred as it was admitted, a millisecond either side of the
+		// week's start.
 		before, after := usageInput(customer, "before", 1), usageInput(customer, "after", 2)
 		before.AdmittedAt, after.AdmittedAt = ptr(boundary.Add(-time.Millisecond)), ptr(boundary)
 		before.OccurredAt, after.OccurredAt = boundary.Add(-time.Millisecond), boundary
@@ -444,7 +443,10 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.Empty(t, out.Usage.Refused)
 		line := lineOf(t, viewOf(t, out, customer), "weekly")
 		require.True(t, line.WindowStartsAt.Equal(boundary))
-		require.EqualValues(t, 200, line.Used, "only the item admitted at the reset counts in the new window")
+		require.EqualValues(t, 200, line.Used, "only the item admitted at the boundary counts in the new week")
+		// A cap is never refilled by staff.
+		_, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "weekly", SourceID: "midweek", Reason: "support ticket"})
+		requireCode(t, err, billing.CodeInvalidParam)
 	})
 
 	t.Run("OR-J24-S45/a-usage-hold-naming-a-customer-another-transaction-spends-does-not-wait", func(t *testing.T) {

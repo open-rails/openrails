@@ -55,6 +55,14 @@ const (
 	ReplicasDisagree = "replicas.disagree"
 	// MessagesRateLimited: a customer reached the hourly message cap.
 	MessagesRateLimited = "messages.rate_limited"
+	// NoticesRefused: a merchant's notice destination refused a customer
+	// notice for good.
+	NoticesRefused = "notices.refused"
+	// NoticesEndpoint: a merchant's customer notices wait: its destination is
+	// misconfigured until a person fixes it, or has failed for a day (one
+	// notice at a time calls it, the rest wait), or one notice has waited a
+	// day for a reason of its own (an item named by its fact).
+	NoticesEndpoint = "notices.endpoint"
 	// LedgerUnbooked: a provider event the ledger could not book.
 	LedgerUnbooked = "ledger.unbooked"
 	// CardMissing: a saved card is gone from its vault or was never saved.
@@ -172,6 +180,10 @@ var registry = []Type{
 		Fix: deployment + "run one version and one configuration on every process sharing this database; it resolves when they agree."},
 	{Name: MessagesRateLimited, Label: "Customer messages rate-limited", Severity: Medium, Resolver: ByPerson,
 		Fix: engineering + "find what records so many billing facts for the customer, then resolve it."},
+	{Name: NoticesEndpoint, Label: "Customer notices wait for their destination", Severity: High, Resolver: ByRecovery,
+		Fix: operator + "fix the destination an item names (its URL, producer, signing secret or receiver), or what keeps the notice an item names from it (its payload at the receiver, the customer directory, the merchant's configuration); one notice at a time tries it again at most hourly, and every notice at once when its configuration changes or this is resolved; each item clears when its notices are delivered."},
+	{Name: NoticesRefused, Label: "Customer notices refused by their destination", Severity: Medium, Resolver: ByPerson,
+		Fix: operator + "correct the notice destination (its producer, or the customers it knows) so it takes the notice the incident names, then resolve it; a refused notice is not sent again."},
 	{Name: LedgerUnbooked, Label: "Provider event the ledger could not book", Severity: High, Resolver: ByPerson,
 		Fix: engineering + "book the event the incident names, or run the command it names, then resolve it."},
 	{Name: CardMissing, Label: "Saved card missing from its vault", Severity: High, Resolver: ByRecovery,

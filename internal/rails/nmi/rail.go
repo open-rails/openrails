@@ -18,22 +18,25 @@ import (
 	"github.com/open-rails/openrails/internal/psphold"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 const credentialProbeTimeout = 15 * time.Second
 
 // Deps supplies the runtime collaborators used by the NMI rail adapter.
 type Deps struct {
-	DB          *db.DB
-	MerchantsFn func() *merchants.Service
-	NMIClients  *railresolve.NMIFactory
-	Log         *slog.Logger
+	DB           *db.DB
+	MerchantsFn  func() *merchants.Service
+	NMIClients   *railresolve.NMIFactory
+	NMIClientsFn func() *railresolve.NMIFactory
+	Log          *slog.Logger
 }
 
 // Rail is the concrete NMI payment rail adapter.
 type Rail struct {
 	rails.StaticRail
-	deps Deps
+	deps   Deps
+	vaults reconcile.NMIVaultRosters
 }
 
 // New constructs the NMI rail adapter.
@@ -51,6 +54,15 @@ func (r *Rail) merchants() *merchants.Service {
 	return r.deps.MerchantsFn()
 }
 
+func (r *Rail) nmiClients() *railresolve.NMIFactory {
+	if r == nil {
+		return nil
+	}
+	if r.deps.NMIClientsFn != nil {
+		return r.deps.NMIClientsFn()
+	}
+	return r.deps.NMIClients
+}
 func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (merchants.PSPScope, error) {
 	svc := r.merchants()
 	if svc == nil {
@@ -78,7 +90,7 @@ func (r *Rail) armer() *railresolve.NMIArmer {
 	return &railresolve.NMIArmer{
 		DB:          r.deps.DB,
 		MerchantsFn: r.deps.MerchantsFn,
-		Factory:     r.deps.NMIClients,
+		Factory:     r.nmiClients(),
 		Log:         r.deps.Log,
 	}
 }
@@ -141,8 +153,8 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 	if err != nil {
 		return false, fmt.Errorf("merchants: build nmi credential probe: %w", err)
 	}
-	if r.deps.NMIClients != nil {
-		r.deps.NMIClients.Wire(client)
+	if clients := r.nmiClients(); clients != nil {
+		clients.Wire(client)
 	}
 	if err := nmiint.CheckEnvironmentArm(ctx, client); err != nil {
 		return false, classifyCredentialErr(fmt.Errorf("merchants: rail %q account %q: %w", models.RailNMI, req.AccountID, err))

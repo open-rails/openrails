@@ -20,9 +20,9 @@ import (
 // WithPlatformVaultStore uses the engine's authenticated Vault connection.
 func (s *Service) WithPlatformVaultStore(kv *vault.KVv2Adapter) { s.platformKV = kv }
 
-// BasisTheoryCustodianConfig resolves the saved instrument's original custody.
+// CustodianConfig resolves the saved instrument's original custody configuration.
 // Merchant credentials never fall back to the operator's hosted vault.
-func (s *Service) BasisTheoryCustodianConfig(ctx context.Context, id billing.MerchantID, custodianID uuid.UUID) (*config.ResolvedCustodian, error) {
+func (s *Service) CustodianConfig(ctx context.Context, id billing.MerchantID, custodianID uuid.UUID) (*config.ResolvedCustodian, error) {
 	c, ok, err := s.CustodianScopeByID(ctx, id, custodianID)
 	if err != nil {
 		return nil, err
@@ -33,19 +33,42 @@ func (s *Service) BasisTheoryCustodianConfig(ctx context.Context, id billing.Mer
 	if c.Kind == models.CustodianPlatform {
 		return s.PlatformCustodianConfig(ctx, id, custodianID)
 	}
-	if c.Kind != models.CustodianBasisTheory || c.Secret(custodians.SecretAPIKey) == "" {
+	desc, ok := custodians.Get(c.Kind)
+	if !ok {
 		return nil, ErrCustodianNotDeclared
+	}
+	for _, slot := range desc.Secrets {
+		if slot.Required && c.Secret(slot.Name) == "" {
+			return nil, ErrCustodianNotDeclared
+		}
 	}
 	settings, err := custodians.ParseSettings(c.Kind, c.Settings)
 	if err != nil {
 		return nil, err
 	}
-	base := basistheory.DefaultBaseURL
-	if c.Environment == config.ClassTest {
-		base = "https://api.test.basistheory.com"
+	base := ""
+	if c.Kind == models.CustodianBasisTheory {
+		base = basistheory.DefaultBaseURL
+		if c.Environment == config.ClassTest {
+			base = "https://api.test.basistheory.com"
+		}
 	}
 	return &config.ResolvedCustodian{Key: c.Key, Custodian: c.Kind, Environment: c.Environment, AccountID: c.AccountID, APIKey: c.Secret(custodians.SecretAPIKey), PublicAPIKey: settings.PublicAPIKey, APIBaseURL: base,
 		AccountUpdater: settings.AccountUpdater, AccountUpdaterLookaheadDays: settings.LookaheadDays(), NetworkTokens: settings.NetworkTokens}, nil
+}
+
+// BasisTheoryCustodianConfig resolves the saved instrument's original Basis Theory
+// or platform custody. Merchant credentials never fall back to the operator's
+// hosted vault.
+func (s *Service) BasisTheoryCustodianConfig(ctx context.Context, id billing.MerchantID, custodianID uuid.UUID) (*config.ResolvedCustodian, error) {
+	cfg, err := s.CustodianConfig(ctx, id, custodianID)
+	if err != nil {
+		return nil, err
+	}
+	if custodians.ProtocolOf(cfg.Custodian) != custodians.ProtocolBasisTheory {
+		return nil, ErrCustodianNotDeclared
+	}
+	return cfg, nil
 }
 
 // PlatformCustodianConfig reads operator-managed credentials, never a merchant

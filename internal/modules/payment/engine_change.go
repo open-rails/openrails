@@ -221,18 +221,15 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 		} else if err != nil {
 			return err
 		}
-		var binding *charge.HyperSwitchBinding
-		if method.Custodian == models.CustodianHyperSwitch {
-			if s.Config.HyperSwitch == (billing.HyperSwitchConfig{}) {
-				return errors.New("engine HyperSwitch custody is not configured")
-			}
-			frozen, err := charge.FreezeHyperSwitchBinding(ctx, d.Gen(ctx), charge.CustodyOf(d), method, terms.PSPID, s.Config.HyperSwitch.APIBaseURL)
-			if err != nil {
-				return err
-			}
-			binding = &frozen
+		var deploymentURL string
+		if s.Config != nil {
+			deploymentURL = s.Config.HyperSwitch.APIBaseURL
 		}
-		if err := charge.ValidateEngineInstrument(method.Rail, charge.FreezeInstrument(method, terms.PSPID), binding); err != nil {
+		binding, err := charge.FreezeCustodianBinding(ctx, s.Custodians, d.Gen(ctx), charge.CustodyOf(d), method, terms.PSPID, deploymentURL)
+		if err != nil {
+			return err
+		}
+		if err := charge.ValidateEngineInstrumentWith(s.Custodians, method.Rail, charge.FreezeInstrument(method, terms.PSPID), binding); err != nil {
 			return err
 		}
 		if _, err := d.Gen(ctx).GetPSPForCutoverWrite(ctx, gen.GetPSPForCutoverWriteParams{MerchantID: mid.UUID(), ID: terms.PSPID}); err != nil {
@@ -253,7 +250,7 @@ func (s *PurchaseService) enqueueEngineChange(ctx context.Context, req *Subscrip
 		if user.Email != nil {
 			email = strings.TrimSpace(*user.Email)
 		}
-		payload := subscriptions.InitialMembershipPayload{Terms: terms, Instrument: instrument, RequestFingerprint: fmt.Sprintf("%x", fingerprint), PurchaseIdempotencyKey: key, HyperSwitch: binding, PSP: psp.Key, Email: email, RequestedPrice: requested}
+		payload := subscriptions.InitialMembershipPayload{Terms: terms, Instrument: instrument, RequestFingerprint: fmt.Sprintf("%x", fingerprint), PurchaseIdempotencyKey: key, CustodianBinding: binding, PSP: psp.Key, Email: email, RequestedPrice: requested}
 		operation, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: method.Rail, PspID: terms.PSPID, IntentType: TypeInitialMembership, SubscriptionID: &sub.ID, PriceID: &terms.PriceID, Payload: payload, IdempotencyKey: InitialMembershipIdempotencyKey(key), NextAttemptAt: terms.AcceptedAt, Origin: intents.OriginUser, Actor: terms.CustomerID.String(), OriginReason: reason, Inline: true})
 		return err
 	})

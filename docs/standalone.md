@@ -14,7 +14,7 @@ process instead, see [the embedded guide](embedded.md).
 | Service | Needed | Holds | Losing it |
 |---|---|---|---|
 | PostgreSQL 18+ | yes | everything: payments, balances, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
-| ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, metered prices and usage history ([event store](#event-store)); meters, limits and exact consumptions need none | a ClickHouse without the store's identity is refused at boot: restore its backup |
+| ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, metered prices and usage history ([event store](#event-store)); meters, limits, metered entitlements and exact consumptions need none | a ClickHouse without the store's identity is refused at boot: restore its backup |
 | Redis 6.2+ (or a Redis-compatible server) | for more than one instance | usage holds and usage rate limits' counters, rate limits, admin lockouts, captcha challenges, card-testing declines, NMI request pacing, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
 | Vault | optional | with `vault.kv_mount`, every merchant's configuration, credentials included; a Transit mount signs for Solana crankers | without a KV mount the merchant manifest is the configuration, read-only |
 | SMTP | optional | billing mail, the server's own sign-in codes | no email |
@@ -273,7 +273,7 @@ A renamed merchant answers only at its new name: its former name resolves nothin
 | `email_smtp.username`, `email_smtp.password` | credentials (`EMAIL_SMTP_PASSWORD` from a secret) |
 | `email_smtp.from` | the deployment's own mailbox (`Billing <billing@example.com>`), whose name heads every email; billing mail uses the merchant's `profile.from_email` when set |
 
-The server sends customer messages and account email through `helpers/message/email` over this SMTP server, in its one built-in layout. It sends no text messages: OpenRails' messages carry no phone number. To queue, retry and record messages, or to send texts, embed OpenRails and wire User Intelligence's outbox as `Deps.Email`.
+The server emails customer notices direct, and account email, through `helpers/message/email` over this SMTP server, in its one built-in layout. It sends no text messages: OpenRails holds no customer phone number. A merchant whose document names notifications endpoints has its customers' notices published there instead, by each customer's issuer, to the User Intelligence of its own application, which decides inbox, email or SMS ([merchant configuration](merchant-configuration.md)).
 
 **Vault, card vault and Solana**
 
@@ -717,7 +717,7 @@ From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 |---|---|
 | `GET /` | a summary, always 200: `service`, `version`, `status` (`ready` or `not_ready`, as `/health/ready` would answer) and `links` to `/v1`, `/v1/config`, the console (`/admin/`, null when disabled) and the health routes. Public, and says no more than `/health/ready` |
 | `GET /health/live` | the process serves HTTP; only after PostgreSQL answers and migrations finish, so allow a long startup probe |
-| `GET /health/ready` | PostgreSQL, the merchants service, OpenRails' River where the process runs the workers (not under `--no-workers`), and a second factor staff can enroll (`totp.key`). Redis, Vault, ClickHouse, PSP posture and refused configuration are degraded, never failing. Public and detail-free: a failure is logged and answers 503 |
+| `GET /health/ready` | PostgreSQL, the merchants service, OpenRails' River where the process runs the workers (not under `--no-workers`; 503 until they and AuthKit's have started), and a second factor staff can enroll (`totp.key`). Redis, Vault, ClickHouse, PSP posture and refused configuration are degraded, never failing. Public and detail-free: a failure is logged and answers 503 |
 | `GET /metrics` on `metrics_port` | the operator's Prometheus telemetry, on its own listener so it is never public (unset serves none; the chart enables it on 9090 with its own ClusterIP Service): `openrails_dependency_up{dependency,class}`, `openrails_abuse_state_fallbacks_total` and, per job kind, `openrails_job_overrunning`, `openrails_job_retryable`, `openrails_job_discarded` and `openrails_job_last_completed_timestamp_seconds`; and the engine's meter (`Deps.Meter`, which the server sets unless yours does): `openrails_signals_total{signal}` and `openrails_incidents_open{type,severity}`, naming no merchant. Not the merchant dashboard's business metrics, which are the `/v1/metrics` API on `port`. `Server.MetricsHandler` mounts it in your own binary |
 | probes | `openrails_psp_posture`, `openrails_configuration` (what is not served and why), `openrails_solana_crankers` and `openrails_job_progress` |
 | `openrails workers [--json]` | each job kind as River holds it: overrunning, retrying and discarded jobs, last completion and the newest error |
@@ -968,12 +968,11 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | the event log | 90 days |
 | `webhook_events` | 90 days after completion |
 | `idempotency_keys` | at expiry |
-| `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
-| `consumptions` | a day after `window_ends_at`, when the row stops counting; a lifetime limit's with the customer |
+| `allowance_log` | 90 days after `created_at` |
 | `usage_streams` (with their usage holds) | 61 days after the last sync |
 | `signal_counts` | 90 days after `hour_at` |
 
-The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, and a limit window's usage a day after it ends (a lifetime limit's stays). Usage periods and history have no TTL; a merchant purge deletes their rows.
+The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, and a failed-usage grace window's usage a day after it ends. Usage periods and history have no TTL; a merchant purge deletes their rows.
 
 The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a usage stream answers resends for 61 days after its last sync, and usage settled after its limit window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 

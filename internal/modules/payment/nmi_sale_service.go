@@ -9,6 +9,7 @@ import (
 	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -46,6 +47,8 @@ type NMISaleService struct {
 	Checkouts *checkout.Service
 	// Custody charges cards a Basis Theory custodian holds.
 	Custody *CustodianSaleService
+	// Custodians is the runtime custodian capability registry.
+	Custodians *custodians.Registry
 }
 
 func NewNMISaleService(clock clockwork.Clock, railPMService *paymentmethods.RailPaymentMethodService) *NMISaleService {

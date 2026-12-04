@@ -63,7 +63,9 @@ type Server struct {
 	customerAdmissionPolicy func(context.Context, auth.Verified, config.CustomerBinding) error
 	cfg                     *billing.Config
 	runtime                 *app.Runtime
-	// draining fails readiness while the process stops (Drain).
+	// starting fails readiness while the process's background work starts
+	// (Starting), and draining while the process stops (Drain).
+	starting atomic.Bool
 	draining atomic.Bool
 	// noted is the readiness and job-health failures last logged: a probe
 	// or scrape logs one only when it changes.
@@ -326,6 +328,13 @@ func (s *Server) billingCredentialsHTTP(next http.Handler) http.Handler {
 func (s *Server) HTTPRoutes() *router.Table {
 	return &router.Table{Entries: append([]router.Entry(nil), s.nativeRoutes.Entries...), Log: s.Log}
 }
+
+// Starting fails /health/ready until Started: the process serves while its
+// background work starts.
+func (s *Server) Starting() { s.starting.Store(true) }
+
+// Started ends Starting.
+func (s *Server) Started() { s.starting.Store(false) }
 
 // Drain fails /health/ready from now on, so load balancers stop routing here
 // while the process finishes what it serves.

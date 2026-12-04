@@ -476,9 +476,9 @@ for _, line := range lines { // the customer's line on the meter, after this vot
 return nil
 ```
 
-`reset.kind` accepts `week` and `month` for UTC calendar windows. Weeks start on Monday. Other supported windows are `fixed`, `billing_period`, `session`, `rolling`, `rate` and `lifetime`. Calendar limits count usage before a grant, so a customer who gains a larger limit sees the usage already counted in its window. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
+A limit on a named meter is a metered entitlement: it refills `capacity` each window of its `reset`. `reset.kind` accepts `week` and `month` for UTC calendar windows (weeks start on Monday), `fixed` (from the subscription or the first use), `billing_period`, `session` and `lifetime`. Without `rollover` a refill resets the balance to `capacity`; with `rollover: true` it adds `capacity` up to `max_balance`, which caps that entitlement's own balance (an allowance of 10 a week held up to 30). Several held on one meter never add up: the largest applies, and a customer moving to a larger or smaller one keeps what it already used this window; they must share a reset (`allowance_reset_mismatch`). A customer that never spends one stores nothing; refills are computed when it is read or spent. A `rolling` or `rate` reset makes a rate limit instead, counted in Redis. `overrun: admit_while_positive` lets the crossing request finish. `require_estimate` admits only an estimate that fits.
 
-Staff (`POST /v1/admin/customers/{customer_id}/limit-resets`) restart the customer's calendar week or month of a limit, and of the limits that count with it, now: usage admitted from then counts in the new window until the calendar window ends. Live usage holds stay counted until capture or release. Usage admitted before the reset stays in its previous window, even when reported later. A retry with the same `source_id` returns the current standing of the same reset without opening another. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who reset the limit.
+Staff (`POST /v1/admin/customers/{customer_id}/limit-resets`) refill the customer's metered entitlement on the limit's meter now: to its capacity, or with rollover by one refill; a first-use, session or lifetime window restarts now. Live usage holds stay counted until capture or release. A retry with the same `source_id` returns the current standing without refilling again. `reason` (1 to 500 characters) says why; the staff action audit (the `admin_limit_reset` log record) keeps it with who refilled the limit.
 
 Refusals are verdicts, not errors:
 
@@ -604,7 +604,7 @@ stop := func(ctx context.Context) error {
 
 ## Events
 
-OpenRails records billing facts in a retained, ordered log. It emails customers the facts the merchant turns on ([customer messages](#customer-messages)); your app reads the log for everything else: inboxes, other email, preferences. `Events()` (or `GET /v1/app/events` with `merchant:events:read`) pages it by cursor; OpenRails keeps no readers or acknowledgments.
+OpenRails records billing facts in a retained, ordered log. It tells customers the facts the merchant turns on, through the merchant's notice destination ([customer messages](#customer-messages)); your app reads the log for everything else. `Events()` (or `GET /v1/app/events` with `merchant:events:read`) pages it by cursor; OpenRails keeps no readers or acknowledgments.
 
 ```go guide:events
 for {
@@ -649,8 +649,8 @@ The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`, `
 - `subscription_canceled` is renewal stopped with access remaining; `premium_ended` with `data.access_ended: true` is access closed.
 - `payment_method_failed`, `payment_method_update_required`, `payment_authentication_required` and `invoice_collection_stopped` carry the retry decision and a `recovery_action` you map to a page. Re-read before acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
-- `notice_updated` and `notice_resolved` change a customer's account-inbox notice: an ongoing one's new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. Neither sends an email.
-- Selected notices go to the merchant's inbox: embedded, `Deps.Notifications` ([embedded.md](embedded.md#account-inbox)); otherwise where its document's `notifications` names.
+- `notice_updated` and `notice_resolved` change a customer's ongoing notice: its new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. A publishing destination is sent the update or the withdrawal; neither is emailed direct.
+- Each notice goes to the merchant's publisher, which takes it where the customer's issuer says: the endpoint its document's `notifications` names for that issuer, else its default; else the embedded host's `Deps.Notifications` when it addresses the customer ([embedded.md](embedded.md#customer-notices)); else an email through `Deps.Email`.
 
 ## HTTP-only operations
 
@@ -666,7 +666,7 @@ These routes have no Go operation: they are support, operator and reporting work
 
 ### Customer messages
 
-OpenRails tells customers about their receipts, payment problems, cancellation confirmations and price-change notices through the deployment's sender (`Deps.Email`); the merchant's `messages` document turns each event type on or off ([guide](guide.md#customer-messages)). No route reads what was sent: OpenRails keeps no record of it, and a sender that records, such as User Intelligence's outbox, is where to look.
+OpenRails tells customers about their receipts, payment problems, cancellation confirmations and price-change notices through the merchant's publisher: the endpoint its document's `notifications` names for the customer's issuer, the embedded host's publisher, or direct email through `Deps.Email`; the merchant's `messages` document turns each event type on or off ([guide](guide.md#customer-messages)). No route reads what was told: OpenRails keeps no record of it, and the destination is where to look.
 
 ### Imports and archives
 

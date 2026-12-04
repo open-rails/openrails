@@ -170,7 +170,7 @@ func TestFindingAlerts(t *testing.T) {
 		}
 		fleet := startFleet(t, a.world)
 		eventually(t, func() bool {
-			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_message").States(rivertype.JobStateScheduled))
+			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.customer_notice").States(rivertype.JobStateScheduled))
 			return err == nil && len(jobs.Jobs) == 2
 		}, 30*time.Second, 20*time.Millisecond, "both messages past the cap wait")
 		limited := incidentsOf(t, a.alpha, incidents.MessagesRateLimited, "", "")

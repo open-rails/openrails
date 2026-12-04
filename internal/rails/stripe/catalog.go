@@ -18,14 +18,15 @@ import (
 
 // NewCatalogReader constructs a write-blocked Stripe catalog reader for target.
 func (r *Rail) NewCatalogReader(ctx context.Context, target rails.PSPTarget) (rails.CatalogReader, error) {
-	if r.deps.StripeClients == nil {
+	clients := r.stripeClients()
+	if clients == nil {
 		return nil, errors.New("provider catalog: stripe clients are not wired")
 	}
 	key, err := r.pspSecret(ctx, target, "secret_key")
 	if err != nil {
 		return nil, fmt.Errorf("secret secret_key: %w", err)
 	}
-	return newCatalogReader(r.deps.Log, key, r.deps.StripeClients.ReadOnlyClient(30*time.Second)), nil
+	return newCatalogReader(r.deps.Log, key, clients.ReadOnlyClient(30*time.Second)), nil
 }
 
 type catalogReader struct {

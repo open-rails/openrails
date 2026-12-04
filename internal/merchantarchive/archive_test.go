@@ -116,9 +116,6 @@ func TestBuildCopySQLSchemaQualifiedAndDeterministic(t *testing.T) {
 	if count := buildCountSQL("custom_schema", pay, mid, now); count != `SELECT count(*) FROM "custom_schema"."payments" t WHERE t.merchant_id = '11111111-1111-4111-8111-111111111111'::uuid` {
 		t.Fatalf("payments count = %s", count)
 	}
-	if count := buildCountSQL("billing", tablePlan{Name: "consumptions"}, mid, now); !strings.Contains(count, "t.window_ends_at > '2026-06-01T12:00:00.123456Z'::timestamptz") {
-		t.Fatalf("consumptions count = %s", count)
-	}
 
 	// Table without PK orders by all columns text COLLATE "C" NULLS FIRST.
 	wh := tablePlan{

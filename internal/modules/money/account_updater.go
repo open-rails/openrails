@@ -4,27 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"strings"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 var _ paymentmethods.AccountUpdaters = (*MerchantCollectionAdapterBuilder)(nil)
 
-// AccountUpdater arms the real-time Account Updater for a card a Basis Theory
-// vault holds (merchant-owned or platform), when its vault arms it and the card
-// is Visa or Mastercard. Every other holder updates its cards in place.
+// AccountUpdater arms the real-time Account Updater for a card held by a
+// custodian that implements custodians.AccountUpdaterProvider, when its vault
+// arms it and the card network is covered. Every other holder updates its cards
+// in place.
 func (b *MerchantCollectionAdapterBuilder) AccountUpdater(ctx context.Context, m gen.BillingPaymentMethod) (paymentmethods.AccountUpdater, bool, error) {
 	if !paymentmethods.AsksForUpdates(m) {
+		return nil, false, nil
+	}
+	provider, ok := custodians.As[custodians.AccountUpdaterProvider](b.custodiansRegistry(), m.Custodian)
+	if !ok {
 		return nil, false, nil
 	}
 	ref := models.DerefStr(m.RailMethodRef)
@@ -32,104 +34,112 @@ func (b *MerchantCollectionAdapterBuilder) AccountUpdater(ctx context.Context, m
 	if b == nil || svc == nil {
 		return nil, false, errors.New("account updater: card vaults are not armed")
 	}
-	custody, err := svc.BasisTheoryCustodianConfig(ctx, billing.MerchantID(m.MerchantID), m.CustodianID)
-	if errors.Is(err, merchants.ErrCustodianNotDeclared) || errors.Is(err, merchants.ErrPlatformVaultUnavailable) {
-		return nil, false, nil
-	}
+	custody, creds, armed, err := b.custodianCredentials(ctx, svc, m)
 	if err != nil {
 		return nil, false, err
 	}
-	if !custody.AccountUpdater {
+	if !armed || !custody.AccountUpdater {
 		return nil, false, nil
 	}
-	if custody.Custodian != m.Custodian || b.BasisTheoryTransport != nil && custody.Environment != config.ClassTest {
-		return nil, false, errors.New("account updater: card custody identity changed")
-	}
-	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: b.DB}, billing.MerchantID(m.MerchantID), basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: b.BasisTheoryTransport})
+	updater, err := provider.NewAccountUpdater(ctx, creds, ref)
 	if err != nil {
+		if errors.Is(err, custodians.ErrTestWireLiveRefused) {
+			return nil, false, errors.New("account updater: card custody identity changed")
+		}
 		return nil, false, err
 	}
-	return basisTheoryUpdater{client: client, token: ref, tenant: custody.AccountID, container: custody.Container}, true, nil
+	return custodianAccountUpdater{updater: updater}, true, nil
 }
 
 var _ paymentmethods.NetworkTokens = (*MerchantCollectionAdapterBuilder)(nil)
 
-// NetworkToken provisions the network token of a card a merchant's Basis
-// Theory vault holds, when the vault provisions them: from the stored token,
-// no customer present. The vault provisions one per card number.
+// NetworkToken provisions the network token of a card held by a custodian that
+// implements custodians.NetworkTokenProvider, when its vault provisions them:
+// from the stored token, no customer present.
 func (b *MerchantCollectionAdapterBuilder) NetworkToken(ctx context.Context, m gen.BillingPaymentMethod, key string) (paymentmethods.Card, bool, error) {
-	if b == nil || b.merchants() == nil || m.Custodian != models.CustodianBasisTheory || models.DerefStr(m.RailMethodRef) == "" {
+	if b == nil || b.merchants() == nil || models.DerefStr(m.RailMethodRef) == "" {
+		return paymentmethods.Card{}, false, nil
+	}
+	provider, ok := custodians.As[custodians.NetworkTokenProvider](b.custodiansRegistry(), m.Custodian)
+	if !ok {
 		return paymentmethods.Card{}, false, nil
 	}
 	svc := b.merchants()
-	custody, err := svc.BasisTheoryCustodianConfig(ctx, billing.MerchantID(m.MerchantID), m.CustodianID)
-	if errors.Is(err, merchants.ErrCustodianNotDeclared) {
-		return paymentmethods.Card{}, false, nil
-	}
+	custody, creds, armed, err := b.custodianCredentials(ctx, svc, m)
 	if err != nil {
 		return paymentmethods.Card{}, false, err
 	}
-	if !custody.NetworkTokens {
+	if !armed || !custody.NetworkTokens {
 		return paymentmethods.Card{}, false, nil
 	}
-	if custody.Custodian != m.Custodian || b.BasisTheoryTransport != nil && custody.Environment != config.ClassTest {
-		return paymentmethods.Card{}, false, errors.New("network token: card custody identity changed")
-	}
-	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: b.DB}, billing.MerchantID(m.MerchantID), basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: b.BasisTheoryTransport})
+	nt, err := provider.ProvisionNetworkToken(ctx, creds, models.DerefStr(m.RailMethodRef), key)
 	if err != nil {
-		return paymentmethods.Card{}, false, err
-	}
-	nt, err := client.CreateNetworkToken(ctx, basistheory.NetworkTokenRequest{TokenID: models.DerefStr(m.RailMethodRef), IdempotencyKey: key})
-	if err != nil {
+		if errors.Is(err, custodians.ErrTestWireLiveRefused) {
+			return paymentmethods.Card{}, false, errors.New("network token: card custody identity changed")
+		}
 		return paymentmethods.Card{}, true, err
 	}
 	return paymentmethods.Card{NetworkTokenID: nt.ID, NetworkTokenStatus: nt.Status, NetworkTokenPAR: nt.PAR}, true, nil
 }
 
-type basisTheoryUpdater struct {
-	client                   *basistheory.Client
-	token, tenant, container string
-}
-
-func (u basisTheoryUpdater) Update(ctx context.Context, key string) (paymentmethods.AccountUpdate, error) {
-	res, err := u.client.UpdateCard(ctx, u.token, key)
-	var apiErr *basistheory.APIError
-	if errors.As(err, &apiErr) {
-		switch status := apiErr.Status; {
-		case status == http.StatusUnauthorized || status == http.StatusForbidden:
-			return paymentmethods.AccountUpdate{}, fmt.Errorf("%w: %w", paymentmethods.ErrAccountUpdaterUnauthorized, err)
-		case status == http.StatusRequestTimeout || status == http.StatusConflict || status == http.StatusTooManyRequests || status >= 500:
-			// Retryable under the same key.
-		case status >= 400:
-			return paymentmethods.AccountUpdate{}, fmt.Errorf("%w: %w", paymentmethods.ErrAccountUpdateRefused, err)
-		}
+func (b *MerchantCollectionAdapterBuilder) custodianCredentials(ctx context.Context, svc *merchants.Service, m gen.BillingPaymentMethod) (*config.ResolvedCustodian, custodians.Credentials, bool, error) {
+	mid := billing.MerchantID(m.MerchantID)
+	custody, err := svc.CustodianConfig(ctx, mid, m.CustodianID)
+	if errors.Is(err, merchants.ErrCustodianNotDeclared) || errors.Is(err, merchants.ErrPlatformVaultUnavailable) {
+		return nil, custodians.Credentials{}, false, nil
 	}
 	if err != nil {
-		return paymentmethods.AccountUpdate{}, err
+		return nil, custodians.Credentials{}, false, err
 	}
-	out := paymentmethods.AccountUpdate{ResultCode: strings.TrimSpace(res.ResultCode)}
-	switch basistheory.ClassifyAccountUpdaterResult(out.ResultCode) {
-	case basistheory.AUOutcomeUpdated:
-		t := res.NewToken
-		if t == nil || strings.TrimSpace(t.ID) == "" {
-			return out, fmt.Errorf("%w: %s carries no token", paymentmethods.ErrAccountUpdateRefused, out.ResultCode)
+	transport := b.custodianTransport(custody.Custodian)
+	if custody.Custodian != m.Custodian || transport != nil && custody.Environment != config.ClassTest {
+		return nil, custodians.Credentials{}, false, errors.New("card custody identity changed")
+	}
+	readOnly := (controls.View{DB: b.DB}).Posture(ctx, m.MerchantID).ReadOnly()
+	creds := custodians.Credentials{
+		Kind:          custody.Custodian,
+		Environment:   custody.Environment,
+		AccountID:     custody.AccountID,
+		Secrets:       map[string]string{custodians.SecretAPIKey: custody.APIKey},
+		DeploymentURL: custody.APIBaseURL,
+		Container:     custody.Container,
+		Transport:     transport,
+		ReadOnly:      readOnly,
+	}
+	return custody, creds, true, nil
+}
+
+type custodianAccountUpdater struct {
+	updater custodians.CardAccountUpdater
+}
+
+func (u custodianAccountUpdater) Update(ctx context.Context, key string) (paymentmethods.AccountUpdate, error) {
+	res, err := u.updater.Update(ctx, key)
+	if err != nil {
+		switch {
+		case errors.Is(err, custodians.ErrAccountUpdaterUnauthorized):
+			return paymentmethods.AccountUpdate{}, fmt.Errorf("%w: %w", paymentmethods.ErrAccountUpdaterUnauthorized, err)
+		case errors.Is(err, custodians.ErrAccountUpdateRefused):
+			return paymentmethods.AccountUpdate{}, fmt.Errorf("%w: %w", paymentmethods.ErrAccountUpdateRefused, err)
+		default:
+			return paymentmethods.AccountUpdate{}, err
 		}
-		// The new token must stay inside the card's accepted custody, as a
-		// converted one must before it is stored.
-		if t.TenantID != u.tenant || t.Type != "card" || u.container != "" && (len(t.Containers) != 1 || t.Containers[0] != u.container) {
-			return out, fmt.Errorf("%w: updated card is outside its accepted custody", paymentmethods.ErrAccountUpdateRefused)
+	}
+	out := paymentmethods.AccountUpdate{
+		ResultCode: res.ResultCode,
+		NoUpdate:   res.NoUpdate,
+	}
+	if res.MethodRef != "" {
+		out.Card = paymentmethods.Card{
+			Card:          res.Card,
+			Fingerprint:   res.Fingerprint,
+			RailMethodRef: res.MethodRef,
 		}
-		card := models.Card{}
-		if c := t.Card; c != nil {
-			card = models.ParseCard(c.Brand, c.Last4, "")
-			if c.ExpirationMonth >= 1 && c.ExpirationMonth <= 12 && c.ExpirationYear >= 2000 {
-				card.ExpMonth, card.ExpYear = c.ExpirationMonth, c.ExpirationYear
-			}
-		}
-		out.Card = paymentmethods.Card{Card: card, Fingerprint: t.Fingerprint, RailMethodRef: t.ID}
-	case basistheory.AUOutcomeClosed:
+	}
+	switch res.Advice {
+	case custodians.AdviceClosed:
 		out.Advice = paymentmethods.AdviceClosed
-	case basistheory.AUOutcomeContactCardholder:
+	case custodians.AdviceContactCardholder:
 		out.Advice = paymentmethods.AdviceContactCardholder
 	}
 	return out, nil

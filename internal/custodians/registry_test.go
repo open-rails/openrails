@@ -49,6 +49,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.Equal(t, ProtocolPSP, nmi.Protocol())
 	require.Equal(t, DeleteMethod, nmi.DeleteOperation())
 	require.False(t, nmi.AsksForUpdates())
+	require.False(t, nmi.Descriptor().RequiresBinding)
 
 	stripe, ok := Of(models.CustodianStripe)
 	require.True(t, ok)
@@ -56,6 +57,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.True(t, stripe.Reaches(models.RailStripe))
 	require.Equal(t, ProtocolPSP, stripe.Protocol())
 	require.Equal(t, "", stripe.DeleteOperation())
+	require.False(t, stripe.Descriptor().RequiresBinding)
 
 	bt, ok := Of(models.CustodianBasisTheory)
 	require.True(t, ok)
@@ -64,6 +66,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.Equal(t, ProtocolBasisTheory, bt.Protocol())
 	require.Equal(t, DeleteMethod, bt.DeleteOperation())
 	require.True(t, bt.AsksForUpdates())
+	require.False(t, bt.Descriptor().RequiresBinding)
 
 	platform, ok := Of(models.CustodianPlatform)
 	require.True(t, ok)
@@ -72,6 +75,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.Equal(t, ProtocolBasisTheory, platform.Protocol())
 	require.Equal(t, DeleteMethod, platform.DeleteOperation())
 	require.True(t, platform.AsksForUpdates())
+	require.False(t, platform.Descriptor().RequiresBinding)
 
 	hs, ok := Of(models.CustodianHyperSwitch)
 	require.True(t, ok)
@@ -80,6 +84,7 @@ func TestUnifiedCustodianDescriptorsAndSemantics(t *testing.T) {
 	require.Equal(t, ProtocolHyperSwitch, hs.Protocol())
 	require.Equal(t, DeleteMethod, hs.DeleteOperation())
 	require.False(t, hs.AsksForUpdates())
+	require.True(t, hs.Descriptor().RequiresBinding)
 }
 
 func TestCustodianRegistryLookupsAndAs(t *testing.T) {

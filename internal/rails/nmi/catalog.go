@@ -16,14 +16,15 @@ func (r *Rail) NewCatalogReader(ctx context.Context, target rails.PSPTarget) (ra
 	if svc == nil {
 		return nil, errors.New("provider catalog: merchant configuration is not wired")
 	}
-	if r.deps.NMIClients == nil {
+	clients := r.nmiClients()
+	if clients == nil {
 		return nil, errors.New("provider catalog: nmi clients are not wired")
 	}
 	scope, err := r.resolveScope(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	client, err := r.deps.NMIClients.Client(ctx, svc.Secrets(), target.MerchantID, scope)
+	client, err := clients.Client(ctx, svc.Secrets(), target.MerchantID, scope)
 	if err != nil {
 		return nil, err
 	}

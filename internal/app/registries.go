@@ -7,7 +7,9 @@ import (
 	nmicust "github.com/open-rails/openrails/internal/custodians/nmi"
 	platformcust "github.com/open-rails/openrails/internal/custodians/platform"
 	stripecust "github.com/open-rails/openrails/internal/custodians/stripe"
+	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
@@ -23,10 +25,10 @@ func (r *Runtime) WireRails() {
 
 	r.Rails = rails.NewRegistry(
 		nmirail.New(nmirail.Deps{
-			DB:          r.DB,
-			MerchantsFn: merchantsFn,
-			NMIClients:  r.NMIClients,
-			Log:         r.Log,
+			DB:           r.DB,
+			MerchantsFn:  merchantsFn,
+			NMIClientsFn: func() *railresolve.NMIFactory { return r.NMIClients },
+			Log:          r.Log,
 		}),
 		ccbillrail.New(ccbillrail.Deps{
 			MerchantsFn:    merchantsFn,
@@ -36,12 +38,16 @@ func (r *Runtime) WireRails() {
 			Log:            r.Log,
 		}),
 		striperail.New(striperail.Deps{
-			MerchantsFn:   merchantsFn,
-			StripeClients: r.StripeClients,
-			Log:           r.Log,
+			MerchantsFn:     merchantsFn,
+			StripeClientsFn: func() *stripeapi.Factory { return r.StripeClients },
+			Log:             r.Log,
 		}),
 		solanarail.New(solanarail.Deps{
-			RPCResolver: r.SolanaRPCResolver,
+			DB:           r.DB,
+			MerchantsFn:  merchantsFn,
+			RPCResolver:  r.SolanaRPCResolver,
+			SolanaRPCURL: r.ProviderEndpoints.SolanaRPCURL,
+			Log:          r.Log,
 		}),
 	)
 

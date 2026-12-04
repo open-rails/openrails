@@ -531,3 +531,72 @@ test("OR-UI-08: the account's cancel dialog asks no reason and still cancels", a
   )
   expect(canceled.status).toBe("canceled")
 })
+
+test("OR-UI-09: an OpenRails notice renders from its kind, keyed fields and link", async ({
+  page,
+}) => {
+  // As OpenRails publishes a renewal's failure to an inbox: kind
+  // openrails.<event type>, data its message.
+  await page.evaluate(() =>
+    window.showNotification(
+      {
+        kind: "openrails.payment_method_failed",
+        data: {
+          title: "Your payment to Alpha didn't go through",
+          body: "We couldn't take your payment.",
+          fields: [
+            { key: "retry_status", value: "payment_method_required", type: "data" },
+            { key: "recovery_action", value: "update_payment_method", type: "data" },
+          ],
+          link: { label: "Update your payment method", url: "https://alpha.example/billing" },
+          locale: "en",
+          brand: "alpha",
+        },
+      },
+      { update_payment_method: "https://alpha.example/cards" }
+    )
+  )
+  const failed = page.locator('[data-orck="billing-notification"]').nth(0)
+  await expect(failed.getByText("Payment failed")).toBeVisible()
+  await expect(
+    failed.getByText("A new payment method was required before another payment attempt.")
+  ).toBeVisible()
+  await expect(failed.getByRole("link", { name: "Update payment method" })).toHaveAttribute(
+    "href",
+    "https://alpha.example/cards"
+  )
+  // A notice billing has no words of its own for shows its own, and links its
+  // own action when the host gives none.
+  await page.evaluate(() =>
+    window.showNotification(
+      {
+        kind: "openrails.subscription_canceled",
+        data: {
+          title: "You canceled your subscription to Alpha",
+          body: "This confirms that you canceled your subscription.",
+          fields: [{ key: "recovery_action", value: "resubscribe", type: "data" }],
+          link: { label: "Resume your subscription", url: "https://alpha.example/billing" },
+        },
+      },
+      {}
+    )
+  )
+  const canceled = page.locator('[data-orck="billing-notification"]').nth(1)
+  await expect(canceled.getByText("You canceled your subscription to Alpha")).toBeVisible()
+  await expect(canceled.getByRole("link", { name: "Resume your subscription" })).toHaveAttribute(
+    "href",
+    "https://alpha.example/billing"
+  )
+  // A bare kind is not OpenRails' notice, nor is an incident its operators
+  // are told of.
+  await page.evaluate(() =>
+    window.showNotification({ kind: "payment_method_failed", data: {} }, {})
+  )
+  await page.evaluate(() =>
+    window.showNotification(
+      { kind: "openrails.incident", data: { title: "Customer notices wait for their destination", body: "", fields: [] } },
+      {}
+    )
+  )
+  await expect(page.locator('[data-orck="billing-notification"]')).toHaveCount(2)
+})

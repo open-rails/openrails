@@ -20,6 +20,7 @@ import (
 // event log, in the order they were recorded.
 func balanceFacts(t *testing.T, w *world, customer billing.CustomerID, eventType string) []map[string]any {
 	t.Helper()
+	balancesChecked(t, w)
 	rows, err := w.pool.Query(t.Context(), "SELECT data FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
 		" WHERE source = 'host' AND subject_type = 'customer' AND subject_id = $1 AND event_type = $2 ORDER BY position", customer.UUID().String(), eventType)
 	require.NoError(t, err)

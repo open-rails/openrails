@@ -35,8 +35,10 @@ import (
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/pyth"
@@ -178,7 +180,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		database.SetEventStore(events)
 	}
 	noticeChannels := notificationinbox.NewChannels(opts.Notifications, opts.DeploymentNotifications, database.MerchantConfig)
-	database.SetNoticeChannels(noticeChannels)
+	database.SetNoticeDestinations(noticeChannels)
 
 	if !nilRedis(opts.Redis) {
 		redisClient = opts.Redis
@@ -211,13 +213,20 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	nmiClients.Transport = opts.NMITransport
 	// The ONE store-armed per-merchant credential builder
 	// (invoice collection adapters, manual-rebill + cancel NMI clients).
+	var custodianTransports custodians.Transports
+	if opts.BasisTheoryTransport != nil {
+		custodianTransports = custodianTransports.
+			With(models.CustodianBasisTheory, opts.BasisTheoryTransport).
+			With(models.CustodianPlatform, opts.BasisTheoryTransport)
+	}
 	collectionResolver := &money.MerchantCollectionAdapterBuilder{
-		StripeClients: stripeClients,
-		Config:        cfg,
-		DB:            database,
-		MerchantsFn:   merchantsFn,
-		NMIClients:    nmiClients,
-		Log:           logger,
+		CustodianTransports: custodianTransports,
+		StripeClients:       stripeClients,
+		Config:              cfg,
+		DB:                  database,
+		MerchantsFn:         merchantsFn,
+		NMIClients:          nmiClients,
+		Log:                 logger,
 	}
 	collectionResolver.BasisTheoryTransport = opts.BasisTheoryTransport
 	// Per-merchant Solana RPC (poller, crank, intent verify legs,
@@ -363,6 +372,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		runtime.PurchaseService.NMIClients = nmiClients
 		if held := runtime.PurchaseService.CustodianSaleService; held != nil {
 			held.NMIClients = nmiClients
+			held.CustodianTransports = custodianTransports
 			held.BasisTheoryTransport = opts.BasisTheoryTransport
 		}
 	}
@@ -371,6 +381,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	}
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.NMIClients = nmiClients
+		runtime.RailPaymentMethodService.CustodianTransports = custodianTransports
 		runtime.RailPaymentMethodService.BasisTheoryTransport = opts.BasisTheoryTransport
 	}
 	runtime.SolanaRPCResolver = solanaRPCResolver
@@ -384,9 +395,22 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if runtime.SolanaPayPoller != nil {
 		runtime.SolanaPayPoller.SetMerchantRPC(solanaRPCResolver)
 	}
-	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: opts.BasisTheoryTransport}
+	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: custodianTransports.TransportFor(models.CustodianBasisTheory)}
 	runtime.WireRails()
-	if err := runtime.wireMerchantConfig(ctx, opts.Vault, opts.BasisTheoryTransport); err != nil {
+	collectionResolver.Custodians = runtime.Custodians
+	if runtime.MoneyService != nil {
+		runtime.MoneyService.SetCustodians(runtime.Custodians)
+	}
+	if runtime.PurchaseService != nil {
+		runtime.PurchaseService.Custodians = runtime.Custodians
+		if runtime.PurchaseService.NMISaleService != nil {
+			runtime.PurchaseService.NMISaleService.Custodians = runtime.Custodians
+		}
+	}
+	if runtime.CollectionService != nil {
+		runtime.CollectionService.SetCustodians(runtime.Custodians)
+	}
+	if err := runtime.wireMerchantConfig(ctx, opts.Vault, custodianTransports); err != nil {
 		return nil, fmt.Errorf("initialize merchant configuration: %w", err)
 	}
 
@@ -464,7 +488,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Invoices.Swaps = runtime.PaymentSourceUpdateIntents
 	runtime.Contacts = directory
-	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
+	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
 	// Every instance paces each NMI account on one schedule, in Redis.

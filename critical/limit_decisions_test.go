@@ -16,10 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// tokenPlan has session and weekly allowances for one token meter.
+// tokenPlan has a session and a weekly allowance of input tokens, each on a
+// meter of its own (on one meter only the larger would apply).
 const tokenPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
+  week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   five_hour:
     capacity: '1000'
@@ -29,7 +31,7 @@ limits:
     overrun: admit_while_positive
   weekly:
     capacity: '1500'
-    meter: input-tokens
+    meter: week-tokens
     unit: usage_units
     reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive
@@ -248,20 +250,19 @@ func TestLimitDecisions(t *testing.T) {
 		require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
 		require.EqualValues(t, 1, customerLimit(t, w.alpha, other, "quota").Used, "only the item within the bound counts")
 	})
-	t.Run("OR-J23-S53/a-window-reads-the-same-units-however-often-the-store-has-run-the-read", func(t *testing.T) {
+	t.Run("OR-J23-S53/a-rated-spend-window-reads-the-same-spend-however-often-the-store-has-run-the-read", func(t *testing.T) {
 		w := newWorld(t)
-		applyLimits(t, w.alpha, tokenPlan)
-		customer := billing.CustomerID(uuid.New())
-		grantLimitProduct(t, w.alpha, customer, "pro", 24*30)
-		first := admitOne(t, w.alpha, chatAdmission(customer, "first", "large", 500))
-		require.True(t, first.Allowed())
-		first.capture(t, chatUsage("large", 500))
+		setTierSpendLimit(t, w.alpha, "monthly", "free", "USD", 5000, catalog.LimitReset{Kind: catalog.ResetMonth})
+		usageMeter(t, w.alpha, 100)
+		customer, _ := fundedCustomer(t, w)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "priced", 5))...)
 		// ClickHouse compiles an expression from its fourth run: the reads
-		// after that count the same units.
+		// after that price the same spend. (A metered entitlement reads its
+		// balance in PostgreSQL, not the store.)
 		for range 5 {
-			five := customerLimit(t, w.alpha, customer, "five_hour")
-			require.EqualValues(t, 500, five.Used)
-			require.EqualValues(t, 500, five.Remaining)
+			monthly := customerLimit(t, w.alpha, customer, "monthly")
+			require.EqualValues(t, 500, monthly.Used)
+			require.EqualValues(t, 4500, monthly.Remaining)
 		}
 	})
 	t.Run("OR-J23-S13/a-session-cap-lets-the-crossing-request-finish-and-refuses-the-next-until-it-resets", func(t *testing.T) {
@@ -512,14 +513,23 @@ func TestLimitDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S75/rated-spend-counts-what-usage-cost-in-every-reset-to-the-instant", func(t *testing.T) {
-		t.Run("a-session-opens-at-its-first-priced-usage-and-counts-it", func(t *testing.T) {
+		t.Run("a-fixed-window-tiled-from-the-epoch-counts-its-priced-usage-and-a-first-use-window-is-refused", func(t *testing.T) {
 			w := newWorld(t)
-			setTierSpendLimit(t, w.alpha, "session", "free", "USD", 500, catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: 3600})
+			setTierSpendLimit(t, w.alpha, "hour", "free", "USD", 500, catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: 3600, Anchor: catalog.AnchorSubscription})
 			usageMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
-			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "in-the-session", 5))...)
-			require.EqualValues(t, 500, customerLimit(t, w.alpha, customer, "session").Used)
-			requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "over", 100)), "session")
+			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "in-the-hour", 5))...)
+			hour := customerLimit(t, w.alpha, customer, "hour")
+			require.EqualValues(t, 500, hour.Used)
+			epoch := time.Unix(0, 0).UTC()
+			same(t, ptr(epoch.Add(w.clock.Now().Sub(epoch)/time.Hour*time.Hour)), hour.WindowStartsAt)
+			requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "over", 100)), "hour")
+			// Rated spend keeps no window start of its own: no session or
+			// first-use window.
+			for _, reset := range []catalog.LimitReset{{Kind: catalog.ResetSession, WindowSeconds: 3600}, {Kind: catalog.ResetFixed, WindowSeconds: 3600, Anchor: catalog.AnchorFirstUse}} {
+				_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "session", billing.SetLimitParams{Meter: catalog.RatedSpendMeter, Unit: "USD", Capacity: 500, Reset: reset})
+				requireCode(t, err, billing.CodeInvalidParam)
+			}
 		})
 		t.Run("a-rate-limit-drains-as-time-passes", func(t *testing.T) {
 			w := newWorld(t)

@@ -1,16 +1,20 @@
-// Package notice maps a merchant's billing facts to the customer account-inbox
-// notices they change. A notice is current state under a deterministic key: a
-// fact publishes it, a notice_updated fact replaces its content and a
-// notice_resolved fact withdraws it. Each change is delivered by its own job
-// (openrails.customer_notice), queued with its fact; its sequence is the fact's
-// recorded_at, strictly increasing per merchant in commit order.
+// Package notice maps a merchant's billing facts to the customer notices they
+// make. A notice is told under a deterministic key: one-time ones (a receipt)
+// under their fact's, ongoing ones (a payment issue, an access end) under
+// their subscription's or invoice's, where a notice_updated fact replaces the
+// content and a notice_resolved fact withdraws it. Each fact is delivered by
+// its own job (openrails.customer_notice), queued with it; its sequence is the
+// fact's recorded_at, strictly increasing per merchant in commit order.
 package notice
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/helpers/message"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
@@ -27,31 +31,63 @@ const (
 // IsNoticeFact reports whether eventType is a notice's update or resolution.
 func IsNoticeFact(eventType string) bool { return eventType == Updated || eventType == Resolved }
 
-// JobKind delivers one fact's change to its notice.
+// JobKind delivers one fact to its merchant's notice destination.
 const JobKind = "openrails.customer_notice"
 
-// Args is one fact's delivery: the fact's event id in its merchant's log.
+// Attempts bounds the tries a direct send spends. Anything else a notice
+// waits for (its destination, the merchant's configuration, the database or
+// the directory) holds it without spending them.
+const Attempts = 10
+
+// Args is one fact's delivery, one per fact: its event id in its merchant's
+// log, whether the merchant's writes were readonly when it was recorded, and
+// whether the fact moved real money then (livemode: false for a fact on a
+// test PSP, as Stripe marks a test event).
 type Args struct {
 	MerchantID uuid.UUID `json:"merchant_id"`
 	EventID    string    `json:"event_id"`
+	ReadOnly   bool      `json:"readonly,omitempty"`
+	Livemode   bool      `json:"livemode"`
 }
 
 func (Args) Kind() string { return JobKind }
 
 // InsertOpts makes one job per fact, completed ones included.
 func (Args) InsertOpts() river.InsertOpts {
-	return river.InsertOpts{Queue: "billing", UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
+	return river.InsertOpts{Queue: "billing", MaxAttempts: Attempts, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: []rivertype.JobState{
 		rivertype.JobStateAvailable, rivertype.JobStateCompleted, rivertype.JobStatePending,
 		rivertype.JobStateRetryable, rivertype.JobStateRunning, rivertype.JobStateScheduled}}}
 }
 
+// OneTimeFact reports whether a fact of eventType that changes no ongoing
+// notice (Of) tells once: every fact but a notice's update or resolution.
+func OneTimeFact(eventType string, changesNotice bool) bool {
+	return !changesNotice && !IsNoticeFact(eventType)
+}
+
 // Change is what one fact does to one notice.
 type Change struct {
-	// Key is the notice's deterministic id in the inbox.
+	// Key is the notice's deterministic id at its destination.
 	Key string
 	// Kind is the notice's kind: its first fact's event type.
 	Kind      string
 	Withdrawn bool
+}
+
+// ID is the notice keyed key of merchant as a destination knows it: one
+// destination may take many merchants' notices.
+func ID(merchant uuid.UUID, key string) string { return merchant.String() + ":" + key }
+
+// Ongoing reports whether c's notice is state under its subscription's or
+// invoice's key, which later facts update or withdraw.
+func (c Change) Ongoing() bool { return !strings.HasPrefix(c.Key, eventPrefix) }
+
+const eventPrefix = "event:"
+
+// OneTime is the notice a fact of eventType, logged as eventID (ntf_<id>),
+// tells once under its own key.
+func OneTime(eventType, eventID string) Change {
+	return Change{Key: eventPrefix + strings.TrimPrefix(eventID, "ntf_"), Kind: eventType}
 }
 
 // The kinds a subscription's or an invoice's notices take.
@@ -85,10 +121,11 @@ func SubscriptionKey(id uuid.UUID, kind string) string {
 func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.String() + ":" + kind }
 
 // Of is the change a fact of eventType with data, logged as eventID
-// (ntf_<id>), makes to a notice; false when it changes none. Payment issues a
-// customer met in checkout or a plan change, where the page told them, and
-// endings that ended no access are not notices; an applied downgrade is one of
-// its own, never updated or resolved.
+// (ntf_<id>), makes to an ongoing notice; false when it changes none, a fact
+// that tells once included (OneTime). Payment issues a customer met in
+// checkout or a plan change, where the page told them, and endings that ended
+// no access change none; an applied downgrade is told on its own, never
+// updated or resolved.
 func Of(eventType string, data billing.NotificationData, eventID string) (Change, bool) {
 	kind := eventType
 	switch eventType {
@@ -111,7 +148,7 @@ func Of(eventType string, data billing.NotificationData, eventID string) (Change
 		if !data.DowngradeApplied {
 			return Change{}, false
 		}
-		return Change{Key: "event:" + strings.TrimPrefix(eventID, "ntf_"), Kind: kind}, true
+		return OneTime(kind, eventID), true
 	default:
 		return Change{}, false
 	}
@@ -121,7 +158,7 @@ func Of(eventType string, data billing.NotificationData, eventID string) (Change
 	if eventType == Updated {
 		return Change{}, false
 	}
-	return Change{Key: "event:" + strings.TrimPrefix(eventID, "ntf_"), Kind: kind}, true
+	return OneTime(kind, eventID), true
 }
 
 // subjectKey is the notice of kind about the subscription or invoice data
@@ -151,7 +188,7 @@ func Subscription(id uuid.UUID, kind string) Ref { return Ref{Subscription: id, 
 // Invoice is the notice of kind about invoice id.
 func Invoice(id uuid.UUID, kind string) Ref { return Ref{Invoice: id, Kind: kind} }
 
-// Key is the notice's id in the inbox.
+// Key is the notice's id at its destination.
 func (r Ref) Key() string {
 	if r.Subscription != uuid.Nil {
 		return SubscriptionKey(r.Subscription, r.Kind)
@@ -162,4 +199,40 @@ func (r Ref) Key() string {
 // Data is what a notice_resolved fact of r carries.
 func (r Ref) Data() billing.NotificationData {
 	return billing.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
+}
+
+// Delivery is what the notice job knows of the notice it hands its
+// merchant's publisher, beyond the notice itself: what a publisher that
+// sends messages direct needs, and the readonly posture a publisher that
+// keeps the notice's state holds it for.
+type Delivery struct {
+	// EventID is the fact's (ntf_<id>), a direct message's id.
+	EventID string
+	// RecordedAt is when the fact was recorded, a direct message's age.
+	RecordedAt time.Time
+	// Send: a direct message tells this notice: its case's first fact, of
+	// an event type the merchant sends, recorded while its writes were not
+	// readonly. An update, a resolution or a publication only an inbox
+	// shows is not sent.
+	Send bool
+	// ReadOnly: the merchant's writes are readonly now; a publisher that
+	// keeps the notice's state holds it, a direct one sends nothing.
+	ReadOnly bool
+	// From is a direct message's sender: the merchant profile's from_email.
+	From *message.Address
+	// Issuer is the customer's issuer, "" for the host's own users.
+	Issuer string
+}
+
+type deliveryKey struct{}
+
+// WithDelivery carries d to the publisher ctx is given to.
+func WithDelivery(ctx context.Context, d Delivery) context.Context {
+	return context.WithValue(ctx, deliveryKey{}, d)
+}
+
+// DeliveryOf is what the notice job carried on ctx; false outside one.
+func DeliveryOf(ctx context.Context) (Delivery, bool) {
+	d, ok := ctx.Value(deliveryKey{}).(Delivery)
+	return d, ok
 }

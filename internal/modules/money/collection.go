@@ -192,17 +192,8 @@ func (c *ScopedCharger) checkInstrumentForSubmit(ctx context.Context, req Charge
 		if err := mandates.Recheck(ctx, q, req.MerchantID, req.Instrument.Mandate); err != nil {
 			return errors.Join(charge.ErrInstrumentChanged, err)
 		}
-		if method.Custodian == models.CustodianHyperSwitch {
-			if req.HyperSwitch == nil {
-				return charge.ErrInstrumentChanged
-			}
-			binding, err := charge.FreezeHyperSwitchBinding(ctx, q, charge.CustodyOf(c.db), method, req.Instrument.PSPID, req.HyperSwitch.APIBaseURL)
-			if err != nil {
-				return err
-			}
-			if binding != *req.HyperSwitch {
-				return charge.ErrInstrumentChanged
-			}
+		if err := charge.RecheckCustodianBinding(ctx, nil, q, charge.CustodyOf(c.db), method, req.Instrument.PSPID, "", req.CustodianBinding); err != nil {
+			return err
 		}
 		return nil
 	})

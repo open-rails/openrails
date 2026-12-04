@@ -6,22 +6,16 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/config"
-	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/psphold"
-	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // The pull plane (provider refresh, the Verifier, per-sub probes,
@@ -89,13 +83,11 @@ type PSPCoverage struct {
 func (c PSPCoverage) Complete() bool { return c.Declared > 0 && c.Pulled >= c.Declared }
 
 // MerchantFetcherBuilder builds one merchant's fetchers/probers at use time
-// from the armed rail state (nil Merchants = nothing arms; fail closed).
+// from the armed rail state via the registered FetcherProvider capabilities
+// (nil Merchants or nil Rails = nothing arms; fail closed).
 type MerchantFetcherBuilder struct {
-	StripeClients *stripeapi.Factory
-	Config        *billing.Config
-	// Endpoints are the loopback fakes the pull clients reach
-	// (Deps.ProviderEndpoints); zero, the providers.
-	Endpoints config.ProviderEndpoints
+	Rails     *rails.Registry
+	Config    *billing.Config
 	Merchants *merchants.Service
 	DB        *db.DB
 
@@ -103,14 +95,10 @@ type MerchantFetcherBuilder struct {
 	// pulls; may target archived accounts for drain).
 	AccountIDs map[Provider]string
 
-	// NMIClients is the runtime's shared NMI client factory; its gateway and
-	// transport (the fake-provider seams) carry over to pull clients.
-	NMIClients *railresolve.NMIFactory
-	// DataLinkPacing paces live CCBill accounts' DataLink requests.
-	DataLinkPacing ccbill.Pacing
-	// WireDataLink adjusts each DataLink client the builder arms (test seam).
-	WireDataLink func(*ccbill.DataLinkClient)
-	Log          *slog.Logger
+	// WireClient carries an optional rail-specific test seam callback (e.g.,
+	// func(*ccbill.DataLinkClient)).
+	WireClient any
+	Log        *slog.Logger
 }
 
 // Build resolves the merchant's pull credentials and returns the armed plane.
@@ -118,10 +106,8 @@ type MerchantFetcherBuilder struct {
 // already logged) so the remaining rails keep pulling.
 func (b MerchantFetcherBuilder) Build(ctx context.Context, mid billing.MerchantID) MerchantPullClients {
 	out := newPullClients()
-	for _, provider := range []Provider{ProviderNMI, ProviderCCBill, ProviderStripe, ProviderSolana} {
-		if provider == ProviderSolana && b.DB == nil {
-			continue
-		}
+	for _, fp := range rails.WithCapability[FetcherProvider](b.Rails) {
+		provider := Provider(fp.ID())
 		if scope, ok := b.resolveScopeCoverage(ctx, mid, provider, &out); ok {
 			b.arm(ctx, mid, scope, &out)
 		}
@@ -191,28 +177,44 @@ func newPullClients() MerchantPullClients {
 
 func (b MerchantFetcherBuilder) arm(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, out *MerchantPullClients) {
 	provider := Provider(scope.Rail)
-	switch provider {
-	case ProviderNMI:
-		b.buildNMI(ctx, mid, scope, out)
-	case ProviderCCBill:
-		b.buildCCBill(ctx, mid, scope, out)
-	case ProviderStripe:
-		b.buildStripe(ctx, mid, scope, out)
-	case ProviderSolana:
-		b.buildSolana(ctx, mid, scope, out)
+	fp, ok := rails.As[FetcherProvider](b.Rails, models.Rail(scope.Rail))
+	if !ok {
+		return
 	}
-	_, fetches := out.Fetchers[provider]
-	_, probes := out.Probers[provider]
-	if fetches || probes {
+	opts := ArmOptions{
+		DB:        b.DB,
+		Merchants: b.Merchants,
+		Log:       b.Log,
+		RequireSecret: func(ctx context.Context, key string) (string, bool) {
+			return b.requireSecret(ctx, mid, scope, key, out)
+		},
+		WarnOnce: func(ctx context.Context, what, subject, state, msg string, args ...any) {
+			b.warnOnce(ctx, pullKey{what, mid, subject}, state, msg, args...)
+		},
+		WarnScopeError: func(ctx context.Context, err error) {
+			b.warnScopeError(ctx, mid, provider, err)
+		},
+		MarkUnavailable: func(err error) {
+			out.markUnavailable(provider, err)
+		},
+		WireClient: b.WireClient,
+	}
+	armed := fp.ArmPull(ctx, mid, scope, opts)
+	if armed.Fetcher != nil {
+		out.Fetchers[provider] = keyedFetcher{RailFetcher: armed.Fetcher, key: scope.AccountID}
+	}
+	if armed.Prober != nil {
+		out.Probers[provider] = armed.Prober
+	}
+	if armed.Fetcher != nil || armed.Prober != nil {
 		psphold.Clear(ctx, b.Log, mid.UUID(), scope.ID)
-		for _, what := range []string{"psp-config", "secret", "nmi-build", "ccbill-account"} {
+		for _, what := range []string{"psp-config", "secret"} {
+			pullNoted.Clear(pullKey{what, mid, scope.ID.String()})
+		}
+		for _, what := range armed.ClearWarnKeys {
 			pullNoted.Clear(pullKey{what, mid, scope.ID.String()})
 		}
 	}
-}
-
-func (b MerchantFetcherBuilder) readOnly(ctx context.Context, mid billing.MerchantID) bool {
-	return controls.View{DB: b.DB}.Posture(ctx, mid.UUID()).ReadOnly()
 }
 
 // resolveScopeCoverage is resolveScope plus the coverage record: how many PSPs
@@ -323,107 +325,4 @@ func (b MerchantFetcherBuilder) requireSecret(ctx context.Context, mid billing.M
 		return "", false
 	}
 	return value, true
-}
-
-func (b MerchantFetcherBuilder) buildNMI(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, out *MerchantPullClients) {
-	if _, ok := b.requireSecret(ctx, mid, scope, "security_key", out); !ok {
-		return // fail closed (logged): a declared account never falls back across planes
-	}
-	factory := &railresolve.NMIFactory{Postures: controls.View{DB: b.DB}, Log: b.Log}
-	if b.NMIClients != nil {
-		factory.Gateway, factory.Transport = b.NMIClients.Gateway, b.NMIClients.Transport
-	}
-	client, err := factory.Client(ctx, b.Merchants.Secrets(), mid, scope)
-	if err != nil {
-		out.markUnavailable(ProviderNMI, err)
-		// Fail closed: a declared account never falls back across planes.
-		if h, ok := psphold.As(err); ok {
-			psphold.Note(ctx, b.Log, h)
-			return
-		}
-		b.warnOnce(ctx, pullKey{"nmi-build", mid, scope.ID.String()}, errState(err), "provider pull: rail not armed — NMI client build failed", logx.Err(err), "merchant_id", mid.String(), "rail", "nmi")
-		return
-	}
-	out.Fetchers[ProviderNMI] = keyedFetcher{RailFetcher: NewNMIFetcher(client), key: scope.AccountID}
-	out.Probers[ProviderNMI] = &NMISubscriptionProber{Client: client}
-}
-
-func (b MerchantFetcherBuilder) buildCCBill(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, out *MerchantPullClients) {
-	// CCBill account_id is dash-joined (clientAccnum-clientSubacc, e.g.
-	// 999999-0000). Both parts are numeric, so the first dash splits.
-	acc, sub, cut := strings.Cut(strings.TrimSpace(scope.AccountID), "-")
-	if !cut || strings.TrimSpace(acc) == "" || strings.TrimSpace(sub) == "" {
-		b.warnOnce(ctx, pullKey{"ccbill-account", mid, scope.ID.String()}, scope.AccountID, "provider pull: rail not armed — CCBill account_id must be clientAccnum-clientSubacc (e.g. 999999-0000)", "merchant_id", mid.String(), "rail", "ccbill", "account_id", scope.AccountID)
-		return
-	}
-	username, ok := b.requireSecret(ctx, mid, scope, "datalink_username", out)
-	if !ok {
-		return
-	}
-	password, ok := b.requireSecret(ctx, mid, scope, "datalink_password", out)
-	if !ok {
-		return
-	}
-	dl := ccbill.NewDataLinkClient(b.Log, &config.CCBillConfig{
-		ClientAccNum:     strings.TrimSpace(acc),
-		ClientSubAcc:     strings.TrimSpace(sub),
-		DataLinkUsername: username,
-		DataLinkPassword: password,
-		Sandbox:          scope.Environment == config.EnvironmentSandbox,
-	})
-	dl.ReadOnly = b.readOnly(ctx, mid)
-	dl.Pacing = b.DataLinkPacing
-	if fake := b.Endpoints.CCBillDataLinkURL; fake != "" {
-		dl.BaseURL = fake
-		dl.LoopbackFixture = true
-	}
-	if b.WireDataLink != nil {
-		b.WireDataLink(dl)
-	}
-	out.Fetchers[ProviderCCBill] = keyedFetcher{RailFetcher: NewCCBillFetcher(dl), key: scope.AccountID}
-	out.Probers[ProviderCCBill] = &CCBillSubscriptionProber{Client: dl}
-}
-
-func (b MerchantFetcherBuilder) buildStripe(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, out *MerchantPullClients) {
-	secretKey, ok := b.requireSecret(ctx, mid, scope, "secret_key", out)
-	if !ok {
-		return
-	}
-	fetcher := NewStripeFetcher(secretKey)
-	fetcher.HTTPClient = b.StripeClients.ReadOnlyClient(30 * time.Second)
-	out.Fetchers[ProviderStripe] = keyedFetcher{RailFetcher: fetcher, key: scope.AccountID}
-	out.Probers[ProviderStripe] = &StripeSubscriptionProber{Prober: &subscriptions.HTTPStripeLivenessProber{
-		SecretKey:  secretKey,
-		HTTPClient: b.StripeClients.ReadOnlyClient(30 * time.Second),
-	}}
-}
-
-// buildSolana: Solana pulls read public chain state, so the rail needs no pull
-// credential. A declared Solana PSP arms the fetcher on its network: its
-// rpc_url first, the network's public endpoint as fallback.
-func (b MerchantFetcherBuilder) buildSolana(ctx context.Context, mid billing.MerchantID, scope merchants.PSPScope, out *MerchantPullClients) {
-	if b.DB == nil {
-		return
-	}
-	rpcURL, err := b.Merchants.OptionalPSPSecret(ctx, mid, scope, config.SolanaSecretRPCURL)
-	if err != nil {
-		b.warnScopeError(ctx, mid, ProviderSolana, err)
-		return
-	}
-	// A loopback fake RPC replaces the public one here as it does for the
-	// runtime's own Solana clients (hermetic CI never reaches devnet).
-	rpc := solanaint.RPCClientFor(b.Log, solanaint.RPCClientConfig{
-		Network:   scope.Environment,
-		URL:       rpcURL,
-		PublicURL: b.Endpoints.SolanaRPCURL,
-		ReadOnly:  true,
-	})
-	fetcher := NewSolanaFetcher(b.Log, rpc, SolanaSubscriptionSourceFromDB(b.DB))
-	// The PSP's treasury is the wallet the discovery lanes scan.
-	fetcher.MerchantWallet = scope.AccountID
-	plans := SolanaPlanSourceFromDB(b.DB)
-	fetcher.Plans = func(ctx context.Context) ([]string, error) { return plans(db.WithPSPID(ctx, scope.ID)) }
-	fetcher.Due = SolanaDueSubscriptionSourceFromDB(b.DB) // due-window bulk-fetch filter
-	fetcher.Resolve = SolanaLocalRecordResolverFromDB(b.DB)
-	out.Fetchers[ProviderSolana] = keyedFetcher{RailFetcher: fetcher, key: scope.AccountID}
 }

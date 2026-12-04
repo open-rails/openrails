@@ -22,6 +22,28 @@ func (q *Queries) CountMerchantKeptProviderFacts(ctx context.Context, merchantID
 	return count, err
 }
 
+const countMerchantRowsAllowanceBalances = `-- name: CountMerchantRowsAllowanceBalances :one
+SELECT count(*) FROM billing.allowance_balances WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsAllowanceBalances(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsAllowanceBalances, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsAllowanceLog = `-- name: CountMerchantRowsAllowanceLog :one
+SELECT count(*) FROM billing.allowance_log WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsAllowanceLog(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsAllowanceLog, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCheckoutSessionLines = `-- name: CountMerchantRowsCheckoutSessionLines :one
 SELECT count(*) FROM billing.checkout_session_lines l
 JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
@@ -50,24 +72,12 @@ func (q *Queries) CountMerchantRowsCheckoutSessions(ctx context.Context, merchan
 	return count, err
 }
 
-const countMerchantRowsConsumptions = `-- name: CountMerchantRowsConsumptions :one
-SELECT count(*) FROM billing.consumptions WHERE merchant_id = $1
+const countMerchantRowsCustomerBillingContacts = `-- name: CountMerchantRowsCustomerBillingContacts :one
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL
 `
 
-func (q *Queries) CountMerchantRowsConsumptions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsConsumptions, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
-SELECT count(*) FROM billing.customers
-WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL)
-`
-
-func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsCustomerContacts, merchantID)
+func (q *Queries) CountMerchantRowsCustomerBillingContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCustomerBillingContacts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -140,6 +150,28 @@ SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
 // stay with the transactions.
 func (q *Queries) CountMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsMoneyAccounts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsNoticeCircuits = `-- name: CountMerchantRowsNoticeCircuits :one
+SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsNoticeCircuits(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsNoticeCircuits, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsNotifierContacts = `-- name: CountMerchantRowsNotifierContacts :one
+SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsNotifierContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsNotifierContacts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -244,6 +276,24 @@ func (q *Queries) PurgeMerchantKeptProviderFacts(ctx context.Context, merchantID
 	return err
 }
 
+const purgeMerchantRowsAllowanceBalances = `-- name: PurgeMerchantRowsAllowanceBalances :exec
+DELETE FROM billing.allowance_balances WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsAllowanceBalances(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsAllowanceBalances, merchantID)
+	return err
+}
+
+const purgeMerchantRowsAllowanceLog = `-- name: PurgeMerchantRowsAllowanceLog :exec
+DELETE FROM billing.allowance_log WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsAllowanceLog(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsAllowanceLog, merchantID)
+	return err
+}
+
 const purgeMerchantRowsCheckoutSessionLines = `-- name: PurgeMerchantRowsCheckoutSessionLines :execrows
 DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
 WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
@@ -279,23 +329,12 @@ func (q *Queries) PurgeMerchantRowsCheckoutSessions(ctx context.Context, merchan
 	return result.RowsAffected(), nil
 }
 
-const purgeMerchantRowsConsumptions = `-- name: PurgeMerchantRowsConsumptions :exec
-DELETE FROM billing.consumptions WHERE merchant_id = $1
+const purgeMerchantRowsCustomerBillingContacts = `-- name: PurgeMerchantRowsCustomerBillingContacts :exec
+UPDATE billing.customers SET invoice_billing_contacts = NULL WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL
 `
 
-func (q *Queries) PurgeMerchantRowsConsumptions(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsConsumptions, merchantID)
-	return err
-}
-
-const purgeMerchantRowsCustomerContacts = `-- name: PurgeMerchantRowsCustomerContacts :exec
-UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_directory_updated_at = NULL, contact_updated_at = NULL, invoice_billing_contacts = NULL
-WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL)
-`
-
-func (q *Queries) PurgeMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerContacts, merchantID)
+func (q *Queries) PurgeMerchantRowsCustomerBillingContacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsCustomerBillingContacts, merchantID)
 	return err
 }
 
@@ -361,6 +400,24 @@ WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS
 
 func (q *Queries) PurgeMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsMoneyAccounts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsNoticeCircuits = `-- name: PurgeMerchantRowsNoticeCircuits :exec
+DELETE FROM billing.notice_circuits WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsNoticeCircuits(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsNoticeCircuits, merchantID)
+	return err
+}
+
+const purgeMerchantRowsNotifierContacts = `-- name: PurgeMerchantRowsNotifierContacts :exec
+DELETE FROM billing.notifier_contacts WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsNotifierContacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsNotifierContacts, merchantID)
 	return err
 }
 

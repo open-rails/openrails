@@ -75,14 +75,23 @@ type Descriptor struct {
 	// AsksForUpdates reports a vault that must be asked whether a card was
 	// reissued; every other updates its cards in place.
 	AsksForUpdates bool
-	Secrets        []SecretKey
-	Settings       []SettingKey
+	// RequiresBinding reports whether charges through this custodian must freeze
+	// and recheck an immutable custody policy binding via BindingFreezer.
+	RequiresBinding bool
+	Secrets         []SecretKey
+	Settings        []SettingKey
 	// WebhookSource is the event source this custodian's own webhooks arrive
 	// as. "" = the custodian sends none.
 	WebhookSource models.EventSource
 	// BrowserFlow is how a payment page must drive it. "" = the browser never
 	// talks to this custodian directly.
 	BrowserFlow string
+	// BrowserCSP declares the Content-Security-Policy origins this custodian's
+	// browser tokenization fields load from.
+	BrowserCSP CSPSources
+	// CardChangeSource is the payment_methods.card_change_source value stamped
+	// when this custodian's updater reports a card change.
+	CardChangeSource string
 }
 
 // Basis Theory / HyperSwitch setting and secret names. They live INSIDE the
@@ -113,19 +122,21 @@ const MaxAccountUpdaterLookaheadDays = 120
 
 var descriptors = []Descriptor{
 	{
-		Kind:            models.CustodianNMI,
-		DisplayName:     "NMI",
-		Bound:           true,
-		ProxyRails:      []models.Rail{models.RailNMI},
-		Protocol:        ProtocolPSP,
-		DeleteOperation: DeleteMethod,
+		Kind:             models.CustodianNMI,
+		DisplayName:      "NMI",
+		Bound:            true,
+		ProxyRails:       []models.Rail{models.RailNMI},
+		Protocol:         ProtocolPSP,
+		DeleteOperation:  DeleteMethod,
+		CardChangeSource: "nmi_acu",
 	},
 	{
-		Kind:        models.CustodianStripe,
-		DisplayName: "Stripe",
-		Bound:       true,
-		ProxyRails:  []models.Rail{models.RailStripe},
-		Protocol:    ProtocolPSP,
+		Kind:             models.CustodianStripe,
+		DisplayName:      "Stripe",
+		Bound:            true,
+		ProxyRails:       []models.Rail{models.RailStripe},
+		Protocol:         ProtocolPSP,
+		CardChangeSource: "stripe_updater",
 	},
 	{
 		Kind:               models.CustodianBasisTheory,
@@ -157,6 +168,12 @@ var descriptors = []Descriptor{
 		},
 		WebhookSource: models.EventSourceBasisTheory,
 		BrowserFlow:   FlowTokenize,
+		BrowserCSP: CSPSources{
+			ScriptSrc:  []string{"https://*.basistheory.com"},
+			FrameSrc:   []string{"https://*.basistheory.com"},
+			ConnectSrc: []string{"https://*.basistheory.com"},
+		},
+		CardChangeSource: "basis_theory_updater",
 	},
 	{
 		Kind:               models.CustodianHyperSwitch,
@@ -165,12 +182,14 @@ var descriptors = []Descriptor{
 		ProxyRails:         []models.Rail{models.RailNMI},
 		Protocol:           ProtocolHyperSwitch,
 		DeleteOperation:    DeleteMethod,
+		RequiresBinding:    true,
 		Secrets:            []SecretKey{{Name: SecretAPIKey, Required: true, MerchantWritable: true}},
 		Settings: []SettingKey{
 			{Name: SettingPublicAPIKey, Kind: ValueString, Required: true, Public: true, PublicField: "public_api_key"},
 			{Name: SettingProfileID, Kind: ValueString, Required: true},
 		},
-		BrowserFlow: FlowTokenize,
+		BrowserFlow:      FlowTokenize,
+		CardChangeSource: "hyperswitch_updater",
 	},
 	{
 		Kind:            models.CustodianPlatform,
@@ -180,6 +199,12 @@ var descriptors = []Descriptor{
 		DeleteOperation: DeleteMethod,
 		AsksForUpdates:  true,
 		BrowserFlow:     FlowTokenize,
+		BrowserCSP: CSPSources{
+			ScriptSrc:  []string{"https://*.basistheory.com"},
+			FrameSrc:   []string{"https://*.basistheory.com"},
+			ConnectSrc: []string{"https://*.basistheory.com"},
+		},
+		CardChangeSource: "basis_theory_updater",
 	},
 }
 
@@ -269,6 +294,42 @@ func (r *Registry) All() []Adapter {
 	}
 	out := make([]Adapter, len(r.order))
 	copy(out, r.order)
+	return out
+}
+
+// BrowserCSP aggregates the deduplicated Content-Security-Policy sources
+// declared by every registered custodian in declaration order.
+func (r *Registry) BrowserCSP() CSPSources {
+	if r == nil {
+		return CSPSources{}
+	}
+	appendUnique := func(dst *[]string, seen map[string]struct{}, items []string) {
+		for _, item := range items {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			if _, ok := seen[item]; ok {
+				continue
+			}
+			seen[item] = struct{}{}
+			*dst = append(*dst, item)
+		}
+	}
+	var out CSPSources
+	seenScript := map[string]struct{}{}
+	seenFrame := map[string]struct{}{}
+	seenConnect := map[string]struct{}{}
+	seenStyle := map[string]struct{}{}
+	seenFont := map[string]struct{}{}
+	for _, a := range r.order {
+		csp := a.Descriptor().BrowserCSP
+		appendUnique(&out.ScriptSrc, seenScript, csp.ScriptSrc)
+		appendUnique(&out.FrameSrc, seenFrame, csp.FrameSrc)
+		appendUnique(&out.ConnectSrc, seenConnect, csp.ConnectSrc)
+		appendUnique(&out.StyleSrc, seenStyle, csp.StyleSrc)
+		appendUnique(&out.FontSrc, seenFont, csp.FontSrc)
+	}
 	return out
 }
 

@@ -45,7 +45,7 @@ On read, the reversal's cash comes out of the money of the units its adjustment 
 
 ### Balance alerts
 
-Go checks the available balance at the end of the transaction that changes it; where the customer has usage not yet posted, whose pending amount is the event store's, by the `openrails.usage_balances` job that transaction queues, which a fast path runs and deletes once it has committed, so no commit reads the store and a crash after it loses nothing. A balance is low at or under the customer's override, the merchant's currency default, or no line when neither is configured. It is depleted at zero capacity. The transaction opens the alert and records the host and customer events together. Funding that restores capacity re-arms the relevant alert.
+Go checks the available balance at the end of the transaction that changes it; where the customer has usage not yet posted, whose pending amount is the event store's, by the `openrails.usage_balances` job that transaction queues, which the replica's check runs and deletes once it has committed (a usage sync's after it answers), so no commit reads the store and a crash after it loses nothing. A balance is low at or under the customer's override, the merchant's currency default, or no line when neither is configured. It is depleted at zero capacity. The transaction opens the alert and records the host and customer events together. Funding that restores capacity re-arms the relevant alert.
 
 The credit expiry pass selects due lots by their own expiry times and posts the remaining units. A depletion caused by that posting records the reason `expired`. Running charges schedule a check at an exact projected crossing. The worker reads the current balance at that instant.
 

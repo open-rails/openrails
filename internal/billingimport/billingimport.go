@@ -26,6 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	railreg "github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -50,6 +51,7 @@ type (
 // name.
 type Options struct {
 	DB         *db.DB
+	Rails      *railreg.Registry
 	MerchantID billing.MerchantID
 	Book       DeclaredBilling
 	Clock      clockwork.Clock
@@ -145,7 +147,7 @@ func Import(ctx context.Context, logger *slog.Logger, opts Options) (Result, err
 		}
 		// Only what this book created, ended or contradicts is read again;
 		// each PSP read is stale from the book's as_of until it is.
-		read, err := reconcile.QueueImportReads(ctx, txdb, merchantID.UUID(), l.reads, l.now)
+		read, err := reconcile.QueueImportReads(ctx, txdb, opts.Rails, merchantID.UUID(), l.reads, l.now)
 		if err != nil {
 			return fmt.Errorf("queue the book's provider reads: %w", err)
 		}
@@ -250,9 +252,10 @@ func (l *landing) land(ctx context.Context) error {
 	return nil
 }
 
-// contacts keeps who each customer is as the book says, dated its as_of. A
-// username another customer holds, here or earlier in the book, is left out
-// and reported under the customer's id.
+// contacts keeps who each customer is as the book says, dated its as_of; a
+// customer the book lists twice keeps its last contact. A username another
+// customer holds, here or earlier in the book, is left out and reported
+// under the customer's id.
 func (l *landing) contacts(ctx context.Context) error {
 	type contact struct {
 		CustomerID  uuid.UUID `json:"customer_id"`
@@ -261,6 +264,7 @@ func (l *landing) contacts(ctx context.Context) error {
 		UserName    *string   `json:"user_name"`
 	}
 	var rows []contact
+	at := map[uuid.UUID]int{}
 	names := map[string]uuid.UUID{}
 	for _, c := range l.book.Customers {
 		k := c.Contact
@@ -281,6 +285,11 @@ func (l *landing) contacts(ctx context.Context) error {
 		if row.Email == nil && row.DisplayName == nil && row.UserName == nil {
 			continue
 		}
+		if i, ok := at[row.CustomerID]; ok {
+			rows[i] = row
+			continue
+		}
+		at[row.CustomerID] = len(rows)
 		rows = append(rows, row)
 	}
 	if len(rows) == 0 {

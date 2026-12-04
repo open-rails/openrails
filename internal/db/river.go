@@ -36,31 +36,33 @@ type runtimeBinding struct {
 	inserter RiverJobInserter
 	config   MerchantConfig
 	now      func() time.Time
-	notices  NoticeChannels
+	notices  NoticeDestinations
 	events   *eventstore.Store
 	usage    UsageLedger
 }
 
-// NoticeChannels says whether a merchant's customer notices go anywhere: a
-// fact that changes a notice queues its delivery only then.
-type NoticeChannels interface {
-	Has(ctx context.Context, merchant billing.MerchantID) (bool, error)
+// NoticeDestinations say whether a merchant's customers of an issuer have a
+// publishing destination: a fact only such a destination takes queues its
+// notice job only then.
+type NoticeDestinations interface {
+	Publishes(ctx context.Context, merchant billing.MerchantID, issuer string) (bool, error)
 }
 
-// SetNoticeChannels binds the merchants' notice channels before serving.
-// Every transaction-scoped DB inherits the binding.
-func (d *DB) SetNoticeChannels(channels NoticeChannels) {
+// SetNoticeDestinations binds the merchants' notice destinations before
+// serving. Every transaction-scoped DB inherits the binding.
+func (d *DB) SetNoticeDestinations(destinations NoticeDestinations) {
 	if d.river == nil {
 		d.river = &runtimeBinding{}
 	}
 	d.river.mu.Lock()
 	defer d.river.mu.Unlock()
-	d.river.notices = channels
+	d.river.notices = destinations
 }
 
-// NoticeChannelsOf is the notice channels bound to the DB whose transaction q
-// runs in; nil outside one, or when none is bound.
-func NoticeChannelsOf(q *gen.Queries) NoticeChannels {
+// NoticeDestinationsOf is the notice destinations bound to the DB whose
+// transaction q runs in; nil outside one, or when none is bound (an operator
+// command).
+func NoticeDestinationsOf(q *gen.Queries) NoticeDestinations {
 	if q == nil {
 		return nil
 	}

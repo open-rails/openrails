@@ -24,9 +24,10 @@ const credentialProbeTimeout = 15 * time.Second
 
 // Deps supplies the runtime collaborators used by the Stripe rail adapter.
 type Deps struct {
-	MerchantsFn   func() *merchants.Service
-	StripeClients *stripeapi.Factory
-	Log           *slog.Logger
+	MerchantsFn     func() *merchants.Service
+	StripeClients   *stripeapi.Factory
+	StripeClientsFn func() *stripeapi.Factory
+	Log             *slog.Logger
 }
 
 // Rail is the concrete Stripe payment rail adapter.
@@ -50,6 +51,15 @@ func (r *Rail) merchants() *merchants.Service {
 	return r.deps.MerchantsFn()
 }
 
+func (r *Rail) stripeClients() *stripeapi.Factory {
+	if r == nil {
+		return nil
+	}
+	if r.deps.StripeClientsFn != nil {
+		return r.deps.StripeClientsFn()
+	}
+	return r.deps.StripeClients
+}
 func (r *Rail) resolveScope(ctx context.Context, target rails.PSPTarget) (merchants.PSPScope, error) {
 	svc := r.merchants()
 	if svc == nil {
@@ -113,9 +123,10 @@ func (r *Rail) VerifyPosture(ctx context.Context, target rails.PSPTarget) (rails
 	if err != nil {
 		return rails.PostureResult{CredentialsUnavailable: true}, err
 	}
+	clients := r.stripeClients()
 	return rails.PostureResult{
-		Status:  r.deps.StripeClients.VerifyPosture(ctx, target.MerchantID.UUID(), target.ID, target.AccountID, secret),
-		Check:   r.deps.StripeClients.PostureCheckFor(secret, target.AccountID),
+		Status:  clients.VerifyPosture(ctx, target.MerchantID.UUID(), target.ID, target.AccountID, secret),
+		Check:   clients.PostureCheckFor(secret, target.AccountID),
 		Tracked: true,
 	}, nil
 }
@@ -140,7 +151,7 @@ func (r *Rail) ProbeCredentials(ctx context.Context, req rails.CredentialProbeRe
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, credentialProbeTimeout)
 	defer cancel()
-	if err := stripeAccountCheck(probeCtx, secretKey, req.Environment, req.AccountID, r.deps.StripeClients); err != nil {
+	if err := stripeAccountCheck(probeCtx, secretKey, req.Environment, req.AccountID, r.stripeClients()); err != nil {
 		return false, err
 	}
 	return true, nil

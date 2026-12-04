@@ -87,7 +87,19 @@ func syncUsage(t *testing.T, client *openrails.Client, params billing.SyncUsageP
 // one.
 func settleUsage(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, items ...billing.UsageItem) *billing.SyncUsageResult {
 	t.Helper()
-	out := syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Usage: items})
+	return settled(t, items, syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Usage: items}))
+}
+
+// resendUsage is settleUsage of a batch an earlier attempt sent with no
+// answer, marked a resend as a gate marks it.
+func resendUsage(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, items ...billing.UsageItem) *billing.SyncUsageResult {
+	t.Helper()
+	return settled(t, items, syncUsage(t, client, billing.SyncUsageParams{StreamID: stream, Usage: items, Resend: true}))
+}
+
+// settled requires that out settled every item, none refused.
+func settled(t *testing.T, items []billing.UsageItem, out *billing.SyncUsageResult) *billing.SyncUsageResult {
+	t.Helper()
 	for _, r := range out.Usage.Refused {
 		require.Failf(t, "usage refused", "item %d: %d %+v", r.N, r.Status, r.Error)
 	}

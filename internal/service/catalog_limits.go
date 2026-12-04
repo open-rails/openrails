@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -15,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
@@ -30,7 +31,7 @@ func declaredLimit(key string, decl catalogwire.ApplyLimit) (limits.Definition, 
 		return limits.Definition{}, apperr.Invalidf("limit %q requires meter, capacity and reset", key)
 	}
 	next := limits.Definition{Key: key, Meter: decl.Meter.Value, Unit: decl.Unit.Value, Capacity: int64(decl.Capacity.Value),
-		Reset: decl.Reset.Value, Overrun: catalogwire.OverrunRequireEstimate}
+		Reset: decl.Reset.Value, Overrun: catalogwire.OverrunRequireEstimate, Rollover: decl.Rollover.Value, MaxBalance: int64(decl.MaxBalance.Value)}
 	if next.Unit == "" && next.Meter != catalogwire.RatedSpendMeter {
 		next.Unit = strings.ReplaceAll(next.Meter, "-", "_")
 	}
@@ -60,12 +61,51 @@ func validateLimit(d limits.Definition) error {
 	if err := syntax.ValidateLimitMeasurement(d.Meter, d.Unit); err != nil {
 		return apperr.Invalidf("limit %q: %s", d.Key, err).WithParam("meter")
 	}
+	switch {
+	case d.Restriction() && limits.FirstUse(d.Reset):
+		return apperr.Invalidf("limit %q: rated spend resets by the clock or subscription, not at first use", d.Key).WithParam("reset")
+	case d.Rollover != (d.MaxBalance != 0):
+		return apperr.Invalidf("limit %q: rollover and max_balance are declared together", d.Key).WithParam("max_balance")
+	case d.Rollover && !d.Allowance():
+		return apperr.Invalidf("limit %q: only a metered entitlement (a named meter with neither a rolling nor a rate reset) rolls over", d.Key).WithParam("rollover")
+	case d.Rollover && (d.MaxBalance < d.Capacity || d.MaxBalance > limits.MaxUnits):
+		return apperr.Invalidf("limit %q: max_balance must be from capacity to %d", d.Key, limits.MaxUnits).WithParam("max_balance")
+	}
 	return nil
 }
 
-func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *limits.Definition, next limits.Definition) error {
+// writeLimit stores next over current; declared are the other limits a
+// document declares with it, which count as they will be.
+func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *limits.Definition, next limits.Definition, declared map[string]limits.Definition) error {
 	if current != nil && bytes.Equal(catalogJSON(catalogLimitValues(*current)), catalogJSON(catalogLimitValues(next))) {
 		return nil
+	}
+	if next.Allowance() {
+		stored, err := limits.Definitions(ctx, q, merchantID)
+		if err != nil {
+			return err
+		}
+		for _, other := range stored {
+			if d, ok := declared[other.Key]; ok {
+				other = d
+			}
+			if other.Key != next.Key && other.Allowance() && other.Meter == next.Meter && other.Reset != next.Reset {
+				return apperr.New(http.StatusConflict, billing.CodeAllowanceResetMismatch,
+					fmt.Sprintf("limit %q resets unlike %q on meter %q: metered entitlements on one meter share a reset", next.Key, other.Key, next.Meter)).WithParam("reset")
+			}
+		}
+	}
+	// A metered entitlement with balances keeps its measurement and window;
+	// a session may change its length.
+	resized := current != nil && current.Reset.Kind == catalogwire.ResetSession && next.Reset.Kind == catalogwire.ResetSession
+	if current != nil && current.Allowance() && (current.Meter != next.Meter || current.Unit != next.Unit || current.Reset != next.Reset && !resized) {
+		used, err := q.LimitHasBalances(ctx, gen.LimitHasBalancesParams{MerchantID: merchantID, LimitKey: current.Key})
+		if err != nil {
+			return err
+		}
+		if used {
+			return apperr.Conflictf("limit %q already counts usage and keeps its measurement and window", next.Key).WithParam("key")
+		}
 	}
 	var meterKey *string
 	if next.Meter != catalogwire.RatedSpendMeter {
@@ -82,26 +122,11 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		}
 		meterKey = &next.Meter
 	}
-	// A session's length may change while it counts usage: sessions opened
-	// later take it, and a shortened one ends the open sessions at once.
-	resized := current != nil && current.Reset.Kind == catalogwire.ResetSession && next.Reset.Kind == catalogwire.ResetSession
-	shortened := resized && next.Reset.WindowSeconds < current.Reset.WindowSeconds
-	if current != nil && (current.Unit != next.Unit || current.Meter != next.Meter || current.Reset != next.Reset && !resized) {
-		used, err := q.CatalogLimitHasWindows(ctx, gen.CatalogLimitHasWindowsParams{MerchantID: merchantID, LimitKey: next.Key})
-		if err != nil {
-			return err
-		}
-		if store := db.EventStoreOf(q); !used && store != nil {
-			if used, err = store.LimitUsed(ctx, next.Key); err != nil {
-				return err
-			}
-		}
-		if used {
-			return apperr.Conflictf("limit %q already counts usage and keeps its measurement and window", next.Key).WithParam("key")
-		}
-	}
 	params := gen.UpsertCatalogLimitParams{MerchantID: merchantID, LimitKey: next.Key, MeterKey: meterKey,
-		Capacity: next.Capacity, Unit: next.Unit, ResetKind: string(next.Reset.Kind), Overrun: string(next.Overrun)}
+		Capacity: next.Capacity, Unit: next.Unit, ResetKind: string(next.Reset.Kind), Overrun: string(next.Overrun), Rollover: next.Rollover}
+	if next.Rollover {
+		params.MaxBalance = &next.MaxBalance
+	}
 	if next.Reset.WindowSeconds != 0 {
 		seconds := int32(next.Reset.WindowSeconds) // #nosec G115 -- bounded by catalog.MaxLimitWindowSeconds
 		params.WindowSeconds = &seconds
@@ -111,16 +136,19 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		params.ResetAnchor = &anchor
 	}
 	_, err := catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogLimit(ctx, params) })
-	if err != nil || !shortened {
-		return err
-	}
-	return q.ShortenLimitSessions(ctx, gen.ShortenLimitSessionsParams{MerchantID: merchantID, LimitKey: next.Key, WindowSeconds: float64(next.Reset.WindowSeconds)})
+	return err
 }
 
 func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
+	}
+	declared := map[string]limits.Definition{}
+	for key, decl := range doc.Limits {
+		if d, err := declaredLimit(key, decl); err == nil {
+			declared[key] = d
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(doc.Limits)) {
 		if _, err := s.applyCatalogObject(ctx, receipt, limitObject(key), func(ctx context.Context, s *Service) error {
@@ -137,7 +165,7 @@ func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Applic
 			if err != nil {
 				return err
 			}
-			return writeLimit(ctx, q, mid.UUID(), prior, next)
+			return writeLimit(ctx, q, mid.UUID(), prior, next, declared)
 		}); err != nil {
 			return err
 		}
@@ -176,7 +204,10 @@ func (s *Service) applyCatalogGrants(ctx context.Context, doc catalogwire.Applic
 
 func limitDeclaration(key string, params billing.SetLimitParams) (limits.Definition, error) {
 	decl := catalogwire.ApplyLimit{Meter: catalogwire.Value(params.Meter), Unit: catalogwire.Value(params.Unit),
-		Capacity: catalogwire.Value(catalogwire.Capacity(params.Capacity)), Reset: catalogwire.Value(params.Reset)}
+		Capacity: catalogwire.Value(catalogwire.Capacity(params.Capacity)), Reset: catalogwire.Value(params.Reset), Rollover: catalogwire.Value(params.Rollover)}
+	if params.MaxBalance != nil {
+		decl.MaxBalance = catalogwire.Value(catalogwire.Capacity(*params.MaxBalance))
+	}
 	if params.Overrun != "" {
 		decl.Overrun = catalogwire.Value(params.Overrun)
 	}
@@ -202,11 +233,11 @@ func (s *Service) SetLimit(ctx context.Context, key string, params billing.SetLi
 			current, err := limits.Get(ctx, q, mid.UUID(), key)
 			switch {
 			case errors.Is(err, limits.ErrNotFound):
-				return struct{}{}, writeLimit(ctx, q, mid.UUID(), nil, next)
+				return struct{}{}, writeLimit(ctx, q, mid.UUID(), nil, next, nil)
 			case err != nil:
 				return struct{}{}, err
 			}
-			return struct{}{}, writeLimit(ctx, q, mid.UUID(), &current, next)
+			return struct{}{}, writeLimit(ctx, q, mid.UUID(), &current, next, nil)
 		})
 	})
 	if err != nil {
@@ -315,6 +346,10 @@ func (s *Service) GetLimit(ctx context.Context, key string) (*billing.Limit, err
 }
 
 func limitView(d limits.Definition) billing.Limit {
-	return billing.Limit{Key: d.Key, Meter: d.Meter, Unit: d.Unit, Capacity: d.Capacity, Reset: d.Reset, Overrun: d.Overrun,
+	out := billing.Limit{Key: d.Key, Meter: d.Meter, Unit: d.Unit, Capacity: d.Capacity, Reset: d.Reset, Overrun: d.Overrun, Rollover: d.Rollover,
 		Revision: d.Revision, CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
+	if d.Rollover {
+		out.MaxBalance = &d.MaxBalance
+	}
+	return out
 }

@@ -682,9 +682,10 @@ export const customerEntitlementSchema: z.ZodType<wire.CustomerEntitlement> =
 export type CustomerEntitlement = wire.CustomerEntitlement
 
 /**
- * Where the customer stands on one limit in its current window, in `unit`:
- * `capacity` (its products' sum or its override, plus adjustments), `used`,
- * `held` by open holds and `remaining`, which may be negative. A window not
+ * Where the customer stands on one limit in its current window, in `unit`.
+ * For a metered entitlement `capacity` is the most a refill leaves it and
+ * `remaining` its balance less `held` by open holds; for a rate or spend
+ * limit `used` is what usage took. `remaining` may be negative. A window not
  * yet open, a rate and a lifetime limit have no `window_starts_at`;
  * `resets_at` is null when nothing refills it.
  */

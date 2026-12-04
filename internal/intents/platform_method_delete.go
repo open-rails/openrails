@@ -147,10 +147,11 @@ func (h *platformMethodDeleteAdapter) resolve(ctx context.Context, in gen.Billin
 		return Ambiguous("accepted platform vault account is unavailable")
 	}
 	cfg, err := configuration.BasisTheoryCustodianConfig(ctx, mid, *current.CustodianID)
-	if err != nil || cfg.AccountID != p.TenantID || cfg.Custodian != p.Instrument.Custodian || h.Methods.BasisTheoryTransport != nil && cfg.Environment != config.ClassTest {
+	transport := h.Methods.CustodianTransport(p.Instrument.Custodian)
+	if err != nil || cfg.AccountID != p.TenantID || cfg.Custodian != p.Instrument.Custodian || transport != nil && cfg.Environment != config.ClassTest {
 		return Ambiguous("accepted platform vault binding or credentials are unavailable")
 	}
-	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), basistheory.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: h.Methods.BasisTheoryTransport})
+	client, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: h.DB}, billing.MerchantID(current.MerchantID), basistheory.Config{APIKey: cfg.APIKey, BaseURL: cfg.APIBaseURL, Transport: transport})
 	if err != nil {
 		return Ambiguous("platform vault client is unavailable")
 	}

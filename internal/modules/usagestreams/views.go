@@ -112,7 +112,7 @@ func (r *syncRun) views(ctx context.Context) error {
 		d := r.DB.NewWithPgxTx(tx)
 		v := &viewing{run: r, ctx: ctx, q: q, money: r.Money.WithDatabase(d),
 			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}}
-		v.usage = &storeUsage{v: v, store: r.DB.EventStore(), admission: r.Money.Admission()}
+		v.usage = &storeUsage{v: v, admission: r.Money.Admission()}
 		return v.answer()
 	})
 }
@@ -339,34 +339,23 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		eligible = append(eligible, def)
 	}
 	if len(eligible) > 0 {
-		reader := limits.Customer{Q: v.q, Events: r.DB.EventStore(), MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
-			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
-				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
-			}}
-		claims, err := reader.CurrentWindows(ctx, eligible)
+		balances, err := v.usage.allowances(ctx, k.customer)
 		if err != nil {
 			return nil, err
 		}
-		for _, def := range eligible {
-			c, ok := claims[def.Key]
-			if !ok {
-				continue
-			}
-			next, err := reader.Next(ctx, def, c.Window)
-			if err != nil {
-				return nil, err
-			}
-			if c.Opens {
-				next = nil
-			}
-			line, err := v.line(k.customer, c, next)
-			if err != nil {
-				return nil, err
-			}
-			line.Meter = def.Meter
-			b.view.Limits = append(b.view.Limits, line)
-			b.lines[def.Key] = true
+		reader := limits.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
+			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
+			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances,
+			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
+				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
+			}}
+		lines, err := reader.Standings(ctx, eligible)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range lines {
+			b.view.Limits = append(b.view.Limits, viewLine(l))
+			b.lines[l.Limit] = true
 		}
 	}
 
@@ -375,29 +364,17 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	return b, nil
 }
 
-// line is where one claim's limit stands, as a view line.
-func (v *viewing) line(customer uuid.UUID, c limits.Claim, next *limits.Window) (billing.ViewLimit, error) {
-	s, resets, err := v.usage.Limit(v.ctx, customer, c)
-	if err != nil {
-		return billing.ViewLimit{}, err
+// viewLine is where one limit stands, as a view line. A window that ends is
+// the gate's to switch at its end; one that never ends, or a session not yet
+// open, has none.
+func viewLine(l limits.Line) billing.ViewLimit {
+	reset := l.Def.Reset
+	out := billing.ViewLimit{Limit: l.Limit, Meter: l.Meter, Unit: l.Unit, Reset: &reset, Overrun: cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
+		Capacity: l.Capacity, Used: l.Used, Held: l.Held, Remaining: l.Remaining, ResetsAt: l.ResetsAt, Next: l.Next}
+	if l.WindowEndsAt != nil && l.WindowStartsAt != nil {
+		out.WindowStartsAt, out.WindowEndsAt = l.WindowStartsAt, l.WindowEndsAt
 	}
-	reset := c.Reset
-	out := billing.ViewLimit{Limit: c.Key, Unit: c.Unit, Reset: &reset, Overrun: cmp.Or(c.Overrun, catalog.OverrunRequireEstimate),
-		Capacity: s.Capacity, Used: s.Settled, Held: s.Held, Remaining: s.Remaining(), ResetsAt: resets}
-	// A window that ends is the gate's to switch at its end; one that never
-	// ends, or a session not yet open, has none.
-	if c.Window.EndsAt != nil && !c.Opens && c.Reset.Kind != catalog.ResetRolling {
-		start, end := c.Window.StartsAt, *c.Window.EndsAt
-		out.WindowStartsAt, out.WindowEndsAt = &start, &end
-	}
-	if next != nil {
-		out.Next = &billing.ViewWindow{Remaining: c.Capacity}
-		if !next.StartsAt.IsZero() {
-			start := next.StartsAt
-			out.Next.StartsAt, out.Next.EndsAt = &start, next.EndsAt
-		}
-	}
-	return out, nil
+	return out
 }
 
 // limitSet selects the built view's limits which measure this request.

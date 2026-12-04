@@ -269,7 +269,7 @@ func (f *SolanaFetcher) Fetch(ctx context.Context, params FetchParams) (*RemoteS
 	// Discovery scans are bulk lanes; a narrowed fetch (per-subscription or
 	// per-customer probe) skips them.
 	if !narrowed {
-		if f.Plans != nil && !params.SkipSolanaPlanDiscovery {
+		if f.Plans != nil && !params.Scope.Has(FetchScopeSkipPlanDiscovery) {
 			discovered, err := f.enumeratePlanSubscriptions(ctx, known, planCache, now)
 			if err != nil {
 				return nil, err

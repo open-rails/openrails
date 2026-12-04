@@ -1,11 +1,7 @@
 package limits
 
 import (
-	"cmp"
 	"context"
-	"maps"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,7 +9,6 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 )
@@ -34,26 +29,16 @@ const (
 // now.
 func StreamLiveSince(now time.Time) time.Time { return now.Add(-StreamLifetime) }
 
-// Claim is what a request asks of one limit: Cost units in Window, against
-// the product's allowance or a spend window's capacity. Opens is true when
-// usage opens a session or first-use window. Ungranted counts usage toward
-// a limit the customer does not hold now (Windows says which).
+// Claim is a rate limit's or a rated-spend limit's line in its current
+// window.
 type Claim struct {
-	Key       string
-	Meter     string
-	Unit      string
-	Reset     catalog.LimitReset
-	Window    Window
-	Opens     bool
-	Capacity  int64
-	Cost      int64
-	Overrun   catalog.Overrun
-	Ungranted bool
-	// Stored: a first-use window has its start stored (Windows sets it).
-	Stored bool
-	// Members are the keys of the limit's group, which count its usage
-	// alike; nil is Key alone.
-	Members []string
+	Key      string
+	Meter    string
+	Unit     string
+	Reset    catalog.LimitReset
+	Window   Window
+	Capacity int64
+	Overrun  catalog.Overrun
 	// Rated: a rated-spend limit, whose usage is priced from history when
 	// read (Holder.Spend), not counted.
 	Rated bool
@@ -74,14 +59,6 @@ func Counter(meter string, r catalog.LimitReset) admissionstate.Throttle {
 	return admissionstate.Throttle{Meter: meter, Rate: r.Kind == catalog.ResetRate, WindowSeconds: r.WindowSeconds}
 }
 
-// keys are the claim's group's keys.
-func (c Claim) keys() []string {
-	if len(c.Members) == 0 {
-		return []string{c.Key}
-	}
-	return c.Members
-}
-
 // Standing holds the capacity, settled usage and live holds of a limit window.
 type Standing struct {
 	Capacity int64
@@ -97,20 +74,12 @@ func (s Standing) Remaining() int64 { return subSat(subSat(s.Capacity, s.Settled
 // at each edge while the raw events are kept, converted.
 type SpendFunc func(ctx context.Context, unit string, edges []time.Time) ([]int64, error)
 
-// Holder reads where one customer's limits stand. What usage took of a
-// window is its consumptions' and the event store's (Events, else the one
-// bound to Q's transaction); Loaded, when set, is the customer's rows of both
-// already read; a rated-spend limit's is Spend's; a throttle's is its
-// counter in Admission. Held is what live streams' usage holds claim of
-// each limit there (Holds, when set, already read), leaving out
-// ExceptStream's. Exact adds Pending, the customer's usage awaiting
-// delivery, where a read would otherwise refuse while it waits.
+// Holder reads where one customer's rate limits and rated-spend limits
+// stand: a rate limit's count is its counter in Admission, a rated-spend
+// limit's is Spend's. Held is what live streams' usage holds claim of each
+// limit there (Holds, when set, already read), leaving out ExceptStream's.
 type Holder struct {
 	Q            *gen.Queries
-	Events       *eventstore.Store
-	Loaded       []eventstore.LimitRow
-	Exact        bool
-	Pending      []eventstore.LimitRow
 	MerchantID   uuid.UUID
 	CustomerID   uuid.UUID
 	Now          time.Time
@@ -184,69 +153,29 @@ func (h Holder) Standing(ctx context.Context, c Claim) (Standing, error) {
 	return h.standing(ctx, c)
 }
 
-// standing reads the held units and usage charged to the claim's window.
+// standing reads a claim's count in its window and what is held of it.
 func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 	s := Standing{Capacity: c.Capacity}
-	w, from := c.Window, c.Window.StartsAt
-	if c.Reset.Kind == catalog.ResetRolling {
-		from = RollingFrom(c.Reset.WindowSeconds, h.Now)
-	}
 	if c.Throttle() {
 		// Its counter counts usage as its sync commits: nothing is held.
 		l, err := h.level(ctx, c)
 		s.Settled = l.Used
 		return s, err
 	}
+	w := c.Window
 	current := !h.Now.Before(w.StartsAt) && (w.EndsAt == nil || h.Now.Before(*w.EndsAt)) || c.Reset.Kind == catalog.ResetRolling
-	// A gate reports a take on the one line it decided it on: the group's
-	// reports are each its own.
-	for _, key := range c.keys() {
-		held, err := h.Held(ctx, key, current)
-		if err != nil {
-			return s, err
-		}
-		s.Held = addSat(s.Held, held)
-	}
-	if c.Rated {
-		var err error
-		s.Settled, err = h.spent(ctx, c)
+	held, err := h.Held(ctx, c.Key, current)
+	if err != nil {
 		return s, err
 	}
-	switch c.Reset.Kind {
-	case catalog.ResetRolling:
-		buckets, err := h.groupUnits(ctx, c, from, h.Now)
-		if err != nil {
-			return s, err
-		}
-		for _, b := range buckets {
-			s.Settled = addSat(s.Settled, b.Units)
-		}
-	case catalog.ResetRate:
-		buckets, err := h.groupUnits(ctx, c, RateFrom(c.Reset.WindowSeconds, h.Now), h.Now)
-		if err != nil {
-			return s, err
-		}
-		s.Settled = RateLevelOf(buckets, c.Capacity, c.Reset.WindowSeconds, h.Now)
-	default:
-		if !c.Opens {
-			units, err := h.groupUnits(ctx, c, w.StartsAt, w.StartsAt)
-			if err != nil {
-				return s, err
-			}
-			for _, u := range units {
-				s.Settled = addSat(s.Settled, u.Units)
-			}
-		}
-	}
-	return s, nil
+	s.Held = held
+	s.Settled, err = h.spent(ctx, c)
+	return s, err
 }
 
 // spent is what usage cost in a rated-spend claim's window, priced from
 // history by quarter hour: a rolling or rate limit's span back from now.
 func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
-	if c.Opens {
-		return 0, nil
-	}
 	if h.Spend == nil {
 		return 0, eventstore.Required("rated spend")
 	}
@@ -309,90 +238,6 @@ func (h Holder) spentBuckets(ctx context.Context, c Claim, from time.Time) ([]ev
 // SpendSkew is how far past now rated spend reads usage dated ahead.
 const SpendSkew = 5 * time.Minute
 
-// groupUnits is what usage took of a claim's group in each window (or
-// bucket) starting within [from, to]: the most any member counted, so a
-// member declared mid-window reads what its group used.
-func (h Holder) groupUnits(ctx context.Context, c Claim, from, to time.Time) ([]eventstore.LimitRow, error) {
-	keys := c.keys()
-	if len(keys) == 1 {
-		return h.Units(ctx, keys[0], from, to)
-	}
-	most := map[int64]eventstore.LimitRow{}
-	for _, key := range keys {
-		rows, err := h.Units(ctx, key, from, to)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			at := r.WindowStartsAt.UnixNano()
-			if prior, ok := most[at]; !ok || r.Units > prior.Units {
-				r.Key = c.Key
-				most[at] = r
-			}
-		}
-	}
-	out := slices.Collect(maps.Values(most))
-	slices.SortFunc(out, func(a, b eventstore.LimitRow) int { return a.WindowStartsAt.Compare(b.WindowStartsAt) })
-	return out, nil
-}
-
-// Units is what usage took of one limit in its windows (or buckets) that
-// start within [from, to]: its consumptions, and the event store's rows when
-// one is attached.
-func (h Holder) Units(ctx context.Context, key string, from, to time.Time) ([]eventstore.LimitRow, error) {
-	within := func(rows []eventstore.LimitRow) []eventstore.LimitRow {
-		var out []eventstore.LimitRow
-		for _, r := range rows {
-			if r.Key == key && !r.WindowStartsAt.Before(from) && !r.WindowStartsAt.After(to) {
-				out = append(out, r)
-			}
-		}
-		return out
-	}
-	if h.Loaded != nil {
-		return MergeRows(within(h.Loaded)), nil
-	}
-	consumed, err := h.Q.ListConsumedLimitUnits(ctx, gen.ListConsumedLimitUnitsParams{MerchantID: h.MerchantID, CustomerID: h.CustomerID, LimitKey: key, FromAt: from, ToAt: to})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]eventstore.LimitRow, 0, len(consumed))
-	for _, r := range consumed {
-		out = append(out, eventstore.LimitRow{CustomerID: billing.CustomerID(h.CustomerID), Key: key, WindowStartsAt: r.WindowStartsAt.UTC(), Units: r.Units})
-	}
-	store := h.Events
-	if store == nil {
-		store = db.EventStoreOf(h.Q)
-	}
-	if store == nil {
-		return MergeRows(out), nil
-	}
-	if h.Exact {
-		out = append(out, within(h.Pending)...)
-	}
-	stored, err := store.LimitUnits(ctx, billing.CustomerID(h.CustomerID), key, from, to)
-	if err != nil {
-		return nil, err
-	}
-	return MergeRows(append(out, stored...)), nil
-}
-
-// MergeRows sums rows of one window, in window order.
-func MergeRows(rows []eventstore.LimitRow) []eventstore.LimitRow {
-	slices.SortStableFunc(rows, func(a, b eventstore.LimitRow) int {
-		return cmp.Or(strings.Compare(a.CustomerID.String(), b.CustomerID.String()), strings.Compare(a.Key, b.Key), a.WindowStartsAt.Compare(b.WindowStartsAt))
-	})
-	out := rows[:0]
-	for _, r := range rows {
-		if n := len(out); n > 0 && out[n-1].CustomerID == r.CustomerID && out[n-1].Key == r.Key && out[n-1].WindowStartsAt.Equal(r.WindowStartsAt) {
-			out[n-1].Units = addSat(out[n-1].Units, r.Units)
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
 // resetsAt is when a refused claim's limit resets: its window's end, a
 // rolling limit's oldest counted bucket leaving it, a rate limit drained,
 // never for a lifetime limit.
@@ -422,13 +267,7 @@ func (h Holder) rollingResetsAt(ctx context.Context, c Claim) *time.Time {
 		}
 		return ptr(l.Oldest.Add(BucketWidth(reset.WindowSeconds) + time.Duration(reset.WindowSeconds)*time.Second))
 	}
-	var buckets []eventstore.LimitRow
-	var err error
-	if c.Rated {
-		buckets, err = h.spentBuckets(ctx, c, RollingFrom(reset.WindowSeconds, h.Now))
-	} else {
-		buckets, err = h.groupUnits(ctx, c, RollingFrom(reset.WindowSeconds, h.Now), h.Now)
-	}
+	buckets, err := h.spentBuckets(ctx, c, RollingFrom(reset.WindowSeconds, h.Now))
 	if err != nil {
 		return nil
 	}

@@ -131,12 +131,12 @@ var operationShapes = func() map[string]shape {
 		"method_delete.hyperswitch.result_evidence": keys("physically_deleted detached vendor_method_id"),
 
 		"invoice_collection.payload": keys("order_captcha_subjects initiator order_id invoice_id customer_id payment_id payment_method_id rail currency " +
-			"amount:amount amount_minor:amount description provider_customer_ref").with(map[string]shape{"hyperswitch": hyperswitch, "instrument": instrument}),
+			"amount:amount amount_minor:amount description provider_customer_ref").with(map[string]shape{"custodian_binding": hyperswitch, "instrument": instrument}),
 		"invoice_collection.result_evidence": keys("transaction_id external_invoice_id rail declined failure_code failure_message not_executed advice_code " +
 			"network_advice_code network_decline_code not_executed_code submitted_at provider_contradiction verified_existing").
 			with(map[string]shape{"qualified_receipt": receipt, "operator_resolution": resolution, "qualified_collection_nonexecution": nonexecution}),
 		"subscription_collection.payload": keys("order_captcha_subjects initiator requested_payment_method_id previous_period_end accepted_at payment_method_id " +
-			"attempt failure_count amount_minor:amount order_reference order_id").with(map[string]shape{"renewal": renewal, "instrument": instrument, "hyperswitch": hyperswitch}),
+			"attempt failure_count amount_minor:amount order_reference order_id").with(map[string]shape{"renewal": renewal, "instrument": instrument, "custodian_binding": hyperswitch}),
 		"subscription_collection.result_evidence": keys("cancel_revoked_access_at failure_code stripe_payment_intent_id authentication_required transaction_id rail " +
 			"verified_existing submitted_at declined response_code not_executed not_executed_code").with(map[string]shape{
 			"stripe_recurring_decline": keys("decline_code advice_code network_advice_code network_decline_code failure_code payment_intent_id").
@@ -157,7 +157,7 @@ var operationShapes = func() map[string]shape {
 		"nmi_sale.payload": keys("order_captcha_subjects request_fingerprint:digest provider psp amount:amount currency description user_id e2e_run_id " +
 			"payment_method_id payment_id accepted_at client_network order_id checkout_session_id recurring new_card token fingerprint reuse purchase_scoped").
 			with(map[string]shape{
-				"instrument": instrument, "hyperswitch": hyperswitch,
+				"instrument": instrument, "custodian_binding": hyperswitch,
 				"billing": keys("first_name last_name address1 address2 city state zip country phone:phone email"),
 				"card":    keys("brand last4 exp_month exp_year"),
 			}),
@@ -170,7 +170,7 @@ var operationShapes = func() map[string]shape {
 				"amount:amount recurring_amount:amount currency accepted_at period_start period_end pending cancel_after_initial access_duration_hours " +
 				"provider_access_default recurring_interval_months calendar_anchor calendar_access_default").
 				with(map[string]shape{"replaces": keys("subscription_id price_id period_end credit:amount"), "adds": keys("from_quantity")}),
-			"instrument": instrument, "hyperswitch": hyperswitch,
+			"instrument": instrument, "custodian_binding": hyperswitch,
 			"native_schedule": keys("plan_id start_date day_frequency plan_payments").
 				with(map[string]shape{"card": keys("FirstName LastName Address1 City State Zip Country")}),
 		}),

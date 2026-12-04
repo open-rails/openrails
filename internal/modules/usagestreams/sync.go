@@ -449,11 +449,12 @@ func (r *syncRun) settle() (int64, error) {
 		r.sortRefused()
 		return r.p.Usage[end-1].N, nil
 	}
-	// An earlier attempt of these items may have reached the store before
-	// its commit failed. The first copy wins: an item it stored is settled as
+	// A resend's earlier attempt may have reached the store before its
+	// commit failed. The first copy wins: an item it stored is settled as
 	// stored (answered, charged and queued as its copy says) and not taken
-	// again, whatever intake would decide now.
-	if store := r.DB.EventStore(); store != nil {
+	// again, whatever intake would decide now. A first send has no copies:
+	// it reads nothing.
+	if store := r.DB.EventStore(); store != nil && r.p.Resend {
 		probe := make([]eventstore.UsageEvent, 0, end-first)
 		for i := first; i < end; i++ {
 			u := r.p.Usage[i]
@@ -608,9 +609,9 @@ func (r *syncRun) raiseExpired(first, end int) error {
 }
 
 // store has the event store take the sync's events, its last step before
-// it commits. An earlier attempt of this sync may have reached the store
-// before its commit failed: the events it holds (read in settle, from when
-// that attempt could have been: attemptedSince) are not taken again. Every
+// it commits. A resend's earlier attempt may have reached the store before
+// its commit failed: the events it holds (read in settle, from when that
+// attempt could have been: attemptedSince) are not taken again. Every
 // settled event's posting is queued, those too.
 func (r *syncRun) store() error {
 	events := r.settled.Events()

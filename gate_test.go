@@ -781,9 +781,25 @@ func TestGateOutboxNeverSkipsANumberAndResendsAfterRestart(t *testing.T) {
 		}
 		f.mu.Lock()
 		closed := f.streams[g.g.stream].closed
+		syncs := slices.Clone(f.syncs)
 		f.mu.Unlock()
 		if !closed {
 			t.Fatal("the dead process's stream was not closed by its resend")
+		}
+		// A replay from the outbox may repeat an attempt: it is marked a
+		// resend, and a first send is not.
+		firsts := 0
+		for _, p := range syncs {
+			switch {
+			case len(p.Usage) == 0:
+			case p.StreamID == g.g.stream && p.Close && !p.Resend:
+				t.Fatal("the dead process's usage was replayed unmarked")
+			case !p.Resend:
+				firsts++
+			}
+		}
+		if firsts == 0 {
+			t.Fatal("no first send went unmarked")
 		}
 	})
 }

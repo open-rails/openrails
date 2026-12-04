@@ -18,14 +18,16 @@ import (
 // Category is the message category of a fact of eventType.
 func Category(eventType string) string { return "openrails." + eventType }
 
-// fact is what a message is about and who it is to.
+// factKind is the event type of a category.
+func factKind(category string) string { return strings.TrimPrefix(category, "openrails.") }
+
+// fact is what a message is about and whom: the customer by id only, its
+// receiver holding its contact.
 type fact struct {
 	EventType  string
 	Data       billing.NotificationData
 	OccurredAt time.Time
 	CustomerID uuid.UUID
-	// Customer is the name the message greets; Email where it goes.
-	Customer, Email string
 	// ProductName is the subscription's product when the fact names none.
 	ProductName string
 	Profile     models.MerchantProfileConfiguration
@@ -85,7 +87,7 @@ func (d *draft) data(f fact, amount func(*int64) string, product, to string) {
 		retries = strconv.Itoa(*n.RetriesLeft)
 	}
 	for _, kv := range [][2]string{
-		{"customer_name", f.Customer}, {"merchant_name", p.DisplayName}, {"support_url", p.SupportURL},
+		{"merchant_name", p.DisplayName}, {"support_url", p.SupportURL},
 		{"product_name", product}, {"from_product_name", n.FromProductName}, {"to_product_name", to},
 		{"currency", string(n.Currency)}, {"amount", amount(n.Amount)}, {"amount_due", amount(n.AmountDue)},
 		{"old_amount", amount(n.OldAmount)}, {"new_amount", amount(n.NewAmount)}, {"overdue_amount", amount(n.OverdueAmount)},
@@ -127,7 +129,8 @@ func or(vs ...string) string {
 }
 
 // compose writes f's message in English: its words, facts and one action,
-// from the merchant's profile. Layout is the sender's.
+// from the merchant's profile, greeting no one (greet). Layout is the
+// sender's.
 func compose(f fact) message.Message {
 	d, p := f.Data, f.Profile
 	amount := func(v *int64) string {
@@ -150,7 +153,6 @@ func compose(f fact) message.Message {
 	contact := "If you didn't expect this, please contact us."
 
 	m := &draft{}
-	m.say("Hi " + or(f.Customer, "there") + ",")
 	switch models.NotificationEventType(f.EventType) {
 	case models.NotificationOneOffPurchaseCompleted:
 		m.title = "Your receipt" + with(" from ", merchant)
@@ -360,13 +362,20 @@ func compose(f fact) message.Message {
 	}
 	m.data(f, amount, product, to)
 	out := message.Message{
-		To:       message.Recipient{UserID: f.CustomerID.String(), Email: f.Email},
+		To:       message.Recipient{UserID: f.CustomerID.String()},
 		Category: Category(f.EventType), Title: m.title, Body: strings.Join(m.body, "\n\n"), Fields: m.fields, Link: m.link, Locale: "en",
 	}
 	if p.FromEmail != "" {
 		out.From = &message.Address{Name: p.DisplayName, Email: p.FromEmail}
 	}
 	return out
+}
+
+// greet is m as the built-in notifier sends it to the customer named name:
+// greeted first, by name when it has one.
+func greet(m message.Message, name string) message.Message {
+	m.Body = "Hi " + or(strings.TrimSpace(name), "there") + ",\n\n" + m.Body
+	return m
 }
 
 func day(t *time.Time) string {

@@ -762,12 +762,14 @@ products:
 		require.True(t, refundPending, "the pending refund and frozen line survive the rollback")
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
-		a, _ := newPSPWorld(t)
+		a, _ := newPSPWorld(t, meteredPolicy)
 		usageMeter(t, a.alpha, 100)
-		hourlyComputeLimit(t, a.alpha)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "purged-funds", 1000)
-		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2))...)
+		// A failed item counts in its grace window: limit usage to delete.
+		failed := usageInput(customer, "purged-failure", 1)
+		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
+		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2), failed)...)
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)
@@ -830,8 +832,8 @@ products:
 		contacts := func() int {
 			t.Helper()
 			var n int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
-				" WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL", a.alpha.MerchantID().UUID()).Scan(&n))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notifier_contacts"}.Sanitize()+
+				" WHERE merchant_id = $1", a.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
 		require.Equal(t, 1, contacts())
@@ -851,7 +853,7 @@ products:
 		}
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
-		require.Equal(t, 1, inventory.RowCounts["customer_contacts"], "the inventory counts the kept contacts")
+		require.Equal(t, 1, inventory.RowCounts["notifier_contacts"], "the inventory counts the notifier's contacts")
 		require.Equal(t, 3, inventory.RowCounts["import_record_contacts"], "and the imported records holding personal data")
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)))

@@ -23,6 +23,7 @@ func lowAt600(w *world) {
 
 func lowNotices(t *testing.T, w *world, customer billing.CustomerID) int {
 	t.Helper()
+	balancesChecked(t, w)
 	var count int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
 		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'balance_low'", customer.UUID().String()).Scan(&count))
@@ -269,6 +270,9 @@ func TestBalanceActions(t *testing.T) {
 	t.Run("OR-J25-S303/a-balance-check-waits-on-no-account-whose-alerts-it-leaves-as-they-are", func(t *testing.T) {
 		w := setup(t)
 		customer, _ := fundForBalance(t, w, 1000, nil)
+		// The account's first usage queues its posting, writing its row; a
+		// queued account is only held by key share.
+		syncUsage(t, w.alpha, usage(customer, "queued", 50))
 		// Another transaction holds the account until it commits, as a spend
 		// or another sync's check of it does.
 		tx, err := w.pool.Begin(t.Context())
@@ -285,7 +289,7 @@ func TestBalanceActions(t *testing.T) {
 		checkLowActions(t, w, customer, 0)
 		require.NoError(t, tx.Rollback(t.Context()))
 		// At the line, it tells the crossing once.
-		syncUsage(t, w.alpha, usage(customer, "to-the-line", 300))
+		syncUsage(t, w.alpha, usage(customer, "to-the-line", 250))
 		balance(t, w.alpha, customer, 600, 400, 1000)
 		checkLowActions(t, w, customer, 1)
 	})

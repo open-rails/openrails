@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -35,11 +36,25 @@ import (
 // CustodianSaleService charges custodian-held cards.
 type CustodianSaleService struct {
 	BasisTheoryTransport http.RoundTripper
+	CustodianTransports  custodians.Transports
 	NMIClients           *railresolve.NMIFactory
 	DB                   *db.DB
 	clock                clockwork.Clock
 	Rails                railresolve.Source
 	Log                  *slog.Logger
+}
+
+func (s *CustodianSaleService) custodianTransport(kind string) http.RoundTripper {
+	if s == nil {
+		return nil
+	}
+	if t := s.CustodianTransports.TransportFor(kind); t != nil {
+		return t
+	}
+	if custodians.ProtocolOf(kind) == custodians.ProtocolBasisTheory {
+		return s.BasisTheoryTransport
+	}
+	return nil
 }
 
 // custodialPSP is the resolved arrangement one custodian sale charges through:
@@ -94,14 +109,15 @@ func (s *CustodianSaleService) btClient(ctx context.Context, cfg *custodialPSP) 
 	if cfg == nil || cfg.Custody == nil || (cfg.Custody.Custodian != models.CustodianBasisTheory && cfg.Custody.Custodian != models.CustodianPlatform) {
 		return nil, errors.New("this custodian does not support the Basis Theory sale transport")
 	}
-	if s.BasisTheoryTransport != nil && cfg.Custody.Environment != config.ClassTest {
+	transport := s.custodianTransport(cfg.Custody.Custodian)
+	if transport != nil && cfg.Custody.Environment != config.ClassTest {
 		return nil, errors.New("live custody cannot use a test wire")
 	}
 	return railresolve.BasisTheoryClient(ctx, controls.View{DB: s.DB}, cfg.MerchantID, basistheory.Config{
 		APIKey:        cfg.Custody.APIKey,
 		BaseURL:       cfg.Custody.APIBaseURL,
 		WebhookKeyURL: cfg.Custody.WebhookKeyURL,
-		Transport:     s.BasisTheoryTransport,
+		Transport:     transport,
 	})
 }
 

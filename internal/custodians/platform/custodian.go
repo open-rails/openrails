@@ -3,7 +3,10 @@
 package platform
 
 import (
+	"context"
+
 	"github.com/open-rails/openrails/internal/custodians"
+	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
 	"github.com/open-rails/openrails/internal/db/models"
 )
 
@@ -17,4 +20,13 @@ func New() *Custodian {
 	return &Custodian{StaticAdapter: custodians.StaticAdapterFor(models.CustodianPlatform)}
 }
 
-var _ custodians.Adapter = (*Custodian)(nil)
+// NewAccountUpdater implements custodians.AccountUpdaterProvider for the
+// hosted platform vault, enforcing its container isolation boundary.
+func (c *Custodian) NewAccountUpdater(_ context.Context, creds custodians.Credentials, methodRef string) (custodians.CardAccountUpdater, error) {
+	return btcust.NewAccountUpdater(creds, methodRef)
+}
+
+var (
+	_ custodians.Adapter                = (*Custodian)(nil)
+	_ custodians.AccountUpdaterProvider = (*Custodian)(nil)
+)

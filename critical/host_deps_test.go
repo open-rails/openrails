@@ -111,7 +111,25 @@ func TestHostDeps(t *testing.T) {
 			_ = response.Body.Close()
 			return response.StatusCode
 		}
-		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 90*time.Second, 200*time.Millisecond, "the server is ready: %s", log)
+		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 90*time.Second, 10*time.Millisecond, "the server is ready: %s", log)
+		ready := time.Now()
+		// It is ready only once its startup finished: losing PostgreSQL from
+		// here on is an outage it rides out, not a failed start.
+		var started time.Time
+		eventually(t, func() bool {
+			for line := range strings.Lines(log.String()) {
+				var entry struct {
+					Time time.Time
+					Msg  string
+				}
+				if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "OpenRails background work running" {
+					started = entry.Time
+					return true
+				}
+			}
+			return false
+		}, 15*time.Second, 50*time.Millisecond, "the background work runs: %s", log)
+		require.False(t, started.After(ready), "ready at %s, before its background work ran at %s: %s", ready, started, log)
 
 		proxy.cut()
 		eventually(t, func() bool { return status("/health/ready") == http.StatusServiceUnavailable }, 15*time.Second, 200*time.Millisecond, "losing PostgreSQL fails readiness: %s", log)

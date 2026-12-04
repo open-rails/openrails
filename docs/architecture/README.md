@@ -25,7 +25,7 @@ One page per OpenRails system: what it does, how it works, and how it keeps the 
 | Merchant configuration | Registration, configuration (file or Vault, including merchant-defined currencies and the accounting timezone), PSPs and custodians, archive and restore | [merchant-configuration.md](merchant-configuration.md) |
 | History | Configuration history (`merchant_config_changes`), append-only, and a subscription's history | [history.md](history.md) |
 | Events | The event log and host events | [events.md](events.md) |
-| Customer messages | Messages to customers through `Deps.Email`, their keyed fields, per-event settings, the account inbox | [customer-messages.md](customer-messages.md) |
+| Customer notices | Notices to customers through the merchant's destination (an endpoint, the host's publisher or direct email), their keyed fields, per-event settings, ongoing notices | [customer-messages.md](customer-messages.md) |
 | Incidents | Every problem OpenRails sees (orphans, holds, actions) and the notices that tell operators | [incidents.md](incidents.md) |
 | Reporting | The metrics engine and its measures, the dashboard and its health overview | [reporting.md](reporting.md) |
 | UI library | `@openrails/billing-ui`: admin pages and customer self-service | [billing-ui.md](billing-ui.md) |

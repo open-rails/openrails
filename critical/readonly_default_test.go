@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/billingfact"
 	"github.com/open-rails/openrails/internal/controls"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -398,7 +397,7 @@ func TestReadonlyMessages(t *testing.T) {
 		// Recorded while readonly: no job.
 		paid("recorded-readonly")
 		messagesSettled(t, fleet)
-		require.Len(t, messageArgs(t, a.world), 1, "a fact recorded while readonly queues no message")
+		require.Len(t, messageArgs(t, a.world), 1, "a fact recorded while readonly queues no notice")
 		require.Empty(t, mail.all())
 
 		// Turning writes on sends neither of them later.
@@ -410,6 +409,6 @@ func TestReadonlyMessages(t *testing.T) {
 		require.Len(t, jobs, 2)
 		sent := mail.to(a.alice.Email)
 		require.Len(t, sent, 1, "only the message recorded once writes were on is sent")
-		require.Equal(t, billingfact.EventID(jobs[1].FactID), sent[0].ID)
+		require.Equal(t, jobs[1].EventID, sent[0].ID)
 	})
 }

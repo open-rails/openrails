@@ -37,6 +37,7 @@ import (
 
 type RailPaymentMethodService struct {
 	BasisTheoryTransport http.RoundTripper
+	CustodianTransports  custodians.Transports
 	MerchantSecrets      merchants.MerchantSecretReader
 	// NMIClients is the runtime's single PSP-scoped NMI factory.
 	NMIClients      *railresolve.NMIFactory
@@ -72,6 +73,20 @@ func (s *RailPaymentMethodService) SetPSPSecretResolver(resolver *merchants.Serv
 
 func (s *RailPaymentMethodService) Clock() clockwork.Clock {
 	return s.clock
+}
+
+// CustodianTransport returns the optional test HTTP transport for custodian kind.
+func (s *RailPaymentMethodService) CustodianTransport(kind string) http.RoundTripper {
+	if s == nil {
+		return nil
+	}
+	if t := s.CustodianTransports.TransportFor(kind); t != nil {
+		return t
+	}
+	if custodians.ProtocolOf(kind) == custodians.ProtocolBasisTheory {
+		return s.BasisTheoryTransport
+	}
+	return nil
 }
 
 type CreatePaymentMethodRequest struct {

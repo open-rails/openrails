@@ -63,6 +63,33 @@ func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg Dele
 	return result.RowsAffected(), nil
 }
 
+const deleteAllowanceLogBefore = `-- name: DeleteAllowanceLogBefore :execrows
+DELETE FROM billing.allowance_log l
+WHERE (l.merchant_id, l.id, l.meter_key, l.type) IN (
+    SELECT e.merchant_id, e.id, e.meter_key, e.type
+    FROM billing.allowance_log e
+    WHERE e.merchant_id = $1::uuid AND e.created_at < $2::timestamptz
+    ORDER BY e.created_at
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+type DeleteAllowanceLogBeforeParams struct {
+	MerchantID uuid.UUID
+	Cutoff     time.Time
+	RowLimit   int32
+}
+
+// An allowance log row past its period.
+func (q *Queries) DeleteAllowanceLogBefore(ctx context.Context, arg DeleteAllowanceLogBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAllowanceLogBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
 WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
@@ -85,33 +112,6 @@ type DeleteClosedUsageTotalsParams struct {
 // (retention.UsageTotals after its start).
 func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedUsageTotalsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteClosedUsageTotals, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteConsumptionsBefore = `-- name: DeleteConsumptionsBefore :execrows
-DELETE FROM billing.consumptions c
-WHERE (c.merchant_id, c.id, c.limit_key) IN (
-    SELECT e.merchant_id, e.id, e.limit_key
-    FROM billing.consumptions e
-    WHERE e.merchant_id = $1::uuid AND e.window_ends_at < $2::timestamptz
-    ORDER BY e.window_ends_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteConsumptionsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A consumption's row stopped counting before cutoff.
-func (q *Queries) DeleteConsumptionsBefore(ctx context.Context, arg DeleteConsumptionsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteConsumptionsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -143,61 +143,6 @@ type DeleteFinishedOutboxIntentsBeforeParams struct {
 // record of that: it is not one of these types and is never deleted here.
 func (q *Queries) DeleteFinishedOutboxIntentsBefore(ctx context.Context, arg DeleteFinishedOutboxIntentsBeforeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteFinishedOutboxIntentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteLimitResetsBefore = `-- name: DeleteLimitResetsBefore :execrows
-DELETE FROM billing.limit_windows w
-WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
-    SELECT e.merchant_id, e.customer_id, e.limit_key, e.window_starts_at
-    FROM billing.limit_windows e
-    WHERE e.merchant_id = $1::uuid AND e.source_id IS NOT NULL AND e.window_starts_at < $2::timestamptz
-    ORDER BY e.window_starts_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteLimitResetsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A staff reset past its replay horizon: started before cutoff.
-func (q *Queries) DeleteLimitResetsBefore(ctx context.Context, arg DeleteLimitResetsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteLimitResetsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const deleteLimitWindowsBefore = `-- name: DeleteLimitWindowsBefore :execrows
-DELETE FROM billing.limit_windows w
-WHERE (w.merchant_id, w.customer_id, w.limit_key, w.window_starts_at) IN (
-    SELECT e.merchant_id, e.customer_id, e.limit_key, e.window_starts_at
-    FROM billing.limit_windows e
-    WHERE e.merchant_id = $1::uuid AND e.source_id IS NULL AND e.window_ends_at < $2::timestamptz
-    ORDER BY e.window_ends_at
-    LIMIT $3::int
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-type DeleteLimitWindowsBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-// A first-use window ended before cutoff; a row another writer holds waits
-// for a later pass.
-func (q *Queries) DeleteLimitWindowsBefore(ctx context.Context, arg DeleteLimitWindowsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteLimitWindowsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -423,22 +368,12 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           AND kr.last_seen_at < $10::timestamptz
     )
     OR EXISTS (
-        SELECT 1 FROM billing.limit_windows lw
-        WHERE lw.merchant_id = m.id AND lw.source_id IS NULL
-          AND lw.window_ends_at < $11::timestamptz
-    )
-    OR EXISTS (
-        SELECT 1 FROM billing.consumptions cs
-        WHERE cs.merchant_id = m.id AND cs.window_ends_at < $11::timestamptz
+        SELECT 1 FROM billing.allowance_log al
+        WHERE al.merchant_id = m.id AND al.created_at < $11::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.usage_streams us
         WHERE us.merchant_id = m.id AND us.last_sync_at < $12::timestamptz
-    )
-    OR EXISTS (
-        SELECT 1 FROM billing.limit_windows la
-        WHERE la.merchant_id = m.id AND la.source_id IS NOT NULL
-          AND la.window_starts_at < $12::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.usage_totals ut
@@ -461,7 +396,7 @@ type ListRetentionWorkMerchantsParams struct {
 	IncidentCutoff            time.Time
 	ProviderWriteCutoff       time.Time
 	KeptCutoff                time.Time
-	LimitWindowCutoff         time.Time
+	AllowanceLogCutoff        time.Time
 	ReplayCutoff              time.Time
 	UsageTotalsCutoff         time.Time
 	MerchantLimit             int32
@@ -484,7 +419,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.IncidentCutoff,
 		arg.ProviderWriteCutoff,
 		arg.KeptCutoff,
-		arg.LimitWindowCutoff,
+		arg.AllowanceLogCutoff,
 		arg.ReplayCutoff,
 		arg.UsageTotalsCutoff,
 		arg.MerchantLimit,

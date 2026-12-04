@@ -254,7 +254,7 @@ func TestSettingsFollow(t *testing.T) {
 		sameInstant(t, dayOfMonth(bill, 20), nextUsageBill(t, a.alpha, customer).UTC(), "the next bill runs to the new day")
 	})
 
-	t.Run("OR-J23-S74/a-sessions-length-changes-while-it-counts-usage", func(t *testing.T) {
+	t.Run("OR-J23-S74/a-sessions-length-is-read-from-its-declaration-while-it-counts-usage", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyLimits(t, a.alpha, sessionCatalog)
 		customer := billing.CustomerID(uuid.New())
@@ -276,21 +276,23 @@ func TestSettingsFollow(t *testing.T) {
 		opened := sessionLine(t, a.alpha, customer).WindowStartsAt
 		require.NotNil(t, opened)
 
-		// Lengthened: the open session keeps its end, the next takes the length.
+		// Lengthened: the open session takes the new length from its start, and
+		// a use inside it counts there.
 		require.NoError(t, resize(2*24*3600), "a session's length changes while it counts usage")
 		line := sessionLine(t, a.alpha, customer)
 		same(t, opened, line.WindowStartsAt)
-		sameInstant(t, opened.Add(time.Hour), *line.ResetsAt, "the open session keeps its hour")
+		sameInstant(t, opened.Add(48*time.Hour), *line.ResetsAt, "the open session runs its new length")
 		a.clock.Advance(61 * time.Minute)
 		use("second")
 		line = sessionLine(t, a.alpha, customer)
-		require.EqualValues(t, 1, line.Used, "the next use opens a new session")
-		sameInstant(t, line.WindowStartsAt.Add(48*time.Hour), *line.ResetsAt, "of the new length")
+		require.EqualValues(t, 2, line.Used, "the same session")
+		same(t, opened, line.WindowStartsAt)
 
-		// Shortened past now: the open session ends at once.
+		// Shortened past now: the open session has ended, and the next use
+		// opens one of the new length.
 		a.clock.Advance(40 * time.Minute)
 		require.NoError(t, resize(1800))
-		require.Nil(t, sessionLine(t, a.alpha, customer).WindowStartsAt, "shortened past now, the open session closed")
+		require.Nil(t, sessionLine(t, a.alpha, customer).WindowStartsAt, "shortened past now, the open session ended")
 		use("third")
 		line = sessionLine(t, a.alpha, customer)
 		require.EqualValues(t, 1, line.Used)

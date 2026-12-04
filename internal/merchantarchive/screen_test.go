@@ -343,7 +343,7 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 		{map[string]string{"intent_type": "nmi_sale", "payload": `{"card": {"brand": "visa", "last4": "4242", "exp_month": 12, "exp_year": 2035}}`}, true},
 		{map[string]string{"intent_type": "nmi_sale", "payload": `{"card": {"brand": "visa", "cvc": "123"}}`}, false},
 		{map[string]string{"intent_type": "nmi_sale", "payload": `{"Card": {"number": "4242"}}`}, false},
-		{map[string]string{"intent_type": "invoice_collection", "payload": `{"hyperswitch": {"account_id": "a", "api_key": "snd_private"}}`}, false},
+		{map[string]string{"intent_type": "invoice_collection", "payload": `{"custodian_binding": {"account_id": "a", "api_key": "snd_private"}}`}, false},
 		{map[string]string{"intent_type": "invoice_collection", "result_evidence": `{"qualified_receipt": {"nmi": {"transaction_id": "1", "raw": "x"}}}`}, false},
 		{map[string]string{"intent_type": "refund", "rail": "nmi", "payload": `{"original_payment_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "refund_reason": "duplicate"}`, "result_evidence": `{"provider_refund_id": "re_1"}`}, true},
 		{map[string]string{"intent_type": "refund", "rail": "ccbill", "result_evidence": `{"rail_subscription_id": "123", "booked": true}`}, true},

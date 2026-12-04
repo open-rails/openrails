@@ -111,7 +111,7 @@ func (r *Rail) Prepare(ctx context.Context, req rails.WebhookRequest, candidate 
 	// Stripe "thin" event destinations deliver a minimal payload without the
 	// object. Hydrate it with the merchant's secret key into the classic
 	// {data:{object}} shape so dispatch only ever sees snapshot-style events.
-	if hydrated, herr := hydrateThinEvent(ctx, strings.TrimSpace(creds.SecretKey), creds.AccountID, prepared.Body, r.deps.StripeClients); herr != nil {
+	if hydrated, herr := hydrateThinEvent(ctx, strings.TrimSpace(creds.SecretKey), creds.AccountID, prepared.Body, r.stripeClients()); herr != nil {
 		if errors.Is(herr, errWebhookAccountMismatch) {
 			return rails.WebhookDispatchMessage{}, &rails.WebhookRefusal{
 				HTTPStatus: http.StatusBadRequest,

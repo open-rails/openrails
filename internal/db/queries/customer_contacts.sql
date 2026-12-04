@@ -1,35 +1,41 @@
--- The kept copy of the merchant's directory lives on the customer row.
+-- The built-in notifier's contacts (billing.notifier_contacts): what imports
+-- and verified sign-in claims report of the merchant's customers.
 
 -- name: ListCustomerContacts :many
-SELECT * FROM billing.customers
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(customer_ids)::uuid[])
-  AND contact_updated_at IS NOT NULL;
+SELECT * FROM billing.notifier_contacts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]);
 
 -- name: SearchCustomerContacts :many
 -- pattern is the query escaped for LIKE and wrapped in %.
-SELECT * FROM billing.customers c
+SELECT * FROM billing.notifier_contacts c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (c.contact_email ILIKE sqlc.arg(pattern)::text OR c.contact_user_name ILIKE sqlc.arg(pattern)::text OR c.contact_display_name ILIKE sqlc.arg(pattern)::text)
-ORDER BY (lower(c.contact_user_name) = lower(sqlc.arg(query)::text)) DESC NULLS LAST,
-  (lower(c.contact_email) = lower(sqlc.arg(query)::text)) DESC NULLS LAST, c.id
+  AND (c.email ILIKE sqlc.arg(pattern)::text OR c.user_name ILIKE sqlc.arg(pattern)::text OR c.display_name ILIKE sqlc.arg(pattern)::text)
+ORDER BY (lower(c.user_name) = lower(sqlc.arg(query)::text)) DESC NULLS LAST,
+  (lower(c.email) = lower(sqlc.arg(query)::text)) DESC NULLS LAST, c.customer_id
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: SearchCustomerContactsOfCustomers :many
 -- Rank an exact username or email first, then the newest customers.
-SELECT * FROM billing.customers c
-WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid
-  AND (c.contact_email ILIKE sqlc.arg(pattern)::text OR c.contact_user_name ILIKE sqlc.arg(pattern)::text OR c.contact_display_name ILIKE sqlc.arg(pattern)::text)
-ORDER BY (lower(c.contact_user_name) = lower(sqlc.arg(query)::text) OR lower(c.contact_email) = lower(sqlc.arg(query)::text)) DESC NULLS LAST,
+SELECT n.* FROM billing.notifier_contacts n
+JOIN billing.customers c ON c.merchant_id = n.merchant_id AND c.id = n.customer_id
+WHERE n.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (n.email ILIKE sqlc.arg(pattern)::text OR n.user_name ILIKE sqlc.arg(pattern)::text OR n.display_name ILIKE sqlc.arg(pattern)::text)
+ORDER BY (lower(n.user_name) = lower(sqlc.arg(query)::text) OR lower(n.email) = lower(sqlc.arg(query)::text)) DESC NULLS LAST,
   c.created_at DESC, c.id DESC
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: EraseCustomerContact :exec
--- Clear the kept contact and invoice billing contacts, dated no earlier than
--- its erasure so an older report cannot restore the contact.
-UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-  contact_directory_updated_at = GREATEST(contact_directory_updated_at, sqlc.arg(erased_at)::timestamptz), contact_updated_at = now(),
-  invoice_billing_contacts = NULL
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+-- Empty the customer's contact, dated no earlier than its erasure so an older
+-- report cannot restore it, and its invoice billing contacts.
+WITH erased AS (
+  INSERT INTO billing.notifier_contacts AS n (merchant_id, customer_id, reported_at)
+  SELECT c.merchant_id, c.id, sqlc.arg(erased_at)::timestamptz FROM billing.customers c
+  WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
+  ON CONFLICT (merchant_id, customer_id) DO UPDATE SET email = NULL, display_name = NULL, user_name = NULL,
+    reported_at = GREATEST(n.reported_at, EXCLUDED.reported_at), updated_at = now()
+)
+UPDATE billing.customers SET invoice_billing_contacts = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid AND invoice_billing_contacts IS NOT NULL;
 
 -- name: EraseCustomerPaymentMethodBillingDetails :exec
 -- Clear stored cardholder billing details for the erased customer.
@@ -50,9 +56,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 -- The erased customer's imported records keep only their refs, their
 -- provider copies lose its contact and raw record, and their evidence goes:
 -- the records linked to it, and any naming its kept email (an unmatched or
--- conflicting one names no customer), so it runs before the contact goes.
+-- conflicting one names no customer; a fact holds a list of values), so it
+-- runs before the contact goes.
 WITH erased AS (
-  SELECT c.id, lower(c.contact_email) AS email FROM billing.customers c
+  SELECT c.id, (SELECT lower(n.email) FROM billing.notifier_contacts n WHERE n.merchant_id = c.merchant_id AND n.customer_id = c.id) AS email
+  FROM billing.customers c
   WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
 ), scrubbed AS (
   SELECT r.id,
@@ -65,7 +73,9 @@ WITH erased AS (
       ELSE r.data - 'evidence' END AS data
   FROM billing.import_records r, erased
   WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
-    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id OR lower(r.facts->>'email') = erased.email)
+    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id
+      OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
+        WHERE lower(e.v) = erased.email))
 )
 UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
 FROM scrubbed s
@@ -74,24 +84,25 @@ WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = s.id AND (r.facts, 
 -- name: RecordCustomerContactClaims :exec
 -- Apply the first claims once. Later claims must be as recent as the kept
 -- report and change its values. An absent claim leaves the value alone.
-UPDATE billing.customers c SET
-  contact_email = COALESCE(sqlc.narg(email)::text, c.contact_email),
-  contact_display_name = COALESCE(sqlc.narg(display_name)::text, c.contact_display_name),
-  contact_user_name = COALESCE(sqlc.narg(user_name)::text, c.contact_user_name),
-  contact_directory_updated_at = sqlc.narg(claims_updated_at)::timestamptz,
-  contact_updated_at = now()
+INSERT INTO billing.notifier_contacts AS n (merchant_id, customer_id, email, display_name, user_name, reported_at)
+SELECT c.merchant_id, c.id, sqlc.narg(email)::text, sqlc.narg(display_name)::text, sqlc.narg(user_name)::text, sqlc.narg(claims_updated_at)::timestamptz
+FROM billing.customers c
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
-  AND (c.contact_updated_at IS NULL OR (
-    (c.contact_directory_updated_at IS NULL OR c.contact_directory_updated_at <= sqlc.narg(claims_updated_at)::timestamptz)
-    AND ROW(c.contact_email, c.contact_display_name, c.contact_user_name) IS DISTINCT FROM ROW(
-      COALESCE(sqlc.narg(email)::text, c.contact_email), COALESCE(sqlc.narg(display_name)::text, c.contact_display_name),
-      COALESCE(sqlc.narg(user_name)::text, c.contact_user_name))));
+ON CONFLICT (merchant_id, customer_id) DO UPDATE SET
+  email = COALESCE(EXCLUDED.email, n.email),
+  display_name = COALESCE(EXCLUDED.display_name, n.display_name),
+  user_name = COALESCE(EXCLUDED.user_name, n.user_name),
+  reported_at = EXCLUDED.reported_at,
+  updated_at = now()
+WHERE (n.reported_at IS NULL OR n.reported_at <= EXCLUDED.reported_at)
+  AND ROW(n.email, n.display_name, n.user_name) IS DISTINCT FROM ROW(
+    COALESCE(EXCLUDED.email, n.email), COALESCE(EXCLUDED.display_name, n.display_name), COALESCE(EXCLUDED.user_name, n.user_name));
 
 -- name: ListEmailSharers :many
 -- The other customers whose email is the customer's, lowercased.
-SELECT DISTINCT o.id AS customer_id
-FROM billing.customers me
-JOIN billing.customers o ON o.merchant_id = me.merchant_id AND lower(o.contact_email) = lower(me.contact_email) AND o.id <> me.id
-WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.id = sqlc.arg(customer_id)::uuid AND me.contact_email IS NOT NULL
-ORDER BY o.id
+SELECT DISTINCT o.customer_id
+FROM billing.notifier_contacts me
+JOIN billing.notifier_contacts o ON o.merchant_id = me.merchant_id AND lower(o.email) = lower(me.email) AND o.customer_id <> me.customer_id
+WHERE me.merchant_id = sqlc.arg(merchant_id)::uuid AND me.customer_id = sqlc.arg(customer_id)::uuid AND me.email IS NOT NULL
+ORDER BY o.customer_id
 LIMIT sqlc.arg(row_limit)::int;
