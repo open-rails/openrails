@@ -73,7 +73,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		held := incidentsOf(t, a.alpha, incidents.HoldControls, "", "")
 		require.Len(t, held, 1)
 		require.Equal(t, incidents.ControlDisarmed, held[0].Subject)
-		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(1)}, held[0].Evidence["by_type"])
+		require.Equal(t, map[string]any{"provider_cancel": float64(1)}, held[0].Evidence["by_type"])
 		// This documented operator SQL changes only the owned fixture's
 		// deployment switch, and releases what waited on it. The retained
 		// financial operation is never edited; the actual registered workers
@@ -222,7 +222,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// Each write is its intent's record: what was sent, who asked and when
 		// Stripe took it.
 		rows, err := a.pool.Query(t.Context(), "SELECT intent_type, status, origin, actor, executed_at FROM "+
-			pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type IN ('stripe_cancel_subscription', 'stripe_resume_subscription')",
+			pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type IN ('provider_cancel', 'stripe_resume_subscription')",
 			a.alpha.MerchantID().UUID(), sub.ID.UUID())
 		require.NoError(t, err)
 		written := map[string]bool{}
@@ -239,7 +239,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			written[kind] = true
 		}
 		require.NoError(t, rows.Err())
-		require.Equal(t, map[string]bool{"stripe_cancel_subscription": true, "stripe_resume_subscription": true}, written)
+		require.Equal(t, map[string]bool{"provider_cancel": true, "stripe_resume_subscription": true}, written)
 		// Finished, the resume was only an instruction to Stripe, as a cancel
 		// is: retention deletes it once it is older than its period.
 		intents := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
@@ -347,7 +347,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			var open int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+intents+" WHERE merchant_id = $1 AND subscription_id = $2"+
-				" AND intent_type IN ('stripe_cancel_subscription', 'stripe_resume_subscription') AND status NOT IN ('succeeded', 'superseded')",
+				" AND intent_type IN ('provider_cancel', 'stripe_resume_subscription') AND status NOT IN ('succeeded', 'superseded')",
 				a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&open))
 			return open == 0
 		}, 20*time.Second, 100*time.Millisecond, "every Stripe cancel and resume of the subscription settles")
@@ -474,7 +474,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			var unsettled int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+operations+" WHERE merchant_id = $1 AND subscription_id = $2"+
-				" AND intent_type IN ('stripe_cancel_subscription', 'stripe_resume_subscription') AND status NOT IN ('succeeded', 'superseded')",
+				" AND intent_type IN ('provider_cancel', 'stripe_resume_subscription') AND status NOT IN ('succeeded', 'superseded')",
 				a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&unsettled))
 			return unsettled == 0
 		}, 20*time.Second, 100*time.Millisecond, "every Stripe cancel and resume of the subscription settles")

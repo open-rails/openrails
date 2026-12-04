@@ -59,7 +59,7 @@ const (
 )
 
 // ProviderIntent is one outbound provider operation OpenRails queued. Type
-// names what it does, for example nmi_delete_subscription.
+// names what it does, for example provider_cancel.
 type ProviderIntent struct {
 	ID                ProviderIntentID     `json:"id"`
 	Type              string               `json:"type"`

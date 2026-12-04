@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-const TypeNMIUpgrade = "nmi_upgrade"
+const TypeTierChange = "tier_change"
 
 // NMIUpgradePayload freezes an in-place tier change of an NMI-billed
 // subscription. NMI keeps its schedule and next billing date (PeriodEnd); an
@@ -72,7 +72,7 @@ func DecodeNMIUpgradePayload(in gen.BillingProviderIntent) (NMIUpgradePayload, e
 	}
 	customer, err := uuid.Parse(p.UserID)
 	if err != nil || customer == uuid.Nil || in.ID == uuid.Nil || in.MerchantID == uuid.Nil ||
-		in.IntentType != TypeNMIUpgrade || in.Rail != "nmi" || in.PspID == nil ||
+		in.IntentType != TypeTierChange || in.Rail != "nmi" || in.PspID == nil ||
 		*in.PspID != p.Instrument.PSPID || in.CustodianID != nil ||
 		in.SubscriptionID == nil || *in.SubscriptionID != p.OldSubscriptionID ||
 		in.PriceID == nil || *in.PriceID != p.PriceID || p.OldSubscriptionID == uuid.Nil ||

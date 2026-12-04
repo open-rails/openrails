@@ -191,10 +191,10 @@ var operationShapes = func() map[string]shape {
 		"solana_pull.result_evidence": keys("transaction_id verified_existing reverted_transaction_id expired_transaction_id not_executed needs_qualification " +
 			"decline_code").with(map[string]shape{"execution": keys("intent_id claim_attempt signature submitted_at last_valid_block_height"),
 			"solana_receipt": keys("signature period_start period_end mint treasury")}),
-		"solana_tier_change.payload": keys("reference last_valid_block_height old_subscription_id customer_id old_period_ends_at price_id product_id " +
+		"tier_change.solana.payload": keys("reference last_valid_block_height old_subscription_id customer_id old_period_ends_at price_id product_id " +
 			"new_subscription_pda plan_owner treasury plan_id:plan mint_symbol amount_base_units:amount period_hours plan_created_at amount:amount currency upgrade " +
 			"first_charge_base_units:amount first_charge_micros:amount prepared_at"),
-		"solana_tier_change.result_evidence": keys("transaction_id never_landed").with(map[string]shape{"operator_resolution": resolution}),
+		"tier_change.solana.result_evidence": keys("transaction_id never_landed").with(map[string]shape{"operator_resolution": resolution}),
 		"refund.payload":                     refundPayload,
 		"refund.result_evidence":             refundEvidence,
 		"refund.ccbill.result_evidence": keys("rail_subscription_id amount results refund_refused raw_status timesRebilled refundsIssued voidsIssued " +

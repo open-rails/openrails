@@ -3,6 +3,7 @@ package intents
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 )
 
 type stubRefundAdapter struct {
@@ -173,5 +175,223 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 	}
 	if !deleteRecordMatches(platRow, &models.PaymentMethod{ID: pmid, CustomerID: cid}) {
 		t.Fatal("expected platform row to match deleteRecordMatches")
+	}
+}
+
+type stubCancelAdapter struct {
+	rail        string
+	execCalls   int
+	verifyCalls int
+}
+
+func (s *stubCancelAdapter) Rail() string { return s.rail }
+func (s *stubCancelAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+	return StillRelevant(), nil
+}
+func (s *stubCancelAdapter) Execute(context.Context, gen.BillingProviderIntent) Outcome {
+	s.execCalls++
+	return Succeeded(map[string]any{"rail": s.rail})
+}
+func (s *stubCancelAdapter) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+	s.verifyCalls++
+	return Succeeded(map[string]any{"rail": s.rail})
+}
+
+func TestProviderCancelHandlerArmingAndBreaker(t *testing.T) {
+	nmiStub := &stubCancelAdapter{rail: string(models.RailNMI)}
+	stripeStub := &stubCancelAdapter{rail: string(models.RailStripe)}
+	ccbillStub := &stubCancelAdapter{rail: string(models.RailCCBill)}
+	h := NewProviderCancelHandler(nmiStub, stripeStub, ccbillStub)
+
+	if h.Type() != TypeProviderCancel {
+		t.Fatalf("Type() = %q, want %q", h.Type(), TypeProviderCancel)
+	}
+	if out := h.Execute(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "stripe"}); out.Class != OutcomeSucceeded || stripeStub.execCalls != 1 {
+		t.Fatalf("Execute(stripe) = %+v (calls=%d)", out, stripeStub.execCalls)
+	}
+	if out := h.Execute(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "unknown"}); out.Class != OutcomeParked {
+		t.Fatalf("Execute(unknown) = %+v, want parked", out)
+	}
+	if out := h.Verify(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "ccbill"}); out.Class != OutcomeSucceeded || ccbillStub.verifyCalls != 1 {
+		t.Fatalf("Verify(ccbill) = %+v (calls=%d)", out, ccbillStub.verifyCalls)
+	}
+	if out := h.Verify(t.Context(), gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "unknown"}); out.Class != OutcomeAmbiguous {
+		t.Fatalf("Verify(unknown) = %+v, want ambiguous", out)
+	}
+
+	if !IsIrreversibleIntentType(TypeProviderCancel) {
+		t.Fatal("expected provider_cancel to be irreversible")
+	}
+	for _, legacy := range []string{"nmi_delete_subscription", "stripe_cancel_subscription", "ccbill_cancel_subscription"} {
+		if IsIrreversibleIntentType(legacy) {
+			t.Fatalf("legacy cancel type %q should not be irreversible", legacy)
+		}
+	}
+
+	// Destructive arming holds NMI and CCBill system cancels, never Stripe cancels.
+	subID, pspID, mid, cid := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	actor := cid.String()
+	if !WaitsOnArming(gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "nmi", Origin: string(OriginSystem)}) {
+		t.Fatal("expected NMI system provider_cancel to wait on destructive arming")
+	}
+	if !WaitsOnArming(gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "ccbill", Origin: string(OriginSystem)}) {
+		t.Fatal("expected CCBill system provider_cancel to wait on destructive arming")
+	}
+	if WaitsOnArming(gen.BillingProviderIntent{IntentType: TypeProviderCancel, Rail: "stripe", Origin: string(OriginSystem)}) {
+		t.Fatal("Stripe provider_cancel must NOT wait on destructive arming")
+	}
+	// Customer's own accepted cancel skips arming.
+	if WaitsOnArming(gen.BillingProviderIntent{
+		ID: uuid.New(), MerchantID: mid, IntentType: TypeProviderCancel, Rail: "nmi",
+		Origin: string(OriginUser), SubscriptionID: &subID, PspID: &pspID, Actor: &actor,
+	}) {
+		t.Fatal("accepted customer provider_cancel must not wait on arming")
+	}
+	// Chargeback stop skips arming only for NMI provider-origin cancel with chargeback payload.
+	cbPayload, _ := json.Marshal(NMIDeletePayload{RailSubscriptionID: "sub_1", Chargeback: "dsp_123"})
+	if WaitsOnArming(gen.BillingProviderIntent{
+		IntentType: TypeProviderCancel, Rail: "nmi", Origin: string(OriginProvider),
+		SubscriptionID: &subID, Payload: cbPayload,
+	}) {
+		t.Fatal("NMI chargeback stop must not wait on arming")
+	}
+	if !WaitsOnArming(gen.BillingProviderIntent{
+		IntentType: TypeProviderCancel, Rail: "ccbill", Origin: string(OriginProvider),
+		SubscriptionID: &subID, Payload: cbPayload,
+	}) {
+		t.Fatal("non-NMI provider_cancel must not match isChargebackStop")
+	}
+
+	// Stripe schedule ordering applies only to Stripe provider_cancel and stripe_resume_subscription.
+	if !stripeScheduleWrite(TypeProviderCancel, "stripe") || !stripeScheduleWrite(TypeStripeResumeSubscription, "stripe") {
+		t.Fatal("expected stripe cancel and resume to take Stripe schedule ordering lock")
+	}
+	if stripeScheduleWrite(TypeProviderCancel, "nmi") || stripeScheduleWrite(TypeProviderCancel, "ccbill") {
+		t.Fatal("non-Stripe provider_cancel must not match stripeScheduleWrite")
+	}
+
+	// Idempotency key prefixes stay stable across intent_type unification.
+	if got := NMIDeleteIdempotencyKey(subID, pspID, "sub_1"); !strings.HasPrefix(got, "nmi_delete_subscription:") {
+		t.Fatalf("NMIDeleteIdempotencyKey() = %q, want nmi_delete_subscription: prefix", got)
+	}
+	if got := CCBillCancelIdempotencyKey(subID); !strings.HasPrefix(got, "ccbill_cancel_subscription:") {
+		t.Fatalf("CCBillCancelIdempotencyKey() = %q, want ccbill_cancel_subscription: prefix", got)
+	}
+	if got := StripeCancelIdempotencyKey(subID, nil); !strings.HasPrefix(got, "stripe_cancel_subscription:") {
+		t.Fatalf("StripeCancelIdempotencyKey() = %q, want stripe_cancel_subscription: prefix", got)
+	}
+}
+
+type stubTierChangeAdapter struct {
+	rail            string
+	commitsTerminal bool
+	backoff         time.Duration
+	keepPayload     bool
+	keepEvidence    bool
+}
+
+func (s *stubTierChangeAdapter) Rail() string { return s.rail }
+func (s *stubTierChangeAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+	return StillRelevant(), nil
+}
+func (s *stubTierChangeAdapter) Execute(context.Context, gen.BillingProviderIntent) Outcome {
+	return Succeeded(map[string]any{"rail": s.rail})
+}
+func (s *stubTierChangeAdapter) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+	return Succeeded(map[string]any{"rail": s.rail})
+}
+func (s *stubTierChangeAdapter) Backoff(int32) time.Duration { return s.backoff }
+func (s *stubTierChangeAdapter) CommitsTerminalOutcome() bool {
+	return s.commitsTerminal
+}
+func (s *stubTierChangeAdapter) PrunePolicy() (bool, bool) {
+	return s.keepPayload, s.keepEvidence
+}
+
+type stubResolvableTierAdapter struct {
+	stubTierChangeAdapter
+}
+
+func (*stubResolvableTierAdapter) Resolve(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+	return Succeeded(nil), nil
+}
+
+type stubUnsentResolvableTierAdapter struct {
+	stubResolvableTierAdapter
+}
+
+func (*stubUnsentResolvableTierAdapter) ResolveUnsent(context.Context, gen.BillingProviderIntent, Resolution) (Outcome, error) {
+	return Succeeded(nil), nil
+}
+
+func TestTierChangeHandlerCapabilitiesAndGuards(t *testing.T) {
+	nmi := &stubResolvableTierAdapter{stubTierChangeAdapter{rail: "nmi", commitsTerminal: true, backoff: 30 * time.Second, keepPayload: true, keepEvidence: true}}
+	stripe := &stubUnsentResolvableTierAdapter{stubResolvableTierAdapter{stubTierChangeAdapter{rail: "stripe", commitsTerminal: true, backoff: 30 * time.Second, keepPayload: true, keepEvidence: true}}}
+	solana := &stubTierChangeAdapter{rail: "solana", commitsTerminal: false, backoff: 5 * time.Second, keepPayload: false, keepEvidence: false}
+	h := NewTierChangeHandler(nmi, stripe, solana)
+
+	if h.Type() != TypeTierChange {
+		t.Fatalf("Type() = %q, want %q", h.Type(), TypeTierChange)
+	}
+
+	nmiRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "nmi", Status: StatusPending}
+	stripeRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "stripe", Status: StatusPending}
+	solanaRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "solana", Status: StatusPending}
+	unknownRow := gen.BillingProviderIntent{IntentType: TypeTierChange, Rail: "unknown", Status: StatusPending}
+
+	if keepPayload, keepEvidence := prunePolicyFor(h, nmiRow); !keepPayload || !keepEvidence {
+		t.Fatalf("PrunePolicyFor(nmi) = (%v, %v), want (true, true)", keepPayload, keepEvidence)
+	}
+	if keepPayload, keepEvidence := prunePolicyFor(h, stripeRow); !keepPayload || !keepEvidence {
+		t.Fatalf("PrunePolicyFor(stripe) = (%v, %v), want (true, true)", keepPayload, keepEvidence)
+	}
+	if keepPayload, keepEvidence := prunePolicyFor(h, solanaRow); keepPayload || keepEvidence {
+		t.Fatalf("PrunePolicyFor(solana) = (%v, %v), want (false, false)", keepPayload, keepEvidence)
+	}
+	if keepPayload, keepEvidence := prunePolicyFor(h, unknownRow); keepPayload || keepEvidence {
+		t.Fatalf("PrunePolicyFor(unknown) = (%v, %v), want (false, false)", keepPayload, keepEvidence)
+	}
+	if got := solanasubs.ChangeKey("ref_1"); got != "solana_tier_change:ref_1" {
+		t.Fatalf("solanasubs.ChangeKey() = %q, want solana_tier_change:ref_1", got)
+	}
+
+	if !commitsTerminalOutcome(h, nmiRow) || !commitsTerminalOutcome(h, stripeRow) || commitsTerminalOutcome(h, solanaRow) {
+		t.Fatal("expected terminal commit ownership for NMI and Stripe only, not Solana")
+	}
+	if backoffFor(h, solanaRow) != 5*time.Second || backoffFor(h, nmiRow) != 30*time.Second {
+		t.Fatalf("unexpected per-rail backoffs: solana=%v nmi=%v", backoffFor(h, solanaRow), backoffFor(h, nmiRow))
+	}
+	if !h.SupportsResolve(nmiRow) || !h.SupportsResolve(stripeRow) || h.SupportsResolve(solanaRow) {
+		t.Fatal("expected SupportsResolve true for NMI & Stripe, false for Solana")
+	}
+	if h.SupportsUnsentResolve(nmiRow) || !h.SupportsUnsentResolve(stripeRow) || h.SupportsUnsentResolve(solanaRow) {
+		t.Fatal("expected SupportsUnsentResolve true for Stripe only")
+	}
+
+	// Cancelable guard: Solana tier_change waits on never_landed; NMI & Stripe stay cancelable when unsent.
+	if !Cancelable(nmiRow) || !Cancelable(stripeRow) {
+		t.Fatal("pending unsent NMI and Stripe tier_change must be cancelable")
+	}
+	if Cancelable(solanaRow) {
+		t.Fatal("pending Solana tier_change without never_landed must not be cancelable")
+	}
+	neverLanded, _ := json.Marshal(map[string]any{solanasubs.ChangeNeverLanded: "2026-06-01T12:00:00Z"})
+	solanaExpired := solanaRow
+	solanaExpired.ResultEvidence = neverLanded
+	if !Cancelable(solanaExpired) {
+		t.Fatal("pending Solana tier_change with never_landed must be cancelable")
+	}
+
+	// hasSubmissionEvidence unwraps proration only for NMI tier_change.
+	prorationEv, _ := json.Marshal(map[string]any{"proration": map[string]any{"submitted_at": "2026-06-01T12:00:00Z"}})
+	nmiSub := nmiRow
+	nmiSub.ResultEvidence = prorationEv
+	if submitted, err := hasSubmissionEvidence(nmiSub); err != nil || !submitted {
+		t.Fatalf("hasSubmissionEvidence(nmi proration) = (%v, %v), want (true, nil)", submitted, err)
+	}
+	stripeSub := stripeRow
+	stripeSub.ResultEvidence = prorationEv
+	if submitted, err := hasSubmissionEvidence(stripeSub); err != nil || submitted {
+		t.Fatalf("hasSubmissionEvidence(stripe proration) = (%v, %v), want (false, nil)", submitted, err)
 	}
 }

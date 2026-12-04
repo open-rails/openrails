@@ -137,7 +137,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		n.declineRenewal(t, fleet, "202")
 		n.dunToEnd(t, fleet)
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "ending it queues the NMI schedule's delete")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending it queues the NMI schedule's delete")
 		require.True(t, n.p.core.ScheduleLive(n.schedule))
 
 		// A limited posture holds a system delete; full sends it.
@@ -150,7 +150,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		n.a.clock.Advance(24 * time.Hour) // past the hold's next look
 		wakeOperations(t, fleet)
 		eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "writes full, armed: NMI deletes the schedule")
-		eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
+		eventually(t, func() bool { return n.intents(t, "provider_cancel", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 
 	t.Run("OR-J16-S74/a-card-to-replace-pauses-its-nmi-schedule", func(t *testing.T) {
@@ -198,7 +198,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 			require.Len(t, n.p.core.Sales(), sales)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			subscriptionState(t, n.a, n.sub.ID, "canceled")
-			require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""))
+			require.Equal(t, 1, n.intents(t, "provider_cancel", ""))
 			n.a.clock.Advance(8 * 24 * time.Hour)
 			wakeOperations(t, fleet)
 			eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "the ended wait deletes the schedule")
@@ -231,7 +231,7 @@ func TestNMIScheduleEnds(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionStatus("awaiting_method"), held.Status, "nothing ends on a record that stops short of the decision")
 		require.True(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"), "access stays")
-		require.Zero(t, n.intents(t, "nmi_delete_subscription", ""), "nothing is queued for NMI")
+		require.Zero(t, n.intents(t, "provider_cancel", ""), "nothing is queued for NMI")
 
 		// Connected again, the catch-up reads the gap; then the pass decides
 		// on what it read: NMI took no payment, the wait is over.
@@ -242,6 +242,6 @@ func TestNMIScheduleEnds(t *testing.T) {
 		catchUpsSettled(t, fleet)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, n.a, n.sub.ID, "canceled")
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "read first, then the delete")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "read first, then the delete")
 	})
 }

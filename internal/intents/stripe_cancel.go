@@ -26,13 +26,9 @@ import (
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
-// TypeStripeCancelSubscription stops Stripe billing a membership whose access
-// OpenRails revoked (dispute, provider refund). Queued in the transaction that
-// revokes access, so a revoked member is never left billing at Stripe.
-const TypeStripeCancelSubscription = "stripe_cancel_subscription"
-
-// StripeCancelPayload is the stored payload. The rail subscription id is
-// re-read from the subscription row at execution time; the copy is evidence.
+// StripeCancelPayload is the stored payload for a Stripe provider_cancel
+// intent. The rail subscription id is re-read from the subscription row at
+// execution time; the copy is evidence.
 type StripeCancelPayload struct {
 	RailSubscriptionID string `json:"rail_subscription_id"`
 }
@@ -42,7 +38,7 @@ type StripeCancelPayload struct {
 // a cancel keyed in memory and one keyed from the stored row are one. A
 // resumed and again canceled subscription is a new cancel.
 func StripeCancelIdempotencyKey(subscriptionID uuid.UUID, canceledAt *time.Time) string {
-	key := TypeStripeCancelSubscription + ":" + subscriptionID.String()
+	key := "stripe_cancel_subscription:" + subscriptionID.String()
 	if canceledAt != nil {
 		key += ":" + strconv.FormatInt(canceledAt.UnixMicro(), 10)
 	}
@@ -58,7 +54,16 @@ func StripeOwned(sub *models.Subscription) bool {
 // stripeCancelDenialMaxAttempts bounds retries of explicit auth refusals.
 const stripeCancelDenialMaxAttempts = 3
 
-// StripeCancelHandler verifies, then cancels:
+// stripeSubClient holds the shared Stripe subscription read/write helpers used
+// by both StripeCancelAdapter and StripeResumeHandler.
+type stripeSubClient struct {
+	DB      *db.DB
+	Rails   railresolve.Source
+	Clients *stripeapi.Factory
+	Clock   clockwork.Clock
+}
+
+// StripeCancelAdapter verifies, then cancels, behind ProviderCancelHandler:
 //
 //   - relevance: applies while the local subscription is still canceled; a
 //     won dispute that restores it supersedes the intent.
@@ -69,22 +74,19 @@ const stripeCancelDenialMaxAttempts = 3
 //     stops retries of its open invoice. Before it is ended its cancel is made
 //     final, so no resume is answered for a subscription Stripe ended.
 //   - an uncertain write is resolved by the verifier's read, never resent blind.
-type StripeCancelHandler struct {
-	DB      *db.DB
-	Rails   railresolve.Source
-	Clients *stripeapi.Factory
-	Clock   clockwork.Clock
-	Policy  BackoffPolicy
+type StripeCancelAdapter struct {
+	stripeSubClient
 }
 
-func NewStripeCancelHandler(d *db.DB, rails railresolve.Source, clients *stripeapi.Factory, clock clockwork.Clock) *StripeCancelHandler {
-	return &StripeCancelHandler{DB: d, Rails: rails, Clients: clients, Clock: clock, Policy: DefaultBackoff}
+func NewStripeCancelAdapter(d *db.DB, rails railresolve.Source, clients *stripeapi.Factory, clock clockwork.Clock) *StripeCancelAdapter {
+	return &StripeCancelAdapter{stripeSubClient{DB: d, Rails: rails, Clients: clients, Clock: clock}}
 }
 
-func (h *StripeCancelHandler) Type() string                         { return TypeStripeCancelSubscription }
-func (h *StripeCancelHandler) Backoff(attempts int32) time.Duration { return h.Policy.Delay(attempts) }
+var _ ProviderCancelAdapter = (*StripeCancelAdapter)(nil)
 
-func (h *StripeCancelHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (*StripeCancelAdapter) Rail() string { return string(models.RailStripe) }
+
+func (h *StripeCancelAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
 	sub, err := h.loadSubscription(ctx, intent)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -98,7 +100,7 @@ func (h *StripeCancelHandler) CheckRelevance(ctx context.Context, intent gen.Bil
 	return awaitEarlierStripeWrite(ctx, h.DB, intent, h.Clock)
 }
 
-func (h *StripeCancelHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *StripeCancelAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return parkedBeforeEffect("stripe not configured: " + err.Error())
@@ -167,7 +169,7 @@ func (h *StripeCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 
 // Verify reads: billing stopped is success; still billing means the cancel
 // definitely did not apply and may be retried.
-func (h *StripeCancelHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *StripeCancelAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	_, key, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
 	if err != nil {
 		return Ambiguous("stripe not configured; cannot verify: " + err.Error())
@@ -192,7 +194,7 @@ func (h *StripeCancelHandler) Verify(ctx context.Context, intent gen.BillingProv
 
 // stopped releases the slot the canceled subscription held while Stripe could
 // still bill it.
-func (h *StripeCancelHandler) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) Outcome {
+func (h *StripeCancelAdapter) stopped(ctx context.Context, intent gen.BillingProviderIntent, psid string, evidence map[string]any) Outcome {
 	if err := releaseProviderStop(ctx, h.DB, intent, psid, timeutil.FirstClock(h.Clock).Now()); err != nil {
 		return Ambiguous("stripe billing stopped, but local release failed: " + err.Error())
 	}
@@ -222,14 +224,14 @@ func stripeCancelEvidence(psid string, rec subscriptions.StripeLivenessRecord, v
 	return ev
 }
 
-func (h *StripeCancelHandler) probe(ctx context.Context, key, psid string) (subscriptions.StripeLivenessRecord, error) {
-	p := &subscriptions.HTTPStripeLivenessProber{SecretKey: key, HTTPClient: h.Clients.ReadOnlyClient(30 * time.Second)}
+func (c *stripeSubClient) probe(ctx context.Context, key, psid string) (subscriptions.StripeLivenessRecord, error) {
+	p := &subscriptions.HTTPStripeLivenessProber{SecretKey: key, HTTPClient: c.Clients.ReadOnlyClient(30 * time.Second)}
 	return p.ProbeSubscription(ctx, psid)
 }
 
-// write sends the cancel and answers Stripe's status, error code and
+// write sends the cancel or resume and answers Stripe's status, error code and
 // message.
-func (h *StripeCancelHandler) write(ctx context.Context, key, method, psid string, form url.Values, idempotencyKey string) (int, string, string, error) {
+func (c *stripeSubClient) write(ctx context.Context, key, method, psid string, form url.Values, idempotencyKey string) (int, string, string, error) {
 	var body io.Reader
 	if form != nil {
 		body = strings.NewReader(form.Encode())
@@ -243,7 +245,7 @@ func (h *StripeCancelHandler) write(ctx context.Context, key, method, psid strin
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	stripeapi.SetIdempotencyKey(req, idempotencyKey)
-	resp, err := h.Clients.Client(0).Do(req)
+	resp, err := c.Clients.Client(0).Do(req)
 	if err != nil {
 		return 0, "", "", err
 	}
@@ -258,9 +260,9 @@ func (h *StripeCancelHandler) write(ctx context.Context, key, method, psid strin
 	return resp.StatusCode, envelope.Error.Code, subscriptions.ParseStripeAPIError(raw), nil
 }
 
-func (h *StripeCancelHandler) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
+func (c *stripeSubClient) loadSubscription(ctx context.Context, intent gen.BillingProviderIntent) (*models.Subscription, error) {
 	if intent.SubscriptionID == nil {
 		return nil, fmt.Errorf("intent has no subscription_id")
 	}
-	return subscriptions.NewSubscriptionRepo(h.DB).GetByID(ctx, *intent.SubscriptionID)
+	return subscriptions.NewSubscriptionRepo(c.DB).GetByID(ctx, *intent.SubscriptionID)
 }

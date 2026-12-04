@@ -78,7 +78,7 @@ type heldDelete struct {
 func nmiDeletes(t *testing.T, w *world) []heldDelete {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT status, attempts, next_attempt_at, last_failure_reason, blocked_by, updated_at FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+
-		" WHERE intent_type = 'nmi_delete_subscription' ORDER BY id")
+		" WHERE intent_type = 'provider_cancel' ORDER BY id")
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByPos[heldDelete])
 	require.NoError(t, err)
@@ -412,7 +412,7 @@ func TestMerchantControls(t *testing.T) {
 				require.Equal(t, a.alpha.MerchantID().String(), waits[0]["merchant_id"])
 				require.Equal(t, incidents.HoldControls, waits[0]["type"])
 				for _, record := range logged(t, logs, "intent parked (stays pending)") {
-					require.NotEqual(t, "nmi_delete_subscription", record["intent_type"], "a held delete logs no park of its own")
+					require.NotEqual(t, "provider_cancel", record["intent_type"], "a held delete logs no park of its own")
 				}
 				require.Empty(t, logged(t, logs, "provider operation an hour past due; its wake is queued again"))
 
@@ -529,12 +529,12 @@ func TestMerchantControls(t *testing.T) {
 		fleet := startFleet(t, n.a.world)
 		n.declineRenewal(t, fleet, "202")
 		n.dunToEnd(t, fleet)
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "ending it queues the NMI schedule's delete")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending it queues the NMI schedule's delete")
 		operator(t, n.a.world, "destructive", "disarm", "alpha", "review the deletes")
 		n.a.clock.Advance(8 * 24 * time.Hour)
 		wakeOperations(t, fleet)
 		eventually(t, func() bool {
-			return allHeld(t, n.a.world, n.a.alpha, "nmi_delete_subscription", 1, incidents.HoldControls, incidents.ControlDisarmed)
+			return allHeld(t, n.a.world, n.a.alpha, "provider_cancel", 1, incidents.HoldControls, incidents.ControlDisarmed)
 		}, 20*time.Second, 50*time.Millisecond,
 			"the delete waits on the arming, not a retry")
 		// Woken before the arming, it stays held.
@@ -545,6 +545,6 @@ func TestMerchantControls(t *testing.T) {
 		// Arming runs it; nothing else is asked to.
 		operator(t, n.a.world, "destructive", "arm", "alpha", "deletes reviewed")
 		eventually(t, func() bool { return !n.p.core.ScheduleLive(n.schedule) }, 20*time.Second, 20*time.Millisecond, "arming sends the held delete")
-		eventually(t, func() bool { return n.intents(t, "nmi_delete_subscription", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
+		eventually(t, func() bool { return n.intents(t, "provider_cancel", "succeeded") == 1 }, 20*time.Second, 20*time.Millisecond, "the delete is recorded done")
 	})
 }

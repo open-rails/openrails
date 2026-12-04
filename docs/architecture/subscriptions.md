@@ -68,7 +68,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 - Engine seat increase, now: added seats to period end (`QuoteSeatIncrease`).
 - Engine seat decrease, downgrade or staff change: a pending change the
   renewal applies, charging and refunding nothing.
-- Other rails: Stripe (`stripe_tier_change`) and NMI schedules (`nmi_upgrade`),
+- Other rails: Stripe and NMI schedules (`tier_change`),
   with no staff upgrade; CCBill and Solana change only by the customer's own step.
 - Seats exist only on engine NMI and Stripe rows; calendar prices refuse
   changes. One unresolved change owns a subscription: its `Idempotency-Key`
@@ -97,7 +97,7 @@ An engine NMI renewal refused for the merchant's account or request (410, 411, 4
 
 ### 1. Exactly-once provider calls
 
-Each provider write is a `provider_intents` row committed with its job before it is sent: `subscription_collection`, `initial_membership`, `nmi_upgrade`, `stripe_tier_change`, a cancel's NMI delete or Stripe or CCBill cancel, and a Stripe resume (`stripe_resume_subscription`, committed with the local resume). Keys are deterministic; an ambiguous outcome is verified, never resent.
+Each provider write is a `provider_intents` row committed with its job before it is sent: `subscription_collection`, `initial_membership`, `tier_change`, `provider_cancel` (NMI delete, Stripe cancel or CCBill cancel), and a Stripe resume (`stripe_resume_subscription`, committed with the local resume). Keys are deterministic; an ambiguous outcome is verified, never resent.
 
 Checks:
 - `provider_intents_open_subscription_collection_key` and

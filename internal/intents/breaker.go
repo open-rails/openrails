@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 )
 
@@ -24,12 +25,10 @@ const TypeNMIVaultDiscard = "nmi_vault_discard"
 // billing.provider_intents.irreversible is a generated column mirroring this
 // set and indexed by provider_intents_irreversible_idx.
 var irreversibleIntentTypes = []string{
-	TypeCCBillCancelSubscription,
 	TypeMethodDelete,
-	TypeNMIDeleteSubscription,
 	TypeNMIVaultDiscard,
+	TypeProviderCancel,
 	TypeRefund,
-	TypeStripeCancelSubscription,
 }
 
 // IsIrreversibleIntentType reports a type the breaker holds at execution.
@@ -46,12 +45,27 @@ func BreakerOperations() destructive.ProviderOperations {
 	return destructive.ProviderOperations{Writes: writes, Cleanups: []string{TypeNMIVaultDiscard}}
 }
 
-// armedIntentTypes are the writes the merchant's destructive arming holds:
-// the deletes convergence and operators queue.
+// armedIntentTypes are the intent types the merchant's destructive arming
+// can hold: the deletes convergence and operators queue. Stripe cancels use
+// reversible cancel_at_period_end when active/trialing and are excluded by
+// isArmedIntent.
 var armedIntentTypes = map[string]struct{}{
-	TypeNMIDeleteSubscription:    {},
-	TypeCCBillCancelSubscription: {},
-	TypeMethodDelete:             {},
+	TypeProviderCancel: {},
+	TypeMethodDelete:   {},
+}
+
+// isArmedIntent reports whether the merchant's destructive arming applies to
+// in. Stripe provider cancels are reversible when active/trialing and do not
+// wait on destructive arming.
+func isArmedIntent(in gen.BillingProviderIntent) bool {
+	switch in.IntentType {
+	case TypeMethodDelete:
+		return true
+	case TypeProviderCancel:
+		return in.Rail != string(models.RailStripe)
+	default:
+		return false
+	}
 }
 
 // ArmedIntentTypes returns the types destructive arming holds, sorted.
@@ -107,7 +121,7 @@ func approverOf(in gen.BillingProviderIntent) (destructive.Actor, bool) {
 // isChargebackStop is the NMI delete of a schedule whose charge a provider's
 // notice charged back (payment protection, NMIDeletePayload.Chargeback).
 func isChargebackStop(in gen.BillingProviderIntent) bool {
-	if in.Origin != string(OriginProvider) || in.IntentType != TypeNMIDeleteSubscription || in.SubscriptionID == nil {
+	if in.Origin != string(OriginProvider) || in.IntentType != TypeProviderCancel || in.Rail != string(models.RailNMI) || in.SubscriptionID == nil {
 		return false
 	}
 	var p NMIDeletePayload
@@ -123,12 +137,7 @@ func isAcceptedCustomerCancel(in gen.BillingProviderIntent) bool {
 	if actor, err := uuid.Parse(*in.Actor); err != nil || actor == uuid.Nil {
 		return false
 	}
-	switch in.IntentType {
-	case TypeNMIDeleteSubscription, TypeCCBillCancelSubscription, TypeStripeCancelSubscription:
-		return true
-	default:
-		return false
-	}
+	return in.IntentType == TypeProviderCancel
 }
 
 // MarkSent records, in the breaker's transaction and under its lock, that
