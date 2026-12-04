@@ -2,7 +2,7 @@
 // periods are constants: the same for every merchant and not configuration.
 // Each table's comment in the
 // baseline states its class (tables.go lists them):
-//   - permanent: balance transactions (owed usage included), credit lots,
+//   - permanent: wallet transactions (owed usage included), wallet grants,
 //     payments, invoices (usage invoices included), receipts, operation
 //     authorizations, refusals, running charges,
 //     maintenance runs; also a collection that reached a provider, and a cost

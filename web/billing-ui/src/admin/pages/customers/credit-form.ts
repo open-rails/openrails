@@ -1,7 +1,7 @@
-import type { CreditGrantInput } from "#orck/admin/lib/api/credit-types"
+import type { WalletGrantInput } from "#orck/admin/lib/api/credit-types"
 import { amountFromInput } from "#orck/admin/lib/format"
 
-export function creditGrantInput(
+export function walletGrantInput(
   input: {
     amount: string
     decimals: number
@@ -11,7 +11,7 @@ export function creditGrantInput(
     sourceID: string
   },
   now = Date.now()
-): CreditGrantInput {
+): WalletGrantInput {
   const amount = amountFromInput(input.amount, input.decimals)
   if (amount === null || BigInt(amount) <= 0n)
     throw new Error(

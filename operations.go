@@ -186,10 +186,10 @@ func (g Customers) Delete(ctx context.Context, id billing.CustomerID) error {
 
 // Credit grants prepaid credit across customers, all or none: top-ups the
 // host sells itself. A grant's SourceID makes its retry answer it again.
-func (g Customers) Credit(ctx context.Context, grants []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error) {
-	out, err := call(ctx, g.c, "POST /v1/admin/credit-grants", nil, "", billing.CreateCreditGrantBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateCreditGrantBatchResult, error) {
-		credited, err := s.CreateCreditGrants(ctx, grants)
-		return billing.CreateCreditGrantBatchResult{Items: credited}, err
+func (g Customers) Credit(ctx context.Context, grants []billing.CreateWalletGrantParams) ([]billing.WalletGrant, error) {
+	out, err := call(ctx, g.c, "POST /v1/admin/wallet-grants", nil, "", billing.CreateWalletGrantBatchParams{Items: grants}, func(ctx context.Context, s *service.Service) (billing.CreateWalletGrantBatchResult, error) {
+		credited, err := s.CreateWalletGrants(ctx, grants)
+		return billing.CreateWalletGrantBatchResult{Items: credited}, err
 	})
 	return out.Items, err
 }

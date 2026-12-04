@@ -4,7 +4,7 @@ package retention
 type Class string
 
 const (
-	// Permanent rows are never pruned: money, credit lots, owed usage, receipts and
+	// Permanent rows are never pruned: money, wallet grants, owed usage, receipts and
 	// the records they depend on.
 	Permanent Class = "permanent"
 	// Rows tables delete rows past a period, in bounded batches.
@@ -29,10 +29,10 @@ var Tables = map[string]Table{
 	"eventlog_events":     {Rows, "events expire after the configured event retention, independently of reader progress."},
 	"eventlog_streams":    {Class: State},
 	"destructive_actions": {Permanent, permanent},
-	// Money, credit lots, owed usage and receipts.
-	"balance_transactions":    {Permanent, permanent},
+	// Money, wallet grants, owed usage and receipts.
+	"wallet_transactions":     {Permanent, permanent},
 	"money_accounts":          {Class: State},
-	"credit_lots":             {Permanent, permanent},
+	"wallet_grants":           {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},
 	"running_charges":         {Permanent, permanent},

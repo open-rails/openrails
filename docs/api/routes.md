@@ -71,7 +71,7 @@ A customer acting on its own account.
 | GET | `/v1/me/entitlements` | customer | — | — | 200 `ListPage<CustomerEntitlement>` |  |
 | GET | `/v1/me` | customer | — | — | 200 `CustomerAccount` |  |
 | PUT | `/v1/me/low-balance-lines/{currency}` | customer | — | `SetLowBalanceLineParams` | 200 `EffectiveLowBalanceLine` |  |
-| GET | `/v1/me/balance/transactions` | customer | — | — | 200 `ListPage<BalanceTransaction>` |  |
+| GET | `/v1/me/balance/transactions` | customer | — | — | 200 `ListPage<WalletTransaction>` |  |
 | GET | `/v1/me/usage` | customer | — | — | 200 `Usage` | event store |
 | GET | `/v1/me/usage/series` | customer | — | — | 200 `UsageSeries` | event store |
 | GET | `/v1/me/allowances` | customer | — | — | 200 `ListPage<CustomerAllowance>` |  |
@@ -119,10 +119,10 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/admin/customers` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `EnsureCustomersParams` | 204 — |  |
 | DELETE | `/v1/admin/customers/{customer_id}` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | — | 204 — |  |
 | GET | `/v1/admin/shared-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<SharedCard>` |  |
-| POST | `/v1/admin/credit-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateCreditGrantBatchParams` | 201 `CreateCreditGrantBatchResult`<br>200 `CreateCreditGrantBatchResult` | limit `grant` |
-| GET | `/v1/admin/credit-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<CreditGrant>` |  |
-| GET | `/v1/admin/credit-grants/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `CreditGrant` |  |
-| GET | `/v1/admin/customers/{customer_id}/balance/transactions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<BalanceTransaction>` |  |
+| POST | `/v1/admin/wallet-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateWalletGrantBatchParams` | 201 `CreateWalletGrantBatchResult`<br>200 `CreateWalletGrantBatchResult` | limit `grant` |
+| GET | `/v1/admin/wallet-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<WalletGrant>` |  |
+| GET | `/v1/admin/wallet-grants/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `WalletGrant` |  |
+| GET | `/v1/admin/customers/{customer_id}/balance/transactions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<WalletTransaction>` |  |
 | GET | `/v1/admin/customers/{customer_id}/balance` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Balance` |  |
 | GET | `/v1/admin/customers/{customer_id}/usage` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Usage` | event store |
 | GET | `/v1/admin/customers/{customer_id}/usage/series` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `UsageSeries` | event store |

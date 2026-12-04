@@ -1,9 +1,9 @@
--- Credit lots (billing.credit_lots). A lot's remaining units are units plus
--- the balance transactions naming it, kept on the row by balance.Post.
+-- Wallet grants (billing.wallet_grants). A grant's remaining units are units plus
+-- the wallet transactions naming it, kept on the row by balance.Post.
 
--- name: InsertCreditGrant :one
--- A lot, inserted with its deposit: units_remaining starts at units.
-INSERT INTO billing.credit_lots (
+-- name: InsertWalletGrant :one
+-- A grant, inserted with its deposit: units_remaining starts at units.
+INSERT INTO billing.wallet_grants (
     merchant_id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency,
     source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at
 ) VALUES (
@@ -15,37 +15,37 @@ INSERT INTO billing.credit_lots (
 )
 RETURNING *;
 
--- name: GetCreditLot :one
-SELECT * FROM billing.credit_lots
+-- name: GetWalletGrantByID :one
+SELECT * FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid;
 
--- name: GetCreditGrantBySourceID :one
--- A funding's once-only key: the lot already funded at it.
-SELECT * FROM billing.credit_lots
+-- name: GetWalletGrantBySourceID :one
+-- A funding's once-only key: the grant already funded at it.
+SELECT * FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND source_id = sqlc.arg(source_id)::text;
 
--- name: GetPurchasedCreditGrant :one
-SELECT * FROM billing.credit_lots
+-- name: GetPurchasedWalletGrant :one
+SELECT * FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid
   AND paid_amount IS NOT NULL;
 
--- name: ListSpendableCreditLots :many
--- Live lots (started and unexpired) with units left, in spend order: soonest
--- expiry first. A posting through an instant draws the lots that had not
+-- name: ListSpendableWalletGrants :many
+-- Live grants (started and unexpired) with units left, in spend order: soonest
+-- expiry first. A posting through an instant draws the grants that had not
 -- lapsed just before it (live_at). Reads only; a draw locks them.
 SELECT id, units, expires_at, units_remaining AS available
-FROM billing.credit_lots
+FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND unit = sqlc.arg(currency)::text AND units_remaining > 0
   AND starts_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
 ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC;
 
--- name: LockSpendableCreditLots :many
--- ListSpendableCreditLots, locked in spend order for a draw.
+-- name: LockSpendableWalletGrants :many
+-- ListSpendableWalletGrants, locked in spend order for a draw.
 SELECT id, units, expires_at, units_remaining AS available
-FROM billing.credit_lots
+FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND unit = sqlc.arg(currency)::text AND units_remaining > 0
   AND starts_at <= sqlc.arg(as_of)::timestamptz
@@ -53,27 +53,27 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
 FOR UPDATE;
 
--- name: ListLapsedCreditLots :many
--- Lots past their expiry with units left, to expire.
+-- name: ListLapsedWalletGrants :many
+-- Grants past their expiry with units left, to expire.
 SELECT id, expires_at::timestamptz AS expires_at, units_remaining AS remaining
-FROM billing.credit_lots
+FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
   AND unit = sqlc.arg(currency)::text AND units_remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
 ORDER BY expires_at ASC, id ASC;
 
 -- name: CreditExpiryDueBy :one
--- CROSS-MERCHANT: an indexed due-work probe by lot expiry.
+-- CROSS-MERCHANT: an indexed due-work probe by grant expiry.
 SELECT EXISTS (
-    SELECT 1 FROM billing.credit_lots
+    SELECT 1 FROM billing.wallet_grants
     WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
       AND units_remaining > 0
 );
 
 -- name: ListDueCreditExpiries :many
--- CROSS-MERCHANT: a cursor over the lots that still own unexpired work.
+-- CROSS-MERCHANT: a cursor over the grants that still own unexpired work.
 SELECT merchant_id, id, customer_id, unit, expires_at::timestamptz AS expires_at
-FROM billing.credit_lots
+FROM billing.wallet_grants
 WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
   AND units_remaining > 0
   AND (sqlc.narg(after_at)::timestamptz IS NULL OR
@@ -81,11 +81,11 @@ WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
 ORDER BY expires_at, merchant_id, id
 LIMIT sqlc.arg(row_limit)::int;
 
--- Customer support reads: the lot and what its transactions did.
+-- Customer support reads: the grant and what its transactions did.
 
--- name: ListCustomerCreditGrants :many
+-- name: ListCustomerWalletGrants :many
 WITH page AS (
-  SELECT g.* FROM billing.credit_lots g
+  SELECT g.* FROM billing.wallet_grants g
   WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
     AND g.customer_id = sqlc.arg(customer_id)::uuid
     AND (sqlc.narg(currency)::text IS NULL OR g.unit = sqlc.narg(currency)::text)
@@ -105,41 +105,41 @@ LEFT JOIN LATERAL (
   SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
          -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
          -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
-  FROM billing.balance_transactions x
-  WHERE x.merchant_id = g.merchant_id AND x.lot_id = g.id
+  FROM billing.wallet_transactions x
+  WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id
 ) t ON true
 ORDER BY g.created_at DESC, g.id DESC;
 
--- name: ListCreditGrantsByIDs :many
--- The merchant's named credit grants, newest first.
+-- name: ListWalletGrantsByIDs :many
+-- The merchant's named wallet grants, newest first.
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_remaining AS remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
-FROM billing.credit_lots g
+FROM billing.wallet_grants g
 LEFT JOIN LATERAL (
   SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
          -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
          -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
-  FROM billing.balance_transactions x
-  WHERE x.merchant_id = g.merchant_id AND x.lot_id = g.id
+  FROM billing.wallet_transactions x
+  WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id
 ) t ON true
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = ANY(sqlc.arg(ids)::uuid[])
 ORDER BY g.created_at DESC, g.id DESC;
 
--- name: GetCreditGrant :one
+-- name: GetWalletGrant :one
 SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
        g.units_remaining AS remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
-FROM billing.credit_lots g
+FROM billing.wallet_grants g
 LEFT JOIN LATERAL (
   SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
          -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
          -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
-  FROM billing.balance_transactions x
-  WHERE x.merchant_id = g.merchant_id AND x.lot_id = g.id
+  FROM billing.wallet_transactions x
+  WHERE x.merchant_id = g.merchant_id AND x.grant_id = g.id
 ) t ON true
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = sqlc.arg(id)::uuid;

@@ -48,7 +48,7 @@ func ValidateCurrency(code string) error {
 }
 
 // ValidateBalanceCurrency errors on a code that is neither a registry
-// currency nor spelled as a merchant's unit. A balance, lot or spend may be
+// currency nor spelled as a merchant's unit. A balance, grant or spend may be
 // in a merchant's unit; the caller checked the merchant declares it.
 func ValidateBalanceCurrency(code string) error {
 	if _, ok := currencies[NormalizeCurrency(code)]; ok || currency.IsUnitCode(code) {

@@ -17,8 +17,8 @@ import (
 )
 
 func TestLedgerMaintenance(t *testing.T) {
-	t.Run("OR-J31-S24/a-restore-whose-lot-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
-		for _, mode := range []string{"valid", "unfinished", "balance", "lot", "changed-after-finish"} {
+	t.Run("OR-J31-S24/a-restore-whose-grant-or-balance-disagrees-with-its-transactions-is-refused-at-commit", func(t *testing.T) {
+		for _, mode := range []string{"valid", "unfinished", "balance", "grant", "changed-after-finish"} {
 			t.Run(mode, func(t *testing.T) {
 				source := newWorld(t)
 				w, client := archiveTarget(t, source)
@@ -32,13 +32,13 @@ func TestLedgerMaintenance(t *testing.T) {
 				var receipt uuid.UUID
 				require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "maintenance_runs"}.Sanitize()+
 					" (merchant_id,kind,actor) VALUES ($1,'billing_restore','merchantarchive') RETURNING id", merchant).Scan(&receipt))
-				// Deliberately malformed imported state: a balance or a lot no
+				// Deliberately malformed imported state: a balance or a grant no
 				// transaction accounts for. The database refuses it at COMMIT.
 				corrupt := func(what string) {
 					var customer uuid.UUID
 					require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id) VALUES ($1) RETURNING id", merchant).Scan(&customer))
-					if what == "lot" {
-						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "credit_lots"}.Sanitize()+
+					if what == "grant" {
+						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+
 							" (merchant_id,customer_id,unit,unit_scale,units,units_remaining,funding_source,source,invoker,starts_at) VALUES ($1,$2,'USD',6,5,5,'grant','critical','critical',now())", merchant, customer)
 						require.NoError(t, err)
 						return
@@ -47,7 +47,7 @@ func TestLedgerMaintenance(t *testing.T) {
 						" (merchant_id,customer_id,currency,balance,owed,balance_opened_at) VALUES ($1,$2,'USD',1,0,now())", merchant, customer)
 					require.NoError(t, err)
 				}
-				if mode == "balance" || mode == "lot" {
+				if mode == "balance" || mode == "grant" {
 					corrupt(mode)
 				}
 				if mode != "unfinished" {
@@ -80,8 +80,8 @@ func TestLedgerMaintenance(t *testing.T) {
 	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
-		input := []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
-		var results [2][]billing.CreditGrant
+		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
+		var results [2][]billing.WalletGrant
 		var errs [2]error
 		var group sync.WaitGroup
 		start := make(chan struct{})
@@ -100,7 +100,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		require.Equal(t, results[0][0].ID, results[1][0].ID)
 		require.NotEqual(t, results[0][0].Replayed, results[1][0].Replayed)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
-		ledger, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 1)
 		meterForCapture(t, w)
@@ -117,7 +117,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 0, 0, 0)
-		ledger, err = invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		ledger, err = invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the resend leaves no extra transaction")
 		booksAudited(t, w)

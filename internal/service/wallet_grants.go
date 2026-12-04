@@ -13,21 +13,21 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-var ErrCreditGrantNotFound = ledger.ErrCreditGrantNotFound
+var ErrWalletGrantNotFound = ledger.ErrWalletGrantNotFound
 
 // maxSourceIDBytes bounds a caller's source_id, as the tables holding it do;
-// maxInvokerBytes its invoker, as credit_lots does.
+// maxInvokerBytes its invoker, as wallet_grants does.
 const (
 	maxSourceIDBytes = 255
 	maxInvokerBytes  = 512
 )
 
-// CreateCreditGrants grants 1 to billing.MaxBatchItems customers prepaid
+// CreateWalletGrants grants 1 to billing.MaxBatchItems customers prepaid
 // credit, all or none, in one transaction; the answer is in request order.
 // Each grant is idempotent on its customer and SourceID: an identical retry
 // answers it Replayed, a changed one refuses the batch. Credit repays
 // outstanding owed first.
-func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.CreateCreditGrantParams) ([]billing.CreditGrant, error) {
+func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.CreateWalletGrantParams) ([]billing.WalletGrant, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -52,12 +52,12 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 		if strings.TrimSpace(item.SourceID) == "" || len(item.SourceID) > maxSourceIDBytes {
 			return nil, apperr.Invalidf("source_id must contain 1 to %d bytes", maxSourceIDBytes).WithParam(param("source_id"))
 		}
-		// Left out, a new grant is a grant and a replay matches what the lot
+		// Left out, a new grant is a grant and a replay matches what the grant
 		// recorded (a deposit migrated as a purchase among them).
 		var funding ledger.FundingSource
 		switch item.FundingSource {
 		case "":
-		case billing.CreditGrantFundingGrant, billing.CreditGrantFundingPromotion, billing.CreditGrantFundingImport:
+		case billing.WalletGrantFundingGrant, billing.WalletGrantFundingPromotion, billing.WalletGrantFundingImport:
 			funding = ledger.FundingSource(item.FundingSource)
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
@@ -106,9 +106,9 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 	if err != nil {
 		return nil, err
 	}
-	out := make([]billing.CreditGrant, len(trxs))
+	out := make([]billing.WalletGrant, len(trxs))
 	for i, trx := range trxs {
-		grant, err := s.ledgerService().GetCreditGrant(ctx, trx.ID)
+		grant, err := s.ledgerService().GetWalletGrant(ctx, trx.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -118,40 +118,40 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 	return out, nil
 }
 
-// ListCreditGrants lists credit grants, newest first.
-func (s *Service) ListCreditGrants(ctx context.Context, params billing.CreditGrantListParams) (billing.ListPage[billing.CreditGrant], error) {
+// ListWalletGrants lists wallet grants, newest first.
+func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGrantListParams) (billing.ListPage[billing.WalletGrant], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.CreditGrant]{}, err
+		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	defer release()
-	return s.ledgerService().ListCreditGrants(ctx, params)
+	return s.ledgerService().ListWalletGrants(ctx, params)
 }
 
-// GetCreditGrant reads one credit grant.
-func (s *Service) GetCreditGrant(ctx context.Context, id billing.CreditGrantID) (*billing.CreditGrant, error) {
+// GetWalletGrant reads one wallet grant.
+func (s *Service) GetWalletGrant(ctx context.Context, id billing.WalletGrantID) (*billing.WalletGrant, error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return s.ledgerService().GetCreditGrant(ctx, id.UUID())
+	return s.ledgerService().GetWalletGrant(ctx, id.UUID())
 }
 
-// ListBalanceTransactions lists a customer's ledger in one currency, newest
+// ListWalletTransactions lists a customer's ledger in one currency, newest
 // first.
-func (s *Service) ListBalanceTransactions(ctx context.Context, customer billing.CustomerID, params billing.BalanceTransactionListParams) (billing.ListPage[billing.BalanceTransaction], error) {
+func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.CustomerID, params billing.WalletTransactionListParams) (billing.ListPage[billing.WalletTransaction], error) {
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
-		return billing.ListPage[billing.BalanceTransaction]{}, err
+		return billing.ListPage[billing.WalletTransaction]{}, err
 	}
 	defer release()
 	if params.IDs == nil {
 		currency, err := s.balanceCurrency(ctx, "currency", string(params.Currency))
 		if err != nil {
-			return billing.ListPage[billing.BalanceTransaction]{}, err
+			return billing.ListPage[billing.WalletTransaction]{}, err
 		}
 		params.Currency = catalog.Currency(currency)
 	}
-	return s.ledgerService().ListBalanceTransactions(ctx, customer, params)
+	return s.ledgerService().ListWalletTransactions(ctx, customer, params)
 }

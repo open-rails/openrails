@@ -9,18 +9,18 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 )
 
-// LotDrift is a lot whose remaining units disagree with the transactions
+// GrantDrift is a grant whose remaining units disagree with the transactions
 // naming it.
-type LotDrift struct {
-	Lot      uuid.UUID `json:"lot_id"`
+type GrantDrift struct {
+	Grant    uuid.UUID `json:"grant_id"`
 	Customer uuid.UUID `json:"customer_id"`
 	Unit     string    `json:"unit"`
 	Stored   int64     `json:"units_remaining"`
 	Logged   int64     `json:"transactions"`
 }
 
-func (d LotDrift) String() string {
-	return fmt.Sprintf("lot %s (%s, customer %s): units_remaining %d, transactions %d", d.Lot, d.Unit, d.Customer, d.Stored, d.Logged)
+func (d GrantDrift) String() string {
+	return fmt.Sprintf("grant %s (%s, customer %s): units_remaining %d, transactions %d", d.Grant, d.Unit, d.Customer, d.Stored, d.Logged)
 }
 
 // BalanceDrift is a customer's balance whose amount or owed disagrees with
@@ -42,24 +42,24 @@ func (d BalanceDrift) String() string {
 
 // Report is what balance-audit found for one merchant.
 type Report struct {
-	Lots     []LotDrift     `json:"lots"`
+	Grants   []GrantDrift   `json:"grants"`
 	Balances []BalanceDrift `json:"balances"`
 }
 
-// OK reports whether every lot and balance is what its transactions say.
-func (r Report) OK() bool { return len(r.Lots) == 0 && len(r.Balances) == 0 }
+// OK reports whether every grant and balance is what its transactions say.
+func (r Report) OK() bool { return len(r.Grants) == 0 && len(r.Balances) == 0 }
 
-// Audit recomputes every lot's remaining units and every balance from the
+// Audit recomputes every grant's remaining units and every balance from the
 // transactions, for one explicitly selected merchant.
 func Audit(ctx context.Context, q gen.DBTX, merchant uuid.UUID) (Report, error) {
 	g := gen.New(q)
 	var r Report
-	lots, err := g.ListLotDrifts(ctx, merchant)
+	grants, err := g.ListGrantDrifts(ctx, merchant)
 	if err != nil {
-		return r, fmt.Errorf("balance: audit lots: %w", err)
+		return r, fmt.Errorf("balance: audit grants: %w", err)
 	}
-	for _, l := range lots {
-		r.Lots = append(r.Lots, LotDrift{Lot: l.ID, Customer: l.CustomerID, Unit: l.Unit, Stored: l.Stored, Logged: l.Logged})
+	for _, l := range grants {
+		r.Grants = append(r.Grants, GrantDrift{Grant: l.ID, Customer: l.CustomerID, Unit: l.Unit, Stored: l.Stored, Logged: l.Logged})
 	}
 	balances, err := g.ListBalanceDrifts(ctx, merchant)
 	if err != nil {

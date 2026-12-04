@@ -6960,12 +6960,12 @@
         },
         "x-openrails-operation-limit": "grant",
         "x-openrails-errors": [
-          "allowance_not_found",
           "billing_policy_not_found",
           "currency_unsupported",
           "customer_key_taken",
           "invalid_customer_id",
           "invalid_param",
+          "limit_not_found",
           "service_credential_customer_scope_denied",
           "service_unavailable"
         ],
@@ -7127,13 +7127,13 @@
         ]
       }
     },
-    "/v1/admin/credit-grants": {
+    "/v1/admin/wallet-grants": {
       "post": {
         "tags": [
           "admin"
         ],
-        "operationId": "CreateCreditGrants",
-        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "operationId": "CreateWalletGrants",
+        "description": "CreateWalletGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -7149,7 +7149,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateCreditGrantBatchParams"
+                "$ref": "#/components/schemas/CreateWalletGrantBatchParams"
               }
             }
           }
@@ -7160,7 +7160,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateCreditGrantBatchResult"
+                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
                 }
               }
             }
@@ -7170,7 +7170,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateCreditGrantBatchResult"
+                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
                 }
               }
             }
@@ -7205,8 +7205,8 @@
         "tags": [
           "admin"
         ],
-        "operationId": "ListCreditGrants",
-        "description": "ListCreditGrants lists params.CustomerID's credit grants, newest first, or the grants params.IDs names.",
+        "operationId": "ListWalletGrants",
+        "description": "ListWalletGrants lists params.CustomerID's wallet grants, newest first, or the grants params.IDs names.",
         "parameters": [
           {
             "name": "currency",
@@ -7278,7 +7278,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/CreditGrant"
+                        "$ref": "#/components/schemas/WalletGrant"
                       }
                     },
                     "next_cursor": {
@@ -7321,13 +7321,13 @@
         ]
       }
     },
-    "/v1/admin/credit-grants/{id}": {
+    "/v1/admin/wallet-grants/{id}": {
       "get": {
         "tags": [
           "admin"
         ],
-        "operationId": "GetCreditGrant",
-        "description": "GetCreditGrant reads one credit grant.",
+        "operationId": "GetWalletGrant",
+        "description": "GetWalletGrant reads one wallet grant.",
         "parameters": [
           {
             "name": "id",
@@ -7353,7 +7353,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreditGrant"
+                  "$ref": "#/components/schemas/WalletGrant"
                 }
               }
             }
@@ -7373,8 +7373,8 @@
           "root": "root:customer:read"
         },
         "x-openrails-errors": [
-          "credit_grant_not_found",
-          "invalid_param"
+          "invalid_param",
+          "wallet_grant_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -7386,8 +7386,8 @@
         "tags": [
           "admin"
         ],
-        "operationId": "ListBalanceTransactions",
-        "description": "ListBalanceTransactions lists a customer's balance transactions in one currency, newest first, or the transactions params.IDs names.",
+        "operationId": "ListWalletTransactions",
+        "description": "ListWalletTransactions lists a customer's wallet transactions in one currency, newest first, or the transactions params.IDs names.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7453,7 +7453,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/BalanceTransaction"
+                        "$ref": "#/components/schemas/WalletTransaction"
                       }
                     },
                     "next_cursor": {
@@ -7692,7 +7692,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/BalanceTransaction"
+                        "$ref": "#/components/schemas/WalletTransaction"
                       }
                     },
                     "next_cursor": {
@@ -8164,6 +8164,74 @@
         ]
       }
     },
+    "/v1/app/usage/events": {
+      "post": {
+        "tags": [
+          "app"
+        ],
+        "operationId": "CreateUsageEvents",
+        "description": "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one customer: one sent again, by this route or a gate, counts once per customer while the store keeps raw events, and is answered as its first copy was; the same id sent for two customers is a sender error and may count for both. An event with no id is given one, so its retry counts again. It answers the refused events by index, each kept with its code (an event that does not decode is refused alone); every other event is stored. While the event store is out of reach nothing is stored (service_unavailable).",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUsageEventsParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateUsageEventsResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "application",
+        "x-openrails-permission": {
+          "merchant": "merchant:usage:manage",
+          "root": "root:usage:manage"
+        },
+        "x-openrails-event-store": true,
+        "x-openrails-errors": [
+          "currency_unsupported",
+          "customer_not_found",
+          "invalid_param",
+          "service_unavailable",
+          "usage_not_priced",
+          "usage_value_missing"
+        ],
+        "x-openrails-error-sets": [
+          "tier:application",
+          "request",
+          "event_store"
+        ]
+      }
+    },
     "/v1/app/running-charges": {
       "post": {
         "tags": [
@@ -8476,13 +8544,13 @@
         ]
       }
     },
-    "/v1/catalog/allowances": {
+    "/v1/catalog/limits": {
       "get": {
         "tags": [
           "catalog"
         ],
-        "operationId": "ListAllowances",
-        "description": "ListAllowances returns one page of the merchant's allowances, by key.",
+        "operationId": "ListLimits",
+        "description": "ListLimits returns one page of the merchant's limits, by key.",
         "parameters": [
           {
             "name": "cursor",
@@ -8519,7 +8587,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/Allowance"
+                        "$ref": "#/components/schemas/Limit"
                       }
                     },
                     "next_cursor": {
@@ -8560,13 +8628,13 @@
         ]
       }
     },
-    "/v1/catalog/allowances/{key}": {
+    "/v1/catalog/limits/{key}": {
       "get": {
         "tags": [
           "catalog"
         ],
-        "operationId": "GetAllowance",
-        "description": "GetAllowance reads one allowance.",
+        "operationId": "GetLimit",
+        "description": "GetLimit reads one metered limit.",
         "parameters": [
           {
             "name": "key",
@@ -8592,7 +8660,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Allowance"
+                  "$ref": "#/components/schemas/Limit"
                 }
               }
             }
@@ -8612,7 +8680,7 @@
           "root": "root:catalog:read"
         },
         "x-openrails-errors": [
-          "allowance_not_found"
+          "limit_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -8622,8 +8690,8 @@
         "tags": [
           "catalog"
         ],
-        "operationId": "SetAllowance",
-        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Two allowances that keep a balance never name one meter (allowance_balance_shared); one with balances keeps its meter and usage period, a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
+        "operationId": "SetLimit",
+        "description": "SetLimit declares the limit under key whole, creating it or changing it. Metered entitlements on one meter share a reset (allowance_reset_mismatch); one with balances keeps its meter, unit and reset, a session's length aside (resource_conflict), and its balances settle under a new capacity at their next read or spend.",
         "parameters": [
           {
             "name": "key",
@@ -8647,7 +8715,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SetAllowanceParams"
+                "$ref": "#/components/schemas/SetLimitParams"
               }
             }
           }
@@ -8658,7 +8726,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Allowance"
+                  "$ref": "#/components/schemas/Limit"
                 }
               }
             }
@@ -8679,12 +8747,11 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
-          "allowance_balance_shared",
-          "allowance_not_found",
+          "allowance_reset_mismatch",
           "catalog_managed_by_file",
           "catalog_revision_conflict",
-          "currency_unsupported",
           "invalid_param",
+          "limit_not_found",
           "resource_conflict",
           "revision_mismatch"
         ],
@@ -8694,13 +8761,13 @@
         ]
       }
     },
-    "/v1/app/allowances": {
+    "/v1/app/limits": {
       "get": {
         "tags": [
           "app"
         ],
-        "operationId": "ListCustomerAllowances",
-        "description": "ListCustomerAllowances is where params.CustomerID stands on each of its lines in its current window, then a balance line per currency, in one page: each allowance on a named meter or rated spend at the amount its levels give the customer (the last level it qualifies for, else the base), leaving out those that give it none.",
+        "operationId": "ListCustomerLimits",
+        "description": "ListCustomerLimits is where params.CustomerID stands on each of its lines in its current window, then a balance line per currency, in one page: on each named meter the metered entitlement that applies (the largest the customer holds) and the largest rate limit of each reset, and each rated-spend limit it holds.",
         "parameters": [
           {
             "name": "customer_id",
@@ -8730,7 +8797,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/CustomerAllowance"
+                        "$ref": "#/components/schemas/CustomerLimit"
                       }
                     },
                     "next_cursor": {
@@ -8772,7 +8839,7 @@
         ]
       }
     },
-    "/v1/me/allowances": {
+    "/v1/me/limits": {
       "get": {
         "tags": [
           "customer"
@@ -8788,7 +8855,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/CustomerAllowance"
+                        "$ref": "#/components/schemas/CustomerLimit"
                       }
                     },
                     "next_cursor": {
@@ -8828,7 +8895,7 @@
           "app"
         ],
         "operationId": "Consume",
-        "description": "Consume decides a strict admission (params.Strict): params.Usage takes its units of each meter reading its event type from params.CustomerID's metered entitlement balances and rate allowances exactly, under the customer's lock, all or none. It answers what it took and the customer's lines on those meters after it. A line the units do not fit is refused allowance_exhausted with its reset, and no allowance on them, or one whose amount is 0 for the customer, allowance_not_granted, as the consumption's Refusal: nothing is taken. Counters of a day or less decide and take in the admission store before the consumption commits; when it cannot answer the request is refused service_unavailable. idempotencyKey (a Gate sends the request id) is required: a retry with it for the customer answers the same consumption; with other units it is idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the consumption if the action fails.",
+        "description": "Consume decides a strict admission (params.Strict): params.Usage takes its units of each meter reading its event type from params.CustomerID's metered entitlement balances and rate limits exactly, under the customer's lock, all or none. It answers what it took and the customer's lines on those meters after it. A line the units do not fit is refused limit_reached with its reset, and a customer holding no limit on them allowance_not_granted, as the consumption's Refusal: nothing is taken. idempotencyKey (a Gate sends the request id) is required: a retry with it for the customer answers the same consumption; with other units it is idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the consumption if the action fails.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8897,8 +8964,7 @@
           "invalid_customer_id",
           "invalid_param",
           "meter_priced",
-          "service_credential_customer_scope_denied",
-          "service_unavailable"
+          "service_credential_customer_scope_denied"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -8912,7 +8978,7 @@
           "app"
         ],
         "operationId": "ReverseConsumption",
-        "description": "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back to each balance whose window they were taken in still lasts. Reversing it again answers it reversed. The reversal commits whatever happens next: its Allowances are empty when the lines cannot be read.",
+        "description": "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back to each balance whose window they were taken in still lasts. Reversing it again answers it reversed. The reversal commits whatever happens next: its Limits are empty when the lines cannot be read.",
         "parameters": [
           {
             "name": "id",
@@ -8972,7 +9038,7 @@
           "app"
         ],
         "operationId": "SyncUsage",
-        "description": "SyncUsage syncs one usage stream, the protocol under Gate (hosts call NewGate). A sync carries the stream's usage, numbered within the stream, its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it settles all the new usage it carries, or none, and answers how far the usage settled (a resend of settled usage is matched by stream and number and settles nothing again), each view (where the customer stands on its allowances, reserving nothing), the allowance set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream; a stream answers resends for 61 days after its last sync. Settled usage posts to the balance daily, once its day ends in the merchant's accounting zone, and before any other movement of the customer's balance.",
+        "description": "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it has had open across a sync) and the customers whose views it asks for; it takes all of its events or none, and answers the events it refused by index (an event sent again, by either path, counts once per customer and is answered as its first copy was; a resend marked so finds those copies), each view (where the customer stands on its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate costs requests with, and how many of the merchant's streams are live. The first sync under a new StreamID creates the stream. Usage posts to the balance at the end of its pricing period, and before any other movement of the customer's balance.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -9021,13 +9087,14 @@
         "x-openrails-event-store": true,
         "x-openrails-errors": [
           "currency_unsupported",
+          "customer_not_found",
           "invalid_param",
           "resource_conflict",
           "service_unavailable",
           "usage_expired",
           "usage_not_priced",
-          "usage_out_of_order",
-          "usage_stream_not_found"
+          "usage_stream_not_found",
+          "usage_value_missing"
         ],
         "x-openrails-error-sets": [
           "tier:application",
@@ -9036,13 +9103,13 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/allowance-refills": {
+    "/v1/admin/customers/{customer_id}/limit-resets": {
       "post": {
         "tags": [
           "admin"
         ],
-        "operationId": "RefillCustomerAllowance",
-        "description": "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now: to its amount, or with rollover by one refill; a first-use window, or one that never resets, restarts now. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
+        "operationId": "ResetCustomerLimit",
+        "description": "ResetCustomerLimit refills the customer's metered entitlement on the limit's meter now: to its capacity, or with rollover by one refill; a first-use, session or lifetime window restarts now. It answers the line of the entitlement that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
         "parameters": [
           {
             "name": "customer_id",
@@ -9066,7 +9133,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RefillCustomerAllowanceParams"
+                "$ref": "#/components/schemas/ResetCustomerLimitParams"
               }
             }
           }
@@ -9077,7 +9144,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerAllowance"
+                  "$ref": "#/components/schemas/CustomerLimit"
                 }
               }
             }
@@ -9098,11 +9165,11 @@
         },
         "x-openrails-operation-limit": "grant",
         "x-openrails-errors": [
-          "allowance_not_found",
           "allowance_not_granted",
           "idempotency_key_reused",
           "invalid_customer_id",
           "invalid_param",
+          "limit_not_found",
           "service_credential_customer_scope_denied"
         ],
         "x-openrails-error-sets": [
@@ -12375,10 +12442,10 @@
             "schema": {
               "type": "string",
               "enum": [
-                "allowance",
                 "controls",
                 "custodian",
                 "grant",
+                "limit",
                 "merchant",
                 "messages",
                 "meter",
@@ -14737,7 +14804,7 @@
           "merchant_config"
         ],
         "operationId": "ActOnIncident",
-        "description": "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held (those params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, releasing nothing, when they do not) and discard_held on the operations a hold holds, and need merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs through provider_intents, admitted as the person's destructive action; each item records who approved it and clears once its work completes. Only a person signed in, or the in-process host, approves.",
+        "description": "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held and discard_held on the operations a hold holds (those params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, acting on none, when they do not), and need merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs through provider_intents, admitted as the person's destructive action; each item records who approved it and clears once its work completes. A refund or cancel whose every operation failed may be approved again, sending operations of its own; while any may still run, approving it again answers them. Only a person signed in, or the in-process host, approves.",
         "parameters": [
           {
             "name": "id",
@@ -15336,226 +15403,6 @@
           "next_charge_at"
         ]
       },
-      "Allowance": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "meter": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "type": "string"
-          },
-          "levels": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AllowanceLevel"
-            }
-          },
-          "usage_period": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/UsagePeriod"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "overage": {
-            "type": "string",
-            "enum": [
-              "charge",
-              "refuse"
-            ]
-          },
-          "overrun": {
-            "type": "string",
-            "enum": [
-              "admit_while_positive",
-              "require_estimate"
-            ]
-          },
-          "max_rollover_amount": {
-            "type": "string"
-          },
-          "min_rollover_amount": {
-            "type": "string"
-          },
-          "preserve_overage_at_reset": {
-            "type": "boolean"
-          },
-          "revision": {
-            "type": "integer"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "key",
-          "meter",
-          "amount",
-          "levels",
-          "usage_period",
-          "overage",
-          "overrun",
-          "max_rollover_amount",
-          "min_rollover_amount",
-          "preserve_overage_at_reset",
-          "revision",
-          "created_at",
-          "updated_at"
-        ]
-      },
-      "AllowanceLevel": {
-        "type": "object",
-        "properties": {
-          "tier": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "entitlement": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "type": "string"
-          },
-          "max_rollover_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "min_rollover_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "tier",
-          "entitlement",
-          "amount",
-          "max_rollover_amount",
-          "min_rollover_amount"
-        ]
-      },
-      "AllowanceSet": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "currency": {
-            "type": "string"
-          },
-          "trust_level": {
-            "type": "string"
-          },
-          "trust_level_source": {
-            "type": "string",
-            "enum": [
-              "default",
-              "explicit",
-              "rule"
-            ]
-          },
-          "allowances": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "spend_rates": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "number"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "credit_line": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "balance_deny_code": {
-            "type": "string",
-            "enum": [
-              "allowance_exhausted",
-              "allowance_not_granted",
-              "delegated_spend_not_allowed",
-              "delinquent_unpaid_invoice",
-              "failure_rate_limited",
-              "insufficient_balance",
-              "insufficient_credit",
-              "outstanding_cap_reached"
-            ]
-          },
-          "refusal": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Refusal"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "customer_id",
-          "currency",
-          "trust_level",
-          "trust_level_source",
-          "allowances",
-          "spend_rates",
-          "credit_line",
-          "balance_deny_code",
-          "refusal"
-        ]
-      },
       "Application": {
         "type": "object",
         "properties": {
@@ -15602,122 +15449,16 @@
               "$ref": "#/components/schemas/ApplyMeter"
             }
           },
-          "allowances": {
+          "limits": {
             "type": "object",
             "additionalProperties": {
-              "$ref": "#/components/schemas/ApplyAllowance"
+              "$ref": "#/components/schemas/ApplyLimit"
             }
           }
         },
         "required": [
           "schema_version"
         ]
-      },
-      "ApplyAllowance": {
-        "type": "object",
-        "properties": {
-          "meter": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "levels": {
-            "oneOf": [
-              {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/AllowanceLevel"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "usage_period": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/UsagePeriod"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "overage": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "charge",
-                  "refuse"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "overrun": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "admit_while_positive",
-                  "require_estimate"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "max_rollover_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "min_rollover_amount": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "preserve_overage_at_reset": {
-            "oneOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
       },
       "ApplyFixedPrice": {
         "type": "object",
@@ -15793,6 +15534,85 @@
                     "solana"
                   ]
                 }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ApplyLimit": {
+        "type": "object",
+        "properties": {
+          "meter": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "capacity": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reset": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LimitReset"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overrun": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "admit_while_positive",
+                  "require_estimate"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rollover": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_balance": {
+            "oneOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -16372,102 +16192,6 @@
             }
           }
         }
-      },
-      "BalanceTransaction": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "customer_id": {
-            "type": "string"
-          },
-          "currency": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "deposit",
-              "expire",
-              "owed_accrual",
-              "owed_payment",
-              "owed_reopened",
-              "owed_repayment",
-              "owed_writeoff",
-              "refund",
-              "spend"
-            ]
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "credit_grant_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "invoker": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "source": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "invoice_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "customer_id",
-          "currency",
-          "type",
-          "amount",
-          "credit_grant_id",
-          "invoker",
-          "resource",
-          "source",
-          "source_id",
-          "invoice_id",
-          "created_at"
-        ]
       },
       "BillingAddress": {
         "type": "object",
@@ -17120,9 +16844,9 @@
           "object": {
             "type": "string",
             "enum": [
-              "allowance",
               "entitlement_replacements",
               "grant",
+              "limit",
               "meter",
               "price",
               "product"
@@ -17165,9 +16889,9 @@
           "object": {
             "type": "string",
             "enum": [
-              "allowance",
               "entitlement_replacements",
               "grant",
+              "limit",
               "meter",
               "price",
               "product"
@@ -17815,10 +17539,10 @@
               }
             ]
           },
-          "allowances": {
+          "limits": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/CustomerAllowance"
+              "$ref": "#/components/schemas/CustomerLimit"
             }
           },
           "refusal": {
@@ -17858,7 +17582,7 @@
           "id",
           "customer_id",
           "units",
-          "allowances",
+          "limits",
           "refusal",
           "consumed_at",
           "reversed_at"
@@ -17885,70 +17609,6 @@
           },
           "attribution": {
             "$ref": "#/components/schemas/Attribution"
-          }
-        }
-      },
-      "CreateCreditGrantBatchParams": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CreateCreditGrantParams"
-            }
-          }
-        }
-      },
-      "CreateCreditGrantBatchResult": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CreditGrant"
-            }
-          }
-        },
-        "required": [
-          "items"
-        ]
-      },
-      "CreateCreditGrantParams": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "currency": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "funding_source": {
-            "type": "string",
-            "enum": [
-              "grant",
-              "import",
-              "promotion"
-            ]
-          },
-          "invoker": {
-            "type": "string"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "description": {
-            "type": "string"
           }
         }
       },
@@ -18397,12 +18057,59 @@
           }
         }
       },
-      "CreditGrant": {
+      "CreateUsageEventsParams": {
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string"
-          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEvent"
+            }
+          }
+        }
+      },
+      "CreateUsageEventsResult": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEventRefusal"
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ]
+      },
+      "CreateWalletGrantBatchParams": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateWalletGrantParams"
+            }
+          }
+        }
+      },
+      "CreateWalletGrantBatchResult": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WalletGrant"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "CreateWalletGrantParams": {
+        "type": "object",
+        "properties": {
           "customer_id": {
             "type": "string"
           },
@@ -18413,126 +18120,31 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "spent_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
+          "source_id": {
+            "type": "string"
           },
-          "remaining_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "expired_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "refunded_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "active",
-              "expired",
-              "refunded",
-              "scheduled",
-              "spent"
-            ]
+          "source": {
+            "type": "string"
           },
           "funding_source": {
             "type": "string",
             "enum": [
               "grant",
               "import",
-              "promotion",
-              "purchase",
-              "recurring"
+              "promotion"
             ]
           },
-          "paid_amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "paid_currency": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "source_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "description": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "starts_at": {
-            "type": "string",
-            "format": "date-time"
+          "invoker": {
+            "type": "string"
           },
           "expires_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
             "type": "string",
             "format": "date-time"
           },
-          "replayed": {
-            "type": "boolean"
+          "description": {
+            "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "customer_id",
-          "currency",
-          "amount",
-          "spent_amount",
-          "remaining_amount",
-          "expired_amount",
-          "refunded_amount",
-          "state",
-          "funding_source",
-          "paid_amount",
-          "paid_currency",
-          "source_id",
-          "description",
-          "starts_at",
-          "expires_at",
-          "created_at",
-          "replayed"
-        ]
+        }
       },
       "CreditGrantSpec": {
         "type": "object",
@@ -18779,73 +18391,6 @@
           "low_balance_lines"
         ]
       },
-      "CustomerAllowance": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "allowance": {
-            "type": "string"
-          },
-          "meter": {
-            "type": "string"
-          },
-          "unit": {
-            "type": "string"
-          },
-          "capacity": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "used": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "held": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "remaining": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "window_starts_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "resets_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "customer_id",
-          "allowance",
-          "meter",
-          "unit",
-          "capacity",
-          "used",
-          "held",
-          "remaining",
-          "window_starts_at",
-          "resets_at"
-        ]
-      },
       "CustomerAmount": {
         "type": "object",
         "properties": {
@@ -19004,6 +18549,73 @@
           "customer_id",
           "entitlement",
           "quantity"
+        ]
+      },
+      "CustomerLimit": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "capacity": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "used": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "held": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "remaining": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "window_starts_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resets_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "customer_id",
+          "limit",
+          "meter",
+          "unit",
+          "capacity",
+          "used",
+          "held",
+          "remaining",
+          "window_starts_at",
+          "resets_at"
         ]
       },
       "CustomerSettings": {
@@ -20292,9 +19904,8 @@
           "code": {
             "type": "string",
             "enum": [
-              "allowance_balance_shared",
-              "allowance_not_found",
               "allowance_not_granted",
+              "allowance_reset_mismatch",
               "already_owned",
               "application_required",
               "as_of_required",
@@ -20328,7 +19939,6 @@
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
-              "credit_grant_not_found",
               "csrf_origin_denied",
               "currency_unsupported",
               "custodian_capture_unavailable",
@@ -20339,7 +19949,6 @@
               "customer_not_found",
               "customer_payment_unsupported",
               "customer_session_required",
-              "customer_tenant_mismatch",
               "dashboard_invalid",
               "database_busy",
               "default_payment_method_invalid",
@@ -20373,6 +19982,7 @@
               "invoice_not_payable",
               "invoice_not_voidable",
               "invoker_scoped_principal",
+              "limit_not_found",
               "line_unavailable",
               "merchant_config_read_only",
               "merchant_mismatch",
@@ -20486,8 +20096,9 @@
               "usage_meter_invalid",
               "usage_meter_not_found",
               "usage_not_priced",
-              "usage_out_of_order",
               "usage_stream_not_found",
+              "usage_value_missing",
+              "wallet_grant_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -21441,6 +21052,12 @@
           "action_failed": {
             "type": "boolean"
           },
+          "failed_operation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "actions": {
             "type": "array",
             "items": {
@@ -21461,6 +21078,7 @@
           "acted_at",
           "operation_ids",
           "action_failed",
+          "failed_operation_ids",
           "actions"
         ]
       },
@@ -22144,6 +21762,182 @@
           "delinquent"
         ]
       },
+      "Limit": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "capacity": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "reset": {
+            "$ref": "#/components/schemas/LimitReset"
+          },
+          "overrun": {
+            "type": "string",
+            "enum": [
+              "admit_while_positive",
+              "require_estimate"
+            ]
+          },
+          "rollover": {
+            "type": "boolean"
+          },
+          "max_balance": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "key",
+          "meter",
+          "unit",
+          "capacity",
+          "reset",
+          "overrun",
+          "rollover",
+          "max_balance",
+          "revision",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "LimitReset": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "billing_period",
+              "fixed",
+              "lifetime",
+              "month",
+              "rate",
+              "rolling",
+              "session",
+              "week"
+            ]
+          },
+          "window_seconds": {
+            "type": "integer"
+          },
+          "anchor": {
+            "type": "string",
+            "enum": [
+              "first_use",
+              "subscription"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "LimitSet": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "trust_level": {
+            "type": "string"
+          },
+          "trust_level_source": {
+            "type": "string",
+            "enum": [
+              "default",
+              "explicit",
+              "rule"
+            ]
+          },
+          "limits": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "spend_rates": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "number"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credit_line": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "balance_deny_code": {
+            "type": "string",
+            "enum": [
+              "allowance_not_granted",
+              "delegated_spend_not_allowed",
+              "delinquent_unpaid_invoice",
+              "failure_rate_limited",
+              "insufficient_balance",
+              "insufficient_credit",
+              "limit_reached",
+              "outstanding_cap_reached"
+            ]
+          },
+          "refusal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Refusal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "customer_id",
+          "currency",
+          "trust_level",
+          "trust_level_source",
+          "limits",
+          "spend_rates",
+          "credit_line",
+          "balance_deny_code",
+          "refusal"
+        ]
+      },
       "LineParams": {
         "type": "object",
         "properties": {
@@ -22254,10 +22048,10 @@
           "object_type": {
             "type": "string",
             "enum": [
-              "allowance",
               "controls",
               "custodian",
               "grant",
+              "limit",
               "merchant",
               "messages",
               "meter",
@@ -27348,20 +27142,6 @@
           }
         }
       },
-      "RefillCustomerAllowanceParams": {
-        "type": "object",
-        "properties": {
-          "allowance": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          }
-        }
-      },
       "RefundPaymentParams": {
         "type": "object",
         "properties": {
@@ -27399,17 +27179,17 @@
           "deny_code": {
             "type": "string",
             "enum": [
-              "allowance_exhausted",
               "allowance_not_granted",
               "delegated_spend_not_allowed",
               "delinquent_unpaid_invoice",
               "failure_rate_limited",
               "insufficient_balance",
               "insufficient_credit",
+              "limit_reached",
               "outstanding_cap_reached"
             ]
           },
-          "allowance": {
+          "limit": {
             "oneOf": [
               {
                 "type": "string"
@@ -27443,7 +27223,7 @@
         },
         "required": [
           "deny_code",
-          "allowance",
+          "limit",
           "resets_at",
           "retry_after_seconds"
         ]
@@ -27550,6 +27330,20 @@
           "closes_at",
           "attempts"
         ]
+      },
+      "ResetCustomerLimitParams": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
       },
       "ResolveIncidentParams": {
         "type": "object",
@@ -27895,52 +27689,6 @@
           "links"
         ]
       },
-      "SetAllowanceParams": {
-        "type": "object",
-        "properties": {
-          "meter": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string"
-          },
-          "levels": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/AllowanceLevel"
-            }
-          },
-          "usage_period": {
-            "$ref": "#/components/schemas/UsagePeriod"
-          },
-          "overage": {
-            "type": "string",
-            "enum": [
-              "charge",
-              "refuse"
-            ]
-          },
-          "overrun": {
-            "type": "string",
-            "enum": [
-              "admit_while_positive",
-              "require_estimate"
-            ]
-          },
-          "max_rollover_amount": {
-            "type": "string"
-          },
-          "min_rollover_amount": {
-            "type": "string"
-          },
-          "preserve_overage_at_reset": {
-            "type": "boolean"
-          },
-          "expected_revision": {
-            "type": "integer"
-          }
-        }
-      },
       "SetCustodianParams": {
         "type": "object",
         "properties": {
@@ -28008,6 +27756,41 @@
           "amount": {
             "type": "string",
             "description": "A number as a decimal string."
+          }
+        }
+      },
+      "SetLimitParams": {
+        "type": "object",
+        "properties": {
+          "meter": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "capacity": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "reset": {
+            "$ref": "#/components/schemas/LimitReset"
+          },
+          "overrun": {
+            "type": "string",
+            "enum": [
+              "admit_while_positive",
+              "require_estimate"
+            ]
+          },
+          "rollover": {
+            "type": "boolean"
+          },
+          "max_balance": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "expected_revision": {
+            "type": "integer"
           }
         }
       },
@@ -29503,10 +29286,10 @@
           "stream_id": {
             "type": "string"
           },
-          "usage": {
+          "events": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/UsageItem"
+              "$ref": "#/components/schemas/UsageEvent"
             }
           },
           "holds": {
@@ -29535,8 +29318,11 @@
           "stream": {
             "$ref": "#/components/schemas/UsageStream"
           },
-          "usage": {
-            "$ref": "#/components/schemas/UsageItemsResult"
+          "refused": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEventRefusal"
+            }
           },
           "views": {
             "type": "array",
@@ -29544,10 +29330,10 @@
               "$ref": "#/components/schemas/View"
             }
           },
-          "allowance_sets": {
+          "limit_sets": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/AllowanceSet"
+              "$ref": "#/components/schemas/LimitSet"
             }
           },
           "refused_views": {
@@ -29568,9 +29354,9 @@
         },
         "required": [
           "stream",
-          "usage",
+          "refused",
           "views",
-          "allowance_sets",
+          "limit_sets",
           "refused_views",
           "pricing",
           "gates"
@@ -30301,47 +30087,47 @@
           "event_type": {
             "type": "string"
           },
-          "dimensions": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "integer"
-            }
-          },
-          "metadata": {
+          "properties": {
             "type": "object",
             "additionalProperties": {}
           }
         }
       },
-      "UsageHold": {
+      "UsageEvent": {
         "type": "object",
         "properties": {
-          "customer_id": {
+          "id": {
             "type": "string"
           },
-          "allowance": {
+          "source": {
             "type": "string"
-          },
-          "unit": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          }
-        }
-      },
-      "UsageItem": {
-        "type": "object",
-        "properties": {
-          "n": {
-            "type": "integer"
           },
           "customer_id": {
             "type": "string"
           },
           "customer_key": {
             "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "currency": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "succeeded"
+            ]
           },
           "invoker": {
             "type": "string"
@@ -30353,98 +30139,24 @@
               "delegated"
             ]
           },
-          "roles": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "failed",
-              "succeeded"
-            ]
-          },
-          "event_type": {
-            "type": "string"
-          },
-          "dimensions": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {
-                  "type": "integer"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "metadata": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "occurred_at": {
             "type": "string",
-            "format": "date-time"
+            "description": "A number as a decimal string."
           },
           "admitted_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
-      "UsageItemRefusal": {
+      "UsageEventRefusal": {
         "type": "object",
         "properties": {
-          "n": {
+          "index": {
             "type": "integer"
+          },
+          "id": {
+            "type": "string"
           },
           "status": {
             "type": "integer"
@@ -30461,55 +30173,29 @@
           }
         },
         "required": [
-          "n",
+          "index",
+          "id",
           "status",
           "error"
         ]
       },
-      "UsageItemsResult": {
+      "UsageHold": {
         "type": "object",
         "properties": {
-          "through_n": {
-            "type": "integer"
-          },
-          "refused": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UsageItemRefusal"
-            }
-          }
-        },
-        "required": [
-          "through_n",
-          "refused"
-        ]
-      },
-      "UsagePeriod": {
-        "type": "object",
-        "properties": {
-          "interval": {
+          "customer_id": {
             "type": "string"
           },
-          "anchor": {
-            "type": "string",
-            "enum": [
-              "calendar",
-              "first_use",
-              "subscription"
-            ]
+          "limit": {
+            "type": "string"
           },
-          "kind": {
+          "unit": {
+            "type": "string"
+          },
+          "amount": {
             "type": "string",
-            "enum": [
-              "fixed",
-              "rate",
-              "rolling"
-            ]
+            "description": "A number as a decimal string."
           }
-        },
-        "required": [
-          "interval"
-        ]
+        }
       },
       "UsageRow": {
         "type": "object",
@@ -30637,10 +30323,10 @@
             "type": "string",
             "format": "date-time"
           },
-          "allowances": {
+          "limits": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ViewAllowance"
+              "$ref": "#/components/schemas/ViewLimit"
             }
           }
         },
@@ -30648,13 +30334,48 @@
           "customer_id",
           "currency",
           "as_of",
-          "allowances"
+          "limits"
         ]
       },
-      "ViewAllowance": {
+      "ViewCount": {
         "type": "object",
         "properties": {
-          "allowance": {
+          "limit": {
+            "type": "string"
+          },
+          "meter": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "value_property": {
+            "type": "string"
+          },
+          "aggregation": {
+            "type": "string",
+            "enum": [
+              "count",
+              "latest",
+              "max",
+              "min",
+              "sum",
+              "unique_count"
+            ]
+          }
+        },
+        "required": [
+          "limit",
+          "meter",
+          "event_type",
+          "value_property",
+          "aggregation"
+        ]
+      },
+      "ViewLimit": {
+        "type": "object",
+        "properties": {
+          "limit": {
             "type": "string"
           },
           "meter": {
@@ -30663,10 +30384,10 @@
           "unit": {
             "type": "string"
           },
-          "usage_period": {
+          "reset": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/UsagePeriod"
+                "$ref": "#/components/schemas/LimitReset"
               },
               {
                 "type": "null"
@@ -30745,10 +30466,10 @@
           }
         },
         "required": [
-          "allowance",
+          "limit",
           "meter",
           "unit",
-          "usage_period",
+          "reset",
           "overrun",
           "capacity",
           "used",
@@ -30759,41 +30480,6 @@
           "resets_at",
           "next",
           "drain_per_hour"
-        ]
-      },
-      "ViewCount": {
-        "type": "object",
-        "properties": {
-          "allowance": {
-            "type": "string"
-          },
-          "meter": {
-            "type": "string"
-          },
-          "event_type": {
-            "type": "string"
-          },
-          "value_property": {
-            "type": "string"
-          },
-          "aggregation": {
-            "type": "string",
-            "enum": [
-              "count",
-              "latest",
-              "max",
-              "min",
-              "sum",
-              "unique_count"
-            ]
-          }
-        },
-        "required": [
-          "allowance",
-          "meter",
-          "event_type",
-          "value_property",
-          "aggregation"
         ]
       },
       "ViewMeteredPrice": {
@@ -31025,6 +30711,239 @@
           "remaining"
         ]
       },
+      "WalletGrant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "spent_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "remaining_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "expired_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "refunded_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "expired",
+              "refunded",
+              "scheduled",
+              "spent"
+            ]
+          },
+          "funding_source": {
+            "type": "string",
+            "enum": [
+              "grant",
+              "import",
+              "promotion",
+              "purchase",
+              "recurring"
+            ]
+          },
+          "paid_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paid_currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "currency",
+          "amount",
+          "spent_amount",
+          "remaining_amount",
+          "expired_amount",
+          "refunded_amount",
+          "state",
+          "funding_source",
+          "paid_amount",
+          "paid_currency",
+          "source_id",
+          "description",
+          "starts_at",
+          "expires_at",
+          "created_at",
+          "replayed"
+        ]
+      },
+      "WalletTransaction": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "deposit",
+              "expire",
+              "owed_accrual",
+              "owed_payment",
+              "owed_reopened",
+              "owed_repayment",
+              "owed_writeoff",
+              "refund",
+              "spend"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "wallet_grant_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoker": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "currency",
+          "type",
+          "amount",
+          "wallet_grant_id",
+          "invoker",
+          "resource",
+          "source",
+          "source_id",
+          "invoice_id",
+          "created_at"
+        ]
+      },
       "WebhookReceipt": {
         "type": "object",
         "properties": {
@@ -31153,7 +31072,6 @@
       "credential_expired",
       "credential_revoked",
       "customer_issuer_mismatch",
-      "customer_tenant_mismatch",
       "database_busy",
       "internal_error",
       "invalid_param",
@@ -31213,20 +31131,15 @@
     ]
   },
   "x-openrails-error-codes": {
-    "allowance_balance_shared": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "Two allowances that keep a balance name one meter: give one key levels, or make the other a counter (a calendar window of a day or less, rolling or rate)."
-    },
-    "allowance_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The catalog declares no allowance under this key."
-    },
     "allowance_not_granted": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The customer holds no metered entitlement on the allowance's meter."
+      "meaning": "The customer holds no metered entitlement on the limit's meter."
+    },
+    "allowance_reset_mismatch": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "Metered entitlements on one meter must share a reset: declare them alike, or on separate meters."
     },
     "already_owned": {
       "status": 409,
@@ -31393,11 +31306,6 @@
       "type": "authentication_error",
       "meaning": "The credential or its session was revoked."
     },
-    "credit_grant_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The credit grant does not exist."
-    },
     "csrf_origin_denied": {
       "status": 403,
       "type": "authorization_error",
@@ -31448,11 +31356,6 @@
       "type": "authorization_error",
       "meaning": "The operation needs the customer's interactive session."
     },
-    "customer_tenant_mismatch": {
-      "status": 403,
-      "type": "authorization_error",
-      "meaning": "The signed-in account does not belong to this merchant's tenant."
-    },
     "dashboard_invalid": {
       "status": 400,
       "type": "invalid_request_error",
@@ -31496,7 +31399,7 @@
     "expected_count_mismatch": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again."
+      "meaning": "A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again."
     },
     "host_event_not_found": {
       "status": 404,
@@ -31617,6 +31520,11 @@
       "status": 403,
       "type": "authorization_error",
       "meaning": "An invoker-scoped credential spends a customer's balance but may not manage the account."
+    },
+    "limit_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "The catalog declares no limit under this key."
     },
     "line_unavailable": {
       "status": 422,
@@ -32166,7 +32074,7 @@
     "usage_expired": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed."
+      "meaning": "The gate's stream could first have sent the event longer ago than the event store keeps raw usage; it is refused and not billed."
     },
     "usage_meter_invalid": {
       "status": 400,
@@ -32183,15 +32091,20 @@
       "type": "invalid_request_error",
       "meaning": "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."
     },
-    "usage_out_of_order": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "A usage item skips a number its stream has not settled; send the items in order."
-    },
     "usage_stream_not_found": {
       "status": 404,
       "type": "invalid_request_error",
       "meaning": "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."
+    },
+    "usage_value_missing": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."
+    },
+    "wallet_grant_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "The wallet grant does not exist."
     },
     "webhook_account_mismatch": {
       "status": 400,

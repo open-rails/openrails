@@ -36,7 +36,6 @@ export type OpenRailsErrorCode =
   | "consumption_not_found"
   | "credential_expired"
   | "credential_revoked"
-  | "credit_grant_not_found"
   | "csrf_origin_denied"
   | "currency_unsupported"
   | "custodian_capture_unavailable"
@@ -195,6 +194,7 @@ export type OpenRailsErrorCode =
   | "usage_not_priced"
   | "usage_stream_not_found"
   | "usage_value_missing"
+  | "wallet_grant_not_found"
   | "webhook_account_mismatch"
   | "webhook_invalid"
 
@@ -240,7 +240,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   consumption_not_found: { status: 404, type: "invalid_request_error", meaning: "No consumption has this id." },
   credential_expired: { status: 401, type: "authentication_error", meaning: "The credential has expired." },
   credential_revoked: { status: 401, type: "authentication_error", meaning: "The credential or its session was revoked." },
-  credit_grant_not_found: { status: 404, type: "invalid_request_error", meaning: "The credit grant does not exist." },
   csrf_origin_denied: { status: 403, type: "authorization_error", meaning: "A cookie-authenticated request came from an origin that is not allowed." },
   currency_unsupported: { status: 400, type: "invalid_request_error", meaning: "The currency is not in OpenRails' registry." },
   custodian_capture_unavailable: { status: 503, type: "api_error", meaning: "The card custodian cannot capture cards right now." },
@@ -399,6 +398,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field." },
   usage_stream_not_found: { status: 404, type: "invalid_request_error", meaning: "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream." },
   usage_value_missing: { status: 422, type: "invalid_request_error", meaning: "The usage event lacks the property its sum meter reads as its value (value_property, by default value)." },
+  wallet_grant_not_found: { status: 404, type: "invalid_request_error", meaning: "The wallet grant does not exist." },
   webhook_account_mismatch: { status: 400, type: "invalid_request_error", meaning: "The webhook's account does not match its payload." },
   webhook_invalid: { status: 400, type: "invalid_request_error", meaning: "The outbound webhook is invalid." },
 }

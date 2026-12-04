@@ -53,34 +53,6 @@ type BillingAllowanceLog struct {
 	CreatedAt time.Time
 }
 
-// Every movement of a customer's balance and of what it owes, single-entry and append-only: amount moves the balance (and the lot it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.
-type BillingBalanceTransaction struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-	// deposit (a lot's units added); spend (drawn from a lot; positive: usage given back as a new lot); expire (a lot's rest lapsed); refund (live units a settled refund or chargeback withdrew); owed_accrual (usage owed; negative: taken back), owed_payment (collected), owed_writeoff (waived), owed_repayment (paid from a lot: amount and owed fall together), owed_reopened (owed again after a chargeback).
-	Type   string
-	LotID  *uuid.UUID
-	Amount int64
-	Owed   int64
-	// The invoice the movement pays or bills: a usage invoice's posting legs (lots drawn, owed accrued, a fall credited), and what pays its owed.
-	InvoiceID *uuid.UUID
-	// The payment the movement records: the usage invoice payment that paid owed, or the reversal whose adjustment withdrew units.
-	PaymentID *uuid.UUID
-	// The engine-composed kind of money write (capture, spend, deposit, usage_posting, ...): with source and source_id the once-only key a caller's retry lands on.
-	Operation string
-	Source    string
-	SourceID  string
-	Invoker   *string
-	// What the movement charged for; on owed, the usage invoice line kind that bills it (metered:<meter>, running_charge, chargeback), else its source.
-	Resource *string
-	// When the movement happened on the clock of the write that made it, as payments are dated; owed a posting accrues is dated in its pricing period: revenue and balances are read at it.
-	OccurredAt time.Time
-	// When it was stored, under the customer's lock: strictly increasing per customer and currency (balance.Post).
-	CreatedAt time.Time
-}
-
 // This database's billing book, one row: the PostgreSQL cluster, database and schema it was armed in, and the id tagged on provider objects it creates. A copy found anywhere else writes nothing to providers until armed.
 type BillingBookIdentity struct {
 	Singleton        bool
@@ -226,40 +198,6 @@ type BillingCheckoutSessionLine struct {
 	AccessDurationHours   *int32
 	CreditGrant           []byte
 	ProviderAccessDefault bool
-}
-
-// Credit lots: prepaid money or units added to a customer's balance (bought, given, imported or usage given back), each with its own expiry; spending takes the soonest-expiring first. Its units move only by balance_transactions naming it. Retention: permanent, never pruned.
-type BillingCreditLot struct {
-	MerchantID uuid.UUID
-	ID         uuid.UUID
-	CustomerID uuid.UUID
-	// What the lot counts: a registry currency, or a merchant-defined unit.
-	Unit string
-	// The decimal scale the lot's units were written at: the registry's for a currency, the merchant's declaration for its own unit when the lot was made. A configuration that later rescales a unit with lots is caught at load.
-	UnitScale int16
-	Units     int64
-	// Units left: units plus the balance transactions naming the lot. Only ever falls, moved by balance.Post with each transaction.
-	UnitsRemaining int64
-	// purchase and recurring were paid (a one-off invoice line, or a recurring price's cycle); grant and promotion were given; import came from another system and may declare what was paid.
-	FundingSource string
-	// What was paid for the lot, in paid_currency (a registry currency); NULL for a gift. Its units are worth paid_amount - floor(paid_amount * consumed / units). A lot of usage given back (source usage_reversal) is worth its units at face.
-	PaidAmount   *int64
-	PaidCurrency *string
-	// The label the funding named, part of its once-only key; usage_reversal for usage given back.
-	Source string
-	// The funding's own id: the caller's key, or the payment that bought the lot. Unique per customer.
-	SourceID *string
-	// Who funded the lot: the customer, or the staff or host that granted it.
-	Invoker       string
-	ProductID     *uuid.UUID
-	InvoiceLineID *uuid.UUID
-	PaymentID     *uuid.UUID
-	Description   *string
-	StartsAt      time.Time
-	ExpiresAt     *time.Time
-	// When units_remaining reached zero; NULL while any is left.
-	EmptiedAt *time.Time
-	CreatedAt time.Time
 }
 
 // Card vaults, one row per vault account; every saved card names one. A PSP's own vault (NMI's customer vault, a Stripe account's customers) is created with its PSP and bound to it: only that PSP charges its cards. A neutral vault (Basis Theory, Hyperswitch, the merchant's partition of the platform vault) is declared by key and its cards can be charged by any of the merchant's PSPs it reaches. A vault account belongs to one merchant only; settings and credentials stay in the merchant's configuration.
@@ -601,7 +539,7 @@ type BillingInvoice struct {
 	// When a renewal is owed: its period's start; a usage invoice's issue plus the customer's net terms (a draft's: its period's end). An open invoice past it is overdue.
 	DueAt    *time.Time
 	VoidedAt *time.Time
-	// What of a usage invoice's total is paid: the lots its postings drew, funding that repaid its owed, its payments and remittances; the total less what it still has due. Complete once it is the total.
+	// What of a usage invoice's total is paid: the grants its postings drew, funding that repaid its owed, its payments and remittances; the total less what it still has due. Complete once it is the total.
 	AmountPaid      *int64
 	UncollectibleAt *time.Time
 	// How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant's current dunning policy) or send_invoice (the customer pays it by its due-by, its case's end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout's and a provider's bill charge_automatically; a usage invoice by its customer's invoice profile under the merchant's usage terms, else send_invoice, which an open one follows when it changes; a merchant's invoice as the merchant sends it.
@@ -805,7 +743,7 @@ type BillingMoneyAccount struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
-	// Its lots' remaining units. Moved only by balance.Post with each transaction, as owed is.
+	// Its grants' remaining units. Moved only by balance.Post with each transaction, as owed is.
 	Balance int64
 	// What the customer owes in arrears (positive), the sum of its owed transactions; nothing is owed in a merchant's own unit.
 	Owed int64
@@ -1591,6 +1529,68 @@ type BillingUsageTotal struct {
 	Quantity  int64
 	Stated    int64
 	UpdatedAt time.Time
+}
+
+// Wallet grants: prepaid money or units added to a customer's balance (bought, given, imported or usage given back), each with its own expiry; spending takes the soonest-expiring first. Its units move only by wallet_transactions naming it. Retention: permanent, never pruned.
+type BillingWalletGrant struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	// What the grant counts: a registry currency, or a merchant-defined unit.
+	Unit string
+	// The decimal scale the grant's units were written at: the registry's for a currency, the merchant's declaration for its own unit when the grant was made. A configuration that later rescales a unit with grants is caught at load.
+	UnitScale int16
+	Units     int64
+	// Units left: units plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.
+	UnitsRemaining int64
+	// purchase and recurring were paid (a one-off invoice line, or a recurring price's cycle); grant and promotion were given; import came from another system and may declare what was paid.
+	FundingSource string
+	// What was paid for the grant, in paid_currency (a registry currency); NULL for a gift. Its units are worth paid_amount - floor(paid_amount * consumed / units). A grant of usage given back (source usage_reversal) is worth its units at face.
+	PaidAmount   *int64
+	PaidCurrency *string
+	// The label the funding named, part of its once-only key; usage_reversal for usage given back.
+	Source string
+	// The funding's own id: the caller's key, or the payment that bought the grant. Unique per customer.
+	SourceID *string
+	// Who funded the grant: the customer, or the staff or host that granted it.
+	Invoker       string
+	ProductID     *uuid.UUID
+	InvoiceLineID *uuid.UUID
+	PaymentID     *uuid.UUID
+	Description   *string
+	StartsAt      time.Time
+	ExpiresAt     *time.Time
+	// When units_remaining reached zero; NULL while any is left.
+	EmptiedAt *time.Time
+	CreatedAt time.Time
+}
+
+// Every movement of a customer's balance and of what it owes, single-entry and append-only: amount moves the balance (and the grant it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.
+type BillingWalletTransaction struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	// deposit (a grant's units added); spend (drawn from a grant; positive: usage given back as a new grant); expire (a grant's rest lapsed); refund (live units a settled refund or chargeback withdrew); owed_accrual (usage owed; negative: taken back), owed_payment (collected), owed_writeoff (waived), owed_repayment (paid from a grant: amount and owed fall together), owed_reopened (owed again after a chargeback).
+	Type    string
+	GrantID *uuid.UUID
+	Amount  int64
+	Owed    int64
+	// The invoice the movement pays or bills: a usage invoice's posting legs (grants drawn, owed accrued, a fall credited), and what pays its owed.
+	InvoiceID *uuid.UUID
+	// The payment the movement records: the usage invoice payment that paid owed, or the reversal whose adjustment withdrew units.
+	PaymentID *uuid.UUID
+	// The engine-composed kind of money write (capture, spend, deposit, usage_posting, ...): with source and source_id the once-only key a caller's retry lands on.
+	Operation string
+	Source    string
+	SourceID  string
+	Invoker   *string
+	// What the movement charged for; on owed, the usage invoice line kind that bills it (metered:<meter>, running_charge, chargeback), else its source.
+	Resource *string
+	// When the movement happened on the clock of the write that made it, as payments are dated; owed a posting accrues is dated in its pricing period: revenue and balances are read at it.
+	OccurredAt time.Time
+	// When it was stored, under the customer's lock: strictly increasing per customer and currency (balance.Post).
+	CreatedAt time.Time
 }
 
 // Webhooks applied from PSPs and card vaults, one row per event, so a redelivered event is recognised and not applied twice. Retention: completed events are deleted 90 days after completed_at.

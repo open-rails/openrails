@@ -299,7 +299,7 @@ func (e *env) checkLedger(ctx context.Context, w *WorldResult, schema string, se
 			rep, err = ledger.Audit(ctx, database.Qx(ctx), id.UUID())
 			return err
 		})
-		detail := fmt.Sprintf("lots %d, balances %d", len(rep.Lots), len(rep.Balances))
+		detail := fmt.Sprintf("grants %d, balances %d", len(rep.Grants), len(rep.Balances))
 		if err != nil {
 			detail = err.Error()
 		}
@@ -307,19 +307,19 @@ func (e *env) checkLedger(ctx context.Context, w *WorldResult, schema string, se
 	}
 }
 
-// RowStats is what the run left in PostgreSQL: balance transactions grow
+// RowStats is what the run left in PostgreSQL: wallet transactions grow
 // with customers and balance movements, not with requests.
 type RowStats struct {
 	Customers            int64            `json:"customers_with_transactions"`
-	Transactions         int64            `json:"balance_transactions"`
-	ByType               map[string]int64 `json:"balance_transactions_by_type"`
+	Transactions         int64            `json:"wallet_transactions"`
+	ByType               map[string]int64 `json:"wallet_transactions_by_type"`
 	UsageInvoices        int64            `json:"usage_invoices"`
 	UsageTotals          int64            `json:"usage_totals"`
 	Pending              int64            `json:"usage_posts_queued"`
 	UsageEvents          int64            `json:"usage_events"`
-	PerCustomerMax       int64            `json:"balance_transactions_per_customer_max"`
+	PerCustomerMax       int64            `json:"wallet_transactions_per_customer_max"`
 	TableBytes           map[string]int64 `json:"table_bytes"`
-	TransfersPerCustomer float64          `json:"balance_transactions_per_customer"`
+	TransfersPerCustomer float64          `json:"wallet_transactions_per_customer"`
 }
 
 func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowStats {
@@ -330,12 +330,12 @@ func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowS
 		}
 	}
 	t := pgx.Identifier{schema}.Sanitize()
-	q("SELECT count(*), count(DISTINCT customer_id) FROM "+t+".balance_transactions", &r.Transactions, &r.Customers)
-	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".balance_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
+	q("SELECT count(*), count(DISTINCT customer_id) FROM "+t+".wallet_transactions", &r.Transactions, &r.Customers)
+	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".wallet_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
 	q("SELECT count(*) FROM "+t+".invoices WHERE origin = 'usage'", &r.UsageInvoices)
 	q("SELECT count(*) FROM "+t+".usage_totals", &r.UsageTotals)
 	q("SELECT count(*) FROM "+t+".money_accounts WHERE usage_post_due_at IS NOT NULL", &r.Pending)
-	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".balance_transactions GROUP BY 1"); err == nil {
+	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".wallet_transactions GROUP BY 1"); err == nil {
 		for rows.Next() {
 			var k string
 			var n int64
@@ -536,9 +536,9 @@ func kindOfPrefix(id string) string {
 	return "plain"
 }
 
-// checkExpiring checks each lapsed lot: it paid for exactly the usage before
+// checkExpiring checks each lapsed grant: it paid for exactly the usage before
 // its lapse (it is drawn first, and the customer had no usage before it).
-func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.CreditGrant) {
+func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, admin map[string]*openrails.Client, seeds map[string]*seeded, grants []billing.WalletGrant) {
 	if len(grants) == 0 || len(e.plan.Normal) == 0 {
 		return
 	}
@@ -546,9 +546,9 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 	var ok, lapsed, mismatched int
 	var worst int64
 	for _, g := range grants {
-		got, err := creditGrant(ctx, admin[slug], g.ID)
+		got, err := walletGrant(ctx, admin[slug], g.ID)
 		if err != nil {
-			w.fail("lot %s: %v", g.ID, err)
+			w.fail("grant %s: %v", g.ID, err)
 			continue
 		}
 		var before int64
@@ -570,7 +570,7 @@ func (e *env) checkExpiring(ctx context.Context, w *WorldResult, schema string, 
 			worst = max(worst, abs(got.SpentAmount-want))
 		}
 	}
-	w.check("lot-expiry-charges-usage-before-lapse", ok == len(grants), "%d lots, %d lapsed, %d spent exactly the usage before the lapse, %d did not (worst by %d micros)",
+	w.check("grant-expiry-charges-usage-before-lapse", ok == len(grants), "%d grants, %d lapsed, %d spent exactly the usage before the lapse, %d did not (worst by %d micros)",
 		len(grants), lapsed, ok, mismatched, worst)
 }
 

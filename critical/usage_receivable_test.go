@@ -22,7 +22,7 @@ import (
 )
 
 // TestUsageReceivable is usage owed: what a customer owes beyond its balance,
-// moved by its owed balance transactions and read as the usage_receivable
+// moved by its owed wallet transactions and read as the usage_receivable
 // balance; usage revenue as it accrued, and a usage payment's reversals.
 func TestUsageReceivable(t *testing.T) {
 	t.Run("OR-J40-S20/usage-beyond-the-balance-is-receivable-collected-by-card-and-by-remittance", func(t *testing.T) {
@@ -113,7 +113,7 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 14_321_000)
 			remit(t, a, invoice.ID, 4_321_000, "every-path-part")
 			owedIsReceivable(t, a, customer, 10_000_000)
-			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
+			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 5_000_000)
 			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
@@ -179,7 +179,7 @@ func TestUsageReceivable(t *testing.T) {
 		w := a.world
 
 		// The network takes the whole $14.33 back: the owed is reopened, the
-		// change the lot holds is a loss, and nothing leaves unapplied cash.
+		// change the grant holds is a loss, and nothing leaves unapplied cash.
 		ctx, service := paymentService(t, w)
 		chargeback, err := service.Refund(ctx, payment.UUID(), "surplus-chargeback", 14_330_000, payments.ReversalChargeback)
 		require.NoError(t, err)
@@ -212,14 +212,14 @@ func TestUsageReceivable(t *testing.T) {
 		owedIsReceivable(t, a, customer, 0)
 
 		// Then the dispute is won: the chargeback's $0.009 loss comes back
-		// first (the change lot is still the customer's), and the customer,
+		// first (the change grant is still the customer's), and the customer,
 		// having paid twice, is credited the other $14.321 at face.
 		recovery := win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
 		owedIsReceivable(t, a, customer, 0)
 		require.Equal(t, []int64{14_321_000}, owedTransactions(t, w, "owed_reopened"), "nothing is owed again")
 		balance(t, a.alpha, customer, 14_339_000, 0, 14_339_000)
 		var credited int64
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(units), 0) FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(units), 0) FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND source='dispute_won_credit' AND source_id=$2",
 			w.alpha.MerchantID().UUID(), recovery.String()).Scan(&credited))
 		require.EqualValues(t, 14_321_000, credited)
 		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the change's loss given back; paying twice is credit, not revenue")
@@ -431,7 +431,7 @@ func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, bill
 
 // surplusCollectedUsage is alice's $10.00 of usage and a running charge's
 // 12 h 10 s at $0.36 an hour, $14.321, billed at the bill date, which her
-// card pays as $14.33: the change is a credit lot of $0.009.
+// card pays as $14.33: the change is a wallet grant of $0.009.
 func surplusCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
 	a, p, customer := usageBillingWorldAt(t, false, 11*time.Hour)
@@ -485,11 +485,11 @@ func owedIsReceivable(t *testing.T, a *authorityWorld, customer billing.Customer
 	require.Equal(t, amount, held(t, a.alpha, "usage_receivable", "USD", window(a.world)), "usage receivable")
 }
 
-// owedTransactions is the owed amounts of alpha's balance transactions of one
+// owedTransactions is the owed amounts of alpha's wallet transactions of one
 // type, in the order they were made.
 func owedTransactions(t *testing.T, w *world, typ string) []int64 {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT owed FROM "+booksTable(w, "balance_transactions")+" WHERE merchant_id=$1 AND type=$2 ORDER BY created_at, id",
+	rows, err := w.pool.Query(t.Context(), "SELECT owed FROM "+booksTable(w, "wallet_transactions")+" WHERE merchant_id=$1 AND type=$2 ORDER BY created_at, id",
 		w.alpha.MerchantID().UUID(), typ)
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])

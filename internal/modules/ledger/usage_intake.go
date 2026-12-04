@@ -45,7 +45,7 @@ import (
 // totals (limit_usage) and folded into the customer's grant once a window
 // closes (allowances.Customer.Fold): intake writes nothing per item for it.
 // A failed item is not priced either: what its grace leaves is charged at
-// once, with its own balance transactions.
+// once, with its own wallet transactions.
 //
 // Intake is two steps per sync in the caller's transaction, gathered in its
 // UsageSettlement: PrepareUsageTx validates, stamps and locates, writing

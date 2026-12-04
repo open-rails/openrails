@@ -133,7 +133,7 @@ func billDate(at time.Time) time.Time { return dayOfMonth(at, 25) }
 // billedOwedSQL is the owed a usage invoice ($1) bills, by its line: the
 // owed accruals and reopened owed whose legs name it.
 const billedOwedSQL = `SELECT COALESCE(x.resource, x.source), x.owed, x.occurred_at
-FROM %[1]s.balance_transactions x
+FROM %[1]s.wallet_transactions x
 WHERE x.invoice_id = $1 AND x.type IN ('owed_accrual', 'owed_reopened') AND x.owed > 0
 ORDER BY x.occurred_at, x.created_at`
 
@@ -403,7 +403,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			m.UsageBilling = nil
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "debt-without-opt-in", 3))
 		fleet := startFleet(t, a.world)
@@ -1110,7 +1110,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	})
 	t.Run("OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged", func(t *testing.T) {
 		a, p, customer := usageBillingAccount(t, false, usageTermsIn("USDC"))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
 			{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "held-usd"},
 			{CustomerID: customer, Currency: "USDC", Amount: 1_000_000, Source: "merchant", SourceID: "held-usdc"},
 		})
@@ -1187,7 +1187,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	t.Run("OR-J26-S65/customer-balances-show-the-admitted-mode-prepaid-without-a-card-and-arrears-with-one", func(t *testing.T) {
 		a, _, alice := usageBillingAccount(t, false)
 		bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
 			{CustomerID: bob, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
 			{CustomerID: alice, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
 		})

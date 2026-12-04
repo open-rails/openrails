@@ -8,7 +8,7 @@ import (
 // CreditGrantSpec describes the prepaid currency balance delivered by a
 // successful payment. Exactly one of Amount and FromPayment is required.
 // The accepted terms are frozen at purchase; later catalog edits do not
-// alter a purchased lot. Expiry starts when the credits become available.
+// alter a purchased grant. Expiry starts when the credits become available.
 type CreditGrantSpec struct {
 	Currency         Currency `json:"currency"`
 	Amount           *int64   `json:"amount,omitempty,string"`
