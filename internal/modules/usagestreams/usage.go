@@ -2,12 +2,14 @@ package usagestreams
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/modules/limits"
@@ -15,14 +17,14 @@ import (
 )
 
 // UsageReader is every read of what usage used that a view makes: the
-// customer's money standing (with its pending usage), what other gates hold
-// of it, and a limit's use in a window. Views read nothing of usage but
+// customer's money standing (with its pending usage), what other streams
+// hold of it, and a limit's use in a window. Views read nothing of usage but
 // through it.
 type UsageReader interface {
 	// Capacity is the customer's money in a currency: its balance, pending
 	// usage and running-charge accrual.
 	Capacity(ctx context.Context, customer uuid.UUID, currency string) (money.AdmissionCapacity, error)
-	// BalanceHeld is what other live gates' usage holds claim of the
+	// BalanceHeld is what other live streams' usage holds claim of the
 	// customer's balance in a currency.
 	BalanceHeld(customer uuid.UUID, currency string) int64
 	// Limit is where a claim's limit stands in its window and, were it
@@ -31,24 +33,26 @@ type UsageReader interface {
 }
 
 // storeUsage answers a sync's views in batches: every viewed customer's
-// money and balance holds are read at once (prefetch, PostgreSQL alone), and
-// their limit rows at once on the first limit read (PostgreSQL in the views'
-// snapshot, then the event store).
+// money is read at once (prefetch, PostgreSQL alone), other streams' holds
+// on it at once (readHolds, the admission store), and their limit rows at
+// once on the first limit read (PostgreSQL in the views' snapshot, then the
+// event store).
 type storeUsage struct {
 	v      *viewing
 	store  *eventstore.Store
 	caps   map[viewKey]money.AdmissionCapacity
-	held   map[viewKey]int64
 	failed map[viewKey]error
 	loaded map[uuid.UUID][]eventstore.LimitRow
+	// admission is the admission store, nil once it did not answer; reads
+	// are what it answered of each viewed customer.
+	admission *admissionstate.Store
+	reads     map[uuid.UUID]admissionstate.Read
 }
 
-// prefetch reads the money of every customer and currency the views name,
-// and what other live gates hold of it, in the views' snapshot: a sync that
-// settles usage drops its hold in the same commit, so the two are never both
-// counted or both missed.
+// prefetch reads the money of every customer and currency the views name in
+// the views' snapshot.
 func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
-	u.caps, u.held, u.failed = map[viewKey]money.AdmissionCapacity{}, map[viewKey]int64{}, map[viewKey]error{}
+	u.caps, u.failed = map[viewKey]money.AdmissionCapacity{}, map[viewKey]error{}
 	ids := make([]uuid.UUID, 0, len(keys))
 	for _, k := range keys {
 		ids = append(ids, k.customer)
@@ -64,14 +68,6 @@ func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 			currencies = append(currencies, k.currency)
 		}
 		byCurrency[k.currency] = append(byCurrency[k.currency], k.customer)
-	}
-	held, err := v.q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: v.run.merchant, CustomerIds: ids,
-		StreamLiveSince: limits.StreamLiveSince(v.run.now), ExceptStream: &v.run.stream.ID})
-	if err != nil {
-		return err
-	}
-	for _, h := range held {
-		u.held[viewKey{h.CustomerID, h.Currency}] = h.Held
 	}
 	for _, currency := range currencies {
 		caps, failed, err := v.money.ViewCapacities(ctx, v.q, byCurrency[currency], currency)
@@ -93,8 +89,38 @@ func (u *storeUsage) Capacity(_ context.Context, customer uuid.UUID, currency st
 	return u.caps[k], u.failed[k]
 }
 
+// readHolds reads, in one call to the admission store, what other live
+// streams hold of every viewed customer. A store out of reach leaves the
+// views without them.
+func (u *storeUsage) readHolds(ctx context.Context, keys []viewKey) {
+	if u.admission == nil {
+		return
+	}
+	v := u.v
+	var customers []uuid.UUID
+	for _, k := range keys {
+		if !slices.Contains(customers, k.customer) {
+			customers = append(customers, k.customer)
+		}
+	}
+	reqs := make([]admissionstate.ReadRequest, len(customers))
+	for i, c := range customers {
+		reqs[i] = admissionstate.ReadRequest{Merchant: v.run.merchant, Customer: c, Except: v.run.stream.ID}
+	}
+	reads, err := u.admission.Read(ctx, v.run.now, reqs)
+	if err != nil {
+		v.run.storeDown(ctx, err)
+		u.admission = nil
+		return
+	}
+	u.reads = make(map[uuid.UUID]admissionstate.Read, len(customers))
+	for i, c := range customers {
+		u.reads[c] = reads[i]
+	}
+}
+
 func (u *storeUsage) BalanceHeld(customer uuid.UUID, currency string) int64 {
-	return u.held[viewKey{customer, currency}]
+	return u.reads[customer].Held[admissionstate.HoldKey{Limit: catalog.BalanceLimit, Unit: currency}]
 }
 
 func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Claim) (limits.Standing, *time.Time, error) {
@@ -104,7 +130,7 @@ func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Cla
 		return limits.Standing{}, nil, err
 	}
 	h := limits.Holder{Q: v.q, Events: u.store, Loaded: rows, MerchantID: v.run.merchant, CustomerID: customer, Now: v.run.now, ExceptStream: &v.run.stream.ID,
-		Spend: v.spend(customer)}
+		Spend: v.spend(customer), Admission: u.admission, Holds: limits.HoldsByLimit(u.reads[customer])}
 	s, err := h.Standing(ctx, c)
 	if err != nil {
 		return s, nil, err

@@ -16,6 +16,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/admission"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -26,8 +27,8 @@ import (
 
 // A view is where one customer stands on every limit its requests in one
 // currency may claim, read after the sync committed and leaving out the
-// syncing stream's own usage holds, which its gate counts itself. It
-// reserves nothing and takes no lock. Usage is read only through
+// syncing stream's own usage holds, which its gate counts itself.
+// It reserves nothing and takes no lock. Usage is read only through
 // UsageReader.
 //
 // Views are read once the sync's transaction committed and its events were
@@ -104,15 +105,24 @@ func (r *syncRun) views(ctx context.Context) error {
 	}
 	return r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The snapshot is taken here, before any event store read.
-		if _, err := gen.New(tx).SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: r.merchant.String(), IsLocal: true}); err != nil {
+		q := gen.New(tx)
+		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: r.merchant.String(), IsLocal: true}); err != nil {
 			return err
 		}
 		d := r.DB.NewWithPgxTx(tx)
-		v := &viewing{run: r, ctx: ctx, q: gen.New(tx), money: r.Money.WithDatabase(d),
+		v := &viewing{run: r, ctx: ctx, q: q, money: r.Money.WithDatabase(d),
 			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}}
-		v.usage = &storeUsage{v: v, store: r.DB.EventStore()}
+		v.usage = &storeUsage{v: v, store: r.DB.EventStore(), admission: r.Money.Admission()}
 		return v.answer()
 	})
+}
+
+// storeDown notes an admission store out of reach: views answer without
+// other streams' holds or rate limits' counts.
+func (r *syncRun) storeDown(ctx context.Context, err error) {
+	if r.DB.Log != nil {
+		r.DB.Log.WarnContext(ctx, "usage sync: the admission store is out of reach; views read no holds", logx.Err(err))
+	}
 }
 
 func (v *viewing) answer() error {
@@ -160,6 +170,7 @@ func (v *viewing) answer() error {
 	if err := v.loadRates(keys); err != nil {
 		return err
 	}
+	v.usage.readHolds(ctx, keys)
 	type pricingKey struct{ currency, eventType string }
 	var priced []pricingKey
 	failed := map[viewKey]error{}
@@ -285,7 +296,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		return nil, err
 	}
 	// Spent for sure is what the balance has not taken (and, prepaid, what
-	// is owed); held is what other live gates' usage holds claim of it.
+	// is owed); held is what other live streams' usage holds claim of it.
 	available, _, _ := admission.Balance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
 	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),

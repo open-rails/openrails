@@ -9,10 +9,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
@@ -108,8 +109,9 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 // it holds a balance in, as admission sees it: capacity is the balance plus
 // the credit line usage billing gives (none when prepaid), used what is spent
 // for sure (what it owes, its pending usage and running charges' accrual),
-// and held what live gates' usage holds claim. Display values: a billing
-// policy's own cap is not applied.
+// and held what live streams' holds claim in the admission store (none while
+// it is out of reach). Display values: a billing policy's own cap is not
+// applied.
 func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, customer uuid.UUID) ([]billing.CustomerLimit, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -120,14 +122,7 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		return nil, err
 	}
 	now := s.now()
-	heldRows, err := q.ListBalanceHeld(ctx, gen.ListBalanceHeldParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, StreamLiveSince: limits.StreamLiveSince(now)})
-	if err != nil {
-		return nil, err
-	}
-	held := map[string]int64{}
-	for _, h := range heldRows {
-		held[h.Currency] = h.Held
-	}
+	held := s.balanceHeld(ctx, mid.UUID(), customer)
 	out := []billing.CustomerLimit{}
 	for _, a := range accounts {
 		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
@@ -155,4 +150,27 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 		out = append(out, line)
 	}
 	return out, nil
+}
+
+// balanceHeld is what live streams hold of each of the customer's balances,
+// read from the admission store; empty without one or while it is out of
+// reach.
+func (s *MoneyService) balanceHeld(ctx context.Context, merchantID, customer uuid.UUID) map[string]int64 {
+	out := map[string]int64{}
+	if s.admission == nil {
+		return out
+	}
+	read, err := s.admission.Read(ctx, s.now(), []admissionstate.ReadRequest{{Merchant: merchantID, Customer: customer}})
+	if err != nil {
+		if s.db.Log != nil {
+			s.db.Log.WarnContext(ctx, "balance limits: the admission store is out of reach; holds read as none", logx.Err(err))
+		}
+		return out
+	}
+	for k, v := range read[0].Held {
+		if k.Limit == catalog.BalanceLimit {
+			out[k.Unit] = v
+		}
+	}
+	return out
 }

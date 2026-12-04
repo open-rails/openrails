@@ -2960,28 +2960,13 @@ CREATE TABLE billing.usage_streams (
     CONSTRAINT usage_streams_last_sync_at_check CHECK (last_sync_at >= created_at),
     CONSTRAINT usage_streams_closed_at_check CHECK (closed_at IS NULL OR closed_at >= created_at)
 );
-COMMENT ON TABLE billing.usage_streams IS 'One reporter''s (a usage gate''s or a batch job''s) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync, and its usage holds lapse with it. Retention: rows are deleted 61 days after last_sync_at.';
+COMMENT ON TABLE billing.usage_streams IS 'One reporter''s (a usage gate''s or a batch job''s) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.';
 COMMENT ON COLUMN billing.usage_streams.id IS 'The UUID the client chose; ust_ on the wire.';
 COMMENT ON COLUMN billing.usage_streams.settled_through_n IS 'The highest usage item number settled; items settle in order.';
 COMMENT ON COLUMN billing.usage_streams.settled_at IS 'When the stream was created or last settled further, by the database''s clock. A gate sends its unsettled items from the next number on, the same or more each time, so every attempt of them came after it and after they occurred: an earlier copy in the event store is looked for no further back than the later of the two, and items whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.';
 COMMENT ON COLUMN billing.usage_streams.closed_at IS 'Usage against a closed stream still settles.';
 
 CREATE INDEX usage_streams_last_sync_at_idx ON billing.usage_streams (merchant_id, last_sync_at);
-
-CREATE TABLE billing.usage_holds (
-    merchant_id uuid NOT NULL,
-    stream_id uuid NOT NULL,
-    customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
-    unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
-    amount bigint NOT NULL CHECK (amount > 0),
-    updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, limit_key, unit, stream_id),
-    CONSTRAINT usage_holds_stream_id_fkey FOREIGN KEY (merchant_id, stream_id) REFERENCES billing.usage_streams (merchant_id, id) ON DELETE CASCADE
-);
-COMMENT ON TABLE billing.usage_holds IS 'A gate''s upper-bound claims on a customer''s balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per usage stream; other gates count them against what is left. Retention: rows; each sync replaces its stream''s rows, close clears them, and they go with the stream.';
-
-CREATE INDEX usage_holds_stream_id_idx ON billing.usage_holds (merchant_id, stream_id);
 
 -- The posted usage positions: how much of the event store's running totals
 -- (usage_periods) postings have taken. Pending usage is those totals less
@@ -3010,7 +2995,6 @@ COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postin
 COMMENT ON COLUMN billing.usage_totals.period_ends_at IS 'The period''s end as the last posting billed it, from the account; a period is named by its start.';
 
 CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_starts_at);
-
 
 -- ---------------------------------------------------------------------------
 -- Notifications and events

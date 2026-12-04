@@ -19,9 +19,12 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/currency"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
@@ -551,6 +554,7 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 	}
 	members := limits.Members(defs)
 	windows := map[located]map[string]limits.Claim{}
+	throttled := map[uuid.UUID][]admissionstate.Count{}
 	for i := range b.items {
 		it, res, p := b.items[i], &b.Results[i], &stamped[i]
 		if res.Err != nil || only != nil && !only[it.Customer.UUID()] {
@@ -613,6 +617,14 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			if !ok {
 				continue
 			}
+			if c.Throttle() {
+				// A rate limit counts in the admission store, once the sync
+				// commits; the event store keeps no rows of it.
+				if units := p.units[def.Key]; units != 0 {
+					throttled[customer] = append(throttled[customer], admissionstate.Count{Throttle: limits.Counter(def.Meter, def.Reset), Capacity: c.Capacity, At: at, Units: units})
+				}
+				continue
+			}
 			units := p.units[def.Key]
 			if def.Restriction() {
 				if units = 0; !priced || !c.Opens && !limits.FirstUse(def.Reset) {
@@ -652,6 +664,7 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			add(def.Key, bucketed(def.Reset, w, at), units)
 		}
 	}
+	s.countThrottles(ctx, q, b.merchant, b.now, throttled)
 	return nil
 }
 
@@ -1038,4 +1051,23 @@ func (u *UsageCurrencies) Supported(ctx context.Context, code string) bool {
 	}
 	_, ok := u.units.Unit(code)
 	return ok
+}
+
+// countThrottles adds an intake's rate-limit counts to the admission store
+// once its transaction commits.
+func (s *MoneyService) countThrottles(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.Time, counts map[uuid.UUID][]admissionstate.Count) {
+	if s.admission == nil || len(counts) == 0 {
+		return
+	}
+	store := s.admission
+	apply := func(ctx context.Context) {
+		for customer, cs := range counts {
+			if err := store.Count(ctx, merchant, customer, now, cs); err != nil && s.db.Log != nil {
+				s.db.Log.WarnContext(ctx, "usage intake: rate-limit counts were not written", "customer_id", customer, logx.Err(err))
+			}
+		}
+	}
+	if !db.AfterCommit(q, apply) {
+		apply(ctx)
+	}
 }

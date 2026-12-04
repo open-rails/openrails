@@ -22,7 +22,7 @@
 // 90 days after completion; idempotency_keys at expiry; limit_windows a day after
 // window_ends_at, a staff reset 61 days after it started (usage settled after a
 // window ended counts toward none); consumptions a day after window_ends_at;
-// usage_streams with their usage holds 61 days
+// usage_streams 61 days
 // after the last sync; usage_totals two days after their period is last read (UsageTotals after its start);
 // signal_counts 90 days.
 //

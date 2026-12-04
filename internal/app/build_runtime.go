@@ -40,6 +40,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
@@ -297,6 +298,15 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		return nil, err
 	}
 	database.SetUsageLedger(serviceInstances.MoneyService)
+	// Usage holds and rate limits' counts: in Redis, shared by every
+	// replica, or in this process's memory on one node.
+	var admission *admissionstate.Store
+	if nilRedis(redisClient) {
+		admission = admissionstate.New(nil)
+	} else {
+		admission = admissionstate.New(redisClient)
+	}
+	serviceInstances.MoneyService.SetAdmission(admission)
 
 	// One sender for all of OpenRails' messages: the host's.
 	var sender message.Sender
@@ -371,6 +381,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		Idempotency:         serviceInstances.Idempotency,
 		CardAbuseGuard:      cardAbuseGuard,
 		AbuseState:          abuseState,
+		Admission:           admission,
 		CaptchaStore:        captchaStore,
 		CardFailureLedger:   cardFailureLedger,
 		MoneyService:        serviceInstances.MoneyService,
