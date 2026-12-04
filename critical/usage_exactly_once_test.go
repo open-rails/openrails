@@ -64,11 +64,18 @@ func computeQuota(t *testing.T, client *openrails.Client) {
 	require.NoError(t, err)
 }
 
-// quotaTaken is what syncs took of alpha's customers' compute quotas: their
-// events' compute lines, each event once, in micro-units.
+// quotaTaken is what syncs stamped on alpha's customers' compute quotas:
+// their events' compute lines, each event once, in micro-units.
 func quotaTaken(t *testing.T, w *world) int64 {
 	t.Helper()
 	return int64(storeCount(t, w, "SELECT toUInt64(sum(arraySum((k, u) -> if(k = 'allowance:compute-quota', u, 0), `limits.key`, `limits.units`))) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome != 'refused'")) // #nosec G115 -- a test's small sum
+}
+
+// quotaUsed is what the customer's compute quota reads used: its grant less
+// the store's usage it is derived from.
+func quotaUsed(t *testing.T, w *world, customer billing.CustomerID) int64 {
+	t.Helper()
+	return customerAllowance(t, w.alpha, customer, "compute-quota").Used
 }
 
 // storeRows are a query's rows, every column as text.
@@ -147,11 +154,10 @@ func TestUsageExactlyOnce(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S95/two-replicas-syncing-one-batch-at-once-count-it-once-and-both-answer-it", func(t *testing.T) {
-		// Expected to fail until P1 (#1581): a first send looks no id up, so
-		// the replica that waited on the stream's lock takes the batch again
-		// and its metered entitlement twice. The store's reads count it once;
-		// its raw copies may be two until they merge. P1 derives allowance
-		// use from the stored events.
+		// A first send looks no id up, so the replica that waited on the
+		// stream's lock stores the batch again: its raw copies may be two
+		// until they merge, and the store's reads and the quota, derived
+		// from them, count it once.
 		w, _ := exactlyOnceWorld(t)
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
@@ -183,6 +189,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		together(unitItems(customer, 4, 2))
 		require.Equal(t, [3]uint64{5, 5, 5}, counted())
 		balance(t, w.alpha, customer, 995, 5, 1000)
+		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
 	})
 
 	t.Run("OR-J24-S96/a-retry-hours-after-its-first-attempt-reached-the-store-counts-once", func(t *testing.T) {
@@ -344,7 +351,7 @@ func TestUsageRefusedItems(t *testing.T) {
 			t.Helper()
 			balance(t, w.alpha, customer, 800, 200, 1000)
 			require.Equal(t, billedUsage{Requests: 1, Quantity: 2 * catalog.Unit, PeriodQuantity: 2 * catalog.Unit, Units: 2 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), what)
-			require.EqualValues(t, 2*catalog.Unit, quotaTaken(t, w), "%s: only the settled item took from the quota", what)
+			require.EqualValues(t, 2*catalog.Unit, quotaUsed(t, w, customer), "%s: only the settled item took from the quota", what)
 			now := w.clock.Now()
 			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
 				From: now.Add(-time.Hour), To: now.Add(time.Hour)})
