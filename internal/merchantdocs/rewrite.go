@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
@@ -75,8 +76,9 @@ var policyTerms = []string{"outstanding_cap_amount", "collection_threshold_amoun
 // policy gives its terms, each tier's binding a level. A tier's policy
 // replaced the default's whole, a term it left unset falling to the
 // merchant's own, while a level inherits the terms below it: so each level
-// states every term the default sets, at the value its tier had. One its
-// tier had that only the old model could say refuses the document. A term
+// states every term the default sets, at the value its tier had; a value
+// copied from the merchant's terms is named in actions, since the level
+// holds it fixed. A term
 // that deferred (a zero cap or threshold) is left out, as a deferring term
 // now is. Policies bound to no tier, only ever assigned to customers, are
 // dropped and named in actions. It reports whether it changed tree.
@@ -174,11 +176,14 @@ func policyLevels(tree map[string]any) (changed bool, actions []string, err erro
 			if _, set := level[key]; set {
 				continue
 			}
-			value, err := merchantTerm(tree, key, currency)
+			value, frozen, err := merchantTerm(tree, key, currency)
 			if err != nil {
 				return false, nil, fmt.Errorf("tier %q (billing policy %q): %w", tier, name, err)
 			}
 			level[key] = value
+			if frozen {
+				actions = append(actions, fmt.Sprintf("tier %q: %s is the merchant's value now (%s), written into its level: it no longer follows edits to the merchant's terms", tier, key, termText(value, currency)))
+			}
 		}
 		level["tier"] = tier
 		levels = append(levels, level)
@@ -199,8 +204,10 @@ func policyLevels(tree map[string]any) (changed bool, actions []string, err erro
 }
 
 // merchantTerm is the value the earlier build gave a term a tier's policy
-// left unset: the merchant's own, in the policy's currency.
-func merchantTerm(tree map[string]any, key, currency string) (any, error) {
+// left unset: the merchant's own, in the policy's currency. frozen reports a
+// copy of the merchant's value the level then holds, no longer following
+// edits to the merchant's terms; a threshold of zero defers to them still.
+func merchantTerm(tree map[string]any, key, currency string) (value any, frozen bool, err error) {
 	var terms map[string]any
 	if usage, _ := tree["usage_billing"].(map[string]any); usage != nil {
 		list, _ := usage["currencies"].([]any)
@@ -221,30 +228,27 @@ func merchantTerm(tree map[string]any, key, currency string) (any, error) {
 	case "outstanding_cap_amount":
 		// The usage terms' credit limit; none without terms in the currency.
 		if v, ok := set("credit_limit"); ok {
-			return v, nil
+			return v, true, nil
 		}
-		return "0", nil
+		return "0", true, nil
 	case "collection_threshold_amount":
-		if v, ok := set("collection_threshold"); ok {
-			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n > 0 {
-				return v, nil
-			}
-		}
-		return nil, errors.New("its collection threshold was its credit line, which a level cannot say; set the policy's collection_threshold_amount, then run again")
+		// Zero defers to the usage terms' threshold, else the credit line,
+		// as an unset threshold did.
+		return "0", false, nil
 	case "delinquency_grace_days":
 		if v, ok := tree["arrears_grace_days"]; ok && v != nil {
-			return v, nil
+			return v, true, nil
 		}
-		return delinquency.DefaultGraceDays, nil
+		return delinquency.DefaultGraceDays, true, nil
 	case "delinquency_amount_floor":
 		if v, ok := set("delinquency_floor"); ok {
-			return v, nil
+			return v, true, nil
 		}
-		return strconv.FormatInt(delinquency.DefaultAmountFloor(currency), 10), nil
+		return strconv.FormatInt(delinquency.DefaultAmountFloor(currency), 10), true, nil
 	case "bad_spend_windows":
-		return []any{}, nil
+		return []any{}, false, nil
 	}
-	return nil, fmt.Errorf("%s has no merchant value", key)
+	return nil, false, fmt.Errorf("%s has no merchant value", key)
 }
 
 // MerchantRewrite is one merchant document a rewrite plan reads: what it
@@ -285,6 +289,9 @@ func (v *VaultSource) PlanMerchantRewrites(ctx context.Context) ([]MerchantRewri
 			continue
 		}
 		data, changes, actions, err := RewriteDocument(doc.Data)
+		for i := range actions {
+			actions[i] = "merchant " + id + ", " + actions[i]
+		}
 		if err != nil || len(changes) > 0 {
 			out = append(out, MerchantRewrite{Merchant: id, Changes: changes, Actions: actions, Err: err, rel: rel, read: doc.Version, data: data})
 		}
@@ -313,6 +320,18 @@ func (v *VaultSource) ApplyMerchantRewrites(ctx context.Context, plan []Merchant
 		}
 	}
 	return out, nil
+}
+
+// termText is a native value as the operator reads it: an amount written
+// with its currency, days as a number.
+func termText(value any, currency string) string {
+	if text, ok := value.(string); ok {
+		if n, err := strconv.ParseInt(text, 10, 64); err == nil && currency != "" {
+			return catalog.Amount{Value: n, Currency: catalog.Currency(currency)}.String()
+		}
+		return text
+	}
+	return fmt.Sprint(value)
 }
 
 func mustJSON(v any) []byte {
