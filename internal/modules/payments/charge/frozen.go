@@ -3,11 +3,10 @@ package charge
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 )
 
@@ -53,17 +52,29 @@ func FreezeCustody(method gen.BillingPaymentMethod) FrozenInstrument {
 
 // ValidateCustody checks a frozen instrument's custody alone.
 func (i FrozenInstrument) ValidateCustody() error {
-	if !slices.Contains(models.Custodians(), i.Custodian) || i.CustodianID == uuid.Nil {
+	return i.ValidateCustodyWith(nil)
+}
+
+// ValidateCustodyWith checks a frozen instrument's custody against reg
+// (falling back to the built-in custodians when reg is nil).
+func (i FrozenInstrument) ValidateCustodyWith(reg *custodians.Registry) error {
+	if _, ok := custodiansOrStatic(reg).Lookup(i.Custodian); !ok || i.CustodianID == uuid.Nil {
 		return fmt.Errorf("frozen instrument custody %q is incomplete", i.Custodian)
 	}
 	return nil
 }
 
 func (i FrozenInstrument) Validate() error {
+	return i.ValidateWith(nil)
+}
+
+// ValidateWith checks a frozen instrument against reg (falling back to the
+// built-in custodians when reg is nil).
+func (i FrozenInstrument) ValidateWith(reg *custodians.Registry) error {
 	if i.PSPID == uuid.Nil {
 		return errors.New("frozen instrument names no provider account")
 	}
-	return i.ValidateCustody()
+	return i.ValidateCustodyWith(reg)
 }
 
 // Proxied reports whether the frozen charge addressed the card through a

@@ -51,10 +51,11 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 	if err != nil {
 		return nil, err
 	}
-	if custody.Custodian != method.Custodian || b.BasisTheoryTransport != nil && custody.Environment != config.ClassTest {
+	transport := b.custodianTransport(custody.Custodian)
+	if custody.Custodian != method.Custodian || transport != nil && custody.Environment != config.ClassTest {
 		return nil, charge.ErrInstrumentChanged
 	}
-	bt, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: b.DB}, mid, basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: b.BasisTheoryTransport})
+	bt, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: b.DB}, mid, basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: transport})
 	if err != nil {
 		return nil, err
 	}

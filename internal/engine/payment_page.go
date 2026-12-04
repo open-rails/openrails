@@ -74,7 +74,7 @@ func newPaymentPage(rt *app.Runtime, origin string, assets fs.FS, issuers []stri
 	mux.Handle("GET "+paymentpage.ApplePayDomainAssociationPath, paymentpage.ApplePayDomainAssociation())
 	handler := middleware.ChainHTTP(mux.Handler(),
 		middleware.RecoverHTTP(rt.Log), middleware.RequestLogHTTP(rt.Log, rt.TrustedProxies),
-		paymentpage.HeadersHTTP(paymentpage.ContentSecurityPolicy(captcha, issuers...), store.Framing(settings)),
+		paymentpage.HeadersHTTP(paymentpage.ContentSecurityPolicyWith(rt.Custodians, captcha, issuers...), store.Framing(settings)),
 		middleware.RequestLimitsHTTP(middleware.DefaultMaxBodyBytes), billingauth.ExplicitCredentials,
 		paymentpage.ResolveHTTP(rt.Log, store, rt.Clock.Now), limiter,
 	)

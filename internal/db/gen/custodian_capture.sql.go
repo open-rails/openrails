@@ -79,7 +79,7 @@ func (q *Queries) CountInvalidPaymentMethodCaptureReferences(ctx context.Context
 const createCapturedPaymentMethod = `-- name: CreateCapturedPaymentMethod :execrows
 INSERT INTO billing.payment_methods
 (id,merchant_id,customer_id,rail,custodian,custodian_id,charge_via,status,setup_ref,capture,billing_details,created_at,updated_at)
-VALUES($1::uuid,$2::uuid,$3::uuid,'nmi','hyperswitch',$4::uuid,'pan_proxy','requires_action',$5::text,$6::jsonb,$7::jsonb,$8::timestamptz,$8::timestamptz)
+VALUES($1::uuid,$2::uuid,$3::uuid,'nmi',$4::text,$5::uuid,'pan_proxy','requires_action',$6::text,$7::jsonb,$8::jsonb,$9::timestamptz,$9::timestamptz)
 ON CONFLICT (merchant_id,id) DO NOTHING
 `
 
@@ -87,6 +87,7 @@ type CreateCapturedPaymentMethodParams struct {
 	ID             uuid.UUID
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
+	Custodian      string
 	CustodianID    uuid.UUID
 	SetupRef       string
 	Capture        []byte
@@ -99,6 +100,7 @@ func (q *Queries) CreateCapturedPaymentMethod(ctx context.Context, arg CreateCap
 		arg.ID,
 		arg.MerchantID,
 		arg.CustomerID,
+		arg.Custodian,
 		arg.CustodianID,
 		arg.SetupRef,
 		arg.Capture,
@@ -137,7 +139,7 @@ const getCapturedInstrument = `-- name: GetCapturedInstrument :one
 SELECT id, merchant_id, customer_id, rail, psp_id, custodian, custodian_id, rail_customer_ref, rail_method_ref, card_brand, card_last4, card_exp_month, card_exp_year, billing_details, fingerprint, network_token_id, network_token_status, network_token_par, charge_via, account_updater_checked_at, created_at, updated_at, status, replaced_by_id, contact_cardholder_at, setup_ref, capture, card_changed_at, card_change_source, version FROM billing.payment_methods
 WHERE merchant_id=$1::uuid AND custodian_id=$2::uuid
 AND rail_customer_ref=$3::text AND rail_method_ref=$4::text
-AND custodian='hyperswitch' AND psp_id IS NULL
+AND custodian=$5::text AND psp_id IS NULL
 `
 
 type GetCapturedInstrumentParams struct {
@@ -145,6 +147,7 @@ type GetCapturedInstrumentParams struct {
 	CustodianID      uuid.UUID
 	VendorCustomerID string
 	VendorMethodID   string
+	Custodian        string
 }
 
 func (q *Queries) GetCapturedInstrument(ctx context.Context, arg GetCapturedInstrumentParams) (BillingPaymentMethod, error) {
@@ -153,6 +156,7 @@ func (q *Queries) GetCapturedInstrument(ctx context.Context, arg GetCapturedInst
 		arg.CustodianID,
 		arg.VendorCustomerID,
 		arg.VendorMethodID,
+		arg.Custodian,
 	)
 	var i BillingPaymentMethod
 	err := row.Scan(

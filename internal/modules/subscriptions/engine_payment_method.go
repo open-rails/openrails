@@ -269,16 +269,16 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 	if !ok || psp.Archived || psp.Rail != method.Rail {
 		return method, apperr.Conflictf("payment account is archived")
 	}
-	var binding *charge.HyperSwitchBinding
+	var binding custodians.FrozenBinding
 	if method.Custodian == models.CustodianHyperSwitch {
 		if s.Config == nil || s.Config.HyperSwitch == (billing.HyperSwitchConfig{}) {
 			return method, errors.New("HyperSwitch deployment is unavailable")
 		}
-		frozen, err := charge.FreezeHyperSwitchBinding(ctx, q, configuration, method, sub.PspID, s.Config.HyperSwitch.APIBaseURL)
+		frozen, err := charge.FreezeCustodianBinding(ctx, configuration.Custodians(), q, configuration, method, sub.PspID, s.Config.HyperSwitch.APIBaseURL)
 		if err != nil {
 			return method, err
 		}
-		binding = &frozen
+		binding = frozen
 		custodian, ok, err := configuration.CustodianScopeByID(ctx, billing.MerchantID(merchantID), method.CustodianID)
 		if err != nil {
 			return method, err
@@ -287,7 +287,7 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 			return method, apperr.Conflictf("payment custodian is archived")
 		}
 	}
-	if err := charge.ValidateEngineInstrument(method.Rail, charge.FreezeInstrument(method, sub.PspID), binding); err != nil {
+	if err := charge.ValidateEngineInstrumentWith(configuration.Custodians(), method.Rail, charge.FreezeInstrument(method, sub.PspID), binding); err != nil {
 		return method, ErrRecurringAgreementRequired
 	}
 	return method, nil

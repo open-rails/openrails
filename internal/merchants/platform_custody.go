@@ -80,7 +80,7 @@ func isPlatform(custodian string) bool {
 // platformReaches reports whether the hosted vault can hold p's cards: its
 // proxy presents a card to p's rail, and p's own server does not take it.
 func platformReaches(p merchantdocs.PSP) bool {
-	proxy, _ := custodians.Get(models.CustodianBasisTheory)
+	proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
 	entry, err := config.CardEntry(p.Rail, p.Settings, false)
 	return proxy.SupportsRail(models.Rail(p.Rail)) && err == nil && entry != config.CardEntryServer
 }

@@ -112,8 +112,8 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence(err.Error(), map[string]any{"not_executed": true}))
 	}
 	var proxy *hscharge.Charger
-	if p.HyperSwitch != nil {
-		if proxy, err = hyperSwitchProxy(ctx, h.Sale.Config, h.database(), *p.HyperSwitch, p.Instrument, client); err != nil {
+	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolHyperSwitch {
+		if proxy, err = hyperSwitchProxy(ctx, h.Sale.Custodians, h.Sale.Config, h.database(), p.CustodianBinding, p.Instrument, client); err != nil {
 			return intents.Parked(err.Error())
 		}
 	}

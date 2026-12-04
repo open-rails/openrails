@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -33,17 +34,17 @@ var ErrEngineMethodUnusable = errors.New("the subscription's payment method cann
 // engineCollectionMethod checks the local instrument and account facts shared
 // by admission and recovery readback. Call with the customer/subscription locked;
 // the handle lock precedes the method lock, as it does in method retirement.
-func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingPaymentMethod, charge.FrozenInstrument, charge.HyperSwitchBinding, error) {
+func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub *models.Subscription) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
 	var method gen.BillingPaymentMethod
 	var instrument charge.FrozenInstrument
-	var binding charge.HyperSwitchBinding
-	unsupported := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, charge.HyperSwitchBinding, error) {
+	var binding custodians.FrozenBinding
+	unsupported := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
 		return method, instrument, binding, fmt.Errorf("%w: %w", intents.ErrRebillUnsupported, err)
 	}
-	unusable := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, charge.HyperSwitchBinding, error) {
+	unusable := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
 		return method, instrument, binding, fmt.Errorf("%w: %w: %w", intents.ErrRebillUnsupported, ErrEngineMethodUnusable, err)
 	}
-	readFailure := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, charge.HyperSwitchBinding, error) {
+	readFailure := func(err error) (gen.BillingPaymentMethod, charge.FrozenInstrument, custodians.FrozenBinding, error) {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return unusable(err)
 		}
@@ -134,12 +135,12 @@ func (s *MoneyService) engineCollectionMethod(ctx context.Context, d *db.DB, sub
 			return unusable(errors.New("archived custodian cannot admit a new engine renewal"))
 		}
 	}
-	binding, err = engineCollectionBinding(ctx, q, configuration, method, psp, s.hyperSwitchDeployment)
+	binding, err = engineCollectionBinding(ctx, s.custodiansRegistry(), q, configuration, method, psp, s.hyperSwitchDeployment)
 	if err != nil {
 		return unsupported(err)
 	}
 	instrument = charge.FreezeInstrument(method, psp)
-	if err := charge.ValidateEngineInstrument(method.Rail, instrument, engineHyperSwitchPointer(method.Custodian, binding)); err != nil {
+	if err := charge.ValidateEngineInstrumentWith(s.custodiansRegistry(), method.Rail, instrument, binding); err != nil {
 		return unusable(err)
 	}
 	instrument.Mandate = mandates.Lineage(agreement)

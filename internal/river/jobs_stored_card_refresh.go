@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -287,7 +286,7 @@ func (h *AccountUpdaterHandler) Execute(ctx context.Context, in gen.BillingProvi
 	}
 	update, err := updater.Update(ctx, in.ID.String())
 	switch {
-	case errors.Is(err, basistheory.ErrProviderReadOnly):
+	case errors.Is(err, custodians.ErrProviderReadOnly):
 		return intents.Parked("vault writes are blocked (readonly write posture)")
 	case errors.Is(err, paymentmethods.ErrAccountUpdaterUnauthorized):
 		return h.holdVault(ctx, m, err)
@@ -323,9 +322,13 @@ func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingProvide
 	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		d := h.DB.NewWithPgxTx(tx)
 		if !update.Empty() {
+			source := paymentmethods.SourceProviderRead
+			if desc, ok := custodians.DescriptorOf(m.Custodian); ok && desc.CardChangeSource != "" {
+				source = paymentmethods.CardSource(desc.CardChangeSource)
+			}
 			var err error
 			life, _, err = h.Lifecycle.ApplyCardLifecycle(ctx, d, paymentmethods.CardEvent{MerchantID: m.MerchantID, PaymentMethodID: m.ID,
-				Source: paymentmethods.SourceBasisTheoryUpdater, Card: update.Card, Advice: update.Advice, At: now})
+				Source: source, Card: update.Card, Advice: update.Advice, At: now})
 			if err != nil {
 				return err
 			}
@@ -333,7 +336,7 @@ func (h *AccountUpdaterHandler) apply(ctx context.Context, in gen.BillingProvide
 		_, err := d.Gen(ctx).StampAccountUpdaterChecked(ctx, gen.StampAccountUpdaterCheckedParams{MerchantID: m.MerchantID, ID: m.ID, CheckedAt: now})
 		return err
 	})
-	if err == nil && (life.Change != "" || update.ResultCode != basistheory.AUNoUpdate) {
+	if err == nil && (life.Change != "" || !update.NoUpdate) {
 		h.Log.InfoContext(ctx, "account updater: card answered", "payment_method_id", m.ID, "result_code", update.ResultCode, "change", life.Change)
 	}
 	return life.Change, err
@@ -583,7 +586,7 @@ func (w StoredCardRefreshDueWorker) vault(ctx context.Context, mid, custodianID 
 			return later(storedCardVaultRetry)
 		}
 	}
-	custody, err := w.Merchants().BasisTheoryCustodianConfig(ctx, billing.MerchantID(mid), custodianID)
+	custody, err := w.Merchants().CustodianConfig(ctx, billing.MerchantID(mid), custodianID)
 	switch {
 	case errors.Is(err, merchants.ErrCustodianNotDeclared) || errors.Is(err, merchants.ErrPlatformVaultUnavailable):
 		return vaultPlan{}
