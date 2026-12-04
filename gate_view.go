@@ -423,22 +423,28 @@ func sameTime(a, b *time.Time) bool {
 }
 
 // freeOf is what the charge lines among lines still include of each meter's
-// usage, as the view stands now.
-func (v *custView) freeOf(lines []*lineState, now time.Time) free {
+// usage, as the view stands now, with what own (a ticket's takes) holds of
+// each given back.
+func (v *custView) freeOf(lines []*lineState, now time.Time, own []take) free {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	spans := make([]*span, len(lines))
 	rooms := map[string]int64{}
-	for i, l := range lines {
-		if s, ok := l.spanAt(now); ok && l.charges() {
-			spans[i] = s
-		}
-	}
-	f := included(lines, spans, now)
+	found := map[string]bool{}
 	for _, l := range lines {
-		if l.charges() {
-			rooms[l.meter] = f(l.meter)
+		s, ok := l.spanAt(now)
+		if !ok || !l.charges() || l.line.Capacity == 0 {
+			continue
 		}
+		r := l.room(s, now, 0)
+		for _, t := range own {
+			if t.line == l && t.span == s {
+				r = satAdd(r, t.cost)
+			}
+		}
+		if r = max(r, 0); !found[l.meter] || r < rooms[l.meter] {
+			rooms[l.meter] = r
+		}
+		found[l.meter] = true
 	}
 	return func(meter string) int64 { return rooms[meter] }
 }

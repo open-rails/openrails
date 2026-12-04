@@ -248,10 +248,7 @@ func (s *Service) includedWalks(ctx context.Context, q *gen.Queries, merchantID 
 			if err != nil {
 				return nil, nil, nil, err
 			}
-			w := allowances.Charged{Def: d, Anchors: anchors, Floor: since}
-			if d.CreatedAt.After(since) {
-				w.Floor = d.CreatedAt
-			}
+			w := allowances.Charged{Def: d, Anchors: anchors, Floor: later(since, d.CreatedAt).UTC().Truncate(eventstore.HistoryBucket)}
 			start := w.Floor
 			if m, ok := marks[c][d.Key]; ok {
 				w.Mark, start = &m, m.Through

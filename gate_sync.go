@@ -338,7 +338,7 @@ func (g *gateState) capture(ctx context.Context, t *Ticket, u billing.CaptureUsa
 	for i, tk := range t.takes {
 		lines[i] = tk.line
 	}
-	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), t.spendRates, t.view.freeOf(lines, time.Now()))
+	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), t.spendRates, t.view.freeOf(lines, time.Now(), t.takes))
 	if err != nil {
 		costs = make([]int64, len(t.takes))
 		for i, tk := range t.takes {
@@ -412,7 +412,7 @@ func (g *gateState) holdRecord(attrs string, p billing.AdmitParams, item billing
 	if lines == nil {
 		return v, nil
 	}
-	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates, v.freeOf(lines, time.Now()))
+	costs, err := pr.costs(lines, usageRequest(item), string(item.Currency), set.SpendRates, v.freeOf(lines, time.Now(), nil))
 	if err != nil {
 		return v, nil
 	}

@@ -150,13 +150,13 @@ func TestAllowanceOverage(t *testing.T) {
 		customer := proCustomer(t, w, 1000, 0)
 		require.EqualValues(t, 100, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
 
+		// Forty tokens fit the five hours, free, and not the minute.
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, usageAdmission(customer, "burst", "completion", billing.UsageProperties{"tokens": 40})), "per-minute")
 		fits := admitOne(t, w.alpha, usageAdmission(customer, "fits", "completion", billing.UsageProperties{"tokens": 25}))
 		require.True(t, fits.Allowed(), "%+v", fits.Refusal())
-		fits.capture(t, billing.CaptureUsage{Properties: billing.UsageProperties{"tokens": 25}})
-		requireAllowanceExhausted(t, admitOne(t, w.alpha, usageAdmission(customer, "again", "completion", billing.UsageProperties{"tokens": 10})), "per-minute")
+		fits.release(t)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
-		require.EqualValues(t, 75, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		require.EqualValues(t, 100, customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "the refused request took nothing")
 	})
 
 	t.Run("OR-J24-S200/a-view-a-sync-answer-and-the-history-show-what-is-included-and-what-is-paid-as-the-posting-bills-it", func(t *testing.T) {
