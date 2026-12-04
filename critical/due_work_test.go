@@ -431,6 +431,28 @@ func TestDueWork(t *testing.T) {
 			require.Equal(t, 1, accessEndedNotices(t, w, customer), "the missed notice is found once and repaired")
 		}
 	})
+	t.Run("OR-J29-S303/an-erased-customers-ended-access-is-not-recorded-again", func(t *testing.T) {
+		a, _, sub := purchasedMembership(t)
+		w := a.world
+		customer := sub.CustomerID
+		// The account deletion ends the membership's access and records its
+		// end, then erases the customer's facts, that one included.
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customer))
+		var erased int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+			" WHERE merchant_id = $1 AND source = 'notification' AND event_type = 'premium_ended' AND erased_at IS NOT NULL", w.alpha.MerchantID().UUID()).Scan(&erased))
+		require.NotZero(t, erased, "the deletion told the end, and the erasure erased it")
+		database, err := producerDB(w.pool, w.schema)
+		require.NoError(t, err)
+		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
+		id := customer.UUID()
+		repair := converge.NewConvergeEngine(database, w.clock)
+		for range 2 {
+			_, err = repair.Converge(ctx, converge.Scope{Merchant: w.alpha.MerchantID(), Customer: &id})
+			require.NoError(t, err)
+			require.Zero(t, accessEndedNotices(t, w, customer), "the access-ended pass records no end of an erased customer's")
+		}
+	})
 	t.Run("OR-J29-S78/dated-staff-revokes-tell-on-time-and-never-stale", func(t *testing.T) {
 		a := newAuthorityWorld(t, func(w *world) {
 			w.posture = "full"

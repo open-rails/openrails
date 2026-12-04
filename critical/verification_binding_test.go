@@ -268,7 +268,7 @@ func TestVerificationBinding(t *testing.T) {
 		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
 	})
 	t.Run("OR-J15-S07/verification-burst-reads-only-flagged-subscriptions", func(t *testing.T) {
-		const members = 201 // more than one NMI batch
+		const members = 101 // a bootstrap's burst, more than one NMI batch
 		a, accounts := nmiAccountsWorld(t)
 		old := accounts.cores["nmi-old-key"]
 		old.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})

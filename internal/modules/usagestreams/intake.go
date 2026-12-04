@@ -442,7 +442,9 @@ func (r *intake) refuse(i int, err error) {
 
 // store has the event store take the intake's events, its last step before
 // it commits. Events an earlier copy holds (found in settle) are not taken
-// again. Every taken event's posting is queued, those too.
+// again. Every taken event's posting is queued, those too. What the events
+// it took count of rate allowances counts once the transaction ends,
+// committed or not: their resend finds them stored and counts nothing.
 func (r *intake) store() error {
 	events := r.settled.Events()
 	if len(events) == 0 && len(r.storedQueued) == 0 {
@@ -469,6 +471,8 @@ func (r *intake) store() error {
 	if err := store.InsertUsage(r.ctx, fresh); err != nil {
 		return err
 	}
+	// The store holds the events now, whatever becomes of the transaction.
+	r.ledger.CountThrottles(r.ctx, r.q, r.settled)
 	return failpoint.Hit(r.ctx, failpoint.Site{Point: failpoint.AfterStore, Kind: r.kind, Operation: r.streamID})
 }
 
