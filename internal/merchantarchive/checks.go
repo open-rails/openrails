@@ -176,14 +176,14 @@ var referenceChecks = []rowCheck{
     AND p.invoice_id IS NOT DISTINCT FROM payments.invoice_id
     AND p.checkout_session_id IS NOT DISTINCT FROM payments.checkout_session_id))`},
 
-	// A paid grant keeps its invoice line's promise: the frozen benefit per
+	// A bought grant keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
-	{"wallet_grants", `payment_id IS NOT NULL AND NOT EXISTS (
+	{"wallet_grants", `payment_id IS NOT NULL AND funding_source IN ('purchase', 'recurring') AND NOT EXISTS (
   SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=wallet_grants.payment_id
     AND p.reversal_kind IS NULL AND p.customer_id=wallet_grants.customer_id AND p.currency=wallet_grants.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
         AND l.product_id=wallet_grants.product_id AND l.wallet_grant IS NOT NULL
-        AND (l.wallet_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.units
+        AND (l.wallet_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.amount
         AND l.amount=wallet_grants.paid_amount))`},
 
 	{"provider_intents", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
@@ -222,12 +222,6 @@ var referenceChecks = []rowCheck{
                AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
-	{"wallet_transactions", `source_id LIKE 'invoice_collection:%' AND
-	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR type<>'owed_payment' OR
-	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1
-	 AND a.id=wallet_transactions.payment_id
-	 AND a.customer_id=wallet_transactions.customer_id AND a.invoice_id=wallet_transactions.invoice_id
-	 AND a.currency=wallet_transactions.currency AND a.reversal_kind IS NULL))`},
 	// A settled Solana pull is one signed transaction: the operation that
 	// fenced its execution is the collection of the invoice its bill records.
 	{"invoices", `source_kind = 'solana_pull' AND EXISTS (
@@ -310,7 +304,7 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 
 // invoiceCollectionCanonical reports whether a terminal invoice collection and
 // the payment its payload names agree: a settled one wrote exactly its
-// receipt's payment and owed-payment transfer, any other wrote none.
+// receipt's payment, any other wrote none.
 func invoiceCollectionCanonical(row gen.ListInvoiceCollectionsForArchiveRow) bool {
 	operation := row.BillingProviderIntent
 	p, err := intents.DecodeInvoiceCollectionPayload(operation)
@@ -331,7 +325,7 @@ func invoiceCollectionCanonical(row gen.ListInvoiceCollectionsForArchiveRow) boo
 		row.PaymentInvoiceID != nil && *row.PaymentInvoiceID == p.InvoiceID && row.PaymentPspID != nil && *row.PaymentPspID == p.Instrument.PSPID &&
 		row.PaymentRail != nil && *row.PaymentRail == p.Rail && row.PaymentTransactionID != nil && *row.PaymentTransactionID == receipt.TransactionID() &&
 		row.PaymentAmount != nil && *row.PaymentAmount == charged && row.PaymentCurrency != nil && *row.PaymentCurrency == p.Currency &&
-		row.PaymentStatus == nil && row.OwedMatches && row.OwedPaid != nil && -*row.OwedPaid == p.Amount
+		row.PaymentStatus == nil
 }
 
 // destructiveArchiveBarrier refuses moving a merchant's book while a

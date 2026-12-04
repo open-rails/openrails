@@ -431,7 +431,7 @@ func TestUsageCounting(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)
 		oneUsage(t, a.alpha, usageInput(customer, "opens-the-period", 1))
 		var start time.Time
-		require.NoError(t, a.world.pool.QueryRow(t.Context(), "SELECT usage_period_starts_at FROM "+pgx.Identifier{a.world.schema, "money_accounts"}.Sanitize()+
+		require.NoError(t, a.world.pool.QueryRow(t.Context(), "SELECT usage_period_starts_at FROM "+pgx.Identifier{a.world.schema, "receivables"}.Sanitize()+
 			" WHERE customer_id = $1 AND currency = 'USD'", customer.UUID()).Scan(&start))
 		limit := start.Add(62 * 24 * time.Hour)
 		for i := range 3 {

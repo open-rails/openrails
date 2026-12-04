@@ -163,10 +163,10 @@ func TestRevenueReversals(t *testing.T) {
 		// once more, with no contra.
 		_, err = service.Refund(ctx, paid, "usage-chargeback", 29_000_000, payments.ReversalChargeback)
 		require.NoError(t, err)
-		funds, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		funds, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.EqualValues(t, 29_000_000, funds.OwedAmount)
-		require.EqualValues(t, 29_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.WalletTransactionOwedReopened])
+		require.EqualValues(t, 29_000_000, owedOf(funds))
+		require.EqualValues(t, 29_000_000, usageLines(chargebackInvoice(t, a, customer))["chargeback"], "the reopened debt is billed")
 		require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -1_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the refund is contra; the chargeback reopens the owed, no contra")
 		require.EqualValues(t, 29_000_000, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))

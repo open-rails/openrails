@@ -11,8 +11,9 @@ import (
 // answered and rebill cycles.
 var paymentsRoutes = []Route{
 	{Method: POST, Path: "/v1/admin/payments", Group: Admin, Auth: AuthMerchant, Name: "RecordExternalPayment", Level: LevelUpdate, Limit: middleware.AdminOperationOffChannel,
-		Doc: "RecordExternalPayment records money the merchant received outside OpenRails for one invoice: part or " +
-			"all of what a usage invoice owes, or another invoice's total. Recording the same TransactionID again " +
+		Doc: "RecordExternalPayment records money the merchant received outside OpenRails for one invoice: for a usage " +
+			"invoice any amount, which pays what it has due and keeps the rest as the customer's credit (an overpayment " +
+			"wallet grant), or another invoice's total. Recording the same TransactionID again " +
 			"with the same terms answers the first payment; with other terms it is " +
 			"billing.ErrIdempotencyKeyReused.",
 		Request: billing.RecordExternalPaymentParams{}, Responses: []Reply{{200, billing.Payment{}}, {201, billing.Payment{}}}, Errors: codes("entitlement_required", "idempotency_key_reused", "invalid_param", "invoice_action_not_allowed", "invoice_has_recurring_line", "invoice_not_payable", "payment_in_progress", "payment_exceeds_due", "resource_not_found", "service_unavailable"), Handler: h(handlers.RecordExternalPayment)},

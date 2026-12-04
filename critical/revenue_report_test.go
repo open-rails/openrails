@@ -138,9 +138,9 @@ func revenueReport(t *testing.T) {
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", run), "nothing bought is left")
 	require.EqualValues(t, 1_000_000, held(t, a.alpha, "customer_units", "USD", run), "the gift's last credit")
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", run))
-	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 26_000_000, billing.WalletTransactionSpend: -1_000_000,
-		billing.WalletTransactionExpire: -10_000_000, billing.WalletTransactionRefund: -11_000_000, billing.WalletTransactionOwedAccrual: 3_000_000,
-		billing.WalletTransactionOwedRepayment: -3_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+	// The gift's $3 paid what the usage invoice had due: a spend naming it.
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 26_000_000, billing.WalletTransactionSpend: -4_000_000,
+		billing.WalletTransactionExpire: -10_000_000, billing.WalletTransactionRefund: -11_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 
 	// The accountant's reports: each month's plans and purchase, deferred
 	// revenue as it opens and closes, per product.

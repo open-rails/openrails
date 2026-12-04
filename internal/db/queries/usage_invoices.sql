@@ -81,6 +81,14 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::u
 ON CONFLICT (merchant_id, invoice_id) WHERE source = 'chargeback' DO UPDATE SET
     unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount;
 
+-- name: AddUsageFailedLine :exec
+-- What a failed usage charge left owed beyond the wallet, added to the
+-- draft's line of its event type's failed usage.
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(id)::uuid, sqlc.arg(invoice_id)::uuid, sqlc.arg(customer_id)::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = sqlc.arg(merchant_id)::uuid AND x.invoice_id = sqlc.arg(invoice_id)::uuid),
+    sqlc.arg(source)::text, sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(source)::text, sqlc.arg(now)::timestamptz);
+
 -- name: AddUsageDraftAmounts :one
 -- A posting's change to the draft: its total moves by what the posting took
 -- net, and what it still has due by the owed the posting accrued less what
@@ -328,7 +336,8 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoic
 
 -- name: InsertInvoicePayment :exec
 -- A payment that paid a usage invoice: a settled collection charge or a
--- recorded remittance. Its owed_payment transaction names it.
+-- recorded remittance. What it paid beyond what was due is its overpayment
+-- grant.
 INSERT INTO billing.payments (
     id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
     amount, currency, occurred_at, created_at, token_type
@@ -345,18 +354,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 
 -- name: ListInvoiceCollectionsForArchive :many
 -- Every terminal invoice collection with the payment its payload names, if
--- any, and that payment's owed_payment transaction (its owed, negative): the
--- archive checks each pair before exporting or restoring it.
+-- any: the archive checks each pair before exporting or restoring it.
 SELECT sqlc.embed(i), a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
-    a.currency AS payment_currency, a.status AS payment_status, l.owed AS owed_paid,
-    COALESCE(l.merchant_id = a.merchant_id AND l.customer_id = a.customer_id
-        AND l.invoice_id = a.invoice_id AND l.currency = a.currency
-        AND l.source = 'invoice_charge' AND l.source_id = i.idempotency_key
-        AND l.operation = 'invoice_payment' AND l.type = 'owed_payment', false)::boolean AS owed_matches
+    a.currency AS payment_currency, a.status AS payment_status
 FROM billing.provider_intents i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
-LEFT JOIN billing.wallet_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.intent_type = 'invoice_collection'
   AND (sqlc.narg(after_id)::uuid IS NULL OR i.id > sqlc.narg(after_id)::uuid)
 ORDER BY i.id
@@ -383,23 +386,23 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
 LIMIT 2;
 
 -- name: UsageRecoveryAllocationTotal :one
--- The invoice's retained paid amount must be explained by its allocations,
--- including native rounding (provider amount can exceed the allocated debt).
-SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
-  COALESCE(bool_and(l.id IS NOT NULL AND l.invoice_id IS NOT DISTINCT FROM p.invoice_id AND l.customer_id IS NOT DISTINCT FROM p.customer_id
-    AND l.currency = p.currency AND l.currency = sqlc.arg(currency)::text
-    AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
-    AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
-FROM billing.payments p LEFT JOIN LATERAL (SELECT * FROM billing.wallet_transactions x
-    WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
+-- The invoice's retained paid amount must be explained by its payments: what
+-- each paid less what it paid beyond what was due (its overpayment grant,
+-- native rounding included).
+SELECT COALESCE(sum(p.amount - COALESCE(g.amount, 0)), 0)::bigint AS amount,
+  COALESCE(bool_and(p.currency = sqlc.arg(currency)::text AND p.amount >= COALESCE(g.amount, 0)), true)::boolean AS consistent
+FROM billing.payments p
+LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(invoice_id)::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL;
 
--- name: GetPaymentOwedPayment :one
--- The owed_payment transaction a usage invoice payment settled.
-SELECT * FROM billing.wallet_transactions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid AND type = 'owed_payment'
-ORDER BY created_at, id
-LIMIT 1;
+-- name: GetPaymentSettledDue :one
+-- What a usage invoice payment settled of what was due: its amount less what
+-- it paid beyond (its overpayment grant). No row for another payment.
+SELECT (p.amount - COALESCE(g.amount, 0))::bigint AS settled
+FROM billing.payments p
+JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage'
+LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.id = sqlc.arg(payment_id)::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL;
 
 -- name: UsageRecoveryAccounts :many
 -- A different chosen card does not hide a prior account's paid invoice, even
@@ -409,6 +412,18 @@ SELECT p.id, p.rail FROM billing.psps p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.rail IN ('nmi', 'stripe')
   AND p.live = (SELECT live FROM billing.psps WHERE merchant_id = p.merchant_id AND id = sqlc.arg(routed_psp)::uuid)
 ORDER BY p.id;
+
+-- name: LockUsagePaymentReversals :exec
+-- Serializes the syncs of one usage invoice payment's reversals.
+SELECT id FROM billing.payments
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(payment_id)::uuid
+FOR NO KEY UPDATE;
+
+-- name: MarkReversalReceivable :execrows
+-- Records once what a usage payment's reversal moved of what is owed: the
+-- once-only guard of that move.
+UPDATE billing.payments SET receivable_change = sqlc.arg(change)::bigint
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND receivable_change IS NULL;
 
 -- name: ListUsagePaymentReversals :many
 -- A usage invoice payment's settled reversals (refunds, chargebacks and won

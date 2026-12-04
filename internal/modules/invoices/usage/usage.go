@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
@@ -22,9 +23,11 @@ import (
 // period: a draft while its period runs, its lines growing as postings take
 // usage and running charges, then issued: open with what its postings left
 // owed, due after the customer's net terms, or paid and numbered when the
-// balance paid it all. Payments, remittances and funding pay what it has
-// due; it is complete once paid. The money module owns the balance side of
-// each transition; these are the invoice's.
+// wallet paid it all. Payments, remittances and funding pay what it has
+// due; it is complete once paid. What a customer owes in a currency, its
+// receivable's amount_due, is what its draft, open and uncollectible usage
+// invoices leave due: every write here that changes what one has due moves
+// it in the same transaction, so nothing else moves it.
 
 // Changed runs in the transaction of every change to what an issued usage
 // invoice has due or whether it is open, with the invoice before (zero for a
@@ -59,6 +62,43 @@ func CreateDraft(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID
 		return gen.BillingInvoice{}, err
 	}
 	return q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: id})
+}
+
+// AddDraftAmounts adds a posting's or a reopened debt's lines' total to the
+// customer's draft and due of it what the wallet did not pay, moving what the
+// customer owes by due (negative: a fall took back what it billed).
+func AddDraftAmounts(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, total, due int64, now time.Time) (gen.BillingInvoice, error) {
+	q := d.Gen(ctx)
+	draft, err := q.AddUsageDraftAmounts(ctx, gen.AddUsageDraftAmountsParams{MerchantID: merchantID, ID: invoiceID, Total: total, Due: due, Now: now})
+	if err != nil {
+		return draft, err
+	}
+	return draft, moveDue(ctx, q, draft, due, now)
+}
+
+// ErrOwedNegative is a settlement of more than a customer owes: what is
+// owed never goes below zero.
+var ErrOwedNegative = errors.New("usage: a settlement exceeds what the customer owes")
+
+// moveDue moves what the customer owes in the invoice's currency by amount,
+// opening its receivable at its first amount due, and has the customer's
+// money checked at commit (the amount-due alert). Nothing is ever owed in a
+// merchant's unit: its invoices' due is always zero.
+func moveDue(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, amount int64, now time.Time) error {
+	if amount == 0 {
+		return nil
+	}
+	_, err := q.MoveReceivable(ctx, gen.MoveReceivableParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, Currency: invoice.Currency, Amount: amount, Now: now})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && amount > 0:
+		_, err = q.AddReceivable(ctx, gen.AddReceivableParams{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, Currency: invoice.Currency, Amount: amount, Now: now})
+	case errors.Is(err, pgx.ErrNoRows), db.IsCheckViolation(err):
+		err = fmt.Errorf("%w: usage invoice %s moves %d", ErrOwedNegative, invoice.ID, amount)
+	}
+	if err != nil {
+		return err
+	}
+	return db.MarkBalanceChanged(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency)
 }
 
 // Terms are what an issued usage invoice states: where its period ends, when
@@ -125,6 +165,9 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 	q := d.Gen(ctx)
 	invoice, err := q.PayUsageInvoice(ctx, gen.PayUsageInvoiceParams{MerchantID: merchantID, ID: invoiceID, Amount: amount, OperationID: attempt, Now: now})
 	if err != nil {
+		return invoice, err
+	}
+	if err := moveDue(ctx, q, invoice, -amount, now); err != nil {
 		return invoice, err
 	}
 	before := invoice
@@ -249,6 +292,10 @@ func VoidInvoice(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now 
 	q := d.Gen(ctx)
 	n, err := q.VoidUsageInvoice(ctx, gen.VoidUsageInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Now: now})
 	if err != nil || n == 0 {
+		return false, err
+	}
+	// What it had due is written off: the customer no longer owes it.
+	if err := moveDue(ctx, q, invoice, -Due(invoice), now); err != nil {
 		return false, err
 	}
 	before := invoice

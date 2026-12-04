@@ -67,9 +67,9 @@ func (s *Service) balanceCurrency(ctx context.Context, param, code string) (stri
 	return "", fmt.Errorf("%w: %q", ErrCurrencyUnsupported.WithParam(param), normalized)
 }
 
-// withUnits gives each balance in one of the merchant's own units that unit,
+// withUnits gives each wallet in one of the merchant's own units that unit,
 // to show its amounts at.
-func (s *Service) withUnits(ctx context.Context, balances []billing.Balance) error {
+func (s *Service) withUnits(ctx context.Context, balances []billing.Wallet) error {
 	var registry *currency.Registry
 	for i := range balances {
 		code := string(balances[i].Currency)

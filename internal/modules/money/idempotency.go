@@ -1,14 +1,10 @@
 package money
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/google/uuid"
-
-	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
@@ -40,10 +36,7 @@ const (
 
 	OpCreditExpire = balance.OpCreditExpire
 
-	OpUsagePosting         = balance.OpUsagePosting
-	OpInvoicePayment       = balance.OpInvoicePayment
-	OpManualInvoicePayment = balance.OpManualInvoicePayment
-	OpInvoiceVoid          = balance.OpInvoiceVoid
+	OpUsagePosting = balance.OpUsagePosting
 )
 
 // UsageOperation is the operation kind of a charged failure (usage:<event_type>).
@@ -121,36 +114,3 @@ func (e *IdempotencyConflict) Error() string {
 }
 
 func (e *IdempotencyConflict) Unwrap() error { return ErrIdempotencyKeyReused }
-
-// committedAt reports the total already posted at this key and how many
-// movements carry it. A spend fans out one spend per grant drawn plus at most
-// one owed_accrual, so only the sum is the operation's amount.
-func (k IdempotencyKey) committedAt(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string) (total int64, legs int64, err error) {
-	row, err := q.SumSpendAtKey(ctx, gen.SumSpendAtKeyParams{
-		MerchantID: merchantID, CustomerID: customerID, Currency: currency,
-		Operation: string(k.coord.Operation), Source: k.coord.Source, SourceID: k.coord.SourceID,
-	})
-	if err != nil {
-		return 0, 0, err
-	}
-	return row.Total, row.Transactions, nil
-}
-
-// requireSameAmount refuses a replay whose amount differs from what this key
-// already committed, and reports whether the key was already committed at all.
-func (k IdempotencyKey) requireSameAmount(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, amount int64) (committed bool, err error) {
-	total, legs, err := k.committedAt(ctx, q, merchantID, customerID, currency)
-	if err != nil {
-		return false, err
-	}
-	if legs == 0 {
-		return false, nil
-	}
-	if total != amount {
-		return true, &IdempotencyConflict{
-			Operation: string(k.coord.Operation), Source: k.coord.Source, SourceID: k.coord.SourceID,
-			Field: "amount", Committed: total, Retried: amount,
-		}
-	}
-	return true, nil
-}

@@ -352,7 +352,7 @@ func TestTrustTiers(t *testing.T) {
 		// A payment write in flight holds Alice's tier.
 		held, err := s.a.pool.Begin(t.Context())
 		require.NoError(t, err)
-		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR NO KEY UPDATE",
+		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "receivables"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR NO KEY UPDATE",
 			s.a.alpha.MerchantID().UUID(), alice(s).UUID())
 		require.NoError(t, err)
 

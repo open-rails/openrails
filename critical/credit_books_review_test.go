@@ -115,7 +115,7 @@ func (s *creditShop) owes(t *testing.T, amount int64, request string) {
 func grantUnits(t *testing.T, w *world, grant uuid.UUID) int64 {
 	t.Helper()
 	var units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
 		w.alpha.MerchantID().UUID(), grant).Scan(&units))
 	return units
 }
@@ -139,7 +139,7 @@ func restoresCreditBooks(t *testing.T) {
 	balance(t, client, s.customer, 46_000_000, 0, 46_000_000)
 	for _, grant := range []billing.WalletGrantID{pack, gift[0].ID} {
 		var restored int64
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(target, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT remaining FROM "+booksTable(target, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
 			w.alpha.MerchantID().UUID(), grant.UUID()).Scan(&restored))
 		require.Equal(t, grantUnits(t, w, grant.UUID()), restored, "grant %s keeps its units", grant)
 	}
@@ -158,7 +158,7 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	a, w := s.a, s.a.world
 	s.owes(t, 11_000_000, "owed-before-the-pack")
 	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, grant, "owed_repayment"))
+	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, grant, "spend"), "the pack paid what was due: a spend naming the usage invoice")
 
 	dispute, reversal := s.chargeback(t, payment, "dp_owed_again", 5_000)
 	require.EqualValues(t, 44_000_000, creditAdjustmentUnits(t, w, reversal))
@@ -302,7 +302,7 @@ func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment
 	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
 		issued, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, moneybalance.Issue{
-			Customer: s.customer.UUID(), Unit: unit, Units: units, Funding: moneybalance.Purchase, PaidAmount: ptr(paid), PaidCurrency: ptr("USD"),
+			Customer: s.customer.UUID(), Unit: unit, Amount: units, Funding: moneybalance.Purchase, PaidAmount: paid, PaidCurrency: ptr("USD"),
 			Source: "payment", SourceID: payment.String(), Invoker: s.customer.String(), Payment: &payment,
 		})
 		grant = issued.ID

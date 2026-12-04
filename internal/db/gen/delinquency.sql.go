@@ -79,7 +79,7 @@ SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billin
     (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
 JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
-LEFT JOIN billing.money_accounts a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency
+LEFT JOIN billing.receivables a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency
 `
 
 type ListCustomerPolicyInputsParams struct {

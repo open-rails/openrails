@@ -396,10 +396,10 @@ func TestUsageStreamVersions(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.Zero(t, b.BalanceAmount, "the grant paid for the usage before it lapsed and expired with the rest")
-		require.EqualValues(t, 300, b.OwedAmount, "usage after the lapse is owed, never drawn from the lapsed grant")
+		require.Zero(t, b.Balance, "the grant paid for the usage before it lapsed and expired with the rest")
+		require.EqualValues(t, 300, owedOf(b), "usage after the lapse is owed, never drawn from the lapsed grant")
 	})
 
 	t.Run("OR-J24-S23/a-resend-of-a-refused-item-answers-it-settled-and-the-store-keeps-it-once-with-its-code", func(t *testing.T) {
@@ -587,7 +587,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
-		tag, err := tx.Exec(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE",
+		tag, err := tx.Exec(t.Context(), "SELECT customer_id FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR UPDATE",
 			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
 		require.EqualValues(t, 1, tag.RowsAffected(), "the account is held")

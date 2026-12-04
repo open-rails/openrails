@@ -27,7 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
-	"github.com/open-rails/openrails/internal/modules/money/owed"
+	"github.com/open-rails/openrails/internal/modules/money/receivable"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -182,9 +182,9 @@ type AdmissionCapacity struct {
 	// resolved it: the customer's own, else its policy's cap, else the
 	// merchant's usage terms'.
 	CreditLimit int64
-	// OutstandingOwed is the customer's unpaid arrears (positive), read O(1) from
-	// their own arrears account in the same lookup. The credit line caps debt,
-	// so the line still available is CreditLimit - this.
+	// OutstandingOwed is what the customer owes (its receivable's
+	// amount_due), read in the same lookup. The credit line caps debt, so the
+	// line still available is CreditLimit - this.
 	OutstandingOwed int64
 }
 
@@ -219,8 +219,8 @@ func admissionCapacityFromRow(row gen.GetAdmissionCapacityRow, pending, accrued 
 		Pending:         pending,
 		Accrued:         accrued,
 		BillingMode:     row.BillingMode,
-		CreditLimit:     row.CreditLimitAmount,
-		OutstandingOwed: row.OutstandingOwed,
+		CreditLimit:     row.CreditLimit,
+		OutstandingOwed: row.AmountDue,
 	}
 }
 
@@ -280,8 +280,8 @@ func (s *MoneyService) ListWalletTransactions(ctx context.Context, customer bill
 // GetAccountSettingsForCustomer returns the customer's stored money-account
 // settings (billing mode and expiry default) in the request merchant. Never
 // nil: missing rows return the defaults.
-func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
-	var out *models.MoneyAccount
+func (s *MoneyService) GetAccountSettingsForCustomer(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
+	var out *models.ReceivableTerms
 	err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		st, e := s.GetAccountSettings(ctx, customer, currency)
 		if e != nil {
@@ -304,10 +304,13 @@ type DepositParams struct {
 	SourceID    *string    // natural-key string (uuidv7 pk + UNIQUE natural key), not a derived uuid
 	ExpiresAt   *time.Time // nil is permanent; expiry is an immutable operation term
 	Description *string
-	// Funding is where the units came from; zero is a grant, and a replay
-	// that leaves it zero matches whatever the grant recorded. A purchase here
-	// is change from a charge, paid at face.
+	// Funding is where the amount came from; zero is a grant, and a replay
+	// that leaves it zero matches whatever the grant recorded.
 	Funding balance.FundingSource
+	// Priority orders spending, lowest first; nil takes the default for the
+	// funding (a free grant's before a paid one's), and a replay that leaves
+	// it nil matches whatever the grant recorded.
+	Priority *int
 	// RepayOwed applies the new credit to outstanding owed first.
 	RepayOwed bool
 	// Internal fulfillment terms: duration is anchored to the first grant, including on replay.
@@ -470,17 +473,17 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 			MerchantID: tenantID, CustomerID: customerID, SourceID: *params.SourceID,
 		})
 		if gerr == nil {
-			if existing.Units != params.Amount {
+			if existing.Amount != params.Amount {
 				return nil, &IdempotencyConflict{
 					Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
-					Field: "amount", Committed: existing.Units, Retried: params.Amount,
+					Field: "amount", Committed: existing.Amount, Retried: params.Amount,
 				}
 			}
 			if existing.Unit != cur {
 				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
 					Field: "currency", Committed: existing.Unit, Retried: cur}
 			}
-			retryExpiry, err := params.expiryAt(existing.StartsAt)
+			retryExpiry, err := params.expiryAt(existing.EffectiveAt)
 			if err != nil {
 				return nil, err
 			}
@@ -491,6 +494,10 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 			if params.Funding != "" && existing.FundingSource != string(params.Funding) {
 				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
 					Field: "funding_source", Committed: existing.FundingSource, Retried: string(params.Funding)}
+			}
+			if params.Priority != nil && int(existing.Priority) != *params.Priority {
+				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
+					Field: "priority", Committed: existing.Priority, Retried: *params.Priority}
 			}
 			replayed := walletGrantTxn(existing)
 			replayed.Replayed = true
@@ -509,20 +516,20 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 	}
 
 	funding := params.funding()
-	if !funding.Valid() || funding == balance.Recurring {
-		return nil, fmt.Errorf("a deposit is a grant, a promotion, an import or change from a charge")
+	if !funding.Valid() || funding == balance.Recurring || funding == balance.Overpayment {
+		return nil, fmt.Errorf("a deposit is a grant, a promotion, an import or a purchase at face")
 	}
 	invoker := params.Invoker
 	if invoker == "" {
 		invoker = customerID.String() // the customer funded its own balance
 	}
 	issue := balance.Issue{
-		Customer: customerID, Unit: cur, Units: params.Amount, Funding: funding,
+		Customer: customerID, Unit: cur, Amount: params.Amount, Funding: funding, Priority: params.Priority,
 		Source: params.Source, SourceID: derefStr(params.SourceID), Invoker: invoker,
-		Description: params.Description, StartsAt: now, ExpiresAt: expiresAt,
+		Description: params.Description, EffectiveAt: now, ExpiresAt: expiresAt,
 	}
 	if funding.Paid() {
-		issue.PaidAmount, issue.PaidCurrency = &params.Amount, &cur
+		issue.PaidAmount, issue.PaidCurrency = params.Amount, &cur
 	}
 	grant, err := s.walletGrants(q, tenantID).Issue(ctx, issue)
 	if err != nil {
@@ -533,7 +540,7 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 		return nil, err
 	}
 	if params.RepayOwed {
-		if _, err := owed.Repay(ctx, d, tenantID, grant, params.Amount, now); err != nil {
+		if _, err := receivable.Repay(ctx, d, tenantID, grant, params.Amount, now); err != nil {
 			return nil, err
 		}
 	}
@@ -571,7 +578,7 @@ func walletGrantTxn(grant gen.BillingWalletGrant) *models.MoneyTransaction {
 		CustomerID:      grant.CustomerID,
 		Currency:        grant.Unit,
 		Invoker:         grant.Invoker,
-		Amount:          grant.Units,
+		Amount:          grant.Amount,
 		TransactionType: "deposit",
 		Status:          "posted",
 		Source:          grant.Source,

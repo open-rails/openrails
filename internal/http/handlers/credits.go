@@ -137,7 +137,7 @@ func GetWalletGrant(r *httprequest.Request) {
 	r.SuccessJSON(grant)
 }
 
-// ListWalletTransactions lists a customer's ledger in one currency.
+// ListWalletTransactions lists a customer's wallet transactions in one currency.
 func ListWalletTransactions(r *httprequest.Request) {
 	customer, ok := customerParam(r)
 	if !ok {
@@ -153,7 +153,7 @@ func ListWalletTransactions(r *httprequest.Request) {
 	listWalletTransactions(r, customer, params)
 }
 
-// MyWalletTransactionListQuery is a customer's own ledger's query.
+// MyWalletTransactionListQuery is a customer's own wallet transactions' query.
 type MyWalletTransactionListQuery struct {
 	billing.PageRequest
 	Currency string `form:"currency"`
@@ -172,17 +172,14 @@ func listWalletTransactions(r *httprequest.Request, customer billing.CustomerID,
 	r.SuccessJSON(page)
 }
 
-// GetBalance returns a customer's money in one currency.
-func GetBalance(r *httprequest.Request) {
+// GetWallet returns a customer's wallet in one currency, with what it owes
+// there.
+func GetWallet(r *httprequest.Request) {
 	customer, ok := customerParam(r)
 	if !ok {
 		return
 	}
-	getBalance(r, customer)
-}
-
-func getBalance(r *httprequest.Request, customer billing.CustomerID) {
-	var q billing.GetBalanceParams
+	var q billing.GetWalletParams
 	if !r.BindQuery(&q) {
 		return
 	}
@@ -190,10 +187,10 @@ func getBalance(r *httprequest.Request, customer billing.CustomerID) {
 	if !ok {
 		return
 	}
-	balance, err := svc.GetBalance(r.Request.Context(), customer, string(q.Currency))
+	wallet, err := svc.GetWallet(r.Request.Context(), customer, string(q.Currency))
 	if err != nil {
-		writeRefusal(r, err, "balance read failed")
+		writeRefusal(r, err, "wallet read failed")
 		return
 	}
-	r.SuccessJSON(balance)
+	r.SuccessJSON(wallet)
 }

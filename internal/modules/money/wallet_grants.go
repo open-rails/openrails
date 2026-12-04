@@ -27,11 +27,13 @@ func walletGrantFromRow(row gen.GetWalletGrantRow, now time.Time) billing.Wallet
 	switch {
 	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
 		state = billing.WalletGrantRefunded
+	case row.VoidedAt != nil && !row.VoidedAt.After(now):
+		state = billing.WalletGrantVoided
 	case row.ExpiresAt != nil && !row.ExpiresAt.After(now):
 		state = billing.WalletGrantExpired
 	case row.Remaining <= 0:
 		state = billing.WalletGrantSpent
-	case row.StartsAt.After(now):
+	case row.EffectiveAt.After(now):
 		state = billing.WalletGrantScheduled
 	}
 	var paidCurrency *catalog.Currency
@@ -40,11 +42,11 @@ func walletGrantFromRow(row gen.GetWalletGrantRow, now time.Time) billing.Wallet
 		paidCurrency = &c
 	}
 	return billing.WalletGrant{ID: billing.WalletGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Unit),
-		Amount: row.Units, SpentAmount: row.Spent, RemainingAmount: row.Remaining,
-		ExpiredAmount: row.Expired, RefundedAmount: row.Refunded, State: state,
+		Amount: row.Amount, SpentAmount: row.Spent, RemainingAmount: row.Remaining,
+		ExpiredAmount: row.Expired, RefundedAmount: row.Refunded, Priority: int(row.Priority), State: state,
 		FundingSource: billing.WalletFundingSource(row.FundingSource), PaidAmount: row.PaidAmount, PaidCurrency: paidCurrency,
 		SourceID: sourceRef(balance.FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
-		StartsAt: row.StartsAt, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt}
+		EffectiveAt: row.EffectiveAt, ExpiresAt: row.ExpiresAt, VoidedAt: row.VoidedAt, CreatedAt: row.CreatedAt}
 }
 
 // ListWalletGrants lists a customer's wallet grants, newest first.

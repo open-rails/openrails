@@ -31,7 +31,8 @@ var Tables = map[string]Table{
 	"destructive_actions": {Permanent, permanent},
 	// Money, wallet grants, owed usage and receipts.
 	"wallet_transactions":     {Permanent, permanent},
-	"money_accounts":          {Class: State},
+	"wallets":                 {Class: State},
+	"receivables":             {Class: State},
 	"wallet_grants":           {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},

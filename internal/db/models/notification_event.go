@@ -59,6 +59,9 @@ const (
 	// low_balance_amount).
 	NotificationBalanceLow      NotificationEventType = "balance_low"
 	NotificationBalanceDepleted NotificationEventType = "balance_depleted"
+	// What the customer owes reached its amount-due line: once per crossing
+	// (data.currency, amount_due, amount_due_line).
+	NotificationReceivableHigh NotificationEventType = "receivable_high"
 
 	// A usage invoice with an amount due, and one past its due date.
 	NotificationInvoiceDue     NotificationEventType = "invoice_due"

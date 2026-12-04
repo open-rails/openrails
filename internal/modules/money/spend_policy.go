@@ -23,12 +23,12 @@ const (
 // GetAccountSettings returns the stored settings for (customer, currency), or the
 // implicit prepaid policy when none exists (never nil, never an error for a
 // missing row).
-func (s *MoneyService) GetAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *MoneyService) GetAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
 	return s.getAccountSettings(ctx, customer, currency)
 }
 
 // getAccountSettings is the currency-aware form.
-func (s *MoneyService) getAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *MoneyService) getAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -41,17 +41,17 @@ func (s *MoneyService) getAccountSettings(ctx context.Context, customer billing.
 	// A merchant's unit is prepaid, with no credit line: its settings are
 	// the defaults.
 	if IsMerchantUnit(cur) {
-		return &models.MoneyAccount{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur, BillingMode: BillingModePrepaid}, nil
+		return &models.ReceivableTerms{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur, BillingMode: BillingModePrepaid}, nil
 	}
 	// Account settings require a registered billing currency.
 	if err := RequireBillingCurrency(cur); err != nil {
 		return nil, err
 	}
-	row, err := s.db.Gen(ctx).GetMoneyAccount(ctx, gen.GetMoneyAccountParams{
+	row, err := s.db.Gen(ctx).GetReceivable(ctx, gen.GetReceivableParams{
 		MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		row, err = gen.BillingMoneyAccount{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur}, nil
+		row, err = gen.BillingReceivable{MerchantID: tenantID, CustomerID: customer.UUID(), Currency: cur}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -67,7 +67,7 @@ type AccountSettingsInput struct {
 
 // UpsertAccountSettings creates or updates the spend policy for (customer,
 // currency). Validates the billing mode.
-func (s *MoneyService) UpsertAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in AccountSettingsInput) (*models.MoneyAccount, error) {
+func (s *MoneyService) UpsertAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in AccountSettingsInput) (*models.ReceivableTerms, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -75,7 +75,7 @@ func (s *MoneyService) UpsertAccountSettings(ctx context.Context, customer billi
 	if err != nil {
 		return nil, err
 	}
-	var out *models.MoneyAccount
+	var out *models.ReceivableTerms
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if err := ensureCustomer(ctx, q, tid.UUID(), customer.UUID()); err != nil {
@@ -91,7 +91,7 @@ func (s *MoneyService) UpsertAccountSettings(ctx context.Context, customer billi
 	return out, err
 }
 
-func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer billing.CustomerID, currency string, in AccountSettingsInput) (*models.MoneyAccount, error) {
+func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer billing.CustomerID, currency string, in AccountSettingsInput) (*models.ReceivableTerms, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
@@ -130,7 +130,7 @@ func (s *MoneyService) upsertAccountSettingsTx(ctx context.Context, customer bil
 	if err := RequireBillingCurrency(cur.Currency); err != nil {
 		return nil, err
 	}
-	if err := s.db.Gen(ctx).SetMoneyAccountBillingMode(ctx, gen.SetMoneyAccountBillingModeParams{
+	if err := s.db.Gen(ctx).SetReceivableBillingMode(ctx, gen.SetReceivableBillingModeParams{
 		MerchantID:  cur.MerchantID,
 		CustomerID:  cur.CustomerID,
 		Currency:    cur.Currency,

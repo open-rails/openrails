@@ -112,7 +112,7 @@ func TestUsageContracts(t *testing.T) {
 		a := newAuthorityWorld(t)
 		usageMeter(t, a.alphaRemote, 100)
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
-		_, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", alice, billing.GetBalanceParams{})
+		_, err := invoke[*billing.Wallet](t.Context(), a.alphaRemote, "GetWallet", alice, billing.GetWalletParams{})
 		require.Equal(t, "currency", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		status, raw := a.request(t, http.MethodGet, "/v1/me/usage", a.aliceToken, nil)
 		require.Equal(t, http.StatusBadRequest, status, string(raw))

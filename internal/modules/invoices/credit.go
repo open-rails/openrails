@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
-	"github.com/open-rails/openrails/internal/modules/money/owed"
+	"github.com/open-rails/openrails/internal/modules/money/receivable"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -119,7 +119,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		}
 		existing, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})
 		if err == nil {
-			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Units != p.Amount || existing.Unit != p.Currency || !existing.StartsAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || derefInt64(existing.PaidAmount) != p.PaidAmount {
+			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Amount != p.Amount || existing.Unit != p.Currency || !existing.EffectiveAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || existing.PaidAmount != p.PaidAmount {
 				return fmt.Errorf("payment credit terms changed: %w", billing.ErrIdempotencyKeyReused)
 			}
 			result = existing.ID
@@ -141,11 +141,11 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 			description = &p.Description
 		}
 		grant, err := book.Issue(ctx, balance.Issue{
-			Customer: p.CustomerID.UUID(), Unit: p.Currency, Units: p.Amount, Funding: funding,
-			PaidAmount: &p.PaidAmount, PaidCurrency: &payment.Currency,
+			Customer: p.CustomerID.UUID(), Unit: p.Currency, Amount: p.Amount, Funding: funding,
+			PaidAmount: p.PaidAmount, PaidCurrency: &payment.Currency,
 			Source: "payment", SourceID: p.PaymentID.String(), Invoker: p.CustomerID.String(),
 			Product: &p.ProductID, InvoiceLine: &p.InvoiceLineID, Payment: &p.PaymentID, Description: description,
-			StartsAt: p.StartsAt, ExpiresAt: p.ExpiresAt,
+			EffectiveAt: p.StartsAt, ExpiresAt: p.ExpiresAt,
 		})
 		if err != nil {
 			return err
@@ -153,7 +153,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		// Only the paid part repays debt; promotional value never does. Nothing
 		// is owed in a merchant's unit.
 		if !inUnit {
-			if _, err := owed.Repay(ctx, d.NewWithPgxTx(tx), mid.UUID(), grant, min(p.Amount, p.PaidAmount), now()); err != nil {
+			if _, err := receivable.Repay(ctx, d.NewWithPgxTx(tx), mid.UUID(), grant, min(p.Amount, p.PaidAmount), now()); err != nil {
 				return err
 			}
 		}
@@ -161,13 +161,6 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		return nil
 	})
 	return result, err
-}
-
-func derefInt64(p *int64) int64 {
-	if p == nil {
-		return 0
-	}
-	return *p
 }
 
 func sameCreditExpiry(a, b *time.Time) bool {

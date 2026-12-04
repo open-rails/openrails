@@ -13,7 +13,7 @@ import (
 )
 
 const getCustomerPeriodAnchor = `-- name: GetCustomerPeriodAnchor :one
-SELECT COALESCE((SELECT b.balance_opened_at FROM billing.money_accounts b
+SELECT COALESCE((SELECT b.opened_at FROM billing.wallets b
     WHERE b.merchant_id = $1::uuid AND b.customer_id = $2::uuid
       AND b.currency = $3::text),
     (SELECT c.created_at FROM billing.customers c
@@ -36,9 +36,9 @@ func (q *Queries) GetCustomerPeriodAnchor(ctx context.Context, arg GetCustomerPe
 }
 
 const listCustomerPeriodAnchors = `-- name: ListCustomerPeriodAnchors :many
-SELECT c.customer_id::uuid AS customer_id, COALESCE(b.balance_opened_at, k.created_at)::timestamptz AS period_anchor
+SELECT c.customer_id::uuid AS customer_id, COALESCE(b.opened_at, k.created_at)::timestamptz AS period_anchor
 FROM unnest($1::uuid[]) AS c(customer_id)
-LEFT JOIN billing.money_accounts b
+LEFT JOIN billing.wallets b
   ON b.merchant_id = $2::uuid AND b.customer_id = c.customer_id AND b.currency = $3::text
 LEFT JOIN billing.customers k ON k.merchant_id = $2::uuid AND k.id = c.customer_id
 `

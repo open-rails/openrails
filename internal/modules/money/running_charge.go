@@ -508,10 +508,10 @@ func runningLines(charges []gen.BillingRunningCharge) runningChargeLines {
 // capacityFloor is the available balance at which a customer's capacity is
 // zero, and what it owes (capacityFloors).
 func (s *MoneyService) capacityFloor(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, overdraft int64) (floor, owed int64, err error) {
-	if owed, err = s.balances(q, merchantID).Owed(ctx, customer, currency); err != nil {
+	if owed, err = amountDue(ctx, q, merchantID, customer, currency); err != nil {
 		return 0, 0, err
 	}
-	settings, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
+	settings, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, err
 	}
@@ -527,17 +527,18 @@ func (s *MoneyService) capacityFloor(ctx context.Context, q *gen.Queries, mercha
 	return floor, owed, nil
 }
 
-// PublicBalance is bal as a customer's money in one currency: its pending
+// PublicWallet is bal as a customer's wallet in one currency: its pending
 // usage and what its running charges accrued, the rate they draw it at and
-// when its capacity reaches zero. It reads through s's own connection.
-func (s *MoneyService) PublicBalance(ctx context.Context, bal *models.MoneyBalance, mode billing.BillingMode, owed int64) (*billing.Balance, error) {
+// when its capacity reaches zero, with what it owes there (nil in a merchant's
+// unit). It reads through s's own connection.
+func (s *MoneyService) PublicWallet(ctx context.Context, bal *models.MoneyBalance, receivable *billing.Receivable) (*billing.Wallet, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
 	}
-	out := &billing.Balance{
-		CustomerID: billing.CustomerID(bal.CustomerID), Currency: catalog.Currency(bal.Currency), BillingMode: mode,
-		BalanceAmount: bal.Balance, PendingAmount: bal.Pending, AccruedAmount: bal.Accrued,
-		AvailableAmount: bal.Available(), OwedAmount: owed, AsOf: bal.AsOf,
+	out := &billing.Wallet{
+		CustomerID: billing.CustomerID(bal.CustomerID), Currency: catalog.Currency(bal.Currency),
+		Balance: bal.Balance, PendingAmount: bal.Pending, AccruedAmount: bal.Accrued,
+		AvailableAmount: bal.Available(), AsOf: bal.AsOf, Receivable: receivable,
 	}
 	q := s.db.Gen(ctx)
 	charges, err := runningCharges(ctx, q, bal)

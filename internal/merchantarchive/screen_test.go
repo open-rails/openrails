@@ -146,11 +146,9 @@ func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 	bindings := testPlan("price_psp_bindings", "rail text", "plan_id text")
 	history := testPlan("merchant_config_changes", "changes jsonb")
 	operations := testPlan("provider_intents", "intent_type text", "rail text", "customer_id uuid", "invoice_id uuid", "idempotency_key text", "payload jsonb", "result_evidence jsonb", "rail_state jsonb")
-	balance := testPlan("wallet_transactions", "customer_id uuid", "invoice_id uuid", "source text", "operation text", "type text", "source_id text")
 	methods := testPlan("payment_methods", "customer_id uuid", "billing_details jsonb", "capture jsonb")
 	accounts := testPlan("customers", "low_balance_amounts jsonb")
 	page := "https://sandbox-api.ccbill.com/wap-frontflex/flexforms/critical-flex?clientAccnum=999999&signature=" + testDigest + "&username=alice"
-	owed := map[string]string{"customer_id": customer, "invoice_id": invoice, "source": "invoice_charge", "operation": "invoice_payment", "type": "owed_payment", "source_id": key}
 	for _, c := range []struct {
 		t   *tablePlan
 		row map[string]string
@@ -169,7 +167,6 @@ func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 		{operations, map[string]string{"intent_type": "ccbill_flexform", "rail": "ccbill", "rail_state": `{"username": "` + testDigest + `"}`}, false},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "customer_id": customer, "invoice_id": invoice, "idempotency_key": key}, true},
 		{operations, map[string]string{"intent_type": "invoice_collection", "rail": "nmi", "idempotency_key": "caller:" + testDigest}, false},
-		{balance, owed, true},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"amount": "` + testCard + `", "request_fingerprint": "` + testDigest + `", "billing": {"phone": "+4915112345678"}}`}, true},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"description": "` + testCard + `"}`}, false},
 		{operations, map[string]string{"intent_type": "nmi_sale", "rail": "nmi", "payload": `{"billing": {"phone": "+4111111111111111"}}`}, false},
@@ -255,16 +252,7 @@ func TestEngineKeysAreTheRowsOwn(t *testing.T) {
 			t.Errorf("%v: %v", c.row, err)
 		}
 	}
-	balance := testPlan("wallet_transactions", "customer_id uuid", "invoice_id uuid", "source text", "operation text", "type text", "source_id text")
-	owed := map[string]string{"customer_id": customer.String(), "invoice_id": invoice.String(), "source": "invoice_charge", "operation": "invoice_payment", "type": "owed_payment",
-		"source_id": withDigest(charge.CustomerPaymentKey("invoice_collection", customer, "k"))}
-	if err := inspectRow(balance, owed); err != nil {
-		t.Errorf("an owed payment's own key: %v", err)
-	}
-	owed["source"] = "critical"
-	if err := inspectRow(balance, owed); err == nil {
-		t.Error("another source's key passed")
-	}
+
 }
 
 // Every value is its column's type as PostgreSQL writes it before PostgreSQL

@@ -22,7 +22,7 @@ ORDER BY cm.key;
 -- name: GetCustomerPeriodAnchor :one
 -- The anchor of a customer's anniversary usage periods: when its balance in
 -- the currency opened, else when it was created.
-SELECT COALESCE((SELECT b.balance_opened_at FROM billing.money_accounts b
+SELECT COALESCE((SELECT b.opened_at FROM billing.wallets b
     WHERE b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = sqlc.arg(customer_id)::uuid
       AND b.currency = sqlc.arg(currency)::text),
     (SELECT c.created_at FROM billing.customers c
@@ -30,8 +30,8 @@ SELECT COALESCE((SELECT b.balance_opened_at FROM billing.money_accounts b
 
 -- name: ListCustomerPeriodAnchors :many
 -- GetCustomerPeriodAnchor for many customers in one currency.
-SELECT c.customer_id::uuid AS customer_id, COALESCE(b.balance_opened_at, k.created_at)::timestamptz AS period_anchor
+SELECT c.customer_id::uuid AS customer_id, COALESCE(b.opened_at, k.created_at)::timestamptz AS period_anchor
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(customer_id)
-LEFT JOIN billing.money_accounts b
+LEFT JOIN billing.wallets b
   ON b.merchant_id = sqlc.arg(merchant_id)::uuid AND b.customer_id = c.customer_id AND b.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.customers k ON k.merchant_id = sqlc.arg(merchant_id)::uuid AND k.id = c.customer_id;

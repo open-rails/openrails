@@ -39,12 +39,12 @@ func grantMatchesTransactions(t *testing.T, w *world, id billing.WalletGrantID) 
 	require.NoError(t, err)
 	var units, remaining, logged int64
 	var emptied bool
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT g.units, g.units_remaining, g.emptied_at IS NOT NULL, COALESCE(sum(x.amount), 0)::bigint"+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT g.amount, g.remaining, g.emptied_at IS NOT NULL, COALESCE(sum(x.amount), 0)::bigint"+
 		" FROM "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" g LEFT JOIN "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
 		" x ON x.merchant_id = g.merchant_id AND x.grant_id = g.id WHERE g.merchant_id = $1 AND g.id = $2"+
-		" GROUP BY g.units, g.units_remaining, g.emptied_at", w.alpha.MerchantID().UUID(), id.UUID()).
+		" GROUP BY g.amount, g.remaining, g.emptied_at", w.alpha.MerchantID().UUID(), id.UUID()).
 		Scan(&units, &remaining, &emptied, &logged))
-	require.Equal(t, logged, remaining, "units_remaining is the grant's transactions")
+	require.Equal(t, logged, remaining, "remaining is the grant's transactions")
 	require.Equal(t, remaining == 0, emptied, "a grant is emptied exactly when nothing is left")
 	require.Equal(t, units, grant.Amount)
 	require.Equal(t, remaining, grant.RemainingAmount)
@@ -63,8 +63,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.Len(t, purchased.Items, 1)
 	pack := purchased.Items[0]
 	require.Equal(t, billing.WalletFundingPurchase, pack.FundingSource)
-	require.NotNil(t, pack.PaidAmount)
-	require.EqualValues(t, 10_000_000, *pack.PaidAmount, "the pack's line paid $10")
+	require.EqualValues(t, 10_000_000, pack.PaidAmount, "the pack's line paid $10")
 	require.Equal(t, catalog.Currency("USD"), *pack.PaidCurrency)
 	require.Equal(t, payment.String(), *pack.SourceID, "a bought grant names its payment")
 
@@ -75,7 +74,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 		Source: "critical", SourceID: "otherGrant", FundingSource: billing.WalletGrantFundingPromotion}})
 	require.NoError(t, err)
 	require.Equal(t, billing.WalletFundingPromotion, otherGrant[0].FundingSource)
-	require.Nil(t, otherGrant[0].PaidAmount, "a gift records no payment")
+	require.Zero(t, otherGrant[0].PaidAmount, "a gift records no payment")
 	balance(t, a.alpha, m.customer, 32_000_000, 0, 32_000_000)
 	for _, id := range []billing.WalletGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID} {
 		grant := grantMatchesTransactions(t, w, id)
@@ -139,9 +138,9 @@ func grantViewEqualsTransactions(t *testing.T) {
 	}
 	booksAudited(t, w)
 
-	// The audit names a grant whose remaining units fell past its
-	// transactions (its guard lets them fall).
-	_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" SET units_remaining = units_remaining - 1 WHERE merchant_id = $1 AND id = $2",
+	// The audit names a grant whose remaining amount fell past its
+	// transactions (its guard lets it fall).
+	_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+" SET remaining = remaining - 1 WHERE merchant_id = $1 AND id = $2",
 		a.alpha.MerchantID().UUID(), otherGrant[0].ID.UUID())
 	require.NoError(t, err)
 	output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+a.alpha.MerchantID().String())
@@ -244,18 +243,18 @@ func usageInvoiceChangeIsBought(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)
 	change := grants.Items[0]
-	require.Equal(t, billing.WalletFundingPurchase, change.FundingSource)
+	require.Equal(t, billing.WalletFundingOverpayment, change.FundingSource, "paid beyond what was due")
 	require.EqualValues(t, 6_299, change.Amount, "$3.71 less the invoice's $3.703701")
-	require.NotNil(t, change.PaidAmount)
-	require.EqualValues(t, 6_299, *change.PaidAmount, "bought at face")
+	require.EqualValues(t, 6_299, change.PaidAmount, "bought at face")
 	grantMatchesTransactions(t, a.world, change.ID)
 	balance(t, a.alpha, customer, 6_299, 0, 6_299)
-	// The invoice's share of the $3.71 pays its owed, naming the payment.
-	var paid int64
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT x.owed FROM "+booksTable(a.world, "wallet_transactions")+" x JOIN "+booksTable(a.world, "payments")+" p"+
-		" ON p.merchant_id = x.merchant_id AND p.id = x.payment_id WHERE x.merchant_id = $1 AND p.invoice_id = $2 AND x.type = 'owed_payment'",
-		a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&paid))
-	require.EqualValues(t, -3_703_701, paid)
+	// The invoice's share of the $3.71 pays what it had due; the change is the
+	// payment's overpayment grant.
+	var paid, over int64
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT p.amount, g.amount FROM "+booksTable(a.world, "payments")+" p JOIN "+booksTable(a.world, "wallet_grants")+" g"+
+		" ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment' WHERE p.merchant_id = $1 AND p.invoice_id = $2",
+		a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&paid, &over))
+	require.EqualValues(t, 3_703_701, paid-over)
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))
 	require.Equal(t, map[string]int64{"usage_revenue": 3_703_701}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	// The change is credit bought at face: sold, and held whole.

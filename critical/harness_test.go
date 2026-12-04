@@ -428,11 +428,11 @@ func redeclare(t *testing.T, w *world, slug string, change func(*billing.Merchan
 // not yet posted (at provisional prices) and the ledger's balance.
 func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()
-	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
 	require.Equal(t, catalog.Currency("USD"), b.Currency)
 	require.Equal(t, available, b.AvailableAmount)
 	require.Equal(t, pending, b.PendingAmount)
-	require.Equal(t, posted, b.BalanceAmount)
+	require.Equal(t, posted, b.Balance)
 }

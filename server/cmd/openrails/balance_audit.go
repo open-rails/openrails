@@ -89,7 +89,7 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 		}
 	} else {
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "MERCHANT\tLOTS\tBALANCES\tDETAIL")
+		fmt.Fprintln(w, "MERCHANT\tGRANTS\tWALLETS\tRECEIVABLES\tDETAIL")
 		for _, res := range results {
 			detail := res.Err
 			if detail == "" {
@@ -97,12 +97,16 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 				for _, d := range res.Report.Grants {
 					parts = append(parts, d.String())
 				}
-				for _, d := range res.Report.Balances {
+				for _, d := range res.Report.Wallets {
+					parts = append(parts, d.String())
+				}
+				for _, d := range res.Report.Receivables {
 					parts = append(parts, d.String())
 				}
 				detail = strings.Join(parts, "; ")
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", balanceAuditLabel(res), balanceAuditVerdict(len(res.Report.Grants)), balanceAuditVerdict(len(res.Report.Balances)), detail)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", balanceAuditLabel(res), balanceAuditVerdict(len(res.Report.Grants)), balanceAuditVerdict(len(res.Report.Wallets)),
+				balanceAuditVerdict(len(res.Report.Receivables)), detail)
 		}
 		if err := w.Flush(); err != nil {
 			return err

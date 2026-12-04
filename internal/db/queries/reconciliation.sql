@@ -120,8 +120,8 @@ WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND subscriptions.
 -- name: ReconcileListPaymentsByTransactionIDs :many
 SELECT id, customer_id, rail, transaction_id, amount, currency, status,
        subscription_id, refunded_payment_id, occurred_at, invoice_id, reversal_kind,
-       EXISTS (SELECT 1 FROM billing.wallet_transactions x
-           WHERE x.merchant_id = payments.merchant_id AND x.payment_id = payments.id AND x.type = 'owed_payment')::boolean AS settled_owed
+       EXISTS (SELECT 1 FROM billing.invoices i
+           WHERE i.merchant_id = payments.merchant_id AND i.id = payments.invoice_id AND i.origin = 'usage')::boolean AS pays_usage
 FROM billing.payments
 WHERE payments.merchant_id = sqlc.arg(merchant_id)::uuid AND rail::text = ANY (sqlc.arg(rails)::text[])
   AND deleted_at IS NULL

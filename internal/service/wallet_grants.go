@@ -63,6 +63,9 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
 		}
+		if item.Priority != nil && (*item.Priority < 0 || *item.Priority > balance.MaxPriority) {
+			return nil, apperr.Invalidf("priority must be 0 to %d", balance.MaxPriority).WithParam(param("priority"))
+		}
 		currency, err := s.balanceCurrency(ctx, param("currency"), string(item.Currency))
 		if err != nil {
 			return nil, err
@@ -92,7 +95,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		deposits[i] = money.DepositParams{
 			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: item.Amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
-			Funding: funding, RepayOwed: true,
+			Funding: funding, Priority: item.Priority, RepayOwed: true,
 		}
 	}
 	trxs, err := s.moneyService().DepositBatch(ctx, deposits)

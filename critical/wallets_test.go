@@ -1,0 +1,224 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db/gen"
+	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+)
+
+// A customer's wallet holds what it was given or bought, spent in priority
+// order and stamped with its balance after every movement; its receivable is
+// what its usage invoices leave due, never below zero, what a payment brings
+// beyond it landing in the wallet. Amounts are micros of USD unless named.
+func TestWallets(t *testing.T) {
+	t.Run("OR-J22-S303/free-grants-are-spent-before-paid-ones-whatever-their-expiry", freeBeforePaid)
+	t.Run("OR-J22-S304/each-transaction-ends-at-the-wallets-balance-through-concurrent-writes", endingBalanceUnderConcurrency)
+	t.Run("OR-J40-S69/a-settlement-past-what-is-due-leaves-nothing-owed-and-never-less", settlementPastDue)
+	t.Run("OR-J40-S70/an-overpayment-lands-in-the-wallet-as-a-grant-naming-its-payment", overpaymentIsAGrant)
+	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
+	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
+}
+
+// A paid pack expiring in five days, a staff grant expiring in three hundred
+// and one with priority 0 and no expiry: the 0 is drawn first, then the free
+// grant, then the pack, whatever their expiry.
+func freeBeforePaid(t *testing.T) {
+	s := newCreditShop(t)
+	a, w := s.a, s.a.world
+	_, pack := s.buy(t, s.pack(t, "s303-pack", 10_000_000, 10_000_000, 5), 10_000_000, "s303-pack")
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
+		Source: "critical", SourceID: "s303-gift", ExpiresAt: ptr(a.clock.Now().Add(300 * 24 * time.Hour))}})
+	require.NoError(t, err)
+	first, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 1_000_000,
+		Source: "critical", SourceID: "s303-first", Priority: ptr(0)}})
+	require.NoError(t, err)
+	read := func(id billing.WalletGrantID) *billing.WalletGrant {
+		g, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", id)
+		require.NoError(t, err)
+		return g
+	}
+	require.Equal(t, [3]int{2, 1, 0}, [3]int{read(pack).Priority, read(gift[0].ID).Priority, read(first[0].ID).Priority}, "paid 2, free 1, as set 0")
+
+	s.spend(t, 3_000_000, "s303-spend")
+	require.Equal(t, []int64{-1_000_000}, grantTransactions(t, w, first[0].ID, "spend"), "priority 0 first")
+	require.Equal(t, []int64{-2_000_000}, grantTransactions(t, w, gift[0].ID, "spend"), "then the free grant, though it lapses last")
+	require.Empty(t, grantTransactions(t, w, pack, "spend"), "the paid pack waits, though it lapses first")
+	s.spend(t, 4_000_000, "s303-more")
+	require.Equal(t, []int64{-2_000_000, -3_000_000}, grantTransactions(t, w, gift[0].ID, "spend"))
+	require.Equal(t, []int64{-1_000_000}, grantTransactions(t, w, pack, "spend"), "the paid pack only once nothing free is left")
+	require.EqualValues(t, 9_000_000, balanceAgrees(t, w, s.customer, "USD"))
+	booksAudited(t, w)
+}
+
+// Twelve grants and twelve spends race on one wallet: every transaction ends
+// at the running balance in the order they were stored, the last at the
+// wallet's.
+func endingBalanceUnderConcurrency(t *testing.T) {
+	w := newWorld(t)
+	customer := billing.CustomerID(uuid.New())
+	mid := w.alpha.MerchantID().UUID()
+	_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "s304-seed"}})
+	require.NoError(t, err)
+	var group sync.WaitGroup
+	errs := make(chan error, 24)
+	for i := range 12 {
+		group.Add(2)
+		go func() {
+			defer group.Done()
+			_, err := w.alpha.Customers().Credit(context.Background(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100_000,
+				Source: "critical", SourceID: "s304-grant-" + string(rune('a'+i))}})
+			errs <- err
+		}()
+		go func() {
+			defer group.Done()
+			errs <- booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
+				_, err := moneybalance.New(q, mid, w.clock.Now).Spend(ctx, customer.UUID(), "USD", 50_000, customer.String(), "critical",
+					moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: "s304-spend-" + string(rune('a'+i))})
+				return err
+			})
+		}()
+	}
+	group.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 1_000_000+12*100_000-12*50_000, balanceAgrees(t, w, customer, "USD"))
+	var below int
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "wallet_transactions")+" WHERE merchant_id = $1 AND ending_balance < 0", mid).Scan(&below))
+	require.Zero(t, below)
+}
+
+// $45 remitted for an open usage invoice of $30 pays the $30: nothing is
+// owed, the invoice is paid, and the receivable refuses to go below zero.
+func settlementPastDue(t *testing.T) {
+	a, customer, invoice := openUsageInvoice(t)
+	w := a.world
+	owedIsReceivable(t, a, customer, 30_000_000)
+	remit(t, a, invoice, 45_000_000, "s69-past-due")
+	owedIsReceivable(t, a, customer, 0)
+	require.Equal(t, billing.InvoicePaid, oneUsageInvoice(t, a, customer).Status)
+	require.Equal(t, []int64{30_000_000}, usageSettlements(t, w), "the remittance settled what was due")
+	_, err := w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "receivables")+" SET amount_due = amount_due - 1 WHERE merchant_id = $1 AND customer_id = $2",
+		w.alpha.MerchantID().UUID(), customer.UUID())
+	require.ErrorContains(t, err, "receivables_amount_due_check", "what is owed is never below zero")
+	booksAudited(t, w)
+}
+
+// The $15 a $45 remittance brings beyond a $30 invoice is the customer's
+// credit: an overpayment grant, paid at face, naming the payment, once.
+func overpaymentIsAGrant(t *testing.T) {
+	a, customer, invoice := openUsageInvoice(t)
+	w := a.world
+	remit(t, a, invoice, 45_000_000, "s70-past-due")
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: "USD"})
+	require.NoError(t, err)
+	require.Len(t, grants.Items, 1)
+	grant := grants.Items[0]
+	require.Equal(t, billing.WalletFundingOverpayment, grant.FundingSource)
+	require.EqualValues(t, 15_000_000, grant.Amount)
+	require.EqualValues(t, 15_000_000, grant.PaidAmount, "paid at face")
+	require.Equal(t, 2, grant.Priority, "paid credit")
+	var payment uuid.UUID
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id FROM "+booksTable(w, "payments")+" WHERE merchant_id = $1 AND transaction_id = 's70-past-due'",
+		w.alpha.MerchantID().UUID()).Scan(&payment))
+	require.NotNil(t, grant.SourceID)
+	require.Equal(t, billing.PaymentID(payment).String(), *grant.SourceID, "it names its payment")
+	balance(t, a.alpha, customer, 15_000_000, 0, 15_000_000)
+	// Recorded again, the remittance answers its payment and grants nothing more.
+	remit(t, a, invoice, 45_000_000, "s70-past-due")
+	balance(t, a.alpha, customer, 15_000_000, 0, 15_000_000)
+	owedIsReceivable(t, a, customer, 0)
+	require.EqualValues(t, 15_000_000, balanceAgrees(t, w, customer, "USD"))
+	booksAudited(t, w)
+}
+
+// A product sold for $80 grants $100 of credit. $50 of it spent on usage
+// earns $40; the unspent rest refunded returns $40, its paid value, and
+// takes the $50 left whole: $40 of revenue stands.
+func creditsBelowFace(t *testing.T) {
+	s := newCreditShop(t)
+	a, w := s.a, s.a.world
+	payment, grant := s.buy(t, s.pack(t, "s71-api-credits", 100_000_000, 80_000_000, 365), 80_000_000, "s71-api-credits")
+	read, err := invoke[*billing.WalletGrant](t.Context(), a.alpha, "GetWalletGrant", grant)
+	require.NoError(t, err)
+	require.Equal(t, [2]int64{100_000_000, 80_000_000}, [2]int64{read.Amount, read.PaidAmount}, "face $100, paid $80")
+	s.usage(t, 50_000_000, "s71-usage")
+	balance(t, a.alpha, s.customer, 50_000_000, 0, 50_000_000)
+	require.Equal(t, map[string]int64{"usage_revenue": 40_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "$50 of credit spent earns $40")
+
+	refund, err := a.alpha.Payments().Refund(t.Context(), "s71-the-rest", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "The unspent rest"})
+	require.NoError(t, err)
+	require.Equal(t, billing.PaymentSucceeded, refund.Status)
+	require.Equal(t, []int64{-50_000_000}, grantTransactions(t, w, grant, "refund"), "$40 back takes the $50 left")
+	balance(t, a.alpha, s.customer, 0, 0, 0)
+	require.Equal(t, map[string]int64{"usage_revenue": 40_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "the refund returns deferred money only")
+	require.EqualValues(t, 40_000_000, netRevenueIn(t, a.alpha, window(w), "USD"))
+	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
+	booksAudited(t, w)
+}
+
+// dueAt20 sets a merchant amount-due line of $20.
+func dueAt20(w *world) {
+	m := cfgMerchant(w.cfg, "alpha")
+	m.MerchantSettings.BalanceNotices = &billing.BalanceNoticeSettings{DueAmounts: []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 20_000_000}}}
+	setCfgMerchant(&w.cfg, "alpha", m)
+}
+
+// receivableHighs are the customer's receivable.high host events and
+// receivable_high notices.
+func receivableHighs(t *testing.T, w *world, customer billing.CustomerID) (events, notices int) {
+	t.Helper()
+	events = len(balanceFacts(t, w, customer, string(billing.HostEventReceivableHigh)))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "eventlog_events"}.Sanitize()+
+		" WHERE source = 'notification' AND subject_id = $1 AND event_type = 'receivable_high'", customer.UUID().String()).Scan(&notices))
+	return events, notices
+}
+
+// $30 owed against the merchant's $20 line is told once; paying $1 keeps it
+// over and tells nothing; paying down to $15 re-arms it; the customer's own
+// $10 line judges it again and tells it once more.
+func amountDueAlert(t *testing.T) {
+	a, _, customer := usageBillingWorld(t, true, dueAt20)
+	w := a.world
+	oneUsage(t, a.alpha, usageInput(customer, "s304-owed", 3))
+	fleet := quietFleet(t, w)
+	postUsageMonth(t, w, fleet)
+	runUsageDue(t, fleet)
+	invoice := oneUsageInvoice(t, a, customer)
+	owedIsReceivable(t, a, customer, 30_000_000)
+	events, notices := receivableHighs(t, w, customer)
+	require.Equal(t, [2]int{1, 1}, [2]int{events, notices}, "$30 at the $20 line is told once")
+	data := balanceFacts(t, w, customer, string(billing.HostEventReceivableHigh))[0]
+	require.Equal(t, "30000000", data["amount_due"])
+	require.Equal(t, "20000000", data["alert_amount"])
+
+	remit(t, a, invoice.ID, 1_000_000, "s304-a-dollar")
+	events, notices = receivableHighs(t, w, customer)
+	require.Equal(t, [2]int{1, 1}, [2]int{events, notices}, "still over the line: one crossing, one alert")
+	remit(t, a, invoice.ID, 14_000_000, "s304-down-to-15")
+	owedIsReceivable(t, a, customer, 15_000_000)
+	var alerted *time.Time
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT due_alerted_at FROM "+booksTable(w, "receivables")+" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'",
+		w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&alerted))
+	require.Nil(t, alerted, "back under the line, the alert re-arms")
+
+	_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{AmountDueLines: []billing.AmountDueLine{{Currency: "USD", Amount: ptr(int64(10_000_000))}}})
+	require.NoError(t, err)
+	events, notices = receivableHighs(t, w, customer)
+	require.Equal(t, [2]int{2, 2}, [2]int{events, notices}, "the customer's own $10 line is crossed: told again")
+	settings, err := a.alpha.Customers().Get(t.Context(), customer)
+	require.NoError(t, err)
+	require.Equal(t, []billing.AmountDueLine{{Currency: "USD", Amount: ptr(int64(10_000_000))}}, settings.Settings.AmountDueLines)
+}

@@ -32,7 +32,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -556,22 +555,11 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		if err := paymentlog.Inserted(ctx, q, intent.MerchantID, p.PaymentID); err != nil {
 			return err
 		}
-		invoiceID, paymentID := p.InvoiceID, p.PaymentID
-		coord := balance.Coord{Operation: balance.OpInvoicePayment, Source: "invoice_charge", SourceID: intent.IdempotencyKey}
-		if _, err := balance.New(q, intent.MerchantID, func() time.Time { return now }).Pay(ctx, p.CustomerID, currency, p.Amount, coord, &invoiceID, &paymentID); err != nil {
-			return err
-		}
-		if excess := chargedAmount - p.Amount; excess > 0 {
-			customer := billing.CustomerID(p.CustomerID)
-			key := "invoice-rounding:" + intent.ID.String()
-			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
-			// Change the card paid beyond the invoice is credit bought at face.
-			if _, err := NewMoneyService(h.DB, h.Clock).depositTx(ctx, h.DB.NewWithPgxTx(tx), DepositParams{
-				CustomerID: &customer, Invoker: customer.String(), Currency: currency, Amount: excess,
-				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: balance.Purchase,
-			}); err != nil {
-				return fmt.Errorf("credit collection rounding surplus: %w", err)
-			}
+		// The card paid what the invoice had due when the collection began
+		// (p.Amount, frozen by the collection's claim); what it charged beyond
+		// is the customer's credit.
+		if err := overpay(ctx, q, intent.MerchantID, p.CustomerID, currency, chargedAmount-p.Amount, p.PaymentID, now); err != nil {
+			return fmt.Errorf("credit collection rounding surplus: %w", err)
 		}
 		if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
 			return err

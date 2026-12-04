@@ -163,6 +163,9 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 		for i, line := range in.BalanceNotices.LowAmounts {
 			add(fmt.Sprintf("balance_notices.low_amounts[%d].currency", i), line.Currency)
 		}
+		for i, line := range in.BalanceNotices.DueAmounts {
+			add(fmt.Sprintf("balance_notices.due_amounts[%d].currency", i), line.Currency)
+		}
 	}
 	for i, tier := range in.TrustTiers {
 		for j, req := range tier.Requirements {

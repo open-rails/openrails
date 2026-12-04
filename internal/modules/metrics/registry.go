@@ -832,12 +832,12 @@ var families = map[Family]familySpec{
 		DimValues: map[string][]string{"account": incomeAccounts},
 	},
 	// What a paid wallet grant cost (or an import declared it paid), as it was
-	// made.
+	// made: what a payment paid beyond what was due is credit bought at face.
 	FamCreditsSold: {
 		Kind:      "flow",
 		From:      `billing.wallet_grants cl`,
 		TimeExpr:  `cl.created_at`,
-		BaseWhere: `cl.paid_amount IS NOT NULL`,
+		BaseWhere: `cl.paid_amount > 0`,
 		DimExprs: map[string]string{
 			"currency":   `cl.paid_currency`,
 			"product_id": `COALESCE('prod_' || cl.product_id::text, '')`,

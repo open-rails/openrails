@@ -187,9 +187,9 @@ func tiers(mode catalog.TierMode, first, rest, upTo int64) catalog.RatePrice {
 // owed is the customer's owed USD.
 func owed(t *testing.T, client *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
-	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
-	return b.OwedAmount
+	return owedOf(b)
 }
 
 // downConn is the world's ClickHouse, out of reach while down is set.
@@ -418,7 +418,7 @@ func TestUsageStore(t *testing.T) {
 		requireUnavailable(t, err)
 		// Pending usage is the store's: a balance with usage to post waits
 		// for it, while funding still moves it.
-		_, err = invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", user, billing.GetBalanceParams{Currency: "USD"})
+		_, err = invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: "USD"})
 		requireUnavailable(t, err)
 		fund(t, w.alpha, user, "top-up", 500)
 		// A balance without usage to post is PostgreSQL's alone.
@@ -430,7 +430,7 @@ func TestUsageStore(t *testing.T) {
 		conn.down.Store(false)
 		// The store answers again once the health probe hears it.
 		eventually(t, func() bool {
-			_, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", user, billing.GetBalanceParams{Currency: "USD"})
+			_, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: "USD"})
 			return err == nil
 		}, 45*time.Second, 200*time.Millisecond, "usage resumes after the event store's next successful probe")
 		require.Empty(t, usageDeductions(t, w.alpha, user), "nothing posted without the store")
@@ -569,7 +569,7 @@ func TestUsageStore(t *testing.T) {
 		require.Equal(t, [2]int64{1, 12}, [2]int64{rows, quantity}, "the posting recorded the total it took")
 		queued := func() (n int) {
 			t.Helper()
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND usage_post_due_at IS NOT NULL",
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE merchant_id = $1 AND usage_post_due_at IS NOT NULL",
 				w.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
@@ -819,7 +819,7 @@ products:
 		require.Equal(t, 1, applied.ProductsChanged)
 		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(other, "metered", 1))})
 		requireNoStore(t, err)
-		_, err = invoke[*billing.Balance](ctx, client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		_, err = invoke[*billing.Wallet](ctx, client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 		requireNoStore(t, err)
 		balance(t, client, other, 500, 0, 500)
 		w.engine = degraded
@@ -828,7 +828,7 @@ products:
 		require.True(t, runPass(t, fleet), "the period's posting needs the store")
 		require.Empty(t, usageDeductions(t, client, customer))
 		var queued bool
-		require.NoError(t, w.pool.QueryRow(ctx, "SELECT usage_post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT usage_post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&queued))
 		require.True(t, queued, "the account stays queued")
 		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})

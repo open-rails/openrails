@@ -410,7 +410,7 @@ func (l *PGLocalStateLoader) PaymentsByTransactionIDs(ctx context.Context, provi
 		if row.Rail != nil {
 			p.Rail = *row.Rail
 		}
-		if row.SettledOwed {
+		if row.PaysUsage {
 			p.UsageInvoiceID = row.InvoiceID
 		}
 		out = append(out, p)

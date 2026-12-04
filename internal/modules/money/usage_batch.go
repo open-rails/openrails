@@ -182,7 +182,7 @@ func (s *MoneyService) standings(ctx context.Context, q *gen.Queries, merchantID
 	var queued []uuid.UUID
 	for _, r := range rows {
 		out[r.CustomerID] = AdmissionCapacity{Balance: r.Balance, Accrued: accrued[r.CustomerID], BillingMode: r.BillingMode,
-			CreditLimit: r.CreditLimitAmount, OutstandingOwed: r.OutstandingOwed}
+			CreditLimit: r.CreditLimit, OutstandingOwed: r.AmountDue}
 		if r.Queued {
 			queued = append(queued, r.CustomerID)
 		}

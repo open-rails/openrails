@@ -183,7 +183,7 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	b, err := invoke[*billing.Balance](ctx, a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](ctx, a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.EqualValues(t, 25_000_000, b.AvailableAmount)
 

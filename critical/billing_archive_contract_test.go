@@ -376,7 +376,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, lines, restored.Settings.LowBalanceLines)
 		require.Nil(t, restored.Contact, "the destination directory provisions its own copy")
-		require.Len(t, restored.Balances, 1, "the EUR alert preference opens no EUR account")
+		require.Len(t, restored.Wallets, 1, "the EUR alert preference opens no EUR account")
 		after, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), target, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1)

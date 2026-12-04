@@ -37,7 +37,7 @@ func (q *Queries) GetDashboardConfig(ctx context.Context, merchantID uuid.UUID) 
 const getDashboardProfile = `-- name: GetDashboardProfile :one
 SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_id = $1::uuid)::boolean AS has_subscriptions,
     EXISTS (SELECT 1 FROM billing.payments WHERE payments.merchant_id = $1::uuid AND payments.rail IN ('nmi', 'ccbill', 'stripe'))::boolean AS has_card_payments,
-    (EXISTS (SELECT 1 FROM billing.money_accounts WHERE money_accounts.merchant_id = $1::uuid AND money_accounts.usage_post_due_at IS NOT NULL)
+    (EXISTS (SELECT 1 FROM billing.wallets WHERE wallets.merchant_id = $1::uuid AND wallets.usage_post_due_at IS NOT NULL)
      OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND invoices.origin = 'usage'))::boolean AS has_usage,
     EXISTS (SELECT 1 FROM billing.wallet_grants WHERE wallet_grants.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE checkout_sessions.merchant_id = $1::uuid AND status <> 'draft')::boolean AS has_checkouts,

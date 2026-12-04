@@ -170,6 +170,38 @@ func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmo
 	return i, err
 }
 
+const addUsageFailedLine = `-- name: AddUsageFailedLine :exec
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
+    $5::text, $6::bigint, $6::bigint, $5::text, $7::timestamptz)
+`
+
+type AddUsageFailedLineParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	InvoiceID  uuid.UUID
+	CustomerID uuid.UUID
+	Source     string
+	Amount     int64
+	Now        time.Time
+}
+
+// What a failed usage charge left owed beyond the wallet, added to the
+// draft's line of its event type's failed usage.
+func (q *Queries) AddUsageFailedLine(ctx context.Context, arg AddUsageFailedLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageFailedLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Source,
+		arg.Amount,
+		arg.Now,
+	)
+	return err
+}
+
 const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
 INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
     price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
@@ -412,7 +444,7 @@ func (q *Queries) FollowUsageCollectionMethod(ctx context.Context, arg FollowUsa
 }
 
 const getInvoicePayment = `-- name: GetInvoicePayment :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change FROM billing.payments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND invoice_id = $3::uuid AND id = $4::uuid
 `
@@ -457,46 +489,31 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 		&i.CheckoutSessionID,
 		&i.RefundReason,
 		&i.PaymentMethodID,
+		&i.ReceivableChange,
 	)
 	return i, err
 }
 
-const getPaymentOwedPayment = `-- name: GetPaymentOwedPayment :one
-SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions
-WHERE merchant_id = $1::uuid AND payment_id = $2::uuid AND type = 'owed_payment'
-ORDER BY created_at, id
-LIMIT 1
+const getPaymentSettledDue = `-- name: GetPaymentSettledDue :one
+SELECT (p.amount - COALESCE(g.amount, 0))::bigint AS settled
+FROM billing.payments p
+JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage'
+LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
+WHERE p.merchant_id = $1::uuid AND p.id = $2::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 `
 
-type GetPaymentOwedPaymentParams struct {
+type GetPaymentSettledDueParams struct {
 	MerchantID uuid.UUID
 	PaymentID  uuid.UUID
 }
 
-// The owed_payment transaction a usage invoice payment settled.
-func (q *Queries) GetPaymentOwedPayment(ctx context.Context, arg GetPaymentOwedPaymentParams) (BillingWalletTransaction, error) {
-	row := q.db.QueryRow(ctx, getPaymentOwedPayment, arg.MerchantID, arg.PaymentID)
-	var i BillingWalletTransaction
-	err := row.Scan(
-		&i.MerchantID,
-		&i.ID,
-		&i.CustomerID,
-		&i.Currency,
-		&i.Type,
-		&i.GrantID,
-		&i.Amount,
-		&i.Owed,
-		&i.InvoiceID,
-		&i.PaymentID,
-		&i.Operation,
-		&i.Source,
-		&i.SourceID,
-		&i.Invoker,
-		&i.Resource,
-		&i.OccurredAt,
-		&i.CreatedAt,
-	)
-	return i, err
+// What a usage invoice payment settled of what was due: its amount less what
+// it paid beyond (its overpayment grant). No row for another payment.
+func (q *Queries) GetPaymentSettledDue(ctx context.Context, arg GetPaymentSettledDueParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getPaymentSettledDue, arg.MerchantID, arg.PaymentID)
+	var settled int64
+	err := row.Scan(&settled)
+	return settled, err
 }
 
 const getUsageInvoiceOfWindow = `-- name: GetUsageInvoiceOfWindow :one
@@ -589,7 +606,7 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 }
 
 const getUsageRecoveryPayment = `-- name: GetUsageRecoveryPayment :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id, p.receivable_change FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id AND o.origin = 'usage'
 WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
   AND p.transaction_id = $3::text AND p.deleted_at IS NULL
@@ -636,6 +653,7 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 			&i.CheckoutSessionID,
 			&i.RefundReason,
 			&i.PaymentMethodID,
+			&i.ReceivableChange,
 		); err != nil {
 			return nil, err
 		}
@@ -675,7 +693,8 @@ type InsertInvoicePaymentParams struct {
 }
 
 // A payment that paid a usage invoice: a settled collection charge or a
-// recorded remittance. Its owed_payment transaction names it.
+// recorded remittance. What it paid beyond what was due is its overpayment
+// grant.
 func (q *Queries) InsertInvoicePayment(ctx context.Context, arg InsertInvoicePaymentParams) error {
 	_, err := q.db.Exec(ctx, insertInvoicePayment,
 		arg.ID,
@@ -952,14 +971,9 @@ func (q *Queries) ListForgivenUsageLines(ctx context.Context, arg ListForgivenUs
 const listInvoiceCollectionsForArchive = `-- name: ListInvoiceCollectionsForArchive :many
 SELECT i.id, i.merchant_id, i.rail, i.intent_type, i.subscription_id, i.payment_id, i.price_id, i.payload, i.idempotency_key, i.status, i.attempts, i.next_attempt_at, i.lease_expires_at, i.origin, i.origin_reason, i.actor, i.last_failure_reason, i.expires_at, i.result_evidence, i.created_at, i.executed_at, i.updated_at, i.psp_id, i.custodian_id, i.subject, i.credential, i.destructive_action_id, i.sent_attempt, i.approved_at, i.approved_by, i.approval_reason, i.canceled_at, i.canceled_by, i.cancel_reason, i.admitted_at, i.blocked_by, i.customer_id, i.invoice_id, i.checkout_session_id, i.amount, i.currency, i.reference, i.transaction_id, i.rail_state, i.bound_at, i.claim_token, i.irreversible, a.id AS payment_id, a.customer_id AS payment_customer_id, a.invoice_id AS payment_invoice_id,
     a.psp_id AS payment_psp_id, a.rail AS payment_rail, a.transaction_id AS payment_transaction_id, a.amount AS payment_amount,
-    a.currency AS payment_currency, a.status AS payment_status, l.owed AS owed_paid,
-    COALESCE(l.merchant_id = a.merchant_id AND l.customer_id = a.customer_id
-        AND l.invoice_id = a.invoice_id AND l.currency = a.currency
-        AND l.source = 'invoice_charge' AND l.source_id = i.idempotency_key
-        AND l.operation = 'invoice_payment' AND l.type = 'owed_payment', false)::boolean AS owed_matches
+    a.currency AS payment_currency, a.status AS payment_status
 FROM billing.provider_intents i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
-LEFT JOIN billing.wallet_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
 WHERE i.merchant_id = $1::uuid AND i.intent_type = 'invoice_collection'
   AND ($2::uuid IS NULL OR i.id > $2::uuid)
 ORDER BY i.id
@@ -983,13 +997,10 @@ type ListInvoiceCollectionsForArchiveRow struct {
 	PaymentAmount         *int64
 	PaymentCurrency       *string
 	PaymentStatus         *string
-	OwedPaid              *int64
-	OwedMatches           bool
 }
 
 // Every terminal invoice collection with the payment its payload names, if
-// any, and that payment's owed_payment transaction (its owed, negative): the
-// archive checks each pair before exporting or restoring it.
+// any: the archive checks each pair before exporting or restoring it.
 func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg ListInvoiceCollectionsForArchiveParams) ([]ListInvoiceCollectionsForArchiveRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceCollectionsForArchive, arg.MerchantID, arg.AfterID, arg.PageSize)
 	if err != nil {
@@ -1056,8 +1067,6 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.PaymentAmount,
 			&i.PaymentCurrency,
 			&i.PaymentStatus,
-			&i.OwedPaid,
-			&i.OwedMatches,
 		); err != nil {
 			return nil, err
 		}
@@ -1201,7 +1210,7 @@ func (q *Queries) ListOwedInvoiceClaims(ctx context.Context, arg ListOwedInvoice
 }
 
 const listUsagePaymentReversals = `-- name: ListUsagePaymentReversals :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change FROM billing.payments
 WHERE merchant_id = $1::uuid AND refunded_payment_id = $2::uuid
   AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
 ORDER BY created_at, reversal_kind = 'dispute_reversal', id
@@ -1249,6 +1258,7 @@ func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePa
 			&i.CheckoutSessionID,
 			&i.RefundReason,
 			&i.PaymentMethodID,
+			&i.ReceivableChange,
 		); err != nil {
 			return nil, err
 		}
@@ -1471,6 +1481,44 @@ func (q *Queries) LockUsageInvoice(ctx context.Context, arg LockUsageInvoicePara
 		&i.SourceKey,
 	)
 	return i, err
+}
+
+const lockUsagePaymentReversals = `-- name: LockUsagePaymentReversals :exec
+SELECT id FROM billing.payments
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+FOR NO KEY UPDATE
+`
+
+type LockUsagePaymentReversalsParams struct {
+	MerchantID uuid.UUID
+	PaymentID  uuid.UUID
+}
+
+// Serializes the syncs of one usage invoice payment's reversals.
+func (q *Queries) LockUsagePaymentReversals(ctx context.Context, arg LockUsagePaymentReversalsParams) error {
+	_, err := q.db.Exec(ctx, lockUsagePaymentReversals, arg.MerchantID, arg.PaymentID)
+	return err
+}
+
+const markReversalReceivable = `-- name: MarkReversalReceivable :execrows
+UPDATE billing.payments SET receivable_change = $1::bigint
+WHERE merchant_id = $2::uuid AND id = $3::uuid AND receivable_change IS NULL
+`
+
+type MarkReversalReceivableParams struct {
+	Change     int64
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Records once what a usage payment's reversal moved of what is owed: the
+// once-only guard of that move.
+func (q *Queries) MarkReversalReceivable(ctx context.Context, arg MarkReversalReceivableParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markReversalReceivable, arg.Change, arg.MerchantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const markUsageInvoiceUncollectible = `-- name: MarkUsageInvoiceUncollectible :execrows
@@ -1849,13 +1897,10 @@ func (q *Queries) UsageRecoveryAccounts(ctx context.Context, arg UsageRecoveryAc
 }
 
 const usageRecoveryAllocationTotal = `-- name: UsageRecoveryAllocationTotal :one
-SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
-  COALESCE(bool_and(l.id IS NOT NULL AND l.invoice_id IS NOT DISTINCT FROM p.invoice_id AND l.customer_id IS NOT DISTINCT FROM p.customer_id
-    AND l.currency = p.currency AND l.currency = $1::text
-    AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
-    AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
-FROM billing.payments p LEFT JOIN LATERAL (SELECT merchant_id, id, customer_id, currency, type, grant_id, amount, owed, invoice_id, payment_id, operation, source, source_id, invoker, resource, occurred_at, created_at FROM billing.wallet_transactions x
-    WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
+SELECT COALESCE(sum(p.amount - COALESCE(g.amount, 0)), 0)::bigint AS amount,
+  COALESCE(bool_and(p.currency = $1::text AND p.amount >= COALESCE(g.amount, 0)), true)::boolean AS consistent
+FROM billing.payments p
+LEFT JOIN billing.wallet_grants g ON g.merchant_id = p.merchant_id AND g.payment_id = p.id AND g.funding_source = 'overpayment'
 WHERE p.merchant_id = $2::uuid AND p.invoice_id = $3::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL
 `
 
@@ -1870,8 +1915,9 @@ type UsageRecoveryAllocationTotalRow struct {
 	Consistent bool
 }
 
-// The invoice's retained paid amount must be explained by its allocations,
-// including native rounding (provider amount can exceed the allocated debt).
+// The invoice's retained paid amount must be explained by its payments: what
+// each paid less what it paid beyond what was due (its overpayment grant,
+// native rounding included).
 func (q *Queries) UsageRecoveryAllocationTotal(ctx context.Context, arg UsageRecoveryAllocationTotalParams) (UsageRecoveryAllocationTotalRow, error) {
 	row := q.db.QueryRow(ctx, usageRecoveryAllocationTotal, arg.Currency, arg.MerchantID, arg.InvoiceID)
 	var i UsageRecoveryAllocationTotalRow

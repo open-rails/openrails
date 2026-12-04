@@ -26,7 +26,7 @@ func (s *MoneyService) PricingPeriod(ctx context.Context, q *gen.Queries, mercha
 			return time.Time{}, time.Time{}, err
 		}
 		if cur != nil {
-			row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
+			row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: merchantID, CustomerID: customerID, Currency: currency})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return time.Time{}, time.Time{}, err
 			}
@@ -62,7 +62,7 @@ func (s *MoneyService) PricingPeriod(ctx context.Context, q *gen.Queries, mercha
 }
 
 // periodAnchor is what an anniversary period is anchored on: when the
-// customer's balance in the currency opened, else its creation.
+// customer's wallet in the currency opened, else its creation.
 func (s *MoneyService) periodAnchor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string) (time.Time, error) {
 	if currency != "" {
 		row, found, err := s.balances(q, merchantID).Get(ctx, customerID, currency)
@@ -70,7 +70,7 @@ func (s *MoneyService) periodAnchor(ctx context.Context, q *gen.Queries, merchan
 			return time.Time{}, err
 		}
 		if found {
-			return *row.BalanceOpenedAt, nil
+			return *row.OpenedAt, nil
 		}
 	}
 	customer, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})

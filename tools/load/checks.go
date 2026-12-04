@@ -299,7 +299,7 @@ func (e *env) checkLedger(ctx context.Context, w *WorldResult, schema string, se
 			rep, err = balance.Audit(ctx, database.Qx(ctx), id.UUID())
 			return err
 		})
-		detail := fmt.Sprintf("grants %d, balances %d", len(rep.Grants), len(rep.Balances))
+		detail := fmt.Sprintf("grants %d, wallets %d, receivables %d", len(rep.Grants), len(rep.Wallets), len(rep.Receivables))
 		if err != nil {
 			detail = err.Error()
 		}
@@ -334,7 +334,7 @@ func (e *env) rowStats(ctx context.Context, w *WorldResult, schema string) *RowS
 	q("SELECT coalesce(max(n), 0) FROM (SELECT count(*) n FROM "+t+".wallet_transactions GROUP BY customer_id) x", &r.PerCustomerMax)
 	q("SELECT count(*) FROM "+t+".invoices WHERE origin = 'usage'", &r.UsageInvoices)
 	q("SELECT count(*) FROM "+t+".usage_totals", &r.UsageTotals)
-	q("SELECT count(*) FROM "+t+".money_accounts WHERE usage_post_due_at IS NOT NULL", &r.Pending)
+	q("SELECT count(*) FROM "+t+".wallets WHERE usage_post_due_at IS NOT NULL", &r.Pending)
 	if rows, err := e.pool.Query(ctx, "SELECT type, count(*) FROM "+t+".wallet_transactions GROUP BY 1"); err == nil {
 		for rows.Next() {
 			var k string

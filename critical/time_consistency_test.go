@@ -42,7 +42,7 @@ func TestTimeConsistency(t *testing.T) {
 		require.NoError(t, err)
 		read, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", granted[0].ID)
 		require.NoError(t, err)
-		require.Equal(t, now, read.StartsAt, "a grant starts at the clock's instant and reads back as it")                           //openrails:testequal the zone is what it reads
+		require.Equal(t, now, read.EffectiveAt, "a grant starts at the clock's instant and reads back as it")                        //openrails:testequal the zone is what it reads
 		require.Equal(t, now.Add(time.Hour), *read.ExpiresAt, "an instant it was given reads back in UTC at the microsecond stored") //openrails:testequal the zone is what it reads
 	})
 

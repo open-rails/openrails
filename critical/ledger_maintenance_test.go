@@ -39,12 +39,12 @@ func TestLedgerMaintenance(t *testing.T) {
 					require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id) VALUES ($1) RETURNING id", merchant).Scan(&customer))
 					if what == "grant" {
 						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+
-							" (merchant_id,customer_id,unit,unit_scale,units,units_remaining,funding_source,source,invoker,starts_at) VALUES ($1,$2,'USD',6,5,5,'grant','critical','critical',now())", merchant, customer)
+							" (merchant_id,customer_id,unit,unit_scale,amount,remaining,priority,funding_source,paid_amount,source,invoker,effective_at) VALUES ($1,$2,'USD',6,5,5,1,'grant',0,'critical','critical',now())", merchant, customer)
 						require.NoError(t, err)
 						return
 					}
-					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
-						" (merchant_id,customer_id,currency,balance,owed,balance_opened_at) VALUES ($1,$2,'USD',1,0,now())", merchant, customer)
+					_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
+						" (merchant_id,customer_id,currency,balance,opened_at) VALUES ($1,$2,'USD',1,now())", merchant, customer)
 					require.NoError(t, err)
 				}
 				if mode == "balance" || mode == "grant" {
@@ -125,12 +125,12 @@ func TestLedgerMaintenance(t *testing.T) {
 
 		// Privileged corruption is fixture injection, not a supported money API.
 		// The operator diagnostic must still detect it without a periodic worker.
-		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" SET balance=balance+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency='USD'",
+		_, err = w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" SET balance=balance+1 WHERE merchant_id=$1 AND customer_id=$2 AND currency='USD'",
 			w.alpha.MerchantID().UUID(), customer.UUID())
 		require.NoError(t, err)
 		output, err := hostCLIResult(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String())
 		require.Error(t, err)
 		require.Contains(t, output, "FAIL(1)")
-		require.Contains(t, output, "customer "+customer.UUID().String()+" USD: balance 1/owed 0, transactions 0/0")
+		require.Contains(t, output, "customer "+customer.UUID().String()+" USD: wallet 1, transactions 0, ending balance 0")
 	})
 }

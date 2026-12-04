@@ -213,7 +213,6 @@ var opaque = map[string]bool{"payments.metadata": true}
 var identifiers = map[string]func(r row, v string) string{
 	"price_psp_bindings.plan_id":        func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
 	"provider_intents.idempotency_key":  operationKey,
-	"wallet_transactions.source_id":     collectionKey,
 	"payment_methods.rail_customer_ref": withoutVaultID,
 	"payment_methods.rail_method_ref":   withoutVaultID,
 }
@@ -275,24 +274,6 @@ func operationKey(r row, v string) string {
 	return v
 }
 
-// collectionKey is a wallet transaction's source without the digest or the
-// retry tail of its own invoice's collection key: the owed payment that
-// collection settled.
-func collectionKey(r row, v string) string {
-	customer, _ := uuid.Parse(r.text("customer_id"))
-	invoice, _ := uuid.Parse(r.text("invoice_id"))
-	if r.text("source") != "invoice_charge" || r.text("operation") != "invoice_payment" || r.text("type") != "owed_payment" {
-		return v
-	}
-	switch {
-	case customer != uuid.Nil && charge.CustomerPaymentKeyValid(intents.TypeInvoiceCollection, customer, v):
-		return v[:len(v)-64]
-	case intents.InvoiceCollectionRetryKeyValid(invoice, v):
-		return v[:len(v)-32]
-	}
-	return v
-}
-
 // screenedColumns are the text columns the screen names; readColumns every
 // column it or a row check reads. CheckSchemaSnapshot holds both to the schema.
 func screenedColumns() []string {
@@ -307,7 +288,6 @@ func screenedColumns() []string {
 var readColumns = []string{
 	"price_psp_bindings.rail", "provider_intents.intent_type", "provider_intents.rail", "provider_intents.customer_id", "provider_intents.invoice_id",
 	"provider_intents.subscription_id", "provider_intents.psp_id", "payment_methods.rail",
-	"wallet_transactions.customer_id", "wallet_transactions.invoice_id", "wallet_transactions.source", "wallet_transactions.operation", "wallet_transactions.type",
 	"payment_methods.customer_id", "subscriptions.status", "subscriptions.rail", "subscriptions.collection_policy", "subscriptions.rail_subscription_id",
 	"prices.public_id", "prices.key", "prices.revision",
 	"subscriptions.terms_due_at", "subscriptions.terms_anchor_at", "subscriptions.terms_cadence_hours", "subscriptions.terms_cadence_months",

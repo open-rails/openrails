@@ -16,12 +16,12 @@ import (
 // ensureSettingsRowTx gives the customer's account in currency the given
 // billing mode when no settings write chose one. No-op when one did.
 func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, tenantID, customerID uuid.UUID, currency, mode string, now time.Time) error {
-	// money_accounts references the customers row; this is the shared choke
+	// receivables references the customers row; this is the shared choke
 	// point for settings writes.
 	if err := ensureCustomer(ctx, q, tenantID, customerID); err != nil {
 		return err
 	}
-	inserted, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
+	inserted, err := q.ChooseReceivableBillingMode(ctx, gen.ChooseReceivableBillingModeParams{
 		MerchantID: tenantID, CustomerID: customerID, Currency: normalizeCurrency(currency),
 		BillingMode: mode, Now: now,
 	})
@@ -32,9 +32,8 @@ func (s *MoneyService) ensureSettingsRowTx(ctx context.Context, q *gen.Queries, 
 	return db.MarkBalanceChanged(ctx, q, tenantID, customerID, normalizeCurrency(currency))
 }
 
-// GetOutstandingOwed returns the customer's arrears exposure in currency, read
-// O(1) from their balance row. The balance, not invoices, is the exposure
-// source: every invoice line already has an owed_accrual leg.
+// GetOutstandingOwed returns what the customer owes in currency, read from
+// its receivable: the total its usage invoices leave due, stored.
 func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer billing.CustomerID, currency string) (int64, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("money service not initialized")
@@ -56,7 +55,7 @@ func (s *MoneyService) GetOutstandingOwed(ctx context.Context, customer billing.
 	var owed int64
 	err = s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		var e error
-		owed, e = s.balances(s.db.Gen(ctx), tid.UUID()).Owed(ctx, customer.UUID(), cur)
+		owed, e = amountDue(ctx, s.db.Gen(ctx), tid.UUID(), customer.UUID(), cur)
 		return e
 	})
 	return owed, err

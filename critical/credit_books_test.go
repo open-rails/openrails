@@ -148,7 +148,7 @@ func packReleasesAtItsRate(t *testing.T) {
 	balance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 	read, err := invoke[*billing.WalletGrant](t.Context(), s.a.alpha, "GetWalletGrant", grant)
 	require.NoError(t, err)
-	require.EqualValues(t, 50_000_000, *read.PaidAmount)
+	require.EqualValues(t, 50_000_000, read.PaidAmount)
 	require.Equal(t, []int64{55_000_000}, grantTransactions(t, w, grant, "deposit"))
 	require.EqualValues(t, 50_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "its price is deferred whole")
 	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
@@ -218,7 +218,7 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	s.usage(t, 3_000_000, "owed-before-the-gift")
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
-	require.Equal(t, []int64{-3_000_000}, grantTransactions(t, w, gift[0].ID, "owed_repayment"), "the gift repaid it at face")
+	require.Equal(t, []int64{-3_000_000}, grantTransactions(t, w, gift[0].ID, "spend"), "the gift repaid it at face")
 	require.Equal(t, map[string]int64{"usage_revenue": 3_000_000, "revenue_adjustments": -3_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
@@ -228,7 +228,7 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	// of discount.
 	s.usage(t, 13_000_000, "beyond-the-gift")
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, pack, "owed_repayment"))
+	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, pack, "spend"))
 	balance(t, a.alpha, s.customer, 44_000_000, 0, 44_000_000)
 	require.Equal(t, map[string]int64{"usage_revenue": 14_000_000, "revenue_adjustments": -4_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
 		"$14 accrued, less the gift's $3 and the bonus credit's $1 that repaid it; the gift's spend is no revenue")

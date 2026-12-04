@@ -31,23 +31,13 @@ func toJSONBC[M ~map[string]V, V any](m M) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// walletTransactionFrom is a customer's view of one balance movement: its
-// type, and its amount signed as the change to the balance (to what is owed,
-// for owed_ types; both for owed_repayment).
+// walletTransactionFrom is a customer's view of one wallet movement: its
+// type, its amount signed as the change to the wallet, and the balance after.
 func walletTransactionFrom(r gen.BillingWalletTransaction) billing.WalletTransaction {
-	amount := r.Amount
-	switch r.Type {
-	case "owed_accrual", "owed_payment", "owed_writeoff", "owed_reopened":
-		amount = r.Owed
-	}
 	out := billing.WalletTransaction{
 		ID: billing.WalletTransactionID(r.ID), CustomerID: billing.CustomerID(r.CustomerID), Currency: catalog.Currency(r.Currency),
-		Type: billing.WalletTransactionType(r.Type), Amount: amount,
+		Type: billing.WalletTransactionType(r.Type), Amount: r.Amount, EndingBalance: r.EndingBalance, WalletGrantID: billing.WalletGrantID(r.GrantID),
 		Invoker: r.Invoker, Resource: r.Resource, Source: r.Source, SourceID: r.SourceID, CreatedAt: r.CreatedAt,
-	}
-	if r.GrantID != nil {
-		grant := billing.WalletGrantID(*r.GrantID)
-		out.WalletGrantID = &grant
 	}
 	if r.InvoiceID != nil {
 		invoice := billing.InvoiceID(*r.InvoiceID)
@@ -56,33 +46,33 @@ func walletTransactionFrom(r gen.BillingWalletTransaction) billing.WalletTransac
 	return out
 }
 
-func settingsFromGen(r gen.BillingMoneyAccount) *models.MoneyAccount {
-	return &models.MoneyAccount{
-		MerchantID:        r.MerchantID,
-		CustomerID:        r.CustomerID,
-		Currency:          r.Currency,
-		BillingMode:       billingMode(r),
-		CreditLimitAmount: ownCreditLimit(r),
-		TrustLevel:        r.AssignedTier,
-		CreatedAt:         r.CreatedAt,
-		UpdatedAt:         r.UpdatedAt,
+func settingsFromGen(r gen.BillingReceivable) *models.ReceivableTerms {
+	return &models.ReceivableTerms{
+		MerchantID:  r.MerchantID,
+		CustomerID:  r.CustomerID,
+		Currency:    r.Currency,
+		BillingMode: billingMode(r),
+		CreditLimit: ownCreditLimit(r),
+		TrustLevel:  r.AssignedTier,
+		CreatedAt:   r.CreatedAt,
+		UpdatedAt:   r.UpdatedAt,
 	}
 }
 
-// billingMode is an account's billing mode: prepaid until a settings write
+// billingMode is a receivable's billing mode: prepaid until a settings write
 // chooses one.
-func billingMode(r gen.BillingMoneyAccount) string {
+func billingMode(r gen.BillingReceivable) string {
 	if r.BillingMode == nil {
 		return BillingModePrepaid
 	}
 	return *r.BillingMode
 }
 
-// ownCreditLimit is the account's own credit line, 0 when it follows its
+// ownCreditLimit is the receivable's own credit line, 0 when it follows its
 // policy.
-func ownCreditLimit(r gen.BillingMoneyAccount) int64 {
-	if r.CreditLimitAmount == nil {
+func ownCreditLimit(r gen.BillingReceivable) int64 {
+	if r.CreditLimit == nil {
 		return 0
 	}
-	return *r.CreditLimitAmount
+	return *r.CreditLimit
 }

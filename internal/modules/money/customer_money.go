@@ -17,14 +17,14 @@ import (
 	"github.com/open-rails/openrails/internal/modules/money/balance"
 )
 
-// CustomerMoney is a customer's money: its balance in every currency it holds
-// money, settings or debt in.
+// CustomerMoney is a customer's money: its wallet in every currency it holds
+// money, settings or debt in, with what it owes there.
 type CustomerMoney struct {
-	Balances []billing.Balance
+	Wallets []billing.Wallet
 }
 
-// CustomersMoney reads the named customers' money: their balances and
-// accounts in one read each, then each balance's pending usage and
+// CustomersMoney reads the named customers' money: their wallets and
+// receivables in one read each, then each wallet's pending usage and
 // accrual, and the run-out of each that a running charge draws.
 func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID]*CustomerMoney, error) {
 	if s == nil || s.db == nil {
@@ -36,7 +36,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 	}
 	out := make(map[uuid.UUID]*CustomerMoney, len(customers))
 	for _, id := range customers {
-		out[id] = &CustomerMoney{Balances: []billing.Balance{}}
+		out[id] = &CustomerMoney{Wallets: []billing.Wallet{}}
 	}
 	if len(customers) == 0 {
 		return out, nil
@@ -54,51 +54,52 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 		if err != nil {
 			return err
 		}
-		accounts, err := q.ListCustomersBalances(ctx, gen.ListCustomersBalancesParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
+		wallets, err := q.ListCustomersWallets(ctx, gen.ListCustomersWalletsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
 		if err != nil {
 			return err
 		}
-		held, owed, hasBalance := map[key]int64{}, map[key]int64{}, map[key]bool{}
-		for _, a := range accounts {
-			k := key{a.CustomerID, a.Currency}
-			held[k], owed[k], hasBalance[k] = a.Balance, max(a.Owed, 0), true
+		held, hasWallet := map[key]int64{}, map[key]bool{}
+		for _, w := range wallets {
+			k := key{w.CustomerID, w.Currency}
+			held[k], hasWallet[k] = w.Balance, true
 		}
-		settings, err := q.ListCustomersMoneyAccounts(ctx, gen.ListCustomersMoneyAccountsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
+		receivables, err := q.ListCustomersReceivables(ctx, gen.ListCustomersReceivablesParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
 		if err != nil {
 			return err
 		}
-		settingsByKey := map[key]gen.BillingMoneyAccount{}
-		for _, row := range settings {
-			settingsByKey[key{row.CustomerID, row.Currency}] = row
+		receivableByKey := map[key]gen.BillingReceivable{}
+		for _, row := range receivables {
+			receivableByKey[key{row.CustomerID, row.Currency}] = row
 		}
 		now := s.now()
 		for _, c := range currencies {
 			k := key{c.CustomerID, c.Currency}
 			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}
-			if hasBalance[k] {
+			if hasWallet[k] {
 				row, err := balance.ReadUnposted(ctx, q, s, mid.UUID(), k.customer, k.currency, now, nil)
 				if err != nil {
 					return err
 				}
 				bal.Pending, bal.Accrued = row.Pending, row.Accrued
 			}
-			billingMode := BillingModePrepaid
+			var receivable *billing.Receivable
 			if !IsMerchantUnit(k.currency) {
-				row, ok := settingsByKey[k]
+				row, ok := receivableByKey[k]
 				if !ok {
-					row = gen.BillingMoneyAccount{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency}
+					row = gen.BillingReceivable{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency}
 				}
-				billingMode, err = s.usageAdmissionBillingMode(ctx, row)
+				mode, err := s.usageAdmissionBillingMode(ctx, row)
 				if err != nil {
 					return err
 				}
+				receivable = &billing.Receivable{BillingMode: billing.BillingMode(mode), AmountDue: row.AmountDue}
 			}
-			b, err := s.PublicBalance(ctx, bal, billing.BillingMode(billingMode), owed[k])
+			w, err := s.PublicWallet(ctx, bal, receivable)
 			if err != nil {
 				return err
 			}
 			m := out[k.customer]
-			m.Balances = append(m.Balances, *b)
+			m.Wallets = append(m.Wallets, *w)
 		}
 		return nil
 	})
@@ -106,7 +107,7 @@ func (s *MoneyService) CustomersMoney(ctx context.Context, customers []uuid.UUID
 }
 
 // BalanceLimits are the customer's built-in limit balance in each currency
-// it holds a balance in, as admission sees it: capacity is the balance plus
+// it holds a wallet in, as admission sees it: capacity is the balance plus
 // the credit line usage billing gives (none when prepaid), used what is spent
 // for sure (what it owes, its pending usage and running charges' accrual),
 // and held what live streams' holds claim in the admission store (none while
@@ -117,7 +118,7 @@ func (s *MoneyService) BalanceLimits(ctx context.Context, q *gen.Queries, custom
 	if err != nil {
 		return nil, err
 	}
-	accounts, err := q.ListCustomersBalances(ctx, gen.ListCustomersBalancesParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
+	accounts, err := q.ListCustomersWallets(ctx, gen.ListCustomersWalletsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
 	if err != nil {
 		return nil, err
 	}

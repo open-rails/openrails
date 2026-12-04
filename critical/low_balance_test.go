@@ -106,12 +106,12 @@ func TestLowBalanceAmounts(t *testing.T) {
 			require.NoError(t, err)
 			return res.Settings.LowBalanceLines
 		}
-		balances := func() map[catalog.Currency]billing.Balance {
+		balances := func() map[catalog.Currency]billing.Wallet {
 			t.Helper()
 			read, err := w.alpha.Customers().Get(t.Context(), customer)
 			require.NoError(t, err)
-			out := map[catalog.Currency]billing.Balance{}
-			for _, b := range read.Balances {
+			out := map[catalog.Currency]billing.Wallet{}
+			for _, b := range read.Wallets {
 				out[b.Currency] = b
 			}
 			return out
@@ -132,7 +132,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
 		require.NoError(t, err)
 		require.Contains(t, balances(), catalog.Currency("EUR"))
-		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].BillingMode)
+		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].Receivable.BillingMode)
 
 		beforeZero := balanceFacts(t, w, customer, "balance.low")
 		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}, {Currency: "USD", Amount: ptr(int64(0))}}, set("USD", ptr(int64(0))))

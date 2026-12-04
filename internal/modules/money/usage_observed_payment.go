@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -245,16 +244,15 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 			if invoice.Status != string(billing.InvoicePaid) || len(prior) != 1 || prior[0].InvoiceID == nil || *prior[0].InvoiceID != invoiceID || prior[0].CustomerID != invoice.CustomerID || prior[0].Amount != charged || prior[0].Currency != invoice.Currency || prior[0].ReversalKind != nil || prior[0].Channel != string(models.ChannelRail) || prior[0].Rail == nil || *prior[0].Rail != "nmi" {
 				return fmt.Errorf("%w: transaction allocation conflicts", ErrUsageRecoveryHeld)
 			}
-			paid, err := q.GetPaymentOwedPayment(ctx, gen.GetPaymentOwedPaymentParams{MerchantID: mid.UUID(), PaymentID: prior[0].ID})
+			settled, err := q.GetPaymentSettledDue(ctx, gen.GetPaymentSettledDueParams{MerchantID: mid.UUID(), PaymentID: prior[0].ID})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("%w: transaction allocation conflicts", ErrUsageRecoveryHeld)
 			}
 			if err != nil {
 				return err
 			}
-			minor, convertErr := moneyutil.NativeToRailMinor(invoice.Currency, -paid.Owed)
-			if paid.InvoiceID == nil || *paid.InvoiceID != invoiceID || paid.CustomerID != invoice.CustomerID || paid.Currency != invoice.Currency || paid.Operation != string(balance.OpInvoicePayment) || paid.Owed >= 0 || convertErr != nil || minor != facts.Sale.Amount {
-				return fmt.Errorf("%w: the invoice's receipt balance binding conflicts", ErrUsageRecoveryHeld)
+			if minor, convertErr := moneyutil.NativeToRailMinor(invoice.Currency, settled); convertErr != nil || settled <= 0 || minor != facts.Sale.Amount {
+				return fmt.Errorf("%w: the invoice's receipt settlement conflicts", ErrUsageRecoveryHeld)
 			}
 			result = &invoice
 			return nil
@@ -270,7 +268,6 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if err != nil || expected != facts.Sale.Amount {
 			return fmt.Errorf("%w: provider amount does not cover the exact remaining invoice balance", ErrUsageRecoveryHeld)
 		}
-		key := receipt.psp.String() + ":" + facts.Sale.TransactionID
 		paymentID := uuidutil.NewV7()
 		if err = q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: paymentID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoiceID, Currency: invoice.Currency, Amount: charged, Channel: string(models.ChannelRail), Rail: new("nmi"), TransactionID: facts.Sale.TransactionID, PspID: &receipt.psp, PaidAt: facts.PaidAt, Now: s.now(), TokenType: new(charge.TokenTypePSPToken)}); err != nil {
 			return err
@@ -278,21 +275,8 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if err := paymentlog.Inserted(ctx, q, mid.UUID(), paymentID); err != nil {
 			return err
 		}
-		paid, err := s.balances(q, mid.UUID()).Pay(ctx, invoice.CustomerID, invoice.Currency, due, balance.Coord{Operation: balance.OpInvoicePayment, Source: "observed_invoice_payment", SourceID: key}, &invoiceID, &paymentID)
-		if err != nil {
+		if err := overpay(ctx, q, mid.UUID(), invoice.CustomerID, invoice.Currency, charged-due, paymentID, s.now()); err != nil {
 			return err
-		}
-		if paid.InvoiceID == nil || *paid.InvoiceID != invoiceID || -paid.Owed != due {
-			return fmt.Errorf("%w: recovered balance identity conflicts", ErrUsageRecoveryHeld)
-		}
-		if surplus := charged - due; surplus > 0 {
-			customer := billing.CustomerID(invoice.CustomerID)
-			roundingKey := "invoice-observed-rounding:" + key
-			description := "Rounding credit from recovered invoice " + billing.InvoiceID(invoiceID).String()
-			if _, err = s.depositTx(ctx, s.db.NewWithPgxTx(tx), DepositParams{CustomerID: &customer, Invoker: customer.String(), Currency: invoice.Currency, Amount: surplus,
-				Source: "invoice_rounding_purchase", SourceID: &roundingKey, Description: &description, Funding: balance.Purchase}); err != nil {
-				return err
-			}
 		}
 		settled, err := usage.Pay(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), invoiceID, due, &paymentID, nil, facts.PaidAt)
 		if err != nil {

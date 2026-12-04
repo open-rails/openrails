@@ -76,8 +76,10 @@ func owedInItsPeriod(t *testing.T) {
 	}
 	accruals := func() []dated {
 		t.Helper()
-		rows, err := w.pool.Query(t.Context(), "SELECT occurred_at, owed FROM "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
-			" WHERE customer_id = $1 AND type = 'owed_accrual' ORDER BY occurred_at", customer.UUID())
+		schema := pgx.Identifier{w.schema}.Sanitize()
+		rows, err := w.pool.Query(t.Context(), "SELECT GREATEST(LEAST(COALESCE(l.period_ends_at - interval '1 microsecond', l.created_at), l.created_at), i.period_starts_at), l.amount"+
+			" FROM "+schema+".invoice_lines l JOIN "+schema+".invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id"+
+			" WHERE l.customer_id = $1 AND i.origin = 'usage' ORDER BY 1", customer.UUID())
 		require.NoError(t, err)
 		defer rows.Close()
 		var out []dated
@@ -96,7 +98,7 @@ func owedInItsPeriod(t *testing.T) {
 	require.Equal(t, billing.InvoiceOpen, invoices[0].Status)
 	require.EqualValues(t, 200, invoices[0].Usage.AmountDue)
 	require.Equal(t, billing.CollectSendInvoice, invoices[0].Usage.CollectionMethod, "without usage terms nothing is charged")
-	require.Equal(t, []int64{200}, invoiceLegs(t, w.alpha, customer, "USD", invoices[0].ID), "the owed accrual names the invoice")
+	require.Empty(t, invoiceLegs(t, w.alpha, customer, "USD", invoices[0].ID), "the wallet paid none of it: the invoice is what is owed")
 
 	// The next period's end posts the usage that waited, dated before that end.
 	next := boundary.AddDate(0, 1, 0)
@@ -104,7 +106,7 @@ func owedInItsPeriod(t *testing.T) {
 	postDays(t, fleet)
 	require.EqualValues(t, 500, owed(t, w.alpha, customer))
 	same(t, []dated{{boundary.Add(-time.Microsecond), 200}, {next.Add(-time.Microsecond), 300}}, accruals(),
-		"each period's owed accrual in its period, where its revenue is read")
+		"each period's usage line accrued in its period, where its revenue is read")
 	require.Len(t, periodUsageInvoices(t, w.alpha, customer), 2, "one invoice a period")
 	require.Equal(t, map[string]int64{month.Format("2006-01") + "|usage_revenue": 200, boundary.Format("2006-01") + "|usage_revenue": 300},
 		revenueByMonth(t, w.alpha, time.UTC, month.Format("2006-01-02"), next.AddDate(0, 0, -1).Format("2006-01-02"), "USD"), "usage revenue by the month it accrued in")
@@ -147,7 +149,7 @@ func fallPaysRise(t *testing.T, currency catalog.Currency) {
 	nextMonth(w)
 	postDays(t, fleet)
 	b := unitBalance(t, client, customer, currency, 5, 0, 5)
-	require.Zero(t, b.OwedAmount, "the rise draws the fall, nothing is owed")
+	require.Zero(t, owedOf(b), "the rise draws the fall, nothing is owed")
 	invoices := periodUsageInvoices(t, client, customer)
 	require.Len(t, invoices, 2)
 	require.EqualValues(t, -5, invoices[1].Total)
@@ -221,9 +223,9 @@ func chargeAtPeriodEnd(t *testing.T) {
 	running, err = w.alpha.Charges().Get(t.Context(), "evening")
 	require.NoError(t, err)
 	require.Equal(t, charged, running.PostedAmount)
-	b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 	require.NoError(t, err)
-	require.Equal(t, [3]int64{1000 - 200 - charged, 21, 1000 - 200 - charged - 21}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount},
+	require.Equal(t, [3]int64{1000 - 200 - charged, 21, 1000 - 200 - charged - 21}, [3]int64{b.Balance, b.AccruedAmount, b.AvailableAmount},
 		"the grace hour and three minutes since the period's end accrue: 63 minutes at 20 an hour")
 	// It runs on: due the grace after the next period's end.
 	next := end.AddDate(0, 1, 0).Add(UsageGrace)
@@ -245,9 +247,9 @@ func stopPostsNothing(t *testing.T) {
 	require.Equal(t, [2]int64{900, 0}, [2]int64{stopped.ChargedAmount, stopped.PostedAmount}, "the stop posts nothing")
 	accrued := func(balance, accrued, available int64) {
 		t.Helper()
-		b, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.Equal(t, [3]int64{balance, accrued, available}, [3]int64{b.BalanceAmount, b.AccruedAmount, b.AvailableAmount})
+		require.Equal(t, [3]int64{balance, accrued, available}, [3]int64{b.Balance, b.AccruedAmount, b.AvailableAmount})
 	}
 	accrued(1000, 900, 100)
 	require.Equal(t, []int64{1000}, ledgerAmounts(t, w.alpha, customer))
@@ -412,7 +414,7 @@ func ledgerAmounts(t *testing.T, client *openrails.Client, customer billing.Cust
 func queuedCount(t *testing.T, w *world, customer billing.CustomerID) int64 {
 	t.Helper()
 	var n int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
 		customer.UUID()).Scan(&n))
 	return n
 }
@@ -422,7 +424,7 @@ func queuedCount(t *testing.T, w *world, customer billing.CustomerID) int64 {
 func usagePendingDue(t *testing.T, w *world, customer billing.CustomerID) time.Time {
 	t.Helper()
 	var due time.Time
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT usage_post_due_at FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT usage_post_due_at FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
 		customer.UUID()).Scan(&due))
 	return due.UTC()
 }

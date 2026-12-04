@@ -27,7 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/money/balance"
-	"github.com/open-rails/openrails/internal/modules/money/owed"
+	"github.com/open-rails/openrails/internal/modules/money/receivable"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -273,7 +273,7 @@ func (s *MoneyService) draftPeriod(ctx context.Context, q *gen.Queries, a *usage
 	if _, cur, err := s.usageBillingConfig(ctx, a.currency); err != nil {
 		return start, end, false, err
 	} else if cur != nil {
-		row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+		row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
 		switch {
 		case err == nil && row.UsageNextBillAt != nil && row.UsageNextBillAt.After(start):
 			end = row.UsageNextBillAt.UTC()
@@ -828,44 +828,33 @@ func (s *MoneyService) bill(ctx context.Context, q *gen.Queries, a *usageAccount
 	var due int64
 	switch {
 	case net > 0:
-		billed, err := lastIssuedUsageEnd(ctx, q, a)
-		if err != nil {
-			return err
-		}
-		// Usage is dated before its period's end and its cut, running charges
-		// before the instant they were posted through; none after now.
-		dated := func(bound time.Time) time.Time {
-			return later(earlier(bound.Add(-time.Microsecond), now), billed)
-		}
-		book.posting.owed = r.owedShares(func(end time.Time) time.Time { return dated(earlier(end, r.cut)) }, dated(r.through))
 		key := MustIdempotencyKey(coord.Operation, coord.Source, coord.SourceID)
-		_, owed, applied, err := book.spendBalanceThenOwedTx(ctx, q, billing.CustomerID(a.customer), a.customer.String(), a.currency, key, net, true)
+		spent, owed, applied, err := book.spendBalanceThenOwedTx(ctx, q, billing.CustomerID(a.customer), a.customer.String(), a.currency, key, net)
 		if err != nil {
 			return err
 		}
-		if !applied {
-			return fmt.Errorf("usage invoice %s: the balance already held posting %s", invoice, coord.SourceID)
+		if spent > 0 && !applied {
+			return fmt.Errorf("usage invoice %s: the wallet already held posting %s", invoice, coord.SourceID)
 		}
 		due = owed
 	case net < 0:
-		back := min(-net, usage.Due(*a.draft))
-		if back > 0 {
-			if _, err := s.balances(q, a.merchant).TakeBack(ctx, a.customer, a.currency, back, coord, &invoice); err != nil {
-				return err
-			}
-			due = -back
-		}
-		if rest := -net - back; rest > 0 {
+		// A fall takes back first what the draft still has due, then gives
+		// the rest back as a grant.
+		due = -min(-net, usage.Due(*a.draft))
+		if rest := -net + due; rest > 0 {
 			if err := s.creditFall(ctx, q, a, coord, rest); err != nil {
 				return err
 			}
 		}
 	}
-	draft, err := q.AddUsageDraftAmounts(ctx, gen.AddUsageDraftAmountsParams{MerchantID: a.merchant, ID: invoice, Total: net, Due: due, Now: now})
+	draft, err := usage.AddDraftAmounts(ctx, s.db.InTx(q), a.merchant, invoice, net, due, now)
 	if err != nil {
 		return err
 	}
 	a.draft = &draft
+	if due > 0 {
+		return s.queueUsageBilling(ctx, q, a.customer, a.currency)
+	}
 	return nil
 }
 
@@ -935,41 +924,6 @@ func periodForgiveness(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		out[row.PeriodStartsAt.UTC()] = row.Forgiven
 	}
 	return out, nil
-}
-
-// owedShares split what a posting leaves owed: per period whose price rose
-// and meter, what its positive lines added, dated by the period's end; and
-// the running charges, dated chargesAt.
-func (r *posting) owedShares(dated func(end time.Time) time.Time, chargesAt time.Time) []owedShare {
-	var out []owedShare
-	for _, p := range r.periods {
-		if p.amount <= 0 {
-			continue
-		}
-		at := dated(r.lines[p.first].periodEndsAt)
-		byMeter := map[string]int{}
-		for _, l := range r.lines[p.first:p.last] {
-			if l.Amount <= 0 {
-				continue
-			}
-			i, ok := byMeter[l.key.meter]
-			if !ok {
-				i = len(out)
-				byMeter[l.key.meter] = i
-				out = append(out, owedShare{source: meteredSource(l.key.meter), from: p.start, at: at})
-			}
-			out[i].weight = addSat(out[i].weight, l.Amount)
-		}
-	}
-	if len(r.charges) > 0 {
-		charges := owedShare{source: runningChargeOwedSource, from: r.charges[0].startsAt, at: chargesAt}
-		for _, c := range r.charges {
-			charges.weight = addSat(charges.weight, c.amount)
-			charges.from = earlier(charges.from, c.startsAt)
-		}
-		out = append(out, charges)
-	}
-	return out
 }
 
 // creditFall credits what a posting's falls gave back beyond what the draft
@@ -1270,9 +1224,9 @@ func (s *MoneyService) minimumInvoice(ctx context.Context, q *gen.Queries, a *us
 	if err != nil {
 		return 0, err
 	}
-	row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
+	row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return usageMinimumInvoice(gen.BillingMoneyAccount{}, cur), nil
+		return usageMinimumInvoice(gen.BillingReceivable{}, cur), nil
 	}
 	if err != nil {
 		return 0, err
@@ -1280,12 +1234,12 @@ func (s *MoneyService) minimumInvoice(ctx context.Context, q *gen.Queries, a *us
 	return usageMinimumInvoice(row, cur), nil
 }
 
-func init() { owed.BillReopened = billReopened }
+func init() { receivable.BillReopened = billReopened }
 
 // billReopened bills owed a chargeback reopened: what the customer's usage
 // cost posts, the owed is a chargeback line on the usage invoice, and the
 // invoice is issued at once, whatever its minimum.
-func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, coord balance.Coord, now time.Time) error {
+func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, now time.Time) error {
 	svc := NewMoneyService(d).at(now)
 	q := d.Gen(ctx)
 	_, err := svc.billUsageTx(ctx, q, merchantID, customerID, currency, instant(now), billForced, func(a *usageAccount) error {
@@ -1293,14 +1247,11 @@ func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUI
 			return err
 		}
 		invoice := a.draft.ID
-		if _, err := svc.balances(q, merchantID).Reopen(ctx, customerID, currency, amount, coord, &invoice); err != nil {
-			return err
-		}
 		if err := q.AddUsageChargebackLine(ctx, gen.AddUsageChargebackLineParams{MerchantID: merchantID, ID: uuidutil.NewV7(), InvoiceID: invoice, CustomerID: customerID,
 			Amount: amount, Now: a.now}); err != nil {
 			return err
 		}
-		draft, err := q.AddUsageDraftAmounts(ctx, gen.AddUsageDraftAmountsParams{MerchantID: merchantID, ID: invoice, Total: amount, Due: amount, Now: a.now})
+		draft, err := usage.AddDraftAmounts(ctx, d, merchantID, invoice, amount, amount, a.now)
 		if err != nil {
 			return err
 		}
