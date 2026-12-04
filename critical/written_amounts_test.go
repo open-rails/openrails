@@ -106,13 +106,22 @@ func integerAmountRefused(t *testing.T) {
 // its price's are refused.
 func foreignAmountRefused(t *testing.T) {
 	a := newAuthorityWorld(t)
-	for document, refusal := range map[string]string{
-		`{"schema_version":1,"meters":{"calls":{"event_type":"call","aggregation":"count"}},"products":{"api":{"display_name":"API","prices":{"calls":{"kind":"metered","currency":"USD","metered":{"meter":"calls","pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.001 EUR"}}}}}}}}`: `unit_amount \"0.001 EUR\" is in EUR, but its price is in USD`,
-		`{"schema_version":1,"products":{"plan":{"display_name":"Plan","prices":{"monthly":{"kind":"fixed","currency":"EUR","fixed":{"amount":"9.99 USD","billing_interval":"1 month"}}}}}}`:                                                                                                     `amount \"9.99 USD\" is in USD, but its price is in EUR`,
+	for _, tc := range []struct {
+		document string
+		refusal  string
+	}{
+		{
+			document: `{"schema_version":1,"meters":{"calls":{"event_type":"call","aggregation":"count"}},"products":{"api":{"display_name":"API","prices":{"calls":{"kind":"metered","currency":"USD","metered":{"meter":"calls","pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.001 EUR"}}}}}}}}`,
+			refusal:  `unit_amount \"0.001 EUR\" is in EUR, but its price is in USD`,
+		},
+		{
+			document: `{"schema_version":1,"products":{"plan":{"display_name":"Plan","prices":{"monthly":{"kind":"fixed","currency":"EUR","fixed":{"amount":"9.99 USD","billing_interval":"1 month"}}}}}}`,
+			refusal:  `amount \"9.99 USD\" is in USD, but its price is in EUR`,
+		},
 	} {
-		status, raw := applyRaw(t, a, document)
+		status, raw := applyRaw(t, a, tc.document)
 		require.Equal(t, http.StatusBadRequest, status, raw)
-		require.Contains(t, raw, refusal)
+		require.Contains(t, raw, tc.refusal)
 	}
 }
 

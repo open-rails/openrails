@@ -13,8 +13,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
-	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
-	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/merchant"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
@@ -138,24 +136,10 @@ func (s *Service) findExistingSolanaPlan(ctx context.Context, plan *recurring.Pl
 	if s.rt == nil || s.rt.SolanaRPCResolver == nil {
 		return nil, false
 	}
-	owner, err := plan.Publisher(ctx)
-	if err != nil {
+	handle, ok := plan.FindExistingPlan(ctx, tid, planID, symbol)
+	if !ok {
 		return nil, false
 	}
-	pda, _, err := subscriptions.DerivePlanPDA(owner, planID)
-	if err != nil {
-		return nil, false
-	}
-	data, err := s.rt.SolanaRPCResolver.ChainReader().GetAccountData(ctx, pda)
-	if err != nil || len(data) == 0 {
-		return nil, false
-	}
-	acct, err := subscriptions.DecodePlanAccount(data)
-	if err != nil || plan.PaysInto(ctx, tid, pda, acct.Destinations) != nil {
-		return nil, false
-	}
-	handle := &recurring.PlanHandle{PlanPDA: pda.String(), PlanID: planID, Mint: acct.Mint.String(), MintSymbol: symbol, AmountBaseUnits: acct.Amount,
-		PeriodHours: acct.PeriodHours, CreatedAt: acct.CreatedAt, MerchantAddress: owner.String(), Treasury: acct.Destinations[0].String()}
 	return handle.ToRailConfig(), true
 }
 
@@ -174,11 +158,7 @@ func (s *Service) solanaPlanLink(ctx context.Context, account solanaAccount, req
 	if err != nil {
 		return nil, err
 	}
-	var reader solanaint.ChainReader
-	if s.rt.SolanaRPCResolver != nil {
-		reader = s.rt.SolanaRPCResolver.ChainReader()
-	}
-	verified, err := verifySolanaCatalogReference(ctx, s.rt.SolanaPlanService, reader, req, ref)
+	verified, err := verifySolanaCatalogReference(ctx, s.rt.SolanaPlanService, s.rt.SolanaRPCResolver != nil, req, ref)
 	if err != nil {
 		return nil, err
 	}

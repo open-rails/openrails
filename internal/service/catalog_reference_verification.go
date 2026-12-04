@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,8 +10,6 @@ import (
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
-	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
-	"github.com/open-rails/openrails/internal/integrations/solana/subscriptions"
 	"github.com/open-rails/openrails/internal/merchant"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
@@ -37,7 +36,7 @@ func catalogReferenceKeys(link map[string]string, allowed ...string) error {
 // verifySolanaCatalogReference reads a published plan back on-chain: it must
 // be the cranker's plan at its program address, pay the merchant's treasury
 // and match the price's period and amount. It returns the stored reference.
-func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanService, reader solanaint.ChainReader, req billing.CreatePriceParams, link map[string]string) (map[string]string, error) {
+func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanService, hasReader bool, req billing.CreatePriceParams, link map[string]string) (map[string]string, error) {
 	if err := catalogReferenceKeys(link, solanaKeyPlanPDA, solanaKeyPlanID, solanaKeyMint, solanaKeyToken, solanaKeyMintSymbol, solanaKeyAmountBaseUnits, solanaKeyPeriodHours, solanaKeyCreatedAt, solanaKeyMerchant, solanaKeyTreasury); err != nil {
 		return nil, err
 	}
@@ -55,7 +54,7 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 		return nil, apperr.Invalidf("Solana recurring references require a positive period")
 	}
 	periodHours := uint64(*req.BillingIntervalHours) // #nosec G115 -- the period was checked positive above
-	if plan == nil || reader == nil {
+	if plan == nil || !hasReader || !plan.HasReader() {
 		return nil, fmt.Errorf("Solana plan and mint readers must be configured before applying recurring references")
 	}
 	if !strings.EqualFold(string(req.Currency), "USD") {
@@ -91,7 +90,7 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 		}
 		// The program address depends only on the selected merchant and this
 		// explicit provider ID, never on mutable catalog labels or money terms.
-		address, _, err := subscriptions.DerivePlanPDA(owner, *declaredPlanID)
+		address, _, err := recurring.DerivePlanPDA(owner, *declaredPlanID)
 		if err != nil {
 			return nil, err
 		}
@@ -101,21 +100,20 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 	if err != nil {
 		return nil, apperr.Invalidf("invalid Solana plan_pda")
 	}
-	raw, err := reader.GetAccountData(ctx, pda)
+	account, err := plan.ReadPlanAccount(ctx, pda)
 	if err != nil {
+		if errors.Is(err, recurring.ErrPlanMissingOnChain) {
+			return nil, apperr.Invalidf("Solana plan %s is missing on-chain", pdaText)
+		}
+		if errors.Is(err, recurring.ErrPlanAccountInvalid) {
+			return nil, apperr.Invalidf("referenced Solana account is not a valid subscription plan")
+		}
 		return nil, err
-	}
-	if len(raw) == 0 {
-		return nil, apperr.Invalidf("Solana plan %s is missing on-chain", pdaText)
-	}
-	account, err := subscriptions.DecodePlanAccount(raw)
-	if err != nil {
-		return nil, apperr.Invalidf("referenced Solana account is not a valid subscription plan")
 	}
 	if declaredPlanID != nil && account.PlanID != *declaredPlanID {
 		return nil, apperr.Invalidf("Solana plan_id does not match the verified plan")
 	}
-	derived, bump, err := subscriptions.DerivePlanPDA(owner, account.PlanID)
+	derived, bump, err := recurring.DerivePlanPDA(owner, account.PlanID)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +126,7 @@ func verifySolanaCatalogReference(ctx context.Context, plan *recurring.PlanServi
 	if err := plan.PaysInto(ctx, mid, pda, account.Destinations); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}
-	if account.PeriodHours != periodHours || account.EndTs != 0 || (!req.Archived && account.Status != subscriptions.PlanStatusActive) {
+	if account.PeriodHours != periodHours || account.EndTs != 0 || (!req.Archived && !account.Active) {
 		return nil, apperr.Invalidf("Solana plan period, expiry or active state does not match the catalog")
 	}
 	token, err := resolveSolanaTokenFromMint(ctx, plan, account.Mint.String())
