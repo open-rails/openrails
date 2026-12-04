@@ -8,7 +8,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // Admitter checks refusals that apply to requests regardless of their cost.
@@ -64,7 +64,7 @@ func (a *Admitter) Check(ctx context.Context, customer billing.CustomerID, invok
 
 // Balance gives a view's available funds, remaining credit line and the
 // corresponding refusal code if a request cannot afford its estimated cost.
-func Balance(c money.AdmissionCapacity) (available, creditLine int64, deny billing.DenyCode) {
+func Balance(c ledger.AdmissionCapacity) (available, creditLine int64, deny billing.DenyCode) {
 	creditLine = c.CreditLine()
 	available = c.Standing() - creditLine - c.Pending
 	deny = billing.DenyInsufficientBalance

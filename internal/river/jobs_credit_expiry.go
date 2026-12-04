@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 const (
@@ -25,9 +25,9 @@ const (
 // CreditExpiryWorker scans elapsed lot deadlines with unspent credit. A
 // failed balance stays due while the pass continues to other balances.
 type CreditExpiryWorker struct {
-	DB    *db.DB
-	Money *money.MoneyService
-	Log   *slog.Logger
+	DB     *db.DB
+	Ledger *ledger.Service
+	Log    *slog.Logger
 }
 
 func (w CreditExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, error) {
@@ -35,7 +35,7 @@ func (w CreditExpiryWorker) DueBy(ctx context.Context, at time.Time) (bool, erro
 }
 
 func (w CreditExpiryWorker) Pass(ctx context.Context) error {
-	now := workerNow(w.Money.Clock())
+	now := workerNow(w.Ledger.Clock())
 	args := gen.ListDueCreditExpiriesParams{Now: now, RowLimit: creditExpiryBatch}
 	type balance struct {
 		merchant, customer uuid.UUID
@@ -59,7 +59,7 @@ func (w CreditExpiryWorker) Pass(ctx context.Context) error {
 			seen[key] = true
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "credit expiry", func(ctx context.Context) error {
 				return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return w.Money.ExpireCreditLotsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Unit, now)
+					return w.Ledger.ExpireCreditLotsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Unit, now)
 				})
 			})
 			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Unit), err)

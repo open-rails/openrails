@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -33,15 +34,16 @@ const usagePage = 200
 // collection waits while its write posture is below full. A failed account or invoice stays due and fails the
 // job once the others are done.
 type UsageInvoiceWorker struct {
-	WorkerDefaults[money.UsageInvoiceArgs]
+	WorkerDefaults[ledger.UsageInvoiceArgs]
 	DB     *db.DB
+	Ledger *ledger.Service
 	Money  *money.MoneyService
 	Config *billing.Config
 	Clock  clockwork.Clock
 	Log    *slog.Logger
 }
 
-func (UsageInvoiceWorker) Kind() string { return money.KindUsageInvoices }
+func (UsageInvoiceWorker) Kind() string { return ledger.KindUsageInvoices }
 
 func (w UsageInvoiceWorker) now() time.Time { return timeutil.FirstClock(w.Clock).Now() }
 
@@ -59,43 +61,43 @@ func (w UsageInvoiceWorker) DueBy(ctx context.Context, at time.Time) (bool, erro
 
 // Pass is the billing pass's usage scan: its first page.
 func (w UsageInvoiceWorker) Pass(ctx context.Context) error {
-	return w.run(ctx, money.UsageInvoiceArgs{})
+	return w.run(ctx, ledger.UsageInvoiceArgs{})
 }
 
 // Work runs a page the pass continued; the pass logs its own first page.
-func (w UsageInvoiceWorker) Work(ctx context.Context, job *river.Job[money.UsageInvoiceArgs]) error {
+func (w UsageInvoiceWorker) Work(ctx context.Context, job *river.Job[ledger.UsageInvoiceArgs]) error {
 	err := w.run(ctx, job.Args)
 	if err != nil {
-		w.Log.ErrorContext(ctx, "usage invoices: page failed; what it left stays due", logx.Err(err), "worker", money.KindUsageInvoices)
+		w.Log.ErrorContext(ctx, "usage invoices: page failed; what it left stays due", logx.Err(err), "worker", ledger.KindUsageInvoices)
 	}
 	return err
 }
 
-func (w UsageInvoiceWorker) run(ctx context.Context, page money.UsageInvoiceArgs) error {
-	if w.DB == nil || w.Money == nil {
+func (w UsageInvoiceWorker) run(ctx context.Context, page ledger.UsageInvoiceArgs) error {
+	if w.DB == nil || w.Ledger == nil || w.Money == nil {
 		return nil
 	}
-	logger := w.Log.With("worker", money.KindUsageInvoices)
+	logger := w.Log.With("worker", ledger.KindUsageInvoices)
 	now := w.now()
 	var failed error
 	if page.Collect == nil {
 		next, err := w.bill(ctx, logger, now, page.Bill)
 		failed = err
 		if next != nil {
-			return errors.Join(failed, continuePass(ctx, money.UsageInvoiceArgs{Bill: next}))
+			return errors.Join(failed, continuePass(ctx, ledger.UsageInvoiceArgs{Bill: next}))
 		}
 	}
 	next, err := w.collect(ctx, now, page.Collect)
 	failed = errors.Join(failed, err)
 	if next != nil {
-		return errors.Join(failed, continuePass(ctx, money.UsageInvoiceArgs{Collect: next}))
+		return errors.Join(failed, continuePass(ctx, ledger.UsageInvoiceArgs{Collect: next}))
 	}
 	return failed
 }
 
 // bill checks one page of due usage accounts after after; it returns where
 // the next page starts when this one was full.
-func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now time.Time, after *money.UsageAccountKey) (*money.UsageAccountKey, error) {
+func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now time.Time, after *ledger.UsageAccountKey) (*ledger.UsageAccountKey, error) {
 	args := gen.ListDueUsageAccountsParams{Now: now, RowLimit: usagePage}
 	if after != nil {
 		args.AfterAt, args.AfterMerchantID, args.AfterCustomerID, args.AfterCurrency = &after.DueAt, &after.MerchantID, &after.CustomerID, &after.Currency
@@ -108,7 +110,7 @@ func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now t
 	failed := failures.New("usage accounts")
 	for _, row := range due {
 		err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "usage billing", func(ctx context.Context) error {
-			ok, err := w.Money.BillDueUsageAccount(ctx, row.CustomerID, row.Currency, now)
+			ok, err := w.Ledger.BillDueUsageAccount(ctx, row.CustomerID, row.Currency, now)
 			if ok {
 				billed++
 			}
@@ -126,12 +128,12 @@ func (w UsageInvoiceWorker) bill(ctx context.Context, logger *slog.Logger, now t
 		return nil, failed.Err()
 	}
 	last := due[len(due)-1]
-	return &money.UsageAccountKey{DueAt: last.UsageDueAt, MerchantID: last.MerchantID, CustomerID: last.CustomerID, Currency: last.Currency}, failed.Err()
+	return &ledger.UsageAccountKey{DueAt: last.UsageDueAt, MerchantID: last.MerchantID, CustomerID: last.CustomerID, Currency: last.Currency}, failed.Err()
 }
 
 // collect queues one page of due collections after after; it returns where
 // the next page starts when this one was full.
-func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *money.UsageInvoiceKey) (*money.UsageInvoiceKey, error) {
+func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *ledger.UsageInvoiceKey) (*ledger.UsageInvoiceKey, error) {
 	args := gen.ListDueUsageCollectionsParams{Now: now, RowLimit: usagePage}
 	if after != nil {
 		args.AfterAt, args.AfterMerchantID, args.AfterID = &after.DueAt, &after.MerchantID, &after.InvoiceID
@@ -164,5 +166,5 @@ func (w UsageInvoiceWorker) collect(ctx context.Context, now time.Time, after *m
 		return nil, failed.Err()
 	}
 	last := due[len(due)-1]
-	return &money.UsageInvoiceKey{DueAt: last.NextCollectionAttemptAt, MerchantID: last.MerchantID, InvoiceID: last.ID}, failed.Err()
+	return &ledger.UsageInvoiceKey{DueAt: last.NextCollectionAttemptAt, MerchantID: last.MerchantID, InvoiceID: last.ID}, failed.Err()
 }

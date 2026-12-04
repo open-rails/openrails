@@ -1,6 +1,6 @@
 -- Revenue's facts on invoice lines: the service a paid line sells, set by
 -- fulfilment, and an early end, set by the end hooks. Revenue itself is
--- computed on read (internal/modules/money/revenue).
+-- computed on read (internal/modules/ledger).
 
 -- name: SetInvoiceLineService :execrows
 -- Records the service a paid line sells, once, and the access window that

@@ -6,7 +6,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // serviceCustomer is id, or nil when it is zero (absent).
@@ -35,5 +35,5 @@ func serviceRequiredCurrency(r *httprequest.Request, raw string) (string, bool) 
 		r.APIError(api.Coded(billing.CodeInvalidParam, "currency required").WithParam("currency"))
 		return "", false
 	}
-	return money.NormalizeCurrency(currency), true
+	return ledger.NormalizeCurrency(currency), true
 }

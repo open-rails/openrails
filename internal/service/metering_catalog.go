@@ -6,13 +6,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 var (
-	ErrUsageMeterNotFound = money.ErrUsageMeterNotFound
-	ErrMeterInUse         = money.ErrMeterInUse
-	ErrMeterPriceConflict = money.ErrMeterPriceConflict
+	ErrUsageMeterNotFound = ledger.ErrUsageMeterNotFound
+	ErrMeterInUse         = ledger.ErrMeterInUse
+	ErrMeterPriceConflict = ledger.ErrMeterPriceConflict
 )
 
 // ListUsageMeters returns one page of the merchant's meters, by key.
@@ -25,7 +25,7 @@ func (s *Service) ListUsageMeters(ctx context.Context, page billing.PageRequest)
 	if s == nil || s.rt == nil {
 		return billing.ListPage[billing.Meter]{}, fmt.Errorf("service not initialized")
 	}
-	return s.moneyService().ListUsageMeters(ctx, page)
+	return s.ledgerService().ListUsageMeters(ctx, page)
 }
 
 // GetUsageMeter returns one merchant meter by its exact key.
@@ -38,5 +38,5 @@ func (s *Service) GetUsageMeter(ctx context.Context, meterKey string) (*billing.
 	if s == nil || s.rt == nil {
 		return nil, fmt.Errorf("service not initialized")
 	}
-	return s.moneyService().GetUsageMeter(ctx, meterKey)
+	return s.ledgerService().GetUsageMeter(ctx, meterKey)
 }

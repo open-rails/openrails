@@ -32,7 +32,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -557,8 +557,8 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			return err
 		}
 		invoiceID, paymentID := p.InvoiceID, p.PaymentID
-		coord := balance.Coord{Operation: balance.OpInvoicePayment, Source: "invoice_charge", SourceID: intent.IdempotencyKey}
-		if _, err := balance.New(q, intent.MerchantID, func() time.Time { return now }).Pay(ctx, p.CustomerID, currency, p.Amount, coord, &invoiceID, &paymentID); err != nil {
+		coord := ledger.Coord{Operation: ledger.OpInvoicePayment, Source: "invoice_charge", SourceID: intent.IdempotencyKey}
+		if _, err := ledger.NewBook(q, intent.MerchantID, func() time.Time { return now }).Pay(ctx, p.CustomerID, currency, p.Amount, coord, &invoiceID, &paymentID); err != nil {
 			return err
 		}
 		if excess := chargedAmount - p.Amount; excess > 0 {
@@ -566,9 +566,9 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			key := "invoice-rounding:" + intent.ID.String()
 			reason := "Rounding credit from invoice " + billing.InvoiceID(p.InvoiceID).String()
 			// Change the card paid beyond the invoice is credit bought at face.
-			if _, err := NewMoneyService(h.DB, h.Clock).depositTx(ctx, h.DB.NewWithPgxTx(tx), DepositParams{
+			if _, err := ledger.NewService(h.DB, h.Clock).DepositTx(ctx, h.DB.NewWithPgxTx(tx), ledger.DepositParams{
 				CustomerID: &customer, Invoker: customer.String(), Currency: currency, Amount: excess,
-				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: balance.Purchase,
+				Source: "invoice_rounding_purchase", SourceID: &key, Description: &reason, Funding: ledger.Purchase,
 			}); err != nil {
 				return fmt.Errorf("credit collection rounding surplus: %w", err)
 			}

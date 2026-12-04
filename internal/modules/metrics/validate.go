@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
@@ -301,7 +301,7 @@ func ValidateIn(q *Query, now time.Time, zone *time.Location) (*Plan, *Validatio
 			// normalizing here keeps the SQL comparison index-friendly.
 			normalized := make([]string, 0, len(vals))
 			for _, v := range vals {
-				normalized = append(normalized, money.NormalizeCurrency(v))
+				normalized = append(normalized, ledger.NormalizeCurrency(v))
 			}
 			vals = normalized
 		}

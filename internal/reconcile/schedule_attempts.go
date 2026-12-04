@@ -7,7 +7,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/attempts"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -51,9 +51,9 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 	for _, t := range charges {
 		// The provider's billed currency, else the one its amount is
 		// accounted in (CCBill DataLink's USD).
-		currency, amount := money.NormalizeCurrency(t.Currency), int64(0)
+		currency, amount := ledger.NormalizeCurrency(t.Currency), int64(0)
 		if currency == "" {
-			currency = money.NormalizeCurrency(t.AccountingCurrency)
+			currency = ledger.NormalizeCurrency(t.AccountingCurrency)
 		}
 		if currency != "" {
 			if n, err := t.nativeIn(currency); err == nil {

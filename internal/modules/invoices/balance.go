@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -32,7 +32,7 @@ func InMerchantUnit(code string) bool { return currency.IsUnitCode(code) }
 func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
-	lots := balance.New(q, invoice.MerchantID, s.now)
+	lots := ledger.NewBook(q, invoice.MerchantID, s.now)
 	if _, err := lots.SettleRunningCharges(ctx, invoice.CustomerID, invoice.Currency, now); err != nil {
 		return "", err
 	}
@@ -47,10 +47,10 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 		if line.Amount == 0 {
 			continue
 		}
-		coord := balance.Coord{Operation: balance.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
-		into := &balance.Line{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
+		coord := ledger.Coord{Operation: ledger.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
+		into := &ledger.SpendLine{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
 		if _, err := lots.SpendInto(ctx, invoice.CustomerID, invoice.Currency, line.Amount, invoice.CustomerID.String(), "order", coord, into); err != nil {
-			if errors.Is(err, balance.ErrInsufficientCredits) {
+			if errors.Is(err, ledger.ErrInsufficientCredits) {
 				return "", ErrBalanceShort
 			}
 			return "", fmt.Errorf("pay invoice line %s from the balance: %w", line.ID, err)
@@ -62,11 +62,11 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 // availableUnits is the customer's balance in the invoice's unit less its
 // pending usage and running charges' accrual.
 func availableUnits(ctx context.Context, q *gen.Queries, invoice *Invoice, now time.Time) (int64, error) {
-	row, found, err := balance.New(q, invoice.MerchantID, func() time.Time { return now }).Get(ctx, invoice.CustomerID, invoice.Currency)
+	row, found, err := ledger.NewBook(q, invoice.MerchantID, func() time.Time { return now }).Get(ctx, invoice.CustomerID, invoice.Currency)
 	if err != nil || !found {
 		return 0, err
 	}
-	unposted, err := balance.ReadUnposted(ctx, q, balance.Ledger(q), invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
+	unposted, err := ledger.ReadUnposted(ctx, q, ledger.Ledger(q), invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
 	if err != nil {
 		return 0, err
 	}

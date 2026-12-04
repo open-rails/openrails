@@ -9,12 +9,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-var ErrCreditGrantNotFound = money.ErrCreditGrantNotFound
+var ErrCreditGrantNotFound = ledger.ErrCreditGrantNotFound
 
 // maxSourceIDBytes bounds a caller's source_id, as the tables holding it do;
 // maxInvokerBytes its invoker, as credit_lots does.
@@ -37,7 +36,7 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 	if len(items) == 0 || len(items) > billing.MaxBatchItems {
 		return nil, apperr.Invalidf("items must hold 1 to %d grants", billing.MaxBatchItems).WithParam("items")
 	}
-	deposits := make([]money.DepositParams, len(items))
+	deposits := make([]ledger.DepositParams, len(items))
 	seen := make(map[[2]string]bool, len(items))
 	for i, item := range items {
 		param := func(field string) string { return apperr.ItemParam(i, field) }
@@ -55,11 +54,11 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 		}
 		// Left out, a new grant is a grant and a replay matches what the lot
 		// recorded (a deposit migrated as a purchase among them).
-		var funding balance.FundingSource
+		var funding ledger.FundingSource
 		switch item.FundingSource {
 		case "":
 		case billing.CreditGrantFundingGrant, billing.CreditGrantFundingPromotion, billing.CreditGrantFundingImport:
-			funding = balance.FundingSource(item.FundingSource)
+			funding = ledger.FundingSource(item.FundingSource)
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
 		}
@@ -67,7 +66,7 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 		if err != nil {
 			return nil, err
 		}
-		key, err := money.NewIdempotencyKey(money.OpDeposit, item.Source, item.SourceID)
+		key, err := ledger.NewIdempotencyKey(ledger.OpDeposit, item.Source, item.SourceID)
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam(param("source"))
 		}
@@ -89,15 +88,15 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 			v := item.ExpiresAt.UTC()
 			expiresAt = &v
 		}
-		deposits[i] = money.DepositParams{
+		deposits[i] = ledger.DepositParams{
 			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: item.Amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
 			Funding: funding, RepayOwed: true,
 		}
 	}
-	trxs, err := s.moneyService().DepositBatch(ctx, deposits)
-	var refused *money.DepositItemError
-	if errors.As(err, &refused) && errors.Is(refused.Err, money.ErrIdempotencyKeyReused) {
+	trxs, err := s.ledgerService().DepositBatch(ctx, deposits)
+	var refused *ledger.DepositItemError
+	if errors.As(err, &refused) && errors.Is(refused.Err, ledger.ErrIdempotencyKeyReused) {
 		return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, refused.Err.Error()).WithParam(apperr.ItemParam(refused.Index, "source_id"))
 	}
 	var invalid *apperr.Error
@@ -109,7 +108,7 @@ func (s *Service) CreateCreditGrants(ctx context.Context, items []billing.Create
 	}
 	out := make([]billing.CreditGrant, len(trxs))
 	for i, trx := range trxs {
-		grant, err := s.moneyService().GetCreditGrant(ctx, trx.ID)
+		grant, err := s.ledgerService().GetCreditGrant(ctx, trx.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +125,7 @@ func (s *Service) ListCreditGrants(ctx context.Context, params billing.CreditGra
 		return billing.ListPage[billing.CreditGrant]{}, err
 	}
 	defer release()
-	return s.moneyService().ListCreditGrants(ctx, params)
+	return s.ledgerService().ListCreditGrants(ctx, params)
 }
 
 // GetCreditGrant reads one credit grant.
@@ -136,7 +135,7 @@ func (s *Service) GetCreditGrant(ctx context.Context, id billing.CreditGrantID) 
 		return nil, err
 	}
 	defer release()
-	return s.moneyService().GetCreditGrant(ctx, id.UUID())
+	return s.ledgerService().GetCreditGrant(ctx, id.UUID())
 }
 
 // ListBalanceTransactions lists a customer's ledger in one currency, newest
@@ -154,5 +153,5 @@ func (s *Service) ListBalanceTransactions(ctx context.Context, customer billing.
 		}
 		params.Currency = catalog.Currency(currency)
 	}
-	return s.moneyService().ListBalanceTransactions(ctx, customer, params)
+	return s.ledgerService().ListBalanceTransactions(ctx, customer, params)
 }

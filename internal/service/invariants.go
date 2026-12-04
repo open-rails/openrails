@@ -6,9 +6,17 @@ import (
 	"github.com/open-rails/openrails/internal/app"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/modules/catalog"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 )
+
+func (s *Service) ledgerService() *ledger.Service {
+	if s == nil || s.rt == nil {
+		return nil
+	}
+	return s.rt.LedgerService
+}
 
 func (s *Service) moneyService() *money.MoneyService {
 	if s == nil || s.rt == nil {

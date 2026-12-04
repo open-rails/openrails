@@ -15,8 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -39,8 +39,8 @@ const RescueAfter = 10 * time.Minute
 var kinds = map[string]time.Duration{
 	jobargs.KindBalanceDeadline:          DefaultTimeout,
 	usageerasure.Kind:                    DefaultTimeout,
-	money.KindUsageInvoices:              DefaultTimeout,
-	money.KindUsageBalances:              DefaultTimeout,
+	ledger.KindUsageInvoices:             DefaultTimeout,
+	ledger.KindUsageBalances:             DefaultTimeout,
 	KindSubscriptionConverge:             DefaultTimeout,
 	KindProviderObjectObserve:            DefaultTimeout,
 	jobargs.KindCustomerConverge:         DefaultTimeout,

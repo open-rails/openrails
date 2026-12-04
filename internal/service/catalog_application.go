@@ -18,7 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -175,8 +175,8 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 			return nil, err
 		}
 		for _, meter := range meters {
-			if err := money.ValidateMeteredPriceForMeter(ctx, q, mid.UUID(), meter); err != nil {
-				if errors.Is(err, money.ErrMeterPriceConflict) {
+			if err := ledger.ValidateMeteredPriceForMeter(ctx, q, mid.UUID(), meter); err != nil {
+				if errors.Is(err, ledger.ErrMeterPriceConflict) {
 					return nil, apperr.New(409, billing.CodeMeterPriceConflict, err.Error()).WithParam("meters." + meter.Key)
 				}
 				return nil, err
@@ -562,7 +562,7 @@ func catalogApplicationPriceRequest(product *billing.Product, key string, decl c
 	req = billing.CreatePriceParams{ProductID: product.ID, Key: key, Kind: catalogwire.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{
 		UnitAmount: decl.UnitAmount.Value, AccessDurationHours: optional(decl.AccessDurationHours),
 		BillingIntervalHours: optional(decl.BillingIntervalHours), BillingIntervalMonths: optional(decl.BillingIntervalMonths),
-	}, Currency: catalogwire.Currency(money.NormalizeCurrency(string(decl.Currency.Value))), Archived: decl.Archived.Value}
+	}, Currency: catalogwire.Currency(ledger.NormalizeCurrency(string(decl.Currency.Value))), Archived: decl.Archived.Value}
 	req.SellVia = decl.SellVia.Value
 	if decl.CustomerAmount.Set && !decl.CustomerAmount.Null {
 		req.CustomerAmount = &decl.CustomerAmount.Value

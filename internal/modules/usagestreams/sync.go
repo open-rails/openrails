@@ -43,8 +43,8 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/admission"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/limits"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -82,12 +82,12 @@ const FailpointKind = "usage-sync"
 // Syncer syncs streams of the context's merchant.
 type Syncer struct {
 	DB       *db.DB
-	Money    *money.MoneyService
+	Ledger   *ledger.Service
 	Admitter *admission.Admitter
 	FX       *fx.Rates
 	// FailedWindows are the windows a failed report counts toward; read
 	// before the sync's transaction.
-	FailedWindows func(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]money.FailedUsageWindow, error)
+	FailedWindows func(ctx context.Context, customer billing.CustomerID, invokerType billing.InvokerType, currency string) ([]ledger.FailedUsageWindow, error)
 	// Allows is the credential's customer scope.
 	Allows func(billing.CustomerID) bool
 	Now    func() time.Time
@@ -163,12 +163,12 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		invokerType billing.InvokerType
 		currency    string
 	}
-	failed := map[windowKey][]money.FailedUsageWindow{}
+	failed := map[windowKey][]ledger.FailedUsageWindow{}
 	for _, u := range p.Usage {
-		if u.Outcome != billing.UsageFailed || u.CustomerID.IsZero() || moneyutil.ValidateCurrency(money.NormalizeCurrency(string(u.Currency))) != nil {
+		if u.Outcome != billing.UsageFailed || u.CustomerID.IsZero() || moneyutil.ValidateCurrency(ledger.NormalizeCurrency(string(u.Currency))) != nil {
 			continue
 		}
-		k := windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), money.NormalizeCurrency(string(u.Currency))}
+		k := windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), ledger.NormalizeCurrency(string(u.Currency))}
 		if _, ok := failed[k]; ok || s.FailedWindows == nil {
 			continue
 		}
@@ -194,9 +194,9 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		}
 		now := s.Now()
 		d := s.DB.NewWithPgxTx(tx)
-		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, refusedKeys: refusedKeys, began: began, settled: money.NewUsageSettlement(s.DB.EventStore()),
-			money: s.Money.WithDatabase(d), failed: func(u billing.UsageItem) []money.FailedUsageWindow {
-				return failed[windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), money.NormalizeCurrency(string(u.Currency))}]
+		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, refusedKeys: refusedKeys, began: began, settled: ledger.NewUsageSettlement(s.DB.EventStore()),
+			ledger: s.Ledger.WithDatabase(d), failed: func(u billing.UsageItem) []ledger.FailedUsageWindow {
+				return failed[windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), ledger.NormalizeCurrency(string(u.Currency))}]
 			}}
 		var err error
 		if out, err = run.sync(); err != nil {
@@ -306,8 +306,8 @@ type syncRun struct {
 	merchant uuid.UUID
 	now      time.Time
 	p        billing.SyncUsageParams
-	money    *money.MoneyService
-	failed   func(billing.UsageItem) []money.FailedUsageWindow
+	ledger   *ledger.Service
+	failed   func(billing.UsageItem) []ledger.FailedUsageWindow
 	// refusedKeys are the items refused for how they name their customer, by
 	// index (Syncer.customers).
 	refusedKeys map[int]error
@@ -319,7 +319,7 @@ type syncRun struct {
 	prefix prefix
 	// settled is the usage it settled, which the store takes before it
 	// commits.
-	settled *money.UsageSettlement
+	settled *ledger.UsageSettlement
 	// storedQueued are the items an earlier attempt stored whose postings
 	// the sync queues.
 	storedQueued []eventstore.UsageEvent
@@ -374,7 +374,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.money.FinishUsageActions(r.ctx, r.q, r.settled.Changed()); err != nil {
+	if err := r.ledger.FinishUsageActions(r.ctx, r.q, r.settled.Changed()); err != nil {
 		return nil, err
 	}
 	closedAt := r.stream.ClosedAt
@@ -435,7 +435,7 @@ func (s Syncer) openAccounts(ctx context.Context, merchantID uuid.UUID, p billin
 			usable = append(usable, u)
 		}
 	}
-	if len(s.Money.NewUsageAccounts(ctx, merchantID, usable, now)) == 0 {
+	if len(s.Ledger.NewUsageAccounts(ctx, merchantID, usable, now)) == 0 {
 		return nil
 	}
 	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -474,7 +474,7 @@ func (s Syncer) openAccounts(ctx context.Context, merchantID uuid.UUID, p billin
 				taken = append(taken, u)
 			}
 		}
-		return s.Money.WithDatabase(s.DB.NewWithPgxTx(tx)).OpenUsageAccounts(ctx, q, merchantID, s.Money.NewUsageAccounts(ctx, merchantID, taken, now))
+		return s.Ledger.WithDatabase(s.DB.NewWithPgxTx(tx)).OpenUsageAccounts(ctx, q, merchantID, s.Ledger.NewUsageAccounts(ctx, merchantID, taken, now))
 	})
 }
 
@@ -521,7 +521,7 @@ func (r *syncRun) lockStream() error {
 // admission store out of reach they stay as they were and lapse with their
 // lease.
 func (r *syncRun) replaceHolds(ctx context.Context) {
-	store := r.Money.Admission()
+	store := r.Ledger.Admission()
 	if store == nil {
 		return
 	}
@@ -594,7 +594,7 @@ func (r *syncRun) settle() (int64, error) {
 	}
 	stored := r.settled.Stored()
 	var copies []eventstore.UsageEvent
-	var items []money.UsageItem
+	var items []ledger.UsageItem
 	var index []int
 	for i := first; i < end; i++ {
 		u := r.p.Usage[i]
@@ -623,7 +623,7 @@ func (r *syncRun) settle() (int64, error) {
 		index = append(index, i)
 	}
 	if len(copies) > 0 {
-		queued, err := r.money.StoredUsage(r.ctx, r.q, r.settled, r.merchant, copies)
+		queued, err := r.ledger.StoredUsage(r.ctx, r.q, r.settled, r.merchant, copies)
 		if err != nil {
 			return 0, err
 		}
@@ -711,7 +711,7 @@ func (r *syncRun) refuse(i int, err error) {
 		admitted = u.AdmittedAt.UTC()
 	}
 	r.settled.Refuse(eventstore.UsageEvent{EventID: eventstore.StreamEventID(billing.MerchantID(r.merchant), r.stream.ID, u.N),
-		CustomerID: u.CustomerID, Currency: money.NormalizeCurrency(string(u.Currency)), EventType: u.EventType, Invoker: u.Invoker,
+		CustomerID: u.CustomerID, Currency: ledger.NormalizeCurrency(string(u.Currency)), EventType: u.EventType, Invoker: u.Invoker,
 		InvokerType: string(u.InvokerType), Refusal: details.Code, Source: u.Source, SourceID: u.SourceID, StreamID: r.stream.ID, N: uint64(max(u.N, 0)),
 		OccurredAt: occurred, AdmittedAt: admitted})
 }
@@ -763,7 +763,7 @@ func (r *syncRun) store() error {
 			fresh = append(fresh, e)
 		}
 	}
-	if err := r.money.QueueUsage(r.ctx, r.q, r.merchant, queued); err != nil {
+	if err := r.ledger.QueueUsage(r.ctx, r.q, r.merchant, queued); err != nil {
 		return err
 	}
 	if err := store.InsertUsage(r.ctx, fresh); err != nil {
@@ -791,11 +791,11 @@ func (r *syncRun) checkItem(u billing.UsageItem) error {
 
 // usageItem is a stream's usage report as intake takes it, priced by the
 // cards in force and counted by its meters.
-func (r *syncRun) usageItem(u billing.UsageItem) (money.UsageItem, error) {
+func (r *syncRun) usageItem(u billing.UsageItem) (ledger.UsageItem, error) {
 	if err := r.checkItem(u); err != nil {
-		return money.UsageItem{}, err
+		return ledger.UsageItem{}, err
 	}
-	item := money.UsageItem{Customer: billing.CustomerID(u.CustomerID), Invoker: u.Invoker, Delegated: u.InvokerType == billing.InvokerTypeDelegated,
+	item := ledger.UsageItem{Customer: billing.CustomerID(u.CustomerID), Invoker: u.Invoker, Delegated: u.InvokerType == billing.InvokerTypeDelegated,
 		Currency: string(u.Currency), EventType: u.EventType, Dimensions: u.Dimensions, Metadata: u.Metadata, Amount: u.Amount,
 		Failed: u.Outcome == billing.UsageFailed, OccurredAt: u.OccurredAt, AdmittedAt: u.AdmittedAt, Source: u.Source, SourceID: u.SourceID}
 	if item.Failed {

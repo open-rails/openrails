@@ -8,8 +8,8 @@ import (
 
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/limits"
-	"github.com/open-rails/openrails/internal/modules/money"
 )
 
 // UsageReader is every read of what usage used that a view makes beyond
@@ -19,7 +19,7 @@ import (
 type UsageReader interface {
 	// Capacity is the customer's money in a currency: its balance, pending
 	// usage and running-charge accrual.
-	Capacity(ctx context.Context, customer uuid.UUID, currency string) (money.AdmissionCapacity, error)
+	Capacity(ctx context.Context, customer uuid.UUID, currency string) (ledger.AdmissionCapacity, error)
 	// BalanceHeld is what other live streams' usage holds claim of the
 	// customer's balance in a currency.
 	BalanceHeld(customer uuid.UUID, currency string) int64
@@ -32,7 +32,7 @@ type UsageReader interface {
 // snapshot).
 type storeUsage struct {
 	v      *viewing
-	caps   map[viewKey]money.AdmissionCapacity
+	caps   map[viewKey]ledger.AdmissionCapacity
 	failed map[viewKey]error
 	// admission is the admission store, nil once it did not answer; reads
 	// are what it answered of each viewed customer.
@@ -44,7 +44,7 @@ type storeUsage struct {
 // prefetch reads the money of every customer and currency the views name in
 // the views' snapshot.
 func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
-	u.caps, u.failed = map[viewKey]money.AdmissionCapacity{}, map[viewKey]error{}
+	u.caps, u.failed = map[viewKey]ledger.AdmissionCapacity{}, map[viewKey]error{}
 	ids := make([]uuid.UUID, 0, len(keys))
 	for _, k := range keys {
 		ids = append(ids, k.customer)
@@ -62,7 +62,7 @@ func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 		byCurrency[k.currency] = append(byCurrency[k.currency], k.customer)
 	}
 	for _, currency := range currencies {
-		caps, failed, err := v.money.ViewCapacities(ctx, v.q, byCurrency[currency], currency)
+		caps, failed, err := v.ledger.ViewCapacities(ctx, v.q, byCurrency[currency], currency)
 		if err != nil {
 			return err
 		}
@@ -76,7 +76,7 @@ func (u *storeUsage) prefetch(ctx context.Context, keys []viewKey) error {
 	return nil
 }
 
-func (u *storeUsage) Capacity(_ context.Context, customer uuid.UUID, currency string) (money.AdmissionCapacity, error) {
+func (u *storeUsage) Capacity(_ context.Context, customer uuid.UUID, currency string) (ledger.AdmissionCapacity, error) {
 	k := viewKey{customer, currency}
 	return u.caps[k], u.failed[k]
 }

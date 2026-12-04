@@ -16,6 +16,7 @@ import (
 	httproutes "github.com/open-rails/openrails/internal/http/routes"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 	"github.com/spf13/cobra"
@@ -142,7 +143,7 @@ func localMerchantConfigurationClient(ctx context.Context, slug string) (*openra
 		return nil, cleanup, err
 	}
 	cleanup = func() { closeMerchants(); database.Close() }
-	rt.MoneyService, rt.EntitlementService = money.NewMoneyService(database), entitlements.NewEntitlementService(database)
+	rt.LedgerService, rt.MoneyService, rt.EntitlementService = ledger.NewService(database), money.NewMoneyService(database), entitlements.NewEntitlementService(database)
 	table := &router.Table{Log: slog.Default()}
 	httproutes.RegisterStaffRoutesUnder(router.NewMux(table, "/v1", rt), rt, httproutes.HostOptions(), "/v1/merchant/configuration")
 	return inprocessClient(inprocess.NewTransport(table.Handler()), selected.ID), cleanup, nil

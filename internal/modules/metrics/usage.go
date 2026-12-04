@@ -10,7 +10,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
@@ -68,7 +68,7 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 	if len(leaves) == 0 {
 		return nil
 	}
-	svc := money.NewMoneyService(s.db)
+	svc := ledger.NewService(s.db)
 	var rows []eventstore.UsageBucket
 	var err error
 	storeCtx, cancel := context.WithTimeout(ctx, usageReadTimeout)
@@ -256,7 +256,7 @@ func (s *Service) depletionBurns(ctx context.Context, plan *Plan) ([]burn, error
 	if allDayStarts {
 		filter.Zone = plan.zone()
 	}
-	rows, err := money.NewMoneyService(s.db).UsageHistory(storeCtx, filter)
+	rows, err := ledger.NewService(s.db).UsageHistory(storeCtx, filter)
 	cancel()
 	if err != nil {
 		return nil, err

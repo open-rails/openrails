@@ -22,8 +22,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/retention"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -74,7 +74,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 	if change.setProfile {
 		// Read before the transaction: only these currencies' usage invoices
 		// are ever charged automatically.
-		if change.termed, err = s.moneyService().UsageTermCurrencies(ctx); err != nil {
+		if change.termed, err = s.ledgerService().UsageTermCurrencies(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -107,10 +107,10 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 				return err
 			}
 			for _, account := range accounts {
-				if err := s.moneyService().ValidateUsageBillingAccountTx(ctx, q, change.customer, account.Currency); err != nil {
+				if err := s.ledgerService().ValidateUsageBillingAccountTx(ctx, q, change.customer, account.Currency); err != nil {
 					return apperr.Invalidf("%s", err).WithParam("usage_billing")
 				}
-				if err := s.moneyService().WithDatabase(s.rt.DB.NewWithPgxTx(tx)).WakeUsageBillingTx(ctx, q, change.customer, account.Currency); err != nil {
+				if err := s.ledgerService().WithDatabase(s.rt.DB.NewWithPgxTx(tx)).WakeUsageBillingTx(ctx, q, change.customer, account.Currency); err != nil {
 					return err
 				}
 			}
@@ -142,7 +142,7 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.Custom
 		return nil, err
 	}
 	line := billing.LowBalanceLine{Currency: catalog.Currency(currency), Amount: params.Amount}
-	if err := money.ValidateLowBalanceLine(line, ""); err != nil {
+	if err := ledger.ValidateLowBalanceLine(line, ""); err != nil {
 		return nil, err
 	}
 	ctx, release, err := s.pin(ctx)
@@ -162,12 +162,12 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.Custom
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{ID: customer.UUID(), MerchantID: mid.UUID()}); err != nil {
 			return err
 		}
-		return money.SetLowBalanceLinesTx(ctx, q, mid.UUID(), customer.UUID(), []billing.LowBalanceLine{line})
+		return ledger.SetLowBalanceLinesTx(ctx, q, mid.UUID(), customer.UUID(), []billing.LowBalanceLine{line})
 	})
 	if err != nil {
 		return nil, err
 	}
-	lines, err := s.moneyService().LowBalanceLines(ctx, customer, []string{currency})
+	lines, err := s.ledgerService().LowBalanceLines(ctx, customer, []string{currency})
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ type customerSettingsChange struct {
 	setPolicy       bool
 	policy          *string
 	setProfile      bool
-	invoiceProfile  *money.CustomerInvoiceProfile
+	invoiceProfile  *ledger.CustomerInvoiceProfile
 	usageBilling    []billing.UsageBillingAccountUpdate
 	// termed are the currencies the merchant's usage terms cover.
 	termed []string
@@ -257,7 +257,7 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 			return c, err
 		}
 		line.Currency = catalog.Currency(currency)
-		if err := money.ValidateLowBalanceLine(line, field+"."); err != nil {
+		if err := ledger.ValidateLowBalanceLine(line, field+"."); err != nil {
 			return c, err
 		}
 		c.lowBalanceLines = append(c.lowBalanceLines, line)
@@ -301,8 +301,8 @@ func settingsCurrency(code, param string, seen map[string]bool) (string, error) 
 	return normalized, nil
 }
 
-func validInvoiceProfile(p billing.InvoiceProfile, param string) (*money.CustomerInvoiceProfile, error) {
-	if p.NetTermsDays < 0 || int64(p.NetTermsDays) > money.MaxInvoiceNetTermsDays {
+func validInvoiceProfile(p billing.InvoiceProfile, param string) (*ledger.CustomerInvoiceProfile, error) {
+	if p.NetTermsDays < 0 || int64(p.NetTermsDays) > ledger.MaxInvoiceNetTermsDays {
 		return nil, apperr.Invalidf("net_terms_days is out of range").WithParam(param + ".net_terms_days")
 	}
 	if p.CollectionMethod != billing.CollectChargeAutomatically && p.CollectionMethod != billing.CollectSendInvoice {
@@ -317,7 +317,7 @@ func validInvoiceProfile(p billing.InvoiceProfile, param string) (*money.Custome
 		}
 		contacts = append(contacts, models.InvoiceContact{Name: contact.Name, Email: email})
 	}
-	return &money.CustomerInvoiceProfile{
+	return &ledger.CustomerInvoiceProfile{
 		NetTermsDays: p.NetTermsDays, CollectionMethod: string(p.CollectionMethod), PONumber: p.PONumber,
 		Tax: p.Tax, BillingContacts: contacts, Memo: p.Memo,
 	}, nil
@@ -338,7 +338,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 	for _, limit := range c.creditLimits {
 		if !limit.Inherit {
 			if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
-				MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), BillingMode: money.BillingModeArrears, Now: now,
+				MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), BillingMode: ledger.BillingModeArrears, Now: now,
 			}); err != nil {
 				return err
 			}
@@ -359,13 +359,13 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 	}
 	for _, account := range c.usageBilling {
-		if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency), BillingMode: money.BillingModePrepaid, Now: now}); err != nil {
+		if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency), BillingMode: ledger.BillingModePrepaid, Now: now}); err != nil {
 			return err
 		}
 		var anchor, next *time.Time
 		if account.BillingAnchor.Set && !account.BillingAnchor.Null {
 			a := account.BillingAnchor.Value.UTC()
-			n := money.NextUsageBillingDate(now, a)
+			n := ledger.NextUsageBillingDate(now, a)
 			// However often the anchor moves, the period it ends lasts at
 			// most retention.MaxPricingPeriod: no read misses its usage.
 			switch row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency)}); {
@@ -387,13 +387,13 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			return err
 		}
 	}
-	if err := money.SetLowBalanceLinesTx(ctx, q, mid, c.customer, c.lowBalanceLines); err != nil {
+	if err := ledger.SetLowBalanceLinesTx(ctx, q, mid, c.customer, c.lowBalanceLines); err != nil {
 		return err
 	}
 	for _, level := range c.trustLevels {
 		if level.TrustLevel != "" {
 			if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
-				MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), BillingMode: money.BillingModePrepaid, Now: now,
+				MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), BillingMode: ledger.BillingModePrepaid, Now: now,
 			}); err != nil {
 				return err
 			}
@@ -410,13 +410,13 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 	}
 	if c.setProfile {
-		if err := money.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
+		if err := ledger.PutInvoiceProfileTx(ctx, q, mid, c.customer, c.invoiceProfile); err != nil {
 			return err
 		}
 		// How an open usage invoice is collected follows the profile from its
 		// next step; what it bills stays as issued. No profile is charged
 		// automatically, under the merchant's usage terms only.
-		method := money.CollectionChargeAutomatically
+		method := ledger.CollectionChargeAutomatically
 		if c.invoiceProfile != nil {
 			method = c.invoiceProfile.CollectionMethod
 		}
@@ -494,7 +494,7 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 		doc.BillingPolicy = &name
 		out[p.CustomerID] = doc
 	}
-	profiles, err := money.InvoiceProfilesTx(ctx, q, mid, customers)
+	profiles, err := ledger.InvoiceProfilesTx(ctx, q, mid, customers)
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +506,7 @@ func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, custom
 	return out, nil
 }
 
-func invoiceProfileView(p *money.CustomerInvoiceProfile) *billing.InvoiceProfile {
+func invoiceProfileView(p *ledger.CustomerInvoiceProfile) *billing.InvoiceProfile {
 	contacts := make([]billing.InvoiceContact, 0, len(p.BillingContacts))
 	for _, c := range p.BillingContacts {
 		contacts = append(contacts, billing.InvoiceContact{Name: c.Name, Email: c.Email})

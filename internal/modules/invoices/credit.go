@@ -17,8 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
-	"github.com/open-rails/openrails/internal/modules/money/owed"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -91,7 +90,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 	var result uuid.UUID
 	err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
-		book := balance.New(q, mid.UUID(), now)
+		book := ledger.NewBook(q, mid.UUID(), now)
 		// A unit's first lot takes the units lock before the customer's.
 		if _, err := book.UnitScale(ctx, p.Currency); err != nil {
 			return err
@@ -132,15 +131,15 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 			return fmt.Errorf("credit purchase would overflow balance")
 		}
 		// A recurring price's line delivers its cycle's credit.
-		funding := balance.Purchase
+		funding := ledger.Purchase
 		if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
-			funding = balance.Recurring
+			funding = ledger.Recurring
 		}
 		var description *string
 		if p.Description != "" {
 			description = &p.Description
 		}
-		grant, err := book.Issue(ctx, balance.Issue{
+		grant, err := book.Issue(ctx, ledger.Issue{
 			Customer: p.CustomerID.UUID(), Unit: p.Currency, Units: p.Amount, Funding: funding,
 			PaidAmount: &p.PaidAmount, PaidCurrency: &payment.Currency,
 			Source: "payment", SourceID: p.PaymentID.String(), Invoker: p.CustomerID.String(),
@@ -153,7 +152,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		// Only the paid part repays debt; promotional value never does. Nothing
 		// is owed in a merchant's unit.
 		if !inUnit {
-			if _, err := owed.Repay(ctx, d.NewWithPgxTx(tx), mid.UUID(), grant, min(p.Amount, p.PaidAmount), now()); err != nil {
+			if _, err := ledger.RepayOwed(ctx, d.NewWithPgxTx(tx), mid.UUID(), grant, min(p.Amount, p.PaidAmount), now()); err != nil {
 				return err
 			}
 		}
@@ -181,7 +180,7 @@ func sameCreditExpiry(a, b *time.Time) bool {
 // the currency and what the balance has not taken of it: pending usage and
 // running charges' accrual.
 func lockCustomerBalance(ctx context.Context, q *gen.Queries, mid, customer uuid.UUID, currency string, now func() time.Time) (int64, int64, error) {
-	book := balance.New(q, mid, now)
+	book := ledger.NewBook(q, mid, now)
 	if err := book.LockCustomer(ctx, customer); err != nil {
 		return 0, 0, err
 	}
@@ -189,7 +188,7 @@ func lockCustomerBalance(ctx context.Context, q *gen.Queries, mid, customer uuid
 	if err != nil || !found {
 		return 0, 0, err
 	}
-	unposted, err := balance.ReadUnposted(ctx, q, balance.Ledger(q), mid, customer, currency, now(), nil)
+	unposted, err := ledger.ReadUnposted(ctx, q, ledger.Ledger(q), mid, customer, currency, now(), nil)
 	if err != nil {
 		return 0, 0, err
 	}

@@ -226,7 +226,7 @@ Journeys:
 - OR-J43-S01, S02, S05, S06, S07 (`TestConfigurationHistory`): an edit and its entry commit and roll back together; a document records each changed object once; the list filters by object and time; a product's revision moves with its keys, not its prices, and its entries carry it; a stale `expected_revision` is refused.
 
 Other tests: `TestBillingIntervalUnits`; metered pricing in
-`internal/modules/money/rating_test.go`, OR-J24-S09, OR-J24-S10; Solana plans
+`internal/modules/ledger/rating_test.go`, OR-J24-S09, OR-J24-S10; Solana plans
 are published only as setup (`POST /v1/catalog/prices` in `TestSolanaPlanChanges`).
 
 Gaps:
