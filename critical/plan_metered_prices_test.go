@@ -25,6 +25,9 @@ func TestPlanMeteredPrices(t *testing.T) {
 	t.Run("OR-J24-S136/a-mid-period-upgrade-splits-the-period-at-the-change", planUpgradeSplit)
 	t.Run("OR-J24-S137/a-customer-with-no-plan-price-uses-the-meters-default", planDefault)
 	t.Run("OR-J05-S35/a-declaration-a-customer-could-hold-two-prices-of-one-meter-under-is-refused", planOverlapRefused)
+	t.Run("OR-J24-S152/a-plan-change-rates-each-plans-usage-on-its-own-included-units-and-tiers", planChangeOwnTerms)
+	t.Run("OR-J24-S153/a-customer-whose-plan-lapsed-or-was-revoked-is-refused-on-a-meter-only-plans-price", planOnlyRefused)
+	t.Run("OR-J05-S36/a-document-renaming-a-tier-group-and-swapping-its-ranks-applies", planGroupRenamed)
 }
 
 // computeMeter declares the compute meter, summing units.
@@ -52,8 +55,14 @@ func meteredProduct(t *testing.T, client *openrails.Client, key, tierGroup strin
 // meterPrice prices compute on a product at amount a unit.
 func meterPrice(t *testing.T, client *openrails.Client, product billing.ProductID, amount int64) (billing.PriceID, error) {
 	t.Helper()
+	return meterTerms(t, client, product, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}})
+}
+
+// meterTerms prices compute on a product with terms.
+func meterTerms(t *testing.T, client *openrails.Client, product billing.ProductID, terms catalog.MeteredTerms) (billing.PriceID, error) {
+	t.Helper()
 	price, err := invoke[*billing.Price](t.Context(), client, "CreatePrice", billing.CreatePriceParams{ProductID: product, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
-		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}})
+		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: terms}})
 	if err != nil {
 		return "", err
 	}
@@ -216,4 +225,116 @@ products:
 	require.Equal(t, "compute", receipt.Failed[0].Key)
 	require.Equal(t, ptr("team"), receipt.Failed[0].ProductKey)
 	require.Contains(t, receipt.Failed[0].Message, `both price meter "compute"`)
+}
+
+// Basic includes 100 units, then 100 a unit; Pro includes 1000, then 60 a
+// unit for 500 and 40 beyond. Pro's price is the older row. A customer uses
+// 150 units on Basic, moves to Pro and uses 1700: each plan rates its own
+// usage from zero, as if the other had none. Basic bills its 50 past 100
+// (5,000) and Pro its 700 past 1000 (500 at 60 and 200 at 40, 38,000).
+func planChangeOwnTerms(t *testing.T) {
+	w := newWorld(t, calendarMonthsAtMonthEnd)
+	computeMeter(t, w.alpha)
+	basic, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "basic", DisplayName: "basic", TierGroup: ptr("plans"), TierRank: 1})
+	require.NoError(t, err)
+	pro, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "pro", DisplayName: "pro", TierGroup: ptr("plans"), TierRank: 2})
+	require.NoError(t, err)
+	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Included: 1000, Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
+		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(int64(500)), UnitAmount: 60}, {UnitAmount: 40}}}}})
+	require.NoError(t, err)
+	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Included: 100, Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
+	require.NoError(t, err)
+	customer := billing.CustomerID(uuid.New())
+	fund(t, w.alpha, customer, "funded-"+customer.String(), 1_000_000)
+	onBasic, err := w.alpha.Access().Grant(t.Context(), "basic", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
+	require.NoError(t, err)
+	month, _ := monthOf(w.clock.Now())
+	stream := newStream()
+	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "on-basic", 150))...)
+
+	w.clock.Advance(time.Hour)
+	require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[0].ID, billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
+	_, err = w.alpha.Access().Grant(t.Context(), "pro", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
+	require.NoError(t, err)
+	w.clock.Advance(time.Minute)
+	settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "on-pro", 1700))...)
+
+	fleet := startFleet(t, w)
+	nextDay(w)
+	postDays(t, fleet)
+	same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 150, amount: 5_000},
+		{meter: "compute", price: proRate, period: month, quantity: 1700, amount: 38_000}}, computeLines(t, w.alpha, customer),
+		"each plan's included units and tiers count its own usage")
+}
+
+// Only Basic prices compute: it has no default. A customer whose Basic grant
+// lapsed, and one whose grant was revoked, are refused usage_not_priced, and
+// a gate's view prices neither as free; Basic's holder is still priced.
+func planOnlyRefused(t *testing.T) {
+	w := newWorld(t)
+	computeMeter(t, w.alpha)
+	basic, basicRate := meteredProduct(t, w.alpha, "basic", "plans", 1, 100)
+	holder := planHolder(t, w.alpha, basic.ID)
+	lapsed, revoked := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+	fund(t, w.alpha, lapsed, "funded-lapsed", 10_000)
+	fund(t, w.alpha, revoked, "funded-revoked", 10_000)
+	_, err := w.alpha.Access().Grant(t.Context(), "lapsing", []billing.CreateProductAccessParams{{CustomerID: lapsed, ProductID: basic.ID, Hours: ptr(1), Reason: billing.GrantReasonComp}})
+	require.NoError(t, err)
+	grants, err := w.alpha.Access().Grant(t.Context(), "revoked", []billing.CreateProductAccessParams{{CustomerID: revoked, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
+	require.NoError(t, err)
+	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(lapsed, "lapsed-held", 1), usageInput(revoked, "revoked-held", 1), usageInput(holder, "holder-held", 1))...)
+
+	require.NoError(t, w.alpha.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "plan canceled"}))
+	w.clock.Advance(2 * time.Hour)
+	view := func(customer billing.CustomerID) billing.ViewParams {
+		return billing.ViewParams{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: ptr("compute")}
+	}
+	out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(),
+		Usage: numbered(1, usageInput(lapsed, "lapsed", 1), usageInput(revoked, "revoked", 1), usageInput(holder, "holder", 1)),
+		Views: []billing.ViewParams{view(lapsed), view(holder)}})
+	for n := int64(1); n <= 2; n++ {
+		require.Equal(t, billing.CodeUsageNotPriced, refusedItem(t, out, n).Error.Code, "item %d", n)
+	}
+	require.Len(t, out.Usage.Refused, 2, "the holder's item is priced")
+	for _, p := range out.Pricing {
+		var prices []billing.PriceID
+		for _, card := range p.MeteredPrices {
+			prices = append(prices, card.PriceID)
+		}
+		switch p.CustomerID {
+		case lapsed:
+			require.False(t, p.Unpriced, "a lapsed plan's meter is not free")
+			require.Empty(t, prices)
+		case holder:
+			require.Equal(t, []billing.PriceID{basicRate}, prices)
+		}
+	}
+}
+
+// Basic and Pro price compute in tier group plans at ranks 1 and 2. One
+// document renames the group tiers and swaps the ranks: no state between its
+// products' writes counts, only the catalog it leaves.
+func planGroupRenamed(t *testing.T) {
+	w := newWorld(t)
+	file := func(group string, basicRank, proRank int) *catalog.Application {
+		plan := func(key string, rank int, amount string) string {
+			return fmt.Sprintf("  %s:\n    display_name: %s\n    tier_group: %s\n    tier_rank: %d\n    prices:\n      compute: {kind: metered, currency: USD, metered: {meter: compute, pricing: {model: per_unit, per_unit: {unit_amount: '%s'}}}}\n",
+				key, key, group, rank, amount)
+		}
+		return catalogFile(t, "schema_version: 1\nmeters:\n  compute: {event_type: compute, value_property: units, aggregation: sum}\nproducts:\n"+
+			plan("basic", basicRank, "100")+plan("pro", proRank, "60"))
+	}
+	receipt, err := declare(t, w.alpha, file("plans", 1, 2))
+	require.NoError(t, err)
+	require.Empty(t, receipt.Failed)
+
+	receipt, err = declare(t, w.alpha, file("tiers", 2, 1))
+	require.NoError(t, err)
+	require.Empty(t, receipt.Failed)
+	for key, rank := range map[string]int{"basic": 2, "pro": 1} {
+		product := productByKey(t, w.alpha, key)
+		require.Equal(t, ptr("tiers"), product.TierGroup, key)
+		require.Equal(t, rank, product.TierRank, key)
+		require.False(t, priceByKey(t, w.alpha, key, "compute").Archived, key)
+	}
 }
