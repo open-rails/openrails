@@ -891,8 +891,9 @@ refresh.
 
 An unresolved NMI refund raises `life.refund.unresolved`. It accepts
 `--not-executed` when NMI's transaction report shows no refund of the original
-sale since the refund was requested that OpenRails has not recorded, with
-`--actor` and `--reason` attesting release. A refund NMI refused outright is
+sale since the refund was requested that OpenRails has not recorded, and at
+least 2 hours have passed since the refund was sent, with `--actor` and
+`--reason` attesting release. A refund NMI refused outright is
 released automatically.
 
 A card removal OpenRails cannot confirm answers 503 `service_unavailable` with `metadata.removal`: `status` and `reference`, the operation's `pin_` id. `pending` means a retry runs the same removal. On NMI, `needs_support` means a retry cannot confirm it: NMI no longer holds the card (deleted there, or an imported vault that is gone), or the PSP's key changed while the removal awaited verification. Support resolves it with `--intent <reference> --receipt <the card's vault id>`, `--actor` and `--reason` attesting that the current key is the card's NMI account; the current key must read the vault as no longer holding the card, and nothing is sent to NMI.
