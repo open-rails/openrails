@@ -152,20 +152,6 @@ func (q *Queries) CountMerchantRowsMandates(ctx context.Context, merchantID uuid
 	return count, err
 }
 
-const countMerchantRowsMoneyAccounts = `-- name: CountMerchantRowsMoneyAccounts :one
-SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
-  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL)
-`
-
-// The accounts whose settings or earned tier a purge clears; their balances
-// stay with the transactions.
-func (q *Queries) CountMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsMoneyAccounts, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsNoticeCircuits = `-- name: CountMerchantRowsNoticeCircuits :one
 SELECT count(*) FROM billing.notice_circuits WHERE merchant_id = $1
 `
@@ -249,6 +235,20 @@ SELECT count(*) FROM billing.psp_customers WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsRailCustomers(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsRailCustomers, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsReceivables = `-- name: CountMerchantRowsReceivables :one
+SELECT count(*) FROM billing.receivables WHERE merchant_id = $1
+  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL)
+`
+
+// The receivables whose settings or earned tier a purge clears; what they
+// owe stays with their invoices.
+func (q *Queries) CountMerchantRowsReceivables(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsReceivables, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -413,18 +413,6 @@ func (q *Queries) PurgeMerchantRowsMandates(ctx context.Context, merchantID uuid
 	return err
 }
 
-const purgeMerchantRowsMoneyAccounts = `-- name: PurgeMerchantRowsMoneyAccounts :exec
-UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
-    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
-    usage_due_at = NULL, updated_at = now()
-WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL)
-`
-
-func (q *Queries) PurgeMerchantRowsMoneyAccounts(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsMoneyAccounts, merchantID)
-	return err
-}
-
 const purgeMerchantRowsNoticeCircuits = `-- name: PurgeMerchantRowsNoticeCircuits :exec
 DELETE FROM billing.notice_circuits WHERE merchant_id = $1
 `
@@ -494,6 +482,18 @@ DELETE FROM billing.psp_customers WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsRailCustomers(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsRailCustomers, merchantID)
+	return err
+}
+
+const purgeMerchantRowsReceivables = `-- name: PurgeMerchantRowsReceivables :exec
+UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+    usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
+    usage_due_at = NULL, due_alert_amount = NULL, updated_at = now()
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL)
+`
+
+func (q *Queries) PurgeMerchantRowsReceivables(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsReceivables, merchantID)
 	return err
 }
 

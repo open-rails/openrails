@@ -40,7 +40,7 @@ var balanceFigures = map[string][2]billing.RevenueFigure{
 
 const reportCreditsSoldSQL = `SELECT cl.paid_currency, COALESCE('prod_' || cl.product_id::text, ''), sum(cl.paid_amount)::bigint
 FROM billing.wallet_grants cl
-WHERE cl.merchant_id = $1 AND cl.created_at >= $2 AND cl.created_at < $3 AND cl.paid_amount IS NOT NULL
+WHERE cl.merchant_id = $1 AND cl.created_at >= $2 AND cl.created_at < $3 AND cl.paid_amount > 0
 GROUP BY 1, 2`
 
 // RevenueReport is the merchant's figures for an accounting month (YYYY-MM)

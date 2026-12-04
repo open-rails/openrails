@@ -19,14 +19,13 @@ WHERE id = sqlc.arg(merchant_id)::uuid;
 
 -- name: MerchantHasEarnedTiers :one
 -- Accounts the rules evaluated or will.
-SELECT (EXISTS (SELECT 1 FROM billing.money_accounts WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_rules_generation IS NOT NULL)
-    OR EXISTS (SELECT 1 FROM billing.money_accounts WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_next_at IS NOT NULL))::boolean;
+SELECT (EXISTS (SELECT 1 FROM billing.receivables WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_rules_generation IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM billing.receivables WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_next_at IS NOT NULL))::boolean;
 
 -- name: LockTierAccounts :exec
 -- Serialize receipt writes before reading their aggregate from a fresh
--- snapshot. The no-op update locks the row without the key lock that
--- intakes' key-share holds conflict with.
-INSERT INTO billing.money_accounts AS a (merchant_id, customer_id, currency)
+-- snapshot: the no-op update locks the row.
+INSERT INTO billing.receivables AS a (merchant_id, customer_id, currency)
 SELECT sqlc.arg(merchant_id)::uuid, p.customer_id, p.currency
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS p(customer_id uuid, currency text)
 ORDER BY p.customer_id, p.currency
@@ -51,20 +50,20 @@ LEFT JOIN LATERAL (
 ) t ON true;
 
 -- name: SetEarnedTiers :exec
-UPDATE billing.money_accounts t SET earned_tier = p.tier, tier_next_at = p.next_at, tier_rules_generation = sqlc.arg(generation)::bigint
+UPDATE billing.receivables t SET earned_tier = p.tier, tier_next_at = p.next_at, tier_rules_generation = sqlc.arg(generation)::bigint
 FROM jsonb_to_recordset(sqlc.arg(tiers)::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
 
 -- name: MarkEarnedTiersDue :exec
 -- A writer that cannot evaluate the active rules keeps each account's last
 -- tier and leaves it due now: with none, its first is pending.
-UPDATE billing.money_accounts t SET tier_next_at = sqlc.arg(at)::timestamptz
+UPDATE billing.receivables t SET tier_next_at = sqlc.arg(at)::timestamptz
 FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS p(customer_id uuid, currency text)
 WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
 
 -- name: ListStaleTierAccounts :many
 -- Tiers computed under rules since replaced, a page at a time.
-SELECT customer_id, currency FROM billing.money_accounts
+SELECT customer_id, currency FROM billing.receivables
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_rules_generation < sqlc.arg(generation)::bigint
 ORDER BY tier_rules_generation LIMIT sqlc.arg(row_limit)::int
 FOR NO KEY UPDATE SKIP LOCKED;
@@ -74,12 +73,12 @@ FOR NO KEY UPDATE SKIP LOCKED;
 -- rules since replaced: one indexed probe of each per merchant.
 SELECT m.id FROM billing.merchants m
 WHERE m.deleted_at IS NULL AND m.id > sqlc.arg(after_merchant)::uuid AND (
-    EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_next_at <= sqlc.arg(at)::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.money_accounts t WHERE t.merchant_id = m.id AND t.tier_rules_generation < m.tier_rules_generation))
+    EXISTS (SELECT 1 FROM billing.receivables t WHERE t.merchant_id = m.id AND t.tier_next_at <= sqlc.arg(at)::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.receivables t WHERE t.merchant_id = m.id AND t.tier_rules_generation < m.tier_rules_generation))
 ORDER BY m.id LIMIT sqlc.arg(row_limit)::int;
 
 -- name: ListDueTierAccounts :many
-SELECT customer_id, currency FROM billing.money_accounts
+SELECT customer_id, currency FROM billing.receivables
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND tier_next_at <= sqlc.arg(at)::timestamptz
 ORDER BY tier_next_at, customer_id, currency LIMIT sqlc.arg(row_limit)::int
 FOR NO KEY UPDATE SKIP LOCKED;

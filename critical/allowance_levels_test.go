@@ -44,12 +44,15 @@ func trustedTiers(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// capacities are the customer's lines' capacities, by allowance, in whole
+// capacities are the customer's declared allowances' capacities, in whole
 // units of their meters.
 func capacities(t *testing.T, client *openrails.Client, customer billing.CustomerID) map[string]int64 {
 	t.Helper()
 	out := map[string]int64{}
 	for _, line := range mustAllowances(t, client, customer) {
+		if line.Allowance == catalog.BalanceAllowance {
+			continue
+		}
 		require.Zero(t, line.Capacity%catalog.Unit, line.Allowance)
 		out[line.Allowance] = line.Capacity / catalog.Unit
 	}
@@ -64,11 +67,10 @@ func consumeOne(t *testing.T, client *openrails.Client, customer billing.Custome
 	return out
 }
 
-// tierOf funds the customer, opening its USD account, and assigns it tier
-// there.
+// tierOf makes the customer and assigns it tier in USD.
 func tierOf(t *testing.T, w *world, customer billing.CustomerID, tier string) {
 	t.Helper()
-	fund(t, w.alpha, customer, "tier-"+customer.String(), 1)
+	require.NoError(t, w.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{customer}))
 	setCustomerTier(t, w, customer, "USD", tier)
 }
 
@@ -270,9 +272,7 @@ func spendCapSales(t *testing.T, base string, tiers ...billing.TrustTier) *sales
 		document += fmt.Sprintf("{tier: %s, amount: \"50 USD\"}", tier.Name)
 	}
 	applyAllowances(t, s.a.alpha, document+"]}\n")
-	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
-		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
-	}
+	onCredit(t, s.a.alpha, alice(s), bob(s))
 	return s
 }
 

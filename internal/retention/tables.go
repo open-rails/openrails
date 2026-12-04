@@ -31,7 +31,9 @@ var Tables = map[string]Table{
 	"destructive_actions": {Permanent, permanent},
 	// Money, wallet grants, owed usage and receipts.
 	"wallet_transactions":     {Permanent, permanent},
-	"money_accounts":          {Class: State},
+	"wallets":                 {Class: State},
+	"receivables":             {Class: State},
+	"usage_accounts":          {Class: State},
 	"wallet_grants":           {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},
@@ -48,6 +50,7 @@ var Tables = map[string]Table{
 	"incident_items":         {Rows, "deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing."},
 	"invoices":               {Permanent, permanent},
 	"invoice_lines":          {Rows, "deleted with their invoice."},
+	"usage_line_postings":    {Rows, "deleted with their invoice line."},
 	"checkout_sessions":      {Rows, "a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent."},
 	"checkout_session_lines": {Rows, "deleted with their checkout session."},
 	"webhook_events":         {Rows, "completed events are deleted 90 days after completed_at."},

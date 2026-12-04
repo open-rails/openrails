@@ -236,24 +236,45 @@ func httpURL(raw string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
-// NormalizeBalanceNotices validates a merchant's default low-balance lines.
+// NormalizeBalanceNotices validates a merchant's default low-balance lines,
+// each in a merchant's unit (only units are held), and its amount-due lines,
+// each in a registry currency (only those are owed).
 func NormalizeBalanceNotices(in billing.BalanceNoticeSettings) (models.BalanceNoticeConfiguration, error) {
 	var out models.BalanceNoticeConfiguration
-	for i, line := range in.LowAmounts {
+	var err error
+	if out.LowAmounts, err = noticeAmounts("low_amounts", in.LowAmounts, validateUnitCode); err != nil {
+		return out, err
+	}
+	out.DueAmounts, err = noticeAmounts("due_amounts", in.DueAmounts, moneyutil.ValidateCurrency)
+	return out, err
+}
+
+// validateUnitCode errors on a code no merchant's unit can be.
+func validateUnitCode(code string) error {
+	if !currency.IsUnitCode(code) {
+		return fmt.Errorf("money: %q is no merchant unit: a low-balance line is in a unit a wallet holds", code)
+	}
+	return nil
+}
+
+// noticeAmounts validates one list of alert lines, at most one a currency.
+func noticeAmounts(field string, lines []billing.BalanceNoticeAmount, validate func(string) error) (map[string]int64, error) {
+	var out map[string]int64
+	for i, line := range lines {
 		currency := moneyutil.NormalizeCurrency(string(line.Currency))
-		if err := moneyutil.ValidateCurrency(currency); err != nil {
-			return out, fmt.Errorf("balance_notices.low_amounts[%d].currency: %w", i, err)
+		if err := validate(currency); err != nil {
+			return nil, fmt.Errorf("balance_notices.%s[%d].currency: %w", field, i, err)
 		}
-		if _, dup := out.LowAmounts[currency]; dup {
-			return out, fmt.Errorf("balance_notices.low_amounts names %s twice", currency)
+		if _, dup := out[currency]; dup {
+			return nil, fmt.Errorf("balance_notices.%s names %s twice", field, currency)
 		}
 		if line.Amount < 0 {
-			return out, fmt.Errorf("balance_notices.low_amounts[%d].amount must be >= 0", i)
+			return nil, fmt.Errorf("balance_notices.%s[%d].amount must be >= 0", field, i)
 		}
-		if out.LowAmounts == nil {
-			out.LowAmounts = map[string]int64{}
+		if out == nil {
+			out = map[string]int64{}
 		}
-		out.LowAmounts[currency] = line.Amount
+		out[currency] = line.Amount
 	}
 	return out, nil
 }

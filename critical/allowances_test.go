@@ -131,12 +131,10 @@ products:
   proroll: {display_name: Pro rollover, entitlements: [proroll]}
 `
 
-// aiLine is the customer's one line on AI requests.
+// aiLine is the customer's line on AI requests.
 func aiLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
-	lines := mustAllowances(t, client, customer)
-	require.Len(t, lines, 1)
-	return lines[0]
+	return allowanceLine(t, client, customer, "ai")
 }
 
 // aiSpend consumes n AI requests of the customer's, each refused nothing.
@@ -423,7 +421,7 @@ func TestAllowances(t *testing.T) {
 		voteRequest.RequestID, voteRequest.Usage.EventType = "gate-typo", "translation-vot"
 		_, err = g.Admit(t.Context(), voteRequest)
 		requireCode(t, err, billing.CodeUsageNotPriced)
-		balance(t, a.alpha, customer, 0, 0, 0)
+		walletBalance(t, a.alpha, customer, 0, 0, 0)
 		report, err := invoke[*billing.Usage](t.Context(), a.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType,
 			From: a.clock.Now().Add(-time.Hour), To: a.clock.Now().Add(time.Hour)})
 		require.NoError(t, err)
@@ -445,7 +443,7 @@ allowances:
   spend-everyone: {meter: rated-spend, amount: "0.003 USD", usage_period: {interval: "1 month"}}
   spend-gold: {meter: rated-spend, amount: "0.003 USD", levels: [{tier: gold, amount: "0.001 USD"}], usage_period: {interval: "1 month"}}
 `)
-		meterForCapture(t, w)
+		meterForCaptureIn(t, w, "USD")
 		customer := billing.CustomerID(uuid.New())
 		// A rate allowance and an allowance on one meter: the rolling day's two,
 		// then the week's third.
@@ -460,7 +458,9 @@ allowances:
 
 		// Rated-spend restrictions all apply: the gold tier's level lowers
 		// spend-gold, whose smaller cap binds beside every customer's.
-		fund(t, w.alpha, customer, "funded", 10_000)
+		// Dollars are spent on a credit line, opened before the tier: the
+		// caps bind, not the balance.
+		onCredit(t, w.alpha, customer)
 		setCustomerTier(t, w, customer, "USD", "gold")
 		require.Equal(t, []string{"spend-everyone", "spend-gold"}, func() []string {
 			var out []string
@@ -471,8 +471,8 @@ allowances:
 			}
 			return out
 		}())
-		requireAllowanceExhausted(t, admitOne(t, w.alpha, computeSpend(customer, "past-gold", 2000)), "spend-gold")
-		require.True(t, admitOne(t, w.alpha, computeSpend(customer, "within", 900)).Allowed())
+		requireAllowanceExhausted(t, admitOne(t, w.alpha, dollarSpend(customer, "past-gold", 2000)), "spend-gold")
+		require.True(t, admitOne(t, w.alpha, dollarSpend(customer, "within", 900)).Allowed())
 	})
 
 	t.Run("OR-J23-S67/allowances-need-no-event-store", func(t *testing.T) {
@@ -518,9 +518,7 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		line := func() billing.CustomerAllowance {
 			t.Helper()
-			lines := mustAllowances(t, w.alpha, customer)
-			require.Len(t, lines, 1)
-			return lines[0]
+			return allowanceLine(t, w.alpha, customer, "ai-weekly")
 		}
 		spend := func(key string, n int) {
 			t.Helper()

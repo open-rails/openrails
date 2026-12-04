@@ -173,7 +173,7 @@ func noStorePurchases(t *testing.T) {
 	ctx := t.Context()
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	pack, err := invoke[*billing.Product](ctx, a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
@@ -183,11 +183,11 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	b, err := invoke[*billing.Balance](ctx, a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](ctx, a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 	require.NoError(t, err)
 	require.EqualValues(t, 25_000_000, b.AvailableAmount)
 
-	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
 	_, err = a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(900 * time.Second)
@@ -306,13 +306,13 @@ func rawEventsKept(t *testing.T) {
 	require.Contains(t, ttl(), "TTL toDateTime(ingested_at) + toIntervalDay(30) ")
 	client, err := declaredMerchant(engine, "alpha")
 	require.NoError(t, err)
-	usageMeter(t, client, 100)
+	walletMeter(t, client, 100)
 	customer := billing.CustomerID(uuid.New())
 	fund(t, client, customer, "kept", 1000)
-	settleUsage(t, client, newStream(), usageInput(customer, "kept", 1))
+	settleUsage(t, client, newStream(), walletInput(customer, "kept", 1))
 	now := w.clock.Now()
 	read := func(from time.Time) error {
-		_, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker, From: from, To: now.Add(time.Hour)})
+		_, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker, From: from, To: now.Add(time.Hour)})
 		return err
 	}
 	require.NoError(t, read(now.Add(-29*24*time.Hour)), "by invoker reaches back the 30 days kept")
@@ -374,13 +374,13 @@ func concurrentStoreMigrations(t *testing.T) {
 	require.EqualValues(t, 1, stores, "one store identity")
 	first, err := declaredMerchant(engines[0], "alpha")
 	require.NoError(t, err)
-	usageMeter(t, first, 100)
+	walletMeter(t, first, 100)
 	for i, engine := range engines {
 		client, err := declaredMerchant(engine, "alpha")
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, client, customer, "funded", 1000)
-		settleUsage(t, client, newStream(), usageInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))
-		balance(t, client, customer, 900, 100, 1000)
+		settleUsage(t, client, newStream(), walletInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))
+		walletBalance(t, client, customer, 900, 100, 1000)
 	}
 }

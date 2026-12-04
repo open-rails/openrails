@@ -538,7 +538,7 @@ func TestGate(t *testing.T) {
 
 	t.Run("OR-J23-S37/four-gates-racing-a-small-balance-overshoot-at-most-the-bound", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		usageMeter(t, a.alpha, 100)
+		walletMeter(t, a.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "funded", 40_000)
 		gates := make([]*openrails.Gate, 4)
@@ -556,7 +556,7 @@ func TestGate(t *testing.T) {
 				refusals := 0
 				for n := 0; n < 200 && refusals < 3; n++ {
 					time.Sleep(100 * time.Millisecond)
-					ticket, err := admitCaptured(t.Context(), g, computeWork(customer, fmt.Sprintf("race-%d-%d", i, n), 1))
+					ticket, err := admitCaptured(t.Context(), g, walletWork(customer, fmt.Sprintf("race-%d-%d", i, n), 1))
 					if err != nil {
 						t.Errorf("consume: %v", err)
 						return
@@ -573,7 +573,7 @@ func TestGate(t *testing.T) {
 		for _, g := range gates {
 			gateFlush(t, g)
 		}
-		b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Equal(t, admitted.Load(), 40_000-b.AvailableAmount, "every admitted request settled once")
 		// The bound: what the other gates admit in four sync intervals, plus
@@ -584,7 +584,7 @@ func TestGate(t *testing.T) {
 
 	t.Run("OR-J23-S38/two-gates-and-an-unreachable-openrails-spend-at-most-the-remaining", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		usageMeter(t, a.alpha, 100)
+		walletMeter(t, a.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "funded", 10_000)
 		type process struct {
@@ -599,7 +599,7 @@ func TestGate(t *testing.T) {
 		// Each gate syncs while the other is live, as active gates do.
 		for round := range 2 {
 			for i, p := range processes {
-				_, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("warm-%d-%d", round, i), 1))
+				_, err := admitCaptured(t.Context(), p.gate, walletWork(customer, fmt.Sprintf("warm-%d-%d", round, i), 1))
 				require.NoError(t, err)
 				gateFlush(t, p.gate)
 			}
@@ -609,7 +609,7 @@ func TestGate(t *testing.T) {
 		}
 		// Each learns at its next sync that OpenRails is unreachable.
 		for i, p := range processes {
-			_, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("noticed-%d", i), 1))
+			_, err := admitCaptured(t.Context(), p.gate, walletWork(customer, fmt.Sprintf("noticed-%d", i), 1))
 			require.NoError(t, err)
 		}
 		time.Sleep(1500 * time.Millisecond)
@@ -617,7 +617,7 @@ func TestGate(t *testing.T) {
 		spent := make([]int64, len(processes))
 		for i, p := range processes {
 			for n := range 200 {
-				ticket, err := admitCaptured(t.Context(), p.gate, computeWork(customer, fmt.Sprintf("offline-%d-%d", i, n), 1))
+				ticket, err := admitCaptured(t.Context(), p.gate, walletWork(customer, fmt.Sprintf("offline-%d-%d", i, n), 1))
 				if errors.Is(err, openrails.ErrUnavailable) {
 					break
 				}
@@ -649,7 +649,7 @@ func TestGate(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 			next.free()
 			require.NoError(t, <-flushed, "a flush begun after OpenRails came back")
-			b, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+			b, err := invoke[*billing.Wallet](t.Context(), a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, b.AvailableAmount, int64(0), "the two gates together spent at most what was left, each its share: %v units", spent)
 		}
@@ -718,4 +718,11 @@ func TestGate(t *testing.T) {
 		gateFlush(t, g)
 		require.EqualValues(t, catalog.Unit, customerAllowance(t, a.alpha, customer, "tick").Used, "it settles in the window it was admitted in")
 	})
+}
+
+// walletWork is computeWork in walletUnit.
+func walletWork(customer billing.CustomerID, id string, units int64) billing.AdmitParams {
+	p := computeWork(customer, id, units)
+	p.Currency = walletUnit
+	return p
 }

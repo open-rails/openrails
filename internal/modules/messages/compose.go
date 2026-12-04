@@ -92,6 +92,7 @@ func (d *draft) data(f fact, amount func(*int64) string, product, to string) {
 		{"currency", string(n.Currency)}, {"amount", amount(n.Amount)}, {"amount_due", amount(n.AmountDue)},
 		{"old_amount", amount(n.OldAmount)}, {"new_amount", amount(n.NewAmount)}, {"overdue_amount", amount(n.OverdueAmount)},
 		{"available_amount", amount(n.AvailableAmount)}, {"owed_amount", amount(n.OwedAmount)}, {"low_balance_amount", amount(n.LowBalanceAmount)},
+		{"amount_due_line", amount(n.AmountDueLine)},
 		{"occurred_at", day(&f.OccurredAt)}, {"ended_at", day(n.EndedAt)}, {"effective_at", day(n.EffectiveAt)},
 		{"period_starts_at", day(n.PeriodStartsAt)}, {"period_ends_at", day(n.PeriodEndsAt)}, {"due_at", day(n.DueAt)},
 		{"next_attempt_at", day(n.NextAttemptAt)}, {"overdue_started_at", day(n.OverdueStartedAt)},
@@ -320,6 +321,10 @@ func compose(f fact) message.Message {
 		m.title = "Your balance" + with(" with ", merchant) + " is running low"
 		m.say("Your balance is down to "+or(amount(d.AvailableAmount), "a little")+".", "Add funds to keep going.")
 		m.act("Add funds", billingURL)
+	case models.NotificationReceivableHigh:
+		m.title = "Your balance due" + with(" to ", merchant) + " has grown"
+		m.say("You now owe " + or(amount(d.AmountDue), "more than your alert line") + ".")
+		m.act("Review your billing", billingURL)
 	case models.NotificationInvoiceDue:
 		m.title = "Payment due" + with(" to ", merchant)
 		m.say("You owe " + or(amount(d.AmountDue), "a balance") + with(", due on ", day(d.DueAt)) + ".")

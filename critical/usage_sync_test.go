@@ -174,11 +174,11 @@ func periodless(t *testing.T, at time.Time, invoice *billing.Invoice) []meteredL
 	return out
 }
 
-// usageDeductions are the customer's USD balance movements that posted usage,
+// usageDeductions are the customer's wallet movements that posted usage,
 // newest first: each names the usage invoice it billed.
 func usageDeductions(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.WalletTransaction {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
 	require.NoError(t, err)
 	var out []billing.WalletTransaction
 	for _, tx := range page.Items {
@@ -199,4 +199,32 @@ func postedOn(t *testing.T, client *openrails.Client, tx billing.WalletTransacti
 	require.NoError(t, err)
 	require.Equal(t, billing.InvoiceOriginUsage, invoice.Origin)
 	return invoice
+}
+
+// walletMeter is usageMeter priced in walletUnit: usage a wallet pays.
+func walletMeter(t *testing.T, client *openrails.Client, amount int64) (*billing.Product, billing.CreatePriceParams) {
+	t.Helper()
+	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
+	require.NoError(t, err)
+	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: walletUnit,
+		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: amount, DivideBy: 1}}}}}
+	_, err = setMeterAndPrice(t.Context(), client, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
+	require.NoError(t, err)
+	return product, price
+}
+
+// walletInput is usageInput in walletUnit.
+func walletInput(customer billing.CustomerID, id string, units int64) billing.UsageEvent {
+	in := usageInput(customer, id, units)
+	in.Currency = walletUnit
+	return in
+}
+
+// walletItems is unitItems in walletUnit.
+func walletItems(customer billing.CustomerID, first int64, count int) []billing.UsageEvent {
+	items := unitItems(customer, first, count)
+	for i := range items {
+		items[i].Currency = walletUnit
+	}
+	return items
 }

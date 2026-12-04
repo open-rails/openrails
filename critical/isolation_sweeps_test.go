@@ -488,18 +488,18 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	require.NoError(t, err)
 
 	applyAllowances(t, a.alpha, votesCatalog)
-	usageMeter(t, a.alpha, 100)
+	walletMeter(t, a.alpha, 100)
 	fund(t, a.alpha, alice, "isolation-funds", 1_000_000)
 	grants := listIDs(t, a, owner, "/v1/admin/wallet-grants?customer_id="+alice.String())
 	p.add("WalletGrantID", grants...)
 	p.add("grant-source", "isolation-funds")
 	stream := newStream()
-	settleUsage(t, a.alpha, stream, usageInput(alice, "isolation-work", 2))
+	settleUsage(t, a.alpha, stream, walletInput(alice, "isolation-work", 2))
 	p.add("UsageStreamID", stream.String())
 	p.add("ConsumptionID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
 	p.add("meter", "translation-votes", "compute")
 	p.add("allowance", "votes")
-	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: "USD", RatePerHour: 3600})
+	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: walletUnit, RatePerHour: 3600})
 	require.NoError(t, err)
 	p.add("reference", "isolation-running")
 
@@ -583,7 +583,7 @@ func TestIsolationSweeps(t *testing.T) {
 			map[string]string{"Idempotency-Key": "alice-open"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		draft := setDraftLine(t, a, a.aliceToken, extra.ID, nil)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/USD", a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(int64(5_000_000))})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/"+walletUnit, a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(int64(5_000_000))})
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		mine := party{}
@@ -632,13 +632,13 @@ func TestIsolationSweeps(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
 			applyAllowances(t, client, votesCatalog)
-			usageMeter(t, client, 100)
+			walletMeter(t, client, 100)
 			hostProduct(t, client, "isolation-pass")
 		}
 		fund(t, w.alpha, customer, "alpha-funds", 1000)
 		fund(t, w.beta, customer, "beta-funds", 5000)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "alpha-work", 3))
-		settleUsage(t, w.beta, newStream(), usageInput(customer, "beta-work", 7))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "alpha-work", 3))
+		settleUsage(t, w.beta, newStream(), walletInput(customer, "beta-work", 7))
 		vote(t, w.alpha, customer, "alpha-vote")
 		_, err := w.alpha.Customers().Update(ctx, customer, billing.UpdateCustomerParams{TrustLevels: []billing.TrustLevel{{Currency: "USD", TrustLevel: "gold"}}})
 		require.NoError(t, err)
@@ -646,7 +646,7 @@ func TestIsolationSweeps(t *testing.T) {
 		require.NoError(t, err)
 		// A gate at alpha holds two units of the customer's balance there.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
-		held := gateAdmit(t, g, computeWork(customer, "alpha-held", 2))
+		held := gateAdmit(t, g, walletWork(customer, "alpha-held", 2))
 		t.Cleanup(func() { _ = held.Release(context.Background()) })
 		gateFlush(t, g)
 		deadline := time.Now().Add(15 * time.Second)
@@ -656,11 +656,11 @@ func TestIsolationSweeps(t *testing.T) {
 		}
 
 		// Balances, the balance's allowance line and its holds.
-		balance(t, w.alpha, customer, 700, 300, 1000)
-		balance(t, w.beta, customer, 4300, 700, 5000)
-		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.beta, customer, 4300, 700, 5000)
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: 1000, Used: 300, Held: 200, Remaining: 500},
 			customerAllowance(t, w.alpha, customer, catalog.BalanceAllowance))
-		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
+		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: walletUnit, Capacity: 5000, Used: 700, Remaining: 4300},
 			customerAllowance(t, w.beta, customer, catalog.BalanceAllowance), "alpha's hold is not beta's")
 		// Allowances: alpha's vote is not beta's, nor beta's alpha's.
 		require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Used)
@@ -671,10 +671,10 @@ func TestIsolationSweeps(t *testing.T) {
 		// Usage reads, series and the metrics' customer filter.
 		window := [2]time.Time{w.clock.Now().Add(-time.Hour), w.clock.Now().Add(time.Hour)}
 		for client, amount := range map[*openrails.Client]int64{w.alpha: 300, w.beta: 700} {
-			report, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
+			report, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)
 			require.Equal(t, amount, computed(report.Rows), "usage report")
-			series, err := invoke[*billing.UsageSeries](ctx, client, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
+			series, err := invoke[*billing.UsageSeries](ctx, client, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour,
 				GroupBy: billing.UsageByEventType, From: window[0], To: window[1]})
 			require.NoError(t, err)
 			var total int64
@@ -715,13 +715,13 @@ func computed(rows []billing.UsageRow) int64 {
 	return total
 }
 
-// usageChargedOn is client's usage_charged in USD for customer on day's UTC
-// day, by charge.
+// usageChargedOn is client's usage_charged in walletUnit for customer on
+// day's UTC day, by charge.
 func usageChargedOn(t *testing.T, client *openrails.Client, customer billing.CustomerID, day time.Time) map[string]int64 {
 	t.Helper()
 	date := day.UTC().Format(time.DateOnly)
 	result, err := invoke[*billing.MetricsResult](t.Context(), client, "QueryMetrics", billing.QueryMetricsParams{Measures: []string{"usage_charged"}, By: []string{"charge"},
-		Filters: map[string][]string{"customer": {customer.String()}, "currency": {"USD"}}, Range: &billing.MetricsRange{From: date, To: date}})
+		Filters: map[string][]string{"customer": {customer.String()}, "currency": {walletUnit}}, Range: &billing.MetricsRange{From: date, To: date}})
 	require.NoError(t, err)
 	columns := map[string]int{}
 	for i, c := range result.Columns {

@@ -378,6 +378,50 @@ func (q *Queries) ListRecurringBenefitOverlaps(ctx context.Context, merchantID u
 	return items, nil
 }
 
+const listUnitListPrices = `-- name: ListUnitListPrices :many
+SELECT key, (credit_grant ->> 'currency')::text AS unit,
+       COALESCE((credit_grant -> 'unit_price' ->> 'amount')::bigint, 0)::bigint AS price,
+       COALESCE(credit_grant -> 'unit_price' ->> 'currency', '')::text AS price_currency
+FROM billing.products
+WHERE merchant_id = $1::uuid AND deleted_at IS NULL AND NOT archived
+  AND COALESCE((credit_grant ->> 'from_payment')::boolean, false)
+ORDER BY key
+`
+
+type ListUnitListPricesRow struct {
+	Key           string
+	Unit          string
+	Price         int64
+	PriceCurrency string
+}
+
+// The merchant's live pay-any-amount credit products: each is its unit's
+// list price in the currency of its unit_price.
+func (q *Queries) ListUnitListPrices(ctx context.Context, merchantID uuid.UUID) ([]ListUnitListPricesRow, error) {
+	rows, err := q.db.Query(ctx, listUnitListPrices, merchantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnitListPricesRow
+	for rows.Next() {
+		var i ListUnitListPricesRow
+		if err := rows.Scan(
+			&i.Key,
+			&i.Unit,
+			&i.Price,
+			&i.PriceCurrency,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockProductForDelete = `-- name: LockProductForDelete :one
 SELECT id, key FROM billing.products
 WHERE products.merchant_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL

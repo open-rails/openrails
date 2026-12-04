@@ -255,7 +255,7 @@ func (s *Service) revokeUnscheduled(ctx context.Context, customer billing.Custom
 		return nil, err
 	}
 	now := s.now()
-	currencies, err := s.rt.DB.Gen(ctx).ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
+	currencies, err := s.rt.DB.Gen(ctx).ListCustomerMoneyCurrencies(ctx, gen.ListCustomerMoneyCurrenciesParams{MerchantID: mid.UUID(), CustomerID: customer.UUID()})
 	if err != nil {
 		return nil, err
 	}

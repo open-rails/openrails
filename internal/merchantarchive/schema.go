@@ -95,10 +95,13 @@ var omittedColumns = map[string][]string{
 	},
 	// The earned tier is evaluated from the payments restored
 	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
-	"money_accounts": {
+	"receivables": {
 		"earned_tier",
 		"tier_next_at",
 		"tier_rules_generation",
+		"due_alerted_at",
+	},
+	"wallets": {
 		"low_alerted_at",
 		"depleted_alerted_at",
 	},

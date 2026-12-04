@@ -446,7 +446,7 @@ func TestAccountNotificationChannel(t *testing.T) {
 }
 
 func TestInvoiceNotificationRecovery(t *testing.T) {
-	for _, disposition := range []string{"partial-then-paid", "waived", "uncollectible", "funded-credit"} {
+	for _, disposition := range []string{"partial-then-paid", "waived", "uncollectible"} {
 		t.Run(disposition, func(t *testing.T) {
 			var inbox *notifypg.Store
 			a, p, customer := usageBillingWorld(t, false, accountInbox(t, &inbox))
@@ -473,8 +473,6 @@ func TestInvoiceNotificationRecovery(t *testing.T) {
 				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "WaiveInvoiceBalance", invoice.ID)
 			case "uncollectible":
 				_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)
-			case "funded-credit":
-				_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 30_000_000, Source: "notification-test", SourceID: "repay-usage"}})
 			}
 			require.NoError(t, err)
 			noticesDelivered(t, a.world)

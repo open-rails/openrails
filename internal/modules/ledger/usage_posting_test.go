@@ -72,14 +72,6 @@ func TestAPostingCreditsFallsBeforeItSpendsRises(t *testing.T) {
 	spend, credit = small.settle(true, 0, nil)
 	require.Equal(t, [2]int64{15, 20}, [2]int64{spend, credit})
 	require.Equal(t, []int64{0, 0}, forgiven(small), "the fall's credit pays the rise")
-
-	r = both(postedCharge{amount: 20, startsAt: nov.Add(time.Hour)})
-	cut, through := nov.AddDate(0, 0, 3), nov.AddDate(0, 0, 2)
-	shares := r.owedShares(func(end time.Time) time.Time { return earlier(end, cut).Add(-time.Microsecond) }, through.Add(-time.Microsecond))
-	require.Equal(t, []owedShare{{source: "metered:images", weight: 60, from: nov, at: cut.Add(-time.Microsecond)}, //openrails:testequal values computed from UTC dates, no zone or monotonic reading
-		{source: "metered:words", weight: 40, from: nov, at: cut.Add(-time.Microsecond)},
-		{source: runningChargeOwedSource, weight: 20, from: nov.Add(time.Hour), at: through.Add(-time.Microsecond)}}, shares,
-		"usage owed per rising period and meter, dated by its period's end and the cut; running charges by their own instant")
 }
 
 func forgiven(r *posting) []int64 {

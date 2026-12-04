@@ -62,7 +62,10 @@ type CustomerAllowanceListParams struct {
 // Remaining its balance less Held; for a counter or rated-spend allowance,
 // Capacity is the amount (for balance, the balance plus any credit line)
 // and Used what usage took (for balance, what is owed, pending and
-// accrued). Unit is a currency allowance's currency, else its meter's
+// accrued: in a real currency, which no wallet holds, a posting moves usage
+// from pending to owed and Used stays). A balance line is listed for each
+// wallet, each real currency the customer has an account in, and each unit
+// it uses or can buy on account. Unit is a currency allowance's currency, else its meter's
 // name. Held is what live gates' usage holds claim. Remaining is Capacity -
 // Used - Held and may be negative. A first-use window before its first use,
 // a rate allowance and one that never resets have no WindowStartsAt;

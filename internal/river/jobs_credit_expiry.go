@@ -52,25 +52,25 @@ func (w CreditExpiryWorker) Pass(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return errors.Join(failed.Err(), err)
 			}
-			key := balance{row.MerchantID, row.CustomerID, row.Unit}
+			key := balance{row.MerchantID, row.CustomerID, row.Currency}
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "credit expiry", func(ctx context.Context) error {
 				return w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-					return w.Ledger.ExpireWalletGrantsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Unit, now)
+					return w.Ledger.ExpireWalletGrantsInTx(ctx, w.DB.NewWithPgxTx(tx), billing.CustomerID(row.CustomerID), row.Currency, now)
 				})
 			})
 			// A lapse waiting on usage past what OpenRails counts keeps its
 			// grant, reported by its incident; the pass goes on.
 			if errors.Is(err, db.ErrUsageTotalOverflow) {
 				if w.Log != nil {
-					w.Log.WarnContext(ctx, "credit expiry waits: usage total overflow", "merchant", row.MerchantID, "customer", row.CustomerID, "unit", row.Unit, "error", err)
+					w.Log.WarnContext(ctx, "credit expiry waits: usage total overflow", "merchant", row.MerchantID, "customer", row.CustomerID, "currency", row.Currency, "error", err)
 				}
 				err = nil
 			}
-			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Unit), err)
+			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Currency), err)
 		}
 		if len(due) < creditExpiryBatch {
 			return failed.Err()

@@ -31,12 +31,12 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	if err != nil {
 		return err
 	}
-	if grant.PaidAmount == nil || *grant.PaidAmount <= 0 || grant.PaidCurrency == nil ||
+	if grant.PaidAmount <= 0 || grant.PaidCurrency == nil ||
 		reversal.CustomerID != grant.CustomerID || reversal.Currency != *grant.PaidCurrency ||
 		reversal.RefundedPaymentID == nil || *reversal.RefundedPaymentID != original || reversal.Amount == math.MinInt64 {
 		return fmt.Errorf("settled reversal contradicts credit funding")
 	}
-	paid := *grant.PaidAmount
+	paid := grant.PaidAmount
 	before, err := q.PreviousCreditReversalCash(ctx, gen.PreviousCreditReversalCashParams{
 		MerchantID: mid, PaymentID: original, ReversalID: reversal.ID, PaidAmount: paid,
 	})
@@ -45,11 +45,11 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	}
 	after := before + min(-reversal.Amount, paid-before)
 	units := func(cash int64) int64 {
-		return new(big.Int).Quo(new(big.Int).Mul(big.NewInt(grant.Units), big.NewInt(cash)), big.NewInt(paid)).Int64()
+		return new(big.Int).Quo(new(big.Int).Mul(big.NewInt(grant.Amount), big.NewInt(cash)), big.NewInt(paid)).Int64()
 	}
 	now := s.now()
 	book := ledger.NewBook(q, mid, func() time.Time { return now })
 	coord := ledger.Coord{Operation: ledger.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
-	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Unit, units(after)-units(before), grant.ID, coord, &reversal.ID)
+	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Currency, units(after)-units(before), grant.ID, coord, &reversal.ID)
 	return err
 }

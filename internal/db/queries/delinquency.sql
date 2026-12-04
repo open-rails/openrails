@@ -32,7 +32,7 @@ SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, a.assign
     (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS k (customer_id, currency)
 JOIN billing.customers c ON c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = k.customer_id
-LEFT JOIN billing.money_accounts a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency;
+LEFT JOIN billing.receivables a ON a.merchant_id = c.merchant_id AND a.customer_id = c.id AND a.currency = k.currency;
 
 -- name: ListOverdueUsageMerchants :many
 -- CROSS-MERCHANT: the merchants owed an open usage invoice past its due date.
