@@ -213,8 +213,6 @@ type BillingCustomer struct {
 	// The merchant's own identifier for the customer, which usage and usage reads may name it by; never a UUID, so an id or key is never ambiguous. An erasure clears it.
 	Key       *string
 	CreatedAt time.Time
-	// The staff-assigned billing policy by name; NULL follows the tier, then the default.
-	BillingPolicy *string
 	// When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.
 	SignedInAt          *time.Time
 	InvoiceNetTermsDays *int32

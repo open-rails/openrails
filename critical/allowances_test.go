@@ -421,7 +421,7 @@ func TestAllowances(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-allowance-and-rate-limit-both-bind", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Monday))
 		applyLimits(t, w.alpha, `schema_version: 1
 meters:

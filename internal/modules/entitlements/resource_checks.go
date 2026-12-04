@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -200,62 +198,17 @@ func (s *EntitlementService) List(ctx context.Context, q Query) ([]Held, bool, e
 	return rows, false, nil
 }
 
-// grantedKeys are the keys catalog_grants give each customer: every
-// customer's, and its trust tiers' in any currency (the default always).
-// keys narrows to exact keys, low and before (” none) to a prefix's range.
+// grantedKeys are the keys catalog_grants give each customer
+// (merchantconfig.Settings.GrantedKeys).
 func (s *EntitlementService) grantedKeys(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, keys []string, low, before string) (map[uuid.UUID][]string, error) {
-	tiers := make(map[uuid.UUID][]string, len(customers))
-	for _, c := range customers {
-		tiers[c] = []string{"", merchantconfig.DefaultTrustLevel}
-	}
-	tiered, err := q.ListTierGrantedKeys(ctx, merchantID)
-	if err != nil {
-		return nil, err
-	}
-	if len(tiered) > 0 {
+	settings := func() (merchantconfig.Settings, error) {
 		settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
-		if err != nil && !errors.Is(err, merchantconfig.ErrNoSettings) {
-			return nil, err
+		if errors.Is(err, merchantconfig.ErrNoSettings) {
+			return merchantconfig.Settings{}, nil
 		}
-		rows, err := q.ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: merchantID, CustomerIds: customers,
-			RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			tier, _, err := settings.EffectiveTier(r.AssignedTier, r.EarnedTier, r.TierWaiting)
-			switch {
-			case errors.Is(err, merchantconfig.ErrTierPending):
-			case err != nil:
-				return nil, err
-			case !slices.Contains(tiers[r.CustomerID], tier):
-				tiers[r.CustomerID] = append(tiers[r.CustomerID], tier)
-			}
-		}
+		return settings, err
 	}
-	var all []string
-	for _, held := range tiers {
-		for _, t := range held {
-			if !slices.Contains(all, t) {
-				all = append(all, t)
-			}
-		}
-	}
-	rows, err := q.ListGrantKeys(ctx, gen.ListGrantKeysParams{MerchantID: merchantID, Tiers: all, Keys: append([]string{}, keys...), LowKey: low, BeforeKey: before})
-	if err != nil {
-		return nil, err
-	}
-	byTier := map[string][]string{}
-	for _, r := range rows {
-		byTier[r.Tier] = append(byTier[r.Tier], r.Entitlement)
-	}
-	out := make(map[uuid.UUID][]string, len(customers))
-	for c, held := range tiers {
-		for _, t := range held {
-			out[c] = append(out[c], byTier[t]...)
-		}
-	}
-	return out, nil
+	return merchantconfig.GrantedKeys(ctx, q, settings, merchantID, customers, keys, low, before)
 }
 
 // foldHeld makes sorted rows of one customer and key one row with the most

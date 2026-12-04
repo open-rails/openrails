@@ -3,95 +3,150 @@ package merchantconfig
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/catalogrules/syntax"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// Billing-policy shape. ONE validator serves both declaration paths —
-// the mode-1 manifest and the mode-2 config API — so a policy that boots cannot
-// be a policy the API would have refused, and vice versa. Same contract as
-// NormalizePSPRouting: it REJECTS rather than repairs, because a
-// silently-dropped limit is a spend cap nobody chose.
+// Billing-policy shape. ONE validator serves both declaration paths, the
+// merchant document and the configuration API, so a policy that boots cannot
+// be a policy the API would have refused, and vice versa. It REJECTS rather
+// than repairs, because a silently-dropped limit is a spend cap nobody chose.
 
-// MaxBillingPolicyNameLength bounds a policy name. Names are merchant-chosen
-// identifiers that travel in manifests, bindings and API payloads, not prose.
-const MaxBillingPolicyNameLength = 64
-
-// NormalizeBillingPolicyName validates and canonicalizes a policy name.
-func NormalizeBillingPolicyName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return "", fmt.Errorf("billing policy name is required")
-	}
-	if len(name) > MaxBillingPolicyNameLength {
-		return "", fmt.Errorf("billing policy name %q exceeds %d characters", name, MaxBillingPolicyNameLength)
-	}
-	for _, r := range name {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
-		default:
-			return "", fmt.Errorf("billing policy name %q may use only letters, digits, '_', '-' and '.'", name)
-		}
-	}
-	return name, nil
+// Policy is a merchant's billing policy, validated: its terms for every
+// customer and its levels, in list order.
+type Policy struct {
+	Base   models.BillingPolicy
+	Levels []PolicyLevel
 }
 
-// NormalizeBillingPolicy validates a declared policy body and returns it in
-// canonical form. The error text names the policy so an operator with twenty
-// declared policies is told which one is wrong.
-func NormalizeBillingPolicy(name string, p models.BillingPolicy) (models.BillingPolicy, error) {
-	label := strings.TrimSpace(name)
-	if label == "" {
-		label = "billing policy"
-	} else {
-		label = "billing policy " + label
-	}
+// PolicyLevel is the terms of the customers in Tier, or holding
+// Entitlement.
+type PolicyLevel struct {
+	Tier, Entitlement string
+	Terms             models.BillingPolicy
+}
 
-	currency, err := normalizePolicyCurrency(label, "policy_currency", p.PolicyCurrency)
-	if err != nil {
-		return models.BillingPolicy{}, err
+// For is the billing policy of a customer in tier (in the request's
+// currency) holding the entitlements holds reports (nil: none): the base
+// terms, then each level it qualifies for in list order, a later one winning
+// field by field.
+func (p Policy) For(tier string, holds func(string) bool) models.BillingPolicy {
+	out := p.Base
+	for _, level := range p.Levels {
+		if level.Tier != "" && level.Tier == tier || level.Entitlement != "" && holds != nil && holds(level.Entitlement) {
+			out = out.Over(level.Terms)
+		}
 	}
+	return out
+}
+
+// Entitlements are the entitlements the policy's levels match: what a
+// resolver needs to know a customer holds. None needs no lookup.
+func (p Policy) Entitlements() []string {
+	var out []string
+	for _, level := range p.Levels {
+		if level.Entitlement != "" && !slices.Contains(out, level.Entitlement) {
+			out = append(out, level.Entitlement)
+		}
+	}
+	return out
+}
+
+// GraceDays are every delinquency grace the policy sets.
+func (p Policy) GraceDays() []int {
+	var out []int
+	for _, terms := range append([]models.BillingPolicy{p.Base}, p.levelTerms()...) {
+		if terms.DelinquencyGraceDays != nil {
+			out = append(out, *terms.DelinquencyGraceDays)
+		}
+	}
+	return out
+}
+
+func (p Policy) levelTerms() []models.BillingPolicy {
+	out := make([]models.BillingPolicy, 0, len(p.Levels))
+	for _, level := range p.Levels {
+		out = append(out, level.Terms)
+	}
+	return out
+}
+
+// NormalizeBillingPolicy validates a merchant's billing policy. A level's tier
+// is a declared trust tier or one staff assign.
+func NormalizeBillingPolicy(in *billing.BillingPolicy) (Policy, error) {
+	if in == nil {
+		return Policy{}, nil
+	}
+	currency, err := normalizePolicyCurrency("billing_policy", "policy_currency", string(in.PolicyCurrency))
+	if err != nil {
+		return Policy{}, err
+	}
+	out := Policy{}
+	if out.Base, err = normalizePolicyTerms("billing_policy", in.BillingPolicyTerms, currency); err != nil {
+		return Policy{}, err
+	}
+	for i, level := range in.Levels {
+		label := fmt.Sprintf("billing_policy.levels[%d]", i)
+		tier, entitlement := strings.TrimSpace(level.Tier), strings.TrimSpace(level.Entitlement)
+		switch {
+		case (tier == "") == (entitlement == ""):
+			return Policy{}, fmt.Errorf("%s names exactly one of tier and entitlement", label)
+		case len(tier) > maxTrustTierBytes:
+			return Policy{}, fmt.Errorf("%s.tier exceeds %d bytes", label, maxTrustTierBytes)
+		case entitlement != "":
+			keys, err := syntax.NormalizeProductEntitlements([]string{entitlement})
+			if err != nil {
+				return Policy{}, fmt.Errorf("%s: entitlement: %w", label, err)
+			}
+			entitlement = keys[0]
+		}
+		terms, err := normalizePolicyTerms(label, level.BillingPolicyTerms, currency)
+		if err != nil {
+			return Policy{}, err
+		}
+		out.Levels = append(out.Levels, PolicyLevel{Tier: tier, Entitlement: entitlement, Terms: terms})
+	}
+	return out, nil
+}
+
+// normalizePolicyTerms validates one set of a policy's terms, in the
+// policy's currency.
+func normalizePolicyTerms(label string, in billing.BillingPolicyTerms, currency string) (models.BillingPolicy, error) {
 	out := models.BillingPolicy{PolicyCurrency: currency}
 	// An amount is in one currency: the policy's amounts name it.
-	if currency == "" && (p.OutstandingCapAmount != 0 || p.CollectionThresholdAmount != nil || p.DelinquencyAmountFloor != nil) {
-		return models.BillingPolicy{}, fmt.Errorf("%s: its amounts are in policy_currency, which it names", label)
+	if currency == "" && (in.OutstandingCapAmount != nil || in.CollectionThresholdAmount != nil || in.DelinquencyAmountFloor != nil) {
+		return out, fmt.Errorf("%s: its amounts are in billing_policy.policy_currency, which it names", label)
 	}
-
-	if p.OutstandingCapAmount < 0 {
-		return models.BillingPolicy{}, fmt.Errorf("%s: outstanding_cap_amount must be non-negative", label)
-	}
-	out.OutstandingCapAmount = p.OutstandingCapAmount
-	if strings.TrimSpace(p.CollectionCycleBoundary) != "" {
-		return models.BillingPolicy{}, fmt.Errorf(
-			"%s: collection_cycle_boundary cannot be per-policy — a customer's statement periods must tile its lifetime with no gap or overlap, and rebinding is a live runtime lever, so a mid-cycle change would bill a stretch twice or never. Set invoice.billing_period_boundary on the merchant instead", label)
-	}
-	if p.CollectionThresholdAmount != nil {
-		if *p.CollectionThresholdAmount < 0 {
-			return models.BillingPolicy{}, fmt.Errorf("%s: collection_threshold_amount must be non-negative", label)
+	for _, amount := range []struct {
+		name  string
+		value *int64
+	}{{"outstanding_cap_amount", in.OutstandingCapAmount}, {"collection_threshold_amount", in.CollectionThresholdAmount}, {"delinquency_amount_floor", in.DelinquencyAmountFloor}} {
+		if amount.value != nil && *amount.value < 0 {
+			return out, fmt.Errorf("%s: %s must be non-negative", label, amount.name)
 		}
-		out.CollectionThresholdAmount = p.CollectionThresholdAmount
 	}
-	if p.DelinquencyGraceDays != nil {
-		if *p.DelinquencyGraceDays < 0 || *p.DelinquencyGraceDays > maxSettingDays {
-			return models.BillingPolicy{}, fmt.Errorf("%s: delinquency_grace_days must be 0 to %d days", label, maxSettingDays)
+	out.OutstandingCapAmount = in.OutstandingCapAmount
+	out.CollectionThresholdAmount = in.CollectionThresholdAmount
+	out.DelinquencyAmountFloor = in.DelinquencyAmountFloor
+	if in.DelinquencyGraceDays != nil {
+		if *in.DelinquencyGraceDays < 0 || *in.DelinquencyGraceDays > maxSettingDays {
+			return out, fmt.Errorf("%s: delinquency_grace_days must be 0 to %d days", label, maxSettingDays)
 		}
-		out.DelinquencyGraceDays = p.DelinquencyGraceDays
+		out.DelinquencyGraceDays = in.DelinquencyGraceDays
 	}
-	if p.DelinquencyAmountFloor != nil {
-		if *p.DelinquencyAmountFloor < 0 {
-			return models.BillingPolicy{}, fmt.Errorf("%s: delinquency_amount_floor must be non-negative", label)
+	if in.BadSpendWindows != nil {
+		windows, err := NormalizeBudgetWindows(label, "bad_spend_windows", budgetWindows(*in.BadSpendWindows))
+		if err != nil {
+			return out, err
 		}
-		out.DelinquencyAmountFloor = p.DelinquencyAmountFloor
+		out.BadSpendWindows = append([]models.BudgetWindowPolicy{}, windows...)
 	}
-
-	badSpend, err := NormalizeBudgetWindows(label, "bad_spend_windows", p.BadSpendWindows)
-	if err != nil {
-		return models.BillingPolicy{}, err
-	}
-	out.BadSpendWindows = badSpend
 	return out, nil
 }
 

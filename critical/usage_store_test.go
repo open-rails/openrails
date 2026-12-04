@@ -286,13 +286,12 @@ func (b *usageAckBatch) Send() error {
 	return nil
 }
 
-// meteredPolicy binds every customer of alpha to an hourly grace of 100
-// for failed usage.
+// meteredPolicy gives every customer of alpha an hourly grace of 100 for
+// failed usage.
 func meteredPolicy(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
-	m.BillingPolicies = []billing.BillingPolicy{{Name: "metered",
-		BadSpendWindows: []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
-	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "metered"}}
+	m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{
+		BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 

@@ -540,7 +540,6 @@ CREATE TABLE billing.customers (
     issuer text CHECK (issuer = btrim(issuer) AND issuer <> ''),
     key text CHECK (key = btrim(key) AND key <> '' AND octet_length(key) <= 255),
     created_at timestamptz NOT NULL DEFAULT now(),
-    billing_policy text CHECK (billing_policy <> ''),
     signed_in_at timestamptz,
     invoice_net_terms_days integer CHECK (invoice_net_terms_days >= 0),
     invoice_collection_method text CHECK (invoice_collection_method IN ('charge_automatically', 'send_invoice')),
@@ -567,15 +566,12 @@ CREATE TABLE billing.customers (
 COMMENT ON TABLE billing.customers IS 'A merchant''s customers, one row each: its id is the subject id its sign-in issuer gives it (issuer NULL for the host''s own users).';
 COMMENT ON COLUMN billing.customers.issuer IS 'The trusted issuer of the subject id, fixed at creation; NULL for the host''s own users.';
 COMMENT ON COLUMN billing.customers.key IS 'The merchant''s own identifier for the customer, which usage and usage reads may name it by; never a UUID, so an id or key is never ambiguous. An erasure clears it.';
-COMMENT ON COLUMN billing.customers.billing_policy IS 'The staff-assigned billing policy by name; NULL follows the tier, then the default.';
 COMMENT ON COLUMN billing.customers.signed_in_at IS 'When the customer first signed in with a credential from its issuer, never an assertion or mapping; archives omit it.';
 COMMENT ON COLUMN billing.customers.invoice_collection_method IS 'The customer''s invoice profile, copied onto its usage invoices with the other invoice_ columns; NULL has none (net 0, charged automatically).';
 COMMENT ON COLUMN billing.customers.low_balance_amounts IS 'Low-balance notice thresholds by currency. A missing currency inherits the merchant''s setting, and zero disables the notice.';
 COMMENT ON COLUMN billing.customers.default_payment_method_id IS 'Collects the customer''s usage invoices in every fiat currency and pays its card subscriptions that have no card of their own.';
 COMMENT ON COLUMN billing.customers.collection_revoked_at IS 'When the customer revoked its collection agreement; each balance then spends only what it holds until a default card is set again.';
 
-CREATE INDEX customers_billing_policy_idx ON billing.customers (merchant_id, billing_policy)
-    WHERE billing_policy IS NOT NULL;
 CREATE INDEX customers_id_idx ON billing.customers (id, merchant_id);
 
 -- The built-in notifier's contacts: what imports and verified sign-in claims

@@ -456,7 +456,7 @@ func TestLimitDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S18/invokers-share-the-customers-tier-allowance", func(t *testing.T) {
-		w := newWorld(t, goldTrust)
+		w := newWorld(t)
 		meterForCapture(t, w)
 		setGoldSpendLimits(t, w)
 		customer := billing.CustomerID(uuid.New())
@@ -473,7 +473,7 @@ func TestLimitDecisions(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S33/rated-spend-from-usd-and-eur-shares-one-metered-limit", func(t *testing.T) {
-		w := newWorld(t, goldTrust, func(w *world) {
+		w := newWorld(t, func(w *world) {
 			w.deps.FXTransport = fixedFX(t, map[[2]string]float64{{"eur", "usd"}: 1.25, {"usd", "eur"}: 0.8})
 		})
 		setTierSpendLimit(t, w.alpha, "hourly", "free", "USD", 100_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})
@@ -563,9 +563,8 @@ func TestLimitDecisions(t *testing.T) {
 		// an hour. A view exposes both ceilings.
 		a, _, customer := usageBillingWorld(t, false, func(w *world) {
 			m := cfgMerchant(w.cfg, "alpha")
-			m.BillingPolicies = []billing.BillingPolicy{{Name: "team", OutstandingCapAmount: 20_000_000, PolicyCurrency: "USD",
-				BadSpendWindows: []billing.BudgetWindow{{Key: "grace", WindowSeconds: 3600, Limit: 1, Currency: "USD"}}}}
-			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "team"}}
+			m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(20_000_000)),
+				BadSpendWindows: &[]billing.BudgetWindow{{Key: "grace", WindowSeconds: 3600, Limit: 1, Currency: "USD"}}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
 		setTierSpendLimit(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600})

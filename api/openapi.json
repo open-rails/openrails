@@ -7029,7 +7029,6 @@
         },
         "x-openrails-operation-limit": "grant",
         "x-openrails-errors": [
-          "billing_policy_not_found",
           "currency_unsupported",
           "customer_key_taken",
           "invalid_customer_id",
@@ -16447,7 +16446,45 @@
       "BillingPolicy": {
         "type": "object",
         "properties": {
-          "name": {
+          "outstanding_cap_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "collection_threshold_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "delinquency_grace_days": {
+            "type": "integer"
+          },
+          "delinquency_amount_floor": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "bad_spend_windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BudgetWindow"
+            }
+          },
+          "levels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingPolicyLevel"
+            }
+          },
+          "policy_currency": {
+            "type": "string"
+          }
+        }
+      },
+      "BillingPolicyLevel": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "type": "string"
+          },
+          "entitlement": {
             "type": "string"
           },
           "outstanding_cap_amount": {
@@ -16465,36 +16502,13 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "collection_cycle_boundary": {
-            "type": "string"
-          },
           "bad_spend_windows": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BudgetWindow"
             }
-          },
-          "policy_currency": {
-            "type": "string"
           }
-        },
-        "required": [
-          "name"
-        ]
-      },
-      "BillingPolicyBinding": {
-        "type": "object",
-        "properties": {
-          "policy": {
-            "type": "string"
-          },
-          "tier": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "policy"
-        ]
+        }
       },
       "BudgetWindow": {
         "type": "object",
@@ -18738,16 +18752,6 @@
               "$ref": "#/components/schemas/LowBalanceLine"
             }
           },
-          "billing_policy": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "invoice_profile": {
             "oneOf": [
               {
@@ -18763,7 +18767,6 @@
           "credit_limits",
           "trust_levels",
           "low_balance_lines",
-          "billing_policy",
           "invoice_profile"
         ]
       },
@@ -20013,7 +20016,6 @@
               "billing_archive_unavailable",
               "billing_archive_unsupported_state",
               "billing_details_required",
-              "billing_policy_not_found",
               "cancel_unsupported_on_rail",
               "captcha_invalid",
               "captcha_required",
@@ -22623,17 +22625,8 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "billing_policies": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicy"
-            }
-          },
-          "billing_policy_bindings": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicyBinding"
-            }
+          "billing_policy": {
+            "$ref": "#/components/schemas/BillingPolicy"
           },
           "trust_tiers": {
             "type": "array",
@@ -29792,16 +29785,6 @@
               "$ref": "#/components/schemas/LowBalanceLine"
             }
           },
-          "billing_policy": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "invoice_profile": {
             "oneOf": [
               {
@@ -29881,17 +29864,8 @@
           "accounting": {
             "$ref": "#/components/schemas/AccountingSettings"
           },
-          "billing_policies": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicy"
-            }
-          },
-          "billing_policy_bindings": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/BillingPolicyBinding"
-            }
+          "billing_policy": {
+            "$ref": "#/components/schemas/BillingPolicy"
           },
           "trust_tiers": {
             "type": "array",
@@ -31534,11 +31508,6 @@
       "status": 400,
       "type": "invalid_request_error",
       "meaning": "A billing detail the merchant's checkout.billing_fields require of a new card is missing; param names it."
-    },
-    "billing_policy_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The billing policy does not exist."
     },
     "cancel_unsupported_on_rail": {
       "status": 400,

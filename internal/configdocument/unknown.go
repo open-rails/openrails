@@ -15,22 +15,26 @@ import (
 // read. A stale one is dropped and the document loads without it; Hint names
 // what replaced a retired key or where a misplaced one belongs. One that
 // looks like a typo refuses its document: Meant is the key at its level it
-// nearly spells, Empties the guarded object dropping it would leave empty.
+// nearly spells, Empties the guarded object dropping it would leave empty;
+// so does a removed key, Replaced naming what replaced it.
 type Ignored struct {
-	Path    string
-	Hint    string
-	Meant   string
-	Empties string
+	Path     string
+	Hint     string
+	Meant    string
+	Empties  string
+	Replaced string
 }
 
 // Refuses reports whether the field refuses its document rather than being
 // dropped.
-func (i Ignored) Refuses() bool { return i.Meant != "" || i.Empties != "" }
+func (i Ignored) Refuses() bool { return i.Meant != "" || i.Empties != "" || i.Replaced != "" }
 
 // Reason is why the field is ignored or refused, for a log line, a finding or
 // an error.
 func (i Ignored) Reason() string {
 	switch {
+	case i.Replaced != "":
+		return "removed: " + i.Replaced
 	case i.Meant != "":
 		return "unknown field; did you mean " + strconv.Quote(i.Meant) + "?"
 	case i.Empties != "":
@@ -122,8 +126,11 @@ type Walker struct {
 	// name). JSON names match case-insensitively, as encoding/json does.
 	Tag string
 	// Retired are keys the document's root object no longer takes, with
-	// what replaced them.
+	// what replaced them: dropped, the document loads.
 	Retired map[string]string
+	// Removed are root keys whose meaning changed, with what replaced them:
+	// naming one refuses the document.
+	Removed map[string]string
 	// Flat answers the keys an object of a type with its own decoder takes
 	// (a flat PSP document); ok false leaves the object to that decoder.
 	Flat func(t reflect.Type, object map[string]any) (keys []string, ok bool)
@@ -178,9 +185,9 @@ func (w Walker) walk(value any, t reflect.Type, path string, root bool, out *[]I
 				delete(object, key)
 				ignored := Ignored{Path: join(path, key)}
 				if root {
-					ignored.Hint = w.Retired[key]
+					ignored.Hint, ignored.Replaced = w.Retired[key], w.Removed[key]
 				}
-				if ignored.Hint == "" {
+				if ignored.Hint == "" && ignored.Replaced == "" {
 					ignored.Meant = NearMiss(key, slices.Collect(maps.Keys(fields)))
 				}
 				*out = append(*out, ignored)
