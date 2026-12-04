@@ -31,8 +31,9 @@ type Counter struct {
 	// exported counts every occurrence by signal alone (Export).
 	exported metric.Int64Counter
 
-	mu   sync.Mutex
-	sums map[key]int64
+	mu     sync.Mutex
+	sums   map[key]int64
+	closed bool
 	// noted is the last flush failure logged: an outage logs once.
 	noted logx.States
 }
@@ -54,7 +55,8 @@ func NewCounter(d *db.DB, clock clockwork.Clock, log *slog.Logger, exported metr
 
 // Count records n occurrences of a counted signal about subject, a
 // merchant's under the merchant on ctx. A merchant's signal with no merchant
-// on ctx has none to be counted under, and is not.
+// on ctx has none to be counted under, and is not; nor is any once Run has
+// ended.
 func (c *Counter) Count(ctx context.Context, signal, subject string, n int64) {
 	if c == nil || n <= 0 || subject == "" {
 		return
@@ -73,6 +75,10 @@ func (c *Counter) Count(ctx context.Context, signal, subject string, n int64) {
 		k.merchant = id.UUID()
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
 	c.sums[k] += n
 	c.mu.Unlock()
 	if c.exported != nil {
@@ -80,19 +86,27 @@ func (c *Counter) Count(ctx context.Context, signal, subject string, n int64) {
 	}
 }
 
-// Run adds the sums every FlushEvery until ctx ends, then once more.
+// Run adds the sums every FlushEvery until ctx ends, then closes the counter
+// and adds them once more. Each flush runs to its end on its own deadline: a
+// flush canceled after its commit would add its sums again.
 func (c *Counter) Run(ctx context.Context) {
 	tick := time.NewTicker(FlushEvery)
 	defer tick.Stop()
+	flush := func() {
+		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = c.Flush(bounded)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = c.Flush(last)
-			cancel()
+			c.mu.Lock()
+			c.closed = true
+			c.mu.Unlock()
+			flush()
 			return
 		case <-tick.C:
-			_ = c.Flush(ctx)
+			flush()
 		}
 	}
 }

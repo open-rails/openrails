@@ -1,9 +1,11 @@
 package signals
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -31,7 +33,9 @@ const (
 	// over MinVolume (Clear once raised).
 	Rise
 	// Absence: none in the window where the baseline period's pace expects
-	// at least Raise; once raised, it holds until Clear arrive in a window.
+	// at least Raise; once raised, it holds until Clear arrive in a window,
+	// or until the baseline period holds none either (a source no longer
+	// used).
 	Absence
 )
 
@@ -48,13 +52,20 @@ type Rule struct {
 	Raise     int64
 	Clear     int64
 	MinVolume int64
+	// Settle: once raised, a threshold also holds while any hour of the last
+	// Settle reached its clear level, so a cause that comes and goes (a
+	// forger) opens one episode, not one each time. Counted signals only.
+	Settle time.Duration
 	// Action is what the operator reads.
 	Action func(subject string, r Reading) string
 }
 
 // Reading is a rule's signal over its window and over the baseline period
-// before it.
-type Reading struct{ Recent, Baseline Value }
+// before it; Peak is a counted signal's most in an hour of the last Settle.
+type Reading struct {
+	Recent, Baseline Value
+	Peak             int64
+}
 
 // renewalRefusalWindow outlasts a refused renewal's longest wait between
 // sends, so its incident never drops out between them.
@@ -66,9 +77,9 @@ const (
 )
 
 var rules = []Rule{
-	{Name: "rejected", Signal: WebhookRejected, Type: incidents.PSPWebhooks, Window: time.Hour, Condition: Threshold, Raise: 10, Clear: 3,
+	{Name: "rejected", Signal: WebhookRejected, Type: incidents.PSPWebhooks, Window: time.Hour, Condition: Threshold, Raise: 10, Clear: 3, Settle: day,
 		Action: func(s string, r Reading) string {
-			return fmt.Sprintf("%d webhooks to %s failed verification in the last hour: its signing secret differs from the provider's, or someone is sending forged ones. Check the secret at the gateway.", r.Recent.N, s)
+			return fmt.Sprintf("%d webhooks to %s failed verification in the last hour: its signing secret differs from the provider's, or someone is sending forged ones. Check the secret at the gateway. It resolves after a day with fewer than 3 in any hour.", r.Recent.N, s)
 		}},
 	{Name: "drift", Signal: WebhookDrift, Type: incidents.PSPWebhooks, Window: day, Condition: Threshold, Raise: 3, Clear: 1,
 		Action: func(s string, r Reading) string {
@@ -96,11 +107,11 @@ var rules = []Rule{
 		}},
 	{Name: "credentials_refused", Signal: CredentialRefusals, Type: incidents.PaymentsFailing, Severity: incidents.Critical, Window: renewalRefusalWindow, Condition: Threshold, Raise: 1, Clear: 1,
 		Action: func(s string, r Reading) string {
-			return fmt.Sprintf("NMI refused our merchant account or credentials on %s %d times in the last %d hours: every charge on it fails. Fix the account with the PSP now.", s, r.Recent.N, int(renewalRefusalWindow.Hours()))
+			return fmt.Sprintf("NMI refused our merchant account or credentials on %s in the last %d hours (%s): every charge on it fails. Fix the account with the PSP now.", s, int(renewalRefusalWindow.Hours()), codes(r.Recent))
 		}},
 	{Name: "renewals_refused", Signal: RenewalRefusals, Type: incidents.PaymentsFailing, Window: renewalRefusalWindow, Condition: Threshold, Raise: 1, Clear: 1,
 		Action: func(s string, r Reading) string {
-			return fmt.Sprintf("NMI refused %d engine renewals on %s in the last %d hours for our request or a processor feature: they are held and retried without dunning until it is fixed. Check the account's processor setup with the PSP.", r.Recent.N, s, int(renewalRefusalWindow.Hours()))
+			return fmt.Sprintf("NMI refused %d engine renewals on %s in the last %d hours for our request or a processor feature (%s): they are held and retried without dunning until it is fixed. Check the account's processor setup with the PSP.", r.Recent.N, s, int(renewalRefusalWindow.Hours()), codes(r.Recent))
 		}},
 }
 
@@ -128,6 +139,8 @@ func (r Rule) valid() error {
 		return fmt.Errorf("an absence needs a baseline, the pace it expects and the arrivals that clear it")
 	case r.Condition == Absence:
 		return nil
+	case r.Settle > 0 && (r.Condition != Threshold || !byName[r.Signal].Counted()):
+		return fmt.Errorf("only a counted signal's threshold settles")
 	case r.Condition == Rise && r.Baseline <= 0:
 		return fmt.Errorf("a rise needs a baseline")
 	case (r.Condition == Ratio || r.Condition == Rise) && r.MinVolume <= 0:
@@ -150,7 +163,7 @@ func (r Rule) Holds(v Reading, raised bool) bool {
 	cur, base := v.Recent, v.Baseline
 	switch r.Condition {
 	case Threshold:
-		return cur.N >= level
+		return cur.N >= level || raised && r.Settle > 0 && v.Peak >= r.Clear
 	case Ratio:
 		return cur.Of >= r.MinVolume && 100*cur.N > level*cur.Of
 	case Rise:
@@ -158,16 +171,18 @@ func (r Rule) Holds(v Reading, raised bool) bool {
 			100*cur.N*base.Of >= (100*base.N+level*base.Of)*cur.Of
 	case Absence:
 		if raised {
-			return cur.N < r.Clear
+			return cur.N < r.Clear && base.N > 0
 		}
 		return cur.N == 0 && base.N*int64(r.Window/time.Minute) >= r.Raise*int64(r.Baseline/time.Minute)
 	}
 	return false
 }
 
-// Evaluate raises the merchant's incidents whose rules hold at now and
-// resolves those whose rules no longer do.
-func Evaluate(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time) error {
+// Evaluate raises, or sees again, the merchant's incidents whose rules hold
+// at their raise level at now, leaves as last raised those held at their
+// clear level, and resolves the rest. An archived PSP's signals are not
+// evaluated: its incidents resolve.
+func Evaluate(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time, archived map[uuid.UUID]bool) error {
 	q := d.Gen(ctx)
 	for _, r := range rules {
 		readings, err := r.read(ctx, d, merchant, now)
@@ -195,9 +210,15 @@ func Evaluate(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.Time) 
 		slices.Sort(subjects)
 		for _, s := range subjects {
 			v := readings[s]
-			if r.Holds(v, open[s]) {
+			if psp := pspOf(s); psp != nil && archived[*psp] {
+				v = Reading{}
+			}
+			switch {
+			case r.Holds(v, false):
 				err = r.raise(ctx, q, merchant, s, v)
-			} else if open[s] {
+			case !open[s] || r.Holds(v, true):
+				// Not raised, or held at its clear level as last raised.
+			default:
 				_, err = incidents.Resolve(ctx, q, merchant, r.Type, pspOf(s), prefix+s)
 			}
 			if err != nil {
@@ -215,13 +236,18 @@ func (r Rule) read(ctx context.Context, d *db.DB, merchant uuid.UUID, now time.T
 	out := map[string]Reading{}
 	if s.Counted() {
 		from := now.Add(-r.Window).Truncate(time.Hour)
+		baseline, peak := from.Add(-r.Baseline), now.Add(-r.Settle).Truncate(time.Hour)
+		since := baseline
+		if peak.Before(since) {
+			since = peak
+		}
 		rows, err := d.Gen(ctx).SumSignal(ctx, gen.SumSignalParams{MerchantID: merchant, Signal: s.Name,
-			BaselineFrom: from.Add(-r.Baseline), WindowFrom: from, Until: now})
+			WindowFrom: from, BaselineFrom: baseline, PeakFrom: peak, Since: since, Until: now})
 		if err != nil {
 			return nil, err
 		}
 		for _, row := range rows {
-			out[row.Subject] = Reading{Recent: Value{N: row.Recent}, Baseline: Value{N: row.Baseline}}
+			out[row.Subject] = Reading{Recent: Value{N: row.Recent}, Baseline: Value{N: row.Baseline}, Peak: row.Peak}
 		}
 		return out, nil
 	}
@@ -254,6 +280,9 @@ func (r Rule) raise(ctx context.Context, q *gen.Queries, merchant uuid.UUID, sub
 	if v.Recent.Of > 0 {
 		evidence["of"], evidence["rate"] = v.Recent.Of, rate(v.Recent)
 	}
+	if len(v.Recent.Codes) > 0 {
+		evidence["codes"] = v.Recent.Codes
+	}
 	if r.Baseline > 0 {
 		evidence["baseline_minutes"], evidence["baseline_count"] = int64(r.Baseline/time.Minute), v.Baseline.N
 		if v.Baseline.Of > 0 {
@@ -267,6 +296,26 @@ func (r Rule) raise(ctx context.Context, q *gen.Queries, merchant uuid.UUID, sub
 	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchant, Type: r.Type, PSP: pspOf(subject), Subject: r.Name + ":" + subject,
 		Severity: r.Severity, Action: r.Action(subject, v), Evidence: raw})
 	return err
+}
+
+// codes names a reading's response codes, most frequent first.
+func codes(v Value) string {
+	keys := slices.Collect(maps.Keys(v.Codes))
+	slices.SortFunc(keys, func(a, b string) int {
+		if c := cmp.Compare(v.Codes[b], v.Codes[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	out := make([]string, 0, len(keys))
+	for _, code := range keys {
+		named := code
+		if meaning, ok := codeMeanings[code]; ok {
+			named += " " + meaning
+		}
+		out = append(out, fmt.Sprintf("%s ×%d", named, v.Codes[code]))
+	}
+	return strings.Join(out, ", ")
 }
 
 // rate is a share as a percentage with one decimal.

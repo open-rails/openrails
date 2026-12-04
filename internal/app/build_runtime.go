@@ -382,7 +382,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 
 	var exported metric.Int64Counter
 	if overrides.Meter != nil {
-		if exported, err = signals.Export(overrides.Meter.Meter("github.com/open-rails/openrails"), database); err != nil {
+		if exported, runtime.meterRegistration, err = signals.Export(overrides.Meter.Meter("github.com/open-rails/openrails"), database); err != nil {
 			return nil, fmt.Errorf("register the operator's metrics: %w", err)
 		}
 	}

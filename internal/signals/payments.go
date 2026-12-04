@@ -23,6 +23,15 @@ var credentialCodes = []string{"410", "411"}
 // held and retried without dunning.
 var renewalRefusalCodes = []string{"440", "441", "460"}
 
+// codeMeanings say what each refusal code asks the operator to fix.
+var codeMeanings = map[string]string{
+	"410": "invalid merchant configuration",
+	"411": "inactive merchant account",
+	"440": "processor format error",
+	"441": "invalid transaction information",
+	"460": "processor feature not available",
+}
+
 // funnel is a funnel measure split by one of its dimensions: failed values
 // out of counted ones.
 type funnel struct {
@@ -75,17 +84,21 @@ func renewalRefusals(ctx context.Context, d *db.DB, from, to, now time.Time) (ma
 		"kind": {"rebill", "dunning_retry", "customer_retry"}}, from, to, now)
 }
 
-// attempts counts the attempts filters admit.
+// attempts counts the attempts filters admit, by their response code.
 func attempts(ctx context.Context, d *db.DB, filters map[string][]string, from, to, now time.Time) (map[string]Value, error) {
-	rows, err := metricRows(ctx, d, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner"}, Filters: filters}, from, to, now)
+	rows, err := metricRows(ctx, d, metrics.Query{Measures: []string{"attempts"}, By: []string{"psp", "owner", "response_code"}, Filters: filters}, from, to, now)
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]Value{}
 	for _, r := range rows {
-		k := pspOwner(r)
+		k, n := pspOwner(r), count(r["attempts"])
 		v := out[k]
-		v.N += count(r["attempts"])
+		if v.Codes == nil {
+			v.Codes = map[string]int64{}
+		}
+		v.N += n
+		v.Codes[str(r["response_code"])] += n
 		out[k] = v
 	}
 	return out, nil

@@ -41,8 +41,12 @@ type Signal struct {
 }
 
 // Value is a reading: N occurrences and, of a share, the volume Of they are
-// out of.
-type Value struct{ N, Of int64 }
+// out of; Codes counts them by the provider's response code where it names
+// what to fix.
+type Value struct {
+	N, Of int64
+	Codes map[string]int64
+}
 
 // Subject kinds.
 const (

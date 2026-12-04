@@ -22,6 +22,7 @@ func TestRulesRaiseRegisteredTypes(t *testing.T) {
 
 func TestConditionsHoldToTheirClearLevel(t *testing.T) {
 	threshold := Rule{Condition: Threshold, Raise: 10, Clear: 3}
+	settling := Rule{Condition: Threshold, Raise: 10, Clear: 3, Settle: 24 * time.Hour}
 	ratio := Rule{Condition: Ratio, Raise: 25, Clear: 20, MinVolume: 50}
 	rise := Rule{Condition: Rise, Raise: 10, Clear: 5, MinVolume: 50}
 	absence := Rule{Condition: Absence, Window: 24 * time.Hour, Baseline: 7 * 24 * time.Hour, Raise: 3, Clear: 1}
@@ -36,6 +37,9 @@ func TestConditionsHoldToTheirClearLevel(t *testing.T) {
 		{"at the raise level", threshold, Reading{Recent: Value{N: 10}}, false, true},
 		{"raised, at the clear level", threshold, Reading{Recent: Value{N: 3}}, true, true},
 		{"raised, under the clear level", threshold, Reading{Recent: Value{N: 2}}, true, false},
+		{"raised, an hour of the day at the clear level", settling, Reading{Peak: 3}, true, true},
+		{"raised, every hour of the day under it", settling, Reading{Peak: 2}, true, false},
+		{"not raised, a past peak raises nothing", settling, Reading{Recent: Value{N: 9}, Peak: 10}, false, false},
 
 		{"a share over its level", ratio, Reading{Recent: Value{N: 26, Of: 100}}, false, true},
 		{"a share at its level", ratio, Reading{Recent: Value{N: 25, Of: 100}}, false, false},
@@ -52,8 +56,9 @@ func TestConditionsHoldToTheirClearLevel(t *testing.T) {
 		{"silent after a busy week", absence, Reading{Baseline: Value{N: 21}}, false, true},
 		{"silent after a quiet week", absence, Reading{Baseline: Value{N: 20}}, false, false},
 		{"not silent", absence, Reading{Recent: Value{N: 1}, Baseline: Value{N: 100}}, false, false},
-		{"raised, still silent with no baseline left", absence, Reading{}, true, true},
-		{"raised, arriving again", absence, Reading{Recent: Value{N: 1}}, true, false},
+		{"raised, still silent", absence, Reading{Baseline: Value{N: 1}}, true, true},
+		{"raised, silent with no baseline left", absence, Reading{}, true, false},
+		{"raised, arriving again", absence, Reading{Recent: Value{N: 1}, Baseline: Value{N: 1}}, true, false},
 	} {
 		if got := c.rule.Holds(c.v, c.raised); got != c.holds {
 			t.Errorf("%s: holds %v, want %v", c.name, got, c.holds)
@@ -69,6 +74,7 @@ func TestRuleValidity(t *testing.T) {
 		{Name: "a", Window: time.Hour, Condition: Rise, Raise: 3, Clear: 1, MinVolume: 5, Action: action},
 		{Name: "a", Window: time.Hour, Condition: Absence, Raise: 3, Clear: 1, Action: action},
 		{Name: "a:b", Window: time.Hour, Condition: Threshold, Raise: 3, Clear: 1, Action: action},
+		{Name: "a", Signal: NewCardDeclines, Window: time.Hour, Condition: Threshold, Raise: 3, Clear: 1, Settle: time.Hour, Action: action},
 	} {
 		if r.valid() == nil {
 			t.Errorf("%+v is valid", r)
@@ -78,6 +84,13 @@ func TestRuleValidity(t *testing.T) {
 		if err := r.valid(); err != nil {
 			t.Errorf("rule %s: %v", r.Name, err)
 		}
+	}
+}
+
+func TestCodesNameTheFix(t *testing.T) {
+	got := codes(Value{Codes: map[string]int64{"411": 1, "410": 2, "999": 1}})
+	if want := "410 invalid merchant configuration ×2, 411 inactive merchant account ×1, 999 ×1"; got != want {
+		t.Errorf("codes = %q, want %q", got, want)
 	}
 }
 

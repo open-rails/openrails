@@ -12,14 +12,22 @@ ON CONFLICT (merchant_id, psp_id, custodian_id) DO UPDATE SET
 
 -- name: PSPMissedWebhooks :one
 -- Whether a read's corrections of the PSP are changes a webhook should have
--- announced: none was accepted since its previous pull (last_pull_at still
--- holds it during a refresh). A first pull is none: an initial import is not
--- drift.
+-- announced: the PSP has sent webhooks, and none since its previous pull
+-- (last_pull_at still holds it during a refresh). A PSP that never sent one
+-- (pull-only, or Solana, which has none) and a first pull count nothing.
 SELECT EXISTS (
     SELECT 1 FROM billing.psp_sync_state
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::uuid
-      AND last_pull_at IS NOT NULL AND (last_webhook_at IS NULL OR last_webhook_at < last_pull_at)
+      AND last_webhook_at < last_pull_at
 )::boolean AS missed;
+
+-- name: EnsureWebhookSource :exec
+-- A source a delivery reached has a sync state row, so one whose deliveries
+-- only ever fail verification still has a created_at its silence is
+-- measured from.
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id)
+VALUES (sqlc.arg(merchant_id)::uuid, sqlc.narg(psp_id)::uuid, sqlc.narg(custodian_id)::uuid)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO NOTHING;
 
 -- name: StampWebhookPull :exec
 -- Advance the PSP's pull watermark AFTER a refresh pass, so during the next

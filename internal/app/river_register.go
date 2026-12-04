@@ -134,7 +134,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 		return fmt.Errorf("add replica set worker: %w", err)
 	}
 	// The rules over the signals, for merchants whose signals moved.
-	if err := addWorker(workers, &riverjobs.SignalRulesWorker{DB: r.DB, Clock: clock}); err != nil {
+	if err := addWorker(workers, &riverjobs.SignalRulesWorker{DB: r.DB, Clock: clock, Merchants: r.Merchants}); err != nil {
 		return fmt.Errorf("add signal rules worker: %w", err)
 	}
 	// Health findings and timed access lapses, for merchants with activity.

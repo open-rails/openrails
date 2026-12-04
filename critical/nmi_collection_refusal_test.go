@@ -225,6 +225,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.True(t, strings.HasPrefix(failing[0].Subject, rule), failing[0].Subject)
 				require.Equal(t, severity, failing[0].Severity)
 				require.EqualValues(t, 1, failing[0].Evidence["count"])
+				require.Equal(t, map[string]any{fmt.Sprint(code): float64(1)}, failing[0].Evidence["codes"], "the code says what to fix")
 				require.EqualValues(t, 26*60, failing[0].Evidence["window_minutes"])
 				a.clock.Advance(25 * time.Hour)
 				runRegistered(t, fleet, "openrails.signal_rules", 1)
@@ -232,6 +233,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.Len(t, failing, 1, "the refusal stays open through the longest wait between sends")
 				require.Equal(t, severity, failing[0].Severity)
 				require.Contains(t, *failing[0].Action, "in the last 26 hours")
+				require.Contains(t, *failing[0].Action, fmt.Sprint(code)+" ")
 				require.NoError(t, fleet.StopAndCancel(t.Context()))
 
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
@@ -345,6 +347,7 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			require.Len(t, failing, 1)
 			require.Equal(t, "high", failing[0].Severity)
 			require.EqualValues(t, 1, failing[0].Evidence["count"])
+			require.Equal(t, map[string]any{"440": float64(1)}, failing[0].Evidence["codes"])
 		})
 		t.Run("lost-answer-440", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)

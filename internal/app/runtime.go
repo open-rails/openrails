@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
@@ -173,6 +175,9 @@ type Runtime struct {
 	// Signals sums this process's counted signals and adds them every few
 	// seconds.
 	Signals *signals.Counter
+	// meterRegistration is the open-incidents callback on Deps.Meter,
+	// unregistered at Close.
+	meterRegistration metric.Registration
 	// WebhookLiveness records what verifying each webhook found about its
 	// source. Nil-safe: recording never fails a webhook.
 	WebhookLiveness *webhooks.Liveness
@@ -401,6 +406,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	r.riverCompositionMu.Unlock()
 
 	r.background.stop()
+	if r.meterRegistration != nil {
+		_ = r.meterRegistration.Unregister()
+	}
 	r.leaveReplicaSet()
 	var errs []error
 	if r.Vault != nil {

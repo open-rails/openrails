@@ -4,23 +4,27 @@
 -- name: AddSignalCounts :exec
 -- One process's sums since its last flush, a row each: merchant_id (null for
 -- the deployment's), signal, subject, hour_at and count. A merchant that no
--- longer exists counts nothing.
+-- longer exists counts nothing. Rows are written in key order, so two
+-- processes' flushes never lock each other's keys crosswise.
 INSERT INTO billing.signal_counts AS c (merchant_id, signal, subject, hour_at, count)
 SELECT k.merchant_id, k.signal, k.subject, k.hour_at, k.count
 FROM jsonb_to_recordset(sqlc.arg(counts)::jsonb) AS k (merchant_id uuid, signal text, subject text, hour_at timestamptz, count bigint)
 WHERE k.merchant_id IS NULL OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = k.merchant_id)
+ORDER BY k.merchant_id NULLS FIRST, k.signal, k.subject, k.hour_at
 ON CONFLICT (merchant_id, signal, subject, hour_at) DO UPDATE SET
     count = c.count + EXCLUDED.count, updated_at = now();
 
 -- name: SumSignal :many
--- A merchant's counts of a signal by subject: recent over the hours from
--- window_from until until, baseline over those from baseline_from before it.
+-- A merchant's counts of a signal by subject, over the hours from since
+-- until until: recent from window_from, baseline from baseline_from to
+-- window_from, and peak the most of any hour from peak_from.
 SELECT subject,
        COALESCE(sum(count) FILTER (WHERE hour_at >= sqlc.arg(window_from)::timestamptz), 0)::bigint AS recent,
-       COALESCE(sum(count) FILTER (WHERE hour_at < sqlc.arg(window_from)::timestamptz), 0)::bigint AS baseline
+       COALESCE(sum(count) FILTER (WHERE hour_at >= sqlc.arg(baseline_from)::timestamptz AND hour_at < sqlc.arg(window_from)::timestamptz), 0)::bigint AS baseline,
+       COALESCE(max(count) FILTER (WHERE hour_at >= sqlc.arg(peak_from)::timestamptz), 0)::bigint AS peak
 FROM billing.signal_counts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND signal = sqlc.arg(signal)::text
-  AND hour_at >= sqlc.arg(baseline_from)::timestamptz AND hour_at < sqlc.arg(until)::timestamptz
+  AND hour_at >= sqlc.arg(since)::timestamptz AND hour_at < sqlc.arg(until)::timestamptz
 GROUP BY subject
 ORDER BY subject;
 

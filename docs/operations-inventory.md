@@ -245,7 +245,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 18 | `invoice_lines`, `invoices`, `payments` |
 | [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 4 | `money_accounts`, `usage_totals` |
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
-| [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 3 | `psp_refresh_watermarks`, `psp_sync_state` |
+| [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 4 | `psp_refresh_watermarks`, `psp_sync_state` |
 
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 

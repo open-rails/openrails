@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/signals"
 )
@@ -45,6 +46,8 @@ type SignalRulesWorker struct {
 	WorkerDefaults[SignalRulesArgs]
 	DB    *db.DB
 	Clock clockwork.Clock
+	// Merchants names each merchant's archived PSPs, which are not evaluated.
+	Merchants *merchants.Service
 }
 
 func (SignalRulesWorker) Kind() string { return KindSignalRules }
@@ -64,7 +67,11 @@ func (w SignalRulesWorker) Work(ctx context.Context, _ *river.Job[SignalRulesArg
 			// A readonly merchant's are evaluated too: rules write nothing to a
 			// provider, and a new merchant's webhooks are set up while it is.
 			if err := w.DB.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(mid)), func(ctx context.Context) error {
-				return signals.Evaluate(ctx, w.DB, mid, now)
+				archived, err := w.archived(ctx, billing.MerchantID(mid))
+				if err != nil {
+					return err
+				}
+				return signals.Evaluate(ctx, w.DB, mid, now, archived)
 			}); err != nil {
 				failed.Add(mid.String(), fmt.Errorf("signal rules: %w", err))
 			}
@@ -74,4 +81,22 @@ func (w SignalRulesWorker) Work(ctx context.Context, _ *river.Job[SignalRulesArg
 		}
 		after = page[len(page)-1]
 	}
+}
+
+// archived is the merchant's archived PSPs.
+func (w SignalRulesWorker) archived(ctx context.Context, mid billing.MerchantID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if w.Merchants == nil {
+		return out, nil
+	}
+	scopes, err := w.Merchants.PSPScopes(ctx, mid)
+	if err != nil {
+		return nil, fmt.Errorf("read PSPs: %w", err)
+	}
+	for _, p := range scopes {
+		if p.Archived {
+			out[p.ID] = true
+		}
+	}
+	return out, nil
 }

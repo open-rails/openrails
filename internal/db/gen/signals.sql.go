@@ -18,6 +18,7 @@ INSERT INTO billing.signal_counts AS c (merchant_id, signal, subject, hour_at, c
 SELECT k.merchant_id, k.signal, k.subject, k.hour_at, k.count
 FROM jsonb_to_recordset($1::jsonb) AS k (merchant_id uuid, signal text, subject text, hour_at timestamptz, count bigint)
 WHERE k.merchant_id IS NULL OR EXISTS (SELECT 1 FROM billing.merchants m WHERE m.id = k.merchant_id)
+ORDER BY k.merchant_id NULLS FIRST, k.signal, k.subject, k.hour_at
 ON CONFLICT (merchant_id, signal, subject, hour_at) DO UPDATE SET
     count = c.count + EXCLUDED.count, updated_at = now()
 `
@@ -26,7 +27,8 @@ ON CONFLICT (merchant_id, signal, subject, hour_at) DO UPDATE SET
 // (merchant_id NULL). internal/signals adds and reads them.
 // One process's sums since its last flush, a row each: merchant_id (null for
 // the deployment's), signal, subject, hour_at and count. A merchant that no
-// longer exists counts nothing.
+// longer exists counts nothing. Rows are written in key order, so two
+// processes' flushes never lock each other's keys crosswise.
 func (q *Queries) AddSignalCounts(ctx context.Context, counts []byte) error {
 	_, err := q.db.Exec(ctx, addSignalCounts, counts)
 	return err
@@ -127,19 +129,22 @@ func (q *Queries) ListSignalMerchants(ctx context.Context, arg ListSignalMerchan
 const sumSignal = `-- name: SumSignal :many
 SELECT subject,
        COALESCE(sum(count) FILTER (WHERE hour_at >= $1::timestamptz), 0)::bigint AS recent,
-       COALESCE(sum(count) FILTER (WHERE hour_at < $1::timestamptz), 0)::bigint AS baseline
+       COALESCE(sum(count) FILTER (WHERE hour_at >= $2::timestamptz AND hour_at < $1::timestamptz), 0)::bigint AS baseline,
+       COALESCE(max(count) FILTER (WHERE hour_at >= $3::timestamptz), 0)::bigint AS peak
 FROM billing.signal_counts
-WHERE merchant_id = $2::uuid AND signal = $3::text
-  AND hour_at >= $4::timestamptz AND hour_at < $5::timestamptz
+WHERE merchant_id = $4::uuid AND signal = $5::text
+  AND hour_at >= $6::timestamptz AND hour_at < $7::timestamptz
 GROUP BY subject
 ORDER BY subject
 `
 
 type SumSignalParams struct {
 	WindowFrom   time.Time
+	BaselineFrom time.Time
+	PeakFrom     time.Time
 	MerchantID   uuid.UUID
 	Signal       string
-	BaselineFrom time.Time
+	Since        time.Time
 	Until        time.Time
 }
 
@@ -147,16 +152,20 @@ type SumSignalRow struct {
 	Subject  string
 	Recent   int64
 	Baseline int64
+	Peak     int64
 }
 
-// A merchant's counts of a signal by subject: recent over the hours from
-// window_from until until, baseline over those from baseline_from before it.
+// A merchant's counts of a signal by subject, over the hours from since
+// until until: recent from window_from, baseline from baseline_from to
+// window_from, and peak the most of any hour from peak_from.
 func (q *Queries) SumSignal(ctx context.Context, arg SumSignalParams) ([]SumSignalRow, error) {
 	rows, err := q.db.Query(ctx, sumSignal,
 		arg.WindowFrom,
+		arg.BaselineFrom,
+		arg.PeakFrom,
 		arg.MerchantID,
 		arg.Signal,
-		arg.BaselineFrom,
+		arg.Since,
 		arg.Until,
 	)
 	if err != nil {
@@ -166,7 +175,12 @@ func (q *Queries) SumSignal(ctx context.Context, arg SumSignalParams) ([]SumSign
 	var items []SumSignalRow
 	for rows.Next() {
 		var i SumSignalRow
-		if err := rows.Scan(&i.Subject, &i.Recent, &i.Baseline); err != nil {
+		if err := rows.Scan(
+			&i.Subject,
+			&i.Recent,
+			&i.Baseline,
+			&i.Peak,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

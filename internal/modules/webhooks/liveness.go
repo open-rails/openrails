@@ -3,6 +3,7 @@ package webhooks
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,6 +28,9 @@ type Liveness struct {
 	Signals *signals.Counter
 	Clock   clockwork.Clock
 	Log     *slog.Logger
+
+	// known are the sources this process saw a sync state row for.
+	known sync.Map
 }
 
 // Accepted records a delivery that passed verification (CCBill: its
@@ -48,17 +52,34 @@ func (l *Liveness) Accepted(ctx context.Context) {
 	})
 	if err != nil {
 		l.Log.WarnContext(ctx, "webhook: recording its last webhook failed (processing unaffected)", logx.Err(err))
+		return
 	}
+	l.known.Store(subject, true)
 }
 
-// Rejected counts a delivery that failed verification: a counter, never a
-// write of its own, so a flood of forgeries costs nothing per request.
+// Rejected counts a delivery that failed verification. A source's first
+// refusal in a process also gives it a sync state row, if it has none, so a
+// source whose deliveries only ever fail is measured silent; after that a
+// refusal is only a counter, so a flood of forgeries costs no write each.
 func (l *Liveness) Rejected(ctx context.Context) {
 	if l == nil {
 		return
 	}
-	if _, _, subject := source(ctx); subject != "" {
-		l.Signals.Count(ctx, signals.WebhookRejected, subject, 1)
+	mid, err := merchant.Require(ctx)
+	psp, custodian, subject := source(ctx)
+	if err != nil || subject == "" {
+		return
+	}
+	l.Signals.Count(ctx, signals.WebhookRejected, subject, 1)
+	if _, seen := l.known.LoadOrStore(subject, true); seen {
+		return
+	}
+	err = l.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return gen.New(tx).EnsureWebhookSource(ctx, gen.EnsureWebhookSourceParams{MerchantID: mid.UUID(), PspID: psp, CustodianID: custodian})
+	})
+	if err != nil {
+		l.known.Delete(subject)
+		l.Log.WarnContext(ctx, "webhook: recording its source failed (processing unaffected)", logx.Err(err))
 	}
 }
 

@@ -12,6 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+const ensureWebhookSource = `-- name: EnsureWebhookSource :exec
+INSERT INTO billing.psp_sync_state (merchant_id, psp_id, custodian_id)
+VALUES ($1::uuid, $2::uuid, $3::uuid)
+ON CONFLICT (merchant_id, psp_id, custodian_id) DO NOTHING
+`
+
+type EnsureWebhookSourceParams struct {
+	MerchantID  uuid.UUID
+	PspID       *uuid.UUID
+	CustodianID *uuid.UUID
+}
+
+// A source a delivery reached has a sync state row, so one whose deliveries
+// only ever fail verification still has a created_at its silence is
+// measured from.
+func (q *Queries) EnsureWebhookSource(ctx context.Context, arg EnsureWebhookSourceParams) error {
+	_, err := q.db.Exec(ctx, ensureWebhookSource, arg.MerchantID, arg.PspID, arg.CustodianID)
+	return err
+}
+
 const getPSPRefreshWatermark = `-- name: GetPSPRefreshWatermark :one
 SELECT watermark_at
 FROM billing.psp_refresh_watermarks
@@ -38,7 +58,7 @@ const pSPMissedWebhooks = `-- name: PSPMissedWebhooks :one
 SELECT EXISTS (
     SELECT 1 FROM billing.psp_sync_state
     WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-      AND last_pull_at IS NOT NULL AND (last_webhook_at IS NULL OR last_webhook_at < last_pull_at)
+      AND last_webhook_at < last_pull_at
 )::boolean AS missed
 `
 
@@ -48,9 +68,9 @@ type PSPMissedWebhooksParams struct {
 }
 
 // Whether a read's corrections of the PSP are changes a webhook should have
-// announced: none was accepted since its previous pull (last_pull_at still
-// holds it during a refresh). A first pull is none: an initial import is not
-// drift.
+// announced: the PSP has sent webhooks, and none since its previous pull
+// (last_pull_at still holds it during a refresh). A PSP that never sent one
+// (pull-only, or Solana, which has none) and a first pull count nothing.
 func (q *Queries) PSPMissedWebhooks(ctx context.Context, arg PSPMissedWebhooksParams) (bool, error) {
 	row := q.db.QueryRow(ctx, pSPMissedWebhooks, arg.MerchantID, arg.PspID)
 	var missed bool

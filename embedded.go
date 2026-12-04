@@ -153,8 +153,10 @@ func (e *Engine) Start(ctx context.Context) error {
 }
 
 // Close stops what Start started and closes the engine, leaving the host's
-// pool, Redis and Vault clients open, and leaves the replica set. Its handles
-// answer nothing afterwards.
+// pool, Redis and Vault clients open, and leaves the replica set. It adds the
+// signals counted so far and unregisters its instruments from Deps.Meter;
+// drain your HTTP server first, as what a request counts after Close is not
+// kept. Its handles answer nothing afterwards.
 func (e *Engine) Close(ctx context.Context) error {
 	if e == nil {
 		return nil
