@@ -172,6 +172,9 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 	w.IngestSeconds = time.Since(start).Seconds()
 	w.IngestRate = float64(w.Sent) / w.IngestSeconds
 	logf("[storage/%s] ingested %d events in %.1fs (%.0f/s)", name, w.Sent, w.IngestSeconds, w.IngestRate)
+	if _, err := e.awaitRollups(ctx, schema); err != nil {
+		w.fail("rollups: %v", err)
+	}
 	if err := e.settleTables(ctx, schema); err != nil {
 		w.fail("merge: %v", err)
 	}
@@ -179,10 +182,10 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 	if err := e.ch.QueryRow(ctx, "SELECT count() FROM `"+schema+"`.usage_events FINAL").Scan(&events); err != nil {
 		w.fail("events: %v", err)
 	}
-	if err := e.ch.QueryRow(ctx, "SELECT toUInt64(sum(requests)) FROM `"+schema+"`.usage_history WHERE meter = ''").Scan(&requests); err != nil {
+	if err := e.ch.QueryRow(ctx, "SELECT toUInt64(sum(requests)) FROM `"+schema+"`.usage_history WHERE meter = '' AND "+runningTotal).Scan(&requests); err != nil {
 		w.fail("history: %v", err)
 	}
-	if err := e.ch.QueryRow(ctx, "SELECT toUInt64(sum(requests)) FROM `"+schema+"`.usage_periods WHERE meter = ''").Scan(&periods); err != nil {
+	if err := e.ch.QueryRow(ctx, "SELECT toUInt64(sum(requests)) FROM `"+schema+"`.usage_periods WHERE meter = '' AND "+runningTotal).Scan(&periods); err != nil {
 		w.fail("periods: %v", err)
 	}
 	w.Events = int64(events)
@@ -196,7 +199,7 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 		w.fail("columns: %v", err)
 	}
 	h := &HistoryRows{}
-	if err := e.ch.QueryRow(ctx, "SELECT count(), uniqExact(customer_id, toDate(bucket_at), currency, event_type, meter, cell) FROM `"+schema+"`.usage_history").Scan(&h.Rows, &h.DayRows); err != nil {
+	if err := e.ch.QueryRow(ctx, "SELECT count(), uniqExact(customer_id, toDate(bucket_at), currency, event_type, meter, cell) FROM `"+schema+"`.usage_history WHERE "+runningTotal).Scan(&h.Rows, &h.DayRows); err != nil {
 		w.fail("history rows: %v", err)
 	} else {
 		w.History = h
