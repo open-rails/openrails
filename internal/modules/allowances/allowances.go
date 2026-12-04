@@ -81,9 +81,24 @@ func (d Definition) Throttle() bool {
 // Never reports a usage period that never resets.
 func Never(p catalog.UsagePeriod) bool { return p.Interval == "" }
 
-// MeterUnit is the unit a meter allowance's lines name: its meter's key,
-// dashes as underscores.
-func MeterUnit(meter string) string { return strings.ReplaceAll(meter, "-", "_") }
+// MeterUnit is the unit a meter allowance's lines and holds name: its
+// meter's key in lower case, anything but letters, digits and _ as _,
+// starting with a letter, at most 64 bytes.
+func MeterUnit(meter string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(meter) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	unit := b.String()
+	if unit == "" || unit[0] < 'a' || unit[0] > 'z' {
+		unit = "m" + unit
+	}
+	return unit[:min(len(unit), 64)]
+}
 
 // Row is a stored allowance's columns.
 type Row struct {

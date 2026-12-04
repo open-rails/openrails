@@ -143,7 +143,17 @@ func catalogOptionalText(v *string) json.RawMessage {
 
 // readCatalogState reads every catalog object of the merchant in the
 // transaction that holds its catalog lock.
-func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (catalogState, error) {
+// catalogState is the merchant's catalog as stored, its allowances' amounts
+// written at the merchant's units' scales.
+func (s *Service) catalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (catalogState, error) {
+	units, err := s.merchantUnits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return readCatalogState(ctx, q, merchantID, units)
+}
+
+func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, units currency.Registry) (catalogState, error) {
 	state := catalogState{}
 	meters, err := readCatalogMeters(ctx, q, merchantID)
 	if err != nil {
@@ -273,7 +283,7 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		return nil, err
 	}
 	for _, d := range definitions {
-		state[allowanceObject(d.Key)] = &catalogObjectState{revision: d.Revision, fields: catalogAllowanceValues(d)}
+		state[allowanceObject(d.Key)] = &catalogObjectState{revision: d.Revision, fields: catalogAllowanceValues(d, units)}
 	}
 	grants, err := q.ListCatalogGrants(ctx, merchantID)
 	if err != nil {
@@ -287,21 +297,21 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	return state, nil
 }
 
-// catalogAllowanceValues are an allowance's fields, its amounts in native
-// units, the base's with its currency.
-func catalogAllowanceValues(d allowances.Definition) map[string]json.RawMessage {
-	var period *catalogwire.UsagePeriod
-	if !allowances.Never(d.UsagePeriod) {
-		period = &d.UsagePeriod
-	}
-	levels := d.Levels
-	if levels == nil {
-		levels = []allowances.Level{}
+// catalogAllowanceValues are an allowance's fields as the document writes
+// them: amounts in major units at the scale of their currency (units: the
+// merchant's own), a rollover amount of 0 left out.
+func catalogAllowanceValues(d allowances.Definition, units currency.Registry) map[string]json.RawMessage {
+	w := allowanceView(d, units)
+	optional := func(a catalogwire.AllowanceAmount, v int64) json.RawMessage {
+		if v == 0 {
+			return json.RawMessage("null")
+		}
+		return catalogJSON(a)
 	}
 	return map[string]json.RawMessage{
-		"meter": catalogJSON(d.Meter), "amount": catalogJSON(strings.TrimSpace(strconv.FormatInt(d.Amount, 10) + " " + d.Currency)), "levels": catalogJSON(levels),
-		"usage_period": catalogJSON(period), "overage": catalogJSON(string(d.Overage)), "overrun": catalogJSON(string(d.Overrun)),
-		"max_rollover_amount": catalogMoney(d.MaxRolloverAmount), "min_rollover_amount": catalogMoney(d.MinRolloverAmount),
+		"meter": catalogJSON(d.Meter), "amount": catalogJSON(w.Amount), "levels": catalogJSON(w.Levels), "usage_period": catalogJSON(w.UsagePeriod),
+		"overage": catalogJSON(string(d.Overage)), "overrun": catalogJSON(string(d.Overrun)),
+		"max_rollover_amount": optional(w.MaxRolloverAmount, d.MaxRolloverAmount), "min_rollover_amount": optional(w.MinRolloverAmount, d.MinRolloverAmount),
 		"preserve_overage_at_reset": catalogJSON(d.PreserveOverageAtReset),
 	}
 }
@@ -431,7 +441,7 @@ func documentAllowanceFields(key string, d catalogwire.ApplyAllowance, units cur
 	if err != nil {
 		return nil, err
 	}
-	return catalogAllowanceValues(def), nil
+	return catalogAllowanceValues(def, units), nil
 }
 
 // emptyCatalogValue is a field at its default: a document leaves it out.

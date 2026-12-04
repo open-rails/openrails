@@ -105,7 +105,7 @@ func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now t
 			return out, err
 		}
 		if n == 0 && prior.Amount != d.Amount {
-			s.Balance = addSat(s.Balance, subSat(d.Amount, prior.Amount))
+			s.Balance = min(addSat(s.Balance, subSat(d.Amount, prior.Amount)), d.Most())
 		}
 		s.Key = d.Key
 		return s, nil

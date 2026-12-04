@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 
 	"github.com/google/uuid"
@@ -129,17 +128,10 @@ func declaredAllowance(key string, decl catalogwire.ApplyAllowance, units curren
 	return next, validateAllowance(next)
 }
 
-// meterUnitPattern is what a line's unit is: a meter allowance's names its
-// meter.
-var meterUnitPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-
 // validateAllowance checks a whole declaration.
 func validateAllowance(d allowances.Definition) error {
 	if err := syntax.ValidateAllowanceKey(d.Key); err != nil {
 		return apperr.Invalidf("%s", err).WithParam("key")
-	}
-	if !d.Credit() && !d.Restriction() && !meterUnitPattern.MatchString(d.Unit) {
-		return apperr.Invalidf("allowance %q: meter %q must be a lowercase identifier (letters, digits, - and _) to count toward an allowance", d.Key, d.Meter).WithParam("meter")
 	}
 	if err := d.Overage.Validate(); err != nil {
 		return apperr.Invalidf("allowance %q: %s", d.Key, err).WithParam("overage")
@@ -172,8 +164,8 @@ func validateAllowance(d allowances.Definition) error {
 
 // writeAllowance stores next over current; declared are the other allowances a
 // document declares with it, which count as they will be.
-func writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, declared map[string]allowances.Definition) error {
-	if current != nil && bytes.Equal(catalogJSON(catalogAllowanceValues(*current)), catalogJSON(catalogAllowanceValues(next))) {
+func writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, declared map[string]allowances.Definition, units currency.Registry) error {
+	if current != nil && bytes.Equal(catalogJSON(catalogAllowanceValues(*current, units)), catalogJSON(catalogAllowanceValues(next, units))) {
 		return nil
 	}
 	if next.Balanced() {
@@ -278,7 +270,7 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 			if err != nil {
 				return err
 			}
-			return writeAllowance(ctx, q, mid.UUID(), prior, next, declared)
+			return writeAllowance(ctx, q, mid.UUID(), prior, next, declared, units)
 		}); err != nil {
 			return err
 		}
@@ -374,7 +366,7 @@ func (s *Service) SetAllowance(ctx context.Context, key string, params billing.S
 	if err != nil {
 		return nil, err
 	}
-	_, err = catalogCommand(ctx, s, "allowance/"+key, next, "", allowanceEditPlan(next, params.ExpectedRevision), func(ctx context.Context, s *Service) (struct{}, error) {
+	_, err = catalogCommand(ctx, s, "allowance/"+key, next, "", allowanceEditPlan(next, params.ExpectedRevision, units), func(ctx context.Context, s *Service) (struct{}, error) {
 		return catalogMutation(ctx, s, func(ctx context.Context, scoped *Service) (struct{}, error) {
 			if err := scoped.expectCatalogRevision(allowanceObject(key), params.ExpectedRevision); err != nil {
 				return struct{}{}, err
@@ -387,11 +379,11 @@ func (s *Service) SetAllowance(ctx context.Context, key string, params billing.S
 			current, err := allowances.Get(ctx, q, mid.UUID(), key)
 			switch {
 			case errors.Is(err, allowances.ErrNotFound):
-				return struct{}{}, writeAllowance(ctx, q, mid.UUID(), nil, next, nil)
+				return struct{}{}, writeAllowance(ctx, q, mid.UUID(), nil, next, nil, units)
 			case err != nil:
 				return struct{}{}, err
 			}
-			return struct{}{}, writeAllowance(ctx, q, mid.UUID(), &current, next, nil)
+			return struct{}{}, writeAllowance(ctx, q, mid.UUID(), &current, next, nil, units)
 		})
 	})
 	if err != nil {
@@ -401,7 +393,7 @@ func (s *Service) SetAllowance(ctx context.Context, key string, params billing.S
 }
 
 // allowanceEditPlan admits a change to an existing allowance; a new one is additive.
-func allowanceEditPlan(next allowances.Definition, expected *int64) catalogClassification {
+func allowanceEditPlan(next allowances.Definition, expected *int64, units currency.Registry) catalogClassification {
 	return func(_ context.Context, _ *Service, state catalogState) ([]catalogObject, error) {
 		obj := allowanceObject(next.Key)
 		old := state[obj]
@@ -412,7 +404,7 @@ func allowanceEditPlan(next allowances.Definition, expected *int64) catalogClass
 		if err := checkRevision(obj.String(), expected, revision); err != nil {
 			return nil, err
 		}
-		if catalogFieldsChanged(obj, old, catalogAllowanceValues(next)) {
+		if catalogFieldsChanged(obj, old, catalogAllowanceValues(next, units)) {
 			return []catalogObject{obj}, nil
 		}
 		return nil, nil

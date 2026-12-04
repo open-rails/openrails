@@ -66,7 +66,7 @@ func catalogCommandOnce[T any](ctx context.Context, s *Service, target string, t
 		if err != nil {
 			return nil, err
 		}
-		before, err := readCatalogState(ctx, read.catalogDatabase().Gen(ctx), mid.UUID())
+		before, err := read.catalogState(ctx, read.catalogDatabase().Gen(ctx), mid.UUID())
 		if err != nil {
 			return nil, err
 		}

@@ -165,7 +165,7 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		out := &catalogApplicationPreparation{revision: revision, links: map[[2]string]map[string]map[string]string{},
 			providers: map[[2]string]*providerPrice{}, accounts: map[uuid.UUID]merchants.PSPScope{}, warnings: []billing.CatalogWarning{},
 			failed: []billing.CatalogFailure{}, refused: map[[2]string]bool{}}
-		live, err := readCatalogState(ctx, q, mid.UUID())
+		live, err := scoped.catalogState(ctx, q, mid.UUID())
 		if err != nil {
 			return nil, err
 		}

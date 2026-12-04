@@ -86,7 +86,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		if err != nil {
 			return err
 		}
-		if scoped.catalog.before, err = readCatalogState(ctx, q, mid.UUID()); err != nil {
+		if scoped.catalog.before, err = scoped.catalogState(ctx, q, mid.UUID()); err != nil {
 			return err
 		}
 		if admission != nil && !sameCatalogTargets(admission, scoped.catalog.before) {
@@ -96,7 +96,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 		if out, callErr = fn(ctx, &scoped); callErr != nil {
 			return callErr
 		}
-		after, err := readCatalogState(ctx, q, mid.UUID())
+		after, err := scoped.catalogState(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}

@@ -197,3 +197,10 @@ func TestLocate(t *testing.T) {
 	require.False(t, IsThrottle(catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}))
 	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodRolling}))
 }
+
+// A meter allowance's unit is a hold's unit for any meter key.
+func TestMeterUnit(t *testing.T) {
+	require.Equal(t, "api_calls", MeterUnit("api-calls"))
+	require.Equal(t, "mixed_case_jobs", MeterUnit("Mixed Case.Jobs"))
+	require.Equal(t, "m9lives", MeterUnit("9lives"))
+}
