@@ -56,7 +56,7 @@ Usage billing calls no provider. A usage invoice's card charge is an
 (`enqueueUsageCollection`) and run by its own job, as
 [collection and dunning](dunning.md) describes.
 Checks:
-- `enqueueUsageCollection` (`internal/modules/money/usage_collection.go`) writes
+- `enqueueUsageCollection` (`internal/modules/checkout/usage_collection.go`) writes
   the intent and the invoice's attempt in one transaction under the customer and
   invoice locks; a repeated operation key replays the first intent.
 - The usage pass only queues and never waits on a gateway (OR-J26-S53).
@@ -115,7 +115,7 @@ Waiving or writing off a usage invoice is a `waive_order` or `mark_uncollectible
 command (`MoneyService.destructiveUsageInvoice`). Settled usage is never reversed,
 and settling it is never refused for money.
 Checks:
-- `destructiveUsageInvoice` (`internal/modules/money/usage_invoice.go`) uses
+- `destructiveUsageInvoice` (`internal/modules/checkout/usage_invoice.go`) uses
   `destructive.WaiveInvoice` and `destructive.MarkUncollectible`.
 - OR-J26-S03: paid, waived or written-off debt is not charged again; OR-J26-S50:
   each clears delinquency in the same change.

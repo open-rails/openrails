@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
@@ -31,7 +31,6 @@ import (
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -57,8 +56,8 @@ type CCBillWebhookService struct {
 	ProfileRepo                  *identitydir.Customers
 	PaymentService               *payments.PaymentService
 	DeduplicationService         *DeduplicationService
-	CollectionService            *payment.CollectionService
-	MoneyService                 *money.MoneyService
+	CollectionService            *checkout.CollectionService
+	MoneyService                 *checkout.MoneyService
 	// Disputes records each chargeback; nil records with no alerts.
 	Disputes *disputes.Service
 	Log      *slog.Logger

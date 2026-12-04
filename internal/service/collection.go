@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
@@ -54,7 +53,7 @@ func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor,
 	if err != nil {
 		return nil, err
 	}
-	op, err := rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: payment.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)})
+	op, err := rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: checkout.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, invoices.ErrNotFound
 	}
@@ -91,7 +90,7 @@ func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *Invoi
 	if err != nil {
 		return nil, err
 	}
-	op, err := s.rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: session.MerchantID, ID: payment.CollectionID(session.MerchantID, session.ID, "pay:"+key)})
+	op, err := s.rt.DB.Gen(ctx).GetCollection(ctx, gen.GetCollectionParams{MerchantID: session.MerchantID, ID: checkout.CollectionID(session.MerchantID, session.ID, "pay:"+key)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, checkout.ErrNotFound
 	}

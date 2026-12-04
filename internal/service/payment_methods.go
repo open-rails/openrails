@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -136,7 +136,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 	if err != nil {
 		return nil, err
 	}
-	def, err := money.NewMoneyService(s.rt.DB, timeutil.FirstClock(s.rt.Clock)).DefaultPaymentMethod(ctx, customer)
+	def, err := checkout.NewMoneyService(s.rt.DB, timeutil.FirstClock(s.rt.Clock)).DefaultPaymentMethod(ctx, customer)
 	if err != nil {
 		return nil, err
 	}

@@ -14,9 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -33,59 +32,59 @@ var (
 
 // payUsage pays what the open usage invoice still owes. replayed: key's
 // collection already existed.
-func (s *Service) payUsage(ctx context.Context, actor InvoiceActor, invoice *invoices.Invoice, pay invoicePayment, key string) (payment.InvoiceCharge, bool, error) {
+func (s *Service) payUsage(ctx context.Context, actor InvoiceActor, invoice *invoices.Invoice, pay invoicePayment, key string) (checkout.InvoiceCharge, bool, error) {
 	if pay.method == uuid.Nil {
-		return payment.InvoiceCharge{}, false, errUsageSavedCard
+		return checkout.InvoiceCharge{}, false, errUsageSavedCard
 	}
 	// The collection decides: a key's earlier collection answers again
 	// whatever the invoice's state is now.
 	rt, err := s.runtime()
 	if err != nil {
-		return payment.InvoiceCharge{}, false, err
+		return checkout.InvoiceCharge{}, false, err
 	}
 	if rt.MoneyCharger == nil {
-		return payment.InvoiceCharge{}, false, fmt.Errorf("usage collection charger not configured")
+		return checkout.InvoiceCharge{}, false, fmt.Errorf("usage collection charger not configured")
 	}
 	collectKey := invoicePayKey(invoice.ID, key)
 	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, collectKey); err != nil {
-		return payment.InvoiceCharge{}, false, err
+		return checkout.InvoiceCharge{}, false, err
 	}
-	result, err := s.moneyService().PayUsageNow(ctx, rt.IntentRunner(), actor.Principal, money.UsageCollectionRequest{InvoiceID: invoice.ID, IdempotencyKey: collectKey, PaymentMethodID: pay.method})
+	result, err := s.moneyService().PayUsageNow(ctx, rt.IntentRunner(), actor.Principal, checkout.UsageCollectionRequest{InvoiceID: invoice.ID, IdempotencyKey: collectKey, PaymentMethodID: pay.method})
 	if err != nil {
-		return payment.InvoiceCharge{}, false, usageRefusal(err)
+		return checkout.InvoiceCharge{}, false, usageRefusal(err)
 	}
 	return collectionCharge(result.Operation), result.Replayed, nil
 }
 
 // collectionCharge is how an invoice collection ended: failed, and whether
 // the card was declined.
-func collectionCharge(op gen.BillingProviderIntent) payment.InvoiceCharge {
+func collectionCharge(op gen.BillingProviderIntent) checkout.InvoiceCharge {
 	if op.Status != intents.StatusFailedTerminal {
-		return payment.InvoiceCharge{}
+		return checkout.InvoiceCharge{}
 	}
 	var evidence struct {
 		Declined bool `json:"declined"`
 	}
 	_ = json.Unmarshal(op.ResultEvidence, &evidence)
-	return payment.InvoiceCharge{Failed: true, Declined: evidence.Declined}
+	return checkout.InvoiceCharge{Failed: true, Declined: evidence.Declined}
 }
 
 // usageRefusal answers a collection the usage invoice refused.
 func usageRefusal(err error) error {
 	switch {
-	case errors.Is(err, money.ErrCustomerSessionRequired):
+	case errors.Is(err, checkout.ErrCustomerSessionRequired):
 		return errInvoiceSessionNeeded
-	case errors.Is(err, money.ErrCollectionInProgress), errors.Is(err, money.ErrCollectionOutcomeUnknown):
+	case errors.Is(err, checkout.ErrCollectionInProgress), errors.Is(err, checkout.ErrCollectionOutcomeUnknown):
 		return invoices.ErrInProgress
-	case errors.Is(err, money.ErrCollectionIdempotencyConflict):
+	case errors.Is(err, checkout.ErrCollectionIdempotencyConflict):
 		return errInvoiceKeyReused
-	case errors.Is(err, money.ErrUsageNotCollectible):
+	case errors.Is(err, checkout.ErrUsageNotCollectible):
 		return errUsageNotCollectible
-	case errors.Is(err, money.ErrUsageActionNotAllowed):
+	case errors.Is(err, checkout.ErrUsageActionNotAllowed):
 		return errUsageActionRefused
-	case errors.Is(err, money.ErrCustomerPaymentUnsupported), errors.Is(err, money.ErrDefaultPaymentMethodInvalid):
+	case errors.Is(err, checkout.ErrCustomerPaymentUnsupported), errors.Is(err, checkout.ErrDefaultPaymentMethodInvalid):
 		return invoices.ErrOptionMissing
-	case errors.Is(err, money.ErrUsageRecoveryHeld):
+	case errors.Is(err, checkout.ErrUsageRecoveryHeld):
 		return errBillingPaused
 	}
 	return err
@@ -129,7 +128,7 @@ func (s *Service) usageAction(ctx context.Context, id billing.InvoiceID, act fun
 	defer release()
 	if err := act(ctx, id.UUID()); err != nil {
 		switch {
-		case errors.Is(err, money.ErrUsageActionNotAllowed):
+		case errors.Is(err, checkout.ErrUsageActionNotAllowed):
 			return nil, errUsageActionRefused
 		case db.IsNotFound(err):
 			return nil, invoices.ErrNotFound

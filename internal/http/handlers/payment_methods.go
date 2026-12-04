@@ -24,9 +24,9 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/abuse"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
@@ -142,7 +142,7 @@ type savedCardReplay struct {
 
 // savedOnce saves the card under its customer's key: a saved card is
 // answered again; a refusal, or a card still awaiting the bank, runs again.
-func savedOnce(r *httprequest.Request, user *payment.CustomerIdentity, req billing.CreatePaymentMethodParams, key string) {
+func savedOnce(r *httprequest.Request, user *checkout.CustomerIdentity, req billing.CreatePaymentMethodParams, key string) {
 	terms, err := json.Marshal(struct {
 		PSPID          billing.PSPID           `json:"psp_id"`
 		Token          string                  `json:"token"`
@@ -199,7 +199,7 @@ func savedOnce(r *httprequest.Request, user *payment.CustomerIdentity, req billi
 	}
 }
 
-func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, req billing.CreatePaymentMethodParams) {
+func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, req billing.CreatePaymentMethodParams) {
 	if req.PSPID.IsZero() {
 		r.APIError(api.Coded(billing.CodeInvalidParam, "psp_id must name a PSP").WithParam("psp_id"))
 		return
@@ -359,7 +359,7 @@ func pspRail(r *httprequest.Request, merchantID, pspID uuid.UUID) string {
 }
 
 // saveStripeCard saves a card the page's Stripe fields tokenized.
-func saveStripeCard(r *httprequest.Request, user *payment.CustomerIdentity, psp uuid.UUID, token string) {
+func saveStripeCard(r *httprequest.Request, user *checkout.CustomerIdentity, psp uuid.UUID, token string) {
 	resolver := r.State.StripeEngines()
 	if resolver == nil || r.State.PurchaseService == nil {
 		r.ErrorCode(billing.CodeServiceUnavailable, "Stripe card save unavailable")
@@ -417,7 +417,7 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 	writeSavedCard(r, user, http.StatusOK, saved, err)
 }
 
-func writeSavedCard(r *httprequest.Request, user *payment.CustomerIdentity, status int, saved payment.SavedCard, err error) {
+func writeSavedCard(r *httprequest.Request, user *checkout.CustomerIdentity, status int, saved checkout.SavedCard, err error) {
 	var refused *payments.PaymentMethodError
 	switch {
 	case errors.As(err, &refused):
@@ -427,19 +427,19 @@ func writeSavedCard(r *httprequest.Request, user *payment.CustomerIdentity, stat
 	case errors.Is(err, payments.ErrPaymentMethodNotFound):
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 		return
-	case errors.Is(err, payment.ErrPaymentMethodStale):
+	case errors.Is(err, checkout.ErrPaymentMethodStale):
 		writePaymentMethodStale(r)
 		return
-	case errors.Is(err, payment.ErrCollectionValidation):
+	case errors.Is(err, checkout.ErrCollectionValidation):
 		r.APIError(api.Coded(billing.CodeInvalidParam, "invalid card save request").WithParam("psp_id"))
 		return
-	case errors.Is(err, payment.ErrCardCaptureUnavailable):
+	case errors.Is(err, checkout.ErrCardCaptureUnavailable):
 		r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 		return
-	case errors.Is(err, payment.ErrCollectionConflict):
+	case errors.Is(err, checkout.ErrCollectionConflict):
 		r.ErrorCode(billing.CodeResourceConflict, "card save conflicts with its accepted request")
 		return
-	case errors.Is(err, payment.ErrCollectionExpired):
+	case errors.Is(err, checkout.ErrCollectionExpired):
 		r.ErrorCode(billing.CodePaymentMethodStale, "card save expired")
 		return
 	case err != nil:

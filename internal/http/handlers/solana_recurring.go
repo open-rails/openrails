@@ -20,7 +20,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
@@ -132,7 +132,7 @@ func resolveSolanaTierChange(r *httprequest.Request, oldSub *models.Subscription
 	if err != nil || oldProduct == nil {
 		return nil, fmt.Errorf("load current product: %w", errors.Join(err, errNilRow))
 	}
-	isUpgrade, err := payment.SolanaTierChange(oldSub, oldProduct, newProduct, oldPrice, newPrice)
+	isUpgrade, err := checkout.SolanaTierChange(oldSub, oldProduct, newProduct, oldPrice, newPrice)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func resolveSolanaTierChange(r *httprequest.Request, oldSub *models.Subscription
 
 	if isUpgrade {
 		ctx := db.WithPSPID(r.Request.Context(), oldSub.PspID)
-		quote, err := payment.QuoteSolanaUpgrade(ctx, r.State.DB, oldSub, oldPrice, newPrice, nowOrDefault(r))
+		quote, err := checkout.QuoteSolanaUpgrade(ctx, r.State.DB, oldSub, oldPrice, newPrice, nowOrDefault(r))
 		if err != nil {
 			return nil, err
 		}

@@ -56,8 +56,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/metrics"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -219,7 +217,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 			With(models.CustodianBasisTheory, opts.BasisTheoryTransport).
 			With(models.CustodianPlatform, opts.BasisTheoryTransport)
 	}
-	collectionResolver := &money.MerchantCollectionAdapterBuilder{
+	collectionResolver := &checkout.MerchantCollectionAdapterBuilder{
 		CustodianTransports: custodianTransports,
 		StripeClients:       stripeClients,
 		Config:              cfg,
@@ -288,7 +286,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 
 	// Collection adapters arm PER MERCHANT from the armed rail
 	// state at charge time — no boot adapter map exists anymore.
-	moneyCharger := money.NewScopedCharger(database, nil)
+	moneyCharger := checkout.NewScopedCharger(database, nil)
 
 	runtime := &Runtime{
 		NoticeChannels: noticeChannels,
@@ -513,7 +511,7 @@ func nilRedis(c redis.UniversalClient) bool {
 // initServices builds the runtime's domain services over the fields
 // buildRuntime set: its database, lease pool, config, clock, rails, Stripe
 // clients, FX rates and Solana price provider.
-func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdapterBuilder, solanaRPCResolver *solanamodule.MerchantRPCBuilder, usernameResolver *identity.Customers) error {
+func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionAdapterBuilder, solanaRPCResolver *solanamodule.MerchantRPCBuilder, usernameResolver *identity.Customers) error {
 	database, leaseDB, cfg, clock := rt.DB, rt.leaseDB, rt.Config, rt.Clock
 	railConfigs, stripeClients := rt.RailConfigs, rt.StripeClients
 	productService := catalog.NewProductService(database)
@@ -522,7 +520,7 @@ func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdap
 	entitlementService := entitlements.NewEntitlementService(database, clock)
 	productAccessService := productaccess.NewService(database, clock)
 	ledgerService := ledger.NewService(database, clock)
-	moneyService := money.NewMoneyService(database, clock)
+	moneyService := checkout.NewMoneyService(database, clock)
 	ledgerService.SetUsageCollectibility(moneyService.CanCollectUsage)
 	if cfg.HyperSwitch != (billing.HyperSwitchConfig{}) {
 		if err := moneyService.SetHyperSwitchDeployment(cfg.HyperSwitch.APIBaseURL); err != nil {
@@ -553,7 +551,7 @@ func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdap
 		&subscriptions.StripeService{StripeClients: stripeClients, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
 
 	railPMService := payments.NewRailPaymentMethodService(database, clock)
-	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, payment.IdempotencyTTL, payment.IdempotencyLease)
+	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, checkout.IdempotencyTTL, checkout.IdempotencyLease)
 	if err != nil {
 		return err
 	}
@@ -608,7 +606,7 @@ func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdap
 	}
 
 	// Create purchase service for unified purchase endpoint
-	purchaseService := payment.NewPurchaseService(database.Log,
+	purchaseService := checkout.NewPurchaseService(database.Log,
 		subscriptionRepo,
 		productService,
 		priceService,
@@ -622,7 +620,7 @@ func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdap
 	purchaseService.StripeClients = stripeClients
 	purchaseService.StripeService.StripeClients = stripeClients
 	purchaseService.SetSubscriptionLifecycleService(subscriptionLifecycleService)
-	collectionService := payment.NewCollectionService(
+	collectionService := checkout.NewCollectionService(
 		database,
 		priceService,
 		productService,
