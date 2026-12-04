@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -263,5 +264,29 @@ func TestBalanceActions(t *testing.T) {
 		spend(t, w.alpha, customer, "next-crossing", 400)
 		balance(t, w.alpha, customer, 590, 1010, 1600)
 		checkLowActions(t, w, customer, 2)
+	})
+
+	t.Run("OR-J25-S303/a-balance-check-waits-on-no-account-whose-alerts-it-leaves-as-they-are", func(t *testing.T) {
+		w := setup(t)
+		customer, _ := fundForBalance(t, w, 1000, nil)
+		// Another transaction holds the account until it commits, as a spend
+		// or another sync's check of it does.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		_, err = tx.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD' FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID())
+		require.NoError(t, err)
+		// Above the line, the sync's check reads the account's alerts and
+		// changes nothing: it does not wait.
+		started := time.Now()
+		syncUsage(t, w.alpha, usage(customer, "above-the-line", 100))
+		require.Less(t, time.Since(started), time.Second, "the check waits on no account whose alerts stay")
+		checkLowActions(t, w, customer, 0)
+		require.NoError(t, tx.Rollback(t.Context()))
+		// At the line, it tells the crossing once.
+		syncUsage(t, w.alpha, usage(customer, "to-the-line", 300))
+		balance(t, w.alpha, customer, 600, 400, 1000)
+		checkLowActions(t, w, customer, 1)
 	})
 }

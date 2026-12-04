@@ -1,18 +1,22 @@
 -- name: GetBalanceAlerts :one
--- An account's alert state, locked for its check: when each alert was told
--- in its current crossing, NULL while armed.
+-- An account's alert state, unlocked: when each alert was told in its
+-- current crossing, NULL while armed. SetBalanceAlerts moves it.
 SELECT low_alerted_at, depleted_alerted_at FROM billing.money_accounts
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND currency=sqlc.arg(currency)::text
-FOR NO KEY UPDATE;
+  AND currency=sqlc.arg(currency)::text;
 
+-- A check moves an account's alert state from what it read (read_*) to what
+-- it decided, or finds it moved by another check first and changes nothing:
+-- only an account whose alerts change is locked, until its check commits.
 -- A low alert is stamped by the database clock, as the changes that re-arm it.
--- name: SetBalanceAlerts :exec
+-- name: SetBalanceAlerts :execrows
 UPDATE billing.money_accounts
 SET low_alerted_at=CASE WHEN sqlc.narg(low_alerted_at)::timestamptz IS NOT NULL THEN COALESCE(low_alerted_at, clock_timestamp()) END,
     depleted_alerted_at=sqlc.narg(depleted_alerted_at)::timestamptz
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND currency=sqlc.arg(currency)::text;
+  AND currency=sqlc.arg(currency)::text
+  AND low_alerted_at IS NOT DISTINCT FROM sqlc.narg(read_low_alerted_at)::timestamptz
+  AND depleted_alerted_at IS NOT DISTINCT FROM sqlc.narg(read_depleted_alerted_at)::timestamptz;
 
 -- name: RearmLowBalanceAlerts :exec
 -- A changed low line re-arms its currency's low alert.
