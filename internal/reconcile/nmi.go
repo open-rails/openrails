@@ -460,7 +460,7 @@ func normalizeNMITransaction(t nmi.QueryTransaction) []RemoteTransaction {
 				"order_id":          strings.TrimSpace(t.OrderID),
 				"order_description": strings.TrimSpace(t.OrderDescription),
 				"customerid":        strings.TrimSpace(t.CustomerID),
-				"customer_vault_id": strings.TrimSpace(t.CustomerVaultID),
+				"customer_vault_id": t.Vault(),
 				"email":             strings.TrimSpace(t.Email),
 				"action":            a,
 				"actions":           t.Actions,
