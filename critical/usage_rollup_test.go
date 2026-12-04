@@ -143,7 +143,7 @@ func TestUsageRollup(t *testing.T) {
 		mark = rollupMark(t, w)
 		require.Equal(t, rawSums(t, w, mark), rolledSums(t, w), "the recheck added the late copy to the running totals")
 		require.Equal(t, billedAs(rawSums(t, w, everything)), readUsage(t, w, w.alpha.MerchantID()))
-		require.Equal(t, usageSums{5, 5, 0}, all, "the quota's usage leaves no limit units in the store")
+		require.Equal(t, usageSums{5, 5 * catalog.Unit, 0}, all, "the quota's usage leaves no limit units in the store")
 		balance(t, w.alpha, customer, 995, 5, 1000)
 	})
 
