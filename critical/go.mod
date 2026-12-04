@@ -12,7 +12,7 @@ require (
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/jonboulle/clockwork v0.5.0
-	github.com/open-rails/authkit v1.65.1-0.20261204045830-48d417b901f7
+	github.com/open-rails/authkit v1.65.1-0.20261204065445-5bfe7a6dd3fd
 	github.com/open-rails/helpers v1.28.0
 	github.com/open-rails/openrails v0.287.0
 	github.com/open-rails/user-intelligence v0.4.1-0.20261203235003-a9800e9b16cc
