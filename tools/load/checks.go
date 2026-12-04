@@ -90,7 +90,12 @@ func overshootBound(adms []admission, window time.Duration, maxCost int64) (boun
 // checkWorld compares what the gates captured with what ClickHouse stored,
 // wholeUnits is the stored events' quantity in whole units: the store counts
 // micro-units, and the harness reports whole ones.
-var wholeUnits = "toInt64(intDiv(sum(arraySum(charges.quantity)), " + strconv.FormatInt(catalog.Unit, 10) + "))"
+var wholeUnits = inWholeUnits("sum(arraySum(charges.quantity))")
+
+// inWholeUnits is a sum of micro-units in whole units.
+func inWholeUnits(sum string) string {
+	return "toInt64(intDiv(" + sum + ", " + strconv.FormatInt(catalog.Unit, 10) + "))"
+}
 
 // the draining customers' balances with the bound, and the balances' audit.
 func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, seeds map[string]*seeded, admin map[string]*openrails.Client) {
@@ -201,7 +206,7 @@ func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, b
 		want[slug] = s
 	}
 	for _, table := range []string{"usage_periods", "usage_history"} {
-		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), toInt64(sumIf(quantity, meter != '')) FROM `"+schema+"`."+table+
+		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), "+inWholeUnits("sumIf(quantity, meter != '')")+" FROM `"+schema+"`."+table+
 			" WHERE "+runningTotal+" GROUP BY merchant_id")
 		if err != nil {
 			w.fail("rollups: %s: %v", table, err)
