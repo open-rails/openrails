@@ -815,7 +815,8 @@ products:
 	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo = nil })
-		keptCustomer(t, a, "purged-contact")
+		kept := keptCustomer(t, a, "purged-contact")
+		linked, unmatched, other := importedCopies(t, a.world, kept.UUID(), "purged-contact@directory.invalid")
 		rows := func(table string) int {
 			t.Helper()
 			var n int
@@ -847,9 +848,14 @@ products:
 		var inventory billing.MerchantPurgeInventory
 		require.NoError(t, purge(&inventory))
 		require.Equal(t, 1, inventory.RowCounts["customer_contacts"], "the inventory counts the kept contacts")
+		require.Equal(t, 3, inventory.RowCounts["import_record_contacts"], "and the imported records holding personal data")
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)))
 		require.Zero(t, contacts(), "the merchant's kept contacts go with it")
+		requireRefsOnly(t, a.world, linked, unmatched)
+		facts, data := importedCopy(t, a.world, other)
+		require.Equal(t, map[string]any{"subscription_ref": []any{"s2"}}, facts, "every imported record keeps only its refs")
+		require.Empty(t, data)
 		require.Equal(t, customers, rows("customers"), "the customer identities remain")
 	})
 	t.Run("OR-J32-S08/cli-create-sets-the-display-name-vault-holds", func(t *testing.T) {

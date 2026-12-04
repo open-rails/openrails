@@ -33,11 +33,25 @@ func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerCon
 }
 
 const eraseCustomerImportRecordContacts = `-- name: EraseCustomerImportRecordContacts :exec
-UPDATE billing.import_records
-SET facts = facts - 'email' - 'username', updated_at = now()
-WHERE merchant_id = $1::uuid
-  AND (customer_id = $2::uuid OR manual_customer_id = $2::uuid)
-  AND (facts ? 'email' OR facts ? 'username')
+WITH erased AS (
+  SELECT c.id, lower(c.contact_email) AS email FROM billing.customers c
+  WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid
+), scrubbed AS (
+  SELECT r.id,
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END AS facts,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END AS data
+  FROM billing.import_records r, erased
+  WHERE r.merchant_id = $1::uuid
+    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id OR r.facts->'email' ? erased.email)
+)
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+FROM scrubbed s
+WHERE r.merchant_id = $1::uuid AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data)
 `
 
 type EraseCustomerImportRecordContactsParams struct {
@@ -45,8 +59,10 @@ type EraseCustomerImportRecordContactsParams struct {
 	CustomerID uuid.UUID
 }
 
-// Strip personal contact facts from imported roster records referencing the
-// erased customer.
+// The erased customer's imported records keep only their refs, their
+// provider copies lose its contact and raw record, and their evidence goes:
+// the records linked to it, and any naming its kept email (an unmatched or
+// conflicting one names no customer), so it runs before the contact goes.
 func (q *Queries) EraseCustomerImportRecordContacts(ctx context.Context, arg EraseCustomerImportRecordContactsParams) error {
 	_, err := q.db.Exec(ctx, eraseCustomerImportRecordContacts, arg.MerchantID, arg.CustomerID)
 	return err

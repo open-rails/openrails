@@ -85,10 +85,19 @@ func (q *Queries) CountMerchantRowsDisputes(ctx context.Context, merchantID uuid
 }
 
 const countMerchantRowsImportRecordContacts = `-- name: CountMerchantRowsImportRecordContacts :one
-SELECT count(*) FROM billing.import_records
-WHERE merchant_id = $1 AND (facts ? 'email' OR facts ? 'username')
+SELECT count(*) FROM billing.import_records r
+WHERE r.merchant_id = $1 AND (r.facts, r.data) IS DISTINCT FROM (
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END)
 `
 
+// The imported records holding personal data: facts beyond their refs, a
+// provider copy's contact or raw record, or evidence.
 func (q *Queries) CountMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsImportRecordContacts, merchantID)
 	var count int64
@@ -300,11 +309,24 @@ func (q *Queries) PurgeMerchantRowsDisputes(ctx context.Context, merchantID uuid
 }
 
 const purgeMerchantRowsImportRecordContacts = `-- name: PurgeMerchantRowsImportRecordContacts :exec
-UPDATE billing.import_records
-SET facts = facts - 'email' - 'username', updated_at = now()
-WHERE merchant_id = $1 AND (facts ? 'email' OR facts ? 'username')
+WITH scrubbed AS (
+  SELECT r.id,
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END AS facts,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END AS data
+  FROM billing.import_records r WHERE r.merchant_id = $1
+)
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+FROM scrubbed s
+WHERE r.merchant_id = $1 AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data)
 `
 
+// Each imported record keeps only its refs; its provider copy loses the
+// contact and raw record, and its evidence goes.
 func (q *Queries) PurgeMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsImportRecordContacts, merchantID)
 	return err
