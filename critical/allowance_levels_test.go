@@ -488,4 +488,89 @@ allowances:
 		require.NoError(t, err)
 		require.NoError(t, settings([]billing.TrustTier{}, []billing.BillingPolicyBinding{{PolicyName: "free"}}))
 	})
+
+	t.Run("OR-J23-S113/reversing-a-rate-counters-take-gives-nothing-back", func(t *testing.T) {
+		w := newWorld(t)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  calls: {event_type: call, aggregation: count}
+allowances:
+  pace: {meter: calls, usage_period: {interval: "1 minute", kind: rate}, amount: "10"}
+`)
+		customer := billing.CustomerID(uuid.New())
+		start := startOfHour(w)
+		first := consumeOne(t, w.alpha, customer, "call-0", "call")
+		for i := 1; i < 10; i++ {
+			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("call-%d", i), "call").Refusal, "call %d", i)
+		}
+		// 59 seconds drain all but a sixth of a unit; nine more fill it again.
+		w.clock.advanceTo(start.Add(59 * time.Second))
+		for i := range 9 {
+			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("late-%d", i), "call").Refusal, "late call %d", i)
+		}
+		_, err := invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", first.ID)
+		require.NoError(t, err)
+		require.Equal(t, map[string]int64{"calls": 0}, reversalUnits(t, w, first.ID), "the drained unit is not given back")
+		require.Equal(t, ptr("pace"), consumeOne(t, w.alpha, customer, "after-reverse", "call").Refusal.Allowance, "nor admitted again")
+	})
+
+	t.Run("OR-J23-S114/a-reversal-gives-back-to-the-counter-its-take-recorded", func(t *testing.T) {
+		w := newWorld(t)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  calls: {event_type: call, aggregation: count}
+allowances:
+  calls-window: {meter: calls, usage_period: {interval: "1 minute"}, amount: "5"}
+`)
+		customer := billing.CustomerID(uuid.New())
+		startOfHour(w)
+		first := consumeOne(t, w.alpha, customer, "minute", "call")
+		require.Nil(t, first.Refusal)
+		// The window becomes an hour: another counter, which the next call takes.
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "calls-window", billing.SetAllowanceParams{Meter: "calls", Amount: "5",
+			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour"}})
+		require.NoError(t, err)
+		require.Nil(t, consumeOne(t, w.alpha, customer, "hour", "call").Refusal)
+		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "calls-window").Used)
+		_, err = invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", first.ID)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "calls-window").Used, "the minute's take goes back to the minute, not the hour")
+	})
+
+	t.Run("OR-J23-S115/a-reversal-after-its-window-turned-gives-back-nothing", func(t *testing.T) {
+		w := newWorld(t)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  votes: {event_type: vote, aggregation: count}
+allowances:
+  votes-daily: {meter: votes, usage_period: {interval: "1 day"}, amount: "3"}
+`)
+		customer := billing.CustomerID(uuid.New())
+		yesterday := consumeOne(t, w.alpha, customer, "yesterday", "vote")
+		require.Nil(t, yesterday.Refusal)
+		w.clock.advanceTo(w.clock.Now().UTC().Truncate(24 * time.Hour).Add(25 * time.Hour))
+		require.Nil(t, consumeOne(t, w.alpha, customer, "today", "vote").Refusal)
+		_, err := invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", yesterday.ID)
+		require.NoError(t, err)
+		require.Equal(t, map[string]int64{"votes": 0}, reversalUnits(t, w, yesterday.ID), "the day it was taken in has ended")
+		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "votes-daily").Used, "today's count stands")
+	})
+
+	t.Run("OR-J23-S116/an-undeclared-assigned-tier-keeps-the-earned-tiers-entitlements", func(t *testing.T) {
+		s := tieredSales(t, usdTier("builder", 10_000_000, 0))
+		applyAllowances(t, s.a.alpha, "schema_version: 1\ntier_entitlements: {builder: ['site:builder']}\n")
+		holds := func() bool {
+			t.Helper()
+			out, err := s.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: alice(s), Entitlements: []string{"site:builder"}})
+			require.NoError(t, err)
+			return out.Entitlements["site:builder"]
+		}
+		require.False(t, holds())
+		s.buy(t, "earned")
+		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 10_000_000)
+		require.True(t, holds())
+		setCustomerTier(t, s.a.world, alice(s), "USD", "special")
+		requireTrust(t, s, alice(s), "special", billing.TrustLevelExplicit, 10_000_000)
+		require.True(t, holds(), "an undeclared assignment never lowers what the earned tier grants")
+	})
 }
