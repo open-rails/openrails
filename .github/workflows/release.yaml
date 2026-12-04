@@ -3,9 +3,10 @@ name: Release
 # A v* tag publishes the GitHub Release (.goreleaser.yaml): binaries, checksums,
 # SBOMs, generated notes and build provenance; then @openrails/billing-ui to npm
 # and the Helm chart to oci://ghcr.io/open-rails/charts/openrails.
-# tools/release tags root, server and adapters/authkit at one master commit. The
-# binary is built from the server module.
-# Pull requests that change the release build run it as a snapshot.
+# tools/release tags root and server at one master commit. The binary is built
+# from the server module.
+# Pull requests that change the release build run it as a snapshot, each
+# operating system's targets on their own runner.
 # workflow_dispatch publishes an older release's attached billing-ui tarball.
 on:
   push:
@@ -30,10 +31,16 @@ concurrency:
 
 jobs:
   goreleaser:
-    name: GoReleaser
+    name: GoReleaser${{ matrix.goos != 'all' && format(' {0}', matrix.goos) || '' }}
     if: github.event_name != 'workflow_dispatch' || inputs.snapshot
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # A release builds every target in one run; a snapshot splits them by
+    # operating system, about four minutes each instead of twelve in one.
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: ${{ fromJSON(inputs.snapshot && '["linux","darwin","windows"]' || '["all"]') }}
     permissions:
       contents: write # create the release
       id-token: write # keyless signing of the provenance
@@ -91,6 +98,14 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Build only this snapshot's operating system
+        if: matrix.goos != 'all'
+        env:
+          GOOS_ONLY: ${{ matrix.goos }}
+        run: |
+          sed -i "s/^    goos: \[linux, darwin, windows\]$/    goos: [$GOOS_ONLY]/" .goreleaser.yaml
+          grep -qx "    goos: \[$GOOS_ONLY\]" .goreleaser.yaml || { echo "::error::.goreleaser.yaml's goos line is not [linux, darwin, windows]; update this step"; exit 1; }
+
       - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
           version: v2.18.2
@@ -103,7 +118,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: native-assets-smoke
+          name: native-assets-smoke${{ matrix.goos != 'all' && format('-{0}', matrix.goos) || '' }}
           path: test-results/native-assets
           if-no-files-found: ignore
 

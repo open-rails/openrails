@@ -30,6 +30,12 @@ var ErrAgreementConflict = errors.New("the schedule's recurring agreement cites 
 // takes it; one citing another stands (ErrAgreementConflict). Without an
 // approved sale nothing is recorded, and a recovery waits for a card the
 // customer agrees to.
+// ReadRecurringAgreement records a subscription's recurring agreement from its
+// observed provider transactions.
+func ReadRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []RemoteTransaction, now time.Time) error {
+	return readRecurringAgreement(ctx, d, id, txns, now)
+}
+
 func readRecurringAgreement(ctx context.Context, d *db.DB, id uuid.UUID, txns []RemoteTransaction, now time.Time) error {
 	sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, id)
 	if err != nil {

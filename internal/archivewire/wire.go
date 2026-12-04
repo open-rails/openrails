@@ -41,14 +41,12 @@ func wireErrorf(format string, args ...any) error {
 }
 
 type Info struct {
-	TenantID   string `json:"tenant_id,omitempty"`
 	MerchantID string `json:"merchant_id"`
 	Digest     string `json:"digest"`
 	Rows       int64  `json:"rows"`
 }
 
 type Header struct {
-	TenantID                 string `json:"tenant_id,omitempty"`
 	CatalogRevision          int64  `json:"catalog_revision"`
 	Kind                     string `json:"kind"`
 	Version                  int    `json:"version"`
@@ -74,8 +72,7 @@ var (
 )
 
 func validHeader(h Header) bool {
-	return (h.TenantID == "" || uuidPattern.MatchString(h.TenantID) && h.TenantID != "00000000-0000-0000-0000-000000000000") &&
-		h.CatalogRevision >= 0 &&
+	return h.CatalogRevision >= 0 &&
 		h.Kind == "header" &&
 		h.Version == Version &&
 		h.Consistency == "repeatable_read" &&
@@ -228,7 +225,6 @@ func read(src io.Reader, dst io.Writer, onHeader func(Header) error, onRecord fu
 				return state.info, err
 			}
 			state.info.MerchantID = h.MerchantID
-			state.info.TenantID = h.TenantID
 			if onHeader != nil {
 				if err := onHeader(h); err != nil {
 					return state.info, err
@@ -333,7 +329,6 @@ func (r *Reader) ReadHeader() (Header, error) {
 	_, _ = r.state.digest.Write([]byte{'\n'})
 	r.header = h
 	r.state.info.MerchantID = h.MerchantID
-	r.state.info.TenantID = h.TenantID
 	r.readHdr = true
 	return h, nil
 }
@@ -611,11 +606,10 @@ type Writer struct {
 	merchantID string
 }
 
-// NewWriterWithTenant records the merchant's tenant and schema digest in the
-// archive header; tenantID is empty for a merchant bound to no tenant.
-func NewWriterWithTenant(w io.Writer, merchantID, tenantID, schemaDigest string, catalogRevision int64) (*Writer, error) {
+// NewWriter records the merchant, schema digest and catalog revision in the
+// archive header.
+func NewWriter(w io.Writer, merchantID, schemaDigest string, catalogRevision int64) (*Writer, error) {
 	h := Header{
-		TenantID:                 tenantID,
 		Kind:                     "header",
 		Version:                  Version,
 		MerchantID:               merchantID,

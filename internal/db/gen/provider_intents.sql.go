@@ -3264,6 +3264,28 @@ func (q *Queries) ParkProviderIntent(ctx context.Context, arg ParkProviderIntent
 	return result.RowsAffected(), nil
 }
 
+const pendingProviderStop = `-- name: PendingProviderStop :one
+SELECT id FROM billing.provider_intents
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+  AND intent_type = 'provider_cancel' AND status IN ('pending', 'in_flight', 'unknown_needs_verify', 'failed_retryable')
+ORDER BY id DESC
+LIMIT 1
+`
+
+type PendingProviderStopParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// The subscription's newest provider stop that may still run: waiting,
+// claimed, retrying or not yet read back.
+func (q *Queries) PendingProviderStop(ctx context.Context, arg PendingProviderStopParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, pendingProviderStop, arg.MerchantID, arg.SubscriptionID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const providerIntentClaimHeld = `-- name: ProviderIntentClaimHeld :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents

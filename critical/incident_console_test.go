@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
 
@@ -119,6 +120,91 @@ func itemOf(t *testing.T, a *authorityWorld, token string, id billing.IncidentID
 	return page.Items[0]
 }
 
+// orphanedSchedule is alice's NMI membership canceled here while NMI still bills its
+// schedule, raised as a provider read raises an orphaned schedule.
+type orphanedSchedule struct {
+	a        *authorityWorld
+	p        *nmiJournal
+	sub      *billing.Subscription
+	schedule string
+	incident billing.IncidentID
+}
+
+// newOrphanedSchedule cancels the membership as its merchant; canceled, the stop that
+// cancel queued is canceled before it runs. No worker runs until stopsRun.
+func newOrphanedSchedule(t *testing.T, canceled bool) *orphanedSchedule {
+	t.Helper()
+	a, p := newNMIWorld(t)
+	o := &orphanedSchedule{a: a, p: p, sub: nmiMembershipOn(t, a, p, catalog.Field[int]{})}
+	o.schedule = *o.sub.RailSubscriptionID
+	armDestructive(t, a, true)
+	status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+o.sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	require.Len(t, o.stops(t), 1)
+	if canceled {
+		o.cancel(t, o.stops(t))
+	}
+	require.True(t, p.core.ScheduleLive(o.schedule))
+	psp := o.sub.PSPID.UUID()
+	o.incident = raised(t, a, incidents.Incident{Type: incidents.PullOrphanedSchedule, PSP: &psp, Subject: o.sub.ID.UUID().String()})
+	return o
+}
+
+// stops are the provider stops of the membership, oldest first.
+func (o *orphanedSchedule) stops(t *testing.T) []billing.ProviderIntentID {
+	t.Helper()
+	return providerStops(t, o.a, o.sub.ID)
+}
+
+// providerStops are sub's provider stops, oldest first.
+func providerStops(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []billing.ProviderIntentID {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY id", a.alpha.MerchantID().UUID(), sub.UUID())
+	require.NoError(t, err)
+	out, err := pgx.CollectRows(rows, pgx.RowTo[billing.ProviderIntentID])
+	require.NoError(t, err)
+	return out
+}
+
+// cancel cancels ops as alice, before they run.
+func (o *orphanedSchedule) cancel(t *testing.T, ops []billing.ProviderIntentID) {
+	t.Helper()
+	status, raw := o.a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", o.a.aliceToken, billing.CancelProviderIntentsParams{IDs: ops, Reason: "not now"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+}
+
+// approve approves the schedule's stop as alice.
+func (o *orphanedSchedule) approve(t *testing.T) (int, []byte) {
+	t.Helper()
+	return actOn(t, o.a, o.a.aliceToken, o.incident, incidents.ActionCancelProviderSchedule, billing.IncidentActionParams{Reason: "it still bills"})
+}
+
+// approved is what an approval of the stop did to its record.
+func (o *orphanedSchedule) approved(t *testing.T) billing.IncidentActionDone {
+	t.Helper()
+	status, raw := o.approve(t)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var out billing.IncidentActionResult
+	require.NoError(t, json.Unmarshal(raw, &out))
+	require.Len(t, out.Done, 1)
+	return out.Done[0]
+}
+
+// stopsRun turns writes on and runs the waiting stops: NMI deletes the
+// schedule, once.
+func (o *orphanedSchedule) stopsRun(t *testing.T) {
+	t.Helper()
+	setWritePosture(t, o.a.world, "full", o.a.alpha.MerchantID())
+	fleet := startFleet(t, o.a.world)
+	eventually(t, func() bool {
+		wakeJobs(t, fleet, "openrails.provider_operation")
+		return !o.p.core.ScheduleLive(o.schedule)
+	}, time.Minute, 50*time.Millisecond, "NMI deletes the schedule")
+	settleOperations(t, fleet)
+	require.Equal(t, 1, o.p.core.ScheduleDeletes(o.schedule), "the schedule is deleted once")
+}
+
 func TestIncidentItemActions(t *testing.T) {
 	t.Run("OR-J06-S173/a-failed-refund-approval-is-offered-again-and-its-retry-sends-one-new-refund", func(t *testing.T) {
 		a, p, incident, payment := refundIncident(t)
@@ -191,80 +277,123 @@ func TestIncidentItemActions(t *testing.T) {
 	})
 
 	t.Run("OR-J06-S179/a-failed-schedule-stop-is-offered-again-and-its-retry-stops-the-schedule-once", func(t *testing.T) {
-		a, p := newNMIWorld(t)
-		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
-		schedule := *sub.RailSubscriptionID
-		armDestructive(t, a, true)
-		stops := func() []billing.ProviderIntentID {
-			t.Helper()
-			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
-				" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY id", a.alpha.MerchantID().UUID(), sub.ID.UUID())
-			require.NoError(t, err)
-			out, err := pgx.CollectRows(rows, pgx.RowTo[billing.ProviderIntentID])
-			require.NoError(t, err)
-			return out
-		}
-		cancel := func(ops []billing.ProviderIntentID) {
-			t.Helper()
-			status, raw := a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{IDs: ops, Reason: "not now"})
-			require.Equal(t, http.StatusOK, status, string(raw))
-		}
-		// Canceled here, its stop at NMI is canceled before it runs: the
-		// schedule outlives its subscription, raised as a provider read does.
-		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
-		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Len(t, stops(), 1)
-		cancel(stops())
-		require.True(t, p.core.ScheduleLive(schedule))
-		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
-		psp := sub.PSPID.UUID()
-		incident := raised(t, a, incidents.Incident{Type: incidents.PullOrphanedSchedule, PSP: &psp, Subject: sub.ID.UUID().String()})
+		o := newOrphanedSchedule(t, true)
+		setWritePosture(t, o.a.world, "readonly", o.a.alpha.MerchantID())
 		stop := []string{string(incidents.ActionCancelProviderSchedule)}
-		require.Equal(t, stop, itemOf(t, a, a.aliceToken, incident).Actions)
-		approve := func() billing.IncidentActionDone {
-			t.Helper()
-			status, raw := actOn(t, a, a.aliceToken, incident, incidents.ActionCancelProviderSchedule, billing.IncidentActionParams{Reason: "it still bills"})
-			require.Equal(t, http.StatusOK, status, string(raw))
-			var out billing.IncidentActionResult
-			require.NoError(t, json.Unmarshal(raw, &out))
-			require.Len(t, out.Done, 1)
-			return out.Done[0]
-		}
+		require.Equal(t, stop, itemOf(t, o.a, o.a.aliceToken, o.incident).Actions)
 
 		// Approved while writes are read-only, its stop waits; canceled, the
 		// approval failed and the record is offered again.
-		first := approve()
+		first := o.approved(t)
 		require.Equal(t, billing.IncidentActionQueued, first.Outcome)
 		require.Len(t, first.Operations, 1)
-		require.Empty(t, itemOf(t, a, a.aliceToken, incident).Actions, "its stop may still run")
-		cancel(first.Operations)
-		failed := itemOf(t, a, a.aliceToken, incident)
+		require.Empty(t, itemOf(t, o.a, o.a.aliceToken, o.incident).Actions, "its stop may still run")
+		o.cancel(t, first.Operations)
+		failed := itemOf(t, o.a, o.a.aliceToken, o.incident)
 		require.True(t, failed.ActionFailed)
+		require.Equal(t, first.Operations, failed.FailedOperations)
 		require.Equal(t, stop, failed.Actions)
 		// Approved again it queues a stop of its own; approved a third time
 		// while that one waits, it answers it and queues nothing.
-		retry := approve()
+		retry := o.approved(t)
 		require.Equal(t, billing.IncidentActionQueued, retry.Outcome)
 		require.Len(t, retry.Operations, 1)
 		require.NotEqual(t, first.Operations, retry.Operations, "a new stop, not the canceled one")
-		again := approve()
+		again := o.approved(t)
 		require.Equal(t, retry.Operations, again.Operations)
-		require.Len(t, stops(), 3, "the cancel's, the approval's and its retry's")
-		require.Empty(t, itemOf(t, a, a.aliceToken, incident).Actions)
+		require.Len(t, o.stops(t), 3, "the cancel's, the approval's and its retry's")
+		require.Empty(t, itemOf(t, o.a, o.a.aliceToken, o.incident).Actions)
 
 		// Writes on: NMI deletes the schedule once, and the record clears as
 		// its approver's.
-		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
-		fleet := startFleet(t, a.world)
-		eventually(t, func() bool {
-			wakeJobs(t, fleet, "openrails.provider_operation")
-			return !p.core.ScheduleLive(schedule)
-		}, time.Minute, 50*time.Millisecond, "NMI deletes the schedule")
-		settleOperations(t, fleet)
-		require.Equal(t, 1, p.core.ScheduleDeletes(schedule), "the schedule is deleted once")
-		done := itemOf(t, a, a.aliceToken, incident)
+		o.stopsRun(t)
+		done := itemOf(t, o.a, o.a.aliceToken, o.incident)
 		require.NotNil(t, done.ClearedAt, "its stop succeeded")
-		f := incidentByID(t, a.alpha, incident)
+		f := incidentByID(t, o.a.alpha, o.incident)
+		require.Equal(t, billing.IncidentResolved, f.State)
+		require.NotNil(t, f.ResolvedBy, "as its approver's")
+	})
+
+	t.Run("OR-J06-S180/a-schedule-stop-is-refused-while-another-stop-of-it-may-still-run", func(t *testing.T) {
+		// The merchant's cancel queued its stop, which waits: NMI still bills
+		// the schedule, and a person's stop would be a second delete.
+		o := newOrphanedSchedule(t, false)
+		waiting := o.stops(t)
+		require.Len(t, waiting, 1)
+		status, raw := o.approve(t)
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_facts_moved"`)
+		require.Contains(t, string(raw), waiting[0].String(), "it names the stop that waits")
+		require.Equal(t, waiting, o.stops(t), "nothing more is queued")
+		item := itemOf(t, o.a, o.a.aliceToken, o.incident)
+		require.Nil(t, item.Action, "nothing was approved")
+		// The waiting stop runs: NMI deletes the schedule once.
+		o.stopsRun(t)
+	})
+
+	t.Run("OR-J06-S181/a-stop-of-a-stripe-subscription-stripe-canceled-is-refused-as-no-longer-billing", func(t *testing.T) {
+		a, accounts, sub := stripeMembership(t)
+		armDestructive(t, a, true)
+		remote := *sub.RailSubscriptionID
+		// Canceled here, its stop canceled before it runs; then Stripe cancels
+		// the subscription itself. Stripe still answers it, as canceled.
+		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		stops := providerStops(t, a, sub.ID)
+		require.NotEmpty(t, stops)
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{IDs: stops, Reason: "not now"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		accounts.accounts["sk_test_old"].core.CancelSubscription(remote)
+		psp := sub.PSPID.UUID()
+		incident := raised(t, a, incidents.Incident{Type: incidents.PullOrphanedSchedule, PSP: &psp, Subject: sub.ID.UUID().String()})
+
+		status, raw = actOn(t, a, a.aliceToken, incident, incidents.ActionCancelProviderSchedule, billing.IncidentActionParams{Reason: "it still bills"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"incident_facts_moved"`)
+		require.Contains(t, string(raw), "no longer bills schedule "+remote)
+		require.Equal(t, stops, providerStops(t, a, sub.ID), "no stop is queued")
+		require.Nil(t, itemOf(t, a, a.aliceToken, incident).Action, "nothing was approved")
+	})
+
+	t.Run("OR-J06-S182/a-vanished-pull-incident-whose-approved-stop-may-still-run-stays-open-for-its-work", func(t *testing.T) {
+		o := newOrphanedSchedule(t, true)
+		setWritePosture(t, o.a.world, "readonly", o.a.alpha.MerchantID())
+		approved := o.approved(t)
+		require.Equal(t, billing.IncidentActionQueued, approved.Outcome)
+		database, err := producerDB(o.a.pool, o.a.schema)
+		require.NoError(t, err)
+		ctx, mid, psp := merchant.WithID(t.Context(), o.a.alpha.MerchantID()), o.a.alpha.MerchantID().UUID(), o.sub.PSPID.UUID()
+		store := &reconcile.PGStore{DB: database}
+		waits := func(by string) {
+			t.Helper()
+			f := incidentByID(t, o.a.alpha, o.incident)
+			require.Equal(t, billing.IncidentOpen, f.State, "%s leaves it open while its stop may run", by)
+			item := itemOf(t, o.a, o.a.aliceToken, o.incident)
+			require.Nil(t, item.ClearedAt, by)
+			require.Equal(t, approved.Operations, item.Operations, by)
+		}
+		// A read that no longer sees the orphan, a cause that no longer
+		// holds, and a vanished finding each resolve no incident whose
+		// approved stop may still run.
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			_, err := store.AutoResolveVanished(ctx, psp, uuid.New(), []reconcile.FindingType{reconcile.FindingOrphanedSchedule})
+			return err
+		}))
+		waits("a read that no longer sees it")
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			_, err := incidents.Resolve(ctx, database.Gen(ctx), mid, incidents.PullOrphanedSchedule, &psp, o.sub.ID.UUID().String())
+			return err
+		}))
+		waits("a cause that no longer holds")
+		require.NoError(t, database.RunInMerchantConn(ctx, func(ctx context.Context) error {
+			return store.MarkFindingVanished(ctx, o.incident.UUID())
+		}))
+		waits("a vanished finding")
+
+		// Its stop runs: the record clears, and the incident resolves as its
+		// approver's.
+		o.stopsRun(t)
+		f := incidentByID(t, o.a.alpha, o.incident)
 		require.Equal(t, billing.IncidentResolved, f.State)
 		require.NotNil(t, f.ResolvedBy, "as its approver's")
 	})

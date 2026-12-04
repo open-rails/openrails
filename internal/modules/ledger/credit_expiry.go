@@ -10,7 +10,7 @@ import (
 )
 
 // ExpireWalletGrantsInTx settles the wallet grants that lapsed by at. The balance
-// writer takes the customer lock before rereading and posting each
+// writer takes the customer lock before rereading and posting each balance.
 func (s *Service) ExpireWalletGrantsInTx(ctx context.Context, txDB *db.DB, customer billing.CustomerID, currency string, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {

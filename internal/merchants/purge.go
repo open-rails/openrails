@@ -46,11 +46,12 @@ var merchantOwnedTables = []string{
 	// receivables: their settings and earned tier; what is owed stays.
 	"receivables", "payment_methods", "psp_customers",
 	// The notifier's contacts of the merchant's customers and its notice
-	// destinations' circuits, the customers' and invoices' billing contacts,
-	// and imported roster contact facts.
+	// destinations' circuits, the customers' billing contacts and keys, the
+	// invoices' billing contacts, and imported roster contact facts.
 	"notifier_contacts",
 	"notice_circuits",
 	"customer_billing_contacts",
+	"customer_keys",
 	"invoice_billing_contacts",
 	"import_record_contacts",
 	// The provider events and charges orphan records keep (their bodies;
@@ -107,6 +108,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsNoticeCircuits(ctx, id)
 	case "customer_billing_contacts":
 		return q.CountMerchantRowsCustomerBillingContacts(ctx, id)
+	case "customer_keys":
+		return q.CountMerchantRowsCustomerKeys(ctx, id)
 	case "invoice_billing_contacts":
 		return q.CountMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -175,6 +178,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsNoticeCircuits(ctx, id)
 	case "customer_billing_contacts":
 		return q.PurgeMerchantRowsCustomerBillingContacts(ctx, id)
+	case "customer_keys":
+		return q.PurgeMerchantRowsCustomerKeys(ctx, id)
 	case "invoice_billing_contacts":
 		return q.PurgeMerchantRowsInvoiceBillingContacts(ctx, id)
 	case "import_record_contacts":
@@ -618,6 +623,7 @@ func (s *Service) existingMerchantTables(ctx context.Context) ([]string, error) 
 		return nil, err
 	}
 	present["customer_billing_contacts"] = present["customers"]
+	present["customer_keys"] = present["customers"]
 	present["invoice_billing_contacts"] = present["invoices"]
 	present["import_record_contacts"] = present["import_records"]
 	present["kept_provider_facts"] = present["incident_items"]

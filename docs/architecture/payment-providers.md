@@ -376,7 +376,7 @@ Critical scenarios:
 - J37: OR-J37-S01 to S05, S63, S73 (`TestSolanaContracts`), S07, S09, S60 to S62, S72, S74 (`TestSolanaPulls`), S64 to S68, S79 (`TestSolanaPlanChanges`), S06 (`TestBackgroundJobs`), S10 (`TestFXRates`), S70 (`TestInvoiceExpiryClock`), S77, S78 (`TestSolanaEndpoints`).
 - Elsewhere: OR-J09-S05, S06 (lost and partial NMI sales), OR-J16-S04, OR-J20-S03, S70, OR-J26-S55, S66 (a rate-limited NMI renewal), OR-J31-S03, S04 (copied book, export with open work), OR-J34-S05, OR-J04-S43.
 
-Provider fakes: `nmimock`, `stripemock`, `ccbillmock`, `solanafake`. The only package tests here are `internal/reconcile/solana_discovery_test.go` and the fake's own `openrailstest/nmimock/nmimock_test.go`.
+Provider fakes: `nmimock`, `stripemock`, `ccbillmock`, `solanafake`. The only package tests here are `internal/rails/solana/reconcile_discovery_test.go` and the fake's own `openrailstest/nmimock/nmimock_test.go`.
 
 Gaps:
 

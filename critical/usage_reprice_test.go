@@ -66,9 +66,9 @@ func feePrice(t *testing.T, w *world) catalog.ApplyPrice {
 }
 
 // volume is one settled payment's volume, as a fee input.
-func volume(customer billing.CustomerID, id string, amount int64, at time.Time) billing.UsageItem {
-	return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: feeEvent,
-		Dimensions: map[string]int64{"amount_micros": amount}, Source: "critical", SourceID: id, OccurredAt: at}
+func volume(customer billing.CustomerID, id string, amount int64, at time.Time) billing.UsageEvent {
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: feeEvent,
+		Properties: billing.UsageProperties{"amount_micros": amount}, Source: "critical", ID: id, Timestamp: at}
 }
 
 func TestUsageReprice(t *testing.T) {
@@ -78,7 +78,7 @@ func TestUsageReprice(t *testing.T) {
 			require.Zero(t, feePrice(t, w).Metered.Pricing.PerUnit.UnitAmount, "the fee is priced at nothing")
 
 			customer := billing.CustomerID(uuid.New())
-			settleUsage(t, w.alpha, newStream(), numbered(1, volume(customer, "small", 17_000_000, w.clock.Now()))...)
+			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, w.clock.Now()))
 			first := nextUsageBill(t, w.alpha, customer)
 			require.NotNil(t, first)
 			fleet := quietFleet(t, w)
@@ -98,7 +98,7 @@ func TestUsageReprice(t *testing.T) {
 
 			customer := billing.CustomerID(uuid.New())
 			paid := w.clock.Now()
-			settleUsage(t, w.alpha, newStream(), numbered(1, volume(customer, "small", 17_000_000, paid))...)
+			settleUsage(t, w.alpha, newStream(), volume(customer, "small", 17_000_000, paid))
 			b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
 			require.NoError(t, err)
 			require.EqualValues(t, 170_000, b.PendingAmount, "the volume is priced at the new version")
@@ -112,7 +112,7 @@ func TestUsageReprice(t *testing.T) {
 			require.Empty(t, usageInvoices(t, w.alpha, customer), "the period's draft carries below the minimum")
 
 			// A payment of the same period, recorded after its bill date.
-			settleUsage(t, w.alpha, newStream(), numbered(1, volume(customer, "large", 600_000_000, paid.Add(time.Minute)))...)
+			settleUsage(t, w.alpha, newStream(), volume(customer, "large", 600_000_000, paid.Add(time.Minute)))
 			second := nextUsageBill(t, w.alpha, customer)
 			require.NotNil(t, second)
 			require.True(t, second.After(*first))

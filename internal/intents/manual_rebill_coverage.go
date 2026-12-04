@@ -15,6 +15,12 @@ import (
 // Accepted operation intervals govern their payments regardless of when local
 // recovery wrote PurchasedAt. Unattributed provider observations retain only the
 // existing conservative timestamp refusal, not a claim of exact coverage.
+// RebillPaymentAlreadyObserved reports whether an accepted rebill's cycle is
+// already covered by a completed payment.
+func RebillPaymentAlreadyObserved(ctx context.Context, d *db.DB, merchantID uuid.UUID, target subscriptions.ManualRebillPayload) (bool, error) {
+	return rebillPaymentAlreadyObserved(ctx, d, merchantID, target)
+}
+
 func rebillPaymentAlreadyObserved(ctx context.Context, d *db.DB, merchantID uuid.UUID, target subscriptions.ManualRebillPayload) (bool, error) {
 	rows, err := d.Gen(ctx).ListCompletedManualRebillPaymentCoverage(ctx, gen.ListCompletedManualRebillPaymentCoverageParams{MerchantID: merchantID, SubscriptionID: target.Renewal.SubscriptionID, PspID: target.Instrument.PSPID})
 	if err != nil {

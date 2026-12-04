@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -16,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -50,7 +53,7 @@ func (b *MerchantCollectionAdapterBuilder) custodiansRegistry() *custodians.Regi
 	if b != nil && b.Custodians != nil {
 		return b.Custodians
 	}
-	return custodians.DefaultStatic()
+	return custodians.Default()
 }
 
 func (b *MerchantCollectionAdapterBuilder) merchants() *merchants.Service {
@@ -116,22 +119,17 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 	if !ok || !custodian.Reaches(models.Rail(rail)) {
 		return nil, false, fmt.Errorf("custodian %s has no qualified invoice collection transport", method.Custodian)
 	}
-	switch protocol := custodian.Protocol(); {
+	switch {
 	case isStripe:
 		adapter, err = b.stripeAdapter(ctx, svc, mid, scope)
-	case protocol == custodians.ProtocolBasisTheory:
-		// The card is held by the custodian, so the charge goes through its
-		// proxy to the same gateway: the instrument decides this, not the rail.
-		proxy, resolveErr := b.ResolveBasisTheoryNMICharge(ctx, method, psp)
+	case !custodian.Bound():
+		// The card is held by a neutral custodian, so the charge goes through
+		// its proxy to the same gateway: the instrument decides this, not the rail.
+		proxy, resolveErr := b.ResolveCustodianProxyCharge(ctx, method, psp, nil)
 		err = resolveErr
 		if err == nil {
-			adapter = NewCustodianProxyCollectionAdapter(proxy)
+			adapter = NewCustodianProxyCollectionAdapter(proxy, custodian.Descriptor())
 		}
-	case protocol == custodians.ProtocolHyperSwitch:
-		scope.CustodianID = &method.CustodianID
-		adapter, err = b.hyperSwitchAdapter(ctx, svc, mid, scope)
-	case protocol != custodians.ProtocolPSP:
-		return nil, false, fmt.Errorf("custodian %s has no qualified invoice collection transport", method.Custodian)
 	default:
 		adapter, err = b.nmiAdapter(ctx, svc, mid, scope)
 	}
@@ -139,6 +137,122 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 		return nil, false, err
 	}
 	return adapter, true, nil
+}
+
+// ResolveCustodianProxyCharge arms a neutral custodian's ProxyCharger targeting
+// psp for method. When accepted is non-empty, it verifies the custodian's
+// current policy binding equals accepted before returning.
+func (b *MerchantCollectionAdapterBuilder) ResolveCustodianProxyCharge(ctx context.Context, method gen.BillingPaymentMethod, psp uuid.UUID, accepted custodians.FrozenBinding) (*proxyChargeBridge, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reg := b.custodiansRegistry()
+	adapter, ok := reg.Lookup(method.Custodian)
+	if !ok || adapter.Bound() || mid.UUID() != method.MerchantID {
+		return nil, payments.ErrInstrumentChanged
+	}
+	provider, ok := custodians.As[custodians.ProxyChargerProvider](reg, method.Custodian)
+	if !ok {
+		return nil, fmt.Errorf("custodian %s has no qualified proxy charge transport", method.Custodian)
+	}
+	desc := adapter.Descriptor()
+	if desc.RequiresBinding && !custodians.BindingEmpty(accepted) {
+		if err := payments.ValidateCustodianBinding(reg, method.Custodian, accepted); err != nil {
+			return nil, err
+		}
+	}
+	if !desc.RequiresBinding {
+		if err := payments.ValidateEngineInstrumentWith(reg, method.Rail, payments.FreezeInstrument(method, psp), nil); err != nil {
+			return nil, err
+		}
+	}
+	svc := b.merchants()
+	if svc == nil || b.Config == nil {
+		return nil, fmt.Errorf("custodian %s collection is unavailable", method.Custodian)
+	}
+	if p := (controls.View{DB: b.DB}).Posture(ctx, mid.UUID()); p.ReadOnly() {
+		return nil, fmt.Errorf("custodian %s collection is unavailable: %s", method.Custodian, p.Reason)
+	}
+	scope, ok, err := b.resolveScope(ctx, svc, mid, method.Rail, &psp)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || (!desc.RequiresBinding && (!scope.Declared || scope.Archived)) {
+		return nil, fmt.Errorf("custodian %s collection account is unavailable", method.Custodian)
+	}
+	var creds custodians.Credentials
+	verifyStored := false
+	if desc.RequiresBinding {
+		custodianScope, found, err := svc.CustodianScopeByID(ctx, mid, method.CustodianID)
+		if err != nil {
+			return nil, err
+		}
+		if !found || custodianScope.Kind != method.Custodian || custodianScope.Environment != config.EnvironmentClass(scope.Rail, scope.Environment) {
+			return nil, fmt.Errorf("custodian %s custody does not match the accepted account", method.Custodian)
+		}
+		creds, err = credentialsFromScope(ctx, b.DB, b.CustodianTransports, b.Config, mid, custodianScope)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		custody, err := svc.CustodianConfig(ctx, mid, method.CustodianID)
+		if err != nil {
+			return nil, err
+		}
+		if custody.Custodian != method.Custodian {
+			return nil, payments.ErrInstrumentChanged
+		}
+		creds, err = credentialsFromResolvedCustodian(ctx, b.DB, b.CustodianTransports, mid, custody)
+		if err != nil {
+			if errors.Is(err, errLiveCustodyTestWire) {
+				return nil, payments.ErrInstrumentChanged
+			}
+			return nil, err
+		}
+		verifyStored = true
+	}
+	posture, err := b.nmiProxyPosture(ctx, svc, mid, scope)
+	if err != nil {
+		return nil, err
+	}
+	charger, err := provider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
+		Credentials: creds,
+		Target: custodians.GatewayTarget{
+			Rail:        models.Rail(method.Rail),
+			Destination: posture.DirectPostURL,
+			Secret:      posture.SecurityKey,
+			Gateway:     posture,
+		},
+		Source: custodians.ProxyChargeSource{
+			CustomerRef:    models.DerefStr(method.RailCustomerRef),
+			MethodRef:      models.DerefStr(method.RailMethodRef),
+			ChargeVia:      method.ChargeVia,
+			NetworkTokenID: models.DerefStr(method.NetworkTokenID),
+		},
+		AcceptedBinding: accepted,
+		VerifyStored:    verifyStored,
+	})
+	if err != nil {
+		if errors.Is(err, custodians.ErrInvalidBinding) || errors.Is(err, custodians.ErrTestWireLiveRefused) {
+			return nil, payments.ErrInstrumentChanged
+		}
+		if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+			return nil, errors.New("platform card is outside the merchant's vault container")
+		}
+		return nil, err
+	}
+	return &proxyChargeBridge{charger: charger}, nil
+}
+
+// VerifyCustodianRecurring runs a zero-dollar recurring verification on a
+// neutral custodian-held card through its proxy into psp.
+func (b *MerchantCollectionAdapterBuilder) VerifyCustodianRecurring(ctx context.Context, method gen.BillingPaymentMethod, psp uuid.UUID, orderRef string) (string, error) {
+	proxy, err := b.ResolveCustodianProxyCharge(ctx, method, psp, nil)
+	if err != nil {
+		return "", err
+	}
+	return proxy.VerifyRecurring(ctx, orderRef)
 }
 
 // resolveScope picks the account the charge settles through: the stamped

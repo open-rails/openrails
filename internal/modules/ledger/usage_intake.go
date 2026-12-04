@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	safecast "github.com/ccoveille/go-safecast/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -59,15 +58,16 @@ import (
 
 // ErrUsageOutsideIngestWindow refuses usage dated before the ingest window or
 // ahead of the clock.
-var ErrUsageOutsideIngestWindow = apperr.Invalidf("occurred_at must be within the last %d days and not in the future", int(retention.UsageIngestWindow/retention.Day)).WithParam("occurred_at")
+var ErrUsageOutsideIngestWindow = apperr.Invalidf("timestamp must be within the last %d days and not in the future", int(retention.UsageIngestWindow/retention.Day)).WithParam("timestamp")
 
-// ErrUsageMetadataTooLarge refuses usage whose metadata, as compact JSON, is
-// longer than billing.MaxUsageMetadataBytes.
-var ErrUsageMetadataTooLarge = apperr.Invalidf("metadata must be at most %d bytes as compact JSON", billing.MaxUsageMetadataBytes).WithParam("metadata")
+// ErrUsagePropertiesTooLarge refuses usage whose properties, as compact JSON,
+// are longer than billing.MaxUsagePropertiesBytes.
+var ErrUsagePropertiesTooLarge = apperr.Invalidf("properties must be at most %d bytes as compact JSON", billing.MaxUsagePropertiesBytes).WithParam("properties")
 
-// usageMetadata is an item's metadata as the event store keeps it: compact
-// JSON, refused past billing.MaxUsageMetadataBytes.
-func usageMetadata(m map[string]any) (string, error) {
+// usageProperties are an item's properties as the event store keeps them:
+// compact JSON of strings, numbers, booleans and objects, refused past
+// billing.MaxUsagePropertiesBytes.
+func usageProperties(m map[string]any) (string, error) {
 	if len(m) == 0 {
 		return "", nil
 	}
@@ -75,42 +75,66 @@ func usageMetadata(m map[string]any) (string, error) {
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(m); err != nil {
-		return "", apperr.Invalidf("metadata must be a JSON object").WithParam("metadata")
+		return "", apperr.Invalidf("properties must be a JSON object").WithParam("properties")
 	}
 	raw := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	if len(raw) > billing.MaxUsageMetadataBytes {
-		return "", ErrUsageMetadataTooLarge
+	if len(raw) > billing.MaxUsagePropertiesBytes {
+		return "", ErrUsagePropertiesTooLarge
+	}
+	var decoded map[string]any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if err := d.Decode(&decoded); err != nil {
+		return "", apperr.Invalidf("properties must be a JSON object").WithParam("properties")
+	}
+	if path, ok := propertyValues(decoded, "properties"); !ok {
+		return "", apperr.Invalidf("%s must be a string, number, boolean or object", path).WithParam(path)
 	}
 	return string(raw), nil
 }
 
-// UsageItem is one usage report to take in.
+// propertyValues reports whether every value of object, nested objects'
+// too, is a string, number, boolean or object; else the first that is not.
+func propertyValues(object map[string]any, path string) (string, bool) {
+	for _, k := range slices.Sorted(maps.Keys(object)) {
+		switch v := object[k].(type) {
+		case string, json.Number, bool:
+		case map[string]any:
+			if at, ok := propertyValues(v, path+"."+k); !ok {
+				return at, false
+			}
+		default:
+			return path + "." + k, false
+		}
+	}
+	return "", true
+}
+
+// UsageItem is one usage event to take in.
 type UsageItem struct {
-	// EventID is the item's intake identity (eventstore.StreamEventID or
-	// RequestEventID); StreamID and N number a stream's item.
-	EventID          uuid.UUID
-	StreamID         uuid.UUID
-	N                int64
-	Source, SourceID string
-	Customer         billing.CustomerID
-	Invoker          string
-	Delegated        bool
-	Currency         string
-	EventType        string
-	Dimensions       map[string]int64
-	Metadata         map[string]any
+	// EventID is the event's identity (eventstore.EventID of Source and ID);
+	// StreamID the gate's stream that sent it, zero for the endpoint's.
+	EventID    uuid.UUID
+	StreamID   uuid.UUID
+	Source, ID string
+	Customer   billing.CustomerID
+	Invoker    string
+	Delegated  bool
+	Currency   string
+	EventType  string
+	Properties map[string]any
 	// Amount is the stated amount a dynamic card charges; a failed item's cost.
 	Amount     *int64
 	Failed     bool
 	OccurredAt time.Time
 	// AdmittedAt places an item in the windows current when its request was
-	// admitted; nil, in those current at intake.
+	// admitted; nil, in those current when it occurred.
 	AdmittedAt *time.Time
 	// FailedWindows are the windows a failed item counts toward: its grace,
 	// or its delegated invoker's cutoff.
 	FailedWindows []FailedUsageWindow
-	// metadata is Metadata as stored, set by PrepareUsageTx.
-	metadata string
+	// properties are Properties as stored, set by PrepareUsageTx.
+	properties string
 }
 
 // UsageResult is what taking in one item did. Err refuses the item, which
@@ -189,42 +213,14 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	b := &UsageIntake{settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
 		events: make([]*eventstore.UsageEvent, len(items)), allowance: map[uuid.UUID][]limits.Use{}, now: now,
 		charged: make([]int64, len(items)), forgiven: make([]int64, len(items))}
-	from, to := now.Add(-retention.UsageIngestWindow), now.Add(retention.UsageClockSkew)
 	var eventTypes []string
 	currencies := s.UsageCurrencies()
 	for i := range items {
 		it := &items[i]
-		it.EventType = strings.TrimSpace(it.EventType)
-		it.Invoker = strings.TrimSpace(it.Invoker)
-		it.Currency = normalizeCurrency(it.Currency)
-		if it.OccurredAt.IsZero() {
-			it.OccurredAt = now
-		}
-		it.OccurredAt = instant(it.OccurredAt)
-		metadata, metadataErr := usageMetadata(it.Metadata)
-		it.metadata = metadata
-		switch {
-		case it.EventID == uuid.Nil:
+		if it.EventID == uuid.Nil {
 			return nil, fmt.Errorf("usage item %d has no intake identity", i)
-		case it.Customer.IsZero():
-			b.Results[i].Err = apperr.Invalidf("customer_id required").WithParam("customer_id")
-		case it.EventType == "" || len(it.EventType) > 255:
-			b.Results[i].Err = apperr.Invalidf("event_type must contain 1 to 255 bytes").WithParam("event_type")
-		case !currencies.Supported(ctx, it.Currency):
-			b.Results[i].Err = apperr.New(400, billing.CodeCurrencyUnsupported, "currency is not supported").WithParam("currency")
-		case it.Amount != nil && *it.Amount < 0:
-			b.Results[i].Err = apperr.Invalidf("amount must be nonnegative").WithParam("amount")
-		case it.Failed && it.Amount == nil:
-			b.Results[i].Err = apperr.Invalidf("failed usage must state amount").WithParam("amount")
-		case len(it.Invoker) > 255:
-			b.Results[i].Err = apperr.Invalidf("invoker must be at most 255 bytes").WithParam("invoker")
-		case it.Delegated && (!it.Failed || it.Invoker == ""):
-			b.Results[i].Err = apperr.Invalidf("a delegated invoker reports only failed usage, and names its invoker").WithParam("invoker_type")
-		case metadataErr != nil:
-			b.Results[i].Err = metadataErr
-		case it.OccurredAt.Before(from) || it.OccurredAt.After(to):
-			b.Results[i].Err = ErrUsageOutsideIngestWindow
 		}
+		b.Results[i].Err = currencies.Check(ctx, it, now)
 		if b.Results[i].Err == nil && !slices.Contains(eventTypes, it.EventType) {
 			eventTypes = append(eventTypes, it.EventType)
 		}
@@ -408,7 +404,7 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 		if it.Failed {
 			continue
 		}
-		usage := limits.Usage{EventType: it.EventType, Dimensions: it.Dimensions, Metadata: it.Metadata}
+		usage := limits.Usage{EventType: it.EventType, Properties: it.Properties}
 		for _, def := range defs {
 			if def.Restriction() || !limits.Counts(def, meters, it.EventType) {
 				continue
@@ -431,7 +427,7 @@ func (s *Service) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake
 			b.Results[i].Err = err
 			continue
 		}
-		quantities, err := usageQuantities(cards, eventFields{Event: catalogrules.Event{Dimensions: it.Dimensions, Metadata: it.Metadata}, Amount: it.Amount})
+		quantities, err := usageQuantities(cards, eventFields{Event: catalogrules.Event{Properties: it.Properties}, Amount: it.Amount})
 		if err != nil {
 			b.Results[i].Err = settleRefusal(err)
 			continue
@@ -716,12 +712,19 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 	return nil
 }
 
-// admittedAt is when an item's request was admitted: its windows' instant.
+// admittedAt is when an item's request was admitted, its windows' instant:
+// its AdmittedAt, else when it occurred (Check dates an item naming neither
+// at intake), never later than now. A backfill counts in the windows of its
+// own time, not today's.
 func admittedAt(it UsageItem, now time.Time) time.Time {
-	if it.AdmittedAt != nil && it.AdmittedAt.Before(now) {
-		return it.AdmittedAt.UTC()
+	at := it.OccurredAt
+	if it.AdmittedAt != nil {
+		at = *it.AdmittedAt
 	}
-	return now
+	if at.IsZero() || at.After(now) {
+		return now
+	}
+	return at.UTC()
 }
 
 // event is an item as the event store keeps it.
@@ -737,16 +740,15 @@ func (b *UsageIntake) event(i int, it UsageItem, p stampedItem) *eventstore.Usag
 		invokerType = string(billing.InvokerTypeDelegated)
 	}
 	return &eventstore.UsageEvent{EventID: it.EventID, CustomerID: billing.CustomerID(it.Customer.UUID()), Currency: it.Currency, EventType: it.EventType,
-		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, SourceID: it.SourceID, StreamID: it.StreamID,
-		N: uint64(max(it.N, 0)), OccurredAt: it.OccurredAt, AdmittedAt: admitted, PeriodStartsAt: p.period, PeriodEndsAt: p.end,
-		Dimensions: it.Dimensions, Metadata: it.metadata, Stated: it.Amount,
+		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, ID: it.ID, StreamID: it.StreamID,
+		OccurredAt: it.OccurredAt, AdmittedAt: admitted, PeriodStartsAt: p.period, PeriodEndsAt: p.end,
+		Properties: it.properties, Stated: it.Amount,
 		Charged: charged, Forgiven: forgiven, Charges: p.charges, Limits: p.limits}
 }
 
 // CommitUsageTx, in the caller's transaction, takes what the batch's items
 // take of the customers' metered entitlements, under the locks the
-// preparation took, and posts what failed items charge. The caller settles
-// each stream number once, in this transaction, so each item is one event.
+// preparation took, and posts what failed items charge.
 // The batch's events and the balances its failed items moved join its
 // settlement, which the event store takes once the transaction committed.
 func (s *Service) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
@@ -759,8 +761,7 @@ func (s *Service) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageInt
 	failed := make([]FailedCharge, 0, len(b.failed))
 	for _, f := range b.failed {
 		it := b.items[f.item]
-		failed = append(failed, FailedCharge{Customer: it.Customer, Currency: it.Currency, Invoker: it.Invoker, EventType: it.EventType,
-			StreamID: it.StreamID, N: it.N, Amount: f.amount})
+		failed = append(failed, FailedCharge{Customer: it.Customer, Currency: it.Currency, Invoker: it.Invoker, EventType: it.EventType, Amount: f.amount})
 	}
 	if err := s.ChargeFailedUsage(ctx, q, b.settled, failed, ""); err != nil {
 		return err
@@ -960,6 +961,43 @@ type UsageCurrencies struct {
 
 func (s *Service) UsageCurrencies() *UsageCurrencies { return &UsageCurrencies{s: s} }
 
+// Check normalizes an item and refuses one intake does not take for its own
+// fields, reading nothing but the merchant's units. Intake runs it, and so
+// does the transaction that opens a new customer's accounts ahead of a sync
+// or batch: it opens nothing for an item intake refuses.
+func (u *UsageCurrencies) Check(ctx context.Context, it *UsageItem, now time.Time) error {
+	it.EventType = strings.TrimSpace(it.EventType)
+	it.Invoker = strings.TrimSpace(it.Invoker)
+	it.Currency = normalizeCurrency(it.Currency)
+	if it.OccurredAt.IsZero() {
+		it.OccurredAt = now
+	}
+	it.OccurredAt = instant(it.OccurredAt)
+	properties, propertiesErr := usageProperties(it.Properties)
+	it.properties = properties
+	switch {
+	case it.Customer.IsZero():
+		return apperr.Invalidf("customer_id required").WithParam("customer_id")
+	case it.EventType == "" || len(it.EventType) > 255:
+		return apperr.Invalidf("event_type must contain 1 to 255 bytes").WithParam("event_type")
+	case !u.Supported(ctx, it.Currency):
+		return apperr.New(400, billing.CodeCurrencyUnsupported, "currency is not supported").WithParam("currency")
+	case it.Amount != nil && *it.Amount < 0:
+		return apperr.Invalidf("amount must be nonnegative").WithParam("amount")
+	case it.Failed && it.Amount == nil:
+		return apperr.Invalidf("failed usage must state amount").WithParam("amount")
+	case len(it.Invoker) > 255:
+		return apperr.Invalidf("invoker must be at most 255 bytes").WithParam("invoker")
+	case it.Delegated && (!it.Failed || it.Invoker == ""):
+		return apperr.Invalidf("a delegated invoker reports only failed usage, and names its invoker").WithParam("invoker_type")
+	case propertiesErr != nil:
+		return propertiesErr
+	case it.OccurredAt.Before(now.Add(-retention.UsageIngestWindow)) || it.OccurredAt.After(now.Add(retention.UsageClockSkew)):
+		return ErrUsageOutsideIngestWindow
+	}
+	return nil
+}
+
 // Supported reports whether usage may be in code.
 func (u *UsageCurrencies) Supported(ctx context.Context, code string) bool {
 	if moneyutil.ValidateCurrency(code) == nil {
@@ -980,22 +1018,20 @@ func (u *UsageCurrencies) Supported(ctx context.Context, code string) bool {
 }
 
 // FailedCharge is what a failed item's grace did not forgive, charged to its
-// customer's
+// customer's balance.
 type FailedCharge struct {
 	Customer  billing.CustomerID
 	Currency  string
 	Invoker   string
 	EventType string
-	StreamID  uuid.UUID
-	N         int64
 	Amount    int64
 }
 
-// ChargeFailedUsage charges a sync's failed items in one spend per customer,
-// currency, invoker and event type, keyed by the sync's stream and range
-// (and tag, which tells two sets of one sync apart): the work grows with
-// those, not with the items. A sync's charges commit with its stream's
-// progress, so the key is never met again.
+// ChargeFailedUsage charges an intake's failed items in one spend per
+// customer, currency, invoker and event type, keyed by the settlement's id
+// (and tag, which tells two sets of one settlement apart): the work grows
+// with those, not with the items. Each attempt mints its own id, so the key
+// is never met again.
 func (s *Service) ChargeFailedUsage(ctx context.Context, q *gen.Queries, settled *UsageSettlement, charges []FailedCharge, tag string) error {
 	type spend struct {
 		customer                     billing.CustomerID
@@ -1003,8 +1039,6 @@ func (s *Service) ChargeFailedUsage(ctx context.Context, q *gen.Queries, settled
 	}
 	sums := map[spend]int64{}
 	var spends []spend
-	first, last := int64(math.MaxInt64), int64(math.MinInt64)
-	var stream uuid.UUID
 	for _, c := range charges {
 		if c.Amount <= 0 {
 			continue
@@ -1014,18 +1048,19 @@ func (s *Service) ChargeFailedUsage(ctx context.Context, q *gen.Queries, settled
 			spends = append(spends, k)
 		}
 		sums[k] = addSat(sums[k], c.Amount)
-		first, last, stream = min(first, c.N), max(last, c.N), c.StreamID
 	}
 	slices.SortFunc(spends, func(x, y spend) int {
 		return cmp.Or(compareUUID(x.customer.UUID(), y.customer.UUID()), strings.Compare(x.currency, y.currency),
 			strings.Compare(x.invoker, y.invoker), strings.Compare(x.eventType, y.eventType))
 	})
 	for _, k := range spends {
-		sourceID := fmt.Sprintf("%d-%d:%s", first, last, k.invoker)
+		sourceID := "failed:" + k.invoker
 		if tag != "" {
 			sourceID += ":" + tag
 		}
-		key, err := NewIdempotencyKey(UsageOperation(k.eventType), stream.String(), sourceID)
+		// A resend after a lost answer is a new attempt and charges again,
+		// until failed usage is charged at posting.
+		key, err := NewIdempotencyKey(UsageOperation(k.eventType), settled.id.String(), sourceID)
 		if err != nil {
 			return err
 		}
@@ -1092,9 +1127,9 @@ func (s *Service) billFailedCharge(ctx context.Context, q *gen.Queries, customer
 	return s.queueUsageBilling(ctx, q, customer, currency)
 }
 
-// StoredUsage settles a sync's items an earlier attempt already stored, as
-// their copies hold them (the first copy wins): their failed charges, and
-// the copies whose postings the sync queues, each dated by its period's end.
+// StoredUsage settles an intake's events an earlier copy already stored, as
+// those copies hold them (the first copy wins): their failed charges, and
+// the copies whose postings intake queues, each dated by its period's end.
 func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, settled *UsageSettlement, merchantID uuid.UUID, copies []eventstore.UsageEvent) ([]eventstore.UsageEvent, error) {
 	var accounts []account
 	for _, e := range copies {
@@ -1115,12 +1150,7 @@ func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, settled *Usag
 			continue
 		}
 		if e.Outcome == eventstore.UsageFailed && e.Charged > 0 {
-			n, err := safecast.Convert[int64](e.N)
-			if err != nil {
-				return nil, fmt.Errorf("stored usage %s: n out of range: %w", e.EventID, err)
-			}
-			charges = append(charges, FailedCharge{Customer: e.CustomerID, Currency: e.Currency, Invoker: e.Invoker, EventType: e.EventType,
-				StreamID: e.StreamID, N: n, Amount: e.Charged})
+			charges = append(charges, FailedCharge{Customer: e.CustomerID, Currency: e.Currency, Invoker: e.Invoker, EventType: e.EventType, Amount: e.Charged})
 		}
 		if len(e.Charges) == 0 {
 			continue

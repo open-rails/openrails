@@ -143,15 +143,17 @@ type IncidentItem struct {
 	ActedBy    *string            `json:"acted_by"`
 	ActedAt    *time.Time         `json:"acted_at"`
 	Operations []ProviderIntentID `json:"operation_ids"`
-	// ActionFailed: every operation Action queued ended without succeeding
-	// (failed, superseded or expired). A refund_charge, cancel_and_refund or
-	// cancel_provider_schedule is offered again, its retry keyed to the
-	// attempt; any other is dismissed.
-	ActionFailed bool `json:"action_failed"`
+	// ActionFailed: every operation Action queued ended, and FailedOperations
+	// did not succeed (failed, superseded or expired). When every one
+	// failed, a refund_charge, cancel_and_refund or cancel_provider_schedule
+	// is offered again, its retry keyed to the attempt; otherwise the item is
+	// dismissed once handled.
+	ActionFailed     bool               `json:"action_failed"`
+	FailedOperations []ProviderIntentID `json:"failed_operation_ids"`
 	// Actions are the incident's actions a person may approve on it now (an
 	// open item of a merchant's open incident, not acted on, or a refund or
-	// cancel whose approval failed): those its own recommendation names, and
-	// those that take none.
+	// cancel whose every operation failed): those its own recommendation
+	// names, and those that take none.
 	Actions []string `json:"actions"`
 }
 

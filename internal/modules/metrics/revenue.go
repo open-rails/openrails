@@ -55,7 +55,7 @@ var accountValues = func() []string {
 // paymentAccount is the revenue account a payment's bill funds: a usage
 // invoice's or a bill of credit lines only is usage revenue (a grant's money is
 // recognised as it is spent or lapses), a subscription's subscription
-// revenue, any other one-time ledger.
+// revenue, any other one-time revenue.
 const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
 		OR (SELECT bool_and(cl.credit_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
 		THEN 'usage_revenue'
@@ -248,7 +248,7 @@ LEFT JOIN moves m ON m.currency = b.currency AND m.at >= e.edge
 GROUP BY e.edge, b.currency, b.due`
 )
 
-// revenueRead is what one plan reads of ledger.
+// revenueRead is what one plan reads of revenue.
 type revenueRead struct {
 	plan     *Plan
 	merchant uuid.UUID
@@ -387,7 +387,7 @@ func (r *revenueRead) add(groups map[string]*group, leaf *Measure, bucket time.T
 	g.vals[leaf.Name] = v
 }
 
-// recognize folds a posting into recognized_ledger.
+// recognize folds a posting into recognized_revenue.
 func (r *revenueRead) recognize(groups map[string]*group, currency, product string, p ledger.Posting) {
 	if b, ok := r.bucket(p.At); ok {
 		r.add(groups, r.recognized, b, map[string]string{"currency": currency, "account": string(p.Account), "product_id": product}, p.Amount)

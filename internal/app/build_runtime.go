@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/disputerules"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -63,6 +62,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -390,7 +390,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if runtime.SolanaPayPoller != nil {
 		runtime.SolanaPayPoller.SetMerchantRPC(solanaRPCResolver)
 	}
-	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: custodianTransports.TransportFor(models.CustodianBasisTheory)}
+	runtime.CustodianTransports = custodianTransports
 	runtime.WireRails()
 	collectionResolver.Custodians = runtime.Custodians
 	if runtime.MoneyService != nil {
@@ -400,6 +400,9 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		runtime.PurchaseService.Custodians = runtime.Custodians
 		if runtime.PurchaseService.NMISaleService != nil {
 			runtime.PurchaseService.NMISaleService.Custodians = runtime.Custodians
+		}
+		if runtime.PurchaseService.CustodianSaleService != nil {
+			runtime.PurchaseService.CustodianSaleService.Custodians = runtime.Custodians
 		}
 	}
 	if runtime.CollectionService != nil {
@@ -475,7 +478,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	// operation supplies idempotency and fences, without a background retry.
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.DeleteIntents = &intents.PaymentMethodDeleteThrough{Runner: intentRunner}
-		runtime.RailPaymentMethodService.CardVaults = &intents.CardVaultThrough{Runner: intentRunner}
+		runtime.RailPaymentMethodService.CardVaults = &nmirail.CardVaultThrough{Runner: intentRunner}
 	}
 	// User/admin payment-method swaps route through the durable
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a
@@ -519,9 +522,8 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 	paymentService := payments.NewPaymentService(database, clock)
 	entitlementService := entitlements.NewEntitlementService(database, clock)
 	productAccessService := productaccess.NewService(database, clock)
-	ledgerService := ledger.NewService(database, clock)
 	moneyService := checkout.NewMoneyService(database, clock)
-	ledgerService.SetUsageCollectibility(moneyService.CanCollectUsage)
+	ledgerService := ledger.NewService(database, moneyService.CanCollectUsage, clock)
 	if cfg.HyperSwitch != (billing.HyperSwitchConfig{}) {
 		if err := moneyService.SetHyperSwitchDeployment(cfg.HyperSwitch.APIBaseURL); err != nil {
 			rt.Refuse("hyperswitch", fmt.Errorf("%w; HyperSwitch collection is off", err))
@@ -589,7 +591,6 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 		return err
 	}
 	webhookDispatcher := &webhooks.WebhookDispatcher{
-		StripeClients:                stripeClients,
 		DB:                           database,
 		Clock:                        clock,
 		PriceService:                 priceService,

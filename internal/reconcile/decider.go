@@ -430,6 +430,11 @@ func decide(sub SubscriptionState, ev EvidenceBundle, now time.Time, dunningWind
 // so a lapsed next_billing_date is normal for every dunning customer. Without
 // certainty the row parks as `unknown`, access intact, and a per-subscription
 // probe resolves it.
+// GateCancelCertainty enforces the destructive cancellation chokepoint on d.
+func GateCancelCertainty(d Decision, ev EvidenceBundle) Decision {
+	return gateCancelCertainty(d, ev)
+}
+
 func gateCancelCertainty(d Decision, ev EvidenceBundle) Decision {
 	if d.Kind != TransitionCancel {
 		return d
@@ -596,9 +601,10 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 	//    scheduled date cannot overrule a verified decline: NMI moves to the
 	//    next regular date even when the current charge fails. Leave that
 	//    unpaid period eligible for the failure handling below.
+	traits := TraitsFor(snap.Provider)
 	if declineTxn == nil && remoteSub != nil && remoteSub.Status == SubscriptionStatusActive {
 		if next := remoteSub.NextBillingAt; next != nil && next.After(now) {
-			if renewTxn == nil && snap.Provider == ProviderNMI && boundaryAdvanced(*next, localStart, localEnd) {
+			if renewTxn == nil && traits.RosterAdvanceNeedsChargeEvidence && boundaryAdvanced(*next, localStart, localEnd) {
 				// The provider moved past a boundary this snapshot cannot
 				// explain (NMI's bulk transaction report carries no schedule
 				// id). Adopting would skip a period without its charge; a
@@ -623,9 +629,8 @@ func decideFromSnapshot(rail, railSubID string, localStart, localEnd *time.Time,
 	//    decline (NSF, do-not-honor, comms) beyond the window is a customer
 	//    still in dunning on a schedule the rail keeps retrying; it falls
 	//    through gateCancelCertainty and parks.
-	// Stripe runs its own retries: a past_due subscription is one Stripe is
-	// still retrying (a spent schedule maps to expired), whatever its age.
-	if snap.Provider == ProviderStripe && remoteSub != nil && remoteSub.Status == SubscriptionStatusPastDue {
+	// Providers running their own retries keep past_due live while retrying.
+	if traits.ProviderOwnsPastDueRetries && remoteSub != nil && remoteSub.Status == SubscriptionStatusPastDue {
 		return with(Decision{Kind: TransitionPastDue, GraceEndsAt: laterOf(periodEnd, now).Add(PeriodGrace), Decline: declineTxn, Reason: "stripe_retrying"})
 	}
 	if declineTxn != nil {
@@ -801,7 +806,7 @@ func caseStart(sub SubscriptionState, due time.Time) time.Time {
 // already is not resumed again. ok is false for anything else.
 func ResumeDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.Time) (Decision, bool) {
 	cycle := billingCycle{sub.CycleHours, sub.CycleMonths}
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap == nil || snap.Provider != ProviderNMI || sub.PeriodEnd == nil || !cycle.known() {
+	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap == nil || !TraitsFor(snap.Provider).SupportsResumeDecision || sub.PeriodEnd == nil || !cycle.known() {
 		return Decision{}, false
 	}
 	var remote *RemoteSubscription
@@ -858,13 +863,22 @@ func firstPeriodDecision(sub SubscriptionState, snap *RemoteSnapshot, now time.T
 	if sub.PeriodEnd != nil || snap == nil {
 		return Decision{}, false
 	}
-	if snap.Provider == ProviderStripe && sub.CollectionPolicy == models.CollectionPolicyProvider {
-		return stripeFirstPeriod(sub, snap, now)
-	}
-	if snap.Provider == ProviderCCBill && sub.CollectionPolicy == models.CollectionPolicyProvider {
-		return ccbillFirstPeriod(sub, snap, now)
-	}
-	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || snap.Provider != ProviderNMI {
+	switch TraitsFor(snap.Provider).FirstPeriod {
+	case FirstPeriodStripe:
+		if sub.CollectionPolicy == models.CollectionPolicyProvider {
+			return stripeFirstPeriod(sub, snap, now)
+		}
+		return Decision{}, false
+	case FirstPeriodCCBill:
+		if sub.CollectionPolicy == models.CollectionPolicyProvider {
+			return ccbillFirstPeriod(sub, snap, now)
+		}
+		return Decision{}, false
+	case FirstPeriodNMISchedule:
+		if sub.CollectionPolicy != models.CollectionPolicyNMISchedule {
+			return Decision{}, false
+		}
+	default:
 		return Decision{}, false
 	}
 	var remote *RemoteSubscription

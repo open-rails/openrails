@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,9 +19,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -46,13 +44,46 @@ const (
 // ErrPSPNotArmed is a read of a PSP whose credentials do not resolve.
 var ErrPSPNotArmed = errors.New("PSP is not armed")
 
+var (
+	credentialsRefusedMu       sync.RWMutex
+	credentialsRefusedMatchers []func(error) bool
+)
+
+// RegisterCredentialsRefusedMatcher registers a rail-specific predicate
+// reporting whether err represents a provider refusing the PSP's credentials.
+func RegisterCredentialsRefusedMatcher(fn func(error) bool) {
+	if fn == nil {
+		return
+	}
+	credentialsRefusedMu.Lock()
+	defer credentialsRefusedMu.Unlock()
+	credentialsRefusedMatchers = append(credentialsRefusedMatchers, fn)
+}
+
+func isCredentialsRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	var c interface{ CredentialsRefused() bool }
+	if errors.As(err, &c) && c.CredentialsRefused() {
+		return true
+	}
+	credentialsRefusedMu.RLock()
+	defer credentialsRefusedMu.RUnlock()
+	for _, match := range credentialsRefusedMatchers {
+		if match(err) {
+			return true
+		}
+	}
+	return false
+}
+
 // ReadFailureOf classifies a failed provider read.
 func ReadFailureOf(err error) PSPFailure {
 	switch {
 	case errors.Is(err, ErrPSPNotArmed):
 		return PSPNotConfigured
-	case errors.Is(err, nmi.ErrCredentialsRejected), errors.Is(err, nmi.ErrEnvironmentMismatch),
-		errors.Is(err, ccbill.ErrDataLinkAuth), errors.Is(err, stripeapi.ErrKeyRefused):
+	case isCredentialsRefused(err):
 		return PSPCredentialsRefused
 	default:
 		return PSPUnreachable
@@ -60,11 +91,10 @@ func ReadFailureOf(err error) PSPFailure {
 }
 
 // RenewalDeadline is how long past its period end a renewal of rail may go
-// unseen before it is overdue: NMIRebillDeadline for NMI, PeriodGrace for
-// the providers that retry on their own.
+// unseen before it is overdue.
 func RenewalDeadline(rail string) time.Duration {
-	if rail == string(ProviderNMI) {
-		return NMIRebillDeadline
+	if d := TraitsFor(Provider(rail)).RenewalDeadline; d > 0 {
+		return d
 	}
 	return PeriodGrace
 }

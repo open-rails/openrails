@@ -1,0 +1,696 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/modules/usagestreams"
+	"github.com/open-rails/openrails/internal/retention"
+)
+
+// A usage event is its source and id, as Stripe's identifier and
+// OpenMeter's id and source are: sent again, by the events route or a gate,
+// it counts once while the store keeps raw events and is answered as its
+// first copy was.
+
+// createEvents sends a batch to the events route and requires the call to
+// succeed.
+func createEvents(t *testing.T, client *openrails.Client, events ...billing.UsageEvent) *billing.CreateUsageEventsResult {
+	t.Helper()
+	out, err := client.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
+	require.NoError(t, err)
+	return out
+}
+
+// postEvents sends a raw JSON body to the events route, as a host's own
+// HTTP client would.
+func postEvents(t *testing.T, client *openrails.Client, body string) *billing.CreateUsageEventsResult {
+	t.Helper()
+	var out billing.CreateUsageEventsResult
+	require.NoError(t, embedded.Send(t.Context(), client, "POST /v1/app/usage/events", nil, "", json.RawMessage(body), &out))
+	return &out
+}
+
+// storedCopies is how many copies of the event id the store holds, every
+// customer's.
+func storedCopies(t *testing.T, w *world, id string) uint64 {
+	t.Helper()
+	return storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND id = '"+id+"'")
+}
+
+// accountsOf counts the customer's customers and wallets rows, and its
+// queued postings: the receivables whose usage is due to bill.
+func accountsOf(t *testing.T, w *world, customer billing.CustomerID) (customers, accounts, postings int) {
+	t.Helper()
+	for table, n := range map[string]*int{"customers": &customers, "wallets": &accounts} {
+		column := "customer_id"
+		if table == "customers" {
+			column = "id"
+		}
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, table}.Sanitize()+
+			" WHERE merchant_id = $1 AND "+column+" = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(n))
+	}
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "receivables"}.Sanitize()+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND usage_due_at IS NOT NULL", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&postings))
+	return customers, accounts, postings
+}
+
+func TestUsageEvents(t *testing.T) {
+	t.Run("OR-J24-S170/one-id-sent-twice-through-the-events-route-minutes-apart-counts-and-bills-once", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
+		customer, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 100)
+		event := usageInput(customer, "req-7f3a", 2)
+		require.Empty(t, createEvents(t, w.alpha, event).Refused)
+		balance(t, w.alpha, customer, 800, 200, 1000)
+		w.clock.Advance(5 * time.Minute)
+		require.Empty(t, createEvents(t, w.alpha, event).Refused, "the second copy is answered as the first was")
+		require.EqualValues(t, 1, storedCopies(t, w, "req-7f3a"), "the store keeps one copy")
+		balance(t, w.alpha, customer, 800, 200, 1000)
+
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 800, 0, 800)
+		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "it bills once")
+	})
+
+	t.Run("OR-J24-S171/a-retry-days-later-within-raw-retention-counts-once", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 100)
+		event := usageInput(customer, "batch-row-1", 3)
+		event.Timestamp = w.clock.Now()
+		require.Empty(t, createEvents(t, w.alpha, event).Refused)
+		// Its copy was taken five days ago and its window rolled up since.
+		ageUsage(t, w, "id = 'batch-row-1'", 5*24*time.Hour)
+		rollUp(t, w)
+		w.clock.Advance(5 * 24 * time.Hour)
+		require.Empty(t, createEvents(t, w.alpha, event).Refused)
+		require.EqualValues(t, 1, storedCopies(t, w, "batch-row-1"))
+		rollUp(t, w)
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()))
+		balance(t, w.alpha, customer, 700, 300, 1000)
+	})
+
+	t.Run("OR-J24-S154/one-id-through-a-gate-and-through-the-events-route-counts-once", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alpha, gatePlan)
+		customer := gateCustomer(t, a)
+		client, _ := gateRemote(t, a)
+		g := newGate(t, client, openrails.GateDeps{})
+		// The gate captures request call-1: its event is call-1 from admit.
+		_, err := admitCaptured(t.Context(), g, gateWork(customer, "call-1", 4))
+		require.NoError(t, err)
+		gateFlush(t, g)
+		require.EqualValues(t, 4, customerLimit(t, a.alpha, customer, "daily").Used)
+		// The host's batch job reports the same call.
+		out := createEvents(t, a.alpha, billing.UsageEvent{ID: "call-1", Source: "admit", CustomerID: customer, Invoker: customer.String(),
+			EventType: "work", Currency: "USD", Properties: billing.UsageProperties{"units": 4}, Amount: ptr(int64(0))})
+		require.Empty(t, out.Refused)
+		require.EqualValues(t, 1, storedCopies(t, a.world, "call-1"))
+		require.EqualValues(t, 4, customerLimit(t, a.alpha, customer, "daily").Used, "it counts once")
+		require.EqualValues(t, 1, readUsage(t, a.world, a.alpha.MerchantID()).Requests)
+	})
+
+	t.Run("OR-J24-S155/two-concurrent-requests-with-one-id-count-once", func(t *testing.T) {
+		// Expected to fail until P1 (#1581) on the quota: both calls look the
+		// id up before either commits, outside any customer lock, so each
+		// takes the metered entitlement. The store's reads count the event
+		// once. P1 derives allowance use from the stored events.
+		w, _ := exactlyOnceWorld(t)
+		holdMerges(t, w)
+		customer, _ := fundedCustomer(t, w)
+		event := usageInput(customer, "racing", 5)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i := range errs {
+			wg.Go(func() {
+				_, errs[i] = w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: []billing.UsageEvent{event}})
+			})
+		}
+		wg.Wait()
+		require.NoError(t, errors.Join(errs...))
+		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
+		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
+		balance(t, w.alpha, customer, 995, 5, 1000)
+		rollUp(t, w)
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 5, PeriodQuantity: 5}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
+		require.EqualValues(t, 5, quotaTaken(t, w), "the metered entitlement is taken once")
+	})
+
+	t.Run("OR-J24-S156/an-event-with-no-id-is-stored-and-its-retry-counts-again", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 100)
+		event := usageInput(customer, "", 1)
+		event.Source = ""
+		for range 2 {
+			require.Empty(t, createEvents(t, w.alpha, event).Refused)
+		}
+		ids := storeRows(t, w, "SELECT id FROM {db}.usage_events FINAL WHERE merchant_id = {m} ORDER BY id")
+		require.Len(t, ids, 2, "each send was given its own id")
+		for _, id := range ids {
+			parsed, err := uuid.Parse(id[0])
+			require.NoError(t, err)
+			require.EqualValues(t, 7, parsed.Version())
+		}
+		balance(t, w.alpha, customer, 800, 200, 1000)
+	})
+
+	t.Run("OR-J24-S157/a-duplicate-of-a-refused-event-answers-the-same-refusal", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 100)
+		late := usageInput(customer, "too-old", 1)
+		late.Timestamp = w.clock.Now().Add(-retention.UsageIngestWindow - time.Hour)
+		first := createEvents(t, w.alpha, late)
+		refused := refusedAt(t, first.Refused, 0)
+		require.Equal(t, "too-old", refused.ID)
+		require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
+		require.Equal(t, "events[0].timestamp", *refused.Error.Param)
+
+		// Sent again, it is answered as its first copy was, now dated or not;
+		// within one batch the first copy wins.
+		dated := late
+		dated.Timestamp = w.clock.Now()
+		again := createEvents(t, w.alpha, usageInput(customer, "fine", 1), dated, dated)
+		require.Len(t, again.Refused, 2)
+		for i, r := range again.Refused {
+			require.Equal(t, i+1, r.Index)
+			require.Equal(t, refused.Status, r.Status)
+			require.Equal(t, billing.CodeInvalidParam, r.Error.Code)
+		}
+		require.EqualValues(t, 1, storedCopies(t, w, "too-old"), "the refused copy is kept once")
+		balance(t, w.alpha, customer, 900, 100, 1000)
+	})
+
+	t.Run("OR-J24-S158/an-event-dated-thirty-days-back-through-the-events-route-counts-once", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 100)
+		event := usageInput(customer, "backfill-30", 2)
+		event.Timestamp = w.clock.Now().Add(-30 * 24 * time.Hour)
+		for range 2 {
+			require.Empty(t, createEvents(t, w.alpha, event).Refused)
+		}
+		rows := storeRows(t, w, "SELECT toString(occurred_at) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'backfill-30'")
+		require.Len(t, rows, 1)
+		at, err := time.Parse("2006-01-02 15:04:05.000000", rows[0][0])
+		require.NoError(t, err)
+		sameInstant(t, event.Timestamp.Truncate(time.Microsecond), at, "dated as sent")
+		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
+		balance(t, w.alpha, customer, 800, 200, 1000)
+	})
+
+	t.Run("OR-J24-S159/a-gates-resend-past-raw-retention-less-a-day-is-refused-usage-expired", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alpha, gatePlan)
+		customer := gateCustomer(t, a)
+		store, _ := usageStore(t, a.world)
+		outbox := &memOutbox{items: map[billing.UsageEventRef]billing.OutboxItem{}}
+		client, wire := gateRemote(t, a)
+		g := newGate(t, client, openrails.GateDeps{Outbox: outbox})
+		gateAdmit(t, g, gateWork(customer, "warm", 1)).Release(t.Context())
+		gateFlush(t, g)
+		// The gate records work it did before an outage as long as the store
+		// keeps raw events: the process stops with it unsent.
+		wire.down.Store(true)
+		require.NoError(t, g.Record(t.Context(), billing.UsageEvent{ID: "old-work", CustomerID: customer, Invoker: customer.String(), Currency: "USD",
+			EventType: "work", Properties: billing.UsageProperties{"units": 3}, Amount: ptr(int64(0)), Timestamp: a.clock.Now().Add(-store.EventsKept())}))
+		stop, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		require.ErrorIs(t, g.Close(stop), openrails.ErrUnavailable)
+		cancel()
+		pending, err := outbox.Pending(t.Context())
+		require.NoError(t, err)
+		require.Len(t, pending, 1)
+		stream := pending[0].StreamID
+		storedAgo(t, a.world, stream, store.EventsKept())
+
+		// A new process resends it on its stream, marked a resend: an earlier
+		// copy may have been stored and dropped since, so it is refused.
+		restartedClient, _ := gateRemote(t, a)
+		newGate(t, restartedClient, openrails.GateDeps{Outbox: outbox})
+		eventually(t, func() bool { return outbox.len() == 0 }, 10*time.Second, 50*time.Millisecond, "the refusal is acknowledged")
+		require.Equal(t, [][]string{{"refused", "usage_expired"}},
+			storeRows(t, a.world, "SELECT toString(outcome), toString(refusal) FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'old-work'"))
+		require.Zero(t, customerLimit(t, a.alpha, customer, "daily").Used, "it counts nowhere")
+		openIncidentAbout(t, a.alpha, incidents.UsageBatchExpired, stream.String()+":old-work..old-work")
+	})
+
+	t.Run("OR-J24-S160/one-event-of-a-hundred-and-a-hundred-of-one-bill-the-same-on-a-sum-meter-and-count-one-and-a-hundred-on-a-count-meter", func(t *testing.T) {
+		w := newWorld(t)
+		aggregated, _ := fundedCustomer(t, w)
+		individual, _ := fundedCustomer(t, w)
+		applyLimits(t, w.alpha, `schema_version: 1
+meters:
+  tokens: {event_type: chat, aggregation: sum}
+  requests: {event_type: chat, aggregation: count}
+products:
+  metered:
+    display_name: Metered
+    prices:
+      tokens: {kind: metered, currency: USD, metered: {meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '3'}}}}
+      requests: {kind: metered, currency: USD, metered: {meter: requests, pricing: {model: per_unit, per_unit: {unit_amount: '1'}}}}
+`)
+		// The aggregate's id is stable for its window, so its retry counts
+		// once.
+		window := chatEvent(aggregated, "gateway:tokens:2026-12-04T10", billing.UsageProperties{"value": 100})
+		require.Empty(t, createEvents(t, w.alpha, window, window).Refused)
+		each := make([]billing.UsageEvent, 100)
+		for i := range each {
+			each[i] = chatEvent(individual, fmt.Sprintf("request-%d", i), billing.UsageProperties{"value": 1})
+		}
+		require.Empty(t, createEvents(t, w.alpha, each...).Refused)
+		// Tokens: 100 at 3 for each. Requests: one, against a hundred.
+		balance(t, w.alpha, aggregated, 699, 301, 1000)
+		balance(t, w.alpha, individual, 600, 400, 1000)
+		byMeter := func(customer billing.CustomerID) map[string]int64 {
+			t.Helper()
+			now := w.clock.Now()
+			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByMeter,
+				From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+			require.NoError(t, err)
+			out := map[string]int64{}
+			for _, r := range report.Rows {
+				out[r.Key] = *r.Quantity
+			}
+			return out
+		}
+		same(t, map[string]int64{"tokens": 100, "requests": 1}, byMeter(aggregated))
+		same(t, map[string]int64{"tokens": 100, "requests": 100}, byMeter(individual))
+	})
+
+	t.Run("OR-J24-S161/an-event-naming-its-customer-by-key-bills-that-customer", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		other, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 100)
+		_, err := setKey(t, w.alpha, customer, catalog.Value("acct-42"))
+		require.NoError(t, err)
+		byKey := usageInput(billing.CustomerID{}, "keyed", 3)
+		byKey.CustomerKey = "acct-42"
+		unknown := usageInput(billing.CustomerID{}, "unknown", 1)
+		unknown.CustomerKey = "acct-none"
+		out := createEvents(t, w.alpha, byKey, unknown)
+		require.Len(t, out.Refused, 1)
+		refused := refusedAt(t, out.Refused, 1)
+		require.Equal(t, http.StatusNotFound, refused.Status)
+		require.Equal(t, billing.CodeCustomerNotFound, refused.Error.Code)
+		require.Equal(t, "events[1].customer_key", *refused.Error.Param)
+		balance(t, w.alpha, customer, 700, 300, 1000)
+		balance(t, w.alpha, other, 1000, 0, 1000)
+	})
+
+	t.Run("OR-J24-S162/a-stripe-shaped-and-an-openmeter-shaped-request-translated-price-as-their-meters-say", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		// A Stripe meter (value from payload.value) and an OpenMeter v3 meter
+		// (value and dimension as JSONPath into data), each kept as it was.
+		applyLimits(t, w.alpha, `schema_version: 1
+meters:
+  llm-tokens: {event_type: llm_tokens, aggregation: sum}
+  chat-tokens: {event_type: chat, aggregation: sum, value_property: $.tokens, dimensions: {model: $.model}}
+products:
+  metered:
+    display_name: Metered
+    prices:
+      stripe: {kind: metered, currency: USD, metered: {meter: llm-tokens, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}}
+      openmeter: {kind: metered, currency: USD, metered: {meter: chat-tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}}
+`)
+		at := w.clock.Now().UTC().Format(time.RFC3339)
+		// Stripe's v2 stream event, renamed: identifier is id, event_name is
+		// event_type, payload is properties with its customer taken out, and
+		// the value stays a numeric string.
+		stripe := fmt.Sprintf(`{"events":[{"id":"req_7f3a","event_type":"llm_tokens","timestamp":%q,"customer_id":%q,"properties":{"value":"12","model":"gpt-x"}}]}`, at, customer)
+		require.Empty(t, postEvents(t, w.alpha, stripe).Refused)
+		balance(t, w.alpha, customer, 880, 120, 1000)
+		// OpenMeter's CloudEvent, renamed: type is event_type, subject is
+		// customer_id, time is timestamp, data is properties; id and source
+		// stay, and sent again it counts once.
+		openmeter := fmt.Sprintf(`{"events":[{"id":"req_7f3a","source":"api-gateway","event_type":"chat","timestamp":%q,"customer_id":%q,"properties":{"tokens":30,"model":"gpt-x"}}]}`, at, customer)
+		for range 2 {
+			require.Empty(t, postEvents(t, w.alpha, openmeter).Refused)
+		}
+		balance(t, w.alpha, customer, 580, 420, 1000)
+		// The same id from another source is another event.
+		require.EqualValues(t, 2, storedCopies(t, w, "req_7f3a"))
+	})
+
+	t.Run("OR-J24-S163/a-resend-after-a-lost-answer-takes-an-allowance-or-a-failed-charge-once", func(t *testing.T) {
+		// Expected to fail until P1 (#1581): intake still takes allowances and
+		// charges failed usage per event, and an event's id cannot tell a
+		// resend after a lost answer from one after a failed commit, so the
+		// resend charges the failure again. P1 derives both from the stored
+		// events and folds them at refill and posting.
+		lostAnswer := func(t *testing.T, path string) {
+			w, _ := exactlyOnceWorld(t)
+			customer, _ := fundedCustomer(t, w)
+			stream := newStream()
+			failed := usageInput(customer, "failed-"+path, 0)
+			failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
+			events := []billing.UsageEvent{usageInput(customer, "used-"+path, 5), failed}
+			send := func(resend bool) error {
+				if path == "events-route" {
+					_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
+					return err
+				}
+				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: events, Resend: resend})
+				return err
+			}
+			// The first attempt commits and its answer is lost.
+			var lost sync.Once
+			t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+				if site.Point == failpoint.Committed && (site.Kind == usagestreams.FailpointKind || site.Kind == usagestreams.EventsFailpointKind) {
+					var err error
+					lost.Do(func() { err = errors.New("the answer is lost after the commit") })
+					return err
+				}
+				return nil
+			}))
+			require.Error(t, send(false))
+			// 5 units of quota and 300 of the failure past its grace.
+			require.EqualValues(t, 5, quotaTaken(t, w))
+			balance(t, w.alpha, customer, 695, 5, 700)
+			require.NoError(t, send(true))
+			require.EqualValues(t, 5, quotaTaken(t, w), "the allowance is taken once")
+			balance(t, w.alpha, customer, 695, 5, 700)
+		}
+		t.Run("gate-sync", func(t *testing.T) { lostAnswer(t, "gate-sync") })
+		t.Run("events-route", func(t *testing.T) { lostAnswer(t, "events-route") })
+	})
+
+	t.Run("OR-J24-S164/a-batchs-statements-do-not-grow-with-its-events-and-carry-none-of-them", func(t *testing.T) {
+		counter := &statementCounter{}
+		w := newWorld(t, traced(t, counter))
+		usageMeter(t, w.alpha, 1)
+		customers := make([]billing.CustomerID, billing.MaxUsageEvents/2)
+		warm := make([]billing.UsageEvent, len(customers))
+		for i := range customers {
+			customers[i] = billing.CustomerID(uuid.New())
+			warm[i] = usageInput(customers[i], "first-use-"+strconv.Itoa(i), 1)
+		}
+		for first := 0; first < len(warm); first += 1000 {
+			require.Empty(t, createEvents(t, w.alpha, warm[first:first+1000]...).Refused)
+		}
+		marker := "payload-" + uuid.NewString()[:8]
+		counter.marker.Store(&marker)
+		count := func(events []billing.UsageEvent) map[string]int {
+			t.Helper()
+			id := uuid.NewString()
+			counter.mu.Lock()
+			counter.ran, counter.carried = map[string]int{}, map[string]bool{}
+			counter.mu.Unlock()
+			counter.request.Store(&id)
+			defer counter.request.Store(nil)
+			body, err := json.Marshal(billing.CreateUsageEventsParams{Events: events})
+			require.NoError(t, err)
+			var out billing.CreateUsageEventsResult
+			header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
+			require.NoError(t, embedded.Stream(t.Context(), w.alpha, http.MethodPost, "/v1/app/usage/events", strings.NewReader(string(body)), header, func(resp *http.Response) error {
+				return json.NewDecoder(resp.Body).Decode(&out)
+			}))
+			require.Empty(t, out.Refused)
+			counter.mu.Lock()
+			defer counter.mu.Unlock()
+			require.NotEmpty(t, counter.ran)
+			require.Empty(t, counter.carried, "no statement carries an event's payload")
+			ran := map[string]int{}
+			for k, v := range counter.ran {
+				ran[k] = v
+			}
+			return ran
+		}
+		few, many := make([]billing.UsageEvent, 10), make([]billing.UsageEvent, billing.MaxUsageEvents)
+		for i := range many {
+			many[i] = usageInput(customers[i/2], marker+"-"+strconv.Itoa(i), 1)
+			many[i].Properties["note"] = marker
+		}
+		copy(few, many)
+		require.Empty(t, statementsDiff(count(few), count(many)), "ten events of five customers and ten thousand of five thousand run the same statements")
+	})
+
+	t.Run("OR-J24-S165/the-events-route-stores-nothing-while-the-event-store-is-down", func(t *testing.T) {
+		var conn *downConn
+		w := newWorld(t, func(w *world) {
+			conn = &downConn{Conn: w.deps.ClickHouse}
+			w.deps.ClickHouse = conn
+		})
+		usageMeter(t, w.alpha, 1)
+		known, _ := fundedCustomer(t, w)
+		customer := billing.CustomerID(uuid.New())
+		// A read that fails marks the store down.
+		conn.down.Store(true)
+		now := w.clock.Now()
+		_, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", known, billing.GetUsageParams{Currency: "USD", From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+		require.Error(t, err)
+		store, _ := usageStore(t, w)
+		require.Error(t, store.Availability())
+		_, err = w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: []billing.UsageEvent{usageInput(customer, "while-down", 1)}})
+		requireUnavailable(t, err)
+		conn.down.Store(false)
+		storeAnswers(t, w)
+		require.Zero(t, storedCopies(t, w, "while-down"), "nothing was stored")
+		customers, accounts, postings := accountsOf(t, w, customer)
+		require.Zero(t, customers+accounts+postings, "nothing was opened")
+	})
+
+	t.Run("OR-J24-S166/a-refused-event-opens-no-customer-account-or-posting", func(t *testing.T) {
+		w := newWorld(t)
+		usageMeter(t, w.alpha, 1)
+		refusals := map[string]func(*billing.UsageEvent){
+			"no-event-type":     func(e *billing.UsageEvent) { e.EventType = "" },
+			"long-event-type":   func(e *billing.UsageEvent) { e.EventType = strings.Repeat("e", 256) },
+			"negative-amount":   func(e *billing.UsageEvent) { e.Amount = ptr(int64(-1)) },
+			"failed-no-amount":  func(e *billing.UsageEvent) { e.Outcome, e.Amount = billing.UsageFailed, nil },
+			"delegated-success": func(e *billing.UsageEvent) { e.InvokerType = billing.InvokerTypeDelegated },
+			"long-invoker":      func(e *billing.UsageEvent) { e.Invoker = strings.Repeat("i", 256) },
+			"array-property":    func(e *billing.UsageEvent) { e.Properties["tags"] = []any{"a"} },
+			"too-many-props": func(e *billing.UsageEvent) {
+				e.Properties["note"] = strings.Repeat("a", billing.MaxUsagePropertiesBytes)
+			},
+			"outside-the-window": func(e *billing.UsageEvent) { e.Timestamp = w.clock.Now().Add(-retention.UsageIngestWindow - time.Hour) },
+		}
+		for _, route := range []string{"sync", "events-route"} {
+			var events []billing.UsageEvent
+			var refused []billing.CustomerID
+			for name, refuse := range refusals {
+				customer := billing.CustomerID(uuid.New())
+				e := usageInput(customer, route+"-"+name, 1)
+				refuse(&e)
+				events, refused = append(events, e), append(refused, customer)
+			}
+			taken := billing.CustomerID(uuid.New())
+			events = append(events, usageInput(taken, route+"-taken", 1))
+			var out []billing.UsageEventRefusal
+			if route == "sync" {
+				out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: events}).Refused
+			} else {
+				out = createEvents(t, w.alpha, events...).Refused
+			}
+			require.Len(t, out, len(refusals), route)
+			for i, customer := range refused {
+				customers, accounts, postings := accountsOf(t, w, customer)
+				require.Zero(t, customers+accounts+postings, "%s: %s opened rows", route, events[i].ID)
+			}
+			customers, accounts, postings := accountsOf(t, w, taken)
+			require.Equal(t, [3]int{1, 1, 1}, [3]int{customers, accounts, postings}, "%s: the taken event's customer, account and queued posting", route)
+		}
+	})
+
+	t.Run("OR-J24-S167/a-resend-by-key-after-the-key-moved-counts-once-on-the-first-copys-customer", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t)
+		first, _ := fundedCustomer(t, w)
+		second, _ := fundedCustomer(t, w)
+		_, err := setKey(t, w.alpha, first, catalog.Value("acct-moving"))
+		require.NoError(t, err)
+		event := usageInput(billing.CustomerID{}, "keyed-work", 4)
+		event.CustomerKey = "acct-moving"
+		stream := newStream()
+		// The store takes the attempt and its commit fails.
+		failAfterStore(t, stream)
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{event}})
+		require.Error(t, err)
+		// The key moves before the gate resends.
+		_, err = setKey(t, w.alpha, first, catalog.Null[string]())
+		require.NoError(t, err)
+		_, err = setKey(t, w.alpha, second, catalog.Value("acct-moving"))
+		require.NoError(t, err)
+		resendUsage(t, w.alpha, stream, event)
+		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND id = 'keyed-work'"), "the resend took no second copy")
+		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
+		balance(t, w.alpha, first, 996, 4, 1000)
+		balance(t, w.alpha, second, 1000, 0, 1000)
+	})
+
+	t.Run("OR-J24-S168/a-jsonpath-value-and-dimension-count-through-a-limit-a-strict-admission-and-a-gate", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alpha, `schema_version: 1
+meters:
+  tokens: {event_type: chat, aggregation: sum, value_property: $.usage.tokens, dimensions: {model: $.meta.model}}
+  votes: {event_type: vote, aggregation: sum, value_property: $.cost.votes}
+limits:
+  daily-tokens:
+    capacity: '100'
+    meter: tokens
+    unit: tokens
+    reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
+  weekly-votes: {meter: votes, capacity: '10', reset: {kind: week}}
+products:
+  plan: {display_name: Plan, entitlements: [daily-tokens, weekly-votes]}
+  metered:
+    display_name: Metered
+    prices:
+      tokens: {kind: metered, currency: USD, metered: {meter: tokens, filter: {model: [gpt-x]}, pricing: {model: per_unit, per_unit: {unit_amount: '1'}}}}
+`)
+		customer := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, a.alpha, customer, "plan", 48)
+		fund(t, a.alpha, customer, "funds", 1000)
+		chat := func(model string, tokens int64) billing.UsageProperties {
+			return billing.UsageProperties{"usage": map[string]any{"tokens": tokens}, "meta": map[string]any{"model": model}}
+		}
+		client, _ := gateRemote(t, a)
+		g := newGate(t, client, openrails.GateDeps{})
+		// The gate costs and counts the nested value; the price's filter reads
+		// the nested dimension.
+		for i, model := range []string{"gpt-x", "gpt-y"} {
+			p := billing.AdmitParams{RequestID: "chat-" + model, CustomerID: customer, Invoker: customer.String(), Currency: "USD",
+				Usage: &billing.UsageEstimate{EventType: "chat", Properties: chat(model, int64(30-10*i))}}
+			ticket := gateAdmit(t, g, p)
+			require.NoError(t, ticket.Capture(t.Context(), nil))
+		}
+		gateFlush(t, g)
+		require.EqualValues(t, 50, customerLimit(t, a.alpha, customer, "daily-tokens").Used)
+		balance(t, a.alpha, customer, 970, 30, 1000)
+		// The events route counts the same reading toward the limit.
+		require.Empty(t, createEvents(t, a.alpha, billing.UsageEvent{ID: "batch-chat", CustomerID: customer, Currency: "USD", EventType: "chat", Properties: chat("gpt-y", 5)}).Refused)
+		require.EqualValues(t, 55, customerLimit(t, a.alpha, customer, "daily-tokens").Used)
+		// A strict admission takes the nested value from its allowance.
+		vote := gateAdmit(t, g, billing.AdmitParams{RequestID: "vote-1", CustomerID: customer, Invoker: customer.String(), Currency: "USD", Strict: true,
+			Usage: &billing.UsageEstimate{EventType: "vote", Properties: billing.UsageProperties{"cost": map[string]any{"votes": 4}}}})
+		require.NoError(t, vote.Capture(t.Context(), nil))
+		require.EqualValues(t, 4, customerLimit(t, a.alpha, customer, "weekly-votes").Used)
+	})
+
+	t.Run("OR-J24-S185/a-gates-first-send-retried-with-the-same-id-takes-an-allowance-and-a-failed-charge-once", func(t *testing.T) {
+		// Expected to fail until P1 (#1581): Record returned nil, so the host
+		// records the event again under its id; the gate sends it as a first
+		// send, which looks no id up, and intake takes the metered entitlement
+		// and charges the failure again. The store's reads count each once.
+		// P1 derives both from the stored events.
+		w, _ := exactlyOnceWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		g := newGate(t, w.alpha, openrails.GateDeps{})
+		used := usageInput(customer, "retried-work", 5)
+		failed := usageInput(customer, "retried-failure", 0)
+		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
+		for range 2 {
+			for _, e := range []billing.UsageEvent{used, failed} {
+				require.NoError(t, g.Record(t.Context(), e))
+			}
+			flush, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			require.NoError(t, g.Flush(flush))
+			cancel()
+		}
+		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "each event counts once")
+		require.EqualValues(t, 5, quotaTaken(t, w), "the metered entitlement is taken once")
+		// 300 of the failure past its hour's grace of 100, once.
+		balance(t, w.alpha, customer, 695, 5, 700)
+	})
+
+	t.Run("OR-J24-S186/an-event-that-does-not-decode-is-refused-alone-not-its-batch", func(t *testing.T) {
+		w := newWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		usageMeter(t, w.alpha, 100)
+		good := func(id string) string {
+			return fmt.Sprintf(`{"id":%q,"customer_id":%q,"event_type":"compute","currency":"USD","properties":{"units":1}}`, id, customer)
+		}
+		events := strings.Join([]string{
+			good("%s-good"),
+			`{"id":"%s-bad-customer","customer_id":"not-a-customer","event_type":"compute","properties":{"units":1}}`,
+			fmt.Sprintf(`{"id":"%%s-bad-time","customer_id":%q,"event_type":"compute","timestamp":"yesterday","properties":{"units":1}}`, customer),
+			fmt.Sprintf(`{"id":"%%s-bad-type","customer_id":%q,"event_type":5,"properties":{"units":1}}`, customer),
+			fmt.Sprintf(`{"id":"%%s-unknown","customer_id":%q,"event_type":"compute","colour":"red","properties":{"units":1}}`, customer),
+		}, ",")
+		check := func(route string, refused []billing.UsageEventRefusal) {
+			t.Helper()
+			require.Len(t, refused, 4, route)
+			for i, want := range []struct {
+				id    string
+				code  billing.ErrorCode
+				param string
+			}{
+				{"bad-customer", billing.CodeInvalidParam, "events[1]"},
+				{"bad-time", billing.CodeInvalidParam, "events[2]"},
+				{"bad-type", billing.CodeInvalidParam, "events[3].event_type"},
+				{"unknown", billing.CodeUnknownField, "events[4].colour"},
+			} {
+				r := refusedAt(t, refused, i+1)
+				require.Equal(t, route+"-"+want.id, r.ID, route)
+				require.Equal(t, want.code, r.Error.Code, "%s %s", route, want.id)
+				require.Equal(t, want.param, *r.Error.Param, "%s %s", route, want.id)
+			}
+		}
+		check("events", postEvents(t, w.alpha, `{"events":[`+strings.ReplaceAll(events, "%s", "events")+`]}`).Refused)
+		var synced billing.SyncUsageResult
+		require.NoError(t, embedded.Send(t.Context(), w.alpha, "POST /v1/app/usage/sync", nil, "",
+			json.RawMessage(fmt.Sprintf(`{"stream_id":%q,"events":[%s]}`, newStream(), strings.ReplaceAll(events, "%s", "sync"))), &synced))
+		check("sync", synced.Refused)
+		// Each good event is taken; the refused are stored refused.
+		balance(t, w.alpha, customer, 800, 200, 1000)
+		require.EqualValues(t, 8, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused'"))
+	})
+
+	t.Run("OR-J24-S187/a-backfill-with-no-admitted-at-counts-in-the-windows-of-its-own-days", func(t *testing.T) {
+		// A grace of 100 an hour forgives each failure within its own hour.
+		w, _ := exactlyOnceWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		backfill := make([]billing.UsageEvent, 30)
+		for d := range backfill {
+			e := usageInput(customer, fmt.Sprintf("day-%d", d+1), 0)
+			e.Outcome, e.Amount, e.Timestamp = billing.UsageFailed, ptr(int64(100)), w.clock.Now().Add(-time.Duration(d+1)*24*time.Hour)
+			backfill[d] = e
+		}
+		require.Empty(t, createEvents(t, w.alpha, backfill...).Refused)
+		balance(t, w.alpha, customer, 1000, 0, 1000)
+		// Two failures of this hour share its grace: the second is charged.
+		now := []billing.UsageEvent{usageInput(customer, "now-1", 0), usageInput(customer, "now-2", 0)}
+		for i := range now {
+			now[i].Outcome, now[i].Amount = billing.UsageFailed, ptr(int64(100))
+		}
+		require.Empty(t, createEvents(t, w.alpha, now...).Refused)
+		balance(t, w.alpha, customer, 900, 0, 900)
+	})
+
+	t.Run("OR-J24-S169/a-meters-group-by-is-refused-naming-dimensions", func(t *testing.T) {
+		w := newWorld(t)
+		document := "schema_version: 1\nmeters:\n  tokens: {event_type: chat, aggregation: sum, group_by: [model]}\n"
+		// A document is parsed so wherever it is applied from: a host's
+		// command, the CLI or the catalog route.
+		_, err := catalog.ParseApplicationYAML([]byte(document))
+		require.ErrorContains(t, err, `field "group_by" was renamed "dimensions"`)
+		_, err = catalog.ParseApplicationYAML([]byte(strings.Replace(document, "group_by: [model]", "dimensions: {model: model}", 1)))
+		require.NoError(t, err)
+		require.Empty(t, applyLimits(t, w.alpha, strings.Replace(document, "group_by: [model]", "dimensions: {model: model}", 1)).Failed)
+	})
+}

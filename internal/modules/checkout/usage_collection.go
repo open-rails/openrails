@@ -70,28 +70,8 @@ func (s *MoneyService) DefaultPaymentMethod(ctx context.Context, customer billin
 	if err != nil {
 		return nil, err
 	}
-	c, err := readCollection(ctx, s.db.Gen(ctx), mid.UUID(), customer.UUID())
-	return c.card, err
-}
-
-// customerCollection is a customer's collection agreement: its default card,
-// and whether it revoked collection.
-type customerCollection struct {
-	card    *uuid.UUID
-	revoked bool
-}
-
-// readCollection reads the customer's collection agreement; a customer with
-// no row has none.
-func readCollection(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID) (customerCollection, error) {
-	row, err := q.GetCustomerCollection(ctx, gen.GetCustomerCollectionParams{MerchantID: merchantID, CustomerID: customer})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return customerCollection{}, nil
-	}
-	if err != nil {
-		return customerCollection{}, err
-	}
-	return customerCollection{card: row.DefaultPaymentMethodID, revoked: row.CollectionRevokedAt != nil}, nil
+	c, err := ledger.ReadCustomerCollection(ctx, s.db.Gen(ctx), mid.UUID(), customer.UUID())
+	return c.Card, err
 }
 
 // cardCurrency reports whether a card can collect in currency: card rails
@@ -555,14 +535,14 @@ func (s *MoneyService) QuoteDueUsageCollection(ctx context.Context, d *db.DB, cu
 func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, opts usageCollectionEnqueue) (*gen.BillingPaymentMethod, error) {
 	id := opts.paymentMethodID
 	if id == nil {
-		c, err := readCollection(ctx, q, merchantID, customerID)
+		c, err := ledger.ReadCustomerCollection(ctx, q, merchantID, customerID)
 		if err != nil {
 			return nil, fmt.Errorf("load collection settings: %w", err)
 		}
 		// Revocation alone stops the merchant, whatever mandate a racing
 		// settlement left.
-		if cardCurrency(currency) && !(c.revoked && opts.initiator != charge.InitiatorCustomer) {
-			id = c.card
+		if cardCurrency(currency) && !(c.Revoked && opts.initiator != charge.InitiatorCustomer) {
+			id = c.Card
 		}
 		if id == nil {
 			if opts.manual {
@@ -590,8 +570,11 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 	if descriptor, ok := rails.Lookup(models.Rail(method.Rail)); !ok || !descriptor.SupportsChargeSavedMethod {
 		return nil, ErrDefaultPaymentMethodInvalid
 	}
-	if opts.initiator == charge.InitiatorCustomer && (!rails.IsNMI(models.Rail(method.Rail)) || (method.Custodian != models.CustodianNMI && method.Custodian != models.CustodianHyperSwitch)) {
-		return nil, ErrCustomerPaymentUnsupported
+	if opts.initiator == charge.InitiatorCustomer {
+		custDesc, ok := custodians.DescriptorOf(method.Custodian)
+		if !ok || !custDesc.SupportsCustomerInitiatedCollection || !custDesc.SupportsRail(models.Rail(method.Rail)) {
+			return nil, ErrCustomerPaymentUnsupported
+		}
 	}
 	if opts.initiator == charge.InitiatorMerchant {
 		if err := requireCollectionAgreement(ctx, q, payments.CustodyOf(s.db), method, opts.read); err != nil {

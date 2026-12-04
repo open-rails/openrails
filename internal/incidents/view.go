@@ -82,7 +82,7 @@ func View(row gen.BillingIncident, tally gen.TallyIncidentItemsRow, now time.Tim
 func ItemView(row gen.BillingIncidentItem) billing.IncidentItem {
 	v := billing.IncidentItem{Key: row.Key, Body: map[string]any{}, FirstSeenAt: row.CreatedAt, LastSeenAt: row.LastSeenAt, ClearedAt: row.ClearedAt,
 		DismissedAt: row.DismissedAt, DismissedBy: row.DismissedBy, Action: row.Action, ActedBy: row.ActedBy, ActedAt: row.ActedAt, Operations: Operations(row.IntentIds),
-		Actions: []string{}}
+		FailedOperations: []billing.ProviderIntentID{}, Actions: []string{}}
 	if len(row.Body) > 0 {
 		_ = json.Unmarshal(row.Body, &v.Body)
 	}

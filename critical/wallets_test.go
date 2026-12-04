@@ -283,8 +283,8 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 	require.Contains(t, string(raw), string(billing.CodeInsufficientCredits))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 100, 0, 100)
 
-	settleUsage(t, a.alpha, stream, numbered(1, billing.UsageItem{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
-		Currency: "GOLD", EventType: "image", Dimensions: map[string]int64{"images": 20}, Source: "critical", SourceID: "s21-held-work"})...)
+	settleUsage(t, a.alpha, stream, billing.UsageEvent{CustomerID: s.alice, Invoker: s.alice.String(), InvokerType: billing.InvokerTypeCustomer,
+		Currency: "GOLD", EventType: "image", Properties: billing.UsageProperties{"images": 20}, Source: "critical", ID: "s21-held-work"})
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 80, 100)
 	fleet := quietFleet(t, a.world)
 	nextMonth(a.world)

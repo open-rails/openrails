@@ -2,11 +2,9 @@ package intents
 
 import (
 	"errors"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 )
 
 // DeletedMethod validates a terminal instrument decision without requiring the
@@ -45,16 +43,9 @@ func DecodeMethodDeleteRequest(in gen.BillingProviderIntent) error {
 	if in.IntentType != TypeMethodDelete {
 		return errors.New("not a payment-method removal")
 	}
-	var err error
-	switch strings.ToLower(strings.TrimSpace(in.Rail)) {
-	case models.CustodianPlatform, models.CustodianBasisTheory:
-		_, err = DecodePlatformMethodDelete(in)
-	case models.CustodianHyperSwitch:
-		_, err = DecodeHyperSwitchMethodDelete(in)
-	case string(models.RailNMI):
-		_, err = decodeNMIVaultDeletePayload(in)
-	default:
-		err = errors.New("not a payment-method removal")
+	adapter, ok := methodDeleteCodec(in.Rail)
+	if !ok {
+		return errors.New("not a payment-method removal")
 	}
-	return err
+	return adapter.ValidateRequest(in)
 }

@@ -1,5 +1,4 @@
-// Command release releases the root, server and AuthKit adapter modules in
-// lockstep. Master takes only commits whose checks passed, so a release is
+// Command release releases the root and server modules in lockstep. Master takes only commits whose checks passed, so a release is
 // two steps:
 //
 //	go -C tools run ./release prepare vX.Y.Z [rc/X.Y.Z]   opens the release PR
@@ -10,8 +9,8 @@
 // release candidate so one full run qualifies the candidate and its release,
 // commits that to chore/release-vX.Y.Z and opens its PR into master. publish
 // fast-forwards master to the green PR head and pushes it with the signed,
-// annotated vX.Y.Z, server/vX.Y.Z and adapters/authkit/vX.Y.Z tags at once, so
-// a tag is always a master commit. The vX.Y.Z tag runs release.yaml and
+// annotated vX.Y.Z and server/vX.Y.Z tags at once, so a tag is always a master
+// commit. The vX.Y.Z tag runs release.yaml and
 // docker-publish.yaml.
 package main
 
@@ -62,7 +61,7 @@ func run(args []string) error {
 	if err := cmd("", "git", "fetch", "--quiet", "origin", "master", "--tags"); err != nil {
 		return err
 	}
-	tags := []string{v, "server/" + v, "adapters/authkit/" + v}
+	tags := []string{v, "server/" + v}
 	for _, tag := range tags {
 		if cmd("", "git", "rev-parse", "--quiet", "--verify", "refs/tags/"+tag) == nil {
 			return fmt.Errorf("%s already exists", tag)

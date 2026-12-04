@@ -28,9 +28,13 @@ import (
 )
 
 // UsageCollectibility reports whether a customer's default card can collect
-// usage off-session in currency. Wired by runtime from off-session collection;
-// nil treats no account as card-collectible.
+// usage off-session in currency. The payment layer answers it.
 type UsageCollectibility func(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, defaultCard *uuid.UUID) (bool, error)
+
+// errNoUsageCollectibility refuses a judgment of collectibility on a service
+// built without one: guessing "not collectible" would bill an arrears
+// customer as prepaid.
+var errNoUsageCollectibility = errors.New("ledger: this service was built without usage collectibility and cannot judge it")
 
 // walletGrants binds the merchant's balances to the query handle on the
 // service clock, its spends drawing the grants a posting's instant allows.
@@ -78,8 +82,11 @@ type Service struct {
 	opened *openedAccounts
 }
 
-func NewService(database *db.DB, clocks ...clockwork.Clock) *Service {
-	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), opened: &openedAccounts{seen: map[openedAccount]time.Time{}}}
+// NewService is the ledger over database. collectible judges whether a
+// customer's usage can be collected; nil only for a service that never
+// judges it, which then fails any judgment.
+func NewService(database *db.DB, collectible UsageCollectibility, clocks ...clockwork.Clock) *Service {
+	s := &Service{db: database, clock: timeutil.FirstClock(clocks...), usageCollectible: collectible, opened: &openedAccounts{seen: map[openedAccount]time.Time{}}}
 	s.views = newViewPending(s)
 	return s
 }
@@ -89,14 +96,6 @@ func (s *Service) WithDatabase(database *db.DB) *Service {
 	copy := *s
 	copy.db = database
 	return &copy
-}
-
-// SetUsageCollectibility wires the off-session card collectibility check used
-// to classify usage admission billing mode.
-func (s *Service) SetUsageCollectibility(fn UsageCollectibility) {
-	if s != nil {
-		s.usageCollectible = fn
-	}
 }
 
 // SetAdmission is where usage holds and rate limits' counts are kept.

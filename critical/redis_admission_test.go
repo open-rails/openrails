@@ -31,12 +31,12 @@ products:
 
 func throttled(customer billing.CustomerID, id, event string) billing.AdmitParams {
 	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		Usage: &billing.UsageEstimate{EventType: event, Dimensions: map[string]int64{"units": 1}}}
+		Usage: &billing.UsageEstimate{EventType: event, Properties: billing.UsageProperties{"units": 1}}}
 }
 
-func throttledUsage(customer billing.CustomerID, id, event string, units int64) billing.UsageItem {
-	return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		EventType: event, Dimensions: map[string]int64{"units": units}, Source: "critical", SourceID: id}
+func throttledUsage(customer billing.CustomerID, id, event string, units int64) billing.UsageEvent {
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+		EventType: event, Properties: billing.UsageProperties{"units": units}, Source: "critical", ID: id}
 }
 
 // replicaClients are alpha's handles on each of a replica set's engines.
@@ -114,8 +114,8 @@ func TestRedisAdmission(t *testing.T) {
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
 		clients := replicaClients(t, newReplicaSet(t, w, 2, nil))
 		// Usage reported on either replica counts in one counter.
-		settleUsage(t, clients[0], newStream(), numbered(1, throttledUsage(customer, "ping-a", "ping", 2))...)
-		settleUsage(t, clients[1], newStream(), numbered(1, throttledUsage(customer, "ping-b", "ping", 1))...)
+		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "ping-a", "ping", 2))
+		settleUsage(t, clients[1], newStream(), throttledUsage(customer, "ping-b", "ping", 1))
 		for _, client := range clients {
 			require.EqualValues(t, 3, customerLimit(t, client, customer, "recent").Used)
 		}
@@ -124,7 +124,7 @@ func TestRedisAdmission(t *testing.T) {
 		require.False(t, refused.Allowed())
 		require.Equal(t, billing.DenyLimitReached, refused.Refusal().DenyCode)
 		require.NotNil(t, refused.Refusal().ResetsAt)
-		settleUsage(t, clients[0], newStream(), numbered(1, throttledUsage(customer, "calls", "call", 4))...)
+		settleUsage(t, clients[0], newStream(), throttledUsage(customer, "calls", "call", 4))
 		require.EqualValues(t, 4, customerLimit(t, clients[1], customer, "burst").Used)
 		// The rate limit drains four a minute; the rolling window lets its
 		// buckets go once they pass.

@@ -36,8 +36,6 @@ import (
 // connections and seams, and what the engine itself reads.
 type Deps struct {
 	app.BootstrapOptions
-	// MerchantGroups reads the live ownership of declared bindings.
-	MerchantGroups billing.MerchantGroupReader
 	// CheckoutAssets is the built payment page; nil serves none.
 	CheckoutAssets fs.FS
 }
@@ -51,10 +49,9 @@ type Engine struct {
 	// provisioning failed at New joins them once a background retry succeeds.
 	declMu sync.RWMutex
 	// declared are Config.Merchants' provisioned ids, by slug.
-	declared       map[string]billing.MerchantID
-	issuers        map[string]billing.MerchantID
-	bySlug         map[billing.MerchantID]billing.MerchantDeclaration
-	merchantGroups billing.MerchantGroupReader
+	declared map[string]billing.MerchantID
+	issuers  map[app.IssuerTenant]billing.MerchantID
+	bySlug   map[billing.MerchantID]billing.MerchantDeclaration
 
 	mu          sync.Mutex
 	closed      bool
@@ -99,7 +96,8 @@ func Graph(client any) *app.App {
 // River's tables (Migrate's work); the control plane's
 // AuthKit migrates itself as it is built. ctx bounds the
 // database; nothing else does. Only the database (Deps.Postgres is required),
-// an unknown provider write mode, an invalid River schema and the
+// an unknown provider write mode, an invalid River schema, declared issuers
+// that do not pick one merchant each (config.ValidateIssuers) and the
 // money-safety refusals (a test seam beside a live PSP, a provider endpoint
 // that is not loopback) fail construction.
 // Anything else that cannot be served is refused alone and reported (Ready,
@@ -125,7 +123,7 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap application: %w", err)
 	}
-	e := &Engine{App: application, merchantGroups: deps.MerchantGroups, declared: map[string]billing.MerchantID{}, issuers: map[string]billing.MerchantID{}, bySlug: map[billing.MerchantID]billing.MerchantDeclaration{}, Log: logger}
+	e := &Engine{App: application, declared: map[string]billing.MerchantID{}, issuers: map[app.IssuerTenant]billing.MerchantID{}, bySlug: map[billing.MerchantID]billing.MerchantDeclaration{}, Log: logger}
 	fail := func(err error) (*Engine, error) {
 		_ = e.Close(ctx)
 		return nil, err
@@ -145,7 +143,7 @@ func New(ctx context.Context, cfg billing.Config, deps Deps) (*Engine, error) {
 	// see it; the issuer that binds its credentials is recorded with it. One
 	// that cannot be is refused alone and retried in the background.
 	for _, m := range declarations {
-		id, err := upsertMerchantConfig(ctx, application, m, e.merchantGroups)
+		id, err := upsertMerchantConfig(ctx, application, m)
 		if err != nil {
 			e.provisionLater(m, err)
 			continue
@@ -174,7 +172,12 @@ func (e *Engine) admit(m billing.MerchantDeclaration, id billing.MerchantID, lat
 	e.declMu.Lock()
 	e.declared[m.Slug], e.bySlug[id] = id, m
 	if m.Issuer != "" {
-		e.issuers[m.Issuer] = id
+		if len(m.Tenants) == 0 {
+			e.issuers[app.IssuerTenant{Issuer: m.Issuer}] = id
+		}
+		for _, tenant := range m.Tenants {
+			e.issuers[app.IssuerTenant{Issuer: m.Issuer, Tenant: tenant}] = id
+		}
 	}
 	e.declMu.Unlock()
 	rt.NameMerchant(id, m.Slug)
@@ -193,7 +196,7 @@ func (e *Engine) provisionLater(m billing.MerchantDeclaration, err error) {
 	rt.Refuse(merchantSubject(m.Slug), fmt.Errorf("%w; the merchant is not provisioned, retrying in the background", err))
 	rt.Go("provision merchant "+m.Slug, func(ctx context.Context) {
 		_ = retry.Forever(ctx, func(ctx context.Context) error {
-			id, err := upsertMerchantConfig(ctx, e.App, m, e.merchantGroups)
+			id, err := upsertMerchantConfig(ctx, e.App, m)
 			if err != nil {
 				rt.Refuse(merchantSubject(m.Slug), fmt.Errorf("%w; the merchant is not provisioned, retrying in the background", err))
 				return err
@@ -230,6 +233,9 @@ func (e *Engine) declaredIDs() []billing.MerchantID {
 // Config.Merchants in slug order, and the entries it refused alone. Every
 // fatal refusal happens before any resource opens.
 func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []config.Degradation, error) {
+	if err := config.ValidateIssuers(cfg.Merchants); err != nil {
+		return nil, nil, err
+	}
 	declarations, refused := config.DeclaredMerchants(cfg)
 	if err := validRiverSchema(config.RiverSchemaName(cfg)); err != nil {
 		return nil, nil, err
@@ -247,7 +253,7 @@ func validate(cfg *billing.Config, deps Deps) ([]billing.MerchantDeclaration, []
 	for i, m := range declarations {
 		if err := config.RefuseDeclarationBesideVault(cfg, m.Slug, m.MerchantDocument); err != nil {
 			refused = append(refused, config.Degradation{Field: merchantSubject(m.Slug) + ".declaration", Err: fmt.Errorf("%w; Vault's configuration serves", err)})
-			declarations[i] = billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{Slug: m.Slug}, Issuer: m.Issuer, Binding: m.Binding}
+			declarations[i] = billing.MerchantDeclaration{MerchantDocument: billing.MerchantDocument{Slug: m.Slug}, Issuer: m.Issuer, Tenants: m.Tenants}
 		}
 	}
 	return declarations, refused, nil

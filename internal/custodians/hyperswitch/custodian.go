@@ -1,19 +1,86 @@
-// Package hyperswitch provides the concrete custodian adapter for HyperSwitch.
+// Package hyperswitch provides the concrete custodian adapter for HyperSwitch,
+// including policy binding freezing, proxy charging, session card capture, and
+// card removal.
 package hyperswitch
 
 import (
+	"context"
+	"strings"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
+	hsint "github.com/open-rails/openrails/internal/integrations/hyperswitch"
+	"github.com/open-rails/openrails/internal/merchants"
 )
+
+// Deps supplies deployment-level configuration for the HyperSwitch custodian
+// adapter.
+type Deps struct {
+	APIBaseURL string
+	SDKURL     string
+	Fixture    bool
+}
 
 // Custodian is the HyperSwitch neutral vault adapter.
 type Custodian struct {
 	custodians.StaticAdapter
+	deps Deps
 }
 
 // New constructs the HyperSwitch custodian adapter.
-func New() *Custodian {
-	return &Custodian{StaticAdapter: custodians.StaticAdapterFor(models.CustodianHyperSwitch)}
+func New(deps ...Deps) *Custodian {
+	var d Deps
+	if len(deps) > 0 {
+		d = deps[0]
+	}
+	return &Custodian{
+		StaticAdapter: custodians.StaticAdapterFor(models.CustodianHyperSwitch),
+		deps:          d,
+	}
+}
+
+// Client builds the client of one merchant-owned HyperSwitch custodian from
+// its configuration. Its transport writes nothing while the owner's posture is
+// readonly, nor without postures.
+func Client(ctx context.Context, cfg *billing.Config, postures controls.Reader, owner billing.MerchantID, custodian merchants.CustodianScope) (*hsint.Client, error) {
+	if cfg == nil || cfg.HyperSwitch == (billing.HyperSwitchConfig{}) || owner.IsZero() || custodian.ID == uuid.Nil || custodian.Kind != models.CustodianHyperSwitch || custodian.Environment == config.ClassLive && config.HyperSwitchFixture(cfg) {
+		return nil, hsint.ErrBinding
+	}
+	parsed, err := custodians.ParseSettings(custodian.Kind, custodian.Settings)
+	if err != nil {
+		return nil, hsint.ErrBinding
+	}
+	apiKey := custodian.Secret(custodians.SecretAPIKey)
+	if apiKey == "" {
+		return nil, hsint.ErrUnavailable
+	}
+	readOnly := postures == nil || owner.IsZero() || postures.Posture(ctx, owner.UUID()).ReadOnly()
+	return hsint.New(hsint.Config{
+		BaseURL:    cfg.HyperSwitch.APIBaseURL,
+		MerchantID: custodian.AccountID,
+		ProfileID:  parsed.ProfileID,
+		APIKey:     hsint.Secret(apiKey),
+		ReadOnly:   readOnly,
+	})
+}
+
+func (c *Custodian) deploymentURL(creds custodians.Credentials) string {
+	if u := strings.TrimSpace(creds.DeploymentURL); u != "" {
+		return u
+	}
+	if c != nil {
+		return strings.TrimSpace(c.deps.APIBaseURL)
+	}
+	return ""
+}
+
+func (c *Custodian) liveFixtureBlocked(env string) bool {
+	return c != nil && c.deps.Fixture && strings.EqualFold(strings.TrimSpace(env), config.ClassLive)
 }
 
 var _ custodians.Adapter = (*Custodian)(nil)

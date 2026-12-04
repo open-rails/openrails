@@ -249,15 +249,15 @@ func ListIncidentItems(root RootCan) func(r *httprequest.Request) {
 			return
 		}
 		page := pagination.Cut(rows, limit, func(i gen.BillingIncidentItem) any { return i.Key })
-		failed, err := failedApprovals(ctx, r.State.DB.Gen(ctx), mid, page.Items)
+		ends, err := approvalEnds(ctx, r.State.DB.Gen(ctx), mid, page.Items)
 		if err != nil {
 			r.InternalError("list incident items failed", err)
 			return
 		}
 		r.SuccessJSON(pagination.Map(page, func(i gen.BillingIncidentItem) billing.IncidentItem {
-			v := incidents.ItemView(i)
-			v.ActionFailed = failed[i.Key]
-			v.Actions = itemOffers(row, i, failed[i.Key])
+			v, end := incidents.ItemView(i), ends[i.Key]
+			v.ActionFailed, v.FailedOperations = len(end.failed) > 0, incidents.Operations(end.failed)
+			v.Actions = itemOffers(row, i, end.retry)
 			return v
 		}))
 	}

@@ -22,7 +22,7 @@ const (
 // limits its usage counts toward, on the gate's view: nothing is held on
 // the server.
 type AdmitParams struct {
-	// RequestID names the request: its capture's SourceID by default.
+	// RequestID names the request: its capture's event id by default.
 	RequestID   string      `json:"request_id"`
 	CustomerID  CustomerID  `json:"customer_id"`
 	Invoker     string      `json:"invoker"`
@@ -51,20 +51,17 @@ type AdmitParams struct {
 // request: the gate costs it by its view's counts and price bounds.
 type UsageEstimate struct {
 	// Amount is what a dynamic card charges for this estimate.
-	Amount     *int64           `json:"amount,omitempty,string"`
-	EventType  string           `json:"event_type"`
-	Dimensions map[string]int64 `json:"dimensions,omitempty"`
-	Metadata   map[string]any   `json:"metadata,omitempty"`
+	Amount     *int64          `json:"amount,omitempty,string"`
+	EventType  string          `json:"event_type"`
+	Properties UsageProperties `json:"properties,omitempty"`
 }
 
-// CaptureUsage is the usage a ticket's capture records: its quantities
-// (Dimensions, Metadata) and its idempotency coordinate, Source ("admit"
-// when empty) and SourceID (the request id when empty).
+// CaptureUsage is the usage event a ticket's capture records: its
+// properties and its identity, Source ("admit" when empty) and ID (the
+// request id when empty).
 type CaptureUsage struct {
-	EventType  string           `json:"event_type"`
-	Resource   string           `json:"resource,omitempty"`
-	Metadata   map[string]any   `json:"metadata,omitempty"`
-	Source     string           `json:"source,omitempty"`
-	SourceID   string           `json:"source_id,omitempty"`
-	Dimensions map[string]int64 `json:"dimensions,omitempty"`
+	ID         string          `json:"id,omitempty"`
+	Source     string          `json:"source,omitempty"`
+	EventType  string          `json:"event_type"`
+	Properties UsageProperties `json:"properties,omitempty"`
 }

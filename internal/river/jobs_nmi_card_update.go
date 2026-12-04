@@ -15,7 +15,7 @@ import (
 type NMICardUpdateWorker struct {
 	WorkerDefaults[webhooks.NMICardUpdateArgs]
 	DB      *db.DB
-	Updater *webhooks.NMICardUpdater
+	Updater webhooks.NMICardUpdateApplier
 }
 
 func (NMICardUpdateWorker) Kind() string { return webhooks.KindNMICardUpdate }

@@ -482,7 +482,7 @@ func runningChargeFromRow(row gen.BillingRunningCharge, now time.Time) (*billing
 	if err != nil {
 		return nil, err
 	}
-	// A posting may run ahead of now by the clock skew a host's instant is all
+	// A posting may run ahead of now by the clock skew a host's instant is allowed.
 	out.ChargedAmount = max(total, row.PostedAmount)
 	return out, nil
 }

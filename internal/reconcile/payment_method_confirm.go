@@ -17,10 +17,7 @@ import (
 // never recorded (an imported card's details) stands as read. A vault whose
 // re-read fails keeps no finding this pass; the next pass judges it again.
 func confirmPaymentMethodFindings(ctx context.Context, logger *slog.Logger, provider Provider, fetcher RailFetcher, local *LocalState, findings []Finding) []Finding {
-	if k, ok := fetcher.(keyedFetcher); ok {
-		fetcher = k.RailFetcher
-	}
-	confirmer, ok := fetcher.(*NMIFetcher)
+	confirmer, ok := UnwrapFetcher(fetcher).(PaymentMethodConfirmer)
 	if !ok {
 		return findings
 	}
@@ -43,7 +40,7 @@ func confirmPaymentMethodFindings(ctx context.Context, logger *slog.Logger, prov
 			out = append(out, findings[i])
 		}
 	}
-	traits := traitsFor(provider)
+	traits := TraitsFor(provider)
 	failed := failures.New("vaults")
 	defer func() {
 		if err := failed.Err(); err != nil {
@@ -63,7 +60,7 @@ func confirmPaymentMethodFindings(ctx context.Context, logger *slog.Logger, prov
 			}
 		}
 		// The re-read is exhaustive for this one vault.
-		traits.paymentMethodsExhaustive = true
+		traits.PaymentMethodsExhaustive = true
 		out = append(out, diffPaymentMethods(provider, scoped, buildRemoteIndex(&RemoteSnapshot{PaymentMethods: fresh}), traits)...)
 	}
 	return out

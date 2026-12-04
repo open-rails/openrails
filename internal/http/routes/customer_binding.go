@@ -71,7 +71,7 @@ func (e *Env) mappedCustomerCheck(route Route, a auth.Authenticator) router.Midd
 				return
 			}
 			// Existence is checked by the billing owner, without DTO network
-			// enrichment, customer creation or issuer/tenant reassignment.
+			// enrichment or customer creation.
 			_, err = e.Runtime.DB.GenDirectory().GetCustomer(ctx, gen.GetCustomerParams{MerchantID: binding.MerchantID.UUID(), ID: binding.CustomerID.UUID()})
 			if errors.Is(err, pgx.ErrNoRows) {
 				refuseCode(r, route, a, billing.CodeResourceNotFound, "")

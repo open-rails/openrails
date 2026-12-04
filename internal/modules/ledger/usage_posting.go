@@ -1300,7 +1300,7 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 // own (reopens_payment_id), its one chargeback line, issued at once whatever
 // its minimum: the period's draft and its usage are left as they are.
 func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, chargeback uuid.UUID, now time.Time) error {
-	svc := NewService(d).at(now)
+	svc := NewService(d, nil).at(now)
 	q := d.Gen(ctx)
 	a, err := svc.lockUsageDraft(ctx, q, merchantID, customerID, currency)
 	if err != nil {

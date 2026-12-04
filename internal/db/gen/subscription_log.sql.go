@@ -301,19 +301,20 @@ const markStoredCardCheck = `-- name: MarkStoredCardCheck :exec
 INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
 SELECT pm.merchant_id, pm.id, '-infinity' FROM billing.payment_methods pm
 WHERE pm.merchant_id = $1::uuid AND pm.id = $2::uuid
-  AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
+  AND pm.custodian = ANY($3::text[]) AND pm.status = 'active'
 ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = '-infinity'
 `
 
 type MarkStoredCardCheckParams struct {
 	MerchantID      uuid.UUID
 	PaymentMethodID uuid.UUID
+	Custodians      []string
 }
 
 // A stored card a live subscription renews on is checked before the renewal:
 // due at once.
 func (q *Queries) MarkStoredCardCheck(ctx context.Context, arg MarkStoredCardCheckParams) error {
-	_, err := q.db.Exec(ctx, markStoredCardCheck, arg.MerchantID, arg.PaymentMethodID)
+	_, err := q.db.Exec(ctx, markStoredCardCheck, arg.MerchantID, arg.PaymentMethodID, arg.Custodians)
 	return err
 }
 

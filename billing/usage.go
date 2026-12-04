@@ -20,31 +20,6 @@ const (
 	UsageFailed UsageOutcome = "failed"
 )
 
-// UsageParams is one report of metered usage with no admission: a gate's
-// Record numbers it on its usage stream and sends it on the next sync. SourceID is
-// the merchant's call id.
-type UsageParams struct {
-	CustomerID CustomerID `json:"customer_id"`
-	Invoker    string     `json:"invoker"`
-	// InvokerType says whose credential the invoker presented (customer when
-	// empty); it decides how a failure is handled.
-	InvokerType InvokerType      `json:"invoker_type,omitempty"`
-	Currency    catalog.Currency `json:"currency"`
-	EventType   string           `json:"event_type"`
-	Dimensions  map[string]int64 `json:"dimensions,omitempty"`
-	// Amount is the optional native-unit cost a dynamic card charges. Other
-	// cards ignore it. A failed report must state its cost and is never rated.
-	Amount *int64 `json:"amount,omitempty,string"`
-	// Outcome is succeeded when empty.
-	Outcome  UsageOutcome   `json:"outcome,omitempty"`
-	Metadata map[string]any `json:"metadata,omitempty"`
-	Source   string         `json:"source"`
-	SourceID string         `json:"source_id"`
-	// OccurredAt places the usage in its pricing period and day; nil is now.
-	// It may be up to 35 days in the past and not in the future.
-	OccurredAt *time.Time `json:"occurred_at,omitempty"`
-}
-
 // UsageCharge is what one meter charged one usage item. Dynamic charges
 // take the stated amount; other models price the group of items settled
 // together, R(Q+Σq) - R(Q), and share it out by quantity: q is Quantity in

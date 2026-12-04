@@ -126,9 +126,9 @@ func periodBilledOnce(t *testing.T) {
 	customer, grant := fundedCustomer(t, w)
 	month, end := monthOf(w.clock.Now())
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "noon", 2))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "noon", 2))
 	w.clock.Advance(time.Hour)
-	settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "one", 3))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "one", 3))
 	fleet := startFleet(t, w)
 
 	// The period runs: a pass posts nothing and bills nothing.
@@ -163,7 +163,7 @@ func priceVersionSplit(t *testing.T) {
 	customer, _ := fundedCustomer(t, w)
 	month, _ := monthOf(w.clock.Now())
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "before", 2))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "before", 2))
 
 	// A new version from now on: 150 a unit. The usage before stays at 100.
 	w.clock.Advance(time.Hour)
@@ -175,7 +175,7 @@ func priceVersionSplit(t *testing.T) {
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 150, DivideBy: 1}}}}})
 	require.NoError(t, err)
 	require.NotEqual(t, first, next.ID)
-	settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "after", 3))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "after", 3))
 
 	fleet := startFleet(t, w)
 	nextDay(w)
@@ -205,10 +205,10 @@ func lapseOnTheDraft(t *testing.T) {
 	lapsing := grants[0]
 	w.clock.advanceTo(lapse.Add(30 * time.Minute))
 	before := usageInput(customer, "before", 60)
-	before.OccurredAt = lapse.Add(-30 * time.Minute)
+	before.Timestamp = lapse.Add(-30 * time.Minute)
 	after := usageInput(customer, "after", 25)
-	after.OccurredAt = lapse.Add(10 * time.Minute)
-	settleUsage(t, w.alpha, newStream(), numbered(1, before, after)...)
+	after.Timestamp = lapse.Add(10 * time.Minute)
+	settleUsage(t, w.alpha, newStream(), before, after)
 
 	// The lapse posts what came before it into the period's draft, drawing
 	// the lapsing grant; the rest of the grant expires.
@@ -252,7 +252,7 @@ func runningChargeLine(t *testing.T) {
 	started := w.clock.Now().UTC()
 	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 60})
 	require.NoError(t, err)
-	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "work", 2))...)
+	settleUsage(t, w.alpha, newStream(), usageInput(customer, "work", 2))
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
@@ -313,7 +313,7 @@ func lateFallLine(t *testing.T) {
 	last := w.clock.Now().UTC()
 	october, november := monthOf(last)
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "eight", 8))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "eight", 8))
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
@@ -325,10 +325,10 @@ func lateFallLine(t *testing.T) {
 	// less than billed. November's storage costs 15.
 	w.clock.Advance(10 * time.Hour)
 	late := usageInput(customer, "late", 4)
-	late.OccurredAt = last.Add(time.Hour)
-	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
-		Dimensions: map[string]int64{"gb": 5}, Source: "critical", SourceID: "storage"}
-	settleUsage(t, w.alpha, stream, numbered(2, late, storage)...)
+	late.Timestamp = last.Add(time.Hour)
+	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+		Properties: billing.UsageProperties{"gb": 5}, Source: "critical", ID: "storage"}
+	settleUsage(t, w.alpha, stream, late, storage)
 	nextMonth(w)
 	postDays(t, fleet)
 

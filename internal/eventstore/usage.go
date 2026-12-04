@@ -13,7 +13,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 // UsageOutcome is usage_events.outcome.
@@ -27,13 +26,12 @@ const (
 	UsageRefused UsageOutcome = "refused"
 )
 
-// UsageEvent is one usage item as a sync settles it; its merchant is the
+// UsageEvent is one usage event as intake takes it; its merchant is the
 // context's. usage_events keeps what was reported, its identity, its meter
 // cells and the limit windows that count it. PeriodEndsAt, which the store
-// does not keep, dates the posting the sync queues.
+// does not keep, dates the posting intake queues.
 type UsageEvent struct {
-	// EventID is the intake identity: StreamEventID of (merchant, stream, n), or
-	// RequestEventID of the request id.
+	// EventID is the identity: EventID of (merchant, Source, ID).
 	EventID     uuid.UUID
 	CustomerID  billing.CustomerID
 	Currency    string
@@ -42,18 +40,17 @@ type UsageEvent struct {
 	InvokerType string
 	Outcome     UsageOutcome
 	// Refusal is a refused item's error code.
-	Refusal  billing.ErrorCode
-	Source   string
-	SourceID string
-	// StreamID and N number a synced item; zero for a direct capture.
+	Refusal billing.ErrorCode
+	Source  string
+	ID      string
+	// StreamID is the gate's stream that sent it; zero for the endpoint's.
 	StreamID       uuid.UUID
-	N              uint64
 	OccurredAt     time.Time
 	AdmittedAt     time.Time
 	PeriodStartsAt time.Time
 	PeriodEndsAt   time.Time
-	Dimensions     map[string]int64
-	Metadata       string
+	// Properties are the event's, as compact JSON.
+	Properties string
 	// Stated is a host-stated amount; Charged and Forgiven split failed usage.
 	Stated   *int64
 	Charged  int64
@@ -82,8 +79,8 @@ type UsageLimit struct {
 }
 
 const insertUsage = "INSERT INTO {database}.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, " +
-	"invoker_type, outcome, refusal, source, source_id, stream_id, n, occurred_at, admitted_at, period_starts_at, " +
-	"dimensions, metadata, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, " +
+	"invoker_type, outcome, refusal, source, id, stream_id, occurred_at, admitted_at, period_starts_at, " +
+	"properties, stated, charged, forgiven, `charges.meter`, `charges.cell`, `charges.price_id`, " +
 	"`charges.quantity`, `charges.stated`, `limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`)"
 
 // InsertUsage has the store take a sync's events, waiting until it has. It
@@ -112,13 +109,9 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 	for _, e := range events {
 		c := chargeColumns(e.Charges)
 		l := limitColumns(e.Limits)
-		dimensions := e.Dimensions
-		if dimensions == nil {
-			dimensions = map[string]int64{}
-		}
 		if err := batch.Append(uuid.UUID(mid), e.EventID, uuid.UUID(e.CustomerID), e.Currency, e.EventType, e.Invoker,
-			e.InvokerType, string(e.Outcome), string(e.Refusal), e.Source, e.SourceID, e.StreamID, e.N, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
-			e.PeriodStartsAt.UTC(), dimensions, e.Metadata, e.Stated, e.Charged, e.Forgiven,
+			e.InvokerType, string(e.Outcome), string(e.Refusal), e.Source, e.ID, e.StreamID, e.OccurredAt.UTC(), e.AdmittedAt.UTC(),
+			e.PeriodStartsAt.UTC(), e.Properties, e.Stated, e.Charged, e.Forgiven,
 			c.meter, c.cell, c.price, c.quantity, c.stated, l.key, l.startsAt, l.endsAt, l.units); err != nil {
 			return fmt.Errorf("eventstore: usage event %s: %w", e.EventID, err)
 		}
@@ -127,28 +120,30 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 }
 
 // StoredSince are those of the events the store took at or after since, each
-// as its earliest copy holds it: a resent sync's earlier attempt that reached
-// the store before its commit failed. The first copy wins: the sync settles
-// such an item as stored. Each event is looked up by its key (merchant,
-// customer, event id), and since, the earliest such an attempt could have
-// been, keeps the read to recent partitions. The events are asked for
-// storedChunk at a time, so no query outgrows ClickHouse's max_query_size.
-func (s *Store) StoredSince(ctx context.Context, since time.Time, events []UsageEvent) (map[uuid.UUID]UsageEvent, error) {
+// as its earliest copy holds it, by event id: an earlier attempt of a resend,
+// or an earlier copy of the event by any path. The first copy wins whichever
+// customer it names: intake answers such an event as stored. Each event is
+// looked up by its id within the merchant through the by_event projection
+// (merchant, event id), so a lookup reads about one granule per id; since,
+// the earliest such a copy could have been, keeps the read to recent
+// partitions. The ids are asked for storedChunk at a time, so no query
+// outgrows ClickHouse's max_query_size.
+func (s *Store) StoredSince(ctx context.Context, since time.Time, ids []uuid.UUID) (map[uuid.UUID]UsageEvent, error) {
 	out := map[uuid.UUID]UsageEvent{}
 	mid, err := s.merchant(ctx)
-	if err != nil || len(events) == 0 {
+	if err != nil || len(ids) == 0 {
 		return out, err
 	}
-	for chunk := range slices.Chunk(events, storedChunk) {
+	for chunk := range slices.Chunk(ids, storedChunk) {
 		keys := make([]string, 0, len(chunk))
-		for _, e := range chunk {
-			keys = append(keys, "('"+uuid.UUID(e.CustomerID).String()+"', '"+e.EventID.String()+"')")
+		for _, id := range chunk {
+			keys = append(keys, "'"+id.String()+"'")
 		}
-		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), stream_id, n, occurred_at,
+		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), source, id, stream_id, occurred_at,
        period_starts_at, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
        limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
 FROM {database}.usage_events
-WHERE merchant_id = %s AND (customer_id, event_id) IN (%s) AND ingested_at >= %s
+WHERE merchant_id = %s AND event_id IN (%s) AND ingested_at >= %s
 ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 			mid, strings.Join(keys, ", "), timeLiteral(since))
 		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
@@ -162,7 +157,7 @@ ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 			var starts []time.Time
 			var ends []*time.Time
 			var units []int64
-			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.StreamID, &e.N, &e.OccurredAt,
+			if err := rows.Scan(&e.EventID, &customer, &e.Currency, &e.EventType, &e.Invoker, &outcome, &refusal, &e.Source, &e.ID, &e.StreamID, &e.OccurredAt,
 				&e.PeriodStartsAt, &e.Charged, &e.Forgiven, &meter, &cell, &price, &quantity, &stated, &keys, &starts, &ends, &units); err != nil {
 				return err
 			}
@@ -184,8 +179,8 @@ ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 	return out, nil
 }
 
-// storedChunk bounds the events one StoredSince query names: each adds a
-// (customer, event id) pair, about 84 bytes of query.
+// storedChunk bounds the ids one StoredSince query names: each adds about 40
+// bytes of query.
 const storedChunk = 1500
 
 // Ping checks the connection for a caller without changing shared health.
@@ -246,24 +241,15 @@ func limitColumns(in []UsageLimit) limits {
 	return out
 }
 
-// usageNamespace names usage events' intake identities.
+// usageNamespace names usage events' identities.
 var usageNamespace = uuid.MustParse("6f1c5a3e-2b8d-5c4e-9a71-0d3e8b2f4c19")
 
-// StreamEventID is the identity of a usage stream's item n, timed at the
-// stream. "/lease/" is the name's first spelling, kept so an item's identity
-// never changes.
-func StreamEventID(mid billing.MerchantID, stream uuid.UUID, n int64) uuid.UUID {
-	return uuidutil.DerivedV7(uuidutil.TimeOf(stream), usageNamespace, mid.String()+"/lease/"+stream.String()+"/"+strconv.FormatInt(n, 10))
-}
-
-// RequestEventID is the identity of the capture of an admitted request, timed
-// at the request id when it is a UUIDv7.
-func RequestEventID(mid billing.MerchantID, requestID string) uuid.UUID {
-	parent, err := uuid.Parse(requestID)
-	if err != nil {
-		parent = uuid.Nil
-	}
-	return uuidutil.DerivedV7(uuidutil.TimeOf(parent), usageNamespace, mid.String()+"/request/"+requestID)
+// EventID is the identity of the merchant's event id from source: a
+// name-based UUID with no time in it, so every path that sends the event
+// names the same one. source's length prefixes it, so no pair of source and
+// id spells another's.
+func EventID(mid billing.MerchantID, source, id string) uuid.UUID {
+	return uuid.NewSHA1(usageNamespace, []byte(mid.String()+"/"+strconv.Itoa(len(source))+":"+source+"/"+id))
 }
 
 // Literals of values the store formats itself: no caller text reaches a

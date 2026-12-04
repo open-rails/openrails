@@ -33,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -524,7 +525,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 				return err
 			}
 			if _, err := h.Invoices.Paid(ctx, h.DB.NewWithPgxTx(tx), p.InvoiceID, invoices.Charge{PaymentID: p.PaymentID, OperationID: intent.ID,
-				PSPID: p.Instrument.PSPID, Rail: rail, TransactionID: transactionID, Amount: p.Amount, Currency: normalizeCurrency(p.Currency),
+				PSPID: p.Instrument.PSPID, Rail: rail, TransactionID: transactionID, Amount: p.Amount, Currency: moneyutil.NormalizeCurrency(p.Currency),
 				PaymentMethodID: p.PaymentMethodID, PurchasedAt: now, TokenType: payments.DefaultTokenType(rail, p.Instrument.Custodian), Cites: p.Instrument.Mandate}); err != nil {
 				return fmt.Errorf("settle merchant invoice %s; confirmed charge %s needs repair: %w", p.InvoiceID, transactionID, err)
 			}
@@ -542,11 +543,11 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 				return err
 			}
 		}
-		currency := normalizeCurrency(p.Currency)
+		currency := moneyutil.NormalizeCurrency(p.Currency)
 		if err := q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{
 			ID: p.PaymentID, MerchantID: intent.MerchantID, CustomerID: p.CustomerID, InvoiceID: p.InvoiceID,
 			Channel: string(models.ChannelRail), Rail: &rail, PspID: &p.Instrument.PSPID, TransactionID: transactionID,
-			Amount: chargedAmount, Currency: currency, PaidAt: now, Now: now, TokenType: optionalString(payments.DefaultTokenType(rail, p.Instrument.Custodian)),
+			Amount: chargedAmount, Currency: currency, PaidAt: now, Now: now, TokenType: normalize.OptionalString(payments.DefaultTokenType(rail, p.Instrument.Custodian)),
 			Settled: p.Amount,
 		}); err != nil {
 			return fmt.Errorf("record invoice payment: %w", err)

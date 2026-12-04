@@ -125,15 +125,17 @@ const CodeTrustTierPending ErrorCode = "trust_tier_pending"
 const (
 	// CodeUsageStreamNotFound: the stream id is a UUIDv7 older than the
 	// replay horizon and no usage stream of the merchant has it: it was
-	// forgotten, and its items cannot be settled again safely.
+	// forgotten, and its events cannot be stored again safely.
 	CodeUsageStreamNotFound ErrorCode = "usage_stream_not_found"
-	// CodeUsageOutOfOrder: a usage item skips a number its stream has not
-	// settled.
-	CodeUsageOutOfOrder ErrorCode = "usage_out_of_order"
-	// CodeUsageExpired: a usage item of a stream that had not settled for
-	// longer than the event store keeps raw usage: an earlier attempt of it
-	// may have been stored and dropped since, so it is refused, not billed.
+	// CodeUsageExpired: an event a gate's stream resends that it could first
+	// have sent longer ago than the event store keeps raw usage: an earlier
+	// copy may have been stored and dropped since, so it is refused, not
+	// billed.
 	CodeUsageExpired ErrorCode = "usage_expired"
+	// CodeUsageValueMissing: a usage event lacks the property a sum meter
+	// that counts it reads as its value (its value_property, by default
+	// value): it is refused, never counted as zero.
+	CodeUsageValueMissing ErrorCode = "usage_value_missing"
 )
 
 // CodePSPProbeLimited: the provider refused this login twice within the hour,
@@ -180,7 +182,6 @@ const (
 	CodePermissionRequired                   ErrorCode = "permission_required"
 	CodeMerchantUnresolved                   ErrorCode = "merchant_unresolved"
 	CodeCustomerIssuerMismatch               ErrorCode = "customer_issuer_mismatch"
-	CodeCustomerTenantMismatch               ErrorCode = "customer_tenant_mismatch"
 	CodeInvokerScopedPrincipal               ErrorCode = "invoker_scoped_principal"
 	CodeApplicationRequired                  ErrorCode = "application_required"
 	CodeStepUpRequired                       ErrorCode = "step_up_required"
@@ -375,7 +376,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePermissionRequired, 403, authz, "The credential lacks the permission the route requires."},
 	{CodeMerchantUnresolved, 403, authz, "The credential is bound to no merchant here."},
 	{CodeCustomerIssuerMismatch, 403, authz, "The customer belongs to another issuer's user with the same subject."},
-	{CodeCustomerTenantMismatch, 403, authz, "The signed-in account does not belong to this merchant's tenant."},
 	{CodeServiceCredentialCustomerScopeDenied, 403, authz, "The service credential may not act for this customer."},
 	{CodeInvokerScopedPrincipal, 403, authz, "An invoker-scoped credential spends a customer's balance but may not manage the account."},
 	{CodeApplicationRequired, 403, authz, "The route is your backend's: it takes an application's credential, never a person's."},
@@ -517,8 +517,8 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeAllowanceResetMismatch, 409, invalid, "Metered entitlements on one meter must share a reset: declare them alike, or on separate meters."},
 	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
 	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
-	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number its stream has not settled; send the items in order."},
-	{CodeUsageExpired, 422, invalid, "The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed."},
+	{CodeUsageExpired, 422, invalid, "The gate's stream could first have sent the event longer ago than the event store keeps raw usage; it is refused and not billed."},
+	{CodeUsageValueMissing, 422, invalid, "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 
 	// Incidents.

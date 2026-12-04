@@ -227,9 +227,13 @@ func (s *ProviderCancelScheduler) CancelNMIDelete(ctx context.Context, userID st
 	})
 }
 
-// releaseProviderStop clears the slot hold once the provider stop of the
+// ReleaseProviderStop clears the slot hold once the provider stop of the
 // intent's subscription is verified. It owns only the marker of that exact
 // provider target.
+func ReleaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingProviderIntent, railSubscriptionID string, now time.Time) error {
+	return releaseProviderStop(ctx, d, intent, railSubscriptionID, now)
+}
+
 func releaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingProviderIntent, railSubscriptionID string, now time.Time) error {
 	if intent.SubscriptionID == nil || intent.PspID == nil || railSubscriptionID == "" {
 		return nil
@@ -238,6 +242,11 @@ func releaseProviderStop(ctx context.Context, d *db.DB, intent gen.BillingProvid
 }
 
 // clearDeletionMarker clears a verified provider stop's marker.
+// ClearDeletionMarker clears a subscription's deletion_scheduled_at marker.
+func ClearDeletionMarker(ctx context.Context, q *gen.Queries, p gen.ClearSubscriptionDeletionMarkerParams) error {
+	return clearDeletionMarker(ctx, q, p)
+}
+
 func clearDeletionMarker(ctx context.Context, q *gen.Queries, p gen.ClearSubscriptionDeletionMarkerParams) error {
 	_, err := subscriptionlog.Write(ctx, q, p.MerchantID, []uuid.UUID{p.ID}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
 		return q.ClearSubscriptionDeletionMarker(ctx, p)
