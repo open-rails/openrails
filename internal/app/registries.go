@@ -43,6 +43,7 @@ func (r *Runtime) WireRails() {
 		}),
 		striperail.New(striperail.Deps{
 			MerchantsFn:     merchantsFn,
+			RailConfigsFn:   func() railresolve.Source { return r.RailConfigs },
 			StripeClientsFn: func() *stripeapi.Factory { return r.StripeClients },
 			DispatcherFn:    dispatcherFn,
 			Log:             r.Log,
@@ -65,7 +66,7 @@ func (r *Runtime) WireRails() {
 			Log:          r.Log,
 		}),
 		hscust.New(),
-		platformcust.New(),
+		platformcust.New(btcust.NewAccountUpdater),
 	)
 
 	if r.WebhookDispatcher != nil {

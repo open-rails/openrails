@@ -8,7 +8,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
+	"github.com/open-rails/openrails/internal/rails"
 )
 
 // A PSP's environment is its rail's own: nmi live | test | sandbox, stripe

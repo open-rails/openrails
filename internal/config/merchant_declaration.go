@@ -24,8 +24,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/configdocument"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
-	corerails "github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 )
 
@@ -109,7 +108,7 @@ func ValidatePSPKeys(psp string, p billing.PSPConfig) error {
 	for name, value := range p.Secrets {
 		value = strings.TrimSpace(value)
 		if key := strings.ToLower(strings.TrimSpace(name)); d.Rail == models.RailCCBill && value != "" && (key == "webhook_token" || key == "webhook_token_previous") {
-			if err := corerails.ValidateCCBillWebhookToken(value); err != nil {
+			if err := rails.ValidateCCBillWebhookToken(value); err != nil {
 				return fmt.Errorf("psps.%s.secrets.%s %w", psp, key, err)
 			}
 		}

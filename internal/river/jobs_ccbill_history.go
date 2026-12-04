@@ -2,7 +2,6 @@ package riverjobs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -11,11 +10,14 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
 
-// CCBillHistoryWorker reads the PSP's history a step at a time
-// (reconcile.CCBillHistoryStep), snoozing between a live account's requests.
+// CCBillHistoryWorker reads the PSP's history a step at a time through the
+// rail's HistoryProvider capability, snoozing between a live account's
+// requests.
 type CCBillHistoryWorker struct {
 	WorkerDefaults[reconcile.CCBillHistoryArgs]
 	DB    *db.DB
@@ -29,14 +31,25 @@ func (w *CCBillHistoryWorker) Work(ctx context.Context, job *river.Job[reconcile
 	mid, psp := job.Args.MerchantID, job.Args.PSPID
 	var wait time.Duration
 	err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(mid), "ccbill history", func(ctx context.Context) error {
-		dl, err := w.Pulls.CCBillDataLink(ctx, billing.MerchantID(mid), psp)
-		if errors.Is(err, reconcile.ErrCCBillUnarmed) {
+		armed, provider, arming := w.Pulls.ArmPSP(ctx, billing.MerchantID(mid), psp)
+		switch {
+		case arming == reconcile.PSPUnarmed:
+			return nil
+		case arming != reconcile.PSPArmed:
+			return fmt.Errorf("psp %s: %w", psp, reconcile.ErrPSPConfigUnavailable)
+		}
+		hp, ok := rails.As[reconcile.HistoryProvider](w.Pulls.Rails, models.Rail(provider))
+		if !ok {
 			return nil
 		}
-		if err != nil {
-			return err
-		}
-		wait, err = reconcile.CCBillHistoryStep(ctx, w.DB, mid, psp, dl, w.Clock.Now())
+		var err error
+		wait, err = hp.StepHistory(ctx, reconcile.HistoryStepRequest{
+			Armed:      armed,
+			DB:         w.DB,
+			MerchantID: mid,
+			PSPID:      psp,
+			Now:        w.Clock.Now(),
+		})
 		return err
 	})
 	if err != nil {

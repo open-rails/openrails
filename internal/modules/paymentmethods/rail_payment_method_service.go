@@ -28,17 +28,16 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/cardholdername"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
 type RailPaymentMethodService struct {
-	BasisTheoryTransport http.RoundTripper
-	CustodianTransports  custodians.Transports
-	MerchantSecrets      merchants.MerchantSecretReader
+	CustodianTransports custodians.Transports
+	MerchantSecrets     merchants.MerchantSecretReader
 	// NMIClients is the runtime's single PSP-scoped NMI factory.
 	NMIClients      *railresolve.NMIFactory
 	ProviderSecrets *merchants.Service
@@ -80,13 +79,7 @@ func (s *RailPaymentMethodService) CustodianTransport(kind string) http.RoundTri
 	if s == nil {
 		return nil
 	}
-	if t := s.CustodianTransports.TransportFor(kind); t != nil {
-		return t
-	}
-	if custodians.ProtocolOf(kind) == custodians.ProtocolBasisTheory {
-		return s.BasisTheoryTransport
-	}
-	return nil
+	return s.CustodianTransports.TransportFor(kind)
 }
 
 type CreatePaymentMethodRequest struct {

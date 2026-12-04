@@ -9,7 +9,7 @@ provider and what the provider's answer proves.
 
 ## Concepts
 
-- **Rail**: a gateway kind, `billing.Rail`; `rails.Descriptor` (`internal/modules/payments/rails/registry.go`) declares what each does.
+- **Rail**: a gateway kind, `billing.Rail`; `rails.Descriptor` (`internal/rails/descriptor.go`) declares what each does.
 - **PSP**: one merchant account on a rail, a `psps` row; its identity is `(rail, live, account_id)`.
 - **Operation** (intent): one `provider_intents` row: frozen terms, an idempotency key, a status and a lease.
 - **Unknown**: `unknown_needs_verify`, an operation that may have reached the provider; provider evidence settles it, with an attested or timed empty-order release for NMI checkout sales.
