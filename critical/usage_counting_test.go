@@ -25,7 +25,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/modules/usagestreams"
 	"github.com/open-rails/openrails/internal/retention"
 )
 
@@ -105,6 +107,42 @@ func statementsDiff(a, b map[string]int) []string {
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestUsageCounting(t *testing.T) {
+	t.Run("OR-J24-S126/syncs-of-a-new-customers-first-usage-do-not-wait-on-each-others-transactions", func(t *testing.T) {
+		w := newWorld(t)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
+		held, other := newStream(), newStream()
+		// One sync of the customer's first usage is held inside its
+		// transaction, once the store took its usage.
+		entered, release := make(chan struct{}), make(chan struct{})
+		var hold, released sync.Once
+		let := func() { released.Do(func() { close(release) }) }
+		t.Cleanup(let)
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.AfterStore && site.Kind == usagestreams.FailpointKind && site.Operation == held.UUID() {
+				hold.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+			return nil
+		}))
+		done := make(chan error, 1)
+		go func() {
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Usage: unitItems(customer, 1, 2)})
+			done <- err
+		}()
+		<-entered
+		// Another stream's sync of the same new customer opens nothing the
+		// held one is still opening: it settles at once.
+		started := time.Now()
+		settleUsage(t, w.alpha, other, unitItems(customer, 1, 1)...)
+		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's transaction")
+		let()
+		require.NoError(t, <-done)
+		require.Equal(t, billedUsage{Requests: 3, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
+	})
+
 	t.Run("OR-J24-S105/a-warm-syncs-statements-do-not-grow-with-its-items-or-customers-carry-none-of-its-usage-and-lock-no-customer", func(t *testing.T) {
 		counter := &statementCounter{}
 		w := newWorld(t, func(w *world) {

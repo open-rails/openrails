@@ -170,6 +170,25 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 			return nil, err
 		}
 	}
+	// A new customer's accounts open, and their postings queue, in a short
+	// transaction of their own: syncs that carry its first usage wait on
+	// each other only for that, never for each other's whole sync. Accounts
+	// the replica opened before write nothing here.
+	if accounts := s.Money.NewUsageAccounts(ctx, mid.UUID(), p.Usage, s.Now()); len(accounts) > 0 {
+		err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			if err := setLockTimeout(ctx, q, lockBudget); err != nil {
+				return err
+			}
+			return s.Money.WithDatabase(s.DB.NewWithPgxTx(tx)).OpenUsageAccounts(ctx, q, mid.UUID(), accounts)
+		})
+		if lockTimedOut(err) {
+			return nil, errLockBudget
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	var out *billing.SyncUsageResult
 	var run *syncRun
 	began := time.Now() //openrails:clock a sync's lock budget is elapsed real time, never the business clock

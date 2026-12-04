@@ -80,6 +80,8 @@ type MoneyService struct {
 	admission *admissionstate.Store
 	// checks runs usage syncs' balance checks on the replica (BalanceChecks).
 	checks *balanceChecks
+	// opened are the accounts this replica opened and queued for usage.
+	opened *openedAccounts
 }
 
 // SetCustodians wires the runtime custodian capability registry.
@@ -97,7 +99,7 @@ func (s *MoneyService) custodiansRegistry() *custodians.Registry {
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {
-	return &MoneyService{db: database, clock: timeutil.FirstClock(clocks...)}
+	return &MoneyService{db: database, clock: timeutil.FirstClock(clocks...), opened: &openedAccounts{seen: map[openedAccount]struct{}{}}}
 }
 
 // WithDatabase derives a transaction-scoped service without losing host configuration.
