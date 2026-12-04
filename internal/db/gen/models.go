@@ -834,7 +834,7 @@ type BillingPayment struct {
 	ReceivableChange *int64
 	// When receivable_change was written: at the payment's insert, its reversal's sync, or, for a won dispute whose reopened debt's collection was in flight, when that collection ended. A won dispute's effect on revenue and on what is owed is dated then, or at occurred_at when later.
 	ReceivableChangeAt *time.Time
-	// What a won dispute recovered of a reopened debt that no refund or write-down could take, because a cash payment of that debt was itself reversed: held for staff (a charge.unexpected incident), never revenue.
+	// What a won dispute recovered of a reopened debt that neither a write-down nor a refund could take, up to what a chargeback of a cash payment of that debt took back: held for staff (a charge.unexpected incident), never revenue.
 	RecoveryHeld *int64
 }
 
