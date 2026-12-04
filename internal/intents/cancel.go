@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/history"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -169,7 +170,7 @@ func Cancelable(in gen.BillingProviderIntent) bool {
 			return false
 		}
 	}
-	if in.IntentType == solanasubs.ChangeType {
+	if in.IntentType == TypeTierChange && in.Rail == string(models.RailSolana) {
 		// Its transaction is in the wallet from the moment it is stored.
 		_, expired := evidence[solanasubs.ChangeNeverLanded]
 		return expired

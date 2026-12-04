@@ -164,7 +164,7 @@ func (s *StripeRefundService) CreateRefund(ctx context.Context, params RefundPar
 // StripeRefundIdempotencyKey content-addresses one logical refund: the same
 // (charge, amount, reason) is one provider mutation, however many times it is
 // asked for. This is both the Stripe Idempotency-Key default and the intent
-// ledger idempotency_key for stripe_refund intents.
+// ledger idempotency_key for Stripe refund intents.
 func StripeRefundIdempotencyKey(chargeID string, amount int64, reason string) string {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {

@@ -26,12 +26,8 @@ var retainedChecks = map[string]func(gen.BillingProviderIntent) error{
 	solanasubs.PullType:                  pull.ValidateRetained,
 	subscriptions.TypeManualRebill:       intents.ValidateManualRebillTerminal,
 	intents.TypeNMIRecurringConfirmation: confirmation,
-	intents.TypeNMIPaymentMethodDelete:   removal,
-	intents.TypeHyperSwitchMethodDelete:  removal,
-	intents.TypePlatformMethodDelete:     removal,
-	intents.TypeNMIRefund:                refundTerms,
-	intents.TypeStripeRefund:             refundTerms,
-	intents.TypeCCBillRefund:             refundTerms,
+	intents.TypeMethodDelete:             removal,
+	intents.TypeRefund:                   refundTerms,
 }
 
 func removal(op gen.BillingProviderIntent) error {

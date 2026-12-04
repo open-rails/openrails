@@ -79,7 +79,7 @@ func heldStripeRefund(t *testing.T, s *sales, paid billing.PaymentID, key string
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	setWritePosture(t, s.a.world, "full", alpha)
-	return *refund, operationOf(t, s.a.world, intents.TypeStripeRefund, paid)
+	return *refund, operationOf(t, s.a.world, intents.TypeRefund, paid)
 }
 
 // stripeRefundPosts matches Stripe refund creates.
@@ -273,7 +273,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("A's refund never reached Stripe")
 	}
-	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+	id := operationOf(t, w, intents.TypeRefund, paid.ID)
 
 	lapseLease(t, w, id)
 	_, err := store.PrepareDispatch(ctx, id, w.clock.Now())
@@ -317,7 +317,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 	refund, err := s.a.alpha.Payments().Refund(t.Context(), "s20-202-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
-	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+	id := operationOf(t, w, intents.TypeRefund, paid.ID)
 
 	s.chargeback(t, paid.ID, "dp_s20_202")
 	read, err := s.a.alpha.Payments().Get(t.Context(), paid.ID)
@@ -465,7 +465,7 @@ func nmiScheduleWritersSerialize(t *testing.T) {
 	p.core.FailScheduleUpdates(1)
 	status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/change", a.aliceToken, map[string]any{"price_id": higher}, map[string]string{"Idempotency-Key": "c4-upgrade"})
 	require.Less(t, status, 300, string(raw))
-	upgrade := subscriptionOperation(t, a.world, "nmi_upgrade", sub.ID)
+	upgrade := subscriptionOperation(t, a.world, "tier_change", sub.ID)
 	waiting, err := runner.Store.Get(ctx, upgrade)
 	require.NoError(t, err)
 	require.Equal(t, intents.StatusFailedRetryable, waiting.Status, "the proration is paid; the schedule update waits")
@@ -514,7 +514,7 @@ func resumeWaitsOutDelete(t *testing.T) {
 	a.clock.Advance(24 * time.Hour)
 	status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
-	deletion := subscriptionOperation(t, a.world, intents.TypeNMIDeleteSubscription, sub.ID)
+	deletion := subscriptionOperation(t, a.world, intents.TypeProviderCancel, sub.ID)
 
 	held := p.core.Hold(func(r *http.Request) bool {
 		return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/subscriptions/")

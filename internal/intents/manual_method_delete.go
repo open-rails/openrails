@@ -33,7 +33,7 @@ func ManualPaymentMethodDelete(in gen.BillingProviderIntent) bool {
 // ManualPaymentMethodDeleteTypes are the request-only operation types: no
 // wake runs them.
 func ManualPaymentMethodDeleteTypes() []string {
-	return []string{TypeNMIPaymentMethodDelete, TypePlatformMethodDelete, TypeHyperSwitchMethodDelete}
+	return []string{TypeMethodDelete}
 }
 
 func manualMethodDeleteType(kind string) bool {
@@ -106,21 +106,14 @@ func (t *PaymentMethodDeleteThrough) executeManual(ctx context.Context, in gen.B
 }
 
 func deleteRecordMatches(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
-	if pm == nil {
+	if pm == nil || in.IntentType != TypeMethodDelete {
 		return false
 	}
-	switch in.IntentType {
-	case TypeNMIPaymentMethodDelete:
-		p, err := decodeNMIVaultDeletePayload(in)
-		return err == nil && p.PaymentMethodID == pm.ID && p.UserID == pm.CustomerID.String()
-	case TypePlatformMethodDelete:
-		p, err := DecodePlatformMethodDelete(in)
-		return err == nil && p.PaymentMethodID == pm.ID && p.CustomerID == pm.CustomerID
-	case TypeHyperSwitchMethodDelete:
-		p, err := DecodeHyperSwitchMethodDelete(in)
-		return err == nil && p.PaymentMethodID == pm.ID && p.CustomerID == pm.CustomerID
+	adapter, ok := methodDeleteCodec(in.Rail)
+	if !ok {
+		return false
 	}
-	return false
+	return adapter.MatchesCard(in, pm)
 }
 
 // existingDelete finds the card's removal by its key, so a person's retry

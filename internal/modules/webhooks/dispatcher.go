@@ -95,7 +95,7 @@ func (d *WebhookDispatcher) Process(ctx context.Context, event *WebhookMessage) 
 	if !ok {
 		return fmt.Errorf("unsupported webhook rail: %s", source)
 	}
-	return ingestor.Apply(ctx, rails.WebhookDispatchMessage{
+	return ingestor.Apply(ctx, d, rails.WebhookDispatchMessage{
 		Source:             event.Rail,
 		EventID:            event.EventID,
 		EventType:          event.EventType,

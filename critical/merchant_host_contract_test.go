@@ -728,7 +728,7 @@ products:
 		require.EqualValues(t, 1, inserted.RowsAffected())
 		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("provider_intents")+`
 			(merchant_id, id, rail, intent_type, payment_id, idempotency_key, status, next_attempt_at, origin, psp_id)
-			VALUES ($1, $2, 'stripe', 'stripe_refund', $3, 'late-checkout-purge-refund', 'pending', $4, 'system', $5)`,
+			VALUES ($1, $2, 'stripe', 'refund', $3, 'late-checkout-purge-refund', 'pending', $4, 'system', $5)`,
 			merchant, refund, payment, occurred.AddDate(1, 0, 0), psp.ID.UUID())
 		require.NoError(t, err)
 
@@ -820,7 +820,7 @@ products:
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
-		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		kept := keptCustomer(t, a, "purged-contact")
 		linked, unmatched, other := importedCopies(t, a.world, kept.UUID(), "purged-contact@directory.invalid")
 		rows := func(table string) int {

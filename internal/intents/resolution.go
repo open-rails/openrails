@@ -56,6 +56,16 @@ type UnsentResolver interface {
 	ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error)
 }
 
+// resolveSupport and unsentResolveSupport let a rail-agnostic handler declare
+// per-row resolution capability before the runner claims the operation.
+type resolveSupport interface {
+	SupportsResolve(gen.BillingProviderIntent) bool
+}
+
+type unsentResolveSupport interface {
+	SupportsUnsentResolve(gen.BillingProviderIntent) bool
+}
+
 func (r Resolution) normalized() (Resolution, error) {
 	r.Step = strings.TrimSpace(r.Step)
 	r.ProviderReference = strings.TrimSpace(r.ProviderReference)
@@ -136,6 +146,9 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 	if !ok {
 		return row, fmt.Errorf("%w: %s", ErrResolutionUnsupported, row.IntentType)
 	}
+	if support, ok := resolver.(resolveSupport); ok && !support.SupportsResolve(row) {
+		return row, fmt.Errorf("%w: %s", ErrResolutionUnsupported, row.IntentType)
+	}
 	now := r.now()
 	// Bound before the claim: a failure leaves nothing claimed.
 	if ctx, err = r.bindIntentAction(ctx, row); err != nil {
@@ -170,6 +183,9 @@ func (r *Runner) Resolve(ctx context.Context, id uuid.UUID, resolution Resolutio
 func (r *Runner) resolveUnsent(ctx context.Context, row gen.BillingProviderIntent, resolution Resolution) (gen.BillingProviderIntent, error) {
 	resolver, ok := r.Registry.Lookup(row.IntentType).(UnsentResolver)
 	if !ok {
+		return row, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, row.Status)
+	}
+	if support, ok := resolver.(unsentResolveSupport); ok && !support.SupportsUnsentResolve(row) {
 		return row, fmt.Errorf("%w (status=%s)", ErrResolutionNotUnknown, row.Status)
 	}
 	now := r.now()

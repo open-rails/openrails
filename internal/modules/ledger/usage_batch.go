@@ -114,16 +114,26 @@ func (s *Service) checkNow(ctx context.Context, args UsageBalancesArgs, job int6
 
 // ViewCapacities are many customers' capacities in one currency as views
 // start from: GetAdmissionCapacity's for each, read without its writes or
-// lock. A customer whose usage terms do not resolve is in failed alone.
+// lock, pending usage as the replica knows it (viewPending). A customer
+// whose usage terms do not resolve is in failed alone.
 func (s *Service) ViewCapacities(ctx context.Context, q *gen.Queries, customers []uuid.UUID, currency string) (out map[uuid.UUID]AdmissionCapacity, failed map[uuid.UUID]error, err error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	cur := normalizeCurrency(currency)
-	balances, err := s.capacities(ctx, q, mid.UUID(), customers, cur)
+	balances, queued, err := s.standings(ctx, q, mid.UUID(), customers, cur)
 	if err != nil {
 		return nil, nil, err
+	}
+	pending, err := s.viewPendingUsage(ctx, q, mid.UUID(), cur, queued)
+	if err != nil {
+		return nil, nil, err
+	}
+	for c, p := range pending {
+		capacity := balances[c]
+		capacity.Pending = p
+		balances[c] = capacity
 	}
 	out, failed = make(map[uuid.UUID]AdmissionCapacity, len(balances)), map[uuid.UUID]error{}
 	for c, capacity := range balances {

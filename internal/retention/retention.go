@@ -107,10 +107,8 @@ var AbandonedCollectionTypes = []string{"stripe_checkout", "solana_pay"}
 // (TestOutboxIntentTypesAreOneList); a handler runs each
 // (TestOutboxIntentTypesHaveHandlers in internal/app).
 var OutboxIntentTypes = []string{
-	"nmi_delete_subscription",
-	"stripe_cancel_subscription",
+	"provider_cancel",
 	"stripe_resume_subscription",
-	"ccbill_cancel_subscription",
 	"nmi_payment_source_update",
 	"nmi_schedule_pause",
 	"nmi_card_vault",

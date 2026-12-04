@@ -115,7 +115,7 @@ func TestResumedCollection(t *testing.T) {
 		require.Len(t, n.p.charges(), 3)
 		require.False(t, ended.EndedAt.Before(first.Add(48*time.Hour)), "the case's window ran from the first own attempt")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "the failed case stops NMI's schedule")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "the failed case stops NMI's schedule")
 	})
 
 	t.Run("OR-J16-S81/a-do-not-retry-answer-ends-a-resumed-case-at-once", func(t *testing.T) {
@@ -131,7 +131,7 @@ func TestResumedCollection(t *testing.T) {
 		ended := subscriptionState(t, n.a, n.sub.ID, "canceled")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, 1, n.intents(t, "manual_rebill", ""), "a stolen card is never tried again")
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""))
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""))
 	})
 
 	t.Run("OR-J16-S82/a-resumed-case-charges-only-the-current-period", func(t *testing.T) {
@@ -164,7 +164,7 @@ func TestResumedCollection(t *testing.T) {
 		require.Empty(t, n.p.charges(), "a charge so long after the last is never made")
 		require.Equal(t, billing.CancelTypeExpired, *ended.CancelType)
 		require.Equal(t, "unpaid_past_resume_cutoff", cancelReason(t, n.a.world, n.a.alpha.MerchantID().UUID(), n.sub.ID.UUID()))
-		require.Equal(t, 1, n.intents(t, "nmi_delete_subscription", ""), "NMI's schedule is stopped")
+		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "NMI's schedule is stopped")
 		require.False(t, entitled(t, n.a.alpha, n.sub.CustomerID, "nmi:member"))
 		n.p.money(t, 1, 1000)
 	})

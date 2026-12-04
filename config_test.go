@@ -46,6 +46,7 @@ func TestConfigValuesAreTheEngines(t *testing.T) {
 type stub struct {
 	billing.MerchantGroupReader
 	userinfo.Lookup
+	message.Contacts
 	notify.Publisher
 }
 
@@ -64,7 +65,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	merchant := billing.MerchantID(uuid.New())
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, MerchantGroups: stub{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
-		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
+		Email: emailCapture{}, Contacts: stub{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
 		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
 		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator-1"}},
 		CheckoutAssets:          fstest.MapFS{"index.html": {}},
@@ -78,7 +79,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	}
 	out := engineDeps(deps)
 	for _, field := range mirror.Zero(out, rootPkg+"/internal/engine", rootPkg+"/internal/app", configPkg) {
-		if field != "Deps.BootstrapOptions.Migrations" { // a test seam of the engine's own
+		if field != "Deps.BootstrapOptions.Migrations" && field != "Deps.BootstrapOptions.DeploymentNotifications.Digest" { // engine-internal / remote-endpoint-only fields
 			t.Errorf("engineDeps leaves %s zero", field)
 		}
 	}

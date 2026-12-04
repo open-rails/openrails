@@ -4,6 +4,8 @@ package critical_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/authkit/iam"
+	"github.com/open-rails/authkit/keys"
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/riverqueue/river/rivertype"
@@ -50,6 +55,9 @@ type signedEndpoint struct {
 	// poison answers 503 to every batch naming this recipient.
 	poison string
 	refuse bool
+	// refuseOrigin answers 400 invalid_request to every batch naming this
+	// notice.
+	refuseOrigin string
 	// deny answers every post with this status and error code.
 	deny     int
 	denyCode string
@@ -116,8 +124,9 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, err.Error(), http.StatusBadRequest)
 		return
 	}
-	failing := false
+	failing, refused := false, false
 	for _, m := range batch.Mutations {
+		refused = refused || e.refuseOrigin != "" && m.Origin.ID == e.refuseOrigin
 		e.tries[m.Origin.ID] = append(e.tries[m.Origin.ID], id)
 		if e.failing[m.Origin.ID] > 0 {
 			e.failing[m.Origin.ID]--
@@ -130,7 +139,7 @@ func (e *signedEndpoint) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		inboxError(rw, e.deny, e.denyCode)
 	case failing || e.down:
 		http.Error(rw, "unavailable", http.StatusServiceUnavailable)
-	case e.refuse:
+	case e.refuse || refused:
 		rw.Header().Set("Content-Type", "application/json")
 		rw.WriteHeader(http.StatusBadRequest)
 		_, _ = rw.Write([]byte(`{"error":{"code":"invalid_request","message":"no such user"}}`))
@@ -188,14 +197,83 @@ func (p *strayPublisher) Withdraw(_ context.Context, batch []notify.Withdrawal, 
 	return nil
 }
 
-// issuedCustomer is a customer of issuer with a contact on file.
+// issuedCustomer is a customer of issuer with the contact its import
+// declares, kept when its notices are sent direct.
 func issuedCustomer(t *testing.T, a *authorityWorld, name, issuer string) billing.CustomerID {
 	t.Helper()
-	id := keptCustomer(t, a, name)
-	_, err := a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" SET issuer = $3 WHERE merchant_id = $1 AND id = $2",
+	id := issuerCustomer(t, a, issuer)
+	declareContact(t, a.alpha, id, name, name+"@directory.invalid")
+	return id
+}
+
+// issuerCustomer is a new customer of issuer with no contact: its import
+// declares it, and its issuer is fixed before anything else is told of it.
+func issuerCustomer(t *testing.T, a *authorityWorld, issuer string) billing.CustomerID {
+	t.Helper()
+	return issuerCustomerOf(t, a, billing.CustomerID(uuid.New()), issuer)
+}
+
+// issuerCustomerOf is issuerCustomer for the subject id.
+func issuerCustomerOf(t *testing.T, a *authorityWorld, id billing.CustomerID, issuer string) billing.CustomerID {
+	t.Helper()
+	res, err := a.alpha.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(), Customers: []billing.DeclaredCustomer{{Customer: id}}})
+	require.NoError(t, err)
+	require.Empty(t, res.Reasons)
+	_, err = a.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{a.schema, "customers"}.Sanitize()+" SET issuer = $3 WHERE merchant_id = $1 AND id = $2",
 		a.alpha.MerchantID().UUID(), id.UUID(), issuer)
 	require.NoError(t, err)
 	return id
+}
+
+// pushedCustomer is alpha's customer of a new trusted issuer that the
+// issuer's application pushed, with email, into alpha's directory in the
+// host's AuthKit over SCIM (/directory/scim/v2), as a remote merchant
+// application does. OpenRails holds no contact for it.
+func pushedCustomer(t *testing.T, a *authorityWorld, email string) billing.CustomerID {
+	t.Helper()
+	ctx := t.Context()
+	issuer := "https://app-" + uuid.NewString() + ".example"
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := keys.SignerFromKey("pushing-app", "", private)
+	require.NoError(t, err)
+	jwk := keys.PublicJWK(signer.Public(), signer.KID(), signer.Algorithm())
+	app, err := a.auth.UpsertRemoteApplication(ctx, iam.SystemIdentity(), a.alphaGroup, iam.RemoteApplication{Issuer: issuer, Enabled: true,
+		Mode: iam.RemoteApplicationModeStatic, PublicKeys: []iam.RemoteApplicationKey{{KID: signer.KID(), JWK: &jwk}}})
+	require.NoError(t, err)
+	role, err := a.auth.CreateGroupRole(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewGroupRole{Name: "provisioner",
+		Permissions: []iam.Perm{a.merchant.Directory.Read, a.merchant.Directory.Manage}})
+	require.NoError(t, err)
+	key, err := a.auth.CreateAPIKey(ctx, iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "directory", Role: role.Name, ProvisionsFor: app.ID})
+	require.NoError(t, err)
+	directory := httptest.NewServer(a.auth.Handler())
+	t.Cleanup(directory.Close)
+	subject := uuid.New()
+	body, err := json.Marshal(map[string]any{"schemas": []string{hostSCIMUserSchema}, "externalId": subject.String(), "userName": "pushed-" + subject.String()[:8],
+		"emails": []any{map[string]any{"value": email, "primary": true}}, "active": true})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, directory.URL+hostDirectoryPath+"/Users", strings.NewReader(string(body)))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+key.Secret)
+	req.Header.Set("Content-Type", "application/scim+json")
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	raw, _ := io.ReadAll(res.Body)
+	require.NoError(t, res.Body.Close())
+	require.Equal(t, http.StatusCreated, res.StatusCode, string(raw))
+	return issuerCustomerOf(t, a, billing.CustomerID(subject), issuer)
+}
+
+// latestChanges is each notice's change with the highest sequence, as a
+// receiver applies them.
+func latestChanges(changes []endpointChange) map[string]endpointChange {
+	out := map[string]endpointChange{}
+	for _, c := range changes {
+		if last, ok := out[c.Origin.ID]; !ok || c.Sequence > last.Sequence {
+			out[c.Origin.ID] = c
+		}
+	}
+	return out
 }
 
 // changes are the kept mutations of the notice keyed id, in arrival order.
@@ -401,7 +479,7 @@ func TestNoticeDestinations(t *testing.T) {
 
 	t.Run("OR-J39-S74/an-erased-customer-is-told-nothing", func(t *testing.T) {
 		var endpoint *signedEndpoint
-		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo = nil })
+		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		erased, alice := keptCustomer(t, a, "erased-notices"), customerOf(a.alice)
 		paidExternally(t, a, erased, messageSale(t, a), "erased-notice")
 		paidExternally(t, a, alice, messageSale(t, a), "kept-notice")
@@ -413,7 +491,60 @@ func TestNoticeDestinations(t *testing.T) {
 		noticesDelivered(t, a.world)
 		require.Len(t, endpoint.to(alice.String()), 1, "another customer's receipt is told")
 		require.Equal(t, "openrails."+receiptEvent, endpoint.to(alice.String())[0].Kind)
-		require.Empty(t, endpoint.to(erased.String()), "an erased customer is told nothing")
+		require.NotEmpty(t, endpoint.to(erased.String()), "its erasure withdraws the receipt it was never shown")
+		for _, m := range endpoint.to(erased.String()) {
+			require.True(t, m.Withdrawn, "an erased customer is published nothing")
+		}
+	})
+
+	t.Run("OR-J39-S89/an-erasure-withdraws-at-its-endpoint-every-notice-the-customers-facts-made", func(t *testing.T) {
+		var endpoint *signedEndpoint
+		a, p, sub := purchasedMembershipWith(t, 7*24, notificationsEndpoint(t, &endpoint))
+		fleet := startFleet(t, a.world)
+		key := failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
+		other := keptCustomer(t, a, "kept-notices")
+		paidExternally(t, a, other, messageSale(t, a), "kept-notice")
+		noticesDelivered(t, a.world)
+		alice := a.alice.ID
+		shown := latestChanges(endpoint.to(alice))
+		require.Contains(t, shown, key)
+		require.False(t, shown[key].Withdrawn, "its payment notice is shown")
+		require.Greater(t, len(shown), 1, "with its purchase's notices")
+		require.Len(t, endpoint.to(other.String()), 1)
+
+		// Customer support erases the customer.
+		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customerOf(a.alice)))
+		noticesDelivered(t, a.world)
+		erasure := loggedFacts(t, a.world, erasedEvent)
+		require.Len(t, erasure, 1)
+		after := latestChanges(endpoint.to(alice))
+		for id := range shown {
+			require.True(t, after[id].Withdrawn, "notice %s is withdrawn", id)
+			require.Equal(t, erasure[0].Sequence, after[id].Sequence, "by the erasure, past every change of it")
+		}
+		for _, m := range endpoint.to(alice) {
+			require.True(t, m.Withdrawn || m.Sequence < erasure[0].Sequence, "nothing is published past the erasure")
+		}
+		require.Len(t, endpoint.to(other.String()), 1, "another customer's notices stay")
+	})
+
+	t.Run("OR-J39-S90/an-erasure-leaves-the-hosts-inbox-nothing-of-the-customers-notices", func(t *testing.T) {
+		var inbox *notifypg.Store
+		a, p, sub := purchasedMembershipWith(t, 7*24, accountInbox(t, &inbox))
+		fleet := startFleet(t, a.world)
+		failedRenewal(t, a, p, sub, func() { runRegistered(t, fleet, "openrails.billing_pass", 2) })
+		noticesDelivered(t, a.world)
+		require.NotEmpty(t, accountNotices(t, inbox, a.alice.ID), "its payment notice is shown")
+		require.NotEmpty(t, oneTimeNotices(t, inbox, a.alice.ID), "and its purchase's")
+
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), customerOf(a.alice)), "the host's own erasure, in process")
+		noticesDelivered(t, a.world)
+		require.Empty(t, accountNotices(t, inbox, a.alice.ID))
+		require.Empty(t, oneTimeNotices(t, inbox, a.alice.ID))
+		var content int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema + "_inbox", "notifications"}.Sanitize()+
+			" WHERE recipient = $1::uuid AND (NOT withdrawn OR kind <> '' OR data <> '{}'::jsonb)", a.alice.ID).Scan(&content))
+		require.Zero(t, content, "the inbox keeps of them only each notice's withdrawal fence")
 	})
 
 	t.Run("OR-J39-S75/a-notice-its-endpoint-refuses-raises-an-incident-and-is-not-tried-again", func(t *testing.T) {
@@ -439,7 +570,7 @@ func TestNoticeDestinations(t *testing.T) {
 		stray := &strayPublisher{}
 		var atOne, atTwo *signedEndpoint
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.deps.Email = mail
 			atOne, atTwo = issuerEndpoint(t, w, one), issuerEndpoint(t, w, two)
 			// The first host's own channel takes its users and the first
@@ -665,8 +796,8 @@ func TestNoticeDestinations(t *testing.T) {
 		directory := &switchedDirectory{}
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 			w.deps.Email = mail
 		})
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "directory-outage")
@@ -738,8 +869,8 @@ func TestNoticeDestinations(t *testing.T) {
 		directory := &switchedDirectory{}
 		var endpoint *signedEndpoint
 		a, _ := newPaymentWorld(t, notificationsEndpoint(t, &endpoint), func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 		})
 		alice := customerOf(a.alice)
 		paidExternally(t, a, alice, messageSale(t, a), "no-contact")
@@ -792,8 +923,8 @@ func TestNoticeDestinations(t *testing.T) {
 		directory := &switchedDirectory{}
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
-			directory.Lookup = w.deps.UserInfo
-			w.deps.UserInfo = directory
+			directory.Lookup, directory.Contacts = w.deps.UserInfo, w.deps.Contacts
+			w.deps.UserInfo, w.deps.Contacts = directory, directory
 			w.deps.Email = mail
 		})
 		paidExternally(t, a, customerOf(a.alice), messageSale(t, a), "held-a-day")
@@ -818,6 +949,35 @@ func TestNoticeDestinations(t *testing.T) {
 			return len(incidentsOf(t, a.alpha, incidents.NoticesEndpoint, "", billing.IncidentResolved)) == 1
 		},
 			20*time.Second, 20*time.Millisecond, "its item clears, and the incident with it")
+	})
+
+	t.Run("OR-J39-S88/the-built-in-notifier-reaches-a-customer-through-the-hosts-lookup-by-its-issuer", func(t *testing.T) {
+		mail := &alertMailbox{}
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.Email = mail })
+		// The merchant's application pushed its customer into the host's
+		// AuthKit; Alice is the host's own. Neither is copied into OpenRails.
+		pushed, alice := pushedCustomer(t, a, "pushed-dana@app.invalid"), customerOf(a.alice)
+		lines := messageSale(t, a)
+		paidExternally(t, a, pushed, lines, "pushed-receipt")
+		paidExternally(t, a, alice, lines, "native-receipt")
+		startFleet(t, a.world)
+		messageJobsSettled(t, a.world, 2)
+		require.Len(t, mail.to("pushed-dana@app.invalid"), 1, "the pushed customer is emailed where its application said, read by its issuer")
+		require.Len(t, mail.to(a.alice.Email), 1, "the host's own customer at its verified address")
+		require.Len(t, mail.all(), 2)
+		require.Empty(t, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()), "nothing is copied")
+	})
+
+	t.Run("OR-J39-S89/new-refuses-a-host-that-emails-with-a-directory-but-passes-no-contacts", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		deps := a.deps
+		deps.Email, deps.Contacts = &alertMailbox{}, nil
+		e, err := openrails.New(t.Context(), a.cfg, deps)
+		if e != nil {
+			require.NoError(t, e.Close(context.Background()))
+		}
+		require.ErrorIs(t, err, openrails.ErrContactsRequired, "its customers would be emailed from the kept copy alone")
+		require.Contains(t, err.Error(), "Deps.Contacts")
 	})
 
 	t.Run("OR-J39-S87/replicas-on-two-configurations-keep-one-circuit-and-its-age", func(t *testing.T) {

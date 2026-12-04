@@ -31,7 +31,7 @@
 // read-only observe of the object. Subscriptions Stripe bills keep their
 // status mirrored; a held one ends only on canceled, expired or
 // 404 resource_missing. A revoking dispute or refund queues a
-// stripe_cancel_subscription intent. A card reissued under another brand
+// Stripe provider_cancel intent. A card reissued under another brand
 // needs re-consent (requires_reconsent; off-session charges fail with
 // stored_credential_required).
 //

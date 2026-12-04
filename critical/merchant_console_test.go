@@ -31,6 +31,7 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -50,7 +51,15 @@ type consoleAction func(ctx context.Context) (any, error)
 // switchedDirectory is the host's directory, which a test can take down.
 type switchedDirectory struct {
 	userinfo.Lookup
-	down atomic.Bool
+	Contacts message.Contacts
+	down     atomic.Bool
+}
+
+func (d *switchedDirectory) Recipients(ctx context.Context, scope message.Scope, ids []string) (map[string]message.Recipient, error) {
+	if d.down.Load() {
+		return nil, errors.New("directory unavailable")
+	}
+	return d.Contacts.Recipients(ctx, scope, ids)
 }
 
 func (d *switchedDirectory) Get(ctx context.Context, ids []string) (map[string]userinfo.User, error) {
@@ -786,7 +795,7 @@ limits:
 		// An erasure budget of one an hour: the second erasure waits under the
 		// merchant's erasure hold.
 		a := newAuthorityWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.limits = func(l *destructive.Limits) { l.ErasurePerHour = 1 }
 		})
 		quietFleet(t, a.world)

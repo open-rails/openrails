@@ -11,6 +11,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/erasure"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/intents"
@@ -222,6 +223,12 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.SettingsFollowWorker{DB: r.DB, Ledger: r.LedgerService, Clock: clock, Reload: r.reloadMerchantConfig}); err != nil {
 		return fmt.Errorf("add settings follow worker: %w", err)
 	}
+	// A merchant's notifications change, its kept contacts forgotten an hour
+	// later as the configuration then served says; the change's history entry
+	// queued it.
+	if err := addWorker(workers, &riverjobs.ContactsForgetWorker{DB: r.DB, Destinations: r.NoticeChannels, Reload: r.reloadMerchantConfig}); err != nil {
+		return fmt.Errorf("add contacts forget worker: %w", err)
+	}
 	// Customer notices: each fact's job, queued with it, told through the
 	// merchant's destination.
 	if err := addWorker(workers, &riverjobs.CustomerNoticeWorker{Messages: r.Messages, Log: r.Log}); err != nil {
@@ -231,7 +238,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.EventNoticeWorker{DB: r.DB, Client: eventnotice.NewClient()}); err != nil {
 		return fmt.Errorf("add event notice worker: %w", err)
 	}
-	if err := addWorker(workers, &riverjobs.ContactErasureWorker{DB: r.DB, Admissions: r.DestructiveAdmissions}); err != nil {
+	if err := addWorker(workers, &riverjobs.ContactErasureWorker{Eraser: erasure.Eraser{DB: r.DB, Admissions: r.DestructiveAdmissions, Recipients: r.Recipients, Clock: r.Clock}}); err != nil {
 		return fmt.Errorf("add contact erasure worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.PriceMigrationNoticesWorker{Migrations: r.PriceMigrationService}); err != nil {
@@ -331,22 +338,29 @@ func (w jobLogged[T]) Work(ctx context.Context, job *river.Job[T]) error {
 func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	// Every provider intent arms per merchant at drain time: NMI through
 	// CollectionResolver, CCBill and Stripe through RailConfigs.
-	ccbillCancel := intents.NewCCBillCancelHandler(r.DB, r.RailConfigs, clock) // an unarmed rail parks
-	ccbillCancel.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
-	ccbillRefund := intents.NewCCBillRefundHandler(r.DB, r.RailConfigs, clock)
-	ccbillRefund.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
+	cancels := intents.NewProviderCancelHandler(
+		intents.NewNMICancelAdapter(r.DB, r.CollectionResolver, clock),
+		intents.NewStripeCancelAdapter(r.DB, r.RailConfigs, r.StripeClients, clock),
+		intents.NewCCBillCancelAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL), // an unarmed rail parks
+	)
+	refunds := intents.NewRefundHandler(r.DB, clock,
+		intents.NewNMIRefundAdapter(r.DB, r.CollectionResolver, clock),
+		intents.NewStripeRefundAdapter(r.DB, r.RailConfigs, clock, r.StripeClients),
+		intents.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
+	)
+	tierChanges := intents.NewTierChangeHandler(
+		payment.NewNMITierChangeAdapter(r.PurchaseService),
+		payment.NewStripeTierChangeAdapter(r.PurchaseService),
+		r.SolanaPlanChanges(clock),
+	)
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
 		intents.NewNMIRecurringConfirmationHandler(r.DB, r.CollectionResolver, clock),
-		intents.NewNMIDeleteHandler(r.DB, r.CollectionResolver, clock),
+		cancels,
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
 		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
-		ccbillCancel,
-		ccbillRefund,
-		intents.NewNMIRefundHandler(r.DB, r.CollectionResolver, clock),
-		intents.NewStripeRefundHandler(r.DB, r.RailConfigs, clock, r.StripeClients),
-		intents.NewStripeCancelHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
+		refunds,
 		intents.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
 		intents.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
 		rebill,
@@ -359,17 +373,14 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// operation of an unregistered kind would never run.
 		payment.NewNMISaleIntentHandler(r.Log, r.PurchaseService.NMISaleService),
 		payment.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.CollectionResolver),
-		payment.NewNMIUpgradeIntentHandler(r.PurchaseService),
-		payment.NewStripeTierChangeIntentHandler(r.PurchaseService),
+		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules.
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
 		// Durable user-initiated vault writes; a handler with no rail client
 		// parks rather than fails.
-		intents.NewNMIPaymentMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
+		intents.NewMethodDeleteHandler(r.DB, r.Config, r.RailPaymentMethodService, clock),
 		// A declined card's vault, removed on the breaker's cleanup allowance.
 		intents.NewNMIVaultDiscardHandler(r.CollectionResolver),
-		intents.NewHyperSwitchMethodDeleteHandler(r.DB, r.Config, clock),
-		intents.NewPlatformMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		intents.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
 	)
 	// An account-updater request is billed and may mint a vault token.
@@ -388,8 +399,6 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		solanaPull.Chain = r.SolanaRPCResolver.ChainReader()
 	}
 	registry.Register(pull.NewHandler(solanaPull))
-	// A Solana plan change is found on chain by the reference it was prepared with.
-	registry.Register(r.SolanaPlanChanges(clock))
 	return registry
 }
 

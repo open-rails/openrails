@@ -135,6 +135,7 @@ pkg openrails, type Deps struct, BasisTheoryTransport http.RoundTripper
 pkg openrails, type Deps struct, CheckoutAssets fs.FS
 pkg openrails, type Deps struct, ClickHouse driver.Conn
 pkg openrails, type Deps struct, Clock clockwork.Clock
+pkg openrails, type Deps struct, Contacts message.Contacts
 pkg openrails, type Deps struct, DeploymentNotifications *DeploymentNotifications
 pkg openrails, type Deps struct, Email message.Sender
 pkg openrails, type Deps struct, FXTransport http.RoundTripper
@@ -241,6 +242,7 @@ pkg openrails, type UsageOutbox interface
 pkg openrails, type UsageOutbox interface, Ack(context.Context, []billing.UsageItemRef) error
 pkg openrails, type UsageOutbox interface, Pending(context.Context) ([]billing.OutboxItem, error)
 pkg openrails, type UsageOutbox interface, Put(context.Context, []billing.OutboxItem) error
+pkg openrails, var ErrContactsRequired error
 pkg openrails, var ErrUnavailable error
 pkg openrails/adapters/authkit, func BindMerchant(context.Context, *pgxpool.Pool, billing.DatabaseConfig, *authkit.Client, billing.MerchantBinding) error
 pkg openrails/adapters/authkit, func MerchantGroups(*authkit.Client) billing.MerchantGroupReader
@@ -654,6 +656,7 @@ pkg openrails/billing, const HostEventBalanceDepleted HostEventType = "balance.d
 pkg openrails/billing, const HostEventBalanceLow HostEventType = "balance.low"
 pkg openrails/billing, const HostEventCheckoutSessionCompleted HostEventType = "checkout.session.completed"
 pkg openrails/billing, const HostEventCheckoutSessionExpired HostEventType = "checkout.session.expired"
+pkg openrails/billing, const HostEventCustomerErased HostEventType = "customer.erased"
 pkg openrails/billing, const HostEventDelinquencyCleared HostEventType = "delinquency.cleared"
 pkg openrails/billing, const HostEventDelinquencyEntered HostEventType = "delinquency.entered"
 pkg openrails/billing, const HostEventDelinquencyGrace HostEventType = "delinquency.grace"
@@ -1812,6 +1815,9 @@ pkg openrails/billing, type CustomerEntitlement struct
 pkg openrails/billing, type CustomerEntitlement struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CustomerEntitlement struct, Entitlement string `json:"entitlement"`
 pkg openrails/billing, type CustomerEntitlement struct, Quantity *int `json:"quantity"`
+pkg openrails/billing, type CustomerErasedHostEvent struct
+pkg openrails/billing, type CustomerErasedHostEvent struct, AccountIssuer string `json:"account_issuer"`
+pkg openrails/billing, type CustomerErasedHostEvent struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type CustomerID [16]byte
 pkg openrails/billing, type CustomerLimit struct
 pkg openrails/billing, type CustomerLimit struct, Capacity int64 `json:"capacity,string"`
@@ -2248,6 +2254,7 @@ pkg openrails/billing, type HeldEntitlements struct, Keys []string `json:"keys"`
 pkg openrails/billing, type HeldEntitlements struct, Truncated bool `json:"truncated"`
 pkg openrails/billing, type HostEvent struct
 pkg openrails/billing, type HostEvent struct, Balance *BalanceHostEvent `json:"balance"`
+pkg openrails/billing, type HostEvent struct, CustomerErased *CustomerErasedHostEvent `json:"customer_erased"`
 pkg openrails/billing, type HostEvent struct, Delinquency *DelinquencyHostEvent `json:"delinquency"`
 pkg openrails/billing, type HostEvent struct, ID HostEventID `json:"id"`
 pkg openrails/billing, type HostEvent struct, Incident *IncidentHostEvent `json:"incident"`
@@ -4501,6 +4508,7 @@ pkg openrails/openrailstest, func CheckAuth(testing.TB, openrails.Routes, authte
 pkg openrails/openrailstest, method (*UserInfo) Delete(string)
 pkg openrails/openrailstest, method (*UserInfo) Get(context.Context, []string) (map[string]userinfo.User, error)
 pkg openrails/openrailstest, method (*UserInfo) Put(userinfo.User)
+pkg openrails/openrailstest, method (*UserInfo) Recipients(context.Context, message.Scope, []string) (map[string]message.Recipient, error)
 pkg openrails/openrailstest, method (*UserInfo) Search(context.Context, string, int) ([]userinfo.User, error)
 pkg openrails/openrailstest, type UserInfo struct
 pkg openrails/openrailstest/nmimock, const InsufficientFunds untyped string = "202"

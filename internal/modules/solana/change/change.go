@@ -1,8 +1,8 @@
 // Package change records Solana plan changes from the chain. Preparing one
-// stores its agreement as a solana_tier_change operation before the wallet is
-// handed the transaction; the operation then reads the chain for a transaction
-// naming its reference, qualifies it against that agreement and settles the
-// change. The wallet's confirm only makes it look sooner.
+// stores its agreement as a tier_change (rail = "solana") operation before the
+// wallet is handed the transaction; the operation then reads the chain for a
+// transaction naming its reference, qualifies it against that agreement and
+// settles the change. The wallet's confirm only makes it look sooner.
 package change
 
 import (
@@ -47,8 +47,9 @@ type Chain interface {
 	ReferenceHistory(ctx context.Context, reference string, terminal solanaint.ChainTerminal) ([]solanaint.SignatureInfo, bool, error)
 }
 
-// Handler is the solana_tier_change operation and the surface the change
-// route records and hints through. A nil Chain or Lifecycle parks every look.
+// Handler is the Solana adapter for the tier_change operation and the surface
+// the change route records and hints through. A nil Chain or Lifecycle parks
+// every look.
 type Handler struct {
 	DB        *db.DB
 	Clock     clockwork.Clock
@@ -59,9 +60,13 @@ type Handler struct {
 	Log       *slog.Logger
 }
 
+var _ intents.TierChangeAdapter = (*Handler)(nil)
+
 func (h *Handler) now() time.Time { return timeutil.FirstClock(h.Clock).Now() }
 
-func (h *Handler) Type() string { return solanasubs.ChangeType }
+func (*Handler) Rail() string                 { return string(models.RailSolana) }
+func (*Handler) CommitsTerminalOutcome() bool { return false }
+func (*Handler) PrunePolicy() (bool, bool)    { return false, false }
 
 // A plan change sends nothing: a read that failed is simply made again.
 func (h *Handler) Backoff(attempts int32) time.Duration {

@@ -155,6 +155,54 @@ type Customer struct {
 	// Balances are the customer's stored allowance balances by meter, when
 	// already read.
 	Balances map[string]Stored
+	// Subscriptions are the customer's live subscriptions that grant a
+	// limit, when already read (LoadSubscriptions).
+	Subscriptions []Subscription
+}
+
+// Subscription is a live subscription that grants limits: what its product
+// grants and the instant its subscription-anchored windows tile from.
+type Subscription struct {
+	Entitlements []string
+	AnchorAt     time.Time
+}
+
+// LoadSubscriptions reads, in one statement, the customers' live
+// subscriptions to products granting any of keys, each customer listed.
+func LoadSubscriptions(ctx context.Context, q *gen.Queries, merchant uuid.UUID, customers []uuid.UUID, keys []string) (map[uuid.UUID][]Subscription, error) {
+	out := make(map[uuid.UUID][]Subscription, len(customers))
+	for _, c := range customers {
+		out[c] = []Subscription{}
+	}
+	if len(customers) == 0 || len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListLimitSubscriptionAnchors(ctx, gen.ListLimitSubscriptionAnchorsParams{MerchantID: merchant, CustomerIds: customers, LimitKeys: keys})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.CustomerID] = append(out[r.CustomerID], Subscription{Entitlements: r.Entitlements, AnchorAt: r.AnchorAt.UTC()})
+	}
+	return out, nil
+}
+
+// SubscriptionAnchored are the keys LoadSubscriptions reads for defs: every
+// limit of a group whose windows tile from a subscription.
+func SubscriptionAnchored(defs []Definition) []string {
+	anchored := map[group]bool{}
+	for _, d := range defs {
+		if d.Reset.Kind == catalog.ResetFixed && d.Reset.Anchor == catalog.AnchorSubscription {
+			anchored[groupOf(d)] = true
+		}
+	}
+	var keys []string
+	for _, d := range defs {
+		if anchored[groupOf(d)] {
+			keys = append(keys, d.Key)
+		}
+	}
+	return keys
 }
 
 // group is where a limit's line is chosen: the allowances on one meter, the
@@ -506,6 +554,15 @@ func (c Customer) anchors(ctx context.Context, def Definition, defs []Definition
 		if d.Key != def.Key && groupOf(d) == groupOf(def) {
 			keys = append(keys, d.Key)
 		}
+	}
+	if c.Subscriptions != nil {
+		for _, s := range c.Subscriptions {
+			if slices.ContainsFunc(s.Entitlements, func(e string) bool { return slices.Contains(keys, e) }) &&
+				(out.Subscription == nil || s.AnchorAt.Before(*out.Subscription)) {
+				out.Subscription = ptr(s.AnchorAt)
+			}
+		}
+		return out, nil
 	}
 	started, err := c.Q.GetLimitSubscriptionAnchor(ctx, gen.GetLimitSubscriptionAnchorParams{LimitKeys: keys, MerchantID: c.MerchantID, CustomerID: c.CustomerID})
 	switch {

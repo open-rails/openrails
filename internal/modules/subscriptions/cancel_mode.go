@@ -50,7 +50,7 @@ func NMIDeferredDeleteAt(sub *models.Subscription, now time.Time) (time.Time, bo
 
 // SystemDeleteCoolingOff is how long an automated (system-origin) terminal
 // cancellation waits before its irreversible rail-side delete is due, so a
-// cancel our own malfunction produced can be caught. NMIDeleteHandler
+// cancel our own malfunction produced can be caught. NMICancelAdapter
 // re-reads the row at execution and supersedes the delete unless it is still
 // canceled-awaiting-delete, so a late renewal, a converge resurrection or an
 // operator undo inside the window leaves the rail schedule intact.

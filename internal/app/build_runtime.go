@@ -422,7 +422,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	}
 
 	// Wire the deferred NMI delete schedulers. Scheduling enqueues a durable
-	// nmi_delete_subscription intent and its River job in one transaction; the
+	// provider_cancel (rail = nmi) intent and its River job in one transaction; the
 	// job runs it. Two instances of the one mechanism, differing only in
 	// origin:
 	//   - user-origin for user-asked cancellations (CustomerSubscriptionService):
@@ -489,7 +489,8 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
 	runtime.Invoices.Swaps = runtime.PaymentSourceUpdateIntents
 	runtime.Contacts = directory
-	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Contacts: directory,
+	runtime.Recipients = identity.Notifier{Host: opts.Contacts, Kept: kept}
+	runtime.Messages = &messages.Service{DB: database, Email: sender, Destinations: noticeChannels, Recipients: runtime.Recipients,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
 
 	// Every instance paces each NMI account on one schedule, in Redis.

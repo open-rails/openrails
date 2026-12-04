@@ -253,7 +253,7 @@ func TestCustomerProofResolution(t *testing.T) {
 	t.Run("OR-J01-S15/expiry-revocation-and-storage-failure-refuse-retained-customer-proof", func(t *testing.T) {
 		// Billing can operate without contact enrichment. Cutting the real
 		// credential store must not also cut this independent billing read.
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 		_, err := a.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{})
 		require.NoError(t, err)

@@ -335,7 +335,7 @@ func (r *run) end(ctx context.Context, d *db.DB, sub *models.Subscription, e sub
 			continue
 		}
 		stop := r.item(billing.ForecastProviderWrite, intentType, "terminal lifecycle outcome; the provider schedule must stop billing", due, &preview.After)
-		stop.Blockers = r.systemWriteBlockers(ctx, intentType)
+		stop.Blockers = r.systemWriteBlockers(ctx, intentType, string(preview.After.Rail))
 		r.items = append(r.items, stop)
 	}
 	return r.messages(ctx, &preview.After, preview.Notices, blockers)
@@ -581,9 +581,9 @@ func (r *run) passBlockers(category billing.ForecastCategory) []billing.PendingA
 }
 
 // systemWriteBlockers are the controls that hold a system operation of
-// intentType now.
-func (r *run) systemWriteBlockers(ctx context.Context, intentType string) []billing.PendingActionBlocker {
-	return Blockers(ctx, gen.BillingProviderIntent{IntentType: intentType, Origin: string(intents.OriginSystem)}, r.current)
+// intentType on rail now.
+func (r *run) systemWriteBlockers(ctx context.Context, intentType, rail string) []billing.PendingActionBlocker {
+	return Blockers(ctx, gen.BillingProviderIntent{IntentType: intentType, Rail: rail, Origin: string(intents.OriginSystem)}, r.current)
 }
 
 // usageBlockers: the usage pass queues no collection below full writes, nor

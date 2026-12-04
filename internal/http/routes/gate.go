@@ -534,7 +534,7 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 			case err != nil:
 				refuse(r, route, a, stepCan, err)
 			default:
-				e.recordContact(r.Request.Context(), target.MerchantID, id, c)
+				e.recordContact(r.Request.Context(), target.MerchantID, id, who.issuer, c)
 				bindCustomer(r, c, id, target)
 				next(r)
 			}
@@ -543,13 +543,22 @@ func (e *Env) customerCheck(route Route, a billingauth.Authenticator) router.Mid
 }
 
 // recordContact keeps what the admitted customer's credential claims as its
-// contact when OpenRails keeps the merchant's directory (identity.Kept). Behind
-// a live directory (identity.Layered) the copy holds only what the merchant
-// declared: a claim there could name an account to a merchant it never signed
-// in at. A failure never refuses the request.
-func (e *Env) recordContact(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, c billingauth.Identity) {
+// contact when OpenRails keeps the merchant's directory (identity.Kept) and
+// its built-in notifier tells the customer. Behind a live directory
+// (identity.Layered) the copy holds only what the merchant declared: a claim
+// there could name an account to a merchant it never signed in at. A
+// customer whose notices a publishing destination takes is reached there,
+// so nothing is kept. A failure never refuses the request.
+func (e *Env) recordContact(ctx context.Context, mid billing.MerchantID, id billing.CustomerID, issuer string, c billingauth.Identity) {
 	kept, ok := e.Runtime.Contacts.(identity.Kept)
 	if !ok {
+		return
+	}
+	publishes, err := e.Runtime.NoticeChannels.Publishes(ctx, mid, issuer)
+	if err != nil || publishes {
+		if err != nil && e.Log != nil {
+			e.Log.WarnContext(ctx, "routes: reading the customer's notice destination failed; its contact claims are not kept", logx.Err(err))
+		}
 		return
 	}
 	// The contract carries no name, phone_number or updated_at: the claims

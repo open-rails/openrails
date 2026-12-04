@@ -60,7 +60,7 @@ func (s *Service) BalanceChecks() func(context.Context) {
 				case <-time.After(wait):
 				}
 			}
-			last = time.Now() //openrails:clock paces replica background balance checks in wall time
+			last = time.Now() //openrails:clock pacing the balance-check loop is elapsed physical time
 			for merchantID, p := range c.take() {
 				s.checkHanded(ctx, merchantID, p)
 			}

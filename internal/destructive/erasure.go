@@ -79,7 +79,7 @@ func (a *Admissions) AdmitErasure(ctx context.Context, c Command) (Action, error
 			return err
 		}
 		now := a.clock.Now()
-		row, err := q.CreateDestructiveAction(ctx, gen.CreateDestructiveActionParams{MerchantID: c.MerchantID, ID: id, Kind: string(c.Kind), Target: c.Target, ActionKey: c.Key, RequestDigest: c.Digest, Origin: c.originName(), ActorIssuer: c.Actor.Issuer, ActorID: c.Actor.ID, ActorKey: c.Actor.key(), Credential: optional(c.Actor.Credential), Units: c.Units, AdmittedAt: now})
+		row, err := q.CreateDestructiveAction(ctx, gen.CreateDestructiveActionParams{MerchantID: c.MerchantID, ID: id, Kind: string(c.Kind), Target: c.Target, ActionKey: c.Key, RequestDigest: c.Digest, Origin: c.originName(), ActorIssuer: c.Actor.Issuer, ActorID: c.Actor.ID, ActorKey: c.Actor.key(), Credential: optional(c.Actor.Credential), Units: c.Units, AdmittedAt: now, ImportRecordIds: nonEmpty(c.ImportRecords)})
 		if err != nil {
 			return err
 		}
@@ -269,4 +269,12 @@ func QueueDrain(ctx context.Context, d *db.DB, tx pgx.Tx, mid uuid.UUID) error {
 		}
 	}
 	return fmt.Errorf("queue the erasure drain: %d drains of merchant %s are running: %w", maxFollows, mid, ErrDrainsBusy)
+}
+
+// nonEmpty is ids, nil when there are none: an action holds no empty list.
+func nonEmpty(ids []uuid.UUID) []uuid.UUID {
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
 }

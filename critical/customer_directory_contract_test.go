@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -16,8 +17,12 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/helpers/message"
+	"github.com/open-rails/helpers/notify/webhook"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
 )
 
@@ -175,7 +180,7 @@ func TestCustomerDirectory(t *testing.T) {
 		}
 	})
 	t.Run("OR-J07-S11/a-kept-search-lists-the-exact-match-first-then-the-newest", func(t *testing.T) {
-		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		named := map[billing.CustomerID]string{}
 		for _, name := range []string{"joanne", "ann", "annabel", "hannah"} {
 			named[keptCustomer(t, a, name)] = name
@@ -193,7 +198,7 @@ func TestCustomerDirectory(t *testing.T) {
 	t.Run("OR-J07-S12/a-customer-tokens-verified-email-is-its-kept-contact-and-its-receipts-address", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.deps.Email = mail
 		})
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -255,7 +260,7 @@ func TestCustomerDirectory(t *testing.T) {
 	t.Run("OR-J07-S13/token-claims-never-undo-an-imports-report-or-an-erasure", func(t *testing.T) {
 		mail := &alertMailbox{}
 		a, _ := newPaymentWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
 			w.deps.Email = mail
 		})
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -544,10 +549,69 @@ func TestCustomerDirectory(t *testing.T) {
 			require.Empty(t, notifierContacts(t, w.pool, w.schema, w.Merchants["alpha"].ID), "the pushed contact stays the directory's")
 		})
 	})
+	t.Run("OR-J07-S26/a-customer-a-publishing-destination-tells-keeps-no-contact-and-a-merchant-that-starts-publishing-forgets-its-own", func(t *testing.T) {
+		const one = "https://one.example"
+		// The first issuer's customers are told at its endpoint; the host's
+		// own, with no directory, are emailed direct.
+		a, _ := newPaymentWorld(t, func(w *world) {
+			w.deps.UserInfo, w.deps.Contacts = nil, nil
+			issuerEndpoint(t, w, one)
+		})
+		published := issuedCustomer(t, a, "published-erin", one)
+		bob := keptCustomer(t, a, "direct-bob")
+		status, raw := a.request(t, http.MethodGet, "/v1/me", a.aliceToken, nil)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		erased := keptCustomer(t, a, "erased-carol")
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), erased))
+		alice := customerOf(a.alice)
+		require.ElementsMatch(t, []uuid.UUID{alice.UUID(), bob.UUID(), erased.UUID()}, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()),
+			"the direct customers' claims and declared contacts are kept, the published one's import is not, and the erasure is marked")
+		read, err := a.alpha.Customers().Get(t.Context(), published)
+		require.NoError(t, err)
+		require.Nil(t, read.Contact, "OpenRails holds no contact of a customer its endpoint tells")
+
+		// The merchant moves every customer to an endpoint. A process loading
+		// that configuration forgets nothing (another may still serve the old
+		// one and email from the copy): the change, recorded, queues the
+		// forget an hour later.
+		set := newReplicaSet(t, a.world, 2, func(_ int, cfg *openrails.Config, _ *openrails.Deps) {
+			endpoint := httptest.NewServer(http.NotFoundHandler())
+			t.Cleanup(endpoint.Close)
+			m := cfgMerchant(*cfg, "alpha")
+			m.Notifications = &billing.NotificationsConfig{URL: endpoint.URL + "/inbox", Secrets: billing.NotificationsSecrets{SigningSecret: webhook.NewSecret()}}
+			setCfgMerchant(cfg, "alpha", m)
+		})
+		var forget []*rivertype.JobRow
+		eventually(t, func() bool {
+			forget = jobsOfKind(t, a.world, "openrails.notifier_contacts_forget")
+			return len(forget) == 1
+		}, 20*time.Second, 20*time.Millisecond, "the recorded change queues one forget")
+		require.Greater(t, forget[0].ScheduledAt.Sub(a.clock.Now()), 55*time.Minute, "an hour after the change")
+		require.ElementsMatch(t, []uuid.UUID{alice.UUID(), bob.UUID(), erased.UUID()}, notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID()),
+			"a load forgets nothing")
+
+		// An hour on, it runs where the change is served, reading it fresh:
+		// the contacts go; the erasure's mark stays, so an import cannot
+		// restore what was erased.
+		second := set.replicas[1]
+		second.river = engineRiver(t, second.engine, billingWorkers(2))
+		second.river.PeriodicJobs().Clear()
+		require.NoError(t, second.engine.Start(t.Context()))
+		_, err = second.river.JobRetry(t.Context(), forget[0].ID)
+		require.NoError(t, err)
+		eventually(t, func() bool {
+			kept := notifierContacts(t, a.pool, a.schema, a.alpha.MerchantID())
+			return len(kept) == 1 && kept[0] == erased.UUID()
+		}, 20*time.Second, 20*time.Millisecond, "only the erasure's mark is kept")
+		var values int
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "notifier_contacts"}.Sanitize()+
+			" WHERE merchant_id = $1 AND num_nonnulls(email, display_name, user_name) > 0", a.alpha.MerchantID().UUID()).Scan(&values))
+		require.Zero(t, values, "no contact is kept")
+	})
 	t.Run("OR-J07-S04/an-embedded-host-serves-no-scim-of-its-own", func(t *testing.T) {
 		// With or without the host's directory, a customer's contact comes
 		// from Deps.UserInfo or the kept copy, never a push to OpenRails.
-		for _, profile := range []func(*world){nil, func(w *world) { w.deps.UserInfo = nil }} {
+		for _, profile := range []func(*world){nil, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil }} {
 			var a *authorityWorld
 			if profile == nil {
 				a = newAuthorityWorld(t)
@@ -630,6 +694,16 @@ func declareContact(t *testing.T, client *openrails.Client, customer billing.Cus
 		Customers: []billing.DeclaredCustomer{{Customer: customer, Contact: &billing.DeclaredContact{Username: username, Email: email}}}})
 	require.NoError(t, err)
 	require.Empty(t, res.Reasons, "the book lands the contact")
+}
+
+// jobsOfKind lists the world's River jobs of kind.
+func jobsOfKind(t *testing.T, w *world, kind string) []*rivertype.JobRow {
+	t.Helper()
+	client, err := river.NewClient(riverpgxv5.New(w.pool), &river.Config{Schema: w.schema + "_river"})
+	require.NoError(t, err)
+	jobs, err := client.JobList(t.Context(), river.NewJobListParams().Kinds(kind).First(200))
+	require.NoError(t, err)
+	return jobs.Jobs
 }
 
 // notifierContacts are the customers merchant's notifier keeps a contact for.

@@ -402,7 +402,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, access.Entitlements["nmi:engine"])
 				var collections, refunds int
-				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE intent_type='subscription_collection'),count(*) FILTER (WHERE intent_type='nmi_refund') FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1", sub.ID.UUID()).Scan(&collections, &refunds))
+				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE intent_type='subscription_collection'),count(*) FILTER (WHERE intent_type='refund') FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1", sub.ID.UUID()).Scan(&collections, &refunds))
 				require.Equal(t, 1, collections)
 				require.Zero(t, refunds)
 				require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, intents.ChargeAfterCancel, ""))
@@ -534,7 +534,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			require.Equal(t, sub.ID.String(), owner)
 			require.Equal(t, "resume", hint)
 			var refunds int
-			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'nmi_refund'").Scan(&refunds))
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'refund'").Scan(&refunds))
 			require.Zero(t, refunds, "the late charge is kept")
 		})
 	})

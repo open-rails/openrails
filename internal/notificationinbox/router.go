@@ -74,7 +74,8 @@ const (
 // (EndpointError). A call it takes, or a refusal it answers, closes the
 // circuit at its configuration, clears its notices.endpoint item and wakes
 // the notices that waited. The issuer is the job's (notice.Delivery), else
-// the customer's row.
+// the customer's row; a notice job's withdrawals, one customer's, go in one
+// call.
 func (c *Channels) Publisher(d *db.DB, merchant billing.MerchantID, direct notify.Publisher) notify.Publisher {
 	return router{channels: c, db: d, merchant: merchant, direct: direct}
 }
@@ -99,6 +100,12 @@ func (r router) Publish(ctx context.Context, batch []notify.Publication, tx ...p
 }
 
 func (r router) Withdraw(ctx context.Context, batch []notify.Withdrawal, tx ...pgx.Tx) error {
+	if _, known := notice.DeliveryOf(ctx); known && len(batch) > 0 {
+		// A notice job's batch is one customer's: one call to its destination.
+		return r.to(ctx, batch[0].RecipientID, false, func(ctx context.Context, to notify.Publisher) error {
+			return to.Withdraw(ctx, batch, tx...)
+		})
+	}
 	for _, w := range batch {
 		err := r.to(ctx, w.RecipientID, false, func(ctx context.Context, to notify.Publisher) error {
 			return to.Withdraw(ctx, []notify.Withdrawal{w}, tx...)

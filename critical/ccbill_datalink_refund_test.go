@@ -180,7 +180,7 @@ func twoPagesPaid(t *testing.T, a *authorityWorld, lines []billing.LineParams, p
 	require.Equal(t, billing.RailCCBill, onlySubscription(t, a.alpha, customerOf(a.alice)).Rail, "the second page's membership is the only one")
 	late := lateIncident(t, a, incidents.ChargeLateInvoice, held.ID)
 	require.Contains(t, *late.Action, "queued refund")
-	return held, operationOf(t, a.world, intents.TypeCCBillRefund, held.ID)
+	return held, operationOf(t, a.world, intents.TypeRefund, held.ID)
 }
 
 func TestCCBillDuplicateRefund(t *testing.T) {
@@ -236,7 +236,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 		require.Equal(t, billing.PaymentFailed, charge.Refunds[0].Status, "its reservation is released")
 		repairs := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
 		require.Len(t, repairs, 1)
-		require.Equal(t, intents.TypeCCBillRefund, repairs[0].Evidence["operation"])
+		require.Equal(t, intents.TypeRefund, repairs[0].Evidence["operation"])
 		require.Equal(t, dupSale, repairs[0].Evidence["metadata"].(map[string]any)["rail_subscription_id"])
 		require.Equal(t, held.ID.String(), repairs[0].Evidence["original_payment_id"])
 		require.Contains(t, *repairs[0].Action, "timesRebilled=1")
@@ -276,7 +276,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 			repairs := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
 			require.Len(t, repairs, 1, "a person is told once")
 			require.Contains(t, *repairs[0].Action, "after an answer that may have carried it out")
-			require.Contains(t, incidentItems(t, a.alpha, repairs[0].ID), intents.TypeCCBillRefund+":"+held.TransactionID)
+			require.Contains(t, incidentItems(t, a.alpha, repairs[0].ID), "ccbill_refund:"+held.TransactionID)
 
 			// The merchant refunds it in CCBill's admin: its notice books the
 			// queued refund, clears the repair and closes the operation.
@@ -285,7 +285,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 			booked := ccbillCharge(t, a, dupTransaction)
 			require.EqualValues(t, 10_000_000, booked.AmountRefunded)
 			require.Len(t, booked.Refunds, 1)
-			require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), intents.TypeCCBillRefund+":"+held.TransactionID)
+			require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), "ccbill_refund:"+held.TransactionID)
 			runToEnd(t, a.world, operation, intents.StatusSucceeded)
 			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
 		})
@@ -308,7 +308,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		t.Cleanup(releaseOnce)
 		var stalled atomic.Bool
 		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.BeforeLock && site.Kind == intents.TypeCCBillRefund && site.Operation == operation && stalled.CompareAndSwap(false, true) {
+			if site.Point == failpoint.BeforeLock && site.Kind == intents.TypeRefund && site.Operation == operation && stalled.CompareAndSwap(false, true) {
 				close(arrived)
 				select {
 				case <-release:
@@ -379,7 +379,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		runToEnd(t, a.world, operation, intents.StatusFailedTerminal)
 		repairs := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
 		require.Len(t, repairs, 1)
-		key := intents.TypeCCBillRefund + ":" + held.TransactionID
+		key := "ccbill_refund:" + held.TransactionID
 		require.Contains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
 
 		// The merchant refunds the sale in CCBill's admin; its notice books it,
@@ -407,7 +407,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 		repairs := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
 		require.Len(t, repairs, 1)
 		require.Contains(t, *repairs[0].Action, "no Refund notice has booked it")
-		key := intents.TypeCCBillRefund + ":" + held.TransactionID
+		key := "ccbill_refund:" + held.TransactionID
 		require.Contains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
 
 		// The redelivered notice names the refund, not the sale: the refund
@@ -452,7 +452,7 @@ func TestCCBillRefundRecovery(t *testing.T) {
 			require.Len(t, charge.Refunds, 1)
 			require.Equal(t, billing.PaymentFailed, charge.Refunds[0].Status, "its reservation is freed")
 			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"), "never resent")
-			require.Contains(t, incidentItems(t, a.alpha, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")[0].ID), intents.TypeCCBillRefund+":"+held.TransactionID,
+			require.Contains(t, incidentItems(t, a.alpha, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")[0].ID), "ccbill_refund:"+held.TransactionID,
 				"the sale is still to be refunded")
 		})
 		t.Run("confirmed", func(t *testing.T) {

@@ -14,11 +14,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/helpers/message"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
@@ -29,6 +31,7 @@ import (
 	"github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/http/embedhttp"
 	"github.com/open-rails/openrails/internal/http/router"
+	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/server/internal/adminconsole"
 	"github.com/open-rails/openrails/server/internal/controlplane"
@@ -242,8 +245,8 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	if cfg.Engine.CheckoutOrigin != "" && deps.Engine.CheckoutAssets == nil {
 		deps.Engine.CheckoutAssets = paypage.FS()
 	}
-	if deps.Engine.UserInfo != nil {
-		return nil, errors.New("server: Engine.UserInfo reads one embedded host's directory; a standalone server's merchants' customers are AuthKit's, pushed by their issuers over SCIM")
+	if deps.Engine.UserInfo != nil || deps.Engine.Contacts != nil {
+		return nil, errors.New("server: Engine.UserInfo and Engine.Contacts read one embedded host's directory; a standalone server's merchants' customers are AuthKit's, pushed by their issuers over SCIM")
 	}
 	// The engine's signals and open incidents are on /metrics, unless the
 	// host reports them through its own meter.
@@ -257,7 +260,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 	logger := logx.New(deps.Engine.Logger)
 	deps.Engine.Logger = logger
 	s := &Server{cfg: cfg, log: logger}
-	deps.Engine.UserInfo = customerDirectory{s}
+	deps.Engine.UserInfo, deps.Engine.Contacts = customerDirectory{s}, customerContacts{s}
 	eng, err := openrails.New(ctx, cfg.Engine, deps.Engine)
 	if err != nil {
 		return nil, err
@@ -522,6 +525,41 @@ func (d customerDirectory) Accounts() userinfo.Lookup { return d.s.cp.Accounts()
 
 func (d customerDirectory) Issuers(ctx context.Context, mid billing.MerchantID) ([]string, error) {
 	return d.s.cp.TrustedIssuers(ctx, mid)
+}
+
+// customerContacts is where the built-in notifier reaches each merchant's
+// customers (Engine.Contacts): the merchant's customers in AuthKit, read by
+// the server's directory under its rules for each customer's issuer
+// (identity.Live). Scope.Tenant is the merchant.
+type customerContacts struct{ s *Server }
+
+func (c customerContacts) Recipients(ctx context.Context, scope message.Scope, ids []string) (map[string]message.Recipient, error) {
+	out := map[string]message.Recipient{}
+	mid, err := billing.ParseMerchantID(scope.Tenant)
+	if err != nil {
+		return out, nil
+	}
+	if c.s.graph == nil {
+		return nil, errors.New("server: customers are read once the engine is built")
+	}
+	customers := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if u, err := uuid.Parse(id); err == nil {
+			customers = append(customers, u)
+		}
+	}
+	found, err := identity.Live{Lookup: customerDirectory{c.s}, DB: c.s.graph.Runtime.DB}.Contacts(ctx, mid, customers)
+	if err != nil {
+		return nil, err
+	}
+	for id, contact := range found {
+		name := contact.Name
+		if name == "" {
+			name = contact.Username
+		}
+		out[id.String()] = message.Recipient{UserID: id.String(), Name: name, Email: contact.Email}
+	}
+	return out, nil
 }
 
 func (customerDirectory) Get(context.Context, []string) (map[string]userinfo.User, error) {

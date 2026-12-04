@@ -201,6 +201,46 @@ func (q *Queries) GetExpiredEventLogBoundary(ctx context.Context, arg GetExpired
 	return i, err
 }
 
+const listCustomerNotificationFacts = `-- name: ListCustomerNotificationFacts :many
+SELECT id, event_type, data FROM billing.eventlog_events
+WHERE merchant_id = $1::uuid AND subject_id = $2::uuid::text
+  AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
+ORDER BY position
+`
+
+type ListCustomerNotificationFactsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+type ListCustomerNotificationFactsRow struct {
+	ID        string
+	EventType string
+	Data      []byte
+}
+
+// A customer's notification facts the log holds, in order: what its erasure
+// clears.
+func (q *Queries) ListCustomerNotificationFacts(ctx context.Context, arg ListCustomerNotificationFactsParams) ([]ListCustomerNotificationFactsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerNotificationFacts, arg.MerchantID, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerNotificationFactsRow
+	for rows.Next() {
+		var i ListCustomerNotificationFactsRow
+		if err := rows.Scan(&i.ID, &i.EventType, &i.Data); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listEventLog = `-- name: ListEventLog :many
 SELECT position,id,source,event_type,version,occurred_at,recorded_at,subject_type,COALESCE(subject_id,'')::text AS subject_id,data
 FROM billing.eventlog_events

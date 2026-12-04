@@ -125,7 +125,7 @@ WHERE merchant_id = $1::uuid
     SELECT pi.id FROM billing.provider_intents pi
     WHERE pi.merchant_id = $1::uuid
       AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-      AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
+      AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
       AND pi.updated_at < $2::timestamptz
     ORDER BY pi.updated_at
     LIMIT $3::int
@@ -359,7 +359,7 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
         SELECT 1 FROM billing.provider_intents pi
         WHERE pi.merchant_id = m.id
           AND pi.status IN ('succeeded', 'failed_terminal', 'superseded', 'expired')
-          AND pi.intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
+          AND pi.intent_type IN ('provider_cancel', 'stripe_resume_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater')
           AND pi.updated_at < $9::timestamptz
     )
     OR EXISTS (

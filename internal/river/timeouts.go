@@ -56,6 +56,7 @@ var kinds = map[string]time.Duration{
 	merchants.SecretCleanupArgs{}.Kind(): DefaultTimeout,
 	merchants.UsagePurgeArgs{}.Kind():    DefaultTimeout,
 	merchants.KindSettingsFollow:         time.Hour,
+	merchants.KindContactsForget:         DefaultTimeout,
 	destructive.DrainErasuresKind:        DefaultTimeout,
 	KindCleanupExpiredData:               time.Hour,
 	KindProviderRefreshRequested:         time.Hour,

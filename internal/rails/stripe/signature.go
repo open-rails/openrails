@@ -118,7 +118,7 @@ func verifySignature(secret, header string, body []byte) error {
 	if err != nil {
 		return fmt.Errorf("invalid stripe signature timestamp")
 	}
-	now := time.Now().Unix()
+	now := time.Now().Unix() //openrails:clock Stripe signs deliveries on physical wall time
 	tol := int64(signatureTolerance.Seconds())
 	if now-tsInt > tol || tsInt-now > tol {
 		return fmt.Errorf("stripe signature timestamp outside tolerance")

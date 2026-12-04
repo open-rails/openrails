@@ -71,18 +71,21 @@ func (p StripeTierChangePayload) subject() tierChangeSubject {
 
 func decodeTierChangeSubject(in gen.BillingProviderIntent) (tierChangeSubject, error) {
 	switch in.IntentType {
-	case TypeNMIUpgrade:
-		var p subscriptions.NMIUpgradePayload
-		if err := json.Unmarshal(in.Payload, &p); err != nil {
-			return tierChangeSubject{}, err
+	case TypeTierChange:
+		switch in.Rail {
+		case string(models.RailNMI):
+			var p subscriptions.NMIUpgradePayload
+			if err := json.Unmarshal(in.Payload, &p); err != nil {
+				return tierChangeSubject{}, err
+			}
+			return nmiUpgradeSubject(p), nil
+		case string(models.RailStripe):
+			var p StripeTierChangePayload
+			if err := json.Unmarshal(in.Payload, &p); err != nil {
+				return tierChangeSubject{}, err
+			}
+			return p.subject(), nil
 		}
-		return nmiUpgradeSubject(p), nil
-	case TypeStripeTierChange:
-		var p StripeTierChangePayload
-		if err := json.Unmarshal(in.Payload, &p); err != nil {
-			return tierChangeSubject{}, err
-		}
-		return p.subject(), nil
 	case TypeInitialMembership:
 		p, err := subscriptions.DecodeInitialMembershipPayload(in)
 		if err != nil {
@@ -182,10 +185,13 @@ func (s *PurchaseService) tierChangeResponse(ctx context.Context, in gen.Billing
 		return nil, err
 	}
 	switch in.IntentType {
-	case TypeNMIUpgrade:
-		return nmiUpgradeTierChangeResponse(in, price.PublicID)
-	case TypeStripeTierChange:
-		return stripeTierChangeResponse(in, price.PublicID)
+	case TypeTierChange:
+		switch in.Rail {
+		case string(models.RailNMI):
+			return nmiUpgradeTierChangeResponse(in, price.PublicID)
+		case string(models.RailStripe):
+			return stripeTierChangeResponse(in, price.PublicID)
+		}
 	case TypeInitialMembership:
 		return engineChangeResponse(in, price.PublicID)
 	}

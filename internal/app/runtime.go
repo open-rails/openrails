@@ -135,6 +135,9 @@ type Runtime struct {
 	// Deps.UserInfo) with the kept copy behind it, else the kept copy that
 	// imports and verified token claims fill.
 	Contacts identity.Directory
+	// Recipients is where the built-in notifier reaches customers, and
+	// erasure finds their email: Deps.Contacts, then the kept copy.
+	Recipients identity.Notifier
 	// RiverProducer inserts jobs: OpenRails' own client once bound, else the
 	// insert-only client New binds in the same schema.
 	RiverProducer  *river.Client[pgx.Tx]
@@ -298,7 +301,7 @@ type Runtime struct {
 	riverStarted           bool
 	workerConsumerRunning  atomic.Bool
 	// DeferredDeletes is the SYSTEM-origin deferred NMI-delete scheduler: it
-	// enqueues a durable nmi_delete_subscription intent, which its own River
+	// enqueues a durable provider_cancel intent, which its own River
 	// job runs. The dunning worker threads it into its per-run lifecycle so terminal
 	// cancellations schedule the rail-side delete through the ONE
 	// mechanism (no inline deletes). User-asked cancellations use a separate
@@ -414,6 +417,9 @@ func (r *Runtime) Close(ctx context.Context) error {
 	r.riverCompositionMu.Unlock()
 
 	r.background.stop()
+	if r.LedgerService != nil {
+		r.LedgerService.CloseViews()
+	}
 	if r.meterRegistration != nil {
 		_ = r.meterRegistration.Unregister()
 	}

@@ -25,9 +25,8 @@ var defaultVerifiers btint.WebhookVerifiers
 
 // Deps supplies the runtime collaborators used by the Basis Theory custodian adapter.
 type Deps struct {
-	Verifiers    *btint.WebhookVerifiers
-	DispatcherFn func() *webhooks.WebhookDispatcher
-	Log          *slog.Logger
+	Verifiers *btint.WebhookVerifiers
+	Log       *slog.Logger
 }
 
 // Custodian is the concrete Basis Theory neutral vault adapter.
@@ -49,13 +48,6 @@ func (c *Custodian) verifiers() *btint.WebhookVerifiers {
 		return c.deps.Verifiers
 	}
 	return &defaultVerifiers
-}
-
-func (c *Custodian) dispatcher() *webhooks.WebhookDispatcher {
-	if c == nil || c.deps.DispatcherFn == nil {
-		return nil
-	}
-	return c.deps.DispatcherFn()
 }
 
 func (c *Custodian) WebhookSource() models.EventSource   { return models.EventSourceBasisTheory }
@@ -132,10 +124,10 @@ func (c *Custodian) Prepare(_ context.Context, req rails.WebhookRequest, candida
 	}, nil
 }
 
-func (c *Custodian) Apply(ctx context.Context, msg rails.WebhookDispatchMessage) error {
-	d := c.dispatcher()
-	if d == nil {
-		return fmt.Errorf("basistheory webhook dispatcher is not wired")
+func (c *Custodian) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispatchMessage) error {
+	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
+	if !ok || d == nil {
+		return fmt.Errorf("basistheory webhook dispatcher is required")
 	}
 	return d.ApplyBasisTheoryWebhook(ctx, msg)
 }

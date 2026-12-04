@@ -31,6 +31,31 @@ func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg Acti
 	return active, err
 }
 
+const getErasureFact = `-- name: GetErasureFact :one
+SELECT recorded_at, subject_id::text AS customer_id FROM billing.eventlog_events
+WHERE merchant_id = $1::uuid AND id = $2::text
+  AND source = 'host' AND event_type = 'customer.erased' AND subject_type = 'customer'
+`
+
+type GetErasureFactParams struct {
+	MerchantID uuid.UUID
+	ID         string
+}
+
+type GetErasureFactRow struct {
+	RecordedAt time.Time
+	CustomerID string
+}
+
+// A customer's erasure as its notice job withdraws the customer's notices:
+// recorded_at is their withdrawals' sequence, past every notice its facts made.
+func (q *Queries) GetErasureFact(ctx context.Context, arg GetErasureFactParams) (GetErasureFactRow, error) {
+	row := q.db.QueryRow(ctx, getErasureFact, arg.MerchantID, arg.ID)
+	var i GetErasureFactRow
+	err := row.Scan(&i.RecordedAt, &i.CustomerID)
+	return i, err
+}
+
 const getNoticeFact = `-- name: GetNoticeFact :one
 SELECT event_type, occurred_at, recorded_at, subject_id::text AS customer_id, data FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND id = $2::text

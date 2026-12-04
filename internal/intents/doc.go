@@ -37,7 +37,7 @@
 //
 // An invoice collection freezes its instrument, owns its invoice while
 // unresolved and charges NMI only under the currency's active unscheduled
-// mandate. A tier change (nmi_upgrade, stripe_tier_change) is one operation
+// mandate. A tier change (tier_change) is one operation
 // keyed by the request's Idempotency-Key: the same key replays the stored
 // result, an unresolved one answers 202, another key is
 // subscription_change_in_flight, a refusal subscription_change_refused.

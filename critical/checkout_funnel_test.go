@@ -722,7 +722,7 @@ func TestCheckoutFunnel(t *testing.T) {
 			split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"sales"}, By: []string{"purchase_number"}, Range: window}), "purchase_number", "sales"))
 	})
 	t.Run("OR-J47-S12/an-erasure-clears-a-checkouts-attribution", func(t *testing.T) {
-		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo = nil })
+		a, _ := newPaymentWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		customer := keptCustomer(t, a, "erased-buyer")
 		_, price := publicSale(t, a, "funnel-erased", 9_990_000, nil)
 		given := billing.Attribution{Source: ptr("newsletter"), Medium: ptr("email"), Campaign: ptr("spring"), Term: ptr("recipient-4711"),

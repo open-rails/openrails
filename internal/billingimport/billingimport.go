@@ -255,7 +255,8 @@ func (l *landing) land(ctx context.Context) error {
 // contacts keeps who each customer is as the book says, dated its as_of; a
 // customer the book lists twice keeps its last contact. A username another
 // customer holds, here or earlier in the book, is left out and reported
-// under the customer's id.
+// under the customer's id. Only the built-in notifier keeps contacts: a
+// customer whose notices a publishing destination takes keeps none.
 func (l *landing) contacts(ctx context.Context) error {
 	type contact struct {
 		CustomerID  uuid.UUID `json:"customer_id"`
@@ -295,6 +296,18 @@ func (l *landing) contacts(ctx context.Context) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	ids := make([]uuid.UUID, len(rows))
+	for i, row := range rows {
+		ids[i] = row.CustomerID
+	}
+	published, err := l.published(ctx, ids)
+	if err != nil {
+		return err
+	}
+	rows = slices.DeleteFunc(rows, func(row contact) bool { return published[row.CustomerID] })
+	if len(rows) == 0 {
+		return nil
+	}
 	body, err := json.Marshal(rows)
 	if err != nil {
 		return err
@@ -310,6 +323,37 @@ func (l *landing) contacts(ctx context.Context) error {
 		l.res.Reasons[billing.CustomerID(*id).String()] = reason(billing.ImportReasonUsernameTaken, "another of the merchant's customers holds its username")
 	}
 	return nil
+}
+
+// published are the customers among ids whose notices a publishing
+// destination takes (db.NoticeDestinations): the built-in notifier keeps no
+// contact for them.
+func (l *landing) published(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	destinations := db.NoticeDestinationsOf(l.q)
+	if destinations == nil {
+		return out, nil
+	}
+	customers, err := l.q.ListCustomersByIDs(ctx, gen.ListCustomersByIDsParams{MerchantID: l.merchant, Ids: ids})
+	if err != nil {
+		return nil, err
+	}
+	publishes := map[string]bool{}
+	for _, c := range customers {
+		issuer := ""
+		if c.Issuer != nil {
+			issuer = *c.Issuer
+		}
+		p, seen := publishes[issuer]
+		if !seen {
+			if p, err = destinations.Publishes(ctx, billing.MerchantID(l.merchant), issuer); err != nil {
+				return nil, err
+			}
+			publishes[issuer] = p
+		}
+		out[c.ID] = p
+	}
+	return out, nil
 }
 
 // dateCustomers dates each customer the book dates, once what the book

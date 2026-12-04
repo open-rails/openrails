@@ -7,17 +7,22 @@ import (
 	"sync"
 
 	"github.com/open-rails/authkit/userinfo"
+	"github.com/open-rails/helpers/message"
 )
 
 // UserInfo is an in-memory directory for a host's tests: an
-// authkit/userinfo.Lookup to pass as openrails.Deps.UserInfo in place of
-// AuthKit. It is safe for concurrent use.
+// authkit/userinfo.Lookup and a helpers/message.Contacts to pass as
+// openrails.Deps.UserInfo and Deps.Contacts in place of AuthKit. It is safe
+// for concurrent use.
 type UserInfo struct {
 	mu   sync.Mutex
 	held map[string]userinfo.User
 }
 
-var _ userinfo.Lookup = (*UserInfo)(nil)
+var (
+	_ userinfo.Lookup  = (*UserInfo)(nil)
+	_ message.Contacts = (*UserInfo)(nil)
+)
 
 // Put adds or replaces a user, by its ID.
 func (d *UserInfo) Put(u userinfo.User) {
@@ -70,6 +75,27 @@ func (d *UserInfo) Search(_ context.Context, query string, limit int) ([]userinf
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	if len(out) > limit {
 		out = out[:limit]
+	}
+	return out, nil
+}
+
+// Recipients returns the users of ids it holds by their email and name (else
+// username): the host's own users, so none for a scope naming an issuer.
+func (d *UserInfo) Recipients(_ context.Context, scope message.Scope, ids []string) (map[string]message.Recipient, error) {
+	out := map[string]message.Recipient{}
+	if scope.Issuer != "" {
+		return out, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, id := range ids {
+		if u, ok := d.held[id]; ok {
+			name := u.Name
+			if name == "" {
+				name = u.Username
+			}
+			out[id] = message.Recipient{UserID: id, Name: name, Email: u.Email}
+		}
 	}
 	return out, nil
 }
