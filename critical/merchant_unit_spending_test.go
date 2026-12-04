@@ -1025,7 +1025,7 @@ func unitFirstBalance(t *testing.T) {
 		t.Fatal("the gift did not finish once the lock was free")
 	}
 	var scale int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND unit = 'GOLD'",
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+pgx.Identifier{a.schema, "wallet_grants"}.Sanitize()+" WHERE merchant_id = $1 AND currency = 'GOLD'",
 		a.alpha.MerchantID().UUID()).Scan(&scale))
 	require.Zero(t, scale, "the grant records GOLD at the scale it was declared")
 

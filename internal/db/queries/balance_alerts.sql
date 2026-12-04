@@ -66,13 +66,13 @@ WHERE b.merchant_id=sqlc.arg(merchant_id)::uuid AND b.customer_id=ANY(sqlc.arg(c
 -- name: NextBalanceCreditExpiry :one
 SELECT expires_at FROM billing.wallet_grants
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND customer_id=sqlc.arg(customer_id)::uuid
-  AND unit=sqlc.arg(currency)::text AND expires_at IS NOT NULL AND remaining > 0
+  AND currency = sqlc.arg(currency)::text AND expires_at IS NOT NULL AND remaining > 0
 ORDER BY expires_at LIMIT 1;
 
 -- name: ListBalanceDeadlineAccounts :many
 SELECT customer_id, currency FROM billing.running_charges
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND stopped_at IS NULL
 UNION
-SELECT customer_id, unit AS currency FROM billing.wallet_grants
+SELECT customer_id, currency FROM billing.wallet_grants
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND expires_at IS NOT NULL AND remaining > 0
 ORDER BY customer_id, currency;

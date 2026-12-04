@@ -6,10 +6,10 @@
 -- name: InsertWalletGrant :one
 -- A grant, inserted with its deposit: remaining starts at amount.
 INSERT INTO billing.wallet_grants (
-    merchant_id, customer_id, unit, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency,
+    merchant_id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency,
     source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at
 ) VALUES (
-    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(unit)::text, sqlc.arg(unit_scale)::smallint,
+    sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, sqlc.arg(unit_scale)::smallint,
     sqlc.arg(amount)::bigint, sqlc.arg(amount)::bigint, sqlc.arg(priority)::smallint, sqlc.arg(funding_source)::text,
     sqlc.arg(paid_amount)::bigint, sqlc.narg(paid_currency)::text,
     sqlc.arg(source)::text, sqlc.narg(source_id)::text, sqlc.arg(invoker)::text, sqlc.narg(product_id)::uuid,
@@ -41,7 +41,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(paymen
 SELECT id, amount, expires_at, remaining AS available
 FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND unit = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
+  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
 ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC;
@@ -51,7 +51,7 @@ ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC;
 SELECT id, amount, expires_at, remaining AS available
 FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND unit = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
+  AND currency = sqlc.arg(currency)::text AND remaining > 0 AND voided_at IS NULL
   AND effective_at <= sqlc.arg(as_of)::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE(sqlc.narg(live_at)::timestamptz, sqlc.arg(as_of)::timestamptz))
 ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
@@ -62,7 +62,7 @@ FOR UPDATE;
 SELECT id, expires_at::timestamptz AS expires_at, remaining
 FROM billing.wallet_grants
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND unit = sqlc.arg(currency)::text AND remaining > 0
+  AND currency = sqlc.arg(currency)::text AND remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= sqlc.arg(as_of)::timestamptz
 ORDER BY expires_at ASC, id ASC;
 
@@ -76,7 +76,7 @@ SELECT EXISTS (
 
 -- name: ListDueCreditExpiries :many
 -- CROSS-MERCHANT: a cursor over the grants that still own unexpired work.
-SELECT merchant_id, id, customer_id, unit, expires_at::timestamptz AS expires_at
+SELECT merchant_id, id, customer_id, currency, expires_at::timestamptz AS expires_at
 FROM billing.wallet_grants
 WHERE expires_at IS NOT NULL AND expires_at <= sqlc.arg(now)::timestamptz
   AND remaining > 0
@@ -92,14 +92,14 @@ WITH page AS (
   SELECT g.* FROM billing.wallet_grants g
   WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid
     AND g.customer_id = sqlc.arg(customer_id)::uuid
-    AND (sqlc.narg(currency)::text IS NULL OR g.unit = sqlc.narg(currency)::text)
+    AND (sqlc.narg(currency)::text IS NULL OR g.currency = sqlc.narg(currency)::text)
     AND (sqlc.narg(source_id)::text IS NULL OR g.source_id = sqlc.narg(source_id)::text)
     AND (sqlc.narg(after_at)::timestamptz IS NULL
      OR (g.created_at, g.id) < (sqlc.narg(after_at)::timestamptz, sqlc.narg(after_id)::uuid))
   ORDER BY g.created_at DESC, g.id DESC
   LIMIT sqlc.arg(row_limit)::int
 )
-SELECT g.id, g.customer_id, g.unit, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
+SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
@@ -115,7 +115,7 @@ ORDER BY g.created_at DESC, g.id DESC;
 
 -- name: ListWalletGrantsByIDs :many
 -- The merchant's named wallet grants, newest first.
-SELECT g.id, g.customer_id, g.unit, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
+SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
@@ -131,7 +131,7 @@ WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.id = ANY(sqlc.arg(ids)::
 ORDER BY g.created_at DESC, g.id DESC;
 
 -- name: GetWalletGrant :one
-SELECT g.id, g.customer_id, g.unit, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
+SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
        g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded

@@ -77,7 +77,7 @@ func (q *Queries) DrawWalletGrant(ctx context.Context, arg DrawWalletGrantParams
 
 const getGrantUnitScale = `-- name: GetGrantUnitScale :one
 SELECT unit_scale::int AS scale FROM billing.wallet_grants
-WHERE merchant_id = $1::uuid AND unit = $2::text
+WHERE merchant_id = $1::uuid AND currency = $2::text
 LIMIT 1
 `
 
@@ -327,18 +327,18 @@ func (q *Queries) ListCustomersWallets(ctx context.Context, arg ListCustomersWal
 }
 
 const listGrantDrifts = `-- name: ListGrantDrifts :many
-SELECT g.id, g.customer_id, g.unit, g.remaining AS stored, COALESCE(x.amount, 0)::bigint AS logged
+SELECT g.id, g.customer_id, g.currency, g.remaining AS stored, COALESCE(x.amount, 0)::bigint AS logged
 FROM billing.wallet_grants g
 LEFT JOIN (SELECT grant_id, sum(amount) AS amount FROM billing.wallet_transactions
     WHERE merchant_id = $1::uuid GROUP BY grant_id) x ON x.grant_id = g.id
 WHERE g.merchant_id = $1::uuid AND g.remaining <> COALESCE(x.amount, 0)
-ORDER BY g.unit, g.id
+ORDER BY g.currency, g.id
 `
 
 type ListGrantDriftsRow struct {
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	Unit       string
+	Currency   string
 	Stored     int64
 	Logged     int64
 }
@@ -356,7 +356,7 @@ func (q *Queries) ListGrantDrifts(ctx context.Context, merchantID uuid.UUID) ([]
 		if err := rows.Scan(
 			&i.ID,
 			&i.CustomerID,
-			&i.Unit,
+			&i.Currency,
 			&i.Stored,
 			&i.Logged,
 		); err != nil {
@@ -371,9 +371,9 @@ func (q *Queries) ListGrantDrifts(ctx context.Context, merchantID uuid.UUID) ([]
 }
 
 const listGrantUnitScales = `-- name: ListGrantUnitScales :many
-SELECT DISTINCT unit::text AS unit, unit_scale::int AS scale
+SELECT DISTINCT currency::text AS unit, unit_scale::int AS scale
 FROM billing.wallet_grants
-WHERE merchant_id = $1::uuid AND unit <> ALL($2::text[])
+WHERE merchant_id = $1::uuid AND currency <> ALL($2::text[])
 ORDER BY 1, 2
 `
 

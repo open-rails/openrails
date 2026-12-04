@@ -20,7 +20,7 @@ func overpay(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID
 		return nil
 	}
 	book := balance.New(q, merchantID, func() time.Time { return now })
-	_, err := book.Issue(ctx, balance.Issue{Customer: customer, Unit: currency, Amount: excess, Funding: balance.Overpayment,
+	_, err := book.Issue(ctx, balance.Issue{Customer: customer, Currency: currency, Amount: excess, Funding: balance.Overpayment,
 		PaidAmount: excess, PaidCurrency: &currency, Source: "overpayment", SourceID: payment.String(), Invoker: customer.String(), Payment: &payment})
 	return err
 }

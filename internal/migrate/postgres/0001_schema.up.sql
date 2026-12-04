@@ -2121,7 +2121,7 @@ CREATE TABLE billing.wallet_grants (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     customer_id uuid NOT NULL,
-    unit text NOT NULL CHECK (unit ~ '^[A-Z0-9]{3,12}$'),
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     unit_scale smallint NOT NULL CHECK (unit_scale BETWEEN 0 AND 18),
     amount bigint NOT NULL CHECK (amount > 0),
     remaining bigint NOT NULL,
@@ -2142,7 +2142,7 @@ CREATE TABLE billing.wallet_grants (
     emptied_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT wallet_grants_customer_id_unit_id_key UNIQUE (merchant_id, customer_id, unit, id),
+    CONSTRAINT wallet_grants_customer_id_currency_id_key UNIQUE (merchant_id, customer_id, currency, id),
     CONSTRAINT wallet_grants_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
     CONSTRAINT wallet_grants_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT wallet_grants_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
@@ -2157,9 +2157,9 @@ CREATE TABLE billing.wallet_grants (
         OR paid_currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
 COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: prepaid money or units added to a customer''s wallet (bought, given, imported, paid beyond what was due, or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.wallet_grants.unit IS 'What the grant counts: a registry currency, or a merchant-defined unit.';
+COMMENT ON COLUMN billing.wallet_grants.currency IS 'The wallet the grant is in: a registry currency, or a merchant-defined unit.';
 COMMENT ON COLUMN billing.wallet_grants.unit_scale IS 'The decimal scale the grant''s amounts were written at: the registry''s for a currency, the merchant''s declaration for its own unit when the grant was made. A configuration that later rescales a unit with grants is caught at load.';
-COMMENT ON COLUMN billing.wallet_grants.amount IS 'The face value the grant delivered, in its unit.';
+COMMENT ON COLUMN billing.wallet_grants.amount IS 'The face value the grant delivered, in its currency.';
 COMMENT ON COLUMN billing.wallet_grants.remaining IS 'What is left: amount plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.';
 COMMENT ON COLUMN billing.wallet_grants.priority IS 'Spending order, 0 to 255, lowest first; its creator writes it: by default 1 for a free grant, 2 for a paid one.';
 COMMENT ON COLUMN billing.wallet_grants.emptied_at IS 'When remaining reached zero; NULL while any is left.';
@@ -2171,14 +2171,14 @@ COMMENT ON COLUMN billing.wallet_grants.invoker IS 'Who funded the grant: the cu
 COMMENT ON COLUMN billing.wallet_grants.effective_at IS 'When the grant starts to be spendable.';
 COMMENT ON COLUMN billing.wallet_grants.voided_at IS 'When the grant was voided: its effective period ends there and nothing more is spent from it; its history stays.';
 
-CREATE INDEX wallet_grants_live_idx ON billing.wallet_grants (merchant_id, customer_id, unit, priority, expires_at, created_at, id)
+CREATE INDEX wallet_grants_live_idx ON billing.wallet_grants (merchant_id, customer_id, currency, priority, expires_at, created_at, id)
     WHERE remaining > 0;
 COMMENT ON INDEX billing.wallet_grants_live_idx IS 'Grants with an amount left, in spending order, for spending and expiry.';
 CREATE INDEX wallet_grants_expiry_due_idx ON billing.wallet_grants (expires_at, merchant_id, id)
     WHERE expires_at IS NOT NULL AND remaining > 0;
 CREATE INDEX wallet_grants_open_idx ON billing.wallet_grants (merchant_id, (COALESCE(emptied_at, 'infinity'::timestamptz)));
 COMMENT ON INDEX billing.wallet_grants_open_idx IS 'The grants still open at an instant: unspent credit is read by it.';
-CREATE INDEX wallet_grants_unit_scale_idx ON billing.wallet_grants (merchant_id, unit, unit_scale);
+CREATE INDEX wallet_grants_unit_scale_idx ON billing.wallet_grants (merchant_id, currency, unit_scale);
 CREATE UNIQUE INDEX wallet_grants_customer_id_source_id_key ON billing.wallet_grants (merchant_id, customer_id, source_id)
     WHERE source_id IS NOT NULL;
 COMMENT ON INDEX billing.wallet_grants_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
@@ -2231,7 +2231,7 @@ CREATE TABLE billing.wallet_transactions (
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT wallet_transactions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT wallet_transactions_grant_id_fkey FOREIGN KEY (merchant_id, customer_id, currency, grant_id) REFERENCES billing.wallet_grants (merchant_id, customer_id, unit, id),
+    CONSTRAINT wallet_transactions_grant_id_fkey FOREIGN KEY (merchant_id, customer_id, currency, grant_id) REFERENCES billing.wallet_grants (merchant_id, customer_id, currency, id),
     CONSTRAINT wallet_transactions_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
     CONSTRAINT wallet_transactions_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
     CONSTRAINT wallet_transactions_type_check CHECK (

@@ -765,7 +765,7 @@ var families = map[Family]familySpec{
 		From:     `billing.wallet_grants g`,
 		TimeExpr: `g.created_at`,
 		DimExprs: map[string]string{
-			"currency":   `g.unit`,
+			"currency":   `g.currency`,
 			"product_id": `COALESCE('prod_' || g.product_id::text, '')`,
 			"customer":   `g.customer_id::text`,
 		},

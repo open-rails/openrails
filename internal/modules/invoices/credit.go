@@ -119,7 +119,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		}
 		existing, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})
 		if err == nil {
-			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Amount != p.Amount || existing.Unit != p.Currency || !existing.EffectiveAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || existing.PaidAmount != p.PaidAmount {
+			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Amount != p.Amount || existing.Currency != p.Currency || !existing.EffectiveAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || existing.PaidAmount != p.PaidAmount {
 				return fmt.Errorf("payment credit terms changed: %w", billing.ErrIdempotencyKeyReused)
 			}
 			result = existing.ID
@@ -141,7 +141,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 			description = &p.Description
 		}
 		grant, err := book.Issue(ctx, balance.Issue{
-			Customer: p.CustomerID.UUID(), Unit: p.Currency, Amount: p.Amount, Funding: funding,
+			Customer: p.CustomerID.UUID(), Currency: p.Currency, Amount: p.Amount, Funding: funding,
 			PaidAmount: p.PaidAmount, PaidCurrency: &payment.Currency,
 			Source: "payment", SourceID: p.PaymentID.String(), Invoker: p.CustomerID.String(),
 			Product: &p.ProductID, InvoiceLine: &p.InvoiceLineID, Payment: &p.PaymentID, Description: description,

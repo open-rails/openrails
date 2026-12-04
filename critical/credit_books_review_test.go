@@ -302,7 +302,7 @@ func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment
 	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
 		issued, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, moneybalance.Issue{
-			Customer: s.customer.UUID(), Unit: unit, Amount: units, Funding: moneybalance.Purchase, PaidAmount: paid, PaidCurrency: ptr("USD"),
+			Customer: s.customer.UUID(), Currency: unit, Amount: units, Funding: moneybalance.Purchase, PaidAmount: paid, PaidCurrency: ptr("USD"),
 			Source: "payment", SourceID: payment.String(), Invoker: s.customer.String(), Payment: &payment,
 		})
 		grant = issued.ID

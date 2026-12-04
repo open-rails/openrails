@@ -62,8 +62,8 @@ const (
 // Issue is a new grant.
 type Issue struct {
 	Customer uuid.UUID
-	Unit     string
-	// Amount is the face value in Unit.
+	Currency string
+	// Amount is the face value in Currency.
 	Amount  int64
 	Funding FundingSource
 	// Priority orders spending, lowest first; nil is FreePriority for a free
@@ -96,7 +96,7 @@ func (in Issue) priority() int {
 
 func (in Issue) validate() error {
 	switch {
-	case in.Customer == uuid.Nil || in.Amount <= 0 || in.Unit == "":
+	case in.Customer == uuid.Nil || in.Amount <= 0 || in.Currency == "":
 		return fmt.Errorf("balance: a grant needs its customer, unit and positive amount")
 	case !in.Funding.Valid():
 		return fmt.Errorf("balance: unknown funding source %q", in.Funding)
@@ -167,7 +167,7 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 	if err := in.validate(); err != nil {
 		return gen.BillingWalletGrant{}, err
 	}
-	scale, err := b.UnitScale(ctx, in.Unit)
+	scale, err := b.UnitScale(ctx, in.Currency)
 	if err != nil {
 		return gen.BillingWalletGrant{}, err
 	}
@@ -186,7 +186,7 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 		in.Description = nil
 	}
 	grant, err := b.q.InsertWalletGrant(ctx, gen.InsertWalletGrantParams{
-		MerchantID: b.merchant, CustomerID: in.Customer, Unit: in.Unit, UnitScale: int16(scale), Amount: in.Amount, // #nosec G115 -- a scale is at most 18
+		MerchantID: b.merchant, CustomerID: in.Customer, Currency: in.Currency, UnitScale: int16(scale), Amount: in.Amount, // #nosec G115 -- a scale is at most 18
 		Priority: int16(in.priority()), FundingSource: string(in.Funding), PaidAmount: in.PaidAmount, PaidCurrency: in.PaidCurrency, // #nosec G115 -- validated 0 to 255
 		Source: in.Source, SourceID: sourceID, Invoker: in.Invoker, ProductID: in.Product, InvoiceLineID: in.InvoiceLine,
 		PaymentID: in.Payment, Description: in.Description, EffectiveAt: effective, ExpiresAt: in.ExpiresAt,
@@ -194,7 +194,7 @@ func (b *Book) Issue(ctx context.Context, in Issue) (gen.BillingWalletGrant, err
 	if err != nil {
 		return grant, fmt.Errorf("balance: record the grant: %w", err)
 	}
-	if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Unit, Type: Deposit, Grant: grant.ID, Amount: grant.Amount,
+	if _, _, err := b.Post(ctx, Transaction{Customer: grant.CustomerID, Currency: grant.Currency, Type: Deposit, Grant: grant.ID, Amount: grant.Amount,
 		Coord: Coord{Operation: OpDeposit, Source: "grant", SourceID: grant.ID.String()}, Invoker: &grant.Invoker}); err != nil {
 		return grant, fmt.Errorf("balance: deposit grant %s: %w", grant.ID, err)
 	}
@@ -232,7 +232,7 @@ func (b *Book) GiveBack(ctx context.Context, customer uuid.UUID, currency string
 		return grant, err
 	}
 	grant, err = b.q.InsertWalletGrant(ctx, gen.InsertWalletGrantParams{
-		MerchantID: b.merchant, CustomerID: customer, Unit: currency, UnitScale: int16(scale), Amount: amount, // #nosec G115 -- a scale is at most 18
+		MerchantID: b.merchant, CustomerID: customer, Currency: currency, UnitScale: int16(scale), Amount: amount, // #nosec G115 -- a scale is at most 18
 		Priority: FreePriority, FundingSource: string(Grant), Source: UsageReversal, SourceID: &key, Invoker: "openrails", EffectiveAt: b.now(),
 	})
 	if err != nil {

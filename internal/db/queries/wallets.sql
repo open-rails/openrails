@@ -118,19 +118,19 @@ ORDER BY created_at, id;
 
 -- name: ListGrantUnitScales :many
 -- The scale each of the merchant's own units' grants were written at.
-SELECT DISTINCT unit::text AS unit, unit_scale::int AS scale
+SELECT DISTINCT currency::text AS unit, unit_scale::int AS scale
 FROM billing.wallet_grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND unit <> ALL(sqlc.arg(registry)::text[])
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND currency <> ALL(sqlc.arg(registry)::text[])
 ORDER BY 1, 2;
 
 -- name: ListGrantDrifts :many
 -- Grants whose remaining amount disagrees with the transactions naming them.
-SELECT g.id, g.customer_id, g.unit, g.remaining AS stored, COALESCE(x.amount, 0)::bigint AS logged
+SELECT g.id, g.customer_id, g.currency, g.remaining AS stored, COALESCE(x.amount, 0)::bigint AS logged
 FROM billing.wallet_grants g
 LEFT JOIN (SELECT grant_id, sum(amount) AS amount FROM billing.wallet_transactions
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid GROUP BY grant_id) x ON x.grant_id = g.id
 WHERE g.merchant_id = sqlc.arg(merchant_id)::uuid AND g.remaining <> COALESCE(x.amount, 0)
-ORDER BY g.unit, g.id;
+ORDER BY g.currency, g.id;
 
 -- name: ListWalletDrifts :many
 -- Wallets whose balance disagrees with their transactions or with the
@@ -148,5 +148,5 @@ ORDER BY 2, 1;
 -- name: GetGrantUnitScale :one
 -- The scale a unit's grants were written at, once it has one.
 SELECT unit_scale::int AS scale FROM billing.wallet_grants
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND unit = sqlc.arg(unit)::text
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND currency = sqlc.arg(unit)::text
 LIMIT 1;

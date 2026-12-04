@@ -139,7 +139,7 @@ func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, reopen
 // and the loss: an overpayment grant, paid at face, naming the recovery.
 func (s reversalSync) credit(ctx context.Context, r gen.BillingPayment, excess int64) error {
 	currency := s.p.Currency
-	_, err := s.book.Issue(ctx, balance.Issue{Customer: s.p.CustomerID, Unit: currency, Amount: excess, Funding: balance.Overpayment,
+	_, err := s.book.Issue(ctx, balance.Issue{Customer: s.p.CustomerID, Currency: currency, Amount: excess, Funding: balance.Overpayment,
 		PaidAmount: excess, PaidCurrency: &currency, Source: "dispute_won_credit", SourceID: r.ID.String(), Invoker: s.p.CustomerID.String(), Payment: &r.ID})
 	return err
 }

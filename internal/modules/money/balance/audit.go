@@ -14,13 +14,13 @@ import (
 type GrantDrift struct {
 	Grant    uuid.UUID `json:"grant_id"`
 	Customer uuid.UUID `json:"customer_id"`
-	Unit     string    `json:"unit"`
+	Currency string    `json:"currency"`
 	Stored   int64     `json:"remaining"`
 	Logged   int64     `json:"transactions"`
 }
 
 func (d GrantDrift) String() string {
-	return fmt.Sprintf("grant %s (%s, customer %s): remaining %d, transactions %d", d.Grant, d.Unit, d.Customer, d.Stored, d.Logged)
+	return fmt.Sprintf("grant %s (%s, customer %s): remaining %d, transactions %d", d.Grant, d.Currency, d.Customer, d.Stored, d.Logged)
 }
 
 // WalletDrift is a customer's wallet whose balance disagrees with its
@@ -76,7 +76,7 @@ func Audit(ctx context.Context, q gen.DBTX, merchant uuid.UUID) (Report, error) 
 		return r, fmt.Errorf("balance: audit grants: %w", err)
 	}
 	for _, l := range grants {
-		r.Grants = append(r.Grants, GrantDrift{Grant: l.ID, Customer: l.CustomerID, Unit: l.Unit, Stored: l.Stored, Logged: l.Logged})
+		r.Grants = append(r.Grants, GrantDrift{Grant: l.ID, Customer: l.CustomerID, Currency: l.Currency, Stored: l.Stored, Logged: l.Logged})
 	}
 	wallets, err := g.ListWalletDrifts(ctx, merchant)
 	if err != nil {

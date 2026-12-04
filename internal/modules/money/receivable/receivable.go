@@ -24,13 +24,13 @@ import (
 // funding's key (grant id and invoice), so a replay spends and pays nothing
 // again. It returns the amount repaid.
 func Repay(ctx context.Context, d *db.DB, merchantID uuid.UUID, grant gen.BillingWalletGrant, funded int64, now time.Time) (int64, error) {
-	if unit.IsUnitCode(grant.Unit) {
+	if unit.IsUnitCode(grant.Currency) {
 		return 0, nil
 	}
 	book := balance.New(d.Gen(ctx), merchantID, func() time.Time { return now })
-	return settle(ctx, d, merchantID, grant.CustomerID, grant.Unit, min(funded, grant.Remaining), nil, now, func(amount int64, invoice uuid.UUID) (bool, error) {
+	return settle(ctx, d, merchantID, grant.CustomerID, grant.Currency, min(funded, grant.Remaining), nil, now, func(amount int64, invoice uuid.UUID) (bool, error) {
 		coord := balance.Coord{Operation: balance.OpDeposit, Source: "grant", SourceID: grant.ID.String() + ":" + invoice.String()}
-		return book.PayDue(ctx, grant.CustomerID, grant.Unit, amount, coord, grant.ID, invoice)
+		return book.PayDue(ctx, grant.CustomerID, grant.Currency, amount, coord, grant.ID, invoice)
 	})
 }
 

@@ -50,6 +50,6 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 	now := s.now()
 	book := balance.New(q, mid, func() time.Time { return now })
 	coord := balance.Coord{Operation: balance.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
-	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Unit, units(after)-units(before), grant.ID, coord, &reversal.ID)
+	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Currency, units(after)-units(before), grant.ID, coord, &reversal.ID)
 	return err
 }

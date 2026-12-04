@@ -38,7 +38,7 @@ func balanceAgrees(t *testing.T, w *world, customer billing.CustomerID, currency
 	mid := w.alpha.MerchantID().UUID()
 	var amount, grants, logged, owed, due int64
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT b.balance,"+
-		" (SELECT COALESCE(sum(l.remaining), 0) FROM "+booksTable(w, "wallet_grants")+" l WHERE l.merchant_id = b.merchant_id AND l.customer_id = b.customer_id AND l.unit = b.currency)::bigint,"+
+		" (SELECT COALESCE(sum(l.remaining), 0) FROM "+booksTable(w, "wallet_grants")+" l WHERE l.merchant_id = b.merchant_id AND l.customer_id = b.customer_id AND l.currency = b.currency)::bigint,"+
 		" (SELECT COALESCE(sum(x.amount), 0) FROM "+booksTable(w, "wallet_transactions")+" x WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency)::bigint,"+
 		" COALESCE((SELECT r.amount_due FROM "+booksTable(w, "receivables")+" r WHERE r.merchant_id = b.merchant_id AND r.customer_id = b.customer_id AND r.currency = b.currency), 0)::bigint,"+
 		" (SELECT COALESCE(sum(i.total - i.amount_paid), 0) FROM "+booksTable(w, "invoices")+" i WHERE i.merchant_id = b.merchant_id AND i.customer_id = b.customer_id"+
@@ -52,7 +52,7 @@ func balanceAgrees(t *testing.T, w *world, customer billing.CustomerID, currency
 
 	rows, err := w.pool.Query(t.Context(), "SELECT l.id, l.amount, l.remaining, l.emptied_at IS NOT NULL,"+
 		" (SELECT COALESCE(sum(x.amount), 0) FROM "+booksTable(w, "wallet_transactions")+" x WHERE x.merchant_id = l.merchant_id AND x.grant_id = l.id)::bigint"+
-		" FROM "+booksTable(w, "wallet_grants")+" l WHERE l.merchant_id = $1 AND l.customer_id = $2 AND l.unit = $3", mid, customer.UUID(), currency)
+		" FROM "+booksTable(w, "wallet_grants")+" l WHERE l.merchant_id = $1 AND l.customer_id = $2 AND l.currency = $3", mid, customer.UUID(), currency)
 	require.NoError(t, err)
 	type grant struct {
 		ID                uuid.UUID
@@ -147,9 +147,9 @@ func balanceIsGrantsAndTransactions(t *testing.T) {
 		"UPDATE " + booksTable(w, "wallet_grants") + " SET amount = amount + 1 WHERE merchant_id = $1",
 		"UPDATE " + booksTable(w, "wallets") + " SET balance = -1 WHERE merchant_id = $1",
 		"INSERT INTO " + booksTable(w, "wallet_transactions") + " (merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at)" +
-			" SELECT merchant_id, customer_id, unit, 'deposit', id, amount, amount, 'deposit', 'grant', id::text || '/again', now() FROM " + booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
+			" SELECT merchant_id, customer_id, currency, 'deposit', id, amount, amount, 'deposit', 'grant', id::text || '/again', now() FROM " + booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
 		"INSERT INTO " + booksTable(w, "wallet_transactions") + " (merchant_id, customer_id, currency, type, grant_id, amount, ending_balance, operation, source, source_id, occurred_at)" +
-			" SELECT merchant_id, customer_id, unit, 'spend', id, -1, -1, 'spend', 'critical', id::text || '/below', now() FROM " + booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
+			" SELECT merchant_id, customer_id, currency, 'spend', id, -1, -1, 'spend', 'critical', id::text || '/below', now() FROM " + booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
 		"INSERT INTO " + booksTable(w, "receivables") + " (merchant_id, customer_id, currency, amount_due) SELECT merchant_id, customer_id, 'USD', -1 FROM " +
 			booksTable(w, "wallet_grants") + " WHERE merchant_id = $1",
 	} {
@@ -267,7 +267,7 @@ func unitScaleIsItsGrants(t *testing.T) {
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 400, Source: "critical", SourceID: "s66-gold"}})
 	require.NoError(t, err)
 	var scale int
-	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+booksTable(a.world, "wallet_grants")+" WHERE merchant_id = $1 AND unit = 'GOLD'",
+	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT DISTINCT unit_scale FROM "+booksTable(a.world, "wallet_grants")+" WHERE merchant_id = $1 AND currency = 'GOLD'",
 		a.alpha.MerchantID().UUID()).Scan(&scale))
 	require.Equal(t, goldUnit.Scale, scale, "the grant records the scale its units were written at")
 	potion, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "s66-potion", DisplayName: "Potion", Ownership: "consumable"})

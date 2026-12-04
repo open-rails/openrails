@@ -39,7 +39,7 @@ func TestLedgerMaintenance(t *testing.T) {
 					require.NoError(t, tx.QueryRow(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "customers"}.Sanitize()+" (merchant_id) VALUES ($1) RETURNING id", merchant).Scan(&customer))
 					if what == "grant" {
 						_, err := tx.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "wallet_grants"}.Sanitize()+
-							" (merchant_id,customer_id,unit,unit_scale,amount,remaining,priority,funding_source,paid_amount,source,invoker,effective_at) VALUES ($1,$2,'USD',6,5,5,1,'grant',0,'critical','critical',now())", merchant, customer)
+							" (merchant_id,customer_id,currency,unit_scale,amount,remaining,priority,funding_source,paid_amount,source,invoker,effective_at) VALUES ($1,$2,'USD',6,5,5,1,'grant',0,'critical','critical',now())", merchant, customer)
 						require.NoError(t, err)
 						return
 					}

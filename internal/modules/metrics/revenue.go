@@ -117,7 +117,7 @@ LEFT JOIN LATERAL (
 
 	// revenueUnitSQL: the grants' money each line priced in a merchant's unit
 	// was paid with, by spend.
-	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, grant.paid_amount, COALESCE(grant.paid_currency, grant.unit), grant.amount, grant.source,
+	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, grant.paid_amount, COALESCE(grant.paid_currency, grant.currency), grant.amount, grant.source,
        (SELECT COALESCE(sum(y.amount), 0) FROM billing.wallet_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
@@ -142,7 +142,7 @@ WHERE (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner
 	// own (its cash returns the money).
 	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
        COALESCE(xi.origin = 'usage', false), x.operation = 'usage_posting',
-       grant.paid_amount, COALESCE(grant.paid_currency, grant.unit), grant.amount, grant.source, COALESCE('prod_' || grant.product_id::text, ''),
+       grant.paid_amount, COALESCE(grant.paid_currency, grant.currency), grant.amount, grant.source, COALESCE('prod_' || grant.product_id::text, ''),
        COALESCE((SELECT sum(y.amount) FROM billing.wallet_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint,
        COALESCE(r.refunded_payment_id = grant.payment_id AND ri.origin <> 'usage', false)
@@ -191,7 +191,7 @@ ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversa
 	// revenueGrantsSQL: the grants with money (bought, paid beyond what was
 	// due, or usage given back in a currency) open at $2, with their
 	// movements before $3.
-	revenueGrantsSQL = `SELECT grant.id, grant.paid_amount, COALESCE(grant.paid_currency, grant.unit), grant.amount, grant.source, COALESCE('prod_' || grant.product_id::text, ''), x.amount, x.occurred_at
+	revenueGrantsSQL = `SELECT grant.id, grant.paid_amount, COALESCE(grant.paid_currency, grant.currency), grant.amount, grant.source, COALESCE('prod_' || grant.product_id::text, ''), x.amount, x.occurred_at
 FROM billing.wallet_grants grant
 JOIN billing.wallet_transactions x ON x.merchant_id = grant.merchant_id AND x.grant_id = grant.id AND x.occurred_at < $3
 WHERE grant.merchant_id = $1 AND COALESCE(grant.emptied_at, 'infinity'::timestamptz) > $2

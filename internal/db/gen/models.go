@@ -1540,11 +1540,11 @@ type BillingWalletGrant struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	// What the grant counts: a registry currency, or a merchant-defined unit.
-	Unit string
+	// The wallet the grant is in: a registry currency, or a merchant-defined unit.
+	Currency string
 	// The decimal scale the grant's amounts were written at: the registry's for a currency, the merchant's declaration for its own unit when the grant was made. A configuration that later rescales a unit with grants is caught at load.
 	UnitScale int16
-	// The face value the grant delivered, in its unit.
+	// The face value the grant delivered, in its currency.
 	Amount int64
 	// What is left: amount plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.
 	Remaining int64

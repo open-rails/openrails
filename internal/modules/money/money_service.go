@@ -479,9 +479,9 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 					Field: "amount", Committed: existing.Amount, Retried: params.Amount,
 				}
 			}
-			if existing.Unit != cur {
+			if existing.Currency != cur {
 				return nil, &IdempotencyConflict{Operation: string(OpDeposit), Source: params.Source, SourceID: *params.SourceID,
-					Field: "currency", Committed: existing.Unit, Retried: cur}
+					Field: "currency", Committed: existing.Currency, Retried: cur}
 			}
 			retryExpiry, err := params.expiryAt(existing.EffectiveAt)
 			if err != nil {
@@ -524,7 +524,7 @@ func (s *MoneyService) depositTx(ctx context.Context, d *db.DB, params DepositPa
 		invoker = customerID.String() // the customer funded its own balance
 	}
 	issue := balance.Issue{
-		Customer: customerID, Unit: cur, Amount: params.Amount, Funding: funding, Priority: params.Priority,
+		Customer: customerID, Currency: cur, Amount: params.Amount, Funding: funding, Priority: params.Priority,
 		Source: params.Source, SourceID: derefStr(params.SourceID), Invoker: invoker,
 		Description: params.Description, EffectiveAt: now, ExpiresAt: expiresAt,
 	}
@@ -576,7 +576,7 @@ func walletGrantTxn(grant gen.BillingWalletGrant) *models.MoneyTransaction {
 		ID:              grant.ID,
 		MerchantID:      grant.MerchantID,
 		CustomerID:      grant.CustomerID,
-		Currency:        grant.Unit,
+		Currency:        grant.Currency,
 		Invoker:         grant.Invoker,
 		Amount:          grant.Amount,
 		TransactionType: "deposit",

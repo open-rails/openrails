@@ -41,7 +41,7 @@ func walletGrantFromRow(row gen.GetWalletGrantRow, now time.Time) billing.Wallet
 		c := catalog.Currency(*row.PaidCurrency)
 		paidCurrency = &c
 	}
-	return billing.WalletGrant{ID: billing.WalletGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Unit),
+	return billing.WalletGrant{ID: billing.WalletGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Currency),
 		Amount: row.Amount, SpentAmount: row.Spent, RemainingAmount: row.Remaining,
 		ExpiredAmount: row.Expired, RefundedAmount: row.Refunded, Priority: int(row.Priority), State: state,
 		FundingSource: billing.WalletFundingSource(row.FundingSource), PaidAmount: row.PaidAmount, PaidCurrency: paidCurrency,
