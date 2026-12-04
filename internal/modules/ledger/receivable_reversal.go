@@ -61,6 +61,8 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 	// What the payment's chargebacks have reopened (and each its own) and its
 	// refunds given back, as of each reversal in turn.
 	var reopened, refunded int64
+	// A chargeback's debt left open by its wins so far: a later win of it
+	// resolves against what remains.
 	reopenedBy, charged := map[uuid.UUID]int64{}, map[uuid.UUID]bool{}
 	var last uuid.UUID
 	for _, r := range reversals {
@@ -86,11 +88,9 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 			if id, err := uuid.Parse(metadataString(r.Metadata, "reverses_payment_id")); err == nil && charged[id] {
 				chargeback = id
 			}
-			debt, open := reopenedBy[chargeback]
-			claim := min(r.Amount, debt)
+			claim := max(min(r.Amount, reopenedBy[chargeback]), 0)
 			if r.ReceivableChange == nil {
-				// A chargeback's later wins find its debt already resolved.
-				if !open || debt <= 0 {
+				if claim == 0 {
 					err = s.mark(ctx, r, 0)
 				} else {
 					err = s.recovery(ctx, r, chargeback, claim)
@@ -99,8 +99,8 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 					return err
 				}
 			}
-			reopened -= reopenedBy[chargeback]
-			delete(reopenedBy, chargeback)
+			reopenedBy[chargeback] -= claim
+			reopened -= claim
 		}
 	}
 	return nil
@@ -117,7 +117,7 @@ type reversalSync struct {
 
 // mark records once what reversal r moved of what is owed.
 func (s reversalSync) mark(ctx context.Context, r gen.BillingPayment, change int64) error {
-	n, err := s.q.MarkReversalReceivable(ctx, gen.MarkReversalReceivableParams{MerchantID: s.merchant, ID: r.ID, Change: change})
+	n, err := s.q.MarkReversalReceivable(ctx, gen.MarkReversalReceivableParams{MerchantID: s.merchant, ID: r.ID, Change: change, Now: s.now})
 	if err == nil && n != 1 {
 		err = fmt.Errorf("receivable: reversal %s was already synced", r.ID)
 	}
@@ -145,18 +145,20 @@ func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, charge
 	if err != nil || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
 		return err
 	}
-	voided, err := resolveReopened(ctx, s.d, s.merchant, invoice, r.ID, claim, s.now, s.clock)
+	off, err := resolveReopened(ctx, s.d, s.merchant, invoice, r.ID, claim, s.now, s.clock)
 	if err != nil {
 		return err
 	}
-	// What the win voided is what it moved of what is owed.
-	return s.mark(ctx, r, -voided)
+	// What the win took off what was due is what it moved of what is owed.
+	return s.mark(ctx, r, -off)
 }
 
-// resolveReopened refunds, of what the customer paid on a won chargeback's
-// reopened invoice in cash, up to claim (less what was already returned),
-// each payment through its own rail, then voids what the invoice still has
-// due and returns it.
+// resolveReopened applies claim, what a win recovered of a chargeback's
+// reopened debt, to its invoice: it refunds what the customer paid on it in
+// cash (each payment's settlement less what was returned or reversed of it
+// already) through that payment's rail, then takes the rest off what the
+// invoice still has due, and returns that. A win voids only what it
+// covered: what it did not stays due.
 func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoice gen.BillingInvoice, recovery uuid.UUID, claim int64, now time.Time, clock clockwork.Clock) (int64, error) {
 	q := d.Gen(ctx)
 	paid, err := q.ListInvoiceCashSettlements(ctx, gen.ListInvoiceCashSettlementsParams{MerchantID: merchantID, InvoiceID: invoice.ID})
@@ -165,10 +167,9 @@ func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoic
 	}
 	left := claim
 	for _, p := range paid {
-		left -= p.Returned
-	}
-	for _, p := range paid {
-		refund := min(max(p.Settled-p.Returned, 0), left)
+		// What support already refunded, or a chargeback took, is the
+		// customer's again: never refunded twice.
+		refund := min(max(p.Settled-p.Returned-p.Reversed, 0), left)
 		if refund <= 0 {
 			continue
 		}
@@ -180,15 +181,14 @@ func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoic
 		}
 		left -= refund
 	}
-	due := usage.Due(invoice)
-	if due <= 0 || invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
+	off := min(usage.Due(invoice), left)
+	if off <= 0 || invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
 		return 0, nil
 	}
-	voided, err := usage.VoidInvoice(ctx, d, invoice, now)
-	if err != nil || !voided {
+	if _, err := usage.WriteDownReopened(ctx, d, invoice, off, now); err != nil {
 		return 0, err
 	}
-	return due, nil
+	return off, nil
 }
 
 // ResolveWonReopened, as a collection of an invoice ends or a payment
@@ -214,11 +214,15 @@ func ResolveWonReopened(ctx context.Context, d *db.DB, merchantID, invoiceID uui
 	if chargeback.ReceivableChange != nil {
 		reopened = *chargeback.ReceivableChange
 	}
-	voided, err := resolveReopened(ctx, d, merchantID, invoice, won.Latest, min(won.Recovered, reopened), timeutil.FirstClock(clock).Now(), clock)
+	// Earlier wins resolved what they covered: these resolve against what
+	// remains.
+	claim := max(min(won.UnresolvedAmount, reopened-(won.Recovered-won.UnresolvedAmount)), 0)
+	now := timeutil.FirstClock(clock).Now()
+	off, err := resolveReopened(ctx, d, merchantID, invoice, won.Latest, claim, now, clock)
 	if err != nil {
 		return err
 	}
-	return q.MarkChargebackRecoveries(ctx, gen.MarkChargebackRecoveriesParams{MerchantID: merchantID, ChargebackID: *invoice.ReopensPaymentID, Latest: won.Latest, Change: -voided})
+	return q.MarkChargebackRecoveries(ctx, gen.MarkChargebackRecoveriesParams{MerchantID: merchantID, ChargebackID: *invoice.ReopensPaymentID, Latest: won.Latest, Change: -off, Now: now})
 }
 
 // RefundOverpaid refunds, in d's transaction, excess of a usage invoice

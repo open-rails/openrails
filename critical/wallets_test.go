@@ -5,6 +5,7 @@ package critical_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/nmimock"
 )
 
 // A customer's wallet holds what it was given or bought, spent in priority
@@ -39,6 +41,12 @@ func TestWallets(t *testing.T) {
 	t.Run("OR-J40-S77/credit-paid-usage-beside-a-voided-reopened-debt-won-refunds-nothing", creditsBesideVoidedWin)
 	t.Run("OR-J40-S78/of-two-payments-chargebacks-won-only-the-one-paid-twice-is-refunded-once", twoPaymentsOneRefund)
 	t.Run("OR-J40-S79/a-win-while-the-reopened-debts-collection-is-in-flight-refunds-when-it-settles", winWhileCollecting)
+	t.Run("OR-J40-S80/credit-granted-after-a-chargeback-never-pays-its-reopened-debt", creditNeverPaysReopened)
+	t.Run("OR-J40-S81/two-remittances-on-a-won-reopened-debt-each-raise-their-own-refund-item", twoRemittancesTwoItems)
+	t.Run("OR-J40-S82/a-payment-support-refunded-is-not-refunded-again-when-the-dispute-is-won", refundedNotRefundedAgain)
+	t.Run("OR-J40-S83/a-partial-win-takes-off-only-what-it-covered-and-a-later-win-the-rest", partialWinLeavesRest)
+	t.Run("OR-J40-S84/a-win-awaiting-a-collection-across-a-month-end-leaves-the-closed-month-unchanged", winAcrossMonthEnd)
+	t.Run("OR-J40-S85/a-collection-declined-after-a-win-voids-the-reopened-debt", declineAfterWin)
 	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
 	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
 	t.Run("OR-J48-S21/a-live-gate-hold-keeps-its-units-from-an-invoice-paid-from-the-wallet", heldUnitsPayNoInvoice)
@@ -537,4 +545,151 @@ func reopenedOf(t *testing.T, a *authorityWorld, customer billing.CustomerID, am
 	}
 	t.Fatalf("no reopened debt of %d", amount)
 	return nil
+}
+
+// Alice's $30.00 card payment is charged back and $50 of credit is granted
+// her: credit never pays a reopened debt, which is payable in cash only, so
+// a win finds it unpaid and voids it, refunding nothing.
+func creditNeverPaysReopened(t *testing.T) {
+	a, customer, payment, _ := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s80-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 50_000_000, Source: "critical", SourceID: "s80-gift"}})
+	require.NoError(t, err)
+	owedIsReceivable(t, a, customer, 30_000_000)
+	reopened := chargebackInvoice(t, a, customer)
+	require.EqualValues(t, 30_000_000, reopened.Usage.AmountDue, "the credit paid none of it")
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s80-won")
+	require.Equal(t, billing.InvoiceVoid, chargebackInvoice(t, a, customer).Status)
+	require.Empty(t, overpaymentRefunds(t, w, customer))
+	owedIsReceivable(t, a, customer, 0)
+	booksAudited(t, w)
+}
+
+// Alice pays her $30.00 reopened debt by two remittances, $10 and $20, and
+// the dispute is won: no rail refunds a remittance, so each is an item for
+// staff to refund.
+func twoRemittancesTwoItems(t *testing.T) {
+	a, customer, payment, _ := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s81-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	reopened := chargebackInvoice(t, a, customer)
+	remit(t, a, reopened.ID, 10_000_000, "s81-first")
+	remit(t, a, reopened.ID, 20_000_000, "s81-second")
+	owedIsReceivable(t, a, customer, 0)
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s81-won")
+	overpaid := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeOverpaid, "")
+	require.Len(t, overpaid, 1)
+	require.Len(t, incidentItems(t, a.alpha, overpaid[0].ID), 2, "each remittance is refunded")
+	booksAudited(t, w)
+}
+
+// Alice's $30.00 reopened debt is collected from her card again, and support
+// refunds that payment; then the dispute is won: she has her money back
+// already, so nothing is refunded and staff are asked for nothing.
+func refundedNotRefundedAgain(t *testing.T) {
+	a, customer, payment, fleet := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s82-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	collectReopened(t, a, customer, fleet, 2)
+	again := chargebackInvoice(t, a, customer).Payment.PaymentID
+	require.NotNil(t, again)
+	_, err = service.Refund(ctx, again.UUID(), "s82-support-refund", 30_000_000, payments.ReversalRefund)
+	require.NoError(t, err)
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s82-won")
+	require.Empty(t, overpaymentRefunds(t, w, customer))
+	require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeOverpaid, ""))
+	booksAudited(t, w)
+}
+
+// Alice's $30.00 card payment is charged back and $20 of it won: the win
+// takes $20 off the unpaid reopened debt and leaves $10 due; a later $10 win
+// takes the rest. The $30 she paid stays revenue throughout.
+func partialWinLeavesRest(t *testing.T) {
+	a, customer, payment, _ := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s83-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	win(t, w, service, payment, chargeback.ID, 20_000_000, "s83-first")
+	reopened := chargebackInvoice(t, a, customer)
+	require.Equal(t, billing.InvoiceOpen, reopened.Status)
+	require.EqualValues(t, 10_000_000, reopened.Total, "the win took off what it covered")
+	owedIsReceivable(t, a, customer, 10_000_000)
+	require.EqualValues(t, 30_000_000, netRevenueIn(t, a.alpha, window(w), "USD"))
+	require.Zero(t, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"])
+	win(t, w, service, payment, chargeback.ID, 10_000_000, "s83-second")
+	require.Equal(t, billing.InvoiceVoid, chargebackInvoice(t, a, customer).Status)
+	owedIsReceivable(t, a, customer, 0)
+	require.Empty(t, overpaymentRefunds(t, w, customer))
+	require.EqualValues(t, 30_000_000, netRevenueIn(t, a.alpha, window(w), "USD"))
+	booksAudited(t, w)
+}
+
+// heldSale parks the gateway's next sale before it acts: a collection in
+// flight.
+func heldSale(p *nmiJournal) *nmimock.Held {
+	return p.core.Hold(func(r *http.Request) bool {
+		if !strings.HasSuffix(r.URL.Path, "/transact.php") {
+			return false
+		}
+		_ = r.ParseForm()
+		return r.Form.Get("type") == "sale"
+	}, nmimock.HoldRequest)
+}
+
+// The dispute of Alice's charged-back $30.00 is won while her card is being
+// charged for the reopened debt, and the charge settles next month: the
+// month the win landed in shows nothing of it before or after; the refund
+// and the win post when it resolves.
+func winAcrossMonthEnd(t *testing.T) {
+	a, p, customer, payment, fleet := cardCollectedUsageAt(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s84-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	held := heldSale(p)
+	defer held.Release()
+	runUsageDue(t, fleet)
+	<-held.Arrived()
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s84-won")
+	now := w.clock.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	month := instants(start, start.AddDate(0, 1, 0))
+	before := revenueIn(t, a.alpha, month, "USD")
+	nextMonth(w)
+	held.Release()
+	eventually(t, func() bool { return len(overpaymentRefunds(t, w, customer)) == 1 }, 15*time.Second, 20*time.Millisecond, "refunded as the collection settled")
+	require.Equal(t, before, revenueIn(t, a.alpha, month, "USD"), "the closed month is unchanged")
+	booksAudited(t, w)
+}
+
+// The dispute of Alice's charged-back $30.00 is won while her card is being
+// charged for the reopened debt, and the charge declines: the win resolves
+// then, voiding the debt, with nothing to refund.
+func declineAfterWin(t *testing.T) {
+	a, p, customer, payment, fleet := cardCollectedUsageAt(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s85-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	held := heldSale(p)
+	defer held.Release()
+	runUsageDue(t, fleet)
+	<-held.Arrived()
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s85-won")
+	owedIsReceivable(t, a, customer, 30_000_000)
+	p.core.SetDecline("4242", "202")
+	held.Release()
+	eventually(t, func() bool { return chargebackInvoice(t, a, customer).Status == billing.InvoiceVoid }, 15*time.Second, 20*time.Millisecond,
+		"the declined collection resolves the win")
+	owedIsReceivable(t, a, customer, 0)
+	require.Empty(t, overpaymentRefunds(t, w, customer))
+	booksAudited(t, w)
 }

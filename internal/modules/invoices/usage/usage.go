@@ -185,17 +185,24 @@ func Pay(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, amount 
 		paid := *invoice.AmountPaid - amount
 		before.AmountPaid = &paid
 	}
-	// A draft completes when it is issued.
+	return complete(ctx, d, before, invoice, payment, now)
+}
+
+// complete completes an issued usage invoice its payment or write-down left
+// nothing due: numbered, with payment (nil for none) and invoice.paid. Any
+// other it leaves, reporting the change. A draft completes when it is issued.
+func complete(ctx context.Context, d *db.DB, before, invoice gen.BillingInvoice, payment *uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
 	if invoice.Status == string(billing.InvoiceDraft) || invoice.AmountPaid == nil || *invoice.AmountPaid != invoice.Total {
 		return invoice, changed(ctx, d, before, invoice, now)
 	}
+	q := d.Gen(ctx)
 	n, err := q.NextInvoiceNumber(ctx)
 	if err != nil {
 		return invoice, err
 	}
 	number := n
-	if c, err := q.CompleteUsageInvoice(ctx, gen.CompleteUsageInvoiceParams{MerchantID: merchantID, ID: invoiceID, Number: number, PaymentID: payment, Now: now}); err != nil || c != 1 {
-		return invoice, errors.Join(err, fmt.Errorf("usage invoice %s did not complete", invoiceID))
+	if c, err := q.CompleteUsageInvoice(ctx, gen.CompleteUsageInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Number: number, PaymentID: payment, Now: now}); err != nil || c != 1 {
+		return invoice, errors.Join(err, fmt.Errorf("usage invoice %s did not complete", invoice.ID))
 	}
 	invoice.Status, invoice.PaymentStatus, invoice.Number = string(billing.InvoicePaid), string(billing.PaymentIntentSucceeded), &number
 	data := billing.InvoiceHostEvent{Number: &number}
@@ -294,6 +301,34 @@ func StopCollection(ctx context.Context, q *gen.Queries, merchantID, invoiceID u
 		return errors.Join(err, fmt.Errorf("usage invoice %s collection did not stop", invoiceID))
 	}
 	return nil
+}
+
+// WriteDownReopened takes amount off what a chargeback's reopened debt
+// still has due, as its won dispute recovered it: its chargeback line, total
+// and due fall together, and it completes when nothing is left due. All it
+// has due, with nothing paid, voids it.
+func WriteDownReopened(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, amount int64, now time.Time) (gen.BillingInvoice, error) {
+	due := Due(invoice)
+	if invoice.ReopensPaymentID == nil || amount <= 0 || amount > due {
+		return invoice, fmt.Errorf("usage invoice %s: no write-down of %d of %d due", invoice.ID, amount, due)
+	}
+	if amount == due && Paid(invoice) == 0 {
+		_, err := VoidInvoice(ctx, d, invoice, now)
+		return invoice, err
+	}
+	q := d.Gen(ctx)
+	after, err := q.WriteDownReopenedInvoice(ctx, gen.WriteDownReopenedInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Amount: amount, Now: now})
+	if err != nil {
+		return invoice, err
+	}
+	if err := q.AddUsageChargebackLine(ctx, gen.AddUsageChargebackLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
+		CustomerID: invoice.CustomerID, Amount: -amount, Now: now}); err != nil {
+		return after, err
+	}
+	if err := moveDue(ctx, q, after, -amount, now); err != nil {
+		return after, err
+	}
+	return complete(ctx, d, invoice, after, nil, now)
 }
 
 // VoidInvoice voids an unpaid usage invoice, with invoice.voided; false when it

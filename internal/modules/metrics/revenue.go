@@ -171,14 +171,19 @@ WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'ch
   AND ` + usageLineAt + ` >= $2 AND ` + usageLineAt + ` < $3`
 
 	// revenueUsageVoidsSQL: what the usage invoices voided in [$2, $3) still
-	// had due: written off, but a reopened debt its won dispute voided (the
-	// dispute's receivable_change carries it).
+	// had due: written off, but a reopened debt a won dispute voided as it
+	// resolved (the dispute's receivable_change carries it).
 	revenueUsageVoidsSQL = `SELECT i.currency, i.total - i.amount_paid, i.voided_at
 FROM billing.invoices i
 WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid
   AND i.voided_at >= $2 AND i.voided_at < $3
   AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
-    AND d.receivable_change < 0 AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)`
+    AND d.receivable_change < 0 AND d.receivable_change_at = i.voided_at AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)`
+
+	// reversalAt dates a usage payment's reversal r: when it occurred, but a
+	// won dispute when it was resolved (its receivable_change written), if
+	// later: one awaiting its reopened debt's collection posts nothing yet.
+	reversalAt = `CASE WHEN r.reversal_kind = 'dispute_reversal' THEN GREATEST(r.occurred_at, r.receivable_change_at) ELSE r.occurred_at END`
 
 	// revenueUsageReversalsSQL: the reversals of the usage invoice payments
 	// a reversal dated in [$2, $3) reversed, in the order they were stored
@@ -187,15 +192,16 @@ WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.tota
 	revenueUsageReversalsSQL = `WITH hit AS (
     SELECT DISTINCT r.refunded_payment_id AS id FROM billing.payments r
     JOIN billing.invoices i ON i.merchant_id = r.merchant_id AND i.id = r.invoice_id AND i.origin = 'usage'
-    WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.occurred_at >= $2 AND r.occurred_at < $3
+    WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND ` + reversalAt + ` >= $2 AND ` + reversalAt + ` < $3
 )
-SELECT r.refunded_payment_id, r.id, r.currency, r.reversal_kind, r.amount, r.occurred_at, abs(COALESCE(r.receivable_change, 0))::bigint,
+SELECT r.refunded_payment_id, r.id, r.currency, r.reversal_kind, r.amount, ` + reversalAt + `, abs(COALESCE(r.receivable_change, 0))::bigint,
        COALESCE(r.refund_reason, ''), COALESCE(r.metadata ->> 'reverses_payment_id', ''),
        (SELECT COALESCE(sum((o.metadata ->> 'overpayment_excess')::bigint), 0) FROM billing.payments o
         WHERE o.merchant_id = $1 AND o.refund_reason = 'overpayment'
           AND o.metadata ->> 'overpayment_of' = r.id::text AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL)::bigint
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
+  AND (r.reversal_kind <> 'dispute_reversal' OR r.receivable_change IS NOT NULL)
 ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
 
 	// revenueGrantsSQL: the grants with money (bought, or usage given back in
@@ -233,13 +239,13 @@ LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount
     JOIN billing.invoices i ON i.merchant_id = x.merchant_id AND i.id = x.invoice_id AND i.origin = 'usage'
     WHERE x.merchant_id = $1 AND x.occurred_at >= $3 AND x.type = 'spend'
     UNION ALL
-    SELECT r.currency, r.receivable_change, r.occurred_at FROM billing.payments r
-    WHERE r.merchant_id = $1 AND r.occurred_at >= $3 AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0
+    SELECT r.currency, r.receivable_change, ` + reversalAt + ` FROM billing.payments r
+    WHERE r.merchant_id = $1 AND ` + reversalAt + ` >= $3 AND r.receivable_change IS NOT NULL AND r.receivable_change <> 0
     UNION ALL
     SELECT i.currency, -(i.total - i.amount_paid), i.voided_at FROM billing.invoices i
     WHERE i.merchant_id = $1 AND i.voided_at >= $3 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid
     AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
-        AND d.receivable_change < 0 AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)
+        AND d.receivable_change < 0 AND d.receivable_change_at = i.voided_at AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)
 )
 SELECT e.edge, b.currency, (b.due - COALESCE(sum(m.amount), 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
@@ -574,8 +580,14 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		switch {
 		case m.typ == "spend" && m.amount > 0:
 			// Usage given back: a grant at face, taken from its invoice's lines.
+		case m.typ == "spend" && m.paysUsage && m.posted && m.currency != currency:
+			// A merchant's unit's invoice is no revenue at face: the grant's
+			// money is the usage revenue.
+			post(currency, m.product, m.at, ledger.UsageRevenue, money)
 		case m.typ == "spend" && m.paysUsage && m.posted:
 			post(currency, m.product, m.at, ledger.UsageRevenue, money+m.amount)
+		case m.typ == "spend" && m.paysUsage && m.currency != currency:
+			post(currency, m.product, m.at, ledger.UsageRevenue, money)
 		case m.typ == "spend" && m.paysUsage:
 			if face := -m.amount; money < face {
 				post(currency, m.product, m.at, ledger.RevenueAdjustments, money-face)

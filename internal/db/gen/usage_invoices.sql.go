@@ -469,8 +469,9 @@ func (q *Queries) FollowUsageCollectionMethod(ctx context.Context, arg FollowUsa
 
 const getChargebackRecovery = `-- name: GetChargebackRecovery :one
 SELECT COALESCE(sum(d.amount), 0)::bigint AS recovered,
-       (array_agg(d.id ORDER BY d.created_at DESC, d.id DESC))[1]::uuid AS latest,
-       count(*) FILTER (WHERE d.receivable_change IS NULL)::bigint AS unresolved
+       COALESCE(sum(d.amount) FILTER (WHERE d.receivable_change IS NULL), 0)::bigint AS unresolved_amount,
+       count(*) FILTER (WHERE d.receivable_change IS NULL)::bigint AS unresolved,
+       COALESCE((array_agg(d.id ORDER BY d.created_at DESC, d.id DESC) FILTER (WHERE d.receivable_change IS NULL))[1], '00000000-0000-0000-0000-000000000000')::uuid AS latest
 FROM billing.payments d
 WHERE d.merchant_id = $1::uuid AND d.reversal_kind = 'dispute_reversal' AND d.status = 'succeeded' AND d.deleted_at IS NULL
   AND d.metadata ->> 'reverses_payment_id' = $2::uuid::text
@@ -482,23 +483,29 @@ type GetChargebackRecoveryParams struct {
 }
 
 type GetChargebackRecoveryRow struct {
-	Recovered  int64
-	Latest     uuid.UUID
-	Unresolved int64
+	Recovered        int64
+	UnresolvedAmount int64
+	Unresolved       int64
+	Latest           uuid.UUID
 }
 
-// What a chargeback's won disputes recovered, the latest of them, and how
-// many are recorded but not yet resolved (a win while its reopened debt's
-// collection was in flight).
+// What a chargeback's won disputes recovered, and of them those recorded
+// but not yet resolved (a win while its reopened debt's collection was in
+// flight): their amount, how many, and the latest.
 func (q *Queries) GetChargebackRecovery(ctx context.Context, arg GetChargebackRecoveryParams) (GetChargebackRecoveryRow, error) {
 	row := q.db.QueryRow(ctx, getChargebackRecovery, arg.MerchantID, arg.ChargebackID)
 	var i GetChargebackRecoveryRow
-	err := row.Scan(&i.Recovered, &i.Latest, &i.Unresolved)
+	err := row.Scan(
+		&i.Recovered,
+		&i.UnresolvedAmount,
+		&i.Unresolved,
+		&i.Latest,
+	)
 	return i, err
 }
 
 const getInvoicePayment = `-- name: GetInvoicePayment :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND invoice_id = $3::uuid AND id = $4::uuid
 `
@@ -544,6 +551,7 @@ func (q *Queries) GetInvoicePayment(ctx context.Context, arg GetInvoicePaymentPa
 		&i.RefundReason,
 		&i.PaymentMethodID,
 		&i.ReceivableChange,
+		&i.ReceivableChangeAt,
 	)
 	return i, err
 }
@@ -732,7 +740,7 @@ func (q *Queries) GetUsageInvoiceOfWindow(ctx context.Context, arg GetUsageInvoi
 }
 
 const getUsageRecoveryPayment = `-- name: GetUsageRecoveryPayment :many
-SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id, p.receivable_change FROM billing.payments p
+SELECT p.id, p.channel, p.rail, p.transaction_id, p.amount, p.currency, p.status, p.subscription_id, p.refunded_payment_id, p.metadata, p.occurred_at, p.created_at, p.card_brand, p.card_last4, p.merchant_id, p.customer_id, p.psp_id, p.reversal_kind, p.token_type, p.deleted_at, p.invoice_id, p.checkout_session_id, p.refund_reason, p.payment_method_id, p.receivable_change, p.receivable_change_at FROM billing.payments p
 JOIN billing.invoices o ON o.merchant_id = p.merchant_id AND o.id = p.invoice_id AND o.origin = 'usage'
 WHERE p.merchant_id = $1::uuid AND p.psp_id = $2::uuid
   AND p.transaction_id = $3::text AND p.deleted_at IS NULL
@@ -780,6 +788,7 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 			&i.RefundReason,
 			&i.PaymentMethodID,
 			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
 		); err != nil {
 			return nil, err
 		}
@@ -794,12 +803,12 @@ func (q *Queries) GetUsageRecoveryPayment(ctx context.Context, arg GetUsageRecov
 const insertInvoicePayment = `-- name: InsertInvoicePayment :exec
 INSERT INTO billing.payments (
     id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
-    amount, currency, occurred_at, created_at, token_type, receivable_change
+    amount, currency, occurred_at, created_at, token_type, receivable_change, receivable_change_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::uuid, $4::uuid,
     $5::text, $6::text, $7::uuid, $8::text,
     $9::bigint, $10::text, $11::timestamptz, $12::timestamptz, $13::text,
-    -$14::bigint
+    -$14::bigint, $12::timestamptz
 )
 `
 
@@ -1104,7 +1113,11 @@ SELECT p.id, (-p.receivable_change)::bigint AS settled,
        COALESCE((SELECT sum((o.metadata ->> 'overpayment_excess')::bigint) FROM billing.payments o
          WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason = 'overpayment'
            AND o.metadata ->> 'overpayment_of' <> p.id::text
-           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0)::bigint AS returned
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0)::bigint AS returned,
+       GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason IS DISTINCT FROM 'overpayment'
+           AND o.reversal_kind IN ('refund', 'chargeback', 'dispute_reversal')
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed
 FROM billing.payments p
 WHERE p.merchant_id = $1::uuid AND p.invoice_id = $2::uuid
   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL AND p.receivable_change IS NOT NULL
@@ -1120,12 +1133,14 @@ type ListInvoiceCashSettlementsRow struct {
 	ID       uuid.UUID
 	Settled  int64
 	Returned int64
+	Reversed int64
 }
 
 // The payments that settled an invoice in cash (a card, a remittance, a
 // payment observed at its provider; never a wallet's credit), in order,
-// with what each settled and what won disputes' refunds already returned of
-// it (its own overpayment's refund returned cash it never settled).
+// with what each settled, what won disputes' refunds already returned of it
+// (its own overpayment's refund returned cash it never settled), and what
+// its other refunds and chargebacks, net of their won disputes, took back.
 func (q *Queries) ListInvoiceCashSettlements(ctx context.Context, arg ListInvoiceCashSettlementsParams) ([]ListInvoiceCashSettlementsRow, error) {
 	rows, err := q.db.Query(ctx, listInvoiceCashSettlements, arg.MerchantID, arg.InvoiceID)
 	if err != nil {
@@ -1135,7 +1150,12 @@ func (q *Queries) ListInvoiceCashSettlements(ctx context.Context, arg ListInvoic
 	var items []ListInvoiceCashSettlementsRow
 	for rows.Next() {
 		var i ListInvoiceCashSettlementsRow
-		if err := rows.Scan(&i.ID, &i.Settled, &i.Returned); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Settled,
+			&i.Returned,
+			&i.Reversed,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1389,7 +1409,7 @@ func (q *Queries) ListUsageLineDrifts(ctx context.Context, merchantID uuid.UUID)
 }
 
 const listUsagePaymentReversals = `-- name: ListUsagePaymentReversals :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments
 WHERE merchant_id = $1::uuid AND refunded_payment_id = $2::uuid
   AND reversal_kind IN ('refund', 'chargeback', 'dispute_reversal') AND status = 'succeeded' AND deleted_at IS NULL
 ORDER BY created_at, reversal_kind = 'dispute_reversal', id
@@ -1438,6 +1458,7 @@ func (q *Queries) ListUsagePaymentReversals(ctx context.Context, arg ListUsagePa
 			&i.RefundReason,
 			&i.PaymentMethodID,
 			&i.ReceivableChange,
+			&i.ReceivableChangeAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1683,14 +1704,16 @@ func (q *Queries) LockUsagePaymentReversals(ctx context.Context, arg LockUsagePa
 }
 
 const markChargebackRecoveries = `-- name: MarkChargebackRecoveries :exec
-UPDATE billing.payments SET receivable_change = CASE WHEN id = $1::uuid THEN $2::bigint ELSE 0 END
-WHERE merchant_id = $3::uuid AND reversal_kind = 'dispute_reversal' AND receivable_change IS NULL
-  AND metadata ->> 'reverses_payment_id' = $4::uuid::text
+UPDATE billing.payments SET receivable_change = CASE WHEN id = $1::uuid THEN $2::bigint ELSE 0 END,
+    receivable_change_at = $3::timestamptz
+WHERE merchant_id = $4::uuid AND reversal_kind = 'dispute_reversal' AND receivable_change IS NULL
+  AND metadata ->> 'reverses_payment_id' = $5::uuid::text
 `
 
 type MarkChargebackRecoveriesParams struct {
 	Latest       uuid.UUID
 	Change       int64
+	Now          time.Time
 	MerchantID   uuid.UUID
 	ChargebackID uuid.UUID
 }
@@ -1701,6 +1724,7 @@ func (q *Queries) MarkChargebackRecoveries(ctx context.Context, arg MarkChargeba
 	_, err := q.db.Exec(ctx, markChargebackRecoveries,
 		arg.Latest,
 		arg.Change,
+		arg.Now,
 		arg.MerchantID,
 		arg.ChargebackID,
 	)
@@ -1708,12 +1732,13 @@ func (q *Queries) MarkChargebackRecoveries(ctx context.Context, arg MarkChargeba
 }
 
 const markReversalReceivable = `-- name: MarkReversalReceivable :execrows
-UPDATE billing.payments SET receivable_change = $1::bigint
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND receivable_change IS NULL
+UPDATE billing.payments SET receivable_change = $1::bigint, receivable_change_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND receivable_change IS NULL
 `
 
 type MarkReversalReceivableParams struct {
 	Change     int64
+	Now        time.Time
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 }
@@ -1721,7 +1746,12 @@ type MarkReversalReceivableParams struct {
 // Records once what a usage payment's reversal moved of what is owed: the
 // once-only guard of that move.
 func (q *Queries) MarkReversalReceivable(ctx context.Context, arg MarkReversalReceivableParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markReversalReceivable, arg.Change, arg.MerchantID, arg.ID)
+	result, err := q.db.Exec(ctx, markReversalReceivable,
+		arg.Change,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -2205,4 +2235,89 @@ func (q *Queries) VoidUsageInvoice(ctx context.Context, arg VoidUsageInvoicePara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const writeDownReopenedInvoice = `-- name: WriteDownReopenedInvoice :one
+UPDATE billing.invoices
+SET total = total - $1::bigint,
+    next_collection_attempt_at = CASE WHEN amount_paid = total - $1::bigint THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN amount_paid = total - $1::bigint THEN NULL ELSE dunning_wait END,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage' AND reopens_payment_id IS NOT NULL
+  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND $1::bigint > 0 AND amount_paid <= total - $1::bigint
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key
+`
+
+type WriteDownReopenedInvoiceParams struct {
+	Amount     int64
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// What a won dispute recovered off a chargeback's reopened debt still due:
+// its total falls with what it has due; nothing due ends its collection.
+func (q *Queries) WriteDownReopenedInvoice(ctx context.Context, arg WriteDownReopenedInvoiceParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, writeDownReopenedInvoice,
+		arg.Amount,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.OperationID,
+		&i.PaymentID,
+		&i.ReopensPaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+	)
+	return i, err
 }

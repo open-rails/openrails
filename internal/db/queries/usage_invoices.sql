@@ -315,6 +315,19 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND 
   AND amount_paid + sqlc.arg(amount)::bigint <= total
 RETURNING *;
 
+-- name: WriteDownReopenedInvoice :one
+-- What a won dispute recovered off a chargeback's reopened debt still due:
+-- its total falls with what it has due; nothing due ends its collection.
+UPDATE billing.invoices
+SET total = total - sqlc.arg(amount)::bigint,
+    next_collection_attempt_at = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE dunning_wait END,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage' AND reopens_payment_id IS NOT NULL
+  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND sqlc.arg(amount)::bigint > 0 AND amount_paid <= total - sqlc.arg(amount)::bigint
+RETURNING *;
+
 -- name: CompleteUsageInvoice :execrows
 -- A usage invoice paid in full: numbered and complete. payment_id is the
 -- payment that completed it, NULL when a funded balance did.
@@ -351,12 +364,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND invoice_id = sqlc.arg(invoic
 -- refunded, or is the rail's rounding.
 INSERT INTO billing.payments (
     id, merchant_id, customer_id, invoice_id, channel, rail, psp_id, transaction_id,
-    amount, currency, occurred_at, created_at, token_type, receivable_change
+    amount, currency, occurred_at, created_at, token_type, receivable_change, receivable_change_at
 ) VALUES (
     sqlc.arg(id)::uuid, sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(invoice_id)::uuid,
     sqlc.arg(channel)::text, sqlc.narg(rail)::text, sqlc.narg(psp_id)::uuid, sqlc.arg(transaction_id)::text,
     sqlc.arg(amount)::bigint, sqlc.arg(currency)::text, sqlc.arg(paid_at)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.narg(token_type)::text,
-    -sqlc.arg(settled)::bigint
+    -sqlc.arg(settled)::bigint, sqlc.arg(now)::timestamptz
 );
 
 -- name: GetInvoicePayment :one
@@ -432,7 +445,7 @@ FOR NO KEY UPDATE;
 -- name: MarkReversalReceivable :execrows
 -- Records once what a usage payment's reversal moved of what is owed: the
 -- once-only guard of that move.
-UPDATE billing.payments SET receivable_change = sqlc.arg(change)::bigint
+UPDATE billing.payments SET receivable_change = sqlc.arg(change)::bigint, receivable_change_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND receivable_change IS NULL;
 
 -- name: ListUsagePaymentReversals :many
@@ -453,25 +466,31 @@ FOR UPDATE;
 -- name: ListInvoiceCashSettlements :many
 -- The payments that settled an invoice in cash (a card, a remittance, a
 -- payment observed at its provider; never a wallet's credit), in order,
--- with what each settled and what won disputes' refunds already returned of
--- it (its own overpayment's refund returned cash it never settled).
+-- with what each settled, what won disputes' refunds already returned of it
+-- (its own overpayment's refund returned cash it never settled), and what
+-- its other refunds and chargebacks, net of their won disputes, took back.
 SELECT p.id, (-p.receivable_change)::bigint AS settled,
        COALESCE((SELECT sum((o.metadata ->> 'overpayment_excess')::bigint) FROM billing.payments o
          WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason = 'overpayment'
            AND o.metadata ->> 'overpayment_of' <> p.id::text
-           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0)::bigint AS returned
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0)::bigint AS returned,
+       GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason IS DISTINCT FROM 'overpayment'
+           AND o.reversal_kind IN ('refund', 'chargeback', 'dispute_reversal')
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed
 FROM billing.payments p
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(invoice_id)::uuid
   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL AND p.receivable_change IS NOT NULL
 ORDER BY p.created_at, p.id;
 
 -- name: GetChargebackRecovery :one
--- What a chargeback's won disputes recovered, the latest of them, and how
--- many are recorded but not yet resolved (a win while its reopened debt's
--- collection was in flight).
+-- What a chargeback's won disputes recovered, and of them those recorded
+-- but not yet resolved (a win while its reopened debt's collection was in
+-- flight): their amount, how many, and the latest.
 SELECT COALESCE(sum(d.amount), 0)::bigint AS recovered,
-       (array_agg(d.id ORDER BY d.created_at DESC, d.id DESC))[1]::uuid AS latest,
-       count(*) FILTER (WHERE d.receivable_change IS NULL)::bigint AS unresolved
+       COALESCE(sum(d.amount) FILTER (WHERE d.receivable_change IS NULL), 0)::bigint AS unresolved_amount,
+       count(*) FILTER (WHERE d.receivable_change IS NULL)::bigint AS unresolved,
+       COALESCE((array_agg(d.id ORDER BY d.created_at DESC, d.id DESC) FILTER (WHERE d.receivable_change IS NULL))[1], '00000000-0000-0000-0000-000000000000')::uuid AS latest
 FROM billing.payments d
 WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid AND d.reversal_kind = 'dispute_reversal' AND d.status = 'succeeded' AND d.deleted_at IS NULL
   AND d.metadata ->> 'reverses_payment_id' = sqlc.arg(chargeback_id)::uuid::text;
@@ -479,7 +498,8 @@ WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid AND d.reversal_kind = 'dispute
 -- name: MarkChargebackRecoveries :exec
 -- Records a chargeback's unresolved won disputes resolved: the latest
 -- carries what its reopened debt's void moved.
-UPDATE billing.payments SET receivable_change = CASE WHEN id = sqlc.arg(latest)::uuid THEN sqlc.arg(change)::bigint ELSE 0 END
+UPDATE billing.payments SET receivable_change = CASE WHEN id = sqlc.arg(latest)::uuid THEN sqlc.arg(change)::bigint ELSE 0 END,
+    receivable_change_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND reversal_kind = 'dispute_reversal' AND receivable_change IS NULL
   AND metadata ->> 'reverses_payment_id' = sqlc.arg(chargeback_id)::uuid::text;
 

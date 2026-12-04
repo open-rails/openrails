@@ -25,7 +25,8 @@ const overpaymentRefundKey = "overpayment"
 // RefundOverpayment queues, in d's transaction, the refund of what payment
 // brought beyond what its usage invoice had due, through the payment's rail;
 // source is what brought it (the payment's own settlement, or a won
-// dispute's recovery), and keys the refund and its incident item:
+// dispute's recovery), and keys the refund and, with the payment, its
+// incident item:
 // an overpayment is the payer's cash, never credit. What the rail's minor
 // unit cannot express stays as the charge's rounding. A payment no refund can
 // reach (a recorded remittance, Solana) is an item of the merchant's
@@ -61,7 +62,11 @@ func RefundOverpayment(ctx context.Context, d *db.DB, paymentID, source uuid.UUI
 	if err != nil || refund != "" {
 		return err
 	}
-	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: source.String()}); err != nil || recorded {
+	item := payment.ID.String()
+	if source != payment.ID {
+		item += ":" + source.String()
+	}
+	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: item}); err != nil || recorded {
 		return err
 	}
 	evidence := map[string]any{
@@ -89,7 +94,7 @@ func RefundOverpayment(ctx context.Context, d *db.DB, paymentID, source uuid.UUI
 		return err
 	}
 	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), PSP: payment.PspID, Type: incidents.ChargeUnexpected, Subject: incidents.ChargeOverpaid,
-		Severity: incidents.Critical, Action: action, Evidence: raw}, incidents.Item{Key: source.String(), Body: raw})
+		Severity: incidents.Critical, Action: action, Evidence: raw}, incidents.Item{Key: item, Body: raw})
 	return err
 }
 

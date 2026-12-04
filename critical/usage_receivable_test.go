@@ -415,7 +415,14 @@ func usageInvoiceTotalling(t *testing.T, a *authorityWorld, customer billing.Cus
 // and collected by her saved card.
 func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
 	t.Helper()
-	a, _, customer := usageBillingWorld(t, false)
+	a, _, customer, payment, fleet := cardCollectedUsageAt(t)
+	return a, customer, payment, fleet
+}
+
+// cardCollectedUsageAt is cardCollectedUsage with its NMI gateway.
+func cardCollectedUsageAt(t *testing.T) (*authorityWorld, *nmiJournal, billing.CustomerID, billing.PaymentID, *river.Client[pgx.Tx]) {
+	t.Helper()
+	a, p, customer := usageBillingWorld(t, false)
 	oneUsage(t, a.alpha, usageInput(customer, "card-collected", 3))
 	a.clock.Advance(time.Second)
 	fleet := quietFleet(t, a.world)
@@ -426,7 +433,7 @@ func cardCollectedUsage(t *testing.T) (*authorityWorld, billing.CustomerID, bill
 	}, 15*time.Second, 20*time.Millisecond)
 	invoice := oneUsageInvoice(t, a, customer)
 	require.NotNil(t, invoice.Payment.PaymentID)
-	return a, customer, *invoice.Payment.PaymentID, fleet
+	return a, p, customer, *invoice.Payment.PaymentID, fleet
 }
 
 // surplusCollectedUsage is alice's $10.00 of usage and a running charge's
