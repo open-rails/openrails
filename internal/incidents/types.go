@@ -8,6 +8,10 @@ const (
 	// cadence, a catalog file at odds with console edits, a blocked price
 	// migration, the payment page's address).
 	ConfigInvalid = "config.invalid"
+	// ConfigForeignDatabase: another database manages a webhook endpoint on a
+	// PSP's Stripe account: two deployments, or a copy of this one, are wired
+	// to it. One per PSP; its endpoints are left alone.
+	ConfigForeignDatabase = "config.foreign_database"
 	// OrphanUnplaced: provider facts kept under the cause that stops OpenRails
 	// placing them (blocks.Keep): an unmapped price, an unlinked customer, an
 	// unknown charge or subscription. One per cause.
@@ -137,6 +141,8 @@ const (
 var registry = []Type{
 	{Name: ConfigInvalid, Label: "Configuration OpenRails cannot use", Severity: High, Resolver: ByCondition,
 		Fix: operator + "correct the field, account, price or catalog entry the incident names; it resolves when the configuration is read again."},
+	{Name: ConfigForeignDatabase, Label: "Another database uses this PSP's account", Severity: Critical, Resolver: ByCondition,
+		Fix: operator + "stop the other deployment, or give each its own Stripe account; once only this database uses the account (a restore whose source is gone for good), delete the other database's webhook endpoint or clear its openrails_database metadata at Stripe. The next endpoint pass resolves it."},
 	{Name: OrphanUnplaced, Label: "Provider facts OpenRails cannot place", Severity: High, Resolver: ByCondition, Kept: true, Grouped: true, Exclusive: true,
 		Fix: operator + "map the provider price or link the provider customer; an unknown charge or subscription is placed when it appears. Discard one fact by dismissing its item with why."},
 	{Name: OrphanUnattributed, Label: "Provider subscription naming no plan or customer", Severity: High, Resolver: ByCondition, Exclusive: true,

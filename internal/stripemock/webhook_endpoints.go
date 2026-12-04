@@ -86,6 +86,24 @@ func (m *Mock) SeedManagedWebhookEndpoint(account, endpointURL, apiVersion strin
 	return m.newWebhookEndpointLocked(account, endpointURL, apiVersion, events, map[string]string{"openrails_managed": "true"})["id"].(string)
 }
 
+// SetWebhookEndpointMetadata sets one metadata key of an endpoint, as an
+// operator does at Stripe; "" removes it, as Stripe does.
+func (m *Mock) SetWebhookEndpointMetadata(account, id, key, value string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.webhookEndpoints[account] {
+		if e["id"] != id {
+			continue
+		}
+		metadata := e["metadata"].(map[string]string)
+		if value == "" {
+			delete(metadata, key)
+		} else {
+			metadata[key] = value
+		}
+	}
+}
+
 // WebhookEndpoints is a copy of the account's webhook endpoints.
 func (m *Mock) WebhookEndpoints(account string) []Object {
 	m.mu.Lock()

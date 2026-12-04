@@ -207,6 +207,7 @@ export const ja: BillingUiMessageBundle = {
     usedBy: "{names}で使用中",
     makeDefault: "デフォルトにする",
     defaultUpdated: "デフォルトのカードを更新しました。",
+    keepDefault: "{card}をデフォルトのカードのままにする",
     remove: "削除",
     removeLabel: "{label}を削除",
     removeTitle: "{label}を削除しますか？",

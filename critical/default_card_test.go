@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/stretchr/testify/require"
 )
@@ -64,6 +66,69 @@ func lastSale(t *testing.T, j *nmiJournal, last4 string) nmimock.Sale {
 	}
 	require.NotNil(t, out, "a sale on the card ending %s", last4)
 	return *out
+}
+
+// vaultHolding is the NMI vault holding the card ending last4.
+func vaultHolding(t *testing.T, j *nmiJournal, last4 string) string {
+	t.Helper()
+	for _, v := range j.core.Vaults() {
+		if v.Card.Last4 == last4 {
+			return v.ID
+		}
+	}
+	t.Fatalf("no vault holds %s", last4)
+	return ""
+}
+
+// scheduleUpdates counts the schedule updates NMI received.
+func scheduleUpdates(j *nmiJournal) int {
+	return len(j.core.CallsTo(http.MethodPost, "transact.php", func(v url.Values) bool { return v.Get("recurring") == "update_subscription" }))
+}
+
+// scheduleSwaps are the statuses of sub's payment-source swaps, oldest first.
+func scheduleSwaps(t *testing.T, a *authorityWorld, sub billing.SubscriptionID) []string {
+	t.Helper()
+	rows, err := a.pool.Query(t.Context(), "SELECT status FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+		" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'nmi_payment_source_update' ORDER BY created_at, id", a.alpha.MerchantID().UUID(), sub.UUID())
+	require.NoError(t, err)
+	statuses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	return statuses
+}
+
+// followingSchedule is alice's imported NMI schedule moved onto a card she
+// saved and made her default, which it then follows; it returns the schedule
+// and the card.
+func followingSchedule(t *testing.T, a *authorityWorld, j *nmiJournal) (*billing.Subscription, billing.PaymentMethod) {
+	t.Helper()
+	sub, _ := importNMISchedule(t, a, j, catalog.Field[int]{}, nil)
+	card := saveStoredCard(t, a, a.aliceToken, billing.PSPID(pspIDs(t, a.alpha)["nmi"]), j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "1881", Exp: "1235"}))
+	setDefaultCard(t, a, a.aliceToken, card.ID)
+	status, raw := a.request(t, http.MethodPut, "/v1/me/subscriptions/"+sub.ID.String()+"/payment-method", a.aliceToken, billing.SetSubscriptionPaymentMethodParams{})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
+	require.Nil(t, ownCard(t, a, sub.ID))
+	return sub, card
+}
+
+// buyWithNewCard checks out a weekly engine plan paid with a new card ending
+// last4, keeping the customer's default when keep.
+func buyWithNewCard(t *testing.T, a *authorityWorld, j *nmiJournal, key, last4 string, keep bool) *billing.Subscription {
+	t.Helper()
+	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Entitlements: []string{key + ":member"}})
+	require.NoError(t, err)
+	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key + "-weekly", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000, BillingIntervalHours: ptr(7 * 24), AccessDurationHours: ptr(7 * 24)}})
+	require.NoError(t, err)
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true), KeepDefault: keep,
+		Payment: &billing.PaymentParams{Token: j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"}), BillingDetails: billedTo("US", "10001")}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": key})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	invoice := paidCheckoutInvoice(t, a, raw)
+	require.NotNil(t, invoice.Lines[0].SubscriptionID)
+	sub, err := a.alpha.Subscriptions().Get(t.Context(), *invoice.Lines[0].SubscriptionID)
+	require.NoError(t, err)
+	return sub
 }
 
 func TestDefaultCard(t *testing.T) {
@@ -249,5 +314,84 @@ func TestDefaultCard(t *testing.T) {
 		// Neither merchant's card can be the other's default.
 		status, raw = a.request(t, http.MethodPut, "/v1/me/default-payment-method", atBeta, billing.SetDefaultPaymentMethodParams{PaymentMethodID: alphaCard.ID})
 		require.Equal(t, http.StatusNotFound, status, string(raw))
+	})
+
+	t.Run("OR-J12-S213/a-checkout-with-another-card-moves-the-default-and-swaps-a-following-nmi-schedule", func(t *testing.T) {
+		a, j := newNMIWorld(t)
+		sub, previous := followingSchedule(t, a, j)
+		swaps, updates := len(scheduleSwaps(t, a, sub.ID)), scheduleUpdates(j)
+
+		// The card paid with becomes the default, which the purchase follows.
+		bought := buyWithNewCard(t, a, j, "newer-plan", "3003", false)
+		card := defaultCard(t, a.alpha, sub.CustomerID)
+		require.NotNil(t, card)
+		require.NotEqual(t, previous.ID, *card, "the card paid with is the default")
+		require.Nil(t, bought.PaymentMethodID)
+		agreed, _ := agreementOf(t, a, bought.ID)
+		require.Equal(t, *card, agreed)
+
+		// Settlement only queues the schedule's swap: NMI is not asked yet.
+		queued := scheduleSwaps(t, a, sub.ID)
+		require.Len(t, queued, swaps+1)
+		require.Equal(t, "pending", queued[swaps])
+		require.Equal(t, updates, scheduleUpdates(j))
+		require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
+
+		// The operation executor runs it.
+		fleet := hostFleet(t, a.world)
+		fleet.PeriodicJobs().Clear()
+		require.NoError(t, a.engine.Start(t.Context()))
+		require.NoError(t, fleet.Start(t.Context()))
+		eventually(t, func() bool {
+			return j.core.Schedule(*sub.RailSubscriptionID).Vault == vaultHolding(t, j, "3003") && scheduleSwaps(t, a, sub.ID)[swaps] == "succeeded"
+		}, 20*time.Second, 20*time.Millisecond, "the schedule bills the new default")
+		require.Equal(t, updates+1, scheduleUpdates(j))
+		require.Nil(t, ownCard(t, a, sub.ID), "it still follows the default")
+		agreed, _ = agreementOf(t, a, sub.ID)
+		require.Equal(t, *card, agreed)
+	})
+
+	t.Run("OR-J12-S214/keeping-the-default-at-checkout-leaves-a-following-nmi-schedule-on-its-card", func(t *testing.T) {
+		a, j := newNMIWorld(t)
+		sub, previous := followingSchedule(t, a, j)
+		swaps, updates := len(scheduleSwaps(t, a, sub.ID)), scheduleUpdates(j)
+
+		kept := buyWithNewCard(t, a, j, "kept-plan", "3003", true)
+		require.Equal(t, &previous.ID, defaultCard(t, a.alpha, sub.CustomerID))
+		require.NotNil(t, kept.PaymentMethodID, "the purchase keeps the card it paid with")
+		require.NotEqual(t, previous.ID, *kept.PaymentMethodID)
+		require.Len(t, scheduleSwaps(t, a, sub.ID), swaps, "no swap is queued")
+		require.Equal(t, updates, scheduleUpdates(j))
+		require.Equal(t, vaultHolding(t, j, "1881"), j.core.Schedule(*sub.RailSubscriptionID).Vault)
+		require.Nil(t, ownCard(t, a, sub.ID))
+		agreed, _ := agreementOf(t, a, sub.ID)
+		require.Equal(t, previous.ID, agreed)
+	})
+
+	t.Run("OR-J12-S215/billing-ui-offers-keeping-the-default-and-sends-keep-default", func(t *testing.T) {
+		a, j := newNMIWorld(t)
+		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		psp := billing.PSPID(pspIDs(t, a.alpha)["nmi"])
+		token := func(last4 string) string {
+			return j.core.Tokenize(nmimock.Card{Brand: "visa", Last4: last4, Exp: "1235"})
+		}
+		kept := saveStoredCard(t, a, a.aliceToken, psp, token("1881"))
+		other := saveStoredCard(t, a, a.aliceToken, psp, token("2992"))
+		setDefaultCard(t, a, a.aliceToken, kept.ID)
+		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "keep-default", DisplayName: "Download", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"download:owned"}})
+		require.NoError(t, err)
+		price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "keep-default", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
+		require.NoError(t, err)
+		issued, err := a.alpha.Invoices().Create(t.Context(), "keep-default-invoice", billing.CreateInvoiceParams{CustomerID: alice, Lines: []billing.LineParams{{PriceID: price.ID}}})
+		require.NoError(t, err)
+
+		// The customer pays with their other card in billing-ui, ticking keep.
+		invoicePage(t, a, map[string]any{"invoiceId": issued.ID.String(), "token": a.aliceToken,
+			"keep": map[string]string{"defaultLast4": "1881", "otherLast4": "2992", "other": other.ID.String()}}, "OR-ORDERPAY-07")
+		paid, err := a.alpha.Invoices().Get(t.Context(), issued.ID)
+		require.NoError(t, err)
+		require.Equal(t, billing.InvoicePaid, paid.Status)
+		require.Equal(t, 1, approvedSales(j, "2992"))
+		require.Equal(t, &kept.ID, defaultCard(t, a.alpha, alice), "the customer kept their default")
 	})
 }

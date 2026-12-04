@@ -63,6 +63,14 @@ SELECT EXISTS (SELECT 1 FROM billing.book_identity b, pg_control_system() s, pg_
           AND d.datname = current_database() AND b.database_oid = d.oid
           AND b.schema_oid = (SELECT c.relnamespace FROM pg_class c WHERE c.oid = 'billing.book_identity'::regclass))::boolean AS book_armed;
 
+-- name: GetBookLocation :one
+-- The cluster, database and schema this connection's book is in, as
+-- book_identity pins them: a copy's differ.
+SELECT s.system_identifier::text AS system_identifier, d.oid::bigint AS database_oid,
+    c.relnamespace::bigint AS schema_oid
+FROM pg_control_system() s, pg_database d, pg_class c
+WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass;
+
 -- name: ArmBook :exec
 -- Records this cluster, database and schema as the book's one live copy.
 INSERT INTO billing.book_identity (singleton, system_identifier, database_oid, schema_oid, armed_by, armed_at)

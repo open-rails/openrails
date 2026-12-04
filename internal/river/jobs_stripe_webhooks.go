@@ -21,6 +21,7 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -92,13 +93,14 @@ func QueueStripeWebhooks(ctx context.Context, d *db.DB, tx pgx.Tx, mid billing.M
 }
 
 // StripeWebhookDigest is what a PSP's managed endpoint is settled at: the
-// pinned API version, the handled events, its URL and the revision of the
-// PSP's document. A pass whose digest is no longer current runs again, and a
-// boot whose digest differs from the one a PSP was settled at reconciles it.
-func StripeWebhookDigest(cfg *billing.Config, accountID, environment string, revision int64) string {
+// pinned API version, the handled events, its URL, the database managing it
+// (booktag.Database) and the revision of the PSP's document. A pass whose
+// digest is no longer current runs again, and a boot whose digest differs
+// from the one a PSP was settled at, a copy's among them, reconciles it.
+func StripeWebhookDigest(cfg *billing.Config, database, accountID, environment string, revision int64) string {
 	url, _, _ := catalog.PublicStripeWebhookURL(cfg, accountID)
 	events := slices.Sorted(slices.Values(webhooks.HandledStripeEventTypes))
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%s\n%s\n%d", stripeapi.APIVersion, strings.Join(events, ","), url, environment, revision))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%s\n%s\n%s\n%d", stripeapi.APIVersion, strings.Join(events, ","), url, database, environment, revision))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -202,6 +204,9 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		}
 		fields = append(fields, "stripe_account_id", psp.AccountID)
 		pass.accountID = psp.AccountID
+		if pass.database, err = booktag.Database(ctx, w.DB.GenDirectory()); err != nil {
+			return err
+		}
 		publication := w.Merchants.StripeWebhookPublication(mid, pspID)
 		verdict := gate.CheckMerchant(ctx, mid.UUID())
 		replicaURLs, err := w.DB.GenDirectory().ListLivePublicURLs(ctx)
@@ -217,6 +222,7 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 			ProviderEnvironment: psp.Environment,
 			PspID:               psp.AccountID,
 			EnabledEvents:       webhooks.HandledStripeEventTypes,
+			Database:            pass.database,
 			Posture:             controls.View{DB: w.DB}.Posture(ctx, mid.UUID()),
 			Now:                 now,
 			AllowRetire:         verdict.Allowed,
@@ -227,11 +233,19 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 		}
 		// What the pass worked from: the document it loaded, or last wrote.
 		if revision, loaded := publication.Revision(); loaded {
-			pass.digest = StripeWebhookDigest(w.Config, psp.AccountID, psp.Environment, revision)
+			pass.digest = StripeWebhookDigest(w.Config, pass.database, psp.AccountID, psp.Environment, revision)
 		}
 		if res.Skipped {
 			fields = append(fields, "reason", res.SkipReason)
 			w.Log.With(fields...).DebugContext(ctx, "StripeWebhookReconcile: skipped")
+			return nil
+		}
+		if err := w.recordForeignDatabase(ctx, mid, psp, pass.database, res); err != nil {
+			return err
+		}
+		if foreign := res.Result.Foreign; len(foreign) > 0 {
+			// Unsettled: the next boot and the daily pass look again.
+			w.Log.With(fields...).ErrorContext(ctx, "StripeWebhookReconcile: another database manages endpoints on this Stripe account; nothing written", "endpoints", foreign)
 			return nil
 		}
 		fields = append(fields, "action", res.Result.Action)
@@ -269,6 +283,8 @@ func (w StripeWebhookReconcileWorker) reconcile(ctx context.Context, job *river.
 // stripeWebhookPass is what one PSP pass did.
 type stripeWebhookPass struct {
 	accountID string
+	// database is the digest of the database the pass ran on.
+	database string
 	// digest is the configuration the pass worked from; empty when it read
 	// none.
 	digest string
@@ -297,7 +313,7 @@ func (w StripeWebhookReconcileWorker) settle(ctx context.Context, job *river.Job
 			if err != nil {
 				return fmt.Errorf("read the PSP's document: %w", err)
 			}
-			changed = ok && StripeWebhookDigest(w.Config, pass.accountID, environment, revision) != pass.digest
+			changed = ok && StripeWebhookDigest(w.Config, pass.database, pass.accountID, environment, revision) != pass.digest
 			if ok && !changed && pass.settled {
 				if err := q.SetPSPWebhookDigest(ctx, gen.SetPSPWebhookDigestParams{MerchantID: mid.UUID(), ID: pspID, Digest: pass.digest}); err != nil {
 					return fmt.Errorf("record webhook digest: %w", err)
@@ -354,6 +370,39 @@ func (w StripeWebhookReconcileWorker) recordEndpointFinding(
 	if err != nil {
 		w.Log.WarnContext(ctx, "StripeWebhookReconcile: could not persist the endpoint incident", logx.Err(err), "merchant_id", mid.String(), "psp_id", psp.ID)
 	}
+}
+
+// recordForeignDatabase opens the PSP's config.foreign_database incident while
+// another database manages endpoints on its Stripe account, and resolves it
+// once none does. Two deployments on one account is not paperwork: failing
+// to record it fails the pass, which runs again.
+func (w StripeWebhookReconcileWorker) recordForeignDatabase(ctx context.Context, mid billing.MerchantID, psp merchants.PSPScope, database string, res catalog.ManagedStripeWebhookResult) error {
+	return w.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(sctx context.Context) error {
+		q := w.DB.Gen(sctx)
+		foreign := res.Result.Foreign
+		if len(foreign) == 0 {
+			_, err := incidents.Resolve(sctx, q, mid.UUID(), incidents.ConfigForeignDatabase, &psp.ID, "")
+			return err
+		}
+		ids := make([]string, 0, len(foreign))
+		for _, f := range foreign {
+			ids = append(ids, f.ID+" ("+f.URL+")")
+		}
+		evidence, err := json.Marshal(map[string]any{
+			"provider":           "stripe",
+			"account_id":         psp.AccountID,
+			"environment":        psp.Environment,
+			"webhook_url":        res.WebhookURL,
+			"openrails_database": database,
+			"foreign":            foreign,
+		})
+		if err != nil {
+			return err
+		}
+		_, err = incidents.Raise(sctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: &psp.ID, Type: incidents.ConfigForeignDatabase, Evidence: evidence,
+			Action: fmt.Sprintf("Stripe account %s also has webhook endpoints another database manages: %s. OpenRails changes none of its endpoints until only one database uses the account.", psp.AccountID, strings.Join(ids, ", "))})
+		return err
+	})
 }
 
 // resolveStripeWebhookFinding clears the endpoint's item once the rollover
