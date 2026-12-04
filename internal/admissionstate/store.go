@@ -5,8 +5,8 @@
 //
 // Only the server writes it: a sync replaces its stream's holds once it
 // commits, and intake counts rate allowances (rolling and rate usage periods on a
-// named meter) once its sync commits. Every instant is the server's clock, passed
-// in, as stream liveness is.
+// named meter) once the event store took its events, whether its sync commits or
+// not. Every instant is the server's clock, passed in, as stream liveness is.
 package admissionstate
 
 import (

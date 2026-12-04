@@ -23,10 +23,8 @@ import (
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/currency"
-	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/allowances"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
@@ -171,6 +169,9 @@ type UsageIntake struct {
 	// subscriptions are the batch's customers' subscriptions anchoring
 	// allowance windows, read once.
 	subscriptions map[uuid.UUID][]allowances.Subscription
+	// throttled are what the batch's items count of rate allowances, by
+	// customer, counted once the store took them (CountThrottles).
+	throttled map[uuid.UUID][]admissionstate.Count
 }
 
 // failedCharge is what a failed item's grace did not forgive.
@@ -299,14 +300,12 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	if err := s.lockFailed(ctx, q, b); err != nil {
 		return nil, err
 	}
-	// Counted once.
-	throttled := map[uuid.UUID][]admissionstate.Count{}
+	b.throttled = map[uuid.UUID][]admissionstate.Count{}
 	for i, it := range b.items {
 		if b.Results[i].Err == nil && len(stamped[i].throttles) > 0 {
-			throttled[it.Customer.UUID()] = append(throttled[it.Customer.UUID()], stamped[i].throttles...)
+			b.throttled[it.Customer.UUID()] = append(b.throttled[it.Customer.UUID()], stamped[i].throttles...)
 		}
 	}
-	s.countThrottles(ctx, q, b.merchant, b.now, throttled)
 	if err := b.chargeFailures(ctx, q, now); err != nil {
 		return nil, err
 	}
@@ -389,7 +388,7 @@ type stampedItem struct {
 	charges []eventstore.UsageCharge
 	limits  []eventstore.UsageLimit
 	// throttles are the rate allowances it counts in, written to the admission
-	// store once the sync commits.
+	// store once the event store took the sync's events.
 	throttles []admissionstate.Count
 }
 
@@ -568,10 +567,10 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 			switch {
 			case units == 0:
 			case def.Throttle():
-				// A counter counts in the admission store, once the sync commits,
-				// whatever its amount for the customer, so a level gained
-				// mid-window starts from a true count; the event store keeps no
-				// rows of it.
+				// A counter counts in the admission store once the event store
+				// took the item, whatever its amount for the customer, so a
+				// level gained mid-window starts from a true count; the event
+				// store keeps no rows of it.
 				p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod), Capacity: amounts[customer][def.Key], At: at, Units: units})
 			case def.Balanced() && held[def.Key]:
 				w, err := b.reader(s, q, customer, at).Stamp(ctx, defs, def)
@@ -751,8 +750,9 @@ func (b *UsageIntake) event(i int, it UsageItem, p stampedItem) *eventstore.Usag
 
 // CommitUsageTx, in the caller's transaction, posts what failed items
 // charge, under the locks the preparation took.
-// The batch's events and the balances its failed items moved join its
-// settlement, which the event store takes once the transaction committed.
+// The batch's events, what they count of rate allowances and the balances
+// its failed items moved join its settlement, which the event store takes
+// before the transaction commits.
 func (s *Service) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
 	if b == nil {
 		return nil
@@ -769,6 +769,15 @@ func (s *Service) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageInt
 		if e != nil {
 			b.settled.events = append(b.settled.events, *e)
 		}
+	}
+	if len(b.throttled) > 0 {
+		if b.settled.throttles == nil {
+			b.settled.throttles = map[uuid.UUID][]admissionstate.Count{}
+		}
+		for customer, cs := range b.throttled {
+			b.settled.throttles[customer] = append(b.settled.throttles[customer], cs...)
+		}
+		b.settled.merchant, b.settled.now = b.merchant, b.now
 	}
 	s.viewPendingCommitted(q, b.merchant, b.events)
 	return nil
@@ -1164,23 +1173,4 @@ func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, settled *Usag
 		queued = append(queued, e)
 	}
 	return queued, s.ChargeFailedUsage(ctx, q, settled, charges, "stored")
-}
-
-// countThrottles adds an intake's rate-allowance counts to the admission store
-// once its transaction commits.
-func (s *Service) countThrottles(ctx context.Context, q *gen.Queries, merchant uuid.UUID, now time.Time, counts map[uuid.UUID][]admissionstate.Count) {
-	if s.admission == nil || len(counts) == 0 {
-		return
-	}
-	store := s.admission
-	apply := func(ctx context.Context) {
-		for customer, cs := range counts {
-			if err := store.Count(ctx, merchant, customer, now, cs); err != nil && s.db.Log != nil {
-				s.db.Log.WarnContext(ctx, "usage intake: rate-allowance counts were not written", "customer_id", customer, logx.Err(err))
-			}
-		}
-	}
-	if !db.AfterCommit(q, apply) {
-		apply(ctx)
-	}
 }

@@ -616,6 +616,60 @@ products:
 		dollars(t, w.alpha, customer, 5, 300)
 	})
 
+	t.Run("OR-J24-S232/usage-the-store-took-counts-in-rate-allowances-once-whether-its-commit-failed-or-its-answer-was-lost", func(t *testing.T) {
+		// Rate allowances count in the admission store, not the event store:
+		// what the store took counts once, and the resend that finds its copy
+		// counts nothing again.
+		counted := func(t *testing.T, kind string) {
+			w := newWorld(t)
+			applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+allowances:
+  rolling: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", kind: rolling}}
+  rate: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "600"}], usage_period: {interval: "10 minutes", kind: rate}}
+products:
+  plan: {display_name: Plan, entitlements: [plan]}
+`)
+			customer := billing.CustomerID(uuid.New())
+			grantAllowanceProduct(t, w.alpha, customer, "plan", 24*90)
+			stream := newStream()
+			send := func(events []billing.UsageEvent, resend bool) error {
+				if kind == usagestreams.EventsFailpointKind {
+					_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
+					return err
+				}
+				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: events, Resend: resend})
+				return err
+			}
+			used := func(units int64, why string) {
+				t.Helper()
+				for _, key := range []string{"rolling", "rate"} {
+					require.EqualValues(t, units*catalog.Unit, customerAllowance(t, w.alpha, customer, key).Used, "%s: %s", key, why)
+				}
+			}
+			// The first attempt's commit fails after the store took it; the
+			// second commits and its answer is lost.
+			for i, point := range []failpoint.Point{failpoint.AfterStore, failpoint.Committed} {
+				var stop sync.Once
+				t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+					var err error
+					if site.Point == point && site.Kind == kind {
+						stop.Do(func() { err = errors.New("the attempt stops at " + string(point)) })
+					}
+					return err
+				}))
+				events := []billing.UsageEvent{workReport(customer, string(point), 10)}
+				require.Error(t, send(events, false))
+				used(int64(10*(i+1)), "the store took the attempt")
+				require.NoError(t, send(events, true))
+				used(int64(10*(i+1)), "its resend counts nothing again")
+			}
+		}
+		t.Run("gate-sync", func(t *testing.T) { counted(t, usagestreams.FailpointKind) })
+		t.Run("events-route", func(t *testing.T) { counted(t, usagestreams.EventsFailpointKind) })
+	})
+
 	t.Run("OR-J24-S186/an-event-that-does-not-decode-is-refused-alone-not-its-batch", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
