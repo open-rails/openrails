@@ -42,9 +42,9 @@ meters:
     event_type: spaces.storage
     value_property: $.gib_seconds
     aggregation: sum
-  spaces-egress:
+  spaces-egress: # outbound GiB, a decimal (micro-units carry it to a millionth)
     event_type: spaces.egress
-    value_property: $.bytes
+    value_property: $.gib
     aggregation: sum
   snapshot-storage:
     event_type: snapshot.usage
@@ -75,12 +75,12 @@ allowances:
     usage_period: { interval: billing_period }
     amount: '0'
     levels: [{ entitlement: spaces, amount: '648000000' }]
-  spaces-egress-included: # 8 GiB, with Spaces: an amount is at most 2^53 micro-units
+  spaces-egress-included: # 1 TiB, with Spaces
     meter: spaces-egress
     overage: charge
     usage_period: { interval: billing_period }
     amount: '0'
-    levels: [{ entitlement: spaces, amount: '8589934592' }]
+    levels: [{ entitlement: spaces, amount: '1024' }]
 
 products:
   # Droplets — one meter, priced per SKU by matrix. Per-second (divide_by
@@ -169,7 +169,6 @@ products:
             model: per_unit
             per_unit:
               unit_amount: 0.01 USD
-              divide_by: 1073741824
               round: up
   snapshot:
     display_name: Snapshot Storage
