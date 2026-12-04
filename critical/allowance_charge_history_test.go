@@ -61,6 +61,28 @@ products:
       prompts: {kind: metered, currency: CREDITS, metered: {meter: prompts, pricing: {model: per_unit, per_unit: {unit_amount: '0.1 CREDITS'}}}}
 `
 
+// guardedCatalog has a used meter and an unused one, each with a first-use
+// allowance with overage charge and a monthly refuse allowance.
+const guardedCatalog = `schema_version: 1
+meters:
+  tokens: {event_type: completion, value_property: tokens, aggregation: sum}
+  images: {event_type: image, value_property: n, aggregation: sum}
+allowances:
+  five-hours: {meter: tokens, overage: charge, usage_period: {interval: "5 hours", anchor: first_use}, amount: "100"}
+  monthly: {meter: tokens, usage_period: {interval: "1 month"}, amount: "1000000"}
+  image-hours: {meter: images, overage: charge, usage_period: {interval: "5 hours", anchor: first_use}, amount: "100"}
+  image-month: {meter: images, usage_period: {interval: "1 month"}, amount: "1000000"}
+products:
+  credits:
+    display_name: Credits
+    credit_grant: {currency: CREDITS, from_payment: true, unit_price: 1 USD}
+  api:
+    display_name: API
+    prices:
+      tokens: {kind: metered, currency: CREDITS, metered: {meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '0.1 CREDITS'}}}}
+      images: {kind: metered, currency: CREDITS, metered: {meter: images, pricing: {model: per_unit, per_unit: {unit_amount: '0.1 CREDITS'}}}}
+`
+
 // promptUse is n of a customer's prompts, priced in credits.
 func promptUse(customer billing.CustomerID, id string, n int64) billing.UsageEvent {
 	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "prompt",
@@ -294,5 +316,99 @@ WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limi
 		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, customer))
 		walletBalance(t, w.alpha, customer, 0, 0, 0)
 		require.Empty(t, incidentsOf(t, w.alpha, "usage.overbilled", customer.String(), billing.IncidentOpen))
+	})
+
+	t.Run("OR-J24-S229/the-same-usage-bills-alike-whether-a-fold-or-a-posting-ran-before-it-arrived", func(t *testing.T) {
+		w := newWorld(t)
+		monday := overageMonday(w)
+		at := func(d time.Duration) { w.clock.advanceTo(monday.Add(d)) }
+		at(-time.Hour)
+		applyAllowances(t, w.alpha, claudeCode)
+		// Two customers take Pro at 10:00 after 50 tokens at 09:00 and use
+		// 100 at 10:30; one's usage posts at 12:00. Two hold Pro and use 100
+		// at 10:00 and 50 at 14:30, and a report of 10 dated 09:00 reaches one
+		// before the five hours' fold and the other after it.
+		posted, unposted := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		for _, c := range []billing.CustomerID{posted, unposted} {
+			fund(t, w.alpha, c, "credits", 10_000)
+		}
+		before, after := proCustomer(t, w, 10_000), proCustomer(t, w, 10_000)
+		lateReport := func(c billing.CustomerID) {
+			t.Helper()
+			e := tokenUse(c, "dated-09", 10)
+			e.Timestamp = monday
+			settleUsage(t, w.alpha, newStream(), e)
+		}
+
+		at(0)
+		for _, c := range []billing.CustomerID{posted, unposted} {
+			settleUsage(t, w.alpha, newStream(), tokenUse(c, "before-pro", 50))
+		}
+		at(time.Hour)
+		for _, c := range []billing.CustomerID{posted, unposted} {
+			grantAllowanceProduct(t, w.alpha, c, "pro", 24*30)
+		}
+		for _, c := range []billing.CustomerID{before, after} {
+			settleUsage(t, w.alpha, newStream(), tokenUse(c, "at-10", 100))
+		}
+		at(90 * time.Minute)
+		for _, c := range []billing.CustomerID{posted, unposted} {
+			settleUsage(t, w.alpha, newStream(), tokenUse(c, "with-pro", 100))
+		}
+		at(3 * time.Hour)
+		billNow(t, w, posted, walletUnit)
+		at(5*time.Hour + 30*time.Minute)
+		for _, c := range []billing.CustomerID{before, after} {
+			settleUsage(t, w.alpha, newStream(), tokenUse(c, "at-14-30", 50))
+		}
+		at(6*time.Hour + time.Minute)
+		lateReport(before)
+		at(6*time.Hour + ledger.AllowanceFoldDelay + time.Minute)
+		runRegistered(t, startFleet(t, w), "openrails.allowance_folds", 1)
+		at(6*time.Hour + ledger.AllowanceFoldDelay + 5*time.Minute)
+		lateReport(after)
+		for _, c := range []billing.CustomerID{posted, unposted, before, after} {
+			billNow(t, w, c, walletUnit)
+		}
+
+		// The five hours open at 09:00 for all four: before Pro, the 50 are
+		// paid and 50 of the 100 fit; with Pro, the late 10 and 90 of the 100
+		// fit, and 14:30 opens the next five hours.
+		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, posted))
+		require.Equal(t, [2]int64{100 * u, 1_000}, billedCredits(t, w, unposted), "a posting changes nothing")
+		require.Equal(t, [2]int64{10 * u, 100}, billedCredits(t, w, before))
+		require.Equal(t, [2]int64{10 * u, 100}, billedCredits(t, w, after), "a fold changes nothing")
+		for _, c := range []billing.CustomerID{posted, unposted, before, after} {
+			require.Empty(t, incidentsOf(t, w.alpha, "usage.overbilled", c.String(), billing.IncidentOpen), c.String())
+		}
+	})
+
+	t.Run("OR-J24-S230/an-allowance-that-counted-usage-keeps-its-overage-and-one-with-overage-charge-its-first-use-length", func(t *testing.T) {
+		w := newWorld(t)
+		w.clock.advanceTo(overageMonday(w))
+		applyAllowances(t, w.alpha, guardedCatalog)
+		customer := billing.CustomerID(uuid.New())
+		fund(t, w.alpha, customer, "credits", 10_000)
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "used", 10))
+		set := func(key, meter, interval string, anchor catalog.UsagePeriodAnchor, overage catalog.Overage) error {
+			t.Helper()
+			amount := catalog.AllowanceAmount("100")
+			if key == "monthly" || key == "image-month" {
+				amount = "1000000"
+			}
+			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", key, billing.SetAllowanceParams{Meter: meter, Amount: amount,
+				UsagePeriod: &catalog.UsagePeriod{Interval: interval, Anchor: anchor}, Overage: overage})
+			return err
+		}
+
+		// Billing would judge the used meter's usage again under each edit.
+		requireCode(t, set("five-hours", "tokens", "6 hours", catalog.AnchorFirstUse, catalog.OverageCharge), billing.CodeResourceConflict)
+		requireCode(t, set("five-hours", "tokens", "5 hours", catalog.AnchorFirstUse, catalog.OverageRefuse), billing.CodeResourceConflict)
+		requireCode(t, set("monthly", "tokens", "1 month", catalog.AnchorCalendar, catalog.OverageCharge), billing.CodeResourceConflict)
+
+		// The unused meter's allowances change freely.
+		require.NoError(t, set("image-hours", "images", "6 hours", catalog.AnchorFirstUse, catalog.OverageCharge))
+		require.NoError(t, set("image-hours", "images", "6 hours", catalog.AnchorFirstUse, catalog.OverageRefuse))
+		require.NoError(t, set("image-month", "images", "1 month", catalog.AnchorCalendar, catalog.OverageCharge))
 	})
 }
