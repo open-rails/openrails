@@ -171,8 +171,7 @@ func (s *Service) failed(ctx context.Context, args notice.Args, change notice.Ch
 	}
 	s.Log.WarnContext(ctx, "customer notices: the destination did not take a notice; it is tried again", "event_id", args.EventID,
 		"event_type", change.Kind, "endpoint", endpoint.Endpoint, "error", err)
-	//openrails:clock River queues and snoozes on its own wall clock
-	if !queued.IsZero() && time.Since(queued) >= Late {
+	if !queued.IsZero() && time.Now().Sub(queued) >= Late { //openrails:clock River queues on its own wall clock
 		if raised := incidents.RecordNoticeEndpoint(ctx, s.DB, s.Clock.Now(), incidents.NoticeEndpoint{
 			Endpoint: endpoint.Endpoint, Digest: endpoint.Digest, Err: endpoint.Err}); raised != nil {
 			return raised
