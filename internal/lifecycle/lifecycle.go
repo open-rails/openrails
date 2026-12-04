@@ -168,6 +168,12 @@ type DunningStale struct{}
 // period. It is not evidence; it only asks the provider.
 type RenewalOverdue struct{}
 
+// NoticeDisputed is a provider's notice that newer evidence OpenRails holds
+// contradicts, on clocks it cannot compare (a CCBill cancel dated before a
+// reactivation it recorded). Nothing is known, so the row is verified at the
+// provider and its answer decides; access is kept.
+type NoticeDisputed struct{}
+
 // ProviderCanceled is the provider confirming the subscription ended.
 // PaidThrough is the end of the time paid for when the provider states it (a
 // CCBill cancellation's expiry); zero when it states none. Lapse is an end
@@ -205,6 +211,7 @@ func (ProviderConfirmedCurrent) event() string {
 }
 func (PeriodStated) event() string     { return "period_stated" }
 func (RenewalOverdue) event() string   { return "renewal_overdue" }
+func (NoticeDisputed) event() string   { return "notice_disputed" }
 func (ProviderCanceled) event() string { return "provider_canceled" }
 func (Cancel) event() string           { return "cancel" }
 func (Resume) event() string           { return "resume" }
@@ -463,6 +470,13 @@ func Apply(s Snapshot, e Event) (Snapshot, []Effect, error) {
 		}
 		if s.Owner == Engine {
 			return s, nil, nil // the engine's own obligation stays with its due pass
+		}
+		s.Status = Unverified
+		return s, []Effect{CloseDunning{}, ProbeProvider{}}, nil
+
+	case NoticeDisputed:
+		if s.Status != Active && s.Status != PastDue || s.Owner == Engine {
+			return s, nil, nil // unverified already waits on its read
 		}
 		s.Status = Unverified
 		return s, []Effect{CloseDunning{}, ProbeProvider{}}, nil

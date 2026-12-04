@@ -330,7 +330,7 @@ func AccessShortened(ctx context.Context, q *gen.Queries, merchantID, subscripti
 
 // Reactivated records that the subscription's provider reactivated it while
 // OpenRails held it live, at at: no status changes, but a provider notice
-// older than it is stale.
+// dated before it is held for the provider's read.
 func Reactivated(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, at time.Time, by Attribution) error {
 	if err := q.InsertSubscriptionChange(ctx, gen.InsertSubscriptionChangeParams{MerchantID: merchantID, SubscriptionID: subscriptionID, Kind: "reactivation",
 		OccurredAt: at, Decision: text(by.Decision), Origin: text(by.Origin), Actor: text(by.Actor), Executor: text(by.Executor), OperationID: by.OperationID}); err != nil {
