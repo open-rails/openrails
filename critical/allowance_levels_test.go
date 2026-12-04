@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -244,5 +245,168 @@ func TestAllowanceLevels(t *testing.T) {
 			UsagePeriod: &catalog.UsagePeriod{Interval: "60 minutes"}})
 		require.NoError(t, err)
 		require.Equal(t, "1 hour", hourly.UsagePeriod.Interval, "an interval reads back in its largest whole unit")
+	})
+}
+
+// vipTiers declares the merchant's trust tiers, trusted below vip, each
+// bound a policy.
+func vipTiers(w *world) {
+	m := cfgMerchant(w.cfg, "alpha")
+	m.BillingPolicies = []billing.BillingPolicy{{Name: "free"}, {Name: "trusted"}, {Name: "vip"}}
+	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "trusted", Tier: "trusted"}, {PolicyName: "vip", Tier: "vip"}}
+	m.TrustTiers = []billing.TrustTier{usdTier("trusted", 100_000_000, 0), usdTier("vip", 1_000_000_000, 0)}
+	setCfgMerchant(&w.cfg, "alpha", m)
+}
+
+// spendCapSales is tieredSales with a base of base on the monthly quota.
+func spendCapSales(t *testing.T, base string, tiers ...billing.TrustTier) *sales {
+	t.Helper()
+	s := newSales(t, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.BillingPolicies = []billing.BillingPolicy{{Name: "starter"}, {Name: "graduated"}}
+		m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "starter"}}
+		for _, tier := range tiers {
+			m.BillingPolicyBindings = append(m.BillingPolicyBindings, billing.BillingPolicyBinding{PolicyName: "graduated", Tier: tier.Name})
+		}
+		m.TrustTiers = tiers
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	document := fmt.Sprintf("schema_version: 1\nallowances:\n  quota: {meter: rated-spend, amount: %q, usage_period: {interval: \"1 month\"}, levels: [", base)
+	for i, tier := range tiers {
+		if i > 0 {
+			document += ", "
+		}
+		document += fmt.Sprintf("{tier: %s, amount: \"50 USD\"}", tier.Name)
+	}
+	applyAllowances(t, s.a.alpha, document+"]}\n")
+	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
+		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
+	}
+	return s
+}
+
+func TestAllowanceBounds(t *testing.T) {
+	t.Run("OR-J23-S103/a-level-names-a-declared-tier-and-an-undeclared-tier-outranks-none", func(t *testing.T) {
+		w := newWorld(t, vipTiers)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  api-calls: {event_type: api-call, aggregation: count}
+allowances:
+  perks: {meter: api-calls, usage_period: {interval: "1 week"}, amount: "1", levels: [{tier: vip, amount: "50"}]}
+`)
+		// A tier the merchant does not declare, staff-assigned, is no vip.
+		partner, vip := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		tierOf(t, w, partner, "partner")
+		tierOf(t, w, vip, "vip")
+		require.EqualValues(t, 1, capacities(t, w.alpha, partner)["perks"], "an undeclared tier ranks above no declared level")
+		require.EqualValues(t, 50, capacities(t, w.alpha, vip)["perks"])
+
+		// A level naming an undeclared tier is refused, by a document and by
+		// SetAllowance alike.
+		app, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  ghostly: {meter: api-calls, amount: \"1\", levels: [{tier: ghost, amount: \"9\"}]}\n"))
+		require.NoError(t, err)
+		receipt, err := declare(t, w.alpha, app)
+		require.True(t, err != nil || len(receipt.Failed) > 0, "a level of an undeclared tier applies nothing")
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "ghostly", billing.SetAllowanceParams{Meter: "api-calls", Amount: "1",
+			Levels: []catalog.AllowanceLevel{{Tier: ptr("ghost"), Amount: "9"}}})
+		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "trust_tiers")
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "ghostly")
+		requireCode(t, err, billing.CodeAllowanceNotFound)
+	})
+
+	t.Run("OR-J23-S104/a-spend-caps-tier-level-reads-the-tier-in-its-own-currency", func(t *testing.T) {
+		s := tieredSales(t, usdTier("gold", 1_000_000_000_000_000, 0))
+		customer := alice(s)
+		setCustomerTier(t, s.a.world, customer, "EUR", "gold")
+		requireGraduated(t, s, customer, "eur-gold", false)
+		setCustomerTier(t, s.a.world, customer, "USD", "gold")
+		requireGraduated(t, s, customer, "usd-gold", true)
+	})
+
+	t.Run("OR-J23-S105/an-allowance-whose-amount-is-0-refuses-what-it-counts", func(t *testing.T) {
+		w := newWorld(t, trustedTiers)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  api-calls: {event_type: api-call, aggregation: count}
+allowances:
+  api-calls-per-day: {meter: api-calls, usage_period: {interval: "1 day"}, amount: "0", levels: [{tier: trusted, amount: "1000"}]}
+  api-calls-per-minute: {meter: api-calls, usage_period: {interval: "1 minute"}, amount: "10"}
+`)
+		untrusted, trusted := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		tierOf(t, w, trusted, "trusted")
+		line := customerAllowance(t, w.alpha, untrusted, "api-calls-per-day")
+		require.Zero(t, line.Capacity, "it binds at 0, never lifting the bound")
+		refused := consumeOne(t, w.alpha, untrusted, "untrusted-call", "api-call").Refusal
+		require.NotNil(t, refused, "the minute's room does not admit what the day refuses")
+		require.Equal(t, billing.DenyAllowanceNotGranted, refused.DenyCode)
+		require.Equal(t, ptr("api-calls-per-day"), refused.Allowance)
+		require.Nil(t, consumeOne(t, w.alpha, trusted, "trusted-call", "api-call").Refusal)
+	})
+
+	t.Run("OR-J23-S106/a-spend-cap-of-0-refuses-spend-below-its-level", func(t *testing.T) {
+		s := spendCapSales(t, "0 USD", usdTier("gold", 1_000_000_000_000_000, 0))
+		refused := requireDenied(t, admitOne(t, s.a.alpha, reservation(alice(s), "below-the-level", 1_000_000)), billing.DenyAllowanceNotGranted)
+		require.Equal(t, ptr("quota"), refused.Allowance)
+		setCustomerTier(t, s.a.world, bob(s), "USD", "gold")
+		d := admitOne(t, s.a.alpha, reservation(bob(s), "at-the-level", 1_000_000))
+		require.True(t, d.Allowed(), "the gold level's fifty dollars admit it")
+		d.release(t)
+	})
+
+	t.Run("OR-J23-S107/set-allowance-validates-as-a-document-does", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyAllowances(t, a.alpha, "schema_version: 1\nmeters:\n  votes: {event_type: vote, aggregation: count}\n")
+		many := make([]map[string]string, catalog.MaxAllowanceLevels+1)
+		for i := range many {
+			many[i] = map[string]string{"entitlement": fmt.Sprintf("key-%d", i), "amount": "1"}
+		}
+		for name, body := range map[string]any{
+			"a level naming neither tier nor entitlement": map[string]any{"meter": "votes", "amount": "1", "levels": []any{map[string]string{"amount": "5"}}},
+			"a repeated qualifier": map[string]any{"meter": "votes", "amount": "1", "levels": []any{
+				map[string]string{"entitlement": "premium", "amount": "5"}, map[string]string{"entitlement": "premium", "amount": "6"}}},
+			"too many levels": map[string]any{"meter": "votes", "amount": "1", "levels": many},
+			"a level in another currency": map[string]any{"meter": "rated-spend", "amount": "100 USD", "levels": []any{
+				map[string]string{"entitlement": "premium", "amount": "1000 EUR"}}},
+		} {
+			status, raw := a.request(t, http.MethodPut, "/v1/catalog/allowances/refused", a.alphaKey.Secret, body)
+			require.Equal(t, http.StatusBadRequest, status, "%s: %s", name, raw)
+		}
+		_, err := invoke[*billing.Allowance](t.Context(), a.alpha, "GetAllowance", "refused")
+		requireCode(t, err, billing.CodeAllowanceNotFound)
+	})
+
+	t.Run("OR-J23-S108/concurrent-exact-consumptions-take-a-days-last-unit-once", func(t *testing.T) {
+		w := newWorld(t)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  votes: {event_type: vote, aggregation: count}
+allowances:
+  votes-daily: {meter: votes, usage_period: {interval: "1 day"}, amount: "3"}
+`)
+		customer := billing.CustomerID(uuid.New())
+		require.Nil(t, consumeOne(t, w.alpha, customer, "first", "vote").Refusal)
+		require.Nil(t, consumeOne(t, w.alpha, customer, "second", "vote").Refusal)
+		const racers = 8
+		results := make([]*billing.Consumption, racers)
+		errs := make([]error, racers)
+		var wg sync.WaitGroup
+		for i := range racers {
+			wg.Go(func() {
+				key := fmt.Sprintf("racer-%d", i)
+				results[i], errs[i] = invoke[*billing.Consumption](t.Context(), w.alpha, "Consume", key, strict(customer, key, "vote"))
+			})
+		}
+		wg.Wait()
+		taken := 0
+		for i := range racers {
+			require.NoError(t, errs[i])
+			if results[i].Refusal == nil {
+				taken++
+				continue
+			}
+			require.Equal(t, billing.DenyAllowanceExhausted, results[i].Refusal.DenyCode)
+		}
+		require.Equal(t, 1, taken, "the last unit is taken once")
+		require.EqualValues(t, 3, customerAllowance(t, w.alpha, customer, "votes-daily").Used)
 	})
 }

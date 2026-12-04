@@ -391,19 +391,20 @@ func TestUsageStreamSyncs(t *testing.T) {
 		agent.InvokerType = "agent"
 		goldJPY := computeView(gold)
 		goldJPY.Currency, goldJPY.EventType = "JPY", nil
+		// Every customer has the JPY cap, the plain one at its base of 0, so
+		// each USD view needs the rate; the JPY view does not.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{
-			btc, agent, computeView(gold), goldJPY, computeView(plain),
+			btc, agent, computeView(gold), computeView(plain), goldJPY,
 		}})
-		require.Len(t, out.RefusedViews, 3)
+		require.Len(t, out.RefusedViews, 4)
 		require.Equal(t, billing.CodeCurrencyUnsupported, out.RefusedViews[0].Error.Code)
 		require.Equal(t, billing.CodeInvalidParam, out.RefusedViews[1].Error.Code)
 		for i, refusal := range out.RefusedViews {
 			require.Equal(t, i, refusal.Index)
 			require.Nil(t, out.AllowanceSets[i])
 		}
-		require.NotNil(t, out.AllowanceSets[3], "the JPY view needs no conversion")
-		require.Contains(t, out.AllowanceSets[3].Allowances, "hourly")
-		require.NotNil(t, out.AllowanceSets[4], "the other customer's USD view has no JPY limit")
+		require.NotNil(t, out.AllowanceSets[4], "the JPY view needs no conversion")
+		require.Contains(t, out.AllowanceSets[4].Allowances, "hourly")
 
 		// Intake prices nothing, so capture needs no conversion; the rated
 		// spend converts when it is read.

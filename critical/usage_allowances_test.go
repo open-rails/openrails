@@ -370,7 +370,10 @@ products:
 
 		foreign, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), a.betaRemote, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: alice})
 		require.NoError(t, err)
-		require.Empty(t, foreign.Items, "only the merchant's own products grant limits")
+		require.Equal(t, []string{"spend", "weekly"}, allowanceKeys(foreign.Items), "the other merchant lists its own allowances")
+		for _, line := range foreign.Items {
+			require.Zero(t, line.Capacity, "%s: only the merchant's own products raise its amounts", line.Allowance)
+		}
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, params)
 		requireCode(t, err, billing.CodeAllowanceNotGranted)
 		grantAllowanceProduct(t, a.betaRemote, alice, "basic", 24*30)
@@ -385,7 +388,9 @@ products:
 		requireCode(t, err, billing.CodeInvalidParam)
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, billing.RefillCustomerAllowanceParams{Allowance: "five_hour", SourceID: "foreign", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeAllowanceNotFound)
-		require.Empty(t, mustAllowances(t, a.alphaRemote, bob), "a customer's capacity is its own")
+		for _, line := range mustAllowances(t, a.alphaRemote, bob) {
+			require.Zero(t, line.Capacity, "%s: a customer's capacity is its own", line.Allowance)
+		}
 
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
 		require.NoError(t, err)
