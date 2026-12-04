@@ -197,6 +197,48 @@ func TestUsageCounting(t *testing.T) {
 		require.Equal(t, billedUsage{Requests: 3, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
 	})
 
+	t.Run("OR-J24-S178/a-failed-items-charge-does-not-wait-on-another-sync-of-its-account", func(t *testing.T) {
+		w := newWorld(t, meteredPolicy)
+		usageMeter(t, w.alpha, 1)
+		customer := billing.CustomerID(uuid.New())
+		settleUsage(t, w.alpha, newStream(), unitItems(customer, 1, 1)...)
+		held := newStream()
+		// A sync of the customer's usage is held inside its transaction,
+		// holding its queued account by key share.
+		entered, release := make(chan struct{}), make(chan struct{})
+		var hold, released sync.Once
+		let := func() { released.Do(func() { close(release) }) }
+		t.Cleanup(let)
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.AfterStore && site.Kind == usagestreams.FailpointKind && site.Operation == held.UUID() {
+				hold.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+			return nil
+		}))
+		done := make(chan error, 1)
+		go func() {
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Usage: unitItems(customer, 2, 1)})
+			done <- err
+		}()
+		<-entered
+		// Another sync's failed item beyond the empty wallet is billed on the
+		// draft at once, without waiting for the held sync.
+		failed := usageInput(customer, "s178-failed", 0)
+		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
+		started := time.Now()
+		settleUsage(t, w.alpha, newStream(), numbered(1, failed)...)
+		require.Less(t, time.Since(started), time.Second, "the failed charge waited on the held sync")
+		let()
+		require.NoError(t, <-done)
+		var due int64
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT amount_due FROM "+pgx.Identifier{w.schema, "receivables"}.Sanitize()+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&due))
+		require.EqualValues(t, 300, due, "the failure beyond its grace is owed on the draft")
+	})
+
 	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
 		var conn *downConn
 		w := newWorld(t, func(w *world) {

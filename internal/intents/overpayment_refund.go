@@ -23,12 +23,14 @@ import (
 const overpaymentRefundKey = "overpayment"
 
 // RefundOverpayment queues, in d's transaction, the refund of what payment
-// brought beyond what its usage invoice had due, through the payment's rail:
+// brought beyond what its usage invoice had due, through the payment's rail;
+// source is what brought it (the payment's own settlement, or a won
+// dispute's recovery), and keys the refund and its incident item:
 // an overpayment is the payer's cash, never credit. What the rail's minor
 // unit cannot express stays as the charge's rounding. A payment no refund can
 // reach (a recorded remittance, Solana) is an item of the merchant's
 // charge.unexpected incident, for staff to refund. It acts once per payment.
-func RefundOverpayment(ctx context.Context, d *db.DB, paymentID uuid.UUID, excess int64, clock clockwork.Clock) error {
+func RefundOverpayment(ctx context.Context, d *db.DB, paymentID, source uuid.UUID, excess int64, clock clockwork.Clock) error {
 	if d == nil || d.Pool() != nil {
 		return errors.New("overpayment refund requires the recording transaction")
 	}
@@ -48,20 +50,24 @@ func RefundOverpayment(ctx context.Context, d *db.DB, paymentID uuid.UUID, exces
 	if err != nil {
 		return err
 	}
-	key := RefundIdempotencyKey(payment.ID, overpaymentRefundKey)
+	kind := overpaymentRefundKey
+	if source != payment.ID {
+		kind += ":" + source.String()
+	}
+	key := RefundIdempotencyKey(payment.ID, kind)
 	reason := "paid beyond what was due"
-	refund, _, err := queueRefund(ctx, d, mid.UUID(), payment, false, refundable, key, overpaymentRefundKey, reason, billing.RefundOverpayment,
-		map[string]any{"overpayment": true, "refund_reason": reason}, clock)
+	refund, _, err := queueRefund(ctx, d, mid.UUID(), payment, false, refundable, key, kind, reason, billing.RefundOverpayment,
+		map[string]any{"overpayment": true, "overpayment_of": source.String(), "overpayment_excess": strconv.FormatInt(excess, 10), "refund_reason": reason}, clock)
 	if err != nil || refund != "" {
 		return err
 	}
-	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: payment.ID.String()}); err != nil || recorded {
+	if recorded, err := d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.ChargeUnexpected, Key: source.String()}); err != nil || recorded {
 		return err
 	}
 	evidence := map[string]any{
 		"payment_id": payment.ID.String(), "customer_id": payment.CustomerID.String(), "channel": string(payment.Channel),
 		"transaction_id": payment.TransactionID, "amount": strconv.FormatInt(payment.Amount, 10), "currency": payment.Currency,
-		"refund_amount": strconv.FormatInt(refundable, 10),
+		"refund_amount": strconv.FormatInt(refundable, 10), "source_id": source.String(),
 	}
 	if payment.InvoiceID != nil {
 		evidence["invoice_id"] = payment.InvoiceID.String()
@@ -83,7 +89,7 @@ func RefundOverpayment(ctx context.Context, d *db.DB, paymentID uuid.UUID, exces
 		return err
 	}
 	_, err = incidents.Raise(ctx, d.Gen(ctx), incidents.Incident{Merchant: mid.UUID(), PSP: payment.PspID, Type: incidents.ChargeUnexpected, Subject: incidents.ChargeOverpaid,
-		Severity: incidents.Critical, Action: action, Evidence: raw}, incidents.Item{Key: payment.ID.String(), Body: raw})
+		Severity: incidents.Critical, Action: action, Evidence: raw}, incidents.Item{Key: source.String(), Body: raw})
 	return err
 }
 

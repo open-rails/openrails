@@ -129,7 +129,8 @@ const (
 	// RefundChargedAfterCancel returned a charge taken after cancellation.
 	RefundChargedAfterCancel RefundReason = "charged_after_cancel"
 	// RefundOverpayment returned what a payment brought beyond what its
-	// invoice had due.
+	// invoice had due. OpenRails alone sets it; a staff refund naming it is
+	// refused.
 	RefundOverpayment RefundReason = "overpayment"
 	RefundOther       RefundReason = "other"
 	// RefundUnknown is a provider dashboard refund that names no reason.

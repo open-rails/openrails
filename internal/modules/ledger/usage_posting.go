@@ -142,6 +142,25 @@ type usageAccount struct {
 // that queued the customer's usage committed, its usage in the store, and
 // later ones wait), then its draft.
 func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
+	a, err := s.lockUsageDraft(ctx, q, merchantID, customer, currency)
+	if err != nil {
+		return nil, err
+	}
+	key := gen.LockUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
+	switch row, err := q.LockUsagePosting(ctx, key); {
+	case err == nil:
+		a.queued, a.checked = true, row.UsagePostCheckedAt
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
+	}
+	return a, nil
+}
+
+// lockUsageDraft takes the customer's lock and its draft usage invoice in
+// currency, but not the account's posting queue: what bills the draft
+// outside a posting (a failed usage charge, in a sync) never waits on the
+// syncs that hold the account by key share.
+func (s *Service) lockUsageDraft(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (*usageAccount, error) {
 	a := &usageAccount{merchant: merchantID, customer: customer, currency: currency, now: s.now()}
 	// The merchant's configuration is read before the balance moves: a first
 	// read loads it on its own connection, which must not wait for this
@@ -150,13 +169,6 @@ func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 		return nil, err
 	}
 	if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: merchantID, ID: customer}); err != nil {
-		return nil, err
-	}
-	key := gen.LockUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
-	switch row, err := q.LockUsagePosting(ctx, key); {
-	case err == nil:
-		a.queued, a.checked = true, row.UsagePostCheckedAt
-	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, err
 	}
 	draft, err := q.LockUsageDraft(ctx, gen.LockUsageDraftParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -31,6 +32,10 @@ func TestWallets(t *testing.T) {
 	t.Run("OR-J40-S69/a-settlement-past-what-is-due-leaves-nothing-owed-and-never-less", settlementPastDue)
 	t.Run("OR-J40-S70/an-overpayment-is-refunded-through-the-payments-rail-and-nothing-is-granted", overpaymentIsRefunded)
 	t.Run("OR-J40-S72/a-remittances-overpayment-is-recorded-for-staff-to-refund-and-nothing-is-granted", remittanceOverpaidForStaff)
+	t.Run("OR-J40-S73/two-partial-chargebacks-won-in-turn-each-refund-what-was-paid-twice", partialWinsRefundEach)
+	t.Run("OR-J40-S74/a-won-dispute-of-a-voided-reopened-debt-refunds-nothing-and-is-the-merchants-recovery", voidThenWinKept)
+	t.Run("OR-J40-S75/a-staff-refund-cannot-claim-the-overpayment-reason", staffOverpaymentReasonRefused)
+	t.Run("OR-J40-S76/a-usage-line-grown-into-the-next-month-is-revenue-in-each-month-and-a-closed-month-keeps", lineGrowthByMonth)
 	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
 	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
 	t.Run("OR-J48-S21/a-live-gate-hold-keeps-its-units-from-an-invoice-paid-from-the-wallet", heldUnitsPayNoInvoice)
@@ -307,4 +312,126 @@ func runningChargeUncollectible(t *testing.T) {
 	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s306-on-credit", CustomerID: bob, Currency: "USD",
 		RatePerHour: 360_000, MinimumAmount: 1_000_000})
 	requireCode(t, err, billing.CodeInsufficientCredits)
+}
+
+// collectReopened runs the usage pass until every one of the customer's
+// usage invoices is paid: a chargeback's reopened debt, collected again.
+func collectReopened(t *testing.T, a *authorityWorld, customer billing.CustomerID, fleet *river.Client[pgx.Tx], invoices int) {
+	t.Helper()
+	runUsageDue(t, fleet)
+	eventually(t, func() bool {
+		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
+		if err != nil || len(rows.Items) != invoices {
+			return false
+		}
+		for _, row := range rows.Items {
+			if row.Status != billing.InvoicePaid {
+				return false
+			}
+		}
+		return true
+	}, 15*time.Second, 20*time.Millisecond, "the reopened debt is collected again")
+}
+
+// Alice's $30.00 card payment is charged back $18, which her card pays
+// again, and the dispute is won: $18 is refunded. Then $12 more is charged
+// back, paid again and won: that $12 is refunded too, each won dispute's
+// refund its own.
+func partialWinsRefundEach(t *testing.T) {
+	a, customer, payment, fleet := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	first, err := service.Refund(ctx, payment.UUID(), "s73-first", 18_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	collectReopened(t, a, customer, fleet, 2)
+	win(t, w, service, payment, first.ID, 18_000_000, "s73-first-won")
+	require.Equal(t, []int64{18_000_000}, overpaymentRefunds(t, w, payment))
+	second, err := service.Refund(ctx, payment.UUID(), "s73-second", 12_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	owedIsReceivable(t, a, customer, 12_000_000)
+	collectReopened(t, a, customer, fleet, 3)
+	win(t, w, service, payment, second.ID, 12_000_000, "s73-second-won")
+	require.Equal(t, []int64{18_000_000, 12_000_000}, overpaymentRefunds(t, w, payment), "each won dispute refunds its own")
+	owedIsReceivable(t, a, customer, 0)
+	noGrants(t, a.alpha, customer)
+	booksAudited(t, w)
+}
+
+// Alice's $30.00 is charged back and staff void the reopened debt instead of
+// collecting it. The dispute is then won: she never paid twice, so nothing
+// is refunded, and the $30 is the merchant's recovery, revenue again beside
+// the void that wrote it off.
+func voidThenWinKept(t *testing.T) {
+	a, customer, payment, _ := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	chargeback, err := service.Refund(ctx, payment.UUID(), "s74-chargeback", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	reopened := chargebackInvoice(t, a, customer)
+	_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "VoidInvoice", reopened.ID)
+	require.NoError(t, err)
+	owedIsReceivable(t, a, customer, 0)
+	win(t, w, service, payment, chargeback.ID, 30_000_000, "s74-won")
+	owedIsReceivable(t, a, customer, 0)
+	require.Empty(t, overpaymentRefunds(t, w, payment), "a voided debt was never paid twice")
+	noGrants(t, a.alpha, customer)
+	revenue := revenueIn(t, a.alpha, window(w), "USD")
+	require.EqualValues(t, 30_000_000, revenue["chargebacks"], "the won money is the merchant's recovery")
+	require.EqualValues(t, 30_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "the $30 paid, taken back and won")
+	booksAudited(t, w)
+}
+
+// The overpayment refund reason is OpenRails' own: a staff refund naming it
+// is refused, so a refund of the merchant's choosing is never read as one.
+func staffOverpaymentReasonRefused(t *testing.T) {
+	a, _, payment, _ := cardCollectedUsage(t)
+	_, err := a.alpha.Payments().Refund(t.Context(), "s75-overpayment", payment, billing.RefundPaymentParams{Amount: 1_000_000, Reason: "Overpaid", RefundReason: billing.RefundOverpayment})
+	refusal := requireCode(t, err, billing.CodeInvalidParam)
+	require.Equal(t, "refund_reason", *refusal.Param)
+	require.Empty(t, overpaymentRefunds(t, a.world, payment))
+}
+
+// A running charge accrues on one line of Alice's usage invoice, whose
+// period runs from the 25th to the next 25th. A gift lapsing before the
+// month's end posts what accrued so far; the period's end posts the rest
+// onto the same line. Each part is usage revenue in its own month, and the
+// month that closed reads the same after the line grows.
+func lineGrowthByMonth(t *testing.T) {
+	a, _, customer := usageBillingAccount(t, false)
+	w := a.world
+	a.clock.advanceTo(dayOfMonth(w.clock.Now(), 26))
+	start := w.clock.Now().UTC()
+	monthEnd := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
+	lapse := monthEnd.Add(-3 * time.Hour)
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1,
+		Source: "critical", SourceID: "s76-lapsing", ExpiresAt: &lapse}})
+	require.NoError(t, err)
+	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s76-machine", CustomerID: customer, Currency: "USD", RatePerHour: 30_000})
+	require.NoError(t, err)
+	fleet := quietFleet(t, w)
+	a.clock.advanceTo(lapse.Add(time.Hour))
+	require.False(t, runPass(t, fleet))
+	month := instants(monthEnd.AddDate(0, -1, 0), monthEnd)
+	closed := revenueIn(t, a.alpha, month, "USD")["usage_revenue"]
+	require.Positive(t, closed, "what accrued before the lapse is this month's revenue")
+	closedDue := held(t, a.alpha, "usage_receivable", "USD", month)
+
+	// The period's end posts the rest onto the same line.
+	a.clock.advanceTo(dayOfMonth(monthEnd, 25).Add(2 * time.Hour))
+	require.False(t, runPass(t, fleet))
+	require.Equal(t, closed, revenueIn(t, a.alpha, month, "USD")["usage_revenue"], "a closed month reads the same")
+	require.Equal(t, closedDue, held(t, a.alpha, "usage_receivable", "USD", month), "and so does what was owed at its end")
+	next := revenueIn(t, a.alpha, instants(monthEnd, monthEnd.AddDate(0, 1, 0)), "USD")["usage_revenue"]
+	require.Positive(t, next, "what accrued after the month's end is the next month's")
+	lines := 0
+	for _, row := range usageInvoices(t, a.alpha, customer) {
+		invoice, err := a.alpha.Invoices().Get(t.Context(), row.ID)
+		require.NoError(t, err)
+		for _, l := range invoice.Lines {
+			if l.Usage != nil && l.Usage.RunningChargeID != nil {
+				lines++
+			}
+		}
+	}
+	require.Equal(t, 1, lines, "the charge's one line grew")
 }

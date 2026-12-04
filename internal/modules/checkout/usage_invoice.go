@@ -180,8 +180,8 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 		if paidAt, e = payments.OccurredAt(paidAt, now); e != nil {
 			return e
 		}
-		// The remittance is recorded at its unique key, then pays what is due
-		// and keeps the rest as credit.
+		// The remittance is recorded at its unique key, then pays what is due;
+		// the rest is the payer's, for staff to refund.
 		id := uuidutil.NewV7()
 		settled := min(in.Amount, usage.Due(invoice))
 		if e := q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: id, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: in.InvoiceID,
