@@ -194,7 +194,7 @@ WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.tota
     JOIN billing.invoices i ON i.merchant_id = r.merchant_id AND i.id = r.invoice_id AND i.origin = 'usage'
     WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND ` + reversalAt + ` >= $2 AND ` + reversalAt + ` < $3
 )
-SELECT r.refunded_payment_id, r.id, r.currency, r.reversal_kind, r.amount, ` + reversalAt + `, abs(COALESCE(r.receivable_change, 0))::bigint,
+SELECT r.refunded_payment_id, r.id, r.currency, r.reversal_kind, r.amount, ` + reversalAt + `, abs(COALESCE(r.receivable_change, 0))::bigint, COALESCE(r.recovery_held, 0)::bigint,
        COALESCE(r.refund_reason, ''), COALESCE(r.metadata ->> 'reverses_payment_id', ''),
        (SELECT COALESCE(sum((o.metadata ->> 'overpayment_excess')::bigint), 0) FROM billing.payments o
         WHERE o.merchant_id = $1 AND o.refund_reason = 'overpayment'
@@ -655,9 +655,9 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 	for revRows.Next() {
 		var original, id uuid.UUID
 		var currency, kind, reason, reverses string
-		var amount, owed, returned int64
+		var amount, owed, held, returned int64
 		var at time.Time
-		if err := revRows.Scan(&original, &id, &currency, &kind, &amount, &at, &owed, &reason, &reverses, &returned); err != nil {
+		if err := revRows.Scan(&original, &id, &currency, &kind, &amount, &at, &owed, &held, &reason, &reverses, &returned); err != nil {
 			return err
 		}
 		switch {
@@ -670,9 +670,9 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			// The won money is the merchant's again: it gives back the
 			// chargeback's loss; of the reopened debt, what the win voided
 			// (owed) and what the customer paid twice, refunded, are no
-			// revenue, and the rest (a debt staff voided first) is its
-			// recovery.
-			post(currency, "", at, ledger.Chargebacks, max(amount-returned-owed, 0))
+			// revenue, nor what is held for staff (a serial chargeback), and
+			// the rest (a debt staff voided first) is its recovery.
+			post(currency, "", at, ledger.Chargebacks, max(amount-returned-owed-held, 0))
 		}
 	}
 	return revRows.Err()

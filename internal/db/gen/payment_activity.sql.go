@@ -12,7 +12,7 @@ import (
 )
 
 const getPaymentForChange = `-- name: GetPaymentForChange :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 FOR UPDATE
 `
@@ -53,12 +53,13 @@ func (q *Queries) GetPaymentForChange(ctx context.Context, arg GetPaymentForChan
 		&i.PaymentMethodID,
 		&i.ReceivableChange,
 		&i.ReceivableChangeAt,
+		&i.RecoveryHeld,
 	)
 	return i, err
 }
 
 const getPaymentsAnyState = `-- name: GetPaymentsAnyState :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 `
 
@@ -104,6 +105,7 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 			&i.PaymentMethodID,
 			&i.ReceivableChange,
 			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
 		); err != nil {
 			return nil, err
 		}
@@ -117,7 +119,7 @@ func (q *Queries) GetPaymentsAnyState(ctx context.Context, arg GetPaymentsAnySta
 
 const listPaymentsAfter = `-- name: ListPaymentsAfter :many
 
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments
 WHERE merchant_id = $1::uuid AND id > $2::uuid
 ORDER BY id
 LIMIT $3::int
@@ -168,6 +170,7 @@ func (q *Queries) ListPaymentsAfter(ctx context.Context, arg ListPaymentsAfterPa
 			&i.PaymentMethodID,
 			&i.ReceivableChange,
 			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
 		); err != nil {
 			return nil, err
 		}

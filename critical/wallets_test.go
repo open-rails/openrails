@@ -47,6 +47,7 @@ func TestWallets(t *testing.T) {
 	t.Run("OR-J40-S83/a-partial-win-takes-off-only-what-it-covered-and-a-later-win-the-rest", partialWinLeavesRest)
 	t.Run("OR-J40-S84/a-win-awaiting-a-collection-across-a-month-end-leaves-the-closed-month-unchanged", winAcrossMonthEnd)
 	t.Run("OR-J40-S85/a-collection-declined-after-a-win-voids-the-reopened-debt", declineAfterWin)
+	t.Run("OR-J40-S86/a-win-whose-reopened-debts-payment-was-charged-back-too-is-held-for-staff-not-revenue", serialChargebackHeld)
 	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
 	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
 	t.Run("OR-J48-S21/a-live-gate-hold-keeps-its-units-from-an-invoice-paid-from-the-wallet", heldUnitsPayNoInvoice)
@@ -691,5 +692,31 @@ func declineAfterWin(t *testing.T) {
 		"the declined collection resolves the win")
 	owedIsReceivable(t, a, customer, 0)
 	require.Empty(t, overpaymentRefunds(t, w, customer))
+	booksAudited(t, w)
+}
+
+// Alice's $30.00 card payment P is charged back, she pays the reopened debt
+// by card (Q), and Q is charged back too; then P's dispute is won. Q's own
+// chargeback took that cash back and the first debt is paid, so no refund
+// or write-down takes the $30 won: it is held for staff on the win's
+// incident item, and no revenue.
+func serialChargebackHeld(t *testing.T) {
+	a, customer, payment, fleet := cardCollectedUsage(t)
+	w := a.world
+	ctx, service := paymentService(t, w)
+	first, err := service.Refund(ctx, payment.UUID(), "s86-first", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	collectReopened(t, a, customer, fleet, 2)
+	again := chargebackInvoice(t, a, customer).Payment.PaymentID
+	require.NotNil(t, again)
+	_, err = service.Refund(ctx, again.UUID(), "s86-second", 30_000_000, payments.ReversalChargeback)
+	require.NoError(t, err)
+	won := win(t, w, service, payment, first.ID, 30_000_000, "s86-won")
+	require.Empty(t, overpaymentRefunds(t, w, customer))
+	held := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeRecoveryHeld, "")
+	require.Len(t, held, 1)
+	require.Equal(t, []string{won.String()}, incidentItems(t, a.alpha, held[0].ID), "keyed by the win")
+	require.Zero(t, revenueIn(t, a.alpha, window(w), "USD")["chargebacks"], "nothing held is revenue")
+	require.EqualValues(t, 30_000_000, netRevenueIn(t, a.alpha, window(w), "USD"))
 	booksAudited(t, w)
 }
