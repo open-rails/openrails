@@ -142,14 +142,14 @@ func TestUsageByCustomerKey(t *testing.T) {
 		require.Equal(t, [][]string{{customer.String(), "succeeded"}},
 			storeRows(t, w, "SELECT toString(customer_id), toString(outcome) FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 
-		// A failed item by key is charged within the customer's own grace:
-		// 100 forgiven, the 300 left posted at once.
+		// A failed item by key counts in the customer's own grace window: 100
+		// forgiven, the 300 left pending.
 		failed := byKey(usageInput(customer, "failed-by-key", 0), "acct-billed")
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
 		settleUsage(t, w.alpha, newStream(), failed)
-		balance(t, w.alpha, customer, 500, 200, 700)
+		balance(t, w.alpha, customer, 500, 500, 1000)
 
-		// The period's end posts its usage to the customer.
+		// The period's end posts both to the customer.
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)

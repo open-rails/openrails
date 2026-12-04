@@ -230,11 +230,12 @@ func TestUsageContracts(t *testing.T) {
 		first := []billing.UsageEvent{failed("failed-once", 400)}
 		first[0].Timestamp = w.clock.Now()
 		settleUsage(t, w.alpha, stream, first...)
-		// A charged failure posts its own legs at once: 300 past the 100 of grace.
-		balance(t, w.alpha, customer, 0, 0, 0)
+		// 300 past the 100 of grace is pending in its window: intake moves
+		// no balance.
+		balance(t, w.alpha, customer, 0, 300, 300)
 		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
-		require.Len(t, ledger.Items, 2, "the grant and the failure's charge")
+		require.Len(t, ledger.Items, 1, "the grant alone")
 
 		// Past raw retention grant A is empty and grant B funds the customer. The
 		// gate's resend, marked so, could repeat a copy the store has dropped:
@@ -248,11 +249,16 @@ func TestUsageContracts(t *testing.T) {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: resend, Resend: true})
 			require.Equal(t, billing.CodeUsageExpired, refusedItem(t, out, 0).Error.Code)
 		}
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		balance(t, w.alpha, customer, 1000, 300, 1300)
 
 		// The resend counted nothing toward this window's grace.
 		settleUsage(t, w.alpha, stream, failed("failed-next", 100))
+		balance(t, w.alpha, customer, 1000, 300, 1300)
+
+		// The first period's posting charges its window's 300, once.
+		postDays(t, startFleet(t, w))
 		balance(t, w.alpha, customer, 1000, 0, 1000)
+		require.EqualValues(t, 300, failedCharged(t, w, customer))
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
 		w := newWorld(t)

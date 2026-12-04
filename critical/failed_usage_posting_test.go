@@ -1,0 +1,214 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/modules/usagestreams"
+)
+
+// Failed usage is charged at posting from its grace windows in the event
+// store: a window charges what it holds beyond its grace, less what the
+// shorter windows starting in it charged, less what postings charged of it
+// (one position a window). Intake charges nothing, so a resend, a replayed
+// posting or a restore never charges a window twice, and pending money
+// counts what is not posted yet.
+
+// failure is a customer's failed compute event costing amount.
+func failure(customer billing.CustomerID, id string, amount int64) billing.UsageEvent {
+	e := usageInput(customer, id, 0)
+	e.Outcome, e.Amount = billing.UsageFailed, ptr(amount)
+	return e
+}
+
+// failedCharged is what the customer's usage invoices charged of failed
+// usage: their failed-usage lines.
+func failedCharged(t *testing.T, w *world, customer billing.CustomerID) int64 {
+	t.Helper()
+	var amount int64
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(amount), 0) FROM "+booksTable(w, "invoice_lines")+
+		" WHERE merchant_id = $1 AND customer_id = $2 AND source = 'failed_usage'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&amount))
+	return amount
+}
+
+// failedPositions are what postings charged of each of the customer's grace
+// windows, by its key.
+func failedPositions(t *testing.T, w *world, customer billing.CustomerID) map[string]int64 {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT window_key, charged FROM "+booksTable(w, "failed_usage_totals")+
+		" WHERE merchant_id = $1 AND customer_id = $2", w.alpha.MerchantID().UUID(), customer.UUID())
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var key string
+		var charged int64
+		require.NoError(t, rows.Scan(&key, &charged))
+		out[key] += charged
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// hourAndDayGrace forgives 100 of failed usage an hour and 150 a day.
+func hourAndDayGrace(w *world) {
+	m := cfgMerchant(w.cfg, "alpha")
+	m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{
+		{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}, {Key: "daily", WindowSeconds: 86400, Limit: 150, Currency: "USD"}}}}
+	setCfgMerchant(&w.cfg, "alpha", m)
+}
+
+func TestFailedUsagePosting(t *testing.T) {
+	t.Run("OR-J24-S210/a-failed-window-past-its-grace-posts-once-through-a-restore-and-a-replayed-posting", func(t *testing.T) {
+		source := newWorld(t, calendarMonths, meteredPolicy)
+		usageMeter(t, source.alpha, 1)
+		customer, _ := fundedCustomer(t, source)
+		// A failure of 400 in an hour whose grace is 100: 300 pending, nothing
+		// charged at intake. The reporter is done: its stream closes.
+		syncUsage(t, source.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Events: []billing.UsageEvent{failure(customer, "failed", 400)}})
+		balance(t, source.alpha, customer, 700, 300, 1000)
+		require.Zero(t, failedCharged(t, source, customer))
+
+		// The month's posting charges it once, however often it runs.
+		fleet := startFleet(t, source)
+		nextMonth(source)
+		for range 2 {
+			postDays(t, fleet)
+			balance(t, source.alpha, customer, 700, 0, 700)
+			require.EqualValues(t, 300, failedCharged(t, source, customer))
+			require.Equal(t, map[string]int64{"hourly": 300}, failedPositions(t, source, customer))
+		}
+
+		// The book and its usage move: the window comes with what posted of
+		// it, and the destination's postings charge nothing again.
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source)
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		balance(t, client, customer, 700, 0, 700)
+		rollUp(t, target)
+		targetFleet := startFleet(t, target)
+		for range 2 {
+			postDays(t, targetFleet)
+			balance(t, client, customer, 700, 0, 700)
+			require.EqualValues(t, 300, failedCharged(t, target, customer), "the restored window posts nothing again")
+		}
+	})
+
+	t.Run("OR-J24-S211/a-failed-events-resend-after-a-lost-answer-charges-nothing-again-once-its-window-posted", func(t *testing.T) {
+		w := newWorld(t, calendarMonths, meteredPolicy)
+		usageMeter(t, w.alpha, 1)
+		customer, _ := fundedCustomer(t, w)
+		events := []billing.UsageEvent{failure(customer, "lost-answer", 400)}
+		// The first attempt commits and its answer is lost.
+		var lost sync.Once
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.Committed && site.Kind == usagestreams.EventsFailpointKind {
+				var err error
+				lost.Do(func() { err = errors.New("the answer is lost after the commit") })
+				return err
+			}
+			return nil
+		}))
+		_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
+		require.Error(t, err)
+		balance(t, w.alpha, customer, 700, 300, 1000)
+
+		// The month posts the window before the resend arrives.
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 700, 0, 700)
+
+		// The resend is answered stored: its window holds it once, and posted.
+		out, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
+		require.NoError(t, err)
+		require.Empty(t, out.Refused)
+		balance(t, w.alpha, customer, 700, 0, 700)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 700, 0, 700)
+		require.EqualValues(t, 300, failedCharged(t, w, customer), "charged once")
+	})
+
+	t.Run("OR-J24-S212/a-view-sees-an-unposted-failed-charge", func(t *testing.T) {
+		w := newWorld(t, calendarMonths, meteredPolicy)
+		usageMeter(t, w.alpha, 1)
+		customer, _ := fundedCustomer(t, w)
+		observer := newStream()
+		before := balanceView(t, w, observer, customer)
+
+		// The replica counts the failure it committed at once; read again
+		// from the store, the same.
+		settleUsage(t, w.alpha, newStream(), failure(customer, "failed", 400))
+		require.Equal(t, before.Remaining-300, balanceView(t, w, observer, customer).Remaining, "the view counts what the grace leaves")
+		time.Sleep(3 * time.Second)
+		require.Equal(t, before.Remaining-300, balanceView(t, w, observer, customer).Remaining, "and so does the store")
+		balance(t, w.alpha, customer, 700, 300, 1000)
+
+		// Posted, it leaves pending for the balance: the view stays.
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 700, 0, 700)
+		require.Equal(t, before.Remaining-300, balanceView(t, w, observer, customer).Remaining)
+	})
+
+	t.Run("OR-J24-S213/a-failure-past-an-hours-grace-and-a-days-is-charged-once", func(t *testing.T) {
+		w := newWorld(t, calendarMonths, hourAndDayGrace)
+		earlyInMonth(w)
+		usageMeter(t, w.alpha, 1)
+		customer, _ := fundedCustomer(t, w)
+		// 200 at 09:30 and 100 at 10:30 of one day: the first hour holds 100
+		// past its grace and the second none; the day holds 150 past its
+		// own, of which its hours charged 100. 150 in all, never 250.
+		noon := w.clock.Now()
+		first, second := failure(customer, "nine-thirty", 200), failure(customer, "ten-thirty", 100)
+		first.Timestamp, second.Timestamp = noon.Add(-150*time.Minute), noon.Add(-90*time.Minute)
+		settleUsage(t, w.alpha, newStream(), first, second)
+		balance(t, w.alpha, customer, 850, 150, 1000)
+
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 850, 0, 850)
+		require.EqualValues(t, 150, failedCharged(t, w, customer))
+		require.Equal(t, map[string]int64{"hourly": 100, "daily": 50}, failedPositions(t, w, customer), "the day charges only what its hours did not")
+	})
+
+	t.Run("OR-J24-S214/a-late-failure-in-a-posted-window-posts-only-what-it-adds", func(t *testing.T) {
+		w := newWorld(t, calendarMonths, meteredPolicy)
+		earlyInMonth(w)
+		usageMeter(t, w.alpha, 1)
+		customer, _ := fundedCustomer(t, w)
+		noon := w.clock.Now()
+		early := failure(customer, "eleven-fifteen", 400)
+		early.Timestamp = noon.Add(-45 * time.Minute)
+		settleUsage(t, w.alpha, newStream(), early)
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 700, 0, 700)
+
+		// Weeks later a failure of the same hour arrives: the window holds 350
+		// past its grace, 300 of it posted.
+		late := failure(customer, "eleven-forty-five", 50)
+		late.Timestamp = noon.Add(-15 * time.Minute)
+		settleUsage(t, w.alpha, newStream(), late)
+		balance(t, w.alpha, customer, 650, 50, 700)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 650, 0, 650)
+		require.EqualValues(t, 350, failedCharged(t, w, customer))
+		require.Equal(t, map[string]int64{"hourly": 350}, failedPositions(t, w, customer))
+	})
+}

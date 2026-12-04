@@ -366,10 +366,10 @@ func TestUsageRecovery(t *testing.T) {
 		resendUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
-		// One sync's two failures: the second's grace counts the first's. 80
-		// and 15 leave 5, so the last 15 is charged 10.
+		// One sync's two failures share the window with the first: 80, 15
+		// and 15 are 110, 10 past the 100 of grace.
 		settleUsage(t, w.alpha, newStream(), failed("second", 15), failed("third", 15))
-		balance(t, w.alpha, customer, 990, 0, 990)
+		balance(t, w.alpha, customer, 990, 10, 1000)
 	})
 }
 

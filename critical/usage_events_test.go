@@ -361,13 +361,11 @@ products:
 	})
 
 	t.Run("OR-J24-S163/a-resend-after-a-lost-answer-takes-an-allowance-or-a-failed-charge-once", func(t *testing.T) {
-		// The allowance is derived from the stored events, so the resend
-		// takes it once. Expected to fail until #1577 PR 6: intake still
-		// charges failed usage per event, and an event's id cannot tell a
-		// resend after a lost answer from one after a failed commit, so the
-		// resend charges the failure again; PR 6 charges it at posting.
+		// The allowance and the failure's grace window are derived from the
+		// stored events, which hold one copy of each: the resend takes the
+		// allowance once, and the posting charges the window once.
 		lostAnswer := func(t *testing.T, path string) {
-			w, _ := exactlyOnceWorld(t)
+			w, _ := exactlyOnceWorld(t, calendarMonths)
 			customer, _ := fundedCustomer(t, w)
 			stream := newStream()
 			failed := usageInput(customer, "failed-"+path, 0)
@@ -392,12 +390,17 @@ products:
 				return nil
 			}))
 			require.Error(t, send(false))
-			// 5 units of quota and 300 of the failure past its grace.
+			// 5 units of quota and, pending, 300 of the failure past its grace.
 			require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w))
-			balance(t, w.alpha, customer, 695, 5, 700)
+			balance(t, w.alpha, customer, 695, 305, 1000)
 			require.NoError(t, send(true))
 			require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the allowance is taken once")
-			balance(t, w.alpha, customer, 695, 5, 700)
+			balance(t, w.alpha, customer, 695, 305, 1000)
+			fleet := startFleet(t, w)
+			nextMonth(w)
+			postDays(t, fleet)
+			balance(t, w.alpha, customer, 695, 0, 695)
+			require.EqualValues(t, 300, failedCharged(t, w, customer), "the failure is charged once")
 		}
 		t.Run("gate-sync", func(t *testing.T) { lostAnswer(t, "gate-sync") })
 		t.Run("events-route", func(t *testing.T) { lostAnswer(t, "events-route") })
@@ -594,10 +597,9 @@ products:
 	t.Run("OR-J24-S185/a-gates-first-send-retried-with-the-same-id-takes-an-allowance-and-a-failed-charge-once", func(t *testing.T) {
 		// Record returned nil, so the host records the event again under its
 		// id; the gate sends it as a first send, which looks no id up. The
-		// store counts each event once, and the allowance is derived from it.
-		// Expected to fail until #1577 PR 6: intake charges the failure
-		// again; PR 6 charges it at posting.
-		w, _ := exactlyOnceWorld(t)
+		// store counts each event once, and the allowance and the failure's
+		// grace window are derived from it.
+		w, _ := exactlyOnceWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
 		g := newGate(t, w.alpha, openrails.GateDeps{})
 		used := usageInput(customer, "retried-work", 5)
@@ -613,8 +615,14 @@ products:
 		}
 		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "each event counts once")
 		require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the metered entitlement is taken once")
-		// 300 of the failure past its hour's grace of 100, once.
-		balance(t, w.alpha, customer, 695, 5, 700)
+		// 300 of the failure past its hour's grace of 100, pending once and
+		// charged once.
+		balance(t, w.alpha, customer, 695, 305, 1000)
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 695, 0, 695)
+		require.EqualValues(t, 300, failedCharged(t, w, customer))
 	})
 
 	t.Run("OR-J24-S186/an-event-that-does-not-decode-is-refused-alone-not-its-batch", func(t *testing.T) {
@@ -672,13 +680,13 @@ products:
 		}
 		require.Empty(t, createEvents(t, w.alpha, backfill...).Refused)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
-		// Two failures of this hour share its grace: the second is charged.
+		// Two failures of this hour share its grace: the second is pending.
 		now := []billing.UsageEvent{usageInput(customer, "now-1", 0), usageInput(customer, "now-2", 0)}
 		for i := range now {
 			now[i].Outcome, now[i].Amount = billing.UsageFailed, ptr(int64(100))
 		}
 		require.Empty(t, createEvents(t, w.alpha, now...).Refused)
-		balance(t, w.alpha, customer, 900, 0, 900)
+		balance(t, w.alpha, customer, 900, 100, 1000)
 	})
 
 	t.Run("OR-J24-S169/a-meters-group-by-is-refused-naming-dimensions", func(t *testing.T) {

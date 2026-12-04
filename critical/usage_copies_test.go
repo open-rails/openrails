@@ -100,11 +100,11 @@ func TestUsageCopies(t *testing.T) {
 		})
 	})
 
-	t.Run("OR-J24-S120/a-syncs-failed-items-are-charged-in-one-spend-per-customer-and-currency", func(t *testing.T) {
-		w, _ := exactlyOnceWorld(t)
+	t.Run("OR-J24-S120/a-syncs-failed-items-charge-nothing-at-intake-and-post-as-one-failed-usage-line", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
-		// 300 failed items of 1: the hourly grace forgives 100, the rest
-		// is charged once, not item by item.
+		// 300 failed items of 1: the hourly grace forgives 100, the 200 left
+		// is pending, not charged item by item.
 		items := make([]billing.UsageEvent, 300)
 		for i := range items {
 			items[i] = usageInput(customer, fmt.Sprintf("failed-%d", i), 1)
@@ -113,14 +113,19 @@ func TestUsageCopies(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), items...)
 		page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
-		var charged, legs int64
-		for _, tx := range page.Items {
-			if tx.Amount < 0 {
-				charged, legs = charged-tx.Amount, legs+1
-			}
-		}
-		require.EqualValues(t, 200, charged, "what the grace left")
-		require.LessOrEqual(t, legs, int64(2), "one spend: its grant leg and any owed beyond it")
+		require.Len(t, page.Items, 1, "the grant alone: intake moves no balance")
+		balance(t, w.alpha, customer, 800, 200, 1000)
+
+		// The posting bills it on one line of the usage invoice.
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 800, 0, 800)
+		var lines int
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "invoice_lines")+
+			" WHERE merchant_id = $1 AND customer_id = $2 AND source = 'failed_usage'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&lines))
+		require.Equal(t, 1, lines, "one line, not one per item")
+		require.EqualValues(t, 200, failedCharged(t, w, customer))
 	})
 
 	t.Run("OR-J24-S122/a-sync-reads-the-event-store-only-to-settle-a-resend", func(t *testing.T) {
