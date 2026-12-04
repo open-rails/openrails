@@ -12,6 +12,11 @@ const (
 	// PSP's Stripe account: two deployments, or a copy of this one, are wired
 	// to it. One per PSP; its endpoints are left alone.
 	ConfigForeignDatabase = "config.foreign_database"
+	// ConfigPSPKeyMoved: a configuration load moved a PSP key to another
+	// account, or an account to another key. One per merchant, an item per
+	// key: replicas declaring different accounts under a key move it on each
+	// load, and it stays one open incident.
+	ConfigPSPKeyMoved = "config.psp_key_moved"
 	// OrphanUnplaced: provider facts kept under the cause that stops OpenRails
 	// placing them (blocks.Keep): an unmapped price, an unlinked customer, an
 	// unknown charge or subscription. One per cause.
@@ -165,6 +170,8 @@ var registry = []Type{
 		Fix: operator + "correct the field, account, price or catalog entry the incident names; it resolves when the configuration is read again."},
 	{Name: ConfigForeignDatabase, Label: "Another database uses this PSP's account", Severity: Critical, Resolver: ByCondition,
 		Fix: operator + "stop the other deployment, or give each its own Stripe account; once only this database uses the account (a restore whose source is gone for good), delete the other database's webhook endpoint or clear its openrails_database metadata at Stripe. The next endpoint pass resolves it."},
+	{Name: ConfigPSPKeyMoved, Label: "A PSP key names another account", Severity: Medium, Resolver: ByPerson,
+		Fix: operator + "check that every process sharing this database declares the account each key the incident names now names, then resolve it; while they declare different ones, each of their configuration loads moves the key again."},
 	{Name: OrphanUnplaced, Label: "Provider facts OpenRails cannot place", Severity: High, Resolver: ByCondition, Kept: true, Grouped: true, Exclusive: true,
 		Fix: operator + "map the provider price or link the provider customer; an unknown charge or subscription is placed when it appears. Discard one fact by dismissing its item with why."},
 	{Name: OrphanUnattributed, Label: "Provider subscription naming no plan or customer", Severity: High, Resolver: ByCondition, Exclusive: true,

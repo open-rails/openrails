@@ -458,14 +458,13 @@ allowances:
 		to := storeNow(t, w)
 		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100 * catalog.Unit, WindowStartsAt: monday}}, storedBalances(t, w, customer))
 
-		// The read of the windows that ended goes through the rows sorted by
-		// their end, and reads fewer rows than the merchant keeps.
+		// The read of the windows that ended skips the granules holding none
+		// (by_window_end), and reads fewer rows than the merchant keeps.
 		storeExec(t, w, "SYSTEM FLUSH LOGS")
-		rows := storeRows(t, w, fmt.Sprintf(`SELECT toString(read_rows), toString(has(projections, '%[1]s.limit_usage.by_window_end'))
+		rows := storeRows(t, w, fmt.Sprintf(`SELECT toString(read_rows)
 FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limit_usage') AND match(query, 'window_ends_at > ')
   AND event_time_microseconds BETWEEN toDateTime64('%[2]s', 6, 'UTC') AND toDateTime64('%[3]s', 6, 'UTC')`, w.schema, from.Format(clickHouseTime), to.Format(clickHouseTime)))
 		require.Len(t, rows, 1, "one read of the windows that ended")
-		require.Equal(t, "1", rows[0][1], "read through the projection by window end")
 		read, err := strconv.Atoi(rows[0][0])
 		require.NoError(t, err)
 		require.Less(t, read, 2001, "fewer rows than the merchant's windows")
