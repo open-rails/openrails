@@ -12,25 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const activeCustomerSubscriptionExists = `-- name: ActiveCustomerSubscriptionExists :one
-SELECT EXISTS (SELECT 1 FROM billing.subscriptions
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND id = $3::uuid AND status = 'active')::boolean AS active
-`
-
-type ActiveCustomerSubscriptionExistsParams struct {
-	MerchantID     uuid.UUID
-	CustomerID     uuid.UUID
-	SubscriptionID uuid.UUID
-}
-
-func (q *Queries) ActiveCustomerSubscriptionExists(ctx context.Context, arg ActiveCustomerSubscriptionExistsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, activeCustomerSubscriptionExists, arg.MerchantID, arg.CustomerID, arg.SubscriptionID)
-	var active bool
-	err := row.Scan(&active)
-	return active, err
-}
-
 const getErasureFact = `-- name: GetErasureFact :one
 SELECT recorded_at, clock_timestamp()::timestamptz AS read_at, subject_id::text AS customer_id FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND id = $2::text
