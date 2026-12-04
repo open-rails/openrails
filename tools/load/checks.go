@@ -87,7 +87,6 @@ func overshootBound(adms []admission, window time.Duration, maxCost int64) (boun
 	return others + int64(len(procs))*maxCost, len(procs)
 }
 
-// checkWorld compares what the gates captured with what ClickHouse stored,
 // wholeUnits is the stored events' quantity in whole units: the store counts
 // micro-units, and the harness reports whole ones.
 var wholeUnits = inWholeUnits("sum(arraySum(charges.quantity))")
@@ -97,6 +96,7 @@ func inWholeUnits(sum string) string {
 	return "toInt64(intDiv(" + sum + ", " + strconv.FormatInt(catalog.Unit, 10) + "))"
 }
 
+// checkWorld compares what the gates captured with what ClickHouse stored,
 // the draining customers' balances with the bound, and the balances' audit.
 func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, seeds map[string]*seeded, admin map[string]*openrails.Client) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
