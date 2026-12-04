@@ -154,18 +154,20 @@ LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payme
 LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 
-	// usageLineAt is when a usage invoice line's usage accrued: by its
-	// period's end, never after the posting that billed it, nor before its
-	// invoice's period; a line without a period (failed usage) when billed.
-	usageLineAt = `GREATEST(LEAST(COALESCE(l.period_ends_at - interval '1 microsecond', l.created_at), l.created_at), i.period_starts_at)`
+	// usageLineAt is when what a write added to a usage invoice line (p, a
+	// usage_line_postings row) accrued: by its line's period end, never after
+	// the write, nor before its invoice's period; a line without a period
+	// (failed usage) when billed. Each write's part dates on its own.
+	usageLineAt = `GREATEST(LEAST(COALESCE(l.period_ends_at - interval '1 microsecond', p.posted_at), p.posted_at), i.period_starts_at)`
 
 	// revenueUsageLinesSQL: the usage invoices' lines that accrued in
 	// [$2, $3), at face: usage billed. A chargeback line is debt owed again,
 	// no new revenue.
-	revenueUsageLinesSQL = `SELECT i.currency, l.amount, ` + usageLineAt + `
-FROM billing.invoice_lines l
+	revenueUsageLinesSQL = `SELECT i.currency, p.amount, ` + usageLineAt + `
+FROM billing.usage_line_postings p
+JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id
 JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
-WHERE l.merchant_id = $1 AND l.source IS DISTINCT FROM 'chargeback' AND l.amount <> 0
+WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'chargeback' AND p.amount <> 0
   AND ` + usageLineAt + ` >= $2 AND ` + usageLineAt + ` < $3`
 
 	// revenueUsageVoidsSQL: what the usage invoices voided in [$2, $3) still
@@ -185,7 +187,10 @@ WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.tota
     WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.occurred_at >= $2 AND r.occurred_at < $3
 )
 SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_at, abs(COALESCE(r.receivable_change, 0))::bigint,
-       COALESCE(r.refund_reason, '')
+       COALESCE(r.refund_reason, ''),
+       (SELECT COALESCE(sum((o.metadata ->> 'overpayment_excess')::bigint), 0) FROM billing.payments o
+        WHERE o.merchant_id = $1 AND o.refunded_payment_id = r.refunded_payment_id AND o.refund_reason = 'overpayment'
+          AND o.metadata ->> 'overpayment_of' = r.id::text AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL)::bigint
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
 ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
@@ -215,9 +220,11 @@ LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount
 	// reopened it), what the wallet paid of them, what payments and won
 	// disputes settled and what voids wrote off. $3 is the first edge.
 	revenueReceivableSQL = `WITH moves AS (
-    SELECT i.currency, l.amount, ` + usageLineAt + ` AS at
-    FROM billing.invoice_lines l JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
-    WHERE l.merchant_id = $1 AND l.created_at >= $3 AND l.source IS DISTINCT FROM 'chargeback'
+    SELECT i.currency, p.amount, ` + usageLineAt + ` AS at
+    FROM billing.usage_line_postings p
+    JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id
+    JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
+    WHERE p.merchant_id = $1 AND p.posted_at >= $3 AND l.source IS DISTINCT FROM 'chargeback'
     UNION ALL
     SELECT x.currency, x.amount, x.occurred_at FROM billing.wallet_transactions x
     JOIN billing.invoices i ON i.merchant_id = x.merchant_id AND i.id = x.invoice_id AND i.origin = 'usage'
@@ -633,9 +640,9 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 	for revRows.Next() {
 		var original uuid.UUID
 		var currency, kind, reason string
-		var amount, owed int64
+		var amount, owed, returned int64
 		var at time.Time
-		if err := revRows.Scan(&original, &currency, &kind, &amount, &at, &owed, &reason); err != nil {
+		if err := revRows.Scan(&original, &currency, &kind, &amount, &at, &owed, &reason, &returned); err != nil {
 			return err
 		}
 		if original != payment {
@@ -650,9 +657,13 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			lost += loss
 			post(currency, "", at, ledger.Chargebacks, -loss)
 		case kind == "dispute_reversal" && amount > 0:
+			// The won money settles the reopened debt, gives back the
+			// chargeback's loss, returns what the customer paid twice, and
+			// the rest (a reopened debt the merchant voided) is its recovery.
 			back := min(amount-owed, lost)
 			lost -= back
-			post(currency, "", at, ledger.Chargebacks, back)
+			kept := max(amount-owed-back-returned, 0)
+			post(currency, "", at, ledger.Chargebacks, back+kept)
 		}
 	}
 	return revRows.Err()

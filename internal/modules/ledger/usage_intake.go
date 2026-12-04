@@ -1059,7 +1059,7 @@ func (s *Service) billFailedCharge(ctx context.Context, q *gen.Queries, customer
 	if err != nil {
 		return err
 	}
-	a, err := s.lockUsage(ctx, q, mid.UUID(), customer, currency)
+	a, err := s.lockUsageDraft(ctx, q, mid.UUID(), customer, currency)
 	if err != nil {
 		return err
 	}

@@ -19,7 +19,7 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 - **Credit line**: the invoice line that bought a wallet grant; reversals return its money first ([credits](credits.md)).
 - **External payment**: a `payments` row with `channel = 'manual'`.
 - **Dispute**: a `disputes` row per case a processor reports about a charge (`disputes.Service.Record`, `RecordFraudWarning`): `kind` `inquiry` (nothing withdrawn), `chargeback`, `prevented` (an RDR refund or a Compelling Evidence 3.0 block) or `fraud_warning` (an issuer's fraud report, Visa TC40 or Mastercard SAFE, such as a Stripe early fraud warning), with its network, reason family (`disputerules.Classify`), code, dates and outcome. The money stays in the `payments` rows it names (`reversal_payment_id`, `recovery_payment_id`). A fraud warning also carries `actionable`, its `response` and `ended_at`; its fraud type is its `provider_reason`, its status `unreported`.
-- **Refund reason**: `payments.refund_reason`, set exactly on refund rows.
+- **Refund reason**: `payments.refund_reason`, set exactly on refund rows. `overpayment` is OpenRails' own (what a payment brought beyond what was due); a staff refund naming it is refused.
 - **Ledger repair**: a `ledger.unbooked` incident item for a provider
   reversal OpenRails could not book (`incidents.RecordLedgerRepair`), one per
   event: its idempotency key, else its operation, transaction and the

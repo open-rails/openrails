@@ -2117,6 +2117,21 @@ $$;
 CREATE TRIGGER guard_invoice_line_service BEFORE UPDATE OF service_starts_at, service_ends_at, service_ended_at ON billing.invoice_lines
     FOR EACH ROW EXECUTE FUNCTION billing.guard_invoice_line_service();
 
+CREATE TABLE billing.usage_line_postings (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL DEFAULT uuidv7(),
+    line_id uuid NOT NULL,
+    amount bigint NOT NULL,
+    posted_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, id),
+    CONSTRAINT usage_line_postings_line_id_fkey FOREIGN KEY (merchant_id, line_id) REFERENCES billing.invoice_lines (merchant_id, id) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.usage_line_postings IS 'What each write added to a usage invoice line (a posting, a failed charge, a reopened chargeback), at its instant: the line''s amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.';
+COMMENT ON COLUMN billing.usage_line_postings.posted_at IS 'When the write added it: its usage accrued then, or at its line''s period end if that is earlier.';
+CREATE INDEX usage_line_postings_posted_at_idx ON billing.usage_line_postings (merchant_id, posted_at);
+CREATE INDEX usage_line_postings_line_id_idx ON billing.usage_line_postings (merchant_id, line_id);
+
 CREATE TABLE billing.wallet_grants (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),

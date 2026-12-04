@@ -77,9 +77,10 @@ func owedInItsPeriod(t *testing.T) {
 	accruals := func() []dated {
 		t.Helper()
 		schema := pgx.Identifier{w.schema}.Sanitize()
-		rows, err := w.pool.Query(t.Context(), "SELECT GREATEST(LEAST(COALESCE(l.period_ends_at - interval '1 microsecond', l.created_at), l.created_at), i.period_starts_at), l.amount"+
-			" FROM "+schema+".invoice_lines l JOIN "+schema+".invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id"+
-			" WHERE l.customer_id = $1 AND i.origin = 'usage' ORDER BY 1", customer.UUID())
+		rows, err := w.pool.Query(t.Context(), "SELECT GREATEST(LEAST(COALESCE(l.period_ends_at - interval '1 microsecond', p.posted_at), p.posted_at), i.period_starts_at) AS at, sum(p.amount)::bigint"+
+			" FROM "+schema+".usage_line_postings p JOIN "+schema+".invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id"+
+			" JOIN "+schema+".invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id"+
+			" WHERE l.customer_id = $1 AND i.origin = 'usage' GROUP BY 1 ORDER BY 1", customer.UUID())
 		require.NoError(t, err)
 		defer rows.Close()
 		var out []dated

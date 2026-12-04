@@ -1480,6 +1480,17 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 }
 
+// What each write added to a usage invoice line (a posting, a failed charge, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
+type BillingUsageLinePosting struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	LineID     uuid.UUID
+	Amount     int64
+	// When the write added it: its usage accrued then, or at its line's period end if that is earlier.
+	PostedAt  time.Time
+	CreatedAt time.Time
+}
+
 // One reporter's (a usage gate's or a batch job's) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
 type BillingUsageStream struct {
 	MerchantID uuid.UUID

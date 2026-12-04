@@ -25,8 +25,10 @@ import (
 // the cash back, so the debt stands again, a chargeback line on the
 // customer's usage invoice, issued at once whatever its minimum. Its won
 // dispute settles the reopened debt again, the invoices that claim it
-// oldest first; what it brings beyond that and the chargeback's loss is an
-// overpayment, refunded to the payer through the payment's rail. Each reversal
+// oldest first; what it brings beyond that and the chargeback's loss is
+// refunded to the payer through the payment's rail up to what the customer
+// paid twice of the reopened debt, and is otherwise the merchant's recovery
+// (a voided reopened debt was never paid). Each reversal
 // records what it moved (payments.receivable_change), once: that is the
 // guard every replay meets. A merchant's refund reopens nothing. A payment
 // that settled nothing due has nothing to sync.
@@ -84,8 +86,18 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 			}
 			reversed := min(r.Amount-settled, lost)
 			if excess := r.Amount - settled - reversed; excess > 0 && !done {
-				if err := s.refundExcess(ctx, excess); err != nil {
+				// Only what the customer paid twice goes back: a reopened debt
+				// the merchant voided is no payment, and the won money is the
+				// merchant's recovery.
+				twice, err := s.q.GetReopenedPaidTwice(ctx, gen.GetReopenedPaidTwiceParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID,
+					Currency: s.p.Currency, PaymentID: s.p.ID})
+				if err != nil {
 					return err
+				}
+				if refund := min(excess, twice); refund > 0 {
+					if err := s.refundExcess(ctx, r.ID, refund); err != nil {
+						return err
+					}
 				}
 			}
 			reopened, lost = reopened-settled, lost-reversed
@@ -135,13 +147,13 @@ func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, reopen
 // RefundOverpaid refunds, in d's transaction, excess of a usage invoice
 // payment through its rail, or records it for staff where no rail can; the
 // money module installs it (intents.RefundOverpayment).
-var RefundOverpaid func(ctx context.Context, d *db.DB, paymentID uuid.UUID, excess int64, clock clockwork.Clock) error
+var RefundOverpaid func(ctx context.Context, d *db.DB, paymentID, source uuid.UUID, excess int64, clock clockwork.Clock) error
 
-// refundExcess returns to the payer what a won dispute brought beyond the
-// debt and the chargeback's loss: cash, never credit.
-func (s reversalSync) refundExcess(ctx context.Context, excess int64) error {
+// refundExcess returns to the payer what a won dispute (recovery) brought
+// that the customer had paid twice: cash, never credit.
+func (s reversalSync) refundExcess(ctx context.Context, recovery uuid.UUID, excess int64) error {
 	if RefundOverpaid == nil {
 		return errors.New("ledger: no overpayment refunder is installed")
 	}
-	return RefundOverpaid(ctx, s.d, s.p.ID, excess, s.clock)
+	return RefundOverpaid(ctx, s.d, s.p.ID, recovery, excess, s.clock)
 }

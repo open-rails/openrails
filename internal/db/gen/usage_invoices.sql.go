@@ -13,28 +13,33 @@ import (
 )
 
 const addUsageChargeLine = `-- name: AddUsageChargeLine :exec
-INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-    running_charge_id, period_starts_at, period_ends_at, created_at)
-VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
-    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
-    $5::text, $6::bigint, $6::bigint, 'running_charge',
-    $7::uuid, $8::timestamptz, $9::timestamptz, $10::timestamptz)
-ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
-    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
-    period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at)
+WITH line AS (
+  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+      running_charge_id, period_starts_at, period_ends_at, created_at)
+  VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
+      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
+      $7::text, $2::bigint, $2::bigint, 'running_charge',
+      $8::uuid, $9::timestamptz, $10::timestamptz, $3::timestamptz)
+  ON CONFLICT (merchant_id, invoice_id, running_charge_id) WHERE running_charge_id IS NOT NULL DO UPDATE SET
+      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+      period_ends_at = GREATEST(l.period_ends_at, EXCLUDED.period_ends_at)
+  RETURNING l.id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
 type AddUsageChargeLineParams struct {
 	MerchantID      uuid.UUID
+	Amount          int64
+	Now             time.Time
 	ID              uuid.UUID
 	InvoiceID       uuid.UUID
 	CustomerID      uuid.UUID
 	Description     string
-	Amount          int64
 	RunningChargeID uuid.UUID
 	StartsAt        time.Time
 	EndsAt          time.Time
-	Now             time.Time
 }
 
 // What a posting took of one running charge, added to the draft's line for it
@@ -42,46 +47,51 @@ type AddUsageChargeLineParams struct {
 func (q *Queries) AddUsageChargeLine(ctx context.Context, arg AddUsageChargeLineParams) error {
 	_, err := q.db.Exec(ctx, addUsageChargeLine,
 		arg.MerchantID,
+		arg.Amount,
+		arg.Now,
 		arg.ID,
 		arg.InvoiceID,
 		arg.CustomerID,
 		arg.Description,
-		arg.Amount,
 		arg.RunningChargeID,
 		arg.StartsAt,
 		arg.EndsAt,
-		arg.Now,
 	)
 	return err
 }
 
 const addUsageChargebackLine = `-- name: AddUsageChargebackLine :exec
-INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
-VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
-    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
-    'chargeback', $5::bigint, $5::bigint, 'chargeback', $6::timestamptz)
-ON CONFLICT (merchant_id, invoice_id) WHERE source = 'chargeback' DO UPDATE SET
-    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount
+WITH line AS (
+  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+  VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
+      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
+      'chargeback', $2::bigint, $2::bigint, 'chargeback', $3::timestamptz)
+  ON CONFLICT (merchant_id, invoice_id) WHERE source = 'chargeback' DO UPDATE SET
+      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount
+  RETURNING l.id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
 type AddUsageChargebackLineParams struct {
 	MerchantID uuid.UUID
+	Amount     int64
+	Now        time.Time
 	ID         uuid.UUID
 	InvoiceID  uuid.UUID
 	CustomerID uuid.UUID
-	Amount     int64
-	Now        time.Time
 }
 
 // Owed a chargeback reopened, added to the draft's chargeback line.
 func (q *Queries) AddUsageChargebackLine(ctx context.Context, arg AddUsageChargebackLineParams) error {
 	_, err := q.db.Exec(ctx, addUsageChargebackLine,
 		arg.MerchantID,
+		arg.Amount,
+		arg.Now,
 		arg.ID,
 		arg.InvoiceID,
 		arg.CustomerID,
-		arg.Amount,
-		arg.Now,
 	)
 	return err
 }
@@ -171,20 +181,25 @@ func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmo
 }
 
 const addUsageFailedLine = `-- name: AddUsageFailedLine :exec
-INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
-VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
-    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
-    $5::text, $6::bigint, $6::bigint, $5::text, $7::timestamptz)
+WITH line AS (
+  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+  VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
+      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
+      $7::text, $2::bigint, $2::bigint, $7::text, $3::timestamptz)
+  RETURNING l.id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
 type AddUsageFailedLineParams struct {
 	MerchantID uuid.UUID
+	Amount     int64
+	Now        time.Time
 	ID         uuid.UUID
 	InvoiceID  uuid.UUID
 	CustomerID uuid.UUID
 	Source     string
-	Amount     int64
-	Now        time.Time
 }
 
 // What a failed usage charge left owed beyond the wallet, added to the
@@ -192,43 +207,48 @@ type AddUsageFailedLineParams struct {
 func (q *Queries) AddUsageFailedLine(ctx context.Context, arg AddUsageFailedLineParams) error {
 	_, err := q.db.Exec(ctx, addUsageFailedLine,
 		arg.MerchantID,
+		arg.Amount,
+		arg.Now,
 		arg.ID,
 		arg.InvoiceID,
 		arg.CustomerID,
 		arg.Source,
-		arg.Amount,
-		arg.Now,
 	)
 	return err
 }
 
 const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
-INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
-    price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
-VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
-    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
-    $5::text, $6::bigint, $6::bigint, $5::text,
-    $7::uuid, $8::text, $9::timestamptz, $10::timestamptz,
-    $11::bigint, $12::bigint, $13::timestamptz)
-ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
-    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
-    metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, forgiven = l.forgiven + EXCLUDED.forgiven
+WITH line AS (
+  INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
+      price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
+  VALUES ($1::uuid, $4::uuid, $5::uuid, $6::uuid,
+      (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $5::uuid),
+      $7::text, $2::bigint, $2::bigint, $7::text,
+      $8::uuid, $9::text, $10::timestamptz, $11::timestamptz,
+      $12::bigint, $13::bigint, $3::timestamptz)
+  ON CONFLICT (merchant_id, invoice_id, period_starts_at, price_id, cell) WHERE metered_quantity IS NOT NULL DO UPDATE SET
+      unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount,
+      metered_quantity = l.metered_quantity + EXCLUDED.metered_quantity, forgiven = l.forgiven + EXCLUDED.forgiven
+  RETURNING l.id
+)
+INSERT INTO billing.usage_line_postings (merchant_id, line_id, amount, posted_at)
+SELECT $1::uuid, line.id, $2::bigint, $3::timestamptz FROM line
 `
 
 type AddUsageMeteredLineParams struct {
 	MerchantID     uuid.UUID
+	Amount         int64
+	Now            time.Time
 	ID             uuid.UUID
 	InvoiceID      uuid.UUID
 	CustomerID     uuid.UUID
 	Source         string
-	Amount         int64
 	PriceID        uuid.UUID
 	Cell           *string
 	PeriodStartsAt time.Time
 	PeriodEndsAt   time.Time
 	Quantity       int64
 	Forgiven       int64
-	Now            time.Time
 }
 
 // What a posting took of one meter cell under one price version in a pricing
@@ -236,18 +256,18 @@ type AddUsageMeteredLineParams struct {
 func (q *Queries) AddUsageMeteredLine(ctx context.Context, arg AddUsageMeteredLineParams) error {
 	_, err := q.db.Exec(ctx, addUsageMeteredLine,
 		arg.MerchantID,
+		arg.Amount,
+		arg.Now,
 		arg.ID,
 		arg.InvoiceID,
 		arg.CustomerID,
 		arg.Source,
-		arg.Amount,
 		arg.PriceID,
 		arg.Cell,
 		arg.PeriodStartsAt,
 		arg.PeriodEndsAt,
 		arg.Quantity,
 		arg.Forgiven,
-		arg.Now,
 	)
 	return err
 }
@@ -514,6 +534,48 @@ func (q *Queries) GetPaymentSettledDue(ctx context.Context, arg GetPaymentSettle
 	var settled int64
 	err := row.Scan(&settled)
 	return settled, err
+}
+
+const getReopenedPaidTwice = `-- name: GetReopenedPaidTwice :one
+SELECT (
+  COALESCE((SELECT sum(LEAST(l.amount, i.amount_paid))
+    FROM billing.invoice_lines l
+    JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id
+    WHERE l.merchant_id = $1::uuid AND l.customer_id = $2::uuid AND l.source = 'chargeback'
+      AND i.currency = $3::text AND i.origin = 'usage'
+      AND l.created_at >= (SELECT min(c.created_at) FROM billing.payments c
+        WHERE c.merchant_id = $1::uuid AND c.refunded_payment_id = $4::uuid AND c.reversal_kind = 'chargeback')), 0)
+  - COALESCE((SELECT sum(-d.receivable_change) FROM billing.payments d
+      WHERE d.merchant_id = $1::uuid AND d.refunded_payment_id = $4::uuid
+        AND d.reversal_kind = 'dispute_reversal' AND d.receivable_change IS NOT NULL), 0)
+  - COALESCE((SELECT sum(-o.amount) FROM billing.payments o
+      WHERE o.merchant_id = $1::uuid AND o.refunded_payment_id = $4::uuid
+        AND o.refund_reason = 'overpayment' AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0)
+)::bigint AS paid_twice
+`
+
+type GetReopenedPaidTwiceParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	PaymentID  uuid.UUID
+}
+
+// What the customer paid twice of a usage invoice payment's reopened debt:
+// what it paid on the usage invoices carrying a chargeback line billed since
+// the payment's first chargeback, up to each line, less what the payment's
+// won disputes settled and its overpayment refunds returned. A voided claim
+// is no payment.
+func (q *Queries) GetReopenedPaidTwice(ctx context.Context, arg GetReopenedPaidTwiceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getReopenedPaidTwice,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Currency,
+		arg.PaymentID,
+	)
+	var paid_twice int64
+	err := row.Scan(&paid_twice)
+	return paid_twice, err
 }
 
 const getUsageInvoiceOfWindow = `-- name: GetUsageInvoiceOfWindow :one
