@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -75,13 +76,22 @@ func runOnce(t *testing.T, fleet *river.Client[pgx.Tx], args river.JobArgs) bool
 }
 
 // dueWorkDone waits until no merchant's due work is queued, running or
-// waiting for the run before it.
+// waiting for the run before it. A run snoozed behind an earlier one runs as
+// soon as none is going, as it would at its snooze's end, rather than fifteen
+// seconds and a scheduler tick later.
 func dueWorkDone(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
 	eventually(t, func() bool {
 		list, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.merchant_due").
 			States(rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRunning, rivertype.JobStateScheduled).First(100))
 		require.NoError(t, err)
+		going := slices.ContainsFunc(list.Jobs, func(job *rivertype.JobRow) bool { return job.State == rivertype.JobStateRunning })
+		for _, job := range list.Jobs {
+			if !going && jobWaits(fleet, job) {
+				_, err := fleet.JobRetry(t.Context(), job.ID)
+				require.NoError(t, err)
+			}
+		}
 		return len(list.Jobs) == 0
 	}, time.Minute, 20*time.Millisecond, "the merchants' due work the pass queued runs")
 }
