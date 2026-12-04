@@ -1737,7 +1737,9 @@ func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB
 // before the paid time ran out is the member's, its paid period kept: no
 // rebill was due. Any other is of unknown reason, never voluntary: CCBill
 // documents no member reason, so none is read as one. CCBill already stopped
-// billing, so no remote cancel is queued.
+// billing, so no remote cancel is queued. A cancel CCBill dates before a
+// resume or a charge OpenRails already holds is stale (CCBill retried it
+// late): it is answered and changes nothing.
 func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	var data webhooks.CCBillCancellationEvent
 	if err := json.Unmarshal(s.Data.EventBody, &data); err != nil {
@@ -1748,8 +1750,9 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	}
 	now := s.now()
 	canceled := now
+	dated := false
 	if at := ccbillEventPurchasedAt(data.Timestamp); at != nil && !at.After(now) {
-		canceled = at.UTC()
+		canceled, dated = at.UTC(), true
 	}
 	// Not a confirmed death: CCBill can reactivate it (UserReactivation) or
 	// bill it again (RenewalSuccess).
@@ -1758,18 +1761,61 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 	if failed {
 		notice.ended = subscriptions.PremiumEndReasonExpired
 	}
-	return s.ccbillMirrorEvent(ctx, data.SubscriptionID, func(sub *models.Subscription) lifecycle.Event {
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := db.NewWithPgxTx(s.Log, tx)
+		sub, err := subscriptions.NewSubscriptionRepo(d).GetByPSPSubscriptionIDForUpdate(ctx, string(models.RailCCBill), data.SubscriptionID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				s.Log.WarnContext(ctx, "CCBill notice names a subscription OpenRails does not hold; answered without effect", "eventType", s.Data.EventType, "rail_subscription_id", data.SubscriptionID)
+				return nil
+			}
+			return fmt.Errorf("failed to get subscription: %w", err)
+		}
+		if dated {
+			newer, err := s.ccbillLiveAfter(ctx, d, sub, canceled)
+			if err != nil {
+				return err
+			}
+			if newer != "" {
+				s.Log.WarnContext(ctx, "Ignoring a CCBill cancellation older than what it arrived after", "subscription_id", sub.ID, "canceled_at", canceled, "newer", newer, "status", sub.Status)
+				return nil
+			}
+		}
 		if sub.Status != models.StatusCanceled {
 			sub.SetCancelReason(data.Reason)
 		}
+		ev := lifecycle.Event(lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now})
 		switch {
 		case failed:
-			return lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}
+			ev = lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}
 		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
-			return lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
+			ev = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
 		}
-		return lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
-	}, notice)
+		_, err = s.ccbillMirrorTransition(ctx, d, sub, ev, notice)
+		return err
+	})
+}
+
+// ccbillLiveAfter names what OpenRails holds that shows sub live after a
+// cancel CCBill dates at: a charge CCBill dates after it, or a resume (a
+// UserReactivation of the canceled row) recorded after it. "" when neither.
+func (s *CCBillWebhookService) ccbillLiveAfter(ctx context.Context, d *db.DB, sub *models.Subscription, at time.Time) (string, error) {
+	q := d.Gen(ctx)
+	charge, err := q.GetLatestChargeBySubscriptionID(ctx, gen.GetLatestChargeBySubscriptionIDParams{MerchantID: sub.MerchantID, SubscriptionID: &sub.ID})
+	switch {
+	case err == nil && charge.OccurredAt.After(at):
+		return "charge", nil
+	case err != nil && !db.IsNotFound(err):
+		return "", fmt.Errorf("read latest CCBill charge of %s: %w", sub.ID, err)
+	}
+	resumed, err := q.SubscriptionDecidedAfter(ctx, gen.SubscriptionDecidedAfterParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID, Decisions: []string{lifecycle.Name(lifecycle.Resume{})}, After: at})
+	if err != nil {
+		return "", fmt.Errorf("read resume of %s: %w", sub.ID, err)
+	}
+	if resumed {
+		return "resume", nil
+	}
+	return "", nil
 }
 
 // ccbillFailedRebill reports a cancellation CCBill states was a failed rebill:

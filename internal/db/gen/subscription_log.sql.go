@@ -390,6 +390,35 @@ func (q *Queries) ReleaseInactiveDefaults(ctx context.Context, arg ReleaseInacti
 	return items, nil
 }
 
+const subscriptionDecidedAfter = `-- name: SubscriptionDecidedAfter :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscription_changes
+    WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+      AND decision = ANY($3::text[]) AND occurred_at > $4::timestamptz
+)
+`
+
+type SubscriptionDecidedAfterParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+	Decisions      []string
+	After          time.Time
+}
+
+// Whether the subscription's change log holds a change of one of decisions
+// recorded after after.
+func (q *Queries) SubscriptionDecidedAfter(ctx context.Context, arg SubscriptionDecidedAfterParams) (bool, error) {
+	row := q.db.QueryRow(ctx, subscriptionDecidedAfter,
+		arg.MerchantID,
+		arg.SubscriptionID,
+		arg.Decisions,
+		arg.After,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const trackSubscriptionUnverified = `-- name: TrackSubscriptionUnverified :execrows
 INSERT INTO billing.psp_reads (merchant_id, subscription_id, psp_id, reasons, due_at)
 SELECT s.merchant_id, s.id, s.psp_id, '{unverified}', $1::timestamptz

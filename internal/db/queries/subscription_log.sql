@@ -33,6 +33,15 @@ VALUES (sqlc.arg(merchant_id)::uuid, sqlc.arg(subscription_id)::uuid, 'renewal_m
         sqlc.narg(origin)::text, sqlc.narg(actor)::text, sqlc.narg(executor)::text, sqlc.narg(operation_id)::uuid)
 ON CONFLICT (merchant_id, subscription_id, from_current_period_ends_at) WHERE kind = 'renewal_missed' DO NOTHING;
 
+-- name: SubscriptionDecidedAfter :one
+-- Whether the subscription's change log holds a change of one of decisions
+-- recorded after after.
+SELECT EXISTS (
+    SELECT 1 FROM billing.subscription_changes
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND decision = ANY(sqlc.arg(decisions)::text[]) AND occurred_at > sqlc.arg(after)::timestamptz
+);
+
 -- name: ListPendingImportEnds :many
 -- The end a book left pending on a subscription its provider is now ending.
 -- The end's write applies it; ApplyPendingImportEnd spends it after.
