@@ -130,6 +130,14 @@ func (r *Runtime) startRedisMonitor() {
 	}
 }
 
+// startBalanceChecks runs the balance checks this replica's usage syncs
+// hand it, off their requests.
+func (r *Runtime) startBalanceChecks() {
+	if r.MoneyService != nil {
+		r.Go("usage balance checks", r.MoneyService.BalanceChecks())
+	}
+}
+
 func (r *Runtime) startEventStoreMonitor() {
 	store := r.EventStore
 	if store == nil {

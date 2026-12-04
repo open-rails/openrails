@@ -137,6 +137,8 @@ type UsageIntake struct {
 	// charged and forgiven split each failed item's stated amount.
 	charged, forgiven []int64
 	now               time.Time
+	// anchors are the batch's accounts' period anchors, read once.
+	anchors map[account]periodAnchor
 }
 
 // failedCharge is what a failed item's grace did not forgive.
@@ -245,6 +247,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err != nil {
 		return nil, err
 	}
+	b.anchors = anchors
 	defs, err := limits.Definitions(ctx, q, merchantID)
 	if err != nil {
 		return nil, err
@@ -581,6 +584,9 @@ func (s *MoneyService) takeAllowances(ctx context.Context, q *gen.Queries, b *Us
 		reader := b.reader(q, c, b.now)
 		reader.Balances = balances[c]
 		reader.Period = func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
+			if a, ok := b.anchors[account{c, unit}]; ok {
+				return a.period(at)
+			}
 			return s.PricingPeriod(ctx, q, b.merchant, c, unit, at)
 		}
 		taken, err := reader.Take(ctx, b.defs, b.allowance[c])

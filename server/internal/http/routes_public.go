@@ -78,14 +78,20 @@ const (
 	noteSignals   = "signals"
 )
 
-// errDraining is readiness once the process drains.
-var errDraining = errors.New("readiness: draining")
+// errStarting is readiness while the background work starts, errDraining
+// once the process drains.
+var (
+	errStarting = errors.New("readiness: starting")
+	errDraining = errors.New("readiness: draining")
+)
 
 // readyHandler serves /health/ready: 200 when ready, else 503. Which
 // dependency failed, and why, goes to the log: the route is public.
 func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
 	req := httprequest.New(s.Log, w, r, nil)
 	switch err := s.ready(r.Context()); {
+	case errors.Is(err, errStarting):
+		req.QuietErrorCode(billing.CodeServiceUnavailable, "starting")
 	case errors.Is(err, errDraining):
 		req.QuietErrorCode(billing.CodeServiceUnavailable, "draining")
 	case err != nil:
@@ -102,10 +108,14 @@ func (s *Server) readyHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // ready runs the checks Engine.Ready runs and the staff second factor
-// (ControlPlane.SecondFactor); errDraining once the process drains.
+// (ControlPlane.SecondFactor); errStarting while the background work starts,
+// errDraining once the process drains.
 func (s *Server) ready(ctx context.Context) error {
 	if s != nil && s.draining.Load() {
 		return errDraining
+	}
+	if s != nil && s.starting.Load() {
+		return errStarting
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

@@ -79,7 +79,7 @@ The `server/` module (`github.com/open-rails/openrails/server`): the `openrails`
 `MetricsHandler` is the metrics listener on `MetricsPort`: the operator's Prometheus `GET /metrics` (dependency up/down, abuse-state fallbacks, per-job-kind health), apart from the public handler so it is never public; zero serves none, and the chart sets 9090 with its own ClusterIP Service. It is not the merchant dashboard's business metrics, the `/v1/metrics` route group on the public handler.
 
 `Server.Run` binds job producers (`InitRiver`) before listening on `:3053`, starts the
-workers, and on stop fails `/health/ready` (`Drain`) and keeps serving for
+workers, failing `/health/ready` until they run (`Starting`), and on stop fails `/health/ready` (`Drain`) and keeps serving for
 `drainDelay` (5s), then finishes within `shutdownTimeout` (20s). `Serve` runs no workers. A host
 with its own router mounts `Routes` (checked by `embedhttp.ValidateRouteTable`); the
 engine's jobs run on its own River and AuthKit's on AuthKit's.

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
@@ -30,7 +31,7 @@ func TestUsageCopies(t *testing.T) {
 		require.Error(t, err)
 		ageUsage(t, w, fmt.Sprintf("stream_id = toUUID('%s') AND n >= 2", stream.UUID()), 11*time.Minute)
 
-		settleUsage(t, w.alpha, stream, items...)
+		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "one copy of each counts")
 		require.EqualValues(t, 4, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 		balance(t, w.alpha, customer, 996, 4, 1000)
@@ -74,7 +75,7 @@ func TestUsageCopies(t *testing.T) {
 			require.Error(t, err)
 			w.clock.Advance(2 * time.Minute)
 
-			out := settleUsage(t, w.alpha, stream, items...)
+			out := resendUsage(t, w.alpha, stream, items...)
 			require.Empty(t, out.Usage.Refused, "the host is told what the store counts")
 			require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 		})
@@ -89,7 +90,7 @@ func TestUsageCopies(t *testing.T) {
 			require.Error(t, err)
 			w.clock.Advance(10 * time.Minute)
 
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items, Resend: true})
 			require.EqualValues(t, 1, out.Usage.ThroughN)
 			require.Len(t, out.Usage.Refused, 1)
 			require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
@@ -120,4 +121,43 @@ func TestUsageCopies(t *testing.T) {
 		require.EqualValues(t, 200, charged, "what the grace left")
 		require.LessOrEqual(t, legs, int64(2), "one spend: its lot leg and any owed beyond it")
 	})
+
+	t.Run("OR-J24-S122/a-sync-reads-the-event-store-only-to-settle-a-resend", func(t *testing.T) {
+		w := newWorld(t)
+		usageMeter(t, w.alpha, 1)
+		// No funds and no usage billing: the balance check after a sync has
+		// nothing to read either.
+		customer := billing.CustomerID(uuid.New())
+		stream := newStream()
+		// The world's reads of its usage while send runs and the replica
+		// checks the balances it moved; the test reads nothing meanwhile.
+		reads := func(send func()) uint64 {
+			t.Helper()
+			from := storeNow(t, w)
+			send()
+			balancesChecked(t, w)
+			to := storeNow(t, w)
+			storeExec(t, w, "SYSTEM FLUSH LOGS")
+			return storeCount(t, w, fmt.Sprintf(`SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select'
+  AND has(databases, '%s') AND event_time_microseconds BETWEEN toDateTime64('%s', 6, 'UTC') AND toDateTime64('%s', 6, 'UTC')
+  AND match(query, 'usage_(events|periods|history)|limit_usage')`, w.schema, from.Format(clickHouseTime), to.Format(clickHouseTime)))
+		}
+		require.Zero(t, reads(func() { settleUsage(t, w.alpha, stream, unitItems(customer, 1, 2)...) }), "a first send only inserts")
+
+		// An attempt whose commit failed after the store took its usage.
+		items := unitItems(customer, 3, 2)
+		require.Zero(t, reads(func() {
+			failAfterStore(t, stream)
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+			require.Error(t, err)
+		}), "nor does an attempt that fails")
+		// Its resend says so: it reads the copies by their keys and stores
+		// none again.
+		require.NotZero(t, reads(func() { resendUsage(t, w.alpha, stream, items...) }), "a resend reads its copies")
+		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "one copy of each")
+		require.Zero(t, reads(func() { settleUsage(t, w.alpha, stream, unitItems(customer, 5, 1)...) }), "the next first send only inserts")
+	})
 }
+
+// clickHouseTime formats an instant as ClickHouse's DateTime64(6) reads it.
+const clickHouseTime = "2006-01-02 15:04:05.000000"

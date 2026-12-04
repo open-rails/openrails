@@ -303,7 +303,7 @@ func TestUsageRecovery(t *testing.T) {
 		// The resend settles all of it at once: each item's price is pending
 		// once, priced from the period's start, as if the failed sync never
 		// ran, and the store counts each once.
-		out := settleUsage(t, w.alpha, stream, items...)
+		out := resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 251, out.Usage.ThroughN)
 		require.EqualValues(t, 251, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.Equal(t, billedUsage{Requests: 251, Quantity: 251, PeriodQuantity: 251}, readUsage(t, w, w.alpha.MerchantID()))
@@ -338,7 +338,7 @@ func TestUsageRecovery(t *testing.T) {
 
 		// The resend settles it: pending once, then posted once, at its own
 		// period's end, and the store counts it once.
-		settleUsage(t, w.alpha, stream, items...)
+		resendUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 739, 251, 990)
 		require.EqualValues(t, 252, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.EqualValues(t, 252, readUsage(t, w, w.alpha.MerchantID()).Requests)
@@ -365,7 +365,7 @@ func TestUsageRecovery(t *testing.T) {
 		failAfterStore(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
-		settleUsage(t, w.alpha, stream, items...)
+		resendUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// One sync's two failures: the second's grace counts the first's. 80

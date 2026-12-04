@@ -52,10 +52,11 @@ func (UsageBalancesArgs) InsertOpts() river.InsertOpts {
 // checkAfterCommit queues a check of balances in q's transaction, pending
 // usage read from the event store, which no commit reads: the
 // usage_balances job, due balanceCheckDelay later, so a crash after the
-// commit loses nothing. Once q's transaction has committed, a fast path runs
-// the check in a transaction of its own and deletes the job; when it fails
-// the job runs, and retries. The replica that committed checks, workers or
-// none: a sync answers once its accounts are checked.
+// commit loses nothing. Once q's transaction has committed, the replica
+// that committed checks, workers or none, and deletes the job; when the check
+// fails the job runs, and retries. A usage sync's accounts are handed to the
+// replica's balance checks, which run after it answers; any other change's
+// are checked before its caller goes on.
 func checkAfterCommit(ctx context.Context, q *gen.Queries, args UsageBalancesArgs) error {
 	if len(args.Accounts) == 0 {
 		return nil
@@ -70,7 +71,12 @@ func checkAfterCommit(ctx context.Context, q *gen.Queries, args UsageBalancesArg
 	case res != nil && res.Job != nil:
 		job = res.Job.ID
 	}
-	if root, ok := db.UsageLedgerOf(q).(*MoneyService); ok {
+	root, ok := db.UsageLedgerOf(q).(*MoneyService)
+	switch {
+	case !ok:
+	case args.Usage && root.checks != nil:
+		db.AfterCommit(q, func(context.Context) { root.checks.hand(args, job) })
+	default:
 		db.AfterCommit(q, func(ctx context.Context) { root.checkNow(ctx, args, job) })
 	}
 	return nil
@@ -205,15 +211,9 @@ func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args
 	balances := make(map[UsageAccount]AdmissionCapacity, len(accounts))
 	alerted, billed := map[UsageAccount]bool{}, map[string]bool{}
 	for currency, customers := range byCurrency {
-		capacities, err := svc.capacities(ctx, q, merchantID, customers, currency)
-		if err != nil {
-			return err
-		}
-		for _, c := range customers {
-			balances[UsageAccount{Customer: c, Currency: currency}] = capacities[c]
-		}
 		armed := customers
 		if args.Usage {
+			var err error
 			if armed, err = q.ListUsageBalanceAccounts(ctx, gen.ListUsageBalanceAccountsParams{
 				MerchantID: merchantID, Currency: currency, CustomerIds: customers,
 			}); err != nil {
@@ -224,6 +224,22 @@ func (s *MoneyService) CheckUsageBalances(ctx context.Context, txDB *db.DB, args
 				return err
 			}
 			billed[currency] = terms != nil
+		}
+		// Only what can cross reads pending usage: armed alerts, and every
+		// account of a currency billed for usage.
+		read := armed
+		if billed[currency] {
+			read = customers
+		}
+		if len(read) == 0 {
+			continue
+		}
+		capacities, err := svc.capacities(ctx, q, merchantID, read, currency)
+		if err != nil {
+			return err
+		}
+		for _, c := range read {
+			balances[UsageAccount{Customer: c, Currency: currency}] = capacities[c]
 		}
 		for _, c := range armed {
 			alerted[UsageAccount{Customer: c, Currency: currency}] = true

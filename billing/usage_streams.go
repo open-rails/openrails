@@ -59,6 +59,12 @@ type SyncUsageParams struct {
 	Holds []UsageHold  `json:"holds"`
 	Views []ViewParams `json:"views"`
 	Close bool         `json:"close,omitempty"`
+	// Resend says an earlier attempt of some of the usage may have reached
+	// the event store: it was sent, and its outcome is unknown. Such a sync
+	// finds those copies and settles each item as its first copy says; a
+	// first send stores without looking. A resend not marked so is settled
+	// anew: what it decides may differ from the copy the store counts.
+	Resend bool `json:"resend,omitempty"`
 }
 
 // UsageHold is a gate's upper-bound claim on one customer's balance, declared

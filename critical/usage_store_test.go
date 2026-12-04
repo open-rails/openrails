@@ -59,6 +59,14 @@ func storeExec(t *testing.T, w *world, stmt string) {
 }
 
 // usageStore is the world's event store and a context of alpha.
+// balancesChecked waits for the balance checks the world's usage syncs
+// handed its replica: they run after the syncs answer.
+func balancesChecked(t *testing.T, w *world) {
+	t.Helper()
+	money := engine.Graph(w.engine).Runtime.MoneyService
+	eventually(t, money.BalanceChecksIdle, 15*time.Second, 5*time.Millisecond, "the replica checked the balances its syncs moved")
+}
+
 func usageStore(t *testing.T, w *world) (*eventstore.Store, context.Context) {
 	t.Helper()
 	store := engine.Graph(w.engine).Runtime.DB.EventStore()
@@ -385,7 +393,7 @@ func TestUsageStore(t *testing.T) {
 		storeAnswers(t, w)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		balance(t, w.alpha, customer, 997, 3, 1000)
-		settleUsage(t, w.alpha, stream, retry...)
+		resendUsage(t, w.alpha, stream, retry...)
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		require.Equal(t, [4]uint64{5, 5, 5, 5}, storeCounts(t, w))
 	})
@@ -895,7 +903,7 @@ products:
 
 		// The gate resends what it carried, invoker and metadata included: the
 		// sync finds the erased copy and takes nothing again.
-		settleUsage(t, a.alpha, stream, queued...)
+		resendUsage(t, a.alpha, stream, queued...)
 		require.Zero(t, storeCount(t, w, personal), "the resend stored nothing personal again")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
 		require.EqualValues(t, 3, readUsage(t, w, w.alpha.MerchantID()).Quantity, "quantities stay")
