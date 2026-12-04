@@ -706,8 +706,10 @@ func failedLimitKey(currency, window string, delegated bool, invoker string) str
 // chargeFailures charges each failed item what its grace does not forgive:
 // the grace its windows have left in the event store, less what the
 // transaction's earlier batches and the batch's earlier items took (the
-// store takes none of the transaction's usage before it commits). A
-// delegated invoker's failure, or one with no grace windows, is not charged.
+// store takes the transaction's usage last, before it commits). An item an
+// earlier attempt of the sync already stored is charged what its copy says,
+// and that copy is not counted against the batch's grace. A delegated
+// invoker's failure, or one with no grace windows, is not charged.
 func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now time.Time) error {
 	var customers []billing.CustomerID
 	for i, it := range b.items {
@@ -742,6 +744,15 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 			}
 		}
 	}
+	stored := b.settled.Stored()
+	for _, it := range b.items {
+		for _, l := range stored[it.EventID].Limits {
+			if strings.HasPrefix(l.Key, "failed:") {
+				w := window{it.Customer.UUID(), l.Key, l.WindowStartsAt}
+				used[w] = satAdd(used[w], -l.Units)
+			}
+		}
+	}
 	for i, it := range b.items {
 		res := &b.Results[i]
 		if res.Err != nil || !it.Failed {
@@ -762,6 +773,9 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 				}
 			}
 			charge = max(stated-left, 0)
+			if copy, ok := stored[it.EventID]; ok {
+				charge = min(max(copy.Charged, 0), stated)
+			}
 			for _, p := range periods {
 				w := window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}
 				used[w] = satAdd(used[w], stated)

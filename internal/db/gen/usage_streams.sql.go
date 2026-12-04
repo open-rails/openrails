@@ -92,7 +92,7 @@ func (q *Queries) DeleteUsageHold(ctx context.Context, arg DeleteUsageHoldParams
 const insertUsageStream = `-- name: InsertUsageStream :one
 INSERT INTO billing.usage_streams (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at)
 VALUES ($1::uuid, $2::uuid, $3::timestamptz, $3::timestamptz,
-    $4::bigint, now())
+    $4::bigint, LEAST(now(), $5::timestamptz))
 ON CONFLICT (merchant_id, id) DO NOTHING
 RETURNING merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at, closed_at
 `
@@ -102,16 +102,20 @@ type InsertUsageStreamParams struct {
 	ID              uuid.UUID
 	Now             time.Time
 	SettledThroughN int64
+	MintedAt        time.Time
 }
 
 // The first sync under a stream id creates it; a concurrent first sync
-// inserts nothing and locks the row the other made.
+// inserts nothing and locks the row the other made. It settled when its id
+// was minted, or now if that is later: a first sync whose commit failed
+// left no row, and its attempt came after the id.
 func (q *Queries) InsertUsageStream(ctx context.Context, arg InsertUsageStreamParams) (BillingUsageStream, error) {
 	row := q.db.QueryRow(ctx, insertUsageStream,
 		arg.MerchantID,
 		arg.ID,
 		arg.Now,
 		arg.SettledThroughN,
+		arg.MintedAt,
 	)
 	var i BillingUsageStream
 	err := row.Scan(

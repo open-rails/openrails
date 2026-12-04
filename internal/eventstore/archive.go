@@ -16,7 +16,8 @@ import (
 
 // A merchant archive carries its usage as the event store holds it, one
 // archive table per store table: the raw events (FINAL, as long as their TTL
-// keeps them) and every rollup's running total, summed by key. Nothing is
+// keeps them) and every rollup as reads take it, its running total and the
+// raw events after its mark, summed by key (a key may come twice). Nothing is
 // derived again: a restore inserts each table's rows into its running total,
 // and the events into usage_events dated as taken LedgerKept ago at the
 // latest, before any window the rollup job still passes over, so it never
@@ -48,7 +49,9 @@ const (
 )
 
 // archivedRollup is an archived rollup table: its columns after merchant_id
-// and the select that reads a merchant's running total, summed by key.
+// and the select that reads a merchant's usage from a source of the
+// rollup's rows (%[1]s), summed by key: first its running total and mark,
+// then the raw events after the mark, as every read takes them.
 type archivedRollup struct {
 	table   string
 	columns []string
@@ -59,23 +62,24 @@ type archivedRollup struct {
 var archivedRollups = []archivedRollup{
 	{ArchivePeriods, []string{"customer_id", "currency", "period_starts_at", "meter", "cell", "price_id", "quantity", "stated", "requests", "failed_requests"},
 		[]kind{kindUUID, kindText, kindTime, kindText, kindText, kindUUID, kindInt128, kindInt128, kindInt, kindInt},
-		`SELECT customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), sum(requests), sum(failed_requests)
-FROM {database}.usage_periods WHERE ingest_window = 0 AND merchant_id = %s
-GROUP BY customer_id, currency, period_starts_at, meter, cell, price_id
+		`SELECT merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id, sum(quantity), sum(stated), sum(requests), sum(failed_requests),
+       max(rolled_through)
+FROM (%[1]s)
+GROUP BY merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id
 ORDER BY customer_id, currency, period_starts_at, meter, cell, price_id`},
 	{ArchiveHistory, []string{"customer_id", "bucket_at", "currency", "event_type", "meter", "cell", "price_id", "period_starts_at",
 		"requests", "quantity", "stated", "failed_requests", "failed_amount", "forgiven"},
 		[]kind{kindUUID, kindTime, kindText, kindText, kindText, kindText, kindUUID, kindTime, kindInt, kindInt128, kindInt128, kindInt, kindInt, kindInt},
-		`SELECT customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at, sum(requests), sum(quantity), sum(stated),
-       sum(failed_requests), sum(failed_amount), sum(forgiven)
-FROM {database}.usage_history WHERE ingest_window = 0 AND merchant_id = %s
-GROUP BY customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at
+		`SELECT merchant_id, customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at, sum(requests), sum(quantity), sum(stated),
+       sum(failed_requests), sum(failed_amount), sum(forgiven), max(rolled_through)
+FROM (%[1]s)
+GROUP BY merchant_id, customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at
 ORDER BY customer_id, bucket_at, currency, event_type, meter, cell, price_id, period_starts_at`},
 	{ArchiveLimits, []string{"customer_id", "limit_key", "window_starts_at", "window_ends_at", "units"},
 		[]kind{kindUUID, kindText, kindTime, kindNullTime, kindInt128},
-		`SELECT customer_id, limit_key, window_starts_at, any(window_ends_at), sum(units)
-FROM {database}.limit_usage WHERE ingest_window = 0 AND merchant_id = %s
-GROUP BY customer_id, limit_key, window_starts_at
+		`SELECT merchant_id, customer_id, limit_key, window_starts_at, any(window_ends_at), sum(units), max(rolled_through)
+FROM (%[1]s)
+GROUP BY merchant_id, customer_id, limit_key, window_starts_at
 ORDER BY customer_id, limit_key, window_starts_at`},
 }
 
@@ -170,12 +174,32 @@ FROM {database}.usage_events FINAL WHERE merchant_id = `+mid+` ORDER BY customer
 }
 
 func (s *Store) exportRollup(ctx context.Context, mid string, r archivedRollup, emit func(table string, values []*string) error) error {
-	rows, err := s.conn.Query(ctx, s.resolve(fmt.Sprintf(r.query, mid)))
+	total := "SELECT * FROM {database}." + r.table + " WHERE ingest_window = 0 AND (merchant_id = " + mid + " OR merchant_id = " + zeroUUID + ")"
+	mark, marked, err := s.exportRows(ctx, r, fmt.Sprintf(r.query, total), emit)
 	if err != nil {
-		return fail("export "+r.table, err)
+		return err
+	}
+	from := time.Unix(0, 0).UTC()
+	if marked {
+		from = mark.end()
+	}
+	tail := "SELECT *, toUInt32(0) AS rolled_through FROM (" + rollupOf(r.table).rows(dedupedEvents("merchant_id = "+mid, from, time.Time{})) + ")"
+	_, _, err = s.exportRows(ctx, r, fmt.Sprintf(r.query, tail), emit)
+	return err
+}
+
+// exportRows emits a rollup read's rows but the mark's, which it answers.
+func (s *Store) exportRows(ctx context.Context, r archivedRollup, query string, emit func(table string, values []*string) error) (window, bool, error) {
+	var mark window
+	marked := false
+	rows, err := s.conn.Query(ctx, s.resolve(query))
+	if err != nil {
+		return 0, false, fail("export "+r.table, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var merchant uuid.UUID
+		var through uint32
 		dest := make([]any, len(r.kinds))
 		for i, k := range r.kinds {
 			switch k {
@@ -193,8 +217,12 @@ func (s *Store) exportRollup(ctx context.Context, mid string, r archivedRollup, 
 				dest[i] = new(big.Int)
 			}
 		}
-		if err := rows.Scan(dest...); err != nil {
-			return fail("export "+r.table, err)
+		if err := rows.Scan(append(append([]any{&merchant}, dest...), &through)...); err != nil {
+			return 0, false, fail("export "+r.table, err)
+		}
+		if merchant == uuid.Nil {
+			mark, marked = window(through), true
+			continue
 		}
 		values := make([]*string, len(dest))
 		for i, d := range dest {
@@ -219,10 +247,10 @@ func (s *Store) exportRollup(ctx context.Context, mid string, r archivedRollup, 
 			values[i] = &v
 		}
 		if err := emit(r.table, values); err != nil {
-			return err
+			return 0, false, err
 		}
 	}
-	return fail("export "+r.table, rows.Err())
+	return mark, marked, fail("export "+r.table, rows.Err())
 }
 
 // ImportUsage inserts one table's archived rows for the context's merchant.
