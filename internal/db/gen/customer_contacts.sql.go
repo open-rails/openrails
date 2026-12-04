@@ -20,8 +20,9 @@ WITH erased AS (
   ON CONFLICT (merchant_id, customer_id) DO UPDATE SET email = NULL, display_name = NULL, user_name = NULL,
     reported_at = GREATEST(n.reported_at, EXCLUDED.reported_at), updated_at = now()
 )
-UPDATE billing.customers SET invoice_billing_contacts = NULL
-WHERE merchant_id = $1::uuid AND id = $2::uuid AND invoice_billing_contacts IS NOT NULL
+UPDATE billing.customers SET invoice_billing_contacts = NULL, key = NULL
+WHERE merchant_id = $1::uuid AND id = $2::uuid
+  AND (invoice_billing_contacts IS NOT NULL OR key IS NOT NULL)
 `
 
 type EraseCustomerContactParams struct {
@@ -31,7 +32,8 @@ type EraseCustomerContactParams struct {
 }
 
 // Empty the customer's contact, dated no earlier than its erasure so an older
-// report cannot restore it, and its invoice billing contacts.
+// report cannot restore it, its invoice billing contacts and the merchant's
+// key for it.
 func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerContactParams) error {
 	_, err := q.db.Exec(ctx, eraseCustomerContact, arg.MerchantID, arg.CustomerID, arg.ErasedAt)
 	return err

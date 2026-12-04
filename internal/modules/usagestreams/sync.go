@@ -33,6 +33,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
@@ -151,6 +152,11 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 	if err != nil {
 		return nil, err
 	}
+	usage, refusedKeys, err := s.customers(ctx, mid.UUID(), p.Usage)
+	if err != nil {
+		return nil, err
+	}
+	p.Usage = usage
 	// A failed report's windows come from the merchant's policies.
 	type windowKey struct {
 		customer    billing.CustomerID
@@ -188,7 +194,7 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		}
 		now := s.Now()
 		d := s.DB.NewWithPgxTx(tx)
-		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, began: began, settled: money.NewUsageSettlement(s.DB.EventStore()),
+		run = &syncRun{Syncer: s, ctx: ctx, q: q, merchant: mid.UUID(), now: now, p: p, refusedKeys: refusedKeys, began: began, settled: money.NewUsageSettlement(s.DB.EventStore()),
 			money: s.Money.WithDatabase(d), failed: func(u billing.UsageItem) []money.FailedUsageWindow {
 				return failed[windowKey{u.CustomerID, cmp.Or(u.InvokerType, billing.InvokerTypeCustomer), money.NormalizeCurrency(string(u.Currency))}]
 			}}
@@ -214,6 +220,52 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 		return nil, err
 	}
 	return out, nil
+}
+
+// customers names each item's customer by id: an item naming it by key takes
+// the id of the merchant's customer holding the key, every key resolved in
+// one read before the sync's transactions. An item naming both, a key no key
+// can be or one no customer holds is refused alone, naming no customer:
+// refused holds its error by index. The usage is copied, never changed in
+// place.
+func (s Syncer) customers(ctx context.Context, merchant uuid.UUID, usage []billing.UsageItem) ([]billing.UsageItem, map[int]error, error) {
+	refused := map[int]error{}
+	var keys []string
+	for i, u := range usage {
+		switch {
+		case u.CustomerKey == "":
+		case !u.CustomerID.IsZero():
+			refused[i] = invalid("customer_key", "name the customer by customer_id or customer_key, not both")
+		default:
+			if err := customerkey.Check(u.CustomerKey); err != nil {
+				refused[i] = invalid("customer_key", "%s", err)
+				continue
+			}
+			keys = append(keys, u.CustomerKey)
+		}
+	}
+	if len(keys) == 0 && len(refused) == 0 {
+		return usage, refused, nil
+	}
+	found, err := customerkey.Resolve(ctx, s.DB.Gen(ctx), merchant, keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	usage = slices.Clone(usage)
+	for i, u := range usage {
+		if u.CustomerKey == "" {
+			continue
+		}
+		id, ok := found[u.CustomerKey]
+		if !ok && refused[i] == nil {
+			refused[i] = apperr.New(http.StatusNotFound, billing.CodeCustomerNotFound, "no customer of the merchant holds the key").WithParam("customer_key")
+		}
+		if refused[i] != nil {
+			id = billing.CustomerID{}
+		}
+		usage[i].CustomerID = id
+	}
+	return usage, refused, nil
 }
 
 // errLockBudget answers a sync that could not take its locks within
@@ -256,6 +308,9 @@ type syncRun struct {
 	p        billing.SyncUsageParams
 	money    *money.MoneyService
 	failed   func(billing.UsageItem) []money.FailedUsageWindow
+	// refusedKeys are the items refused for how they name their customer, by
+	// index (Syncer.customers).
+	refusedKeys map[int]error
 	// began is the sync's start by the real clock.
 	began time.Time
 
@@ -551,6 +606,10 @@ func (r *syncRun) settle() (int64, error) {
 			}
 			continue
 		}
+		if err := r.refusedKeys[i]; err != nil {
+			r.refuse(i, prefixParam(err, fmt.Sprintf("usage[%d]", i)))
+			continue
+		}
 		item, err := r.usageItem(u)
 		if err != nil {
 			if _, coded := asCoded(err); !coded {
@@ -717,7 +776,7 @@ func (r *syncRun) store() error {
 func (r *syncRun) checkItem(u billing.UsageItem) error {
 	switch {
 	case u.CustomerID.IsZero():
-		return invalid("customer_id", "customer_id required")
+		return invalid("customer_id", "customer_id or customer_key is required")
 	case r.Allows != nil && !r.Allows(u.CustomerID):
 		return apperr.New(http.StatusForbidden, billing.CodeServiceCredentialCustomerScopeDenied, "the credential's customer scope does not include the customer").WithParam("customer_id")
 	case len(u.SourceID) > 255 || len(u.Source) > 255:
