@@ -65,7 +65,7 @@ WITH erased AS (
       ELSE r.data - 'evidence' END AS data
   FROM billing.import_records r, erased
   WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
-    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id OR r.facts->'email' ? erased.email)
+    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id OR lower(r.facts->>'email') = erased.email)
 )
 UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
 FROM scrubbed s
