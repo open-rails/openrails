@@ -189,13 +189,13 @@ export function CustomerDetailPage() {
             )}
           </CardContent>
         </Card>
-        {/* A balance shows when it holds anything, or the merchant sells
-            credit. */}
-        {customer.balances
+        {/* A wallet shows when it holds or owes anything, or the merchant
+            sells credit. */}
+        {customer.wallets
           .filter(
             (b) =>
               sells?.credit ||
-              [b.balance_amount, b.pending_amount, b.owed_amount].some(
+              [b.balance, b.pending_amount, b.receivable?.amount_due ?? "0"].some(
                 (a) => BigInt(a) !== 0n
               )
           )
@@ -209,13 +209,13 @@ export function CustomerDetailPage() {
               </CardHeader>
               <CardContent>
                 <p className="text-lg font-semibold">
-                  {formatBalanceAmount(b.balance_amount, b)}
+                  {formatBalanceAmount(b.balance, b)}
                 </p>
                 <p className="text-xs text-muted-foreground">
                   <AdminMessage id={"pending "} />
                   {formatBalanceAmount(b.pending_amount, b)}
                   <AdminMessage id={" · owed"} />{" "}
-                  {formatBalanceAmount(b.owed_amount, b)}
+                  {formatBalanceAmount(b.receivable?.amount_due ?? "0", b)}
                 </p>
               </CardContent>
             </Card>
@@ -224,7 +224,7 @@ export function CustomerDetailPage() {
 
       <SpendingLimits customer={customer} />
 
-      {customer.balances.some((b) => BigInt(b.owed_amount) > 0n) && (
+      {customer.wallets.some((b) => BigInt(b.receivable?.amount_due ?? "0") > 0n) && (
         <p className="text-sm">
           <Link
             className="underline-offset-2 hover:underline"
@@ -240,8 +240,8 @@ export function CustomerDetailPage() {
       {sells?.credit && (
         <CustomerCreditSupportSection
           customerId={customerId}
-          currencies={customer.balances.map((balance) => balance.currency)}
-          units={unitScales(customer.balances)}
+          currencies={customer.wallets.map((wallet) => wallet.currency)}
+          units={unitScales(customer.wallets)}
         />
       )}
       {sells?.usage && (

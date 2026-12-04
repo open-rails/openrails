@@ -1066,7 +1066,7 @@ the merchant the token is bound to.
 | `openrails holds list`, `openrails holds resolve` | open holds; resetting a breaker trip or an erasure hold |
 | `openrails admin-lockouts unlock '<issuer>\|<subject>'` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
-| `openrails balance-audit [--merchant NAME] [--format json]` | check that each wallet grant's remaining units and each customer's balance and owed equal their wallet transactions; non-zero on any drift. Nothing schedules it |
+| `openrails balance-audit [--merchant NAME] [--format json]` | check each wallet grant's remaining amount and each wallet against their transactions, each receivable against its usage invoices and each usage line against its postings; non-zero on any drift. Nothing schedules it |
 
 ## Kubernetes and Helm
 

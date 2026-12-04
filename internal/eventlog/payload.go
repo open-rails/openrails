@@ -10,7 +10,7 @@ import (
 // Money fields a fact carries as integers are published as decimal strings,
 // lossless for JavaScript readers, as the typed API does.
 var moneyKeys = []string{"amount", "total", "overdue_amount", "amount_floor", "available_amount", "owed_amount",
-	"accrual_rate_per_hour", "low_balance_amount", "old_amount", "new_amount", "amount_due"}
+	"accrual_rate_per_hour", "low_balance_amount", "old_amount", "new_amount", "amount_due", "amount_due_line", "alert_amount"}
 
 // Id fields holding a bare UUID are published with their object's prefix.
 var idPrefixes = map[string]string{

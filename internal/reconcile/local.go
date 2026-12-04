@@ -89,7 +89,7 @@ type LocalPayment struct {
 	Currency      string
 	// Status is a reversal's; empty on a charge.
 	Status string
-	// UsageInvoiceID is the usage invoice an owed_payment settled.
+	// UsageInvoiceID is the usage invoice the payment settled.
 	UsageInvoiceID    *uuid.UUID
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID
@@ -395,7 +395,7 @@ func (l *PGLocalStateLoader) PaymentsByTransactionIDs(ctx context.Context, provi
 		if row.Rail != nil {
 			p.Rail = *row.Rail
 		}
-		if row.SettledOwed {
+		if row.PaysUsage {
 			p.UsageInvoiceID = row.InvoiceID
 		}
 		out = append(out, p)

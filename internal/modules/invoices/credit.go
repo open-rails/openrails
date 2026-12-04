@@ -103,10 +103,8 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if err != nil {
 			return fmt.Errorf("load credit funding payment: %w", err)
 		}
-		// A grant is in its payment's currency, or is a pack of a merchant's
-		// unit that payment bought.
-		inUnit := payment.Currency != p.Currency
-		if payment.CustomerID != p.CustomerID.UUID() || inUnit && !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
+		// A grant is of a merchant's unit its payment bought.
+		if payment.CustomerID != p.CustomerID.UUID() || !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
 			return fmt.Errorf("credit funding does not match its charge")
 		}
 		line, err := q.GetInvoiceLine(ctx, gen.GetInvoiceLineParams{MerchantID: mid.UUID(), ID: p.InvoiceLineID})
@@ -118,7 +116,7 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		}
 		existing, err := q.GetPurchasedWalletGrant(ctx, gen.GetPurchasedWalletGrantParams{MerchantID: mid.UUID(), PaymentID: p.PaymentID})
 		if err == nil {
-			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Units != p.Amount || existing.Unit != p.Currency || !existing.StartsAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || derefInt64(existing.PaidAmount) != p.PaidAmount {
+			if existing.CustomerID != p.CustomerID.UUID() || existing.ProductID == nil || *existing.ProductID != p.ProductID || existing.Amount != p.Amount || existing.Currency != p.Currency || !existing.EffectiveAt.Equal(p.StartsAt) || !sameCreditExpiry(existing.ExpiresAt, p.ExpiresAt) || existing.PaidAmount != p.PaidAmount {
 				return fmt.Errorf("payment credit terms changed: %w", billing.ErrIdempotencyKeyReused)
 			}
 			result = existing.ID
@@ -130,43 +128,25 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if held > math.MaxInt64-p.Amount {
 			return fmt.Errorf("credit purchase would overflow balance")
 		}
-		// A recurring price's line delivers its cycle's credit.
 		funding := ledger.Purchase
-		if line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil {
-			funding = ledger.Recurring
-		}
 		var description *string
 		if p.Description != "" {
 			description = &p.Description
 		}
 		grant, err := book.Issue(ctx, ledger.Issue{
-			Customer: p.CustomerID.UUID(), Unit: p.Currency, Units: p.Amount, Funding: funding,
-			PaidAmount: &p.PaidAmount, PaidCurrency: &payment.Currency,
+			Customer: p.CustomerID.UUID(), Currency: p.Currency, Amount: p.Amount, Funding: funding,
+			PaidAmount: p.PaidAmount, PaidCurrency: &payment.Currency,
 			Source: "payment", SourceID: p.PaymentID.String(), Invoker: p.CustomerID.String(),
 			Product: &p.ProductID, InvoiceLine: &p.InvoiceLineID, Payment: &p.PaymentID, Description: description,
-			StartsAt: p.StartsAt, ExpiresAt: p.ExpiresAt,
+			EffectiveAt: p.StartsAt, ExpiresAt: p.ExpiresAt,
 		})
 		if err != nil {
 			return err
-		}
-		// Only the paid part repays debt; promotional value never does. Nothing
-		// is owed in a merchant's unit.
-		if !inUnit {
-			if _, err := ledger.RepayOwed(ctx, d.NewWithPgxTx(tx), mid.UUID(), grant, min(p.Amount, p.PaidAmount), now()); err != nil {
-				return err
-			}
 		}
 		result = grant.ID
 		return nil
 	})
 	return result, err
-}
-
-func derefInt64(p *int64) int64 {
-	if p == nil {
-		return 0
-	}
-	return *p
 }
 
 func sameCreditExpiry(a, b *time.Time) bool {

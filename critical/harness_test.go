@@ -115,8 +115,10 @@ func newWorld(t *testing.T, configure ...func(*world)) *world {
 	w.cfg = openrails.Config{
 		Database: billing.DatabaseConfig{Schema: w.schema},
 		Merchants: []billing.MerchantDeclaration{
-			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha"}},
-			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta"}},
+			// Wallets hold a merchant's own units: every world's merchants
+			// declare CREDITS.
+			{MerchantDocument: billing.MerchantDocument{Slug: "alpha", DisplayName: "Alpha", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
+			{MerchantDocument: billing.MerchantDocument{Slug: "beta", DisplayName: "Beta", MerchantSettings: billing.MerchantSettings{Currencies: []billing.MerchantCurrency{creditsUnit}}}},
 		},
 	}
 	w.deps = openrails.Deps{Postgres: pool, Clock: w.clock, FXTransport: fixedFX(t), ClickHouse: criticalClickHouse(t, w.schema)}
@@ -428,11 +430,35 @@ func redeclare(t *testing.T, w *world, slug string, change func(*billing.Merchan
 // not yet posted (at provisional prices) and the ledger's balance.
 func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()
-	b, err := invoke[*billing.Balance](t.Context(), client, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
+	balanceIn(t, client, customer, "USD", available, pending, posted)
+}
+
+// dollars asserts a dollar customer's reads: no wallet holds dollars, so
+// what it may spend is minus its pending usage, nothing is posted, and what
+// it was charged is owed on its receivable.
+func dollars(t *testing.T, client *openrails.Client, customer billing.CustomerID, pending, owes int64) {
+	t.Helper()
+	balance(t, client, customer, -pending, pending, 0)
+	require.Equal(t, owes, owed(t, client, customer), "owed")
+}
+
+// walletBalance is balance in walletUnit: a wallet-funded customer's.
+func walletBalance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
+	t.Helper()
+	balanceIn(t, client, customer, walletUnit, available, pending, posted)
+}
+
+func balanceIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string, available, pending, posted int64) {
+	t.Helper()
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
-	require.Equal(t, catalog.Currency("USD"), b.Currency)
+	require.Equal(t, catalog.Currency(currency), b.Currency)
 	require.Equal(t, available, b.AvailableAmount)
 	require.Equal(t, pending, b.PendingAmount)
-	require.Equal(t, posted, b.BalanceAmount)
+	require.Equal(t, posted, b.Balance)
 }
+
+// walletUnit is the merchant's unit scenarios fund wallets in: no wallet
+// holds a real currency.
+const walletUnit = "CREDITS"

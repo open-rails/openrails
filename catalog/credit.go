@@ -11,14 +11,16 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 )
 
-// CreditGrantSpec describes the prepaid balance delivered by a successful
-// payment. Exactly one of Amount and FromPayment is required. Amount counts
-// native units of Currency: a currency's registry scale, or a merchant's
-// unit's declared scale, except in a document's declaration (ApplyProduct),
-// where a unit's amount counts millionths (UnitScale) until units count
-// millionths everywhere. The accepted terms are frozen at purchase; later
-// catalog edits do not alter a purchased grant. Expiry starts when the credits
-// become available.
+// CreditGrantSpec describes the credit a successful payment delivers: an
+// amount of one of the merchant's units (Currency), never a real currency.
+// Exactly one of Amount (a pack) and FromPayment (a top-up of any amount) is
+// required; a top-up names UnitPrice, the price of one unit in a real
+// currency, and grants what was paid divided by it. Amount counts native
+// units of Currency at the unit's declared scale, except in a document's
+// declaration (ApplyProduct), where it counts millionths (UnitScale) until
+// units count millionths everywhere. The accepted terms are frozen at
+// purchase; later catalog edits do not alter a purchased grant. Expiry
+// starts when the credits become available.
 type CreditGrantSpec struct {
 	Currency    Currency `json:"currency"`
 	Amount      *int64   `json:"amount,omitempty,string"`
@@ -34,6 +36,14 @@ type CreditGrantSpec struct {
 type UnitPrice struct {
 	Amount   int64    `json:"amount,string"`
 	Currency Currency `json:"currency"`
+}
+
+// UnitPriceAmount is UnitPrice's amount, in native units, and currency.
+func (c CreditGrantSpec) UnitPriceAmount() (int64, Currency, error) {
+	if c.UnitPrice == nil {
+		return 0, "", fmt.Errorf("catalog: credit_grant has no unit_price")
+	}
+	return c.UnitPrice.Amount, c.UnitPrice.Currency, nil
 }
 
 // CustomerAmount is an immutable, inclusive range, in native units of the

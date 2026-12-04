@@ -13,7 +13,7 @@ import (
 )
 
 const getBalanceAlerts = `-- name: GetBalanceAlerts :one
-SELECT low_alerted_at, depleted_alerted_at FROM billing.money_accounts
+SELECT low_alerted_at, depleted_alerted_at FROM billing.wallets
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
   AND currency=$3::text
 `
@@ -42,8 +42,8 @@ const listBalanceDeadlineAccounts = `-- name: ListBalanceDeadlineAccounts :many
 SELECT customer_id, currency FROM billing.running_charges
 WHERE merchant_id=$1::uuid AND stopped_at IS NULL
 UNION
-SELECT customer_id, unit AS currency FROM billing.wallet_grants
-WHERE merchant_id=$1::uuid AND expires_at IS NOT NULL AND units_remaining > 0
+SELECT customer_id, currency FROM billing.wallet_grants
+WHERE merchant_id=$1::uuid AND expires_at IS NOT NULL AND remaining > 0
 ORDER BY customer_id, currency
 `
 
@@ -73,12 +73,13 @@ func (q *Queries) ListBalanceDeadlineAccounts(ctx context.Context, merchantID uu
 }
 
 const listInheritedLowLineAccounts = `-- name: ListInheritedLowLineAccounts :many
-SELECT a.customer_id FROM billing.money_accounts a
+SELECT a.customer_id FROM billing.wallets a
 JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_id
 WHERE a.merchant_id=$1::uuid AND a.currency=$2::text
   AND a.customer_id > $3::uuid
   AND NOT COALESCE(c.low_balance_amounts ? $2::text, false)
-  AND (a.low_alerted_at < $4::timestamptz OR a.balance <= $5::bigint OR a.usage_post_due_at IS NOT NULL)
+  AND (a.low_alerted_at < $4::timestamptz OR a.balance <= $5::bigint
+       OR EXISTS (SELECT 1 FROM billing.usage_accounts u WHERE u.merchant_id = a.merchant_id AND u.customer_id = a.customer_id AND u.currency = a.currency AND u.post_due_at IS NOT NULL))
 ORDER BY a.customer_id
 LIMIT $6::int
 `
@@ -124,7 +125,7 @@ func (q *Queries) ListInheritedLowLineAccounts(ctx context.Context, arg ListInhe
 }
 
 const listUsageBalanceAccounts = `-- name: ListUsageBalanceAccounts :many
-SELECT b.customer_id::uuid FROM billing.money_accounts b
+SELECT b.customer_id::uuid FROM billing.wallets b
 WHERE b.merchant_id=$1::uuid AND b.customer_id=ANY($2::uuid[])
   AND b.currency=$3::text
   AND (EXISTS (
@@ -183,7 +184,7 @@ func (q *Queries) LockBalanceCustomers(ctx context.Context, arg LockBalanceCusto
 const nextBalanceCreditExpiry = `-- name: NextBalanceCreditExpiry :one
 SELECT expires_at FROM billing.wallet_grants
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
-  AND unit=$3::text AND expires_at IS NOT NULL AND units_remaining > 0
+  AND currency = $3::text AND expires_at IS NOT NULL AND remaining > 0
 ORDER BY expires_at LIMIT 1
 `
 
@@ -201,7 +202,7 @@ func (q *Queries) NextBalanceCreditExpiry(ctx context.Context, arg NextBalanceCr
 }
 
 const rearmLowBalanceAlerts = `-- name: RearmLowBalanceAlerts :exec
-UPDATE billing.money_accounts SET low_alerted_at=NULL
+UPDATE billing.wallets SET low_alerted_at=NULL
 WHERE merchant_id=$1::uuid AND customer_id=$2::uuid
   AND currency=ANY($3::text[]) AND low_alerted_at IS NOT NULL
 `
@@ -219,7 +220,7 @@ func (q *Queries) RearmLowBalanceAlerts(ctx context.Context, arg RearmLowBalance
 }
 
 const rearmLowBalanceAlertsBefore = `-- name: RearmLowBalanceAlertsBefore :exec
-UPDATE billing.money_accounts SET low_alerted_at=NULL
+UPDATE billing.wallets SET low_alerted_at=NULL
 WHERE merchant_id=$1::uuid AND currency=$2::text
   AND customer_id=ANY($3::uuid[]) AND low_alerted_at < $4::timestamptz
 `
@@ -243,7 +244,7 @@ func (q *Queries) RearmLowBalanceAlertsBefore(ctx context.Context, arg RearmLowB
 }
 
 const setBalanceAlerts = `-- name: SetBalanceAlerts :execrows
-UPDATE billing.money_accounts
+UPDATE billing.wallets
 SET low_alerted_at=CASE WHEN $1::timestamptz IS NOT NULL THEN COALESCE(low_alerted_at, clock_timestamp()) END,
     depleted_alerted_at=$2::timestamptz
 WHERE merchant_id=$3::uuid AND customer_id=$4::uuid

@@ -62,14 +62,14 @@ func TestUsageSeries(t *testing.T) {
 		next := day.AddDate(0, 0, 1)
 		w := newWorld(t)
 		w.clock.advanceTo(next.Add(time.Hour))
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		// 01:30 before the clocks fall back and 01:30 after, an hour apart.
-		before, after := usageInput(customer, "before", 2), usageInput(customer, "after", 3)
+		before, after := walletInput(customer, "before", 2), walletInput(customer, "after", 3)
 		before.Timestamp, after.Timestamp = day.Add(90*time.Minute), day.Add(150*time.Minute)
 		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), before, after)
 
-		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
+		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour,
 			Timezone: "America/New_York", From: day, To: next})
 		require.NoError(t, err)
 		require.Equal(t, "America/New_York", series.Timezone)
@@ -86,7 +86,7 @@ func TestUsageSeries(t *testing.T) {
 		}, nonEmpty(series))
 
 		// By day the same window is one bucket, the sum of its hours.
-		days, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay,
+		days, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay,
 			Timezone: "America/New_York", From: day, To: next})
 		require.NoError(t, err)
 		require.Len(t, days.Buckets, 1)
@@ -95,17 +95,17 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S77/a-kolkata-day-series-cuts-its-days-at-the-half-hour", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		// 18:15 UTC is 23:45 in Kolkata, 18:45 UTC 00:15 the next day: one
 		// UTC hour, two Kolkata days.
 		base := w.clock.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
-		late, early := usageInput(customer, "late-evening", 2), usageInput(customer, "after-midnight", 3)
+		late, early := walletInput(customer, "late-evening", 2), walletInput(customer, "after-midnight", 3)
 		late.Timestamp, early.Timestamp = base.Add(18*time.Hour+15*time.Minute), base.Add(18*time.Hour+45*time.Minute)
 		settleUsage(t, w.alpha, newStream(), late, early)
 		require.Equal(t, 2, historyBuckets(t, w), "two quarter hours")
 
-		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
+		params := billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay, Timezone: "Asia/Kolkata",
 			From: late.Timestamp.Add(-time.Hour), To: early.Timestamp.Add(time.Hour)}
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
 		require.NoError(t, err)
@@ -118,7 +118,7 @@ func TestUsageSeries(t *testing.T) {
 
 		// The report on Kolkata's days agrees; on the merchant's UTC days both
 		// are one day.
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", Timezone: "Asia/Kolkata",
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, Timezone: "Asia/Kolkata",
 			From: late.Timestamp, To: late.Timestamp.Add(time.Minute)})
 		require.NoError(t, err)
 		require.Equal(t, "Asia/Kolkata", report.Timezone)
@@ -132,10 +132,10 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S78/usage-older-than-its-raw-events-stays-in-the-series-and-by-invoker-is-refused", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		used := w.clock.Now().UTC()
-		app, phone := usageInput(customer, "app", 2), usageInput(customer, "phone", 3)
+		app, phone := walletInput(customer, "app", 2), walletInput(customer, "phone", 3)
 		app.Invoker, phone.Invoker = "app", "phone"
 		settleUsage(t, w.alpha, newStream(), app, phone)
 		// The rollup job takes their window into history; eight days on, the
@@ -149,7 +149,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the raw events expired")
 		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "history has no TTL")
 
-		params := billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay, From: used.Add(-time.Hour), To: w.clock.Now()}
+		params := billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay, From: used.Add(-time.Hour), To: w.clock.Now()}
 		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, params)
 		require.NoError(t, err)
 		amount, events, _ := seriesTotal(series)
@@ -163,10 +163,10 @@ func TestUsageSeries(t *testing.T) {
 		code, ok := billing.ErrorCodeFrom(err)
 		require.True(t, ok, "%v", err)
 		require.Equal(t, billing.CodeUsageEventsExpired, code)
-		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker, From: params.From, To: params.To})
+		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, GroupBy: billing.UsageByInvoker, From: params.From, To: params.To})
 		code, _ = billing.ErrorCodeFrom(err)
 		require.Equal(t, billing.CodeUsageEventsExpired, code, "the report too")
-		_, err = invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByDay,
+		_, err = invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByDay,
 			GroupBy: billing.UsageByInvoker, From: w.clock.Now().Add(-8 * 24 * time.Hour), To: w.clock.Now()})
 		code, _ = billing.ErrorCodeFrom(err)
 		require.Equal(t, billing.CodeUsageEventsExpired, code, "by invoker reaches back 7 days")
@@ -178,7 +178,7 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S79/a-series-past-its-bucket-cap-is-refused-and-a-month-by-hour-is-not", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		now := w.clock.Now()
 		_, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
@@ -239,17 +239,17 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S81/a-volume-tiers-fall-is-its-own-discount-and-totals-equal-what-posted", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		pricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
+		walletPricedMeter(t, w.alpha, tiers(catalog.TierModeVolume, 10, 5, 10))
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "first", 8))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "first", 8))
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		// 12 units cost 60 at the cheaper band, 20 less than the 80 posted:
 		// the second item is taken at no price and a discount of 20.
-		second := usageInput(customer, "second", 4)
+		second := walletInput(customer, "second", 4)
 		second.Timestamp = day.Add(time.Hour)
 		settleUsage(t, w.alpha, stream, second)
 		nextMonth(w)
@@ -265,12 +265,12 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, -posted, moved, "and the balance paid it")
 
 		from, to := calendarDayStart(day, time.UTC), calendarDayStart(day, time.UTC).AddDate(0, 0, 1)
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: from, To: to})
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: from, To: to})
 		require.NoError(t, err)
 		require.Equal(t, compute(2, 60), report.Rows, "the day is priced as read: the price of its total")
 		require.Zero(t, report.Discount, "the fall within the day is netted in it")
 		require.Equal(t, posted, report.Rows[0].Amount-report.Discount, "the report less its discount is what posted")
-		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour, From: from, To: to})
+		series, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: walletUnit, Interval: billing.UsageByHour, From: from, To: to})
 		require.NoError(t, err)
 		amount, _, discount := seriesTotal(series)
 		require.Equal(t, [2]int64{80, 20}, [2]int64{amount, discount}, "by hour the fall is the crossing hour's discount")
@@ -284,11 +284,11 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S82/failed-usage-is-counted-on-its-event-row-not-a-row-of-its-own", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		failed := usageInput(customer, "failed", 1)
+		failed := walletInput(customer, "failed", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "ok", 2), failed)
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "ok", 2), failed)
 		store, ctx := usageStore(t, w)
 		history, err := store.UsageHistory(ctx, allTime)
 		require.NoError(t, err)
@@ -302,7 +302,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, [3]int64{2, 1, 0}, [3]int64{events[0].Requests, events[0].FailedRequests, events[0].FailedAmount}, "no grace window: nothing charged")
 
 		now := w.clock.Now()
-		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+		report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: walletUnit, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
 		require.NoError(t, err)
 		require.Equal(t, compute(2, 200), report.Rows, "both items count; the failure charged nothing")
 		units := map[string]int64{}
@@ -315,7 +315,7 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", billing.SetAllowanceParams{Meter: "compute", Amount: "1000000",
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
 		require.NoError(t, err)
@@ -330,17 +330,17 @@ func TestUsageSeries(t *testing.T) {
 		// eight days ago: its calendar week is over, and the current one is
 		// whole.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
-		late := usageInput(customer, "late", 2)
+		late := walletInput(customer, "late", 2)
 		late.Timestamp, late.AdmittedAt = admitted, ptr(admitted)
 		settleUsage(t, w.alpha, newStream(), late)
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
 
 		// Usage admitted now is taken from the week it is in; neither leaves
 		// limit units in the store.
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "now", 1))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "now", 1))
 		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})
 }
 

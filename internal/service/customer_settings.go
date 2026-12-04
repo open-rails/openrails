@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -44,6 +45,12 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 	change, err := validateCustomerSettings(customer.UUID(), params)
 	if err != nil {
 		return nil, err
+	}
+	// A low-balance line names a unit the merchant declares.
+	for j, line := range change.lowBalanceLines {
+		if _, err := s.balanceCurrency(ctx, fmt.Sprintf("low_balance_lines[%d].currency", j), string(line.Currency)); err != nil {
+			return nil, err
+		}
 	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -92,7 +99,7 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 			return err
 		}
 		if len(change.creditLimits) > 0 || len(change.usageBilling) > 0 || len(change.trustLevels) > 0 {
-			accounts, err := q.ListMoneyAccountsByCustomer(ctx, gen.ListMoneyAccountsByCustomerParams{MerchantID: mid.UUID(), CustomerID: change.customer})
+			accounts, err := q.ListReceivablesByCustomer(ctx, gen.ListReceivablesByCustomerParams{MerchantID: mid.UUID(), CustomerID: change.customer})
 			if err != nil {
 				return err
 			}
@@ -127,8 +134,11 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.Custom
 	if customer.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
-	currency, err := settingsCurrency(currency, "currency", map[string]bool{})
+	currency, err := lowLineCurrency(currency, "currency", map[string]bool{})
 	if err != nil {
+		return nil, err
+	}
+	if currency, err = s.balanceCurrency(ctx, "currency", currency); err != nil {
 		return nil, err
 	}
 	line := billing.LowBalanceLine{Currency: catalog.Currency(currency), Amount: params.Amount}
@@ -172,6 +182,7 @@ type customerSettingsChange struct {
 	creditLimits    []billing.CreditLimit
 	trustLevels     []billing.TrustLevel
 	lowBalanceLines []billing.LowBalanceLine
+	amountDueLines  []billing.AmountDueLine
 	setProfile      bool
 	invoiceProfile  *ledger.CustomerInvoiceProfile
 	usageBilling    []billing.UsageBillingAccountUpdate
@@ -240,7 +251,7 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 	currencies = map[string]bool{}
 	for j, line := range params.LowBalanceLines {
 		field := fmt.Sprintf("low_balance_lines[%d]", j)
-		currency, err := settingsCurrency(string(line.Currency), field+".currency", currencies)
+		currency, err := lowLineCurrency(string(line.Currency), field+".currency", currencies)
 		if err != nil {
 			return c, err
 		}
@@ -249,6 +260,19 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 			return c, err
 		}
 		c.lowBalanceLines = append(c.lowBalanceLines, line)
+	}
+	currencies = map[string]bool{}
+	for j, line := range params.AmountDueLines {
+		field := fmt.Sprintf("amount_due_lines[%d]", j)
+		currency, err := settingsCurrency(string(line.Currency), field+".currency", currencies)
+		if err != nil {
+			return c, err
+		}
+		line.Currency = catalog.Currency(currency)
+		if line.Amount != nil && *line.Amount < 0 {
+			return c, apperr.Invalidf("amount must be nonnegative").WithParam(field + ".amount")
+		}
+		c.amountDueLines = append(c.amountDueLines, line)
 	}
 	if params.InvoiceProfile.Set {
 		c.setProfile = true
@@ -271,6 +295,23 @@ func settingsCurrency(code, param string, seen map[string]bool) (string, error) 
 	normalized := moneyutil.NormalizeCurrency(code)
 	if err := moneyutil.ValidateCurrency(normalized); err != nil {
 		return "", fmt.Errorf("%w: %q", ErrCurrencyUnsupported.WithParam(param), normalized)
+	}
+	if seen[normalized] {
+		return "", apperr.Invalidf("currency %s is named twice", normalized).WithParam(param)
+	}
+	seen[normalized] = true
+	return normalized, nil
+}
+
+// lowLineCurrency is a low-balance line's currency: a merchant's unit, the
+// only thing a wallet holds; a real currency is refused.
+func lowLineCurrency(code, param string, seen map[string]bool) (string, error) {
+	normalized := moneyutil.NormalizeCurrency(strings.TrimSpace(code))
+	if normalized == "" {
+		return "", apperr.Invalidf("currency is required").WithParam(param)
+	}
+	if moneyutil.ValidateCurrency(normalized) == nil || !currency.IsUnitCode(normalized) {
+		return "", apperr.Invalidf("a low-balance line is a wallet's, and a wallet holds one of the merchant's units, never %s: declare a unit in settings.currencies", normalized).WithParam(param)
 	}
 	if seen[normalized] {
 		return "", apperr.Invalidf("currency %s is named twice", normalized).WithParam(param)
@@ -302,8 +343,8 @@ func validInvoiceProfile(p billing.InvoiceProfile, param string) (*ledger.Custom
 }
 
 // apply writes one customer's change inside the batch's transaction. A
-// cleared credit limit or trust level on a currency with no account writes
-// nothing: the account's absence already means none.
+// cleared credit limit or trust level on a currency with no receivable
+// writes nothing: its absence already means none.
 func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) error {
 	if c.setKey {
 		if err := q.SetCustomerKey(ctx, gen.SetCustomerKeyParams{MerchantID: mid, CustomerID: c.customer, Key: c.key}); err != nil {
@@ -315,17 +356,17 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 	}
 	for _, limit := range c.creditLimits {
 		if !limit.Inherit {
-			if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
+			if _, err := q.ChooseReceivableBillingMode(ctx, gen.ChooseReceivableBillingModeParams{
 				MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), BillingMode: ledger.BillingModeArrears, Now: now,
 			}); err != nil {
 				return err
 			}
 		}
 		if limit.Inherit {
-			if err := q.InheritMoneyAccountCreditLimit(ctx, gen.InheritMoneyAccountCreditLimitParams{MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), Now: now}); err != nil {
+			if err := q.InheritReceivableCreditLimit(ctx, gen.InheritReceivableCreditLimitParams{MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), Now: now}); err != nil {
 				return err
 			}
-		} else if err := q.SetMoneyAccountCreditLimit(ctx, gen.SetMoneyAccountCreditLimitParams{
+		} else if err := q.SetReceivableCreditLimit(ctx, gen.SetReceivableCreditLimitParams{
 			MerchantID: mid, CustomerID: c.customer, Currency: string(limit.Currency), CreditLimit: limit.Amount, Now: now,
 		}); err != nil {
 			return err
@@ -337,7 +378,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 		}
 	}
 	for _, account := range c.usageBilling {
-		if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency), BillingMode: ledger.BillingModePrepaid, Now: now}); err != nil {
+		if _, err := q.ChooseReceivableBillingMode(ctx, gen.ChooseReceivableBillingModeParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency), BillingMode: ledger.BillingModePrepaid, Now: now}); err != nil {
 			return err
 		}
 		var anchor, next *time.Time
@@ -346,7 +387,7 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 			n := ledger.NextUsageBillingDate(now, a)
 			// However often the anchor moves, the period it ends lasts at
 			// most retention.MaxPricingPeriod: no read misses its usage.
-			switch row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency)}); {
+			switch row, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: mid, CustomerID: c.customer, Currency: string(account.Currency)}); {
 			case err == nil && row.UsagePeriodStartsAt != nil:
 				if limit := row.UsagePeriodStartsAt.UTC().Add(retention.MaxPricingPeriod); n.After(limit) {
 					n = limit
@@ -368,15 +409,24 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 	if err := ledger.SetLowBalanceLinesTx(ctx, q, mid, c.customer, c.lowBalanceLines); err != nil {
 		return err
 	}
+	for _, line := range c.amountDueLines {
+		if err := q.SetReceivableDueAlertAmount(ctx, gen.SetReceivableDueAlertAmountParams{MerchantID: mid, CustomerID: c.customer, Currency: string(line.Currency),
+			Amount: line.Amount, Now: now}); err != nil {
+			return err
+		}
+		if err := db.MarkBalanceChanged(ctx, q, mid, c.customer, string(line.Currency)); err != nil {
+			return err
+		}
+	}
 	for _, level := range c.trustLevels {
 		if level.TrustLevel != "" {
-			if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{
+			if _, err := q.ChooseReceivableBillingMode(ctx, gen.ChooseReceivableBillingModeParams{
 				MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), BillingMode: ledger.BillingModePrepaid, Now: now,
 			}); err != nil {
 				return err
 			}
 		}
-		if err := q.SetMoneyAccountAssignedTier(ctx, gen.SetMoneyAccountAssignedTierParams{
+		if err := q.SetReceivableAssignedTier(ctx, gen.SetReceivableAssignedTierParams{
 			MerchantID: mid, CustomerID: c.customer, Currency: string(level.Currency), Tier: level.TrustLevel, Now: now,
 		}); err != nil {
 			return err
@@ -405,22 +455,26 @@ func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid u
 func customerSettings(ctx context.Context, q *gen.Queries, mid uuid.UUID, customers []uuid.UUID) (map[uuid.UUID]billing.CustomerSettings, error) {
 	out := make(map[uuid.UUID]billing.CustomerSettings, len(customers))
 	for _, id := range customers {
-		out[id] = billing.CustomerSettings{CreditLimits: []billing.CreditLimit{}, TrustLevels: []billing.TrustLevel{}, LowBalanceLines: []billing.LowBalanceLine{}}
+		out[id] = billing.CustomerSettings{CreditLimits: []billing.CreditLimit{}, TrustLevels: []billing.TrustLevel{}, LowBalanceLines: []billing.LowBalanceLine{},
+			AmountDueLines: []billing.AmountDueLine{}}
 	}
 	if len(customers) == 0 {
 		return out, nil
 	}
-	accounts, err := q.ListCustomerSettingsAccounts(ctx, gen.ListCustomerSettingsAccountsParams{MerchantID: mid, CustomerIds: customers, RowLimit: int32(len(customers) * len(catalog.Currencies()))}) // #nosec G115 -- customers is at most 100 ids or one page (MaxPageLimit), times the currency registry
+	accounts, err := q.ListCustomerSettingsReceivables(ctx, gen.ListCustomerSettingsReceivablesParams{MerchantID: mid, CustomerIds: customers, RowLimit: int32(len(customers) * len(catalog.Currencies()))}) // #nosec G115 -- customers is at most 100 ids or one page (MaxPageLimit), times the currency registry
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range accounts {
 		doc := out[a.CustomerID]
-		if a.CreditLimitAmount != nil {
-			doc.CreditLimits = append(doc.CreditLimits, billing.CreditLimit{Currency: catalog.Currency(a.Currency), Amount: *a.CreditLimitAmount})
+		if a.CreditLimit != nil {
+			doc.CreditLimits = append(doc.CreditLimits, billing.CreditLimit{Currency: catalog.Currency(a.Currency), Amount: *a.CreditLimit})
 		}
 		if a.AssignedTier != nil {
 			doc.TrustLevels = append(doc.TrustLevels, billing.TrustLevel{Currency: catalog.Currency(a.Currency), TrustLevel: *a.AssignedTier})
+		}
+		if a.DueAlertAmount != nil {
+			doc.AmountDueLines = append(doc.AmountDueLines, billing.AmountDueLine{Currency: catalog.Currency(a.Currency), Amount: a.DueAlertAmount})
 		}
 		out[a.CustomerID] = doc
 	}

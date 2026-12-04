@@ -35,10 +35,27 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 		document.WriteString(fmt.Sprintf("      - {tier: %s, amount: \"50 USD\"}\n", tier.Name))
 	}
 	applyAllowances(t, s.a.alpha, document.String())
-	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
-		fund(t, s.a.alpha, c, "funded-"+c.String(), 1_000_000_000)
-	}
+	onCredit(t, s.a.alpha, alice(s), bob(s))
 	return s
+}
+
+// onCredit gives each customer a $1,000 USD credit line of its own, before
+// any tier opens its account: dollars no wallet holds are spent on credit, so
+// a spend cap, not the balance, binds what they ask.
+func onCredit(t *testing.T, client *openrails.Client, customers ...billing.CustomerID) {
+	t.Helper()
+	for _, c := range customers {
+		creditLines(t, client, c, billing.CreditLimit{Currency: "USD", Amount: 1_000_000_000})
+	}
+}
+
+// creditLines sets the customer's own credit lines, making it first: a line
+// opens its account in arrears unless a tier opened it prepaid before.
+func creditLines(t *testing.T, client *openrails.Client, customer billing.CustomerID, lines ...billing.CreditLimit) {
+	t.Helper()
+	require.NoError(t, client.Customers().Ensure(t.Context(), []billing.CustomerID{customer}))
+	_, err := client.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: lines})
+	require.NoError(t, err)
 }
 
 // freeTier is the default tier.
@@ -290,7 +307,7 @@ func TestTrustTiers(t *testing.T) {
 
 	t.Run("OR-J23-S54/a-tier-awaiting-refresh-serves-the-last-tier-and-refuses-no-batch", func(t *testing.T) {
 		s := tieredSales(t, usdTier("builder", 15_000_000, 0))
-		meterForCapture(t, s.a.world)
+		meterForCaptureIn(t, s.a.world, "USD")
 		s.buy(t, "last-1")
 		s.buy(t, "last-2")
 		requireTrust(t, s, alice(s), "builder", billing.TrustLevelRule, 20_000_000)
@@ -341,7 +358,7 @@ func TestTrustTiers(t *testing.T) {
 		// A payment write in flight holds Alice's tier.
 		held, err := s.a.pool.Begin(t.Context())
 		require.NoError(t, err)
-		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "money_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR NO KEY UPDATE",
+		_, err = held.Exec(t.Context(), "SELECT 1 FROM "+pgx.Identifier{s.a.schema, "receivables"}.Sanitize()+" WHERE merchant_id = $1 AND customer_id = $2 FOR NO KEY UPDATE",
 			s.a.alpha.MerchantID().UUID(), alice(s).UUID())
 		require.NoError(t, err)
 

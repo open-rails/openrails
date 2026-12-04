@@ -29,7 +29,17 @@ type CustomerSettings struct {
 	CreditLimits    []CreditLimit         `json:"credit_limits"`
 	TrustLevels     []TrustLevel          `json:"trust_levels"`
 	LowBalanceLines []LowBalanceLine      `json:"low_balance_lines"`
+	AmountDueLines  []AmountDueLine       `json:"amount_due_lines"`
 	InvoiceProfile  *InvoiceProfile       `json:"invoice_profile"`
+}
+
+// AmountDueLine is a customer's own amount-due line in one registry
+// currency: once what it owes is at or over Amount, receivable.high is told,
+// once per crossing. 0 turns it off; null inherits the merchant's
+// settings.balance_notices.due_amounts.
+type AmountDueLine struct {
+	Currency catalog.Currency `json:"currency"`
+	Amount   *int64           `json:"amount,string"`
 }
 
 // LowBalanceLine is a customer's own low-balance line in one currency: its
@@ -127,6 +137,7 @@ type UpdateCustomerParams struct {
 	CreditLimits    []CreditLimit                 `json:"credit_limits,omitempty"`
 	TrustLevels     []TrustLevel                  `json:"trust_levels,omitempty"`
 	LowBalanceLines []LowBalanceLine              `json:"low_balance_lines,omitempty"`
+	AmountDueLines  []AmountDueLine               `json:"amount_due_lines,omitempty"`
 	InvoiceProfile  catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
 }
 

@@ -125,12 +125,12 @@ func (s *Service) viewBalance(ctx context.Context, q *gen.Queries, bal *models.M
 	var err error
 	lines := runningLines(charges)
 	v.accrualRate = lines.ratePerHour
-	if v.owed, err = s.balances(q, bal.MerchantID).Owed(ctx, bal.CustomerID, bal.Currency); err != nil {
+	if v.owed, err = amountDue(ctx, q, bal.MerchantID, bal.CustomerID, bal.Currency); err != nil {
 		return v, err
 	}
 	// An account no settings write chose a mode for is prepaid unless usage
 	// terms extend it credit, as admission reads it.
-	settings, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency})
+	settings, err := q.GetReceivable(ctx, gen.GetReceivableParams{MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return v, err
 	}
@@ -195,6 +195,10 @@ func (v balanceView) project(line lowBalanceLine) balanceProjection {
 // (CheckUsageBalances).
 func (s *Service) ApplyBalanceAction(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
 	ctx = merchant.WithID(ctx, billing.MerchantID(change.MerchantID))
+	// What is owed is stored: its alert is judged in the transaction.
+	if err := s.tellDueAlert(ctx, q, change); err != nil {
+		return err
+	}
 	later := UsageBalancesArgs{MerchantID: change.MerchantID, Expired: change.Expired, Accounts: []UsageAccount{{Customer: change.CustomerID, Currency: change.Currency}}}
 	switch _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency}); {
 	case err == nil:
@@ -367,6 +371,134 @@ func SetLowBalanceLinesTx(ctx context.Context, q *gen.Queries, merchantID, custo
 	for _, currency := range changed {
 		if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// tellDueAlert tells the host, and the customer, once per crossing that what
+// the customer owes in a registry currency reached its amount-due line: its
+// own (receivables.due_alert_amount), else the merchant's
+// (balance_notices.due_amounts), else none; 0 is none. The alert re-arms once
+// what is owed is back under the line, or the line changes. The state is
+// read unlocked and moved only from what was read, so each crossing is told
+// once.
+func (s *Service) tellDueAlert(ctx context.Context, q *gen.Queries, change db.BalanceChange) error {
+	if IsMerchantUnit(change.Currency) {
+		return nil
+	}
+	for range balanceAlertAttempts {
+		row, err := q.GetReceivableDueAlert(ctx, gen.GetReceivableDueAlertParams{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		line := int64(0)
+		if row.DueAlertAmount != nil {
+			line = *row.DueAlertAmount
+		} else {
+			cfg, err := balanceNotices(ctx, s.db.InTx(q))
+			if err != nil {
+				return err
+			}
+			line = cfg.DueAmounts[change.Currency]
+		}
+		high := line > 0 && row.AmountDue >= line
+		if high == (row.DueAlertedAt != nil) {
+			return nil
+		}
+		moved, err := q.SetReceivableDueAlerted(ctx, gen.SetReceivableDueAlertedParams{MerchantID: change.MerchantID, CustomerID: change.CustomerID, Currency: change.Currency,
+			Told: high, ReadDueAlertedAt: row.DueAlertedAt})
+		if err != nil {
+			return err
+		}
+		if moved == 0 {
+			continue
+		}
+		if !high {
+			return nil
+		}
+		asOf := s.now()
+		event := billing.ReceivableHostEvent{CustomerID: billing.CustomerID(change.CustomerID), Currency: catalog.Currency(change.Currency),
+			AmountDue: row.AmountDue, AlertAmount: line, AsOf: asOf}
+		raw, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		id := uuidutil.NewV7()
+		currency := change.Currency
+		if err := hostevents.Record(ctx, q, hostevents.Fact{
+			MerchantID: change.MerchantID, EventType: string(billing.HostEventReceivableHigh), SubjectType: "customer", SubjectID: change.CustomerID,
+			Currency: &currency, OccurredAt: asOf, Data: raw, DedupeKey: fmt.Sprintf("%s:%s", billing.HostEventReceivableHigh, id),
+		}); err != nil {
+			return err
+		}
+		due := row.AmountDue
+		data, err := json.Marshal(billing.NotificationData{Currency: event.Currency, AmountDue: &due, AmountDueLine: &line})
+		if err != nil {
+			return err
+		}
+		_, err = billingfact.Record(ctx, q, billingfact.Fact{ID: id, MerchantID: change.MerchantID, CustomerID: change.CustomerID,
+			EventType: string(models.NotificationReceivableHigh), Data: data, CreatedAt: asOf})
+		return err
+	}
+	return fmt.Errorf("receivable alert: customer %s's %s alert kept changing under %d checks", change.CustomerID, change.Currency, balanceAlertAttempts)
+}
+
+// FollowDefaultDueLines follows a change, recorded at changedAt by the
+// database clock that stamps the alerts, of the merchant's default amount-due
+// lines from before to after: in each changed currency, the receivables that
+// inherit it and owe something or were told before the change re-arm and are
+// checked again, so one at or over the new line is told once.
+func (s *Service) FollowDefaultDueLines(ctx context.Context, before, after map[string]int64, changedAt time.Time) error {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	changed := map[string]bool{}
+	for currency, was := range before {
+		if is, ok := after[currency]; !ok || is != was {
+			changed[currency] = true
+		}
+	}
+	for currency := range after {
+		if _, ok := before[currency]; !ok {
+			changed[currency] = true
+		}
+	}
+	for _, currency := range slices.Sorted(maps.Keys(changed)) {
+		for cursor := uuid.Nil; ; {
+			var page []uuid.UUID
+			err := s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				q := gen.New(tx)
+				var err error
+				page, err = q.ListInheritedDueLineReceivables(ctx, gen.ListInheritedDueLineReceivablesParams{MerchantID: mid.UUID(), Currency: currency,
+					AfterCustomerID: cursor, ChangedAt: changedAt, RowLimit: lowLinePage})
+				if err != nil || len(page) == 0 {
+					return err
+				}
+				if err := q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: mid.UUID(), CustomerIds: page}); err != nil {
+					return err
+				}
+				if err := q.RearmDueAlerts(ctx, gen.RearmDueAlertsParams{MerchantID: mid.UUID(), Currency: currency, CustomerIds: page, ChangedAt: changedAt}); err != nil {
+					return err
+				}
+				for _, customer := range page {
+					if err := db.MarkBalanceChanged(ctx, q, mid.UUID(), customer, currency); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				return fmt.Errorf("follow the default amount-due line in %s: %w", currency, err)
+			}
+			if len(page) < lowLinePage {
+				break
+			}
+			cursor = page[len(page)-1]
 		}
 	}
 	return nil

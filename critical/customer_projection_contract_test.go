@@ -26,7 +26,7 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		_, err = w.alpha.Customers().Update(t.Context(), customer, settings)
 		require.NoError(t, err)
 		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
-			CustomerID: customer, Currency: "USD", Amount: 12_000_000,
+			CustomerID: customer, Currency: walletUnit, Amount: 12_000_000,
 			Source: "merchant", SourceID: "customer-read-transfer",
 		}})
 		require.NoError(t, err)
@@ -34,9 +34,8 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, customer, before.ID)
 		require.Equal(t, settings.CreditLimits, before.Settings.CreditLimits)
-		require.Len(t, before.Balances, 1)
-		require.Equal(t, catalog.Currency("USD"), before.Balances[0].Currency)
-		require.EqualValues(t, 12_000_000, before.Balances[0].BalanceAmount)
+		require.Len(t, before.Wallets, 2, "the CREDITS wallet and the USD account its credit line opened")
+		require.EqualValues(t, 12_000_000, walletIn(t, before.Wallets, walletUnit).Balance)
 
 		pool, err := pgxpool.New(t.Context(), os.Getenv("OPENRAILS_CRITICAL_DSN"))
 		require.NoError(t, err)
@@ -52,14 +51,14 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		same(t, before.Contact, after.Contact)
 		same(t, before.Settings, after.Settings)
 		require.Equal(t, before.DefaultPaymentMethodID, after.DefaultPaymentMethodID)
-		require.Len(t, after.Balances, 1)
-		require.EqualValues(t, 12_000_000, after.Balances[0].BalanceAmount)
+		require.Len(t, after.Wallets, 2)
+		require.EqualValues(t, 12_000_000, walletIn(t, after.Wallets, walletUnit).Balance)
 		page, err := invoke[*billing.ListPage[billing.Customer]](t.Context(), w.alpha, "ListCustomers", billing.CustomerListParams{IDs: []billing.CustomerID{customer, foreign}})
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
 		require.Equal(t, customer, page.Items[0].ID)
 		same(t, before.Settings, page.Items[0].Settings)
-		require.EqualValues(t, 12_000_000, page.Items[0].Balances[0].BalanceAmount)
+		require.EqualValues(t, 12_000_000, walletIn(t, page.Items[0].Wallets, walletUnit).Balance)
 		_, err = w.beta.Customers().Get(t.Context(), customer)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 		status, raw := w.request(t, http.MethodGet, "/v1/admin/customers/"+customer.String(), w.Merchants["alpha"].Key, nil)
@@ -68,4 +67,16 @@ func TestCustomerProjectionContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &response))
 		require.NotContains(t, response, "network", "the hosted projection is absent, not a nullable compatibility field")
 	})
+}
+
+// walletIn is the wallet in currency of a customer's list.
+func walletIn(t *testing.T, wallets []billing.Wallet, currency catalog.Currency) billing.Wallet {
+	t.Helper()
+	for _, w := range wallets {
+		if w.Currency == currency {
+			return w
+		}
+	}
+	t.Fatalf("no %s wallet in %+v", currency, wallets)
+	return billing.Wallet{}
 }

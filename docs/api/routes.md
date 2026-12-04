@@ -71,7 +71,7 @@ A customer acting on its own account.
 | GET | `/v1/me/entitlements` | customer | — | — | 200 `ListPage<CustomerEntitlement>` |  |
 | GET | `/v1/me` | customer | — | — | 200 `CustomerAccount` |  |
 | PUT | `/v1/me/low-balance-lines/{currency}` | customer | — | `SetLowBalanceLineParams` | 200 `EffectiveLowBalanceLine` |  |
-| GET | `/v1/me/balance/transactions` | customer | — | — | 200 `ListPage<WalletTransaction>` |  |
+| GET | `/v1/me/wallet/transactions` | customer | — | — | 200 `ListPage<WalletTransaction>` |  |
 | GET | `/v1/me/usage` | customer | — | — | 200 `Usage` | event store |
 | GET | `/v1/me/usage/series` | customer | — | — | 200 `UsageSeries` | event store |
 | GET | `/v1/me/allowances` | customer | — | — | 200 `ListPage<CustomerAllowance>` |  |
@@ -122,8 +122,8 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | POST | `/v1/admin/wallet-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateWalletGrantBatchParams` | 201 `CreateWalletGrantBatchResult`<br>200 `CreateWalletGrantBatchResult` | limit `grant` |
 | GET | `/v1/admin/wallet-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<WalletGrant>` |  |
 | GET | `/v1/admin/wallet-grants/{id}` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `WalletGrant` |  |
-| GET | `/v1/admin/customers/{customer_id}/balance/transactions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<WalletTransaction>` |  |
-| GET | `/v1/admin/customers/{customer_id}/balance` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Balance` |  |
+| GET | `/v1/admin/customers/{customer_id}/wallet/transactions` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<WalletTransaction>` |  |
+| GET | `/v1/admin/customers/{customer_id}/wallet` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Wallet` |  |
 | GET | `/v1/admin/customers/{customer_id}/usage` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `Usage` | event store |
 | GET | `/v1/admin/customers/{customer_id}/usage/series` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `UsageSeries` | event store |
 | POST | `/v1/admin/customers/{customer_id}/allowance-refills` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RefillCustomerAllowanceParams` | 200 `CustomerAllowance` | limit `grant` |

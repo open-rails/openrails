@@ -17,8 +17,9 @@ type Customer struct {
 	Contact   *CustomerContact `json:"contact"`
 	CreatedAt time.Time        `json:"created_at"`
 	Settings  CustomerSettings `json:"settings"`
-	// Balances are the currencies the customer holds money, settings or debt in.
-	Balances []Balance `json:"balances"`
+	// Wallets are the currencies the customer holds money, settings or debt
+	// in, each with what it owes there.
+	Wallets []Wallet `json:"wallets"`
 	// DefaultPaymentMethodID is the customer's default card: it pays their
 	// usage invoices in every fiat currency and every card subscription
 	// without its own card. Null without one.
@@ -43,11 +44,11 @@ type CustomerContact struct {
 }
 
 // CustomerAccount is the signed-in customer's own summary (GET /v1/me): its
-// default card, and per currency its balance and the low-balance line it is
+// default card, and per currency its wallet and the low-balance line it is
 // told at.
 type CustomerAccount struct {
 	ID                     CustomerID                `json:"id"`
-	Balances               []Balance                 `json:"balances"`
+	Wallets                []Wallet                  `json:"wallets"`
 	DefaultPaymentMethodID *PaymentMethodID          `json:"default_payment_method_id"`
 	LowBalanceLines        []EffectiveLowBalanceLine `json:"low_balance_lines"`
 }
