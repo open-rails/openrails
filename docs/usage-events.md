@@ -1,6 +1,6 @@
 # Sending usage events
 
-Usage reaches OpenRails as events, in the shape Stripe meters, OpenMeter, Lago and Orb take: an id, a customer, an event type, a time and properties. Meters aggregate them (`sum` or `count`) and metered prices price the meters ([the Go client](client.md#usage-and-running-charges)). A [gate](client.md#limits-and-the-gate) sends one event per captured request for you; send the rest in batches.
+Usage reaches OpenRails as events, in the shape Stripe meters, OpenMeter, Lago and Orb take: an id, a customer, an event type, a time and properties. Meters aggregate them (`sum` or `count`) and metered prices price the meters ([the Go client](client.md#usage-and-running-charges)). A [gate](client.md#allowances-and-the-gate) sends one event per captured request for you; send the rest in batches.
 
 ```http
 POST /v1/app/usage/events
@@ -47,7 +47,7 @@ for _, r := range res.Refused { // kept with their codes: sent again, they answe
 | `source` | no | The id's namespace, as in CloudEvents and OpenMeter. Up to 255 bytes. |
 | `customer_id` or `customer_key` | one of them | The customer's id, or your own key for it (`Customers.Update`). |
 | `event_type` | yes | What the meters of that `event_type` read. |
-| `timestamp` | no | RFC 3339, up to 35 days back and not ahead; receipt when absent. Places the event in its pricing period and, with no `admitted_at`, in the limit and grace windows of its time. |
+| `timestamp` | no | RFC 3339, up to 35 days back and not ahead; receipt when absent. Places the event in its pricing period and, with no `admitted_at`, in the allowance and grace windows of its time. |
 | `properties` | no | Strings, numbers (or numeric strings), booleans and objects of them, at most 4 KiB as compact JSON. A meter reads its value and dimensions here. |
 | `currency` | no | When absent, the one currency the merchant's metered prices price the event type in; required when none prices it, several do, or a price takes any currency. |
 | `outcome` | no | `succeeded`, or `failed` with its cost in `amount`. |
