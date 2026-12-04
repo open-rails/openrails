@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -59,6 +60,18 @@ type nmiPSPReader struct {
 }
 
 func (*nmiPSPReader) Batch() int { return nmi.MaxQueryIDs }
+
+// IsOverdueCycle reports whether sub is an NMI schedule past its rebill deadline.
+func (*nmiPSPReader) IsOverdueCycle(sub *models.Subscription, now time.Time) bool {
+	return overdueNMICycle(sub, now)
+}
+
+// SettleOverdueCycles settles NMI schedules read past their rebill deadline.
+func (n *nmiPSPReader) SettleOverdueCycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, overdue []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) (map[uuid.UUID]error, error) {
+	return settleNMICycles(ctx, database, lc, n.client, overdue, snaps, now)
+}
+
+var _ OverdueCycleSettler = (*nmiPSPReader)(nil)
 
 // ChargeSchedules reads the charges by transaction id, nmi.MaxQueryIDs a
 // request. One NMI names no schedule on is tied by NMI's attachment rule

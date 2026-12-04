@@ -25,11 +25,11 @@ import (
 	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/rails"
-	hscharge "github.com/open-rails/openrails/internal/modules/payments/rails/hyperswitch"
-	"github.com/open-rails/openrails/internal/modules/payments/rails/nmidirect"
+	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
+	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
+	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 

@@ -22,7 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/rails/nmiproxy"
+	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -35,26 +35,19 @@ import (
 
 // CustodianSaleService charges custodian-held cards.
 type CustodianSaleService struct {
-	BasisTheoryTransport http.RoundTripper
-	CustodianTransports  custodians.Transports
-	NMIClients           *railresolve.NMIFactory
-	DB                   *db.DB
-	clock                clockwork.Clock
-	Rails                railresolve.Source
-	Log                  *slog.Logger
+	CustodianTransports custodians.Transports
+	NMIClients          *railresolve.NMIFactory
+	DB                  *db.DB
+	clock               clockwork.Clock
+	Rails               railresolve.Source
+	Log                 *slog.Logger
 }
 
 func (s *CustodianSaleService) custodianTransport(kind string) http.RoundTripper {
 	if s == nil {
 		return nil
 	}
-	if t := s.CustodianTransports.TransportFor(kind); t != nil {
-		return t
-	}
-	if custodians.ProtocolOf(kind) == custodians.ProtocolBasisTheory {
-		return s.BasisTheoryTransport
-	}
-	return nil
+	return s.CustodianTransports.TransportFor(kind)
 }
 
 // custodialPSP is the resolved arrangement one custodian sale charges through:

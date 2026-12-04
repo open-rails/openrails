@@ -398,3 +398,9 @@ type OrphanEventReplayer interface {
 type RefNormalizer interface {
 	NormalizeRef(ref string) string
 }
+
+// BillingPortalProvider opens a customer-facing billing portal session hosted
+// by the rail.
+type BillingPortalProvider interface {
+	CreateBillingPortalSession(ctx context.Context, customerID, returnURL string) (string, error)
+}

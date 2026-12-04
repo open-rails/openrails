@@ -229,7 +229,6 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		NMIClients:          nmiClients,
 		Log:                 logger,
 	}
-	collectionResolver.BasisTheoryTransport = opts.BasisTheoryTransport
 	// Per-merchant Solana RPC (poller, crank, intent verify legs,
 	// request-plane transaction builds).
 	solanaRPCResolver := &solanamodule.MerchantRPCBuilder{
@@ -374,7 +373,6 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		if held := runtime.PurchaseService.CustodianSaleService; held != nil {
 			held.NMIClients = nmiClients
 			held.CustodianTransports = custodianTransports
-			held.BasisTheoryTransport = opts.BasisTheoryTransport
 		}
 	}
 	if runtime.CollectionService != nil {
@@ -383,7 +381,6 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if runtime.RailPaymentMethodService != nil {
 		runtime.RailPaymentMethodService.NMIClients = nmiClients
 		runtime.RailPaymentMethodService.CustodianTransports = custodianTransports
-		runtime.RailPaymentMethodService.BasisTheoryTransport = opts.BasisTheoryTransport
 	}
 	runtime.SolanaRPCResolver = solanaRPCResolver
 	// Decimals come from the SPL mint on-chain, read through the same

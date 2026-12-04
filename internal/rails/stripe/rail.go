@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/psphold"
+	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -25,6 +26,7 @@ const credentialProbeTimeout = 15 * time.Second
 // Deps supplies the runtime collaborators used by the Stripe rail adapter.
 type Deps struct {
 	MerchantsFn     func() *merchants.Service
+	RailConfigsFn   func() railresolve.Source
 	StripeClients   *stripeapi.Factory
 	StripeClientsFn func() *stripeapi.Factory
 	Log             *slog.Logger
@@ -49,6 +51,13 @@ func (r *Rail) merchants() *merchants.Service {
 		return nil
 	}
 	return r.deps.MerchantsFn()
+}
+
+func (r *Rail) railConfigs() railresolve.Source {
+	if r == nil || r.deps.RailConfigsFn == nil {
+		return nil
+	}
+	return r.deps.RailConfigsFn()
 }
 
 func (r *Rail) stripeClients() *stripeapi.Factory {
@@ -225,4 +234,5 @@ var (
 	_ rails.ImportSourceProvider  = (*Rail)(nil)
 	_ rails.WebhookIngestor       = (*Rail)(nil)
 	_ rails.OrphanEventReplayer   = (*Rail)(nil)
+	_ rails.BillingPortalProvider = (*Rail)(nil)
 )
