@@ -80,11 +80,13 @@ export type Application = {
 }
 
 export type ApplyFixedPrice = {
-  unit_amount?: string | null
+  amount?: string
+  access_duration?: string | null
   access_duration_hours?: number | null
+  billing_interval?: string | null
   billing_interval_hours?: number | null
   billing_interval_months?: number | null
-  customer_amount?: CustomerAmount | null
+  customer_amount?: CustomerAmountDocument | null
   quantity?: Quantity | null
   sell_via?: ("card" | "solana")[] | null
 }
@@ -113,10 +115,7 @@ export type ApplyPrice = {
   currency?: string | null
   archived?: boolean | null
   fixed?: ApplyFixedPrice
-  metered?: MeteredPrice
-  amount?: string
-  access_duration?: string | null
-  billing_interval?: string | null
+  metered?: MeteredPriceDocument
 }
 
 export type ApplyProduct = {
@@ -128,7 +127,7 @@ export type ApplyProduct = {
   ownership?: "consumable" | "extend" | "unique" | null
   entitlements?: string[]
   required_entitlements?: string[]
-  credit_grant?: CreditGrantSpec | null
+  credit_grant?: CreditGrantDocument | null
   prices?: Record<string, ApplyPrice>
   provider_prices?: Record<string, ApplyProviderPrice>
 }
@@ -140,8 +139,10 @@ export type ApplyProviderPrice = {
   flex_id?: string
   recurring_billing_option_id?: string
   currency?: string
-  unit_amount?: string
+  amount?: string
+  billing_interval?: string
   billing_interval_hours?: number
+  access_duration?: string | null
   access_duration_hours?: number | null
   one_off?: boolean
   archived?: boolean | null
@@ -618,10 +619,19 @@ export type CreateWalletGrantParams = {
   description?: string
 }
 
+export type CreditGrantDocument = {
+  currency?: string
+  amount?: string
+  from_payment?: boolean
+  unit_price?: string
+  expires_after_days?: number
+}
+
 export type CreditGrantSpec = {
   currency: string
   amount?: string
   from_payment?: boolean
+  unit_price?: UnitPrice
   expires_after_days?: number
 }
 
@@ -673,6 +683,11 @@ export type CustomerAccount = {
 }
 
 export type CustomerAmount = {
+  min_amount: string
+  max_amount: string
+}
+
+export type CustomerAmountDocument = {
   min_amount: string
   max_amount: string
 }
@@ -1375,6 +1390,16 @@ export type MatrixCell = {
   maximum_amount?: string
 }
 
+export type MatrixCellDocument = {
+  unit_amount: string
+  maximum_amount?: string
+}
+
+export type MatrixDocument = {
+  dimension: string
+  cells: Record<string, MatrixCellDocument> | null
+}
+
 export type MerchantCheckoutSettings = {
   embed_origins?: string[]
   billing_fields?: BillingFieldSettings
@@ -1456,6 +1481,13 @@ export type MeteredPrice = {
   filter?: Record<string, string[]>
   included?: number
   pricing: RatePrice
+}
+
+export type MeteredPriceDocument = {
+  meter: string
+  filter?: Record<string, string[]>
+  included?: number
+  pricing: RatePriceDocument
 }
 
 export type MetricsBatchAnswer = {
@@ -1799,6 +1831,12 @@ export type PackagePrice = {
   free_units?: number
 }
 
+export type PackagePriceDocument = {
+  amount?: string
+  package_size?: number
+  free_units?: number
+}
+
 export type PayParams = {
   payment?: PaymentParams
   expected_total?: string
@@ -1958,6 +1996,14 @@ export type PerUnitPrice = {
   round?: "down" | "half_up" | "up"
   maximum_amount?: string
   matrix?: Matrix
+}
+
+export type PerUnitPriceDocument = {
+  unit_amount?: string
+  divide_by?: number
+  round?: "down" | "half_up" | "up"
+  maximum_amount?: string
+  matrix?: MatrixDocument
 }
 
 export type Preview = {
@@ -2253,7 +2299,20 @@ export type RatePrice = {
   package?: PackagePrice
 }
 
+export type RatePriceDocument = {
+  model: "dynamic" | "package" | "per_unit" | "tiered"
+  per_unit?: PerUnitPriceDocument
+  tiered?: TieredPriceDocument
+  package?: PackagePriceDocument
+}
+
 export type RateTier = {
+  up_to: number | null
+  unit_amount?: string
+  flat_amount?: string
+}
+
+export type RateTierDocument = {
   up_to: number | null
   unit_amount?: string
   flat_amount?: string
@@ -2740,6 +2799,11 @@ export type TieredPrice = {
   tiers?: RateTier[]
 }
 
+export type TieredPriceDocument = {
+  mode?: "graduated" | "volume"
+  tiers?: RateTierDocument[]
+}
+
 export type TrustLevel = {
   currency: string
   trust_level: string
@@ -2754,6 +2818,11 @@ export type TrustTierRequirement = {
   currency: string
   net_paid_amount?: string
   days_since_first_payment?: number
+}
+
+export type UnitPrice = {
+  amount: string
+  currency: string
 }
 
 export type UpdateCustomerParams = {

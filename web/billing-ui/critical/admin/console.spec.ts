@@ -1683,7 +1683,8 @@ test("console-catalog-tree-folds-archived-and-shows-the-document", async ({
   await expect(yaml).not.toContainText("expected_revision")
   await expect(yaml).toContainText("display_name: Gold")
   await expect(yaml).toContainText(`flex_id: "${fx.flex}"`)
-  await expect(yaml).toContainText('unit_amount: "20000000"')
+  // Every amount is written in major units with its currency.
+  await expect(yaml).toContainText(/amount: "?20 USD"?/)
   // A file holds what is live: archived Bronze and Launch are no part of it.
   await expect(yaml).not.toContainText("archived:")
   await expect(yaml).not.toContainText("bronze:")

@@ -45,7 +45,7 @@ products:
           pricing:
             model: per_unit
             per_unit:
-              unit_amount: '1'
+              unit_amount: '0.000001 USD'
 `
 
 // requireNoStore is event_store_required, a definite 409, never unreachable.

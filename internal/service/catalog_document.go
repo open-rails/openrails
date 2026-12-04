@@ -32,7 +32,12 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		return catalogDocument(state, s.rt.EventStore != nil)
+		document, err := catalogDocument(state, s.rt.EventStore != nil)
+		if err != nil {
+			return nil, err
+		}
+		_, err = scoped.documentUnits(ctx, document, false)
+		return document, err
 	})
 }
 
@@ -113,11 +118,66 @@ func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, 
 	if err != nil {
 		return nil, err
 	}
-	var app catalogwire.Application
-	if err := json.Unmarshal(raw, &app); err != nil {
+	var native nativeDocument
+	if err := json.Unmarshal(raw, &native); err != nil {
 		return nil, fmt.Errorf("catalog document: %w", err)
 	}
-	return &app, nil
+	return native.application(), nil
+}
+
+// nativeDocument is the catalog's state as a document holds it, in native
+// units: decoded without a document's written amounts.
+type nativeDocument struct {
+	SchemaVersion       int                               `json:"schema_version"`
+	DefaultEntitlements catalogwire.Field[[]string]       `json:"default_entitlements,omitzero"`
+	TierEntitlements    map[string][]string               `json:"tier_entitlements,omitempty"`
+	Products            map[string]nativeProduct          `json:"products,omitempty"`
+	Meters              map[string]catalogwire.ApplyMeter `json:"meters,omitempty"`
+	Limits              map[string]nativeLimit            `json:"limits,omitempty"`
+}
+
+type (
+	nativeProductFields catalogwire.ApplyProduct
+	nativePrice         catalogwire.ApplyPrice
+	nativeProvider      catalogwire.ApplyProviderPrice
+	nativeLimit         catalogwire.ApplyLimit
+)
+
+type nativeProduct struct {
+	nativeProductFields
+	Prices         map[string]nativePrice    `json:"prices,omitempty"`
+	ProviderPrices map[string]nativeProvider `json:"provider_prices,omitempty"`
+}
+
+func (d nativeDocument) application() *catalogwire.Application {
+	app := &catalogwire.Application{SchemaVersion: d.SchemaVersion, DefaultEntitlements: d.DefaultEntitlements, TierEntitlements: d.TierEntitlements, Meters: d.Meters}
+	if len(d.Products) > 0 {
+		app.Products = make(map[string]catalogwire.ApplyProduct, len(d.Products))
+	}
+	for key, p := range d.Products {
+		product := catalogwire.ApplyProduct(p.nativeProductFields)
+		product.Prices, product.ProviderPrices = nil, nil
+		for name, price := range p.Prices {
+			if product.Prices == nil {
+				product.Prices = map[string]catalogwire.ApplyPrice{}
+			}
+			product.Prices[name] = catalogwire.ApplyPrice(price)
+		}
+		for name, price := range p.ProviderPrices {
+			if product.ProviderPrices == nil {
+				product.ProviderPrices = map[string]catalogwire.ApplyProviderPrice{}
+			}
+			product.ProviderPrices[name] = catalogwire.ApplyProviderPrice(price)
+		}
+		app.Products[key] = product
+	}
+	if len(d.Limits) > 0 {
+		app.Limits = make(map[string]catalogwire.ApplyLimit, len(d.Limits))
+	}
+	for key, l := range d.Limits {
+		app.Limits[key] = catalogwire.ApplyLimit(l)
+	}
+	return app
 }
 
 // documentPrice is a live price of ours as a document declares it: its

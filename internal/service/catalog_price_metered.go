@@ -44,6 +44,9 @@ func meteredTerms(req billing.CreatePriceParams) (*catalogwire.MeteredPrice, err
 		return nil, err
 	}
 	terms.Meter = strings.TrimSpace(terms.Meter)
+	if req.Currency == "" && terms.Pricing.Model != catalogwire.ModelDynamic {
+		return nil, apperr.Invalidf("a metered price with amounts names its currency; only a dynamic price charges each usage in its own").WithParam("currency")
+	}
 	if err := catalogrules.ValidateUsagePrice("metered price", &terms.Pricing); err != nil {
 		return nil, apperr.Invalidf("%v", err)
 	}

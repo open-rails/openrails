@@ -540,7 +540,7 @@ products:
 		declared, err := catalog.ParseApplicationJSON([]byte(`
 			{"schema_version":1,"meters":{"Mixed Case":{"event_type":"edited","aggregation":"count"}},
 			 "products":{"metered":{"display_name":"Metered","prices":{"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case",
-				 "pricing":{"model":"per_unit","per_unit":{"unit_amount":"3","divide_by":1}}}}}}}}
+				 "pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.000003 USD","divide_by":1}}}}}}}}
 		`))
 		require.NoError(t, err)
 		updated, err := declare(t, a.alphaRemote, declared)
@@ -566,7 +566,7 @@ products:
 				"mixed":{"meter":"Mixed Case","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}},
 				"jobs":{"meter":"Jobs","capacity":"100","unit":"usage_units","reset":{"kind":"lifetime"}}
 			},
-			"products":{"document-metered":{"display_name":"Document metered","entitlements":["jobs","mixed"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"unit_amount":"1000000"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"1","divide_by":1}}}}}}}
+			"products":{"document-metered":{"display_name":"Document metered","entitlements":["jobs","mixed"],"prices":{"checkout":{"kind":"fixed","currency":"USD","fixed":{"amount":"1 USD"}},"requests":{"kind":"metered","currency":"USD","metered":{"meter":"Mixed Case","pricing":{"model":"per_unit","per_unit":{"unit_amount":"0.000001 USD","divide_by":1}}}}}}}
 		}`))
 		require.NoError(t, err)
 		receipt, err = declare(t, a.alphaRemote, references)

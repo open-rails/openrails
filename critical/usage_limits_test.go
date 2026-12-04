@@ -356,7 +356,7 @@ products:
 		applyLimits(t, a.alphaRemote, strings.ReplaceAll(limitsCatalog,
 			"{kind: fixed, window_seconds: 604800, anchor: first_use}", "{kind: week}"))
 		applyLimits(t, a.betaRemote, "schema_version: 1\nmeters:\n  input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum}\n"+
-			"limits:\n  weekly: {meter: input-tokens, unit: usage_units, capacity: 7, reset: {kind: week}}\n  spend: {meter: rated-spend, unit: USD, capacity: 7, reset: {kind: week}}\n"+
+			"limits:\n  weekly: {meter: input-tokens, unit: usage_units, capacity: 7, reset: {kind: week}}\n  spend: {meter: rated-spend, unit: USD, capacity: 0.000007 USD, reset: {kind: week}}\n"+
 			"products:\n  basic: {display_name: Basic, entitlements: [weekly, spend]}\n")
 		alice, bob := billing.CustomerID(uuid.MustParse(a.alice.ID)), billing.CustomerID(uuid.MustParse(a.bob.ID))
 		grantLimitProduct(t, a.alphaRemote, alice, "pro", 24*30)

@@ -216,7 +216,7 @@ products:
   team:
     display_name: team
     prices:
-      compute: {kind: metered, currency: USD, metered: {meter: compute, pricing: {model: per_unit, per_unit: {unit_amount: '70'}}}}
+      compute: {kind: metered, currency: USD, metered: {meter: compute, pricing: {model: per_unit, per_unit: {unit_amount: '0.00007 USD'}}}}
 `)
 	_, err = declare(t, w.alpha, doc)
 	refusal := requireCode(t, err, billing.CodeMeteredPriceOverlap)
@@ -321,7 +321,7 @@ func planGroupRenamed(t *testing.T) {
 				key, key, group, rank, amount)
 		}
 		return catalogFile(t, "schema_version: 1\nmeters:\n  compute: {event_type: compute, value_property: units, aggregation: sum}\nproducts:\n"+
-			plan("basic", basicRank, "100")+plan("pro", proRank, "60"))
+			plan("basic", basicRank, "0.0001 USD")+plan("pro", proRank, "0.00006 USD"))
 	}
 	receipt, err := declare(t, w.alpha, file("plans", 1, 2))
 	require.NoError(t, err)

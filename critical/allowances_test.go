@@ -429,8 +429,8 @@ meters:
 limits:
   votes-daily: {meter: translation-votes, capacity: 2, reset: {kind: rolling, window_seconds: 86400}}
   votes-weekly: {meter: translation-votes, capacity: 3, reset: {kind: week}}
-  spend-everyone: {meter: rated-spend, unit: USD, capacity: 3000, reset: {kind: month}}
-  spend-gold: {meter: rated-spend, unit: USD, capacity: 1000, reset: {kind: month}}
+  spend-everyone: {meter: rated-spend, unit: USD, capacity: 0.003 USD, reset: {kind: month}}
+  spend-gold: {meter: rated-spend, unit: USD, capacity: 0.001 USD, reset: {kind: month}}
 default_entitlements: [votes-daily, votes-weekly, spend-everyone]
 tier_entitlements: {gold: [spend-gold]}
 `)
