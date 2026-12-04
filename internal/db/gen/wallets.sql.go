@@ -95,7 +95,7 @@ func (q *Queries) GetGrantUnitScale(ctx context.Context, arg GetGrantUnitScalePa
 }
 
 const getWallet = `-- name: GetWallet :one
-SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, usage_post_due_at, usage_post_checked_at, created_at, updated_at FROM billing.wallets
+SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.wallets
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
 `
 
@@ -116,8 +116,6 @@ func (q *Queries) GetWallet(ctx context.Context, arg GetWalletParams) (BillingWa
 		&i.OpenedAt,
 		&i.LowAlertedAt,
 		&i.DepletedAlertedAt,
-		&i.UsagePostDueAt,
-		&i.UsagePostCheckedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -178,25 +176,25 @@ func (q *Queries) GetWalletTransactionAtKey(ctx context.Context, arg GetWalletTr
 	return i, err
 }
 
-const insertOpenWallets = `-- name: InsertOpenWallets :exec
-INSERT INTO billing.wallets (merchant_id, customer_id, currency, opened_at)
+const insertOpenUsageAccounts = `-- name: InsertOpenUsageAccounts :exec
+INSERT INTO billing.usage_accounts (merchant_id, customer_id, currency, opened_at)
 SELECT $1::uuid, a.customer_id, a.currency, now()
 FROM unnest($2::uuid[], $3::text[]) AS a(customer_id, currency)
 ORDER BY a.customer_id, a.currency
 ON CONFLICT DO NOTHING
 `
 
-type InsertOpenWalletsParams struct {
+type InsertOpenUsageAccountsParams struct {
 	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
 	Currencies  []string
 }
 
-// Opens customers' wallets (zero) in (customer, currency) order: the anchor
-// of their usage periods. A wallet that exists is left to OpenWallets,
+// Opens customers' usage accounts in (customer, currency) order: the anchor
+// of their usage periods. One that exists is left to OpenUsageAccounts,
 // unlocked. The customers' rows must exist.
-func (q *Queries) InsertOpenWallets(ctx context.Context, arg InsertOpenWalletsParams) error {
-	_, err := q.db.Exec(ctx, insertOpenWallets, arg.MerchantID, arg.CustomerIds, arg.Currencies)
+func (q *Queries) InsertOpenUsageAccounts(ctx context.Context, arg InsertOpenUsageAccountsParams) error {
+	_, err := q.db.Exec(ctx, insertOpenUsageAccounts, arg.MerchantID, arg.CustomerIds, arg.Currencies)
 	return err
 }
 
@@ -412,7 +410,7 @@ const listWalletDrifts = `-- name: ListWalletDrifts :many
 SELECT COALESCE(w.customer_id, x.customer_id)::uuid AS customer_id, COALESCE(w.currency, x.currency)::text AS currency,
        COALESCE(w.balance, 0)::bigint AS stored, COALESCE(x.amount, 0)::bigint AS logged,
        COALESCE(x.ending, 0)::bigint AS ending, (w.customer_id IS NOT NULL)::boolean AS kept
-FROM (SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, usage_post_due_at, usage_post_checked_at, created_at, updated_at FROM billing.wallets WHERE merchant_id = $1::uuid) w
+FROM (SELECT merchant_id, customer_id, currency, balance, opened_at, low_alerted_at, depleted_alerted_at, created_at, updated_at FROM billing.wallets WHERE merchant_id = $1::uuid) w
 FULL JOIN (SELECT customer_id, currency, sum(amount) AS amount, (array_agg(ending_balance ORDER BY created_at DESC, id DESC))[1] AS ending
     FROM billing.wallet_transactions WHERE merchant_id = $1::uuid GROUP BY customer_id, currency) x
   ON x.customer_id = w.customer_id AND x.currency = w.currency
@@ -670,22 +668,23 @@ func (q *Queries) MoveWallet(ctx context.Context, arg MoveWalletParams) (int64, 
 	return balance, err
 }
 
-const openWallets = `-- name: OpenWallets :exec
-UPDATE billing.wallets a SET opened_at = now(), updated_at = now()
+const openUsageAccounts = `-- name: OpenUsageAccounts :exec
+UPDATE billing.usage_accounts a SET opened_at = now(), updated_at = now()
 FROM unnest($2::uuid[], $3::text[]) AS k(customer_id, currency)
 WHERE a.merchant_id = $1::uuid AND a.customer_id = k.customer_id AND a.currency = k.currency
   AND a.opened_at IS NULL
 `
 
-type OpenWalletsParams struct {
+type OpenUsageAccountsParams struct {
 	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
 	Currencies  []string
 }
 
-// Opens the wallets InsertOpenWallets found, in a later snapshot: one another
-// transaction made since is opened too. Only an unopened wallet is locked.
-func (q *Queries) OpenWallets(ctx context.Context, arg OpenWalletsParams) error {
-	_, err := q.db.Exec(ctx, openWallets, arg.MerchantID, arg.CustomerIds, arg.Currencies)
+// Opens the usage accounts InsertOpenUsageAccounts found, in a later snapshot:
+// one another transaction made since (a sync queueing it) is opened too.
+// Only an unopened account is locked.
+func (q *Queries) OpenUsageAccounts(ctx context.Context, arg OpenUsageAccountsParams) error {
+	_, err := q.db.Exec(ctx, openUsageAccounts, arg.MerchantID, arg.CustomerIds, arg.Currencies)
 	return err
 }

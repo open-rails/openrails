@@ -211,7 +211,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	logf("[posting] period-end posting: %s in %.1fs %s", r.PeriodPosting.State, r.PeriodPosting.Seconds, r.PeriodPosting.Error)
 	var after2, pending int64
 	_ = e.pool.QueryRow(ctx, issued).Scan(&after2)
-	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".wallets WHERE usage_post_due_at <= $1", clock.Now()).Scan(&pending)
+	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".usage_accounts WHERE post_due_at <= $1", clock.Now()).Scan(&pending)
 	r.PeriodInvoices = after2 - before
 	r.check("period-posting-bills-everyone", r.PeriodPosting.State == "completed" && pending == 0, "%d usage invoices issued at the period's end, %d customers still due", r.PeriodInvoices, pending)
 	e.checkPostedOnce(ctx, r, schema, id)

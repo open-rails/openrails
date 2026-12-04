@@ -1480,6 +1480,21 @@ type BillingSubscriptionChange struct {
 	Reason                  *string
 }
 
+// A customer's usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).
+type BillingUsageAccount struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+	// When the customer's first usage or running charge in the currency opened it, NULL before: with its wallet's opening, whichever came first, the anchor of its anniversary usage periods.
+	OpenedAt *time.Time
+	// When its usage next posts and its draft usage invoice is issued: an hour's grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a read asks the event store only while it is set.
+	PostDueAt *time.Time
+	// When a posting last found nothing to post: it stays queued, and is dequeued only when a check a read lag later finds nothing either. A sync that queues it clears it, so usage a lagging read missed is posted.
+	PostCheckedAt *time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
 // What each write added to a usage invoice line (a posting, a failed charge, a reopened chargeback), at its instant: the line's amount is their sum. Revenue and the receivable read usage by these, each part in its own month. Retention: deleted with their invoice line.
 type BillingUsageLinePosting struct {
 	MerchantID uuid.UUID
@@ -1525,25 +1540,21 @@ type BillingUsageTotal struct {
 	UpdatedAt time.Time
 }
 
-// A customer's wallet in one currency or merchant unit, read in one row on the admission path: what its grants hold, when it opened, its low-balance alerts and when its usage next posts. Any writer opens it with the defaults.
+// A customer's wallet in one of the merchant's units, never a real currency (real currency lives only in receivables), read in one row on the admission path: what its grants hold, when it opened and its low-balance alerts. Its first movement opens it.
 type BillingWallet struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Currency   string
 	// Its grants' remaining amounts: the ending_balance of its latest wallet_transactions row. Moved only by balance.Post with each transaction.
 	Balance int64
-	// When the customer first held or owed in the currency, NULL before: the anchor of its anniversary usage periods.
+	// When the customer first held the unit, NULL before.
 	OpenedAt *time.Time
 	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
 	LowAlertedAt *time.Time
 	// When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.
 	DepletedAlertedAt *time.Time
-	// When its usage next posts and its draft usage invoice is issued: an hour's grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.
-	UsagePostDueAt *time.Time
-	// When a posting last found nothing of the wallet's to post: it stays queued, and is dequeued only when a check a read lag later finds nothing either. A sync that queues it clears it, so usage a lagging read missed is posted.
-	UsagePostCheckedAt *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // Wallet grants: prepaid money or units added to a customer's wallet (bought, given, imported or usage given back), each with its own expiry. Spending takes the lowest priority first, then the soonest expiry (none last), then the oldest. Its amount moves only by wallet_transactions naming it. Retention: permanent, never pruned.

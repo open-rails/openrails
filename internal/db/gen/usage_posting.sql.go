@@ -13,9 +13,9 @@ import (
 )
 
 const getUsagePosting = `-- name: GetUsagePosting :one
-SELECT usage_post_due_at::timestamptz AS due_at FROM billing.wallets
+SELECT post_due_at::timestamptz AS due_at FROM billing.usage_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-  AND usage_post_due_at IS NOT NULL
+  AND post_due_at IS NOT NULL
 `
 
 type GetUsagePostingParams struct {
@@ -32,12 +32,12 @@ func (q *Queries) GetUsagePosting(ctx context.Context, arg GetUsagePostingParams
 }
 
 const listDueUsagePostings = `-- name: ListDueUsagePostings :many
-SELECT u.usage_post_due_at::timestamptz AS due_at, u.merchant_id, u.customer_id, u.currency
-FROM billing.wallets u
-WHERE u.usage_post_due_at <= $1::timestamptz
+SELECT u.post_due_at::timestamptz AS due_at, u.merchant_id, u.customer_id, u.currency
+FROM billing.usage_accounts u
+WHERE u.post_due_at <= $1::timestamptz
   AND ($2::timestamptz IS NULL
-       OR (u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency) > ($2::timestamptz, $3::uuid, $4::uuid, $5::text))
-ORDER BY u.usage_post_due_at, u.merchant_id, u.customer_id, u.currency
+       OR (u.post_due_at, u.merchant_id, u.customer_id, u.currency) > ($2::timestamptz, $3::uuid, $4::uuid, $5::text))
+ORDER BY u.post_due_at, u.merchant_id, u.customer_id, u.currency
 LIMIT $6::int
 `
 
@@ -92,8 +92,8 @@ func (q *Queries) ListDueUsagePostings(ctx context.Context, arg ListDueUsagePost
 }
 
 const listMerchantUsagePostings = `-- name: ListMerchantUsagePostings :many
-SELECT customer_id, currency FROM billing.wallets
-WHERE merchant_id = $1::uuid AND usage_post_due_at IS NOT NULL
+SELECT customer_id, currency FROM billing.usage_accounts
+WHERE merchant_id = $1::uuid AND post_due_at IS NOT NULL
 ORDER BY customer_id, currency
 `
 
@@ -124,9 +124,9 @@ func (q *Queries) ListMerchantUsagePostings(ctx context.Context, merchantID uuid
 }
 
 const listQueuedUsageAccounts = `-- name: ListQueuedUsageAccounts :many
-SELECT customer_id FROM billing.wallets
+SELECT customer_id FROM billing.usage_accounts
 WHERE merchant_id = $1::uuid AND currency = $2::text
-  AND customer_id = ANY($3::uuid[]) AND usage_post_due_at IS NOT NULL
+  AND customer_id = ANY($3::uuid[]) AND post_due_at IS NOT NULL
 ORDER BY customer_id
 `
 
@@ -293,9 +293,9 @@ func (q *Queries) LockUsageEventTypes(ctx context.Context, arg LockUsageEventTyp
 }
 
 const lockUsagePosting = `-- name: LockUsagePosting :one
-SELECT usage_post_due_at::timestamptz AS due_at, usage_post_checked_at FROM billing.wallets
+SELECT post_due_at::timestamptz AS due_at, post_checked_at FROM billing.usage_accounts
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-  AND usage_post_due_at IS NOT NULL
+  AND post_due_at IS NOT NULL
 FOR UPDATE
 `
 
@@ -306,26 +306,26 @@ type LockUsagePostingParams struct {
 }
 
 type LockUsagePostingRow struct {
-	DueAt              time.Time
-	UsagePostCheckedAt *time.Time
+	DueAt         time.Time
+	PostCheckedAt *time.Time
 }
 
 // FOR UPDATE: it waits for the syncs holding the account by key share.
 func (q *Queries) LockUsagePosting(ctx context.Context, arg LockUsagePostingParams) (LockUsagePostingRow, error) {
 	row := q.db.QueryRow(ctx, lockUsagePosting, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var i LockUsagePostingRow
-	err := row.Scan(&i.DueAt, &i.UsagePostCheckedAt)
+	err := row.Scan(&i.DueAt, &i.PostCheckedAt)
 	return i, err
 }
 
 const queueUsagePosting = `-- name: QueueUsagePosting :exec
 
-INSERT INTO billing.wallets AS u (merchant_id, customer_id, currency, usage_post_due_at, created_at, updated_at)
+INSERT INTO billing.usage_accounts AS u (merchant_id, customer_id, currency, post_due_at, created_at, updated_at)
 SELECT $1::uuid, m.customer_id, m.currency, m.due_at, $2::timestamptz, $2::timestamptz
 FROM unnest($3::uuid[], $4::text[], $5::timestamptz[]) AS m(customer_id, currency, due_at)
 ORDER BY m.customer_id, m.currency
 ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET
-    usage_post_due_at = LEAST(u.usage_post_due_at, EXCLUDED.usage_post_due_at), usage_post_checked_at = NULL, updated_at = EXCLUDED.updated_at
+    post_due_at = LEAST(u.post_due_at, EXCLUDED.post_due_at), post_checked_at = NULL, updated_at = EXCLUDED.updated_at
 `
 
 type QueueUsagePostingParams struct {
@@ -337,14 +337,14 @@ type QueueUsagePostingParams struct {
 }
 
 // What the ledger took of usage and running charges: who has either that no
-// posting has taken (wallets.usage_post_due_at), the positions
+// posting has taken (usage_accounts.post_due_at), the positions
 // postings took of the event store's running totals, and the price versions
 // that price them.
 // What a posting takes is billed on the period's usage invoice
 // (usage_invoices.sql).
 // Accounts' usage is queued for posting by the transaction that saw the
 // event store take it, and a running charge's start its account, in
-// (customer, currency) order, the one every transaction locks wallets
+// (customer, currency) order, the one every transaction locks them
 // in: the earliest due date wins.
 func (q *Queries) QueueUsagePosting(ctx context.Context, arg QueueUsagePostingParams) error {
 	_, err := q.db.Exec(ctx, queueUsagePosting,
@@ -405,8 +405,8 @@ func (q *Queries) SetUsagePositions(ctx context.Context, arg SetUsagePositionsPa
 }
 
 const setUsagePostingDue = `-- name: SetUsagePostingDue :exec
-UPDATE billing.wallets
-SET usage_post_due_at = $1::timestamptz, usage_post_checked_at = $2::timestamptz, updated_at = $3::timestamptz
+UPDATE billing.usage_accounts
+SET post_due_at = $1::timestamptz, post_checked_at = $2::timestamptz, updated_at = $3::timestamptz
 WHERE merchant_id = $4::uuid AND customer_id = $5::uuid AND currency = $6::text
 `
 
@@ -451,10 +451,10 @@ func (q *Queries) ShareUsageEventTypes(ctx context.Context, arg ShareUsageEventT
 }
 
 const shareUsagePosting = `-- name: ShareUsagePosting :many
-SELECT a.customer_id, a.currency, a.usage_post_due_at::timestamptz AS due_at, (a.usage_post_checked_at IS NOT NULL)::boolean AS checked
-FROM billing.wallets a
+SELECT a.customer_id, a.currency, a.post_due_at::timestamptz AS due_at, (a.post_checked_at IS NOT NULL)::boolean AS checked
+FROM billing.usage_accounts a
 JOIN unnest($1::uuid[], $2::text[]) AS m(customer_id, currency) ON a.customer_id = m.customer_id AND a.currency = m.currency
-WHERE a.merchant_id = $3::uuid AND a.usage_post_due_at IS NOT NULL
+WHERE a.merchant_id = $3::uuid AND a.post_due_at IS NOT NULL
 ORDER BY a.customer_id, a.currency
 FOR KEY SHARE OF a
 `

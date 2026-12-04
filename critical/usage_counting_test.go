@@ -248,7 +248,7 @@ func TestUsageCounting(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		accounts := func(customer billing.CustomerID) (n int) {
 			t.Helper()
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
 				" WHERE merchant_id = $1 AND customer_id = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&n))
 			return n
 		}

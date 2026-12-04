@@ -102,6 +102,9 @@ var (
 	// ErrUndeclaredUnit refuses a grant in a unit the merchant does not
 	// declare.
 	ErrUndeclaredUnit = errors.New("balance: the merchant does not declare the unit")
+	// ErrRealCurrencyWallet refuses a grant in a real currency: wallets hold
+	// only the merchant's units, and real currency lives in receivables.
+	ErrRealCurrencyWallet = errors.New("balance: a wallet holds only the merchant's units, never a real currency")
 )
 
 // UnitsLock is the transaction lock key a unit's first grant takes, and a
@@ -256,13 +259,13 @@ type CustomerCurrency struct {
 	Currency string
 }
 
-// Ensure opens a customer's balance in a currency (zero) if it has none: the
+// Ensure opens a customer's usage account in a currency if it has none: the
 // anchor of its usage periods. The customer's row must exist.
 func (b *Book) Ensure(ctx context.Context, customer uuid.UUID, currency string) error {
 	return b.EnsureMany(ctx, []CustomerCurrency{{customer, currency}})
 }
 
-// EnsureMany is Ensure for many balances in one statement, in (customer,
+// EnsureMany is Ensure for many accounts in one statement, in (customer,
 // currency) order.
 func (b *Book) EnsureMany(ctx context.Context, balances []CustomerCurrency) error {
 	if len(balances) == 0 {
@@ -276,17 +279,17 @@ func (b *Book) EnsureMany(ctx context.Context, balances []CustomerCurrency) erro
 		return strings.Compare(a.Currency, c.Currency)
 	})
 	sorted = slices.Compact(sorted)
-	p := gen.InsertOpenWalletsParams{MerchantID: b.merchant}
+	p := gen.InsertOpenUsageAccountsParams{MerchantID: b.merchant}
 	for _, a := range sorted {
 		p.CustomerIds, p.Currencies = append(p.CustomerIds, a.Customer), append(p.Currencies, a.Currency)
 	}
-	// The insert waits out another transaction opening the same wallet, so
-	// the update, in a later snapshot, sees every wallet the insert met.
-	if err := b.q.InsertOpenWallets(ctx, p); err != nil {
-		return fmt.Errorf("balance: open wallets: %w", err)
+	// The insert waits out another transaction opening the same account, so
+	// the update, in a later snapshot, sees every account the insert met.
+	if err := b.q.InsertOpenUsageAccounts(ctx, p); err != nil {
+		return fmt.Errorf("balance: open usage accounts: %w", err)
 	}
-	if err := b.q.OpenWallets(ctx, gen.OpenWalletsParams(p)); err != nil {
-		return fmt.Errorf("balance: open wallets: %w", err)
+	if err := b.q.OpenUsageAccounts(ctx, gen.OpenUsageAccountsParams(p)); err != nil {
+		return fmt.Errorf("balance: open usage accounts: %w", err)
 	}
 	return nil
 }

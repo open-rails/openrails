@@ -93,6 +93,8 @@ func (in Issue) validate() error {
 	switch {
 	case in.Customer == uuid.Nil || in.Amount <= 0 || in.Currency == "":
 		return fmt.Errorf("balance: a grant needs its customer, unit and positive amount")
+	case !unit.IsUnitCode(in.Currency):
+		return fmt.Errorf("%w: %s", ErrRealCurrencyWallet, in.Currency)
 	case !in.Funding.Valid():
 		return fmt.Errorf("balance: unknown funding source %q", in.Funding)
 	case in.PaidAmount < 0:

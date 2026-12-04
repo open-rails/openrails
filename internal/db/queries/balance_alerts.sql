@@ -34,7 +34,8 @@ JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_
 WHERE a.merchant_id=sqlc.arg(merchant_id)::uuid AND a.currency=sqlc.arg(currency)::text
   AND a.customer_id > sqlc.arg(after_customer_id)::uuid
   AND NOT COALESCE(c.low_balance_amounts ? sqlc.arg(currency)::text, false)
-  AND (a.low_alerted_at < sqlc.arg(changed_at)::timestamptz OR a.balance <= sqlc.arg(line)::bigint OR a.usage_post_due_at IS NOT NULL)
+  AND (a.low_alerted_at < sqlc.arg(changed_at)::timestamptz OR a.balance <= sqlc.arg(line)::bigint
+       OR EXISTS (SELECT 1 FROM billing.usage_accounts u WHERE u.merchant_id = a.merchant_id AND u.customer_id = a.customer_id AND u.currency = a.currency AND u.post_due_at IS NOT NULL))
 ORDER BY a.customer_id
 LIMIT sqlc.arg(row_limit)::int;
 

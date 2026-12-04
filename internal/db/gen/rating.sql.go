@@ -13,9 +13,11 @@ import (
 )
 
 const getCustomerPeriodAnchor = `-- name: GetCustomerPeriodAnchor :one
-SELECT COALESCE((SELECT b.opened_at FROM billing.wallets b
-    WHERE b.merchant_id = $1::uuid AND b.customer_id = $2::uuid
-      AND b.currency = $3::text),
+SELECT COALESCE((SELECT LEAST(
+      (SELECT u.opened_at FROM billing.usage_accounts u WHERE u.merchant_id = $1::uuid AND u.customer_id = $2::uuid
+        AND u.currency = $3::text),
+      (SELECT b.opened_at FROM billing.wallets b WHERE b.merchant_id = $1::uuid AND b.customer_id = $2::uuid
+        AND b.currency = $3::text))),
     (SELECT c.created_at FROM billing.customers c
     WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid))::timestamptz AS period_anchor
 `
@@ -26,8 +28,9 @@ type GetCustomerPeriodAnchorParams struct {
 	Currency   string
 }
 
-// The anchor of a customer's anniversary usage periods: when its balance in
-// the currency opened, else when it was created.
+// The anchor of a customer's anniversary usage periods: when its usage
+// account or wallet in the currency opened, whichever first, else when it
+// was created.
 func (q *Queries) GetCustomerPeriodAnchor(ctx context.Context, arg GetCustomerPeriodAnchorParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, getCustomerPeriodAnchor, arg.MerchantID, arg.CustomerID, arg.Currency)
 	var period_anchor time.Time
@@ -36,8 +39,10 @@ func (q *Queries) GetCustomerPeriodAnchor(ctx context.Context, arg GetCustomerPe
 }
 
 const listCustomerPeriodAnchors = `-- name: ListCustomerPeriodAnchors :many
-SELECT c.customer_id::uuid AS customer_id, COALESCE(b.opened_at, k.created_at)::timestamptz AS period_anchor
+SELECT c.customer_id::uuid AS customer_id, COALESCE(LEAST(u.opened_at, b.opened_at), k.created_at)::timestamptz AS period_anchor
 FROM unnest($1::uuid[]) AS c(customer_id)
+LEFT JOIN billing.usage_accounts u
+  ON u.merchant_id = $2::uuid AND u.customer_id = c.customer_id AND u.currency = $3::text
 LEFT JOIN billing.wallets b
   ON b.merchant_id = $2::uuid AND b.customer_id = c.customer_id AND b.currency = $3::text
 LEFT JOIN billing.customers k ON k.merchant_id = $2::uuid AND k.id = c.customer_id

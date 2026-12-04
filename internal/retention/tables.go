@@ -33,6 +33,7 @@ var Tables = map[string]Table{
 	"wallet_transactions":     {Permanent, permanent},
 	"wallets":                 {Class: State},
 	"receivables":             {Class: State},
+	"usage_accounts":          {Class: State},
 	"wallet_grants":           {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},

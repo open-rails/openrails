@@ -55,20 +55,21 @@ SET balance = w.balance + EXCLUDED.balance,
     opened_at = COALESCE(w.opened_at, EXCLUDED.opened_at), updated_at = now()
 RETURNING balance;
 
--- name: InsertOpenWallets :exec
--- Opens customers' wallets (zero) in (customer, currency) order: the anchor
--- of their usage periods. A wallet that exists is left to OpenWallets,
+-- name: InsertOpenUsageAccounts :exec
+-- Opens customers' usage accounts in (customer, currency) order: the anchor
+-- of their usage periods. One that exists is left to OpenUsageAccounts,
 -- unlocked. The customers' rows must exist.
-INSERT INTO billing.wallets (merchant_id, customer_id, currency, opened_at)
+INSERT INTO billing.usage_accounts (merchant_id, customer_id, currency, opened_at)
 SELECT sqlc.arg(merchant_id)::uuid, a.customer_id, a.currency, now()
 FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS a(customer_id, currency)
 ORDER BY a.customer_id, a.currency
 ON CONFLICT DO NOTHING;
 
--- name: OpenWallets :exec
--- Opens the wallets InsertOpenWallets found, in a later snapshot: one another
--- transaction made since is opened too. Only an unopened wallet is locked.
-UPDATE billing.wallets a SET opened_at = now(), updated_at = now()
+-- name: OpenUsageAccounts :exec
+-- Opens the usage accounts InsertOpenUsageAccounts found, in a later snapshot:
+-- one another transaction made since (a sync queueing it) is opened too.
+-- Only an unopened account is locked.
+UPDATE billing.usage_accounts a SET opened_at = now(), updated_at = now()
 FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS k(customer_id, currency)
 WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid AND a.customer_id = k.customer_id AND a.currency = k.currency
   AND a.opened_at IS NULL;

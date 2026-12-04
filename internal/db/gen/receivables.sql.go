@@ -82,16 +82,17 @@ func (q *Queries) ChooseReceivableBillingMode(ctx context.Context, arg ChooseRec
 const getAdmissionCapacity = `-- name: GetAdmissionCapacity :one
 SELECT
     COALESCE(w.balance, 0)::bigint AS balance,
-    (w.usage_post_due_at IS NOT NULL)::boolean AS queued,
+    (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM billing.customers c
 LEFT JOIN billing.wallets w ON w.merchant_id = c.merchant_id AND w.customer_id = c.id AND w.currency = $1::text
+LEFT JOIN billing.usage_accounts u ON u.merchant_id = c.merchant_id AND u.customer_id = c.id AND u.currency = $1::text
 LEFT JOIN billing.receivables r ON r.merchant_id = c.merchant_id AND r.customer_id = c.id AND r.currency = $1::text
 WHERE c.merchant_id = $2::uuid AND c.id = $3::uuid
-  AND (w.customer_id IS NOT NULL OR r.customer_id IS NOT NULL)
+  AND (w.customer_id IS NOT NULL OR u.customer_id IS NOT NULL OR r.customer_id IS NOT NULL)
 `
 
 type GetAdmissionCapacityParams struct {
@@ -141,8 +142,8 @@ type GetReceivableParams struct {
 
 // billing.receivables: per (merchant, customer, registry currency) what is
 // owed (amount_due), the terms it is billed on, the trust tier and the
-// arrears schedule; billing.wallets: what is held. Admission reads both in
-// one row. Any writer opens a receivable; a NULL billing_mode is one no
+// arrears schedule; billing.wallets: what a unit holds; billing.usage_accounts:
+// whether usage awaits posting. Admission reads them in one row. Any writer opens a receivable; a NULL billing_mode is one no
 // settings write has chosen a mode for, read as prepaid.
 func (q *Queries) GetReceivable(ctx context.Context, arg GetReceivableParams) (BillingReceivable, error) {
 	row := q.db.QueryRow(ctx, getReceivable, arg.MerchantID, arg.CustomerID, arg.Currency)
@@ -585,13 +586,15 @@ const listViewCapacities = `-- name: ListViewCapacities :many
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(w.balance, 0)::bigint AS balance,
-    (w.usage_post_due_at IS NOT NULL)::boolean AS queued,
+    (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM unnest($1::uuid[]) AS c(id)
 LEFT JOIN billing.wallets w
   ON w.merchant_id = $2::uuid AND w.customer_id = c.id AND w.currency = $3::text
+LEFT JOIN billing.usage_accounts u
+  ON u.merchant_id = $2::uuid AND u.customer_id = c.id AND u.currency = $3::text
 LEFT JOIN billing.receivables r
   ON r.merchant_id = $2::uuid AND r.customer_id = c.id AND r.currency = $3::text
 LEFT JOIN billing.customers cu ON cu.merchant_id = $2::uuid AND cu.id = c.id

@@ -149,7 +149,7 @@ func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 	key := gen.LockUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}
 	switch row, err := q.LockUsagePosting(ctx, key); {
 	case err == nil:
-		a.queued, a.checked = true, row.UsagePostCheckedAt
+		a.queued, a.checked = true, row.PostCheckedAt
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, err
 	}

@@ -1,7 +1,7 @@
 -- billing.receivables: per (merchant, customer, registry currency) what is
 -- owed (amount_due), the terms it is billed on, the trust tier and the
--- arrears schedule; billing.wallets: what is held. Admission reads both in
--- one row. Any writer opens a receivable; a NULL billing_mode is one no
+-- arrears schedule; billing.wallets: what a unit holds; billing.usage_accounts:
+-- whether usage awaits posting. Admission reads them in one row. Any writer opens a receivable; a NULL billing_mode is one no
 -- settings write has chosen a mode for, read as prepaid.
 
 -- name: GetReceivable :one
@@ -24,16 +24,17 @@ ORDER BY currency;
 -- customer has neither a wallet nor a receivable in the currency.
 SELECT
     COALESCE(w.balance, 0)::bigint AS balance,
-    (w.usage_post_due_at IS NOT NULL)::boolean AS queued,
+    (u.post_due_at IS NOT NULL)::boolean AS queued,
     -- A revoked collection agreement leaves only the wallet to spend.
     CASE WHEN c.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM billing.customers c
 LEFT JOIN billing.wallets w ON w.merchant_id = c.merchant_id AND w.customer_id = c.id AND w.currency = sqlc.arg(currency)::text
+LEFT JOIN billing.usage_accounts u ON u.merchant_id = c.merchant_id AND u.customer_id = c.id AND u.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.receivables r ON r.merchant_id = c.merchant_id AND r.customer_id = c.id AND r.currency = sqlc.arg(currency)::text
 WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
-  AND (w.customer_id IS NOT NULL OR r.customer_id IS NOT NULL);
+  AND (w.customer_id IS NOT NULL OR u.customer_id IS NOT NULL OR r.customer_id IS NOT NULL);
 
 -- name: ListViewCapacities :many
 -- GetAdmissionCapacity for many customers in one currency, as gates' views
@@ -41,13 +42,15 @@ WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_i
 SELECT
     c.id::uuid AS customer_id,
     COALESCE(w.balance, 0)::bigint AS balance,
-    (w.usage_post_due_at IS NOT NULL)::boolean AS queued,
+    (u.post_due_at IS NOT NULL)::boolean AS queued,
     CASE WHEN cu.collection_revoked_at IS NULL THEN COALESCE(r.billing_mode, 'prepaid') ELSE 'prepaid' END::text AS billing_mode,
     COALESCE(r.credit_limit, 0)::bigint AS credit_limit,
     COALESCE(r.amount_due, 0)::bigint AS amount_due
 FROM unnest(sqlc.arg(customer_ids)::uuid[]) AS c(id)
 LEFT JOIN billing.wallets w
   ON w.merchant_id = sqlc.arg(merchant_id)::uuid AND w.customer_id = c.id AND w.currency = sqlc.arg(currency)::text
+LEFT JOIN billing.usage_accounts u
+  ON u.merchant_id = sqlc.arg(merchant_id)::uuid AND u.customer_id = c.id AND u.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.receivables r
   ON r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.customer_id = c.id AND r.currency = sqlc.arg(currency)::text
 LEFT JOIN billing.customers cu ON cu.merchant_id = sqlc.arg(merchant_id)::uuid AND cu.id = c.id;

@@ -570,7 +570,7 @@ func TestUsageStore(t *testing.T) {
 		require.Equal(t, [2]int64{1, 12}, [2]int64{rows, quantity}, "the posting recorded the total it took")
 		queued := func() (n int) {
 			t.Helper()
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE merchant_id = $1 AND usage_post_due_at IS NOT NULL",
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+" WHERE merchant_id = $1 AND post_due_at IS NOT NULL",
 				w.alpha.MerchantID().UUID()).Scan(&n))
 			return n
 		}
@@ -829,7 +829,7 @@ products:
 		require.True(t, runPass(t, fleet), "the period's posting needs the store")
 		require.Empty(t, usageDeductions(t, client, customer))
 		var queued bool
-		require.NoError(t, w.pool.QueryRow(ctx, "SELECT usage_post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+
+		require.NoError(t, w.pool.QueryRow(ctx, "SELECT post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&queued))
 		require.True(t, queued, "the account stays queued")
 		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})

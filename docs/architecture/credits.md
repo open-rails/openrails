@@ -125,7 +125,7 @@ Checks:
 - A restore proves at commit each grant's `remaining` and each wallet against the restored transactions and the last ending balance, and each receivable against its usage invoices (`check_billing_restore_balances`). Export and restore use the same fresh RC schema. Archives containing the retired manual grant fields or event table fail validation. Import credits through current grants or purchases and record provider reversals against the original payment.
 
 ### 7. Work scales with activity
-The credit expiry pass uses `wallet_grants_expiry_due_idx`; daily usage postings use `wallets_usage_post_due_at_idx`. Running accrual schedules checks only for affected balances. A wallet read reads its `wallets` and `receivables` rows, its pending amounts and its running charges' rows. Grant reads are per customer and currency, and read a grant's columns, not its transactions: exhausted grants leave `wallet_grants_live_idx`.
+The credit expiry pass uses `wallet_grants_expiry_due_idx`; daily usage postings use `usage_accounts_post_due_at_idx`. Running accrual schedules checks only for affected balances. A wallet read reads its `wallets` and `receivables` rows, its pending amounts and its running charges' rows. Grant reads are per customer and currency, and read a grant's columns, not its transactions: exhausted grants leave `wallet_grants_live_idx`.
 
 Checks:
 - `ListDueCreditExpiries` and `ListDueUsagePostings` filter on the due instant and page in key order.

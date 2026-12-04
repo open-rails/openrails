@@ -78,7 +78,8 @@ JOIN billing.customers c ON c.merchant_id = a.merchant_id AND c.id = a.customer_
 WHERE a.merchant_id=$1::uuid AND a.currency=$2::text
   AND a.customer_id > $3::uuid
   AND NOT COALESCE(c.low_balance_amounts ? $2::text, false)
-  AND (a.low_alerted_at < $4::timestamptz OR a.balance <= $5::bigint OR a.usage_post_due_at IS NOT NULL)
+  AND (a.low_alerted_at < $4::timestamptz OR a.balance <= $5::bigint
+       OR EXISTS (SELECT 1 FROM billing.usage_accounts u WHERE u.merchant_id = a.merchant_id AND u.customer_id = a.customer_id AND u.currency = a.currency AND u.post_due_at IS NOT NULL))
 ORDER BY a.customer_id
 LIMIT $6::int
 `

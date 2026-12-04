@@ -415,7 +415,7 @@ func ledgerAmounts(t *testing.T, client *openrails.Client, customer billing.Cust
 func queuedCount(t *testing.T, w *world, customer billing.CustomerID) int64 {
 	t.Helper()
 	var n int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+" WHERE customer_id = $1 AND post_due_at IS NOT NULL",
 		customer.UUID()).Scan(&n))
 	return n
 }
@@ -425,7 +425,7 @@ func queuedCount(t *testing.T, w *world, customer billing.CustomerID) int64 {
 func usagePendingDue(t *testing.T, w *world, customer billing.CustomerID) time.Time {
 	t.Helper()
 	var due time.Time
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT usage_post_due_at FROM "+pgx.Identifier{w.schema, "wallets"}.Sanitize()+" WHERE customer_id = $1 AND usage_post_due_at IS NOT NULL",
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT post_due_at FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+" WHERE customer_id = $1 AND post_due_at IS NOT NULL",
 		customer.UUID()).Scan(&due))
 	return due.UTC()
 }

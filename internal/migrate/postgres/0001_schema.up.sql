@@ -1087,25 +1087,39 @@ CREATE TABLE billing.wallets (
     opened_at timestamptz,
     low_alerted_at timestamptz,
     depleted_alerted_at timestamptz,
-    usage_post_due_at timestamptz,
-    usage_post_checked_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, currency),
     CONSTRAINT wallets_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT wallets_opened_check CHECK (opened_at IS NOT NULL OR balance = 0)
+    CONSTRAINT wallets_opened_check CHECK (opened_at IS NOT NULL OR balance = 0),
+    CONSTRAINT wallets_currency_unit_check CHECK (currency NOT IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
-COMMENT ON TABLE billing.wallets IS 'A customer''s wallet in one currency or merchant unit, read in one row on the admission path: what its grants hold, when it opened, its low-balance alerts and when its usage next posts. Any writer opens it with the defaults.';
+COMMENT ON TABLE billing.wallets IS 'A customer''s wallet in one of the merchant''s units, never a real currency (real currency lives only in receivables), read in one row on the admission path: what its grants hold, when it opened and its low-balance alerts. Its first movement opens it.';
 COMMENT ON COLUMN billing.wallets.balance IS 'Its grants'' remaining amounts: the ending_balance of its latest wallet_transactions row. Moved only by balance.Post with each transaction.';
-COMMENT ON COLUMN billing.wallets.opened_at IS 'When the customer first held or owed in the currency, NULL before: the anchor of its anniversary usage periods.';
+COMMENT ON COLUMN billing.wallets.opened_at IS 'When the customer first held the unit, NULL before.';
 COMMENT ON COLUMN billing.wallets.low_alerted_at IS 'When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.';
 COMMENT ON COLUMN billing.wallets.depleted_alerted_at IS 'When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.';
-COMMENT ON COLUMN billing.wallets.usage_post_checked_at IS 'When a posting last found nothing of the wallet''s to post: it stays queued, and is dequeued only when a check a read lag later finds nothing either. A sync that queues it clears it, so usage a lagging read missed is posted.';
-COMMENT ON COLUMN billing.wallets.usage_post_due_at IS 'When its usage next posts and its draft usage invoice is issued: an hour''s grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.';
 
-CREATE INDEX wallets_usage_post_due_at_idx ON billing.wallets (usage_post_due_at, merchant_id, customer_id, currency)
-    WHERE usage_post_due_at IS NOT NULL;
-CREATE INDEX wallets_usage_queued_idx ON billing.wallets (merchant_id) WHERE usage_post_due_at IS NOT NULL;
+CREATE TABLE billing.usage_accounts (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
+    opened_at timestamptz,
+    post_due_at timestamptz,
+    post_checked_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id, currency),
+    CONSTRAINT usage_accounts_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id)
+);
+COMMENT ON TABLE billing.usage_accounts IS 'A customer''s usage in one currency or unit: when it opened (the anchor of its anniversary usage periods) and when it next posts. Usage and running charges open it; its money is the wallet (a unit) or the receivable (a real currency).';
+COMMENT ON COLUMN billing.usage_accounts.opened_at IS 'When the customer''s first usage or running charge in the currency opened it, NULL before: with its wallet''s opening, whichever came first, the anchor of its anniversary usage periods.';
+COMMENT ON COLUMN billing.usage_accounts.post_checked_at IS 'When a posting last found nothing to post: it stays queued, and is dequeued only when a check a read lag later finds nothing either. A sync that queues it clears it, so usage a lagging read missed is posted.';
+COMMENT ON COLUMN billing.usage_accounts.post_due_at IS 'When its usage next posts and its draft usage invoice is issued: an hour''s grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a read asks the event store only while it is set.';
+
+CREATE INDEX usage_accounts_post_due_at_idx ON billing.usage_accounts (post_due_at, merchant_id, customer_id, currency)
+    WHERE post_due_at IS NOT NULL;
+CREATE INDEX usage_accounts_queued_idx ON billing.usage_accounts (merchant_id) WHERE post_due_at IS NOT NULL;
 
 -- A wallet carries its balance: it is never deleted, and neither its key nor
 -- when it opened changes.
@@ -2167,6 +2181,7 @@ CREATE TABLE billing.wallet_grants (
     CONSTRAINT wallet_grants_remaining_check CHECK (remaining BETWEEN 0 AND amount),
     CONSTRAINT wallet_grants_emptied_check CHECK ((remaining = 0) = (emptied_at IS NOT NULL)),
     CONSTRAINT wallet_grants_valid_window_check CHECK (expires_at IS NULL OR effective_at < expires_at),
+    CONSTRAINT wallet_grants_currency_unit_check CHECK (currency NOT IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR')),
     CONSTRAINT wallet_grants_paid_currency_registry_check CHECK (paid_currency IS NULL
         OR paid_currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
