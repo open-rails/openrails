@@ -65,12 +65,22 @@ func (s *Service) unitOnAccount(ctx context.Context, q *gen.Queries, merchantID,
 	if err != nil {
 		return onAccount{}, err
 	}
+	// One line per policy currency: what its own usage has not posted and
+	// every other unit's shortfall priced in it already take part of it.
+	unposted, err := s.unpostedIn(ctx, q, merchantID, customer, currency)
+	if err != nil {
+		return onAccount{}, err
+	}
+	others, err := s.unitShortfallsIn(ctx, q, merchantID, customer, currency, unit)
+	if err != nil {
+		return onAccount{}, err
+	}
 	scale, err := UnitScaleOf(ctx, q, merchantID, unit)
 	if err != nil {
 		return onAccount{}, err
 	}
 	out := onAccount{currency: currency, price: price, scale: scale}
-	line := capacity.CreditLine()
+	line := capacity.CreditLine() - unposted - others
 	if line <= 0 {
 		return out, nil
 	}
@@ -160,4 +170,57 @@ func (s *Service) buyOnAccount(ctx context.Context, q *gen.Queries, a *usageAcco
 // decimal is n native units at scale, written in whole units.
 func decimal(n int64, scale int) string {
 	return new(big.Rat).SetFrac(big.NewInt(n), new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)).FloatString(scale)
+}
+
+// unpostedIn is what a customer's usage and running charges in a real
+// currency have not posted yet.
+func (s *Service) unpostedIn(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string) (int64, error) {
+	pending, err := s.PendingUsage(ctx, q, merchantID, customer, currency)
+	if err != nil {
+		return 0, err
+	}
+	accrued, err := Accrued(ctx, q, merchantID, currency, []uuid.UUID{customer}, s.now())
+	if err != nil {
+		return 0, err
+	}
+	return satAdd(pending, accrued[customer]), nil
+}
+
+// unitShortfallsIn is what the customer's unposted usage in its units, but
+// except, would buy on account in currency beyond their wallets, priced at
+// each unit's list price there: the part of currency's line they hold.
+func (s *Service) unitShortfallsIn(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency, except string) (int64, error) {
+	units, err := q.ListCustomerUnitUsageAccounts(ctx, gen.ListCustomerUnitUsageAccountsParams{MerchantID: merchantID, CustomerID: customer})
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, u := range units {
+		if u == except || !IsMerchantUnit(u) {
+			continue
+		}
+		price, ok, err := unitListPrice(ctx, q, merchantID, u, currency)
+		if err != nil || !ok {
+			if err != nil {
+				return 0, err
+			}
+			continue
+		}
+		unposted, err := s.unpostedIn(ctx, q, merchantID, customer, u)
+		if err != nil {
+			return 0, err
+		}
+		spendable, err := s.spendableUnits(ctx, q, merchantID, customer, u)
+		if err != nil {
+			return 0, err
+		}
+		if short := unposted - spendable; short > 0 {
+			scale, err := UnitScaleOf(ctx, q, merchantID, u)
+			if err != nil {
+				return 0, err
+			}
+			total = satAdd(total, onAccount{currency: currency, price: price, scale: scale}.cost(short))
+		}
+	}
+	return total, nil
 }

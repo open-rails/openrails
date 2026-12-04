@@ -623,7 +623,15 @@ func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, cu
 	if !collectible {
 		capacity.CreditLimit = 0
 		capacity.BillingMode = BillingModePrepaid
+		return capacity, nil
 	}
+	// The line is shared with the units bought on account in this currency:
+	// their unposted shortfalls hold part of it.
+	held, err := s.unitShortfallsIn(ctx, q, mid.UUID(), customer.UUID(), currency, "")
+	if err != nil {
+		return capacity, err
+	}
+	capacity.CreditLimit = max(capacity.CreditLimit-held, 0)
 	return capacity, nil
 }
 

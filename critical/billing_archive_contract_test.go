@@ -315,7 +315,7 @@ func TestBillingArchive(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		grants, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 12345, Source: "critical", SourceID: "archive-credit"}})
 		require.NoError(t, err)
-		lines := []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(15))}, {Currency: "USD", Amount: ptr(int64(0))}}
+		lines := []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(15))}}
 		_, err = source.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: lines})
 		require.NoError(t, err)
 		price := hostProduct(t, source.alpha, "archive-item")
@@ -376,7 +376,7 @@ func TestBillingArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, lines, restored.Settings.LowBalanceLines)
 		require.Nil(t, restored.Contact, "the destination directory provisions its own copy")
-		require.Len(t, restored.Wallets, 1, "the EUR alert preference opens no EUR account")
+		require.Len(t, restored.Wallets, 1, "its CREDITS wallet, the alert preference its setting")
 		after, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), target, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, after.Items, 1)

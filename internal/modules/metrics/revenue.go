@@ -163,12 +163,13 @@ WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
 	// revenueUsageLinesSQL: the usage invoices' lines that accrued in
 	// [$2, $3), at face: usage billed. A chargeback line is debt owed again,
 	// no new revenue; a line of units bought on account is the grant those
-	// units are, revenue as they are spent.
+	// units are, revenue as they are spent; a price drop's lines only move
+	// a fall the falling lines already took off revenue.
 	revenueUsageLinesSQL = `SELECT i.currency, p.amount, ` + usageLineAt + `
 FROM billing.usage_line_postings p
 JOIN billing.invoice_lines l ON l.merchant_id = p.merchant_id AND l.id = p.line_id
 JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
-WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'chargeback' AND COALESCE(l.source, '') NOT LIKE 'units:%' AND p.amount <> 0
+WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'chargeback' AND COALESCE(l.source, '') NOT LIKE 'units:%' AND l.source IS DISTINCT FROM 'price_drop' AND p.amount <> 0
   AND ` + usageLineAt + ` >= $2 AND ` + usageLineAt + ` < $3`
 
 	// revenueUsageVoidsSQL: what the usage invoices voided in [$2, $3) still

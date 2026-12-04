@@ -29,6 +29,7 @@ func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J22-S307/a-staff-grant-in-a-real-currency-is-refused-over-http-and-by-the-go-client", realCurrencyStaffGrantRefused)
 	t.Run("OR-J22-S308/a-top-up-declared-over-http-takes-its-unit-price-and-grants-what-was-paid-divided-by-it", topUpDeclaredOverHTTP)
 	t.Run("OR-J48-S24/a-unit-shortfall-is-bought-on-account-at-the-list-price-up-to-the-policy-line-and-the-rest-forgiven", shortfallOnAccount)
+	t.Run("OR-J48-S25/dollar-and-credits-usage-on-one-dollar-line-together-admit-at-most-the-line", oneLineShared)
 	t.Run("OR-J24-S197/a-dollar-price-drop-after-issue-comes-off-the-unpaid-invoice", func(t *testing.T) { priceDropAfterIssue(t, false) })
 	t.Run("OR-J24-S198/a-dollar-price-drop-after-issue-on-a-paid-invoice-is-refunded-on-its-payment", func(t *testing.T) { priceDropAfterIssue(t, true) })
 }
@@ -319,5 +320,44 @@ func priceDropAfterIssue(t *testing.T, paid bool) {
 		require.EqualValues(t, 60_000_000, after.Usage.AmountDue)
 		owedIsReceivable(t, a, customer, 60_000_000)
 	}
+	require.EqualValues(t, 60_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$80 billed less the $20 drop, however it went back")
 	booksAudited(t, w)
+}
+
+// Alice's policy bills USD with a $100 line, and CREDITS list at $1. $60 of
+// dollar usage and 30 CREDITS beyond her empty wallet are pending: one line
+// holds both, so each currency's admission has $10 left, not the whole line.
+func oneLineShared(t *testing.T) {
+	a, _, customer := usageBillingAccountAt(t, false, 12*time.Hour, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		m.Currencies = []billing.MerchantCurrency{creditsUnit}
+		m.BillingPolicy = &billing.BillingPolicy{PolicyCurrency: "USD", BillingPolicyTerms: billing.BillingPolicyTerms{OutstandingCapAmount: ptr(int64(100_000_000))}}
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	_, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}}})
+	require.NoError(t, err)
+	priceMeter(t, a.alpha, "usd-compute", "usd-compute", "units", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 1_000_000}})
+	priceMeter(t, a.alpha, "credit-compute", "credit-compute", "units", "CREDITS", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100}})
+	event := func(id, eventType string, currency catalog.Currency, units int64) billing.UsageEvent {
+		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
+			Properties: billing.UsageProperties{"units": units}, Source: "critical", ID: id}
+	}
+	settleUsage(t, a.alpha, newStream(), event("s25-dollars", "usd-compute", "USD", 60), event("s25-credits", "credit-compute", "CREDITS", 30))
+	line := func(unit string) billing.CustomerLimit {
+		t.Helper()
+		page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), a.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
+		require.NoError(t, err)
+		for _, l := range page.Items {
+			if l.Limit == catalog.BalanceLimit && l.Unit == unit {
+				return l
+			}
+		}
+		t.Fatalf("no %s balance line", unit)
+		return billing.CustomerLimit{}
+	}
+	require.EqualValues(t, 10_000_000, line("USD").Remaining, "$100 less $60 of dollars and the $30 the credits take")
+	require.EqualValues(t, 1000, line("CREDITS").Remaining, "10 CREDITS: the same $10")
+	over := walletReservation(customer, "s25-over", 2000)
+	requireDenied(t, admitOne(t, a.alpha, over), billing.DenyInsufficientCredit)
 }

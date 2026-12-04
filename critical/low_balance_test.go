@@ -124,23 +124,22 @@ func TestLowBalanceAmounts(t *testing.T) {
 		require.Len(t, low, 1, "the customer's own line, not the merchant's 600")
 		require.Equal(t, "800", low[0]["low_balance_amount"])
 
-		// A line where the customer holds nothing opens no account there.
-		require.Len(t, set("EUR", ptr(int64(5))), 2)
-		require.NotContains(t, balances(), catalog.Currency("EUR"), "a line is no balance")
-		// Nor does it decide the account's billing mode: a credit line still
-		// opens it in arrears.
-		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
+		// A line is a wallet's: in a unit, never a real currency.
+		_, err := w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{LowBalanceLines: []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}})
+		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit")
+		// A credit line opens a real currency's account in arrears.
+		_, err = w.alpha.Customers().Update(t.Context(), customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "EUR", Amount: 1000}}})
 		require.NoError(t, err)
 		require.Contains(t, balances(), catalog.Currency("EUR"))
 		require.Equal(t, billing.BillingModeArrears, balances()["EUR"].Receivable.BillingMode)
 
 		beforeZero := balanceFacts(t, w, customer, "balance.low")
-		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(0))}, {Currency: "EUR", Amount: ptr(int64(5))}}, set(walletUnit, ptr(int64(0))))
+		require.Equal(t, []billing.LowBalanceLine{{Currency: walletUnit, Amount: ptr(int64(0))}}, set(walletUnit, ptr(int64(0))))
 		spend(t, w.alpha, customer, "under-the-merchant-line", 250)
 		require.Equal(t, beforeZero, balanceFacts(t, w, customer, "balance.low"), "zero disables the merchant's notice")
 
 		// Clearing CREDITS inherits the merchant's amount and re-arms the alert.
-		require.Equal(t, []billing.LowBalanceLine{{Currency: "EUR", Amount: ptr(int64(5))}}, set(walletUnit, nil))
+		require.Empty(t, set(walletUnit, nil))
 		low = balanceFacts(t, w, customer, "balance.low")
 		require.Len(t, low, len(beforeZero)+1)
 		require.Equal(t, walletUnit, low[len(beforeZero)]["currency"])

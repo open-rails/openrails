@@ -1098,6 +1098,25 @@ CREATE INDEX usage_accounts_post_due_at_idx ON billing.usage_accounts (post_due_
     WHERE post_due_at IS NOT NULL;
 CREATE INDEX usage_accounts_queued_idx ON billing.usage_accounts (merchant_id) WHERE post_due_at IS NOT NULL;
 
+-- A usage account anchors its anniversary periods: it is never deleted, and
+-- neither its key nor when it opened changes.
+CREATE FUNCTION billing.guard_usage_account() RETURNS trigger
+LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
+BEGIN
+    IF TG_OP = 'DELETE'
+       OR (NEW.merchant_id, NEW.customer_id, NEW.currency) IS DISTINCT FROM (OLD.merchant_id, OLD.customer_id, OLD.currency)
+       OR OLD.opened_at IS NOT NULL AND NEW.opened_at IS DISTINCT FROM OLD.opened_at THEN
+        RAISE EXCEPTION 'usage account facts in % cannot be rewritten', TG_TABLE_NAME USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER guard_usage_account BEFORE DELETE OR UPDATE ON billing.usage_accounts
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_usage_account();
+CREATE TRIGGER immutable_usage_accounts_truncate BEFORE TRUNCATE ON billing.usage_accounts
+    FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+
 -- A wallet carries its balance: it is never deleted, and neither its key nor
 -- when it opened changes.
 CREATE FUNCTION billing.guard_wallet() RETURNS trigger

@@ -52,6 +52,39 @@ func (q *Queries) GetUsagePosting(ctx context.Context, arg GetUsagePostingParams
 	return due_at, err
 }
 
+const listCustomerUnitUsageAccounts = `-- name: ListCustomerUnitUsageAccounts :many
+SELECT currency FROM billing.usage_accounts
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+ORDER BY currency
+`
+
+type ListCustomerUnitUsageAccountsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// The currencies a customer's usage counts in: what the line its policy
+// currency extends is shared across.
+func (q *Queries) ListCustomerUnitUsageAccounts(ctx context.Context, arg ListCustomerUnitUsageAccountsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listCustomerUnitUsageAccounts, arg.MerchantID, arg.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var currency string
+		if err := rows.Scan(&currency); err != nil {
+			return nil, err
+		}
+		items = append(items, currency)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueUsagePostings = `-- name: ListDueUsagePostings :many
 SELECT u.post_due_at::timestamptz AS due_at, u.merchant_id, u.customer_id, u.currency
 FROM billing.usage_accounts u

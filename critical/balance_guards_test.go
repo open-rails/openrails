@@ -71,7 +71,7 @@ func TestBalanceGuards(t *testing.T) {
 		// append-only facts, grants whose remaining amounts only fall.
 		rows, err = w.pool.Query(t.Context(), "SELECT c.relname || '.' || t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace"+
 			" WHERE n.nspname = $1 AND NOT t.tgisinternal AND c.relname = ANY($2)", w.schema,
-			[]string{"wallet_grants", "wallet_transactions", "wallets", "receivables"})
+			[]string{"wallet_grants", "wallet_transactions", "wallets", "receivables", "usage_accounts"})
 		require.NoError(t, err)
 		triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		require.NoError(t, err)
@@ -80,6 +80,7 @@ func TestBalanceGuards(t *testing.T) {
 			"wallet_transactions.immutable_wallet_transactions", "wallet_transactions.immutable_wallet_transactions_truncate",
 			"wallets.guard_wallet", "wallets.immutable_wallets_truncate",
 			"receivables.guard_receivable", "receivables.immutable_receivables_truncate",
+			"usage_accounts.guard_usage_account", "usage_accounts.immutable_usage_accounts_truncate",
 		}, triggers)
 
 		// A guard holds whoever writes: the schema's owner here.
@@ -102,6 +103,14 @@ func TestBalanceGuards(t *testing.T) {
 		require.ErrorContains(t, exec("UPDATE "+balances+" SET opened_at = opened_at - interval '1 day'"+where), "cannot be rewritten")
 		require.ErrorContains(t, exec("UPDATE "+balances+" SET currency = 'EUR'"+where), "cannot be rewritten")
 		require.ErrorContains(t, exec("DELETE FROM "+balances+where), "cannot be rewritten")
+		// The usage account its grant's wallet opened anchors its periods.
+		accounts := booksTable(w, "usage_accounts")
+		_, err = w.pool.Exec(t.Context(), "INSERT INTO "+accounts+" AS u (merchant_id, customer_id, currency, opened_at) VALUES ($1, $2, 'CREDITS', now())"+
+			" ON CONFLICT (merchant_id, customer_id, currency) DO UPDATE SET opened_at = COALESCE(u.opened_at, now())", mid, customer.UUID())
+		require.NoError(t, err)
+		require.ErrorContains(t, exec("UPDATE "+accounts+" SET opened_at = opened_at - interval '1 day'"+where), "cannot be rewritten")
+		require.ErrorContains(t, exec("UPDATE "+accounts+" SET currency = 'EUR'"+where), "cannot be rewritten")
+		require.ErrorContains(t, exec("DELETE FROM "+accounts+where), "cannot be rewritten")
 
 		// A grant is emptied once: spent whole, its emptied instant never moves.
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {

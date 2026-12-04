@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -44,6 +45,12 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 	change, err := validateCustomerSettings(customer.UUID(), params)
 	if err != nil {
 		return nil, err
+	}
+	// A low-balance line names a unit the merchant declares.
+	for j, line := range change.lowBalanceLines {
+		if _, err := s.balanceCurrency(ctx, fmt.Sprintf("low_balance_lines[%d].currency", j), string(line.Currency)); err != nil {
+			return nil, err
+		}
 	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
@@ -127,8 +134,11 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.Custom
 	if customer.IsZero() {
 		return nil, apperr.Invalidf("customer_id is required").WithParam("customer_id")
 	}
-	currency, err := settingsCurrency(currency, "currency", map[string]bool{})
+	currency, err := lowLineCurrency(currency, "currency", map[string]bool{})
 	if err != nil {
+		return nil, err
+	}
+	if currency, err = s.balanceCurrency(ctx, "currency", currency); err != nil {
 		return nil, err
 	}
 	line := billing.LowBalanceLine{Currency: catalog.Currency(currency), Amount: params.Amount}
@@ -241,7 +251,7 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 	currencies = map[string]bool{}
 	for j, line := range params.LowBalanceLines {
 		field := fmt.Sprintf("low_balance_lines[%d]", j)
-		currency, err := settingsCurrency(string(line.Currency), field+".currency", currencies)
+		currency, err := lowLineCurrency(string(line.Currency), field+".currency", currencies)
 		if err != nil {
 			return c, err
 		}
@@ -251,7 +261,7 @@ func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerP
 		}
 		c.lowBalanceLines = append(c.lowBalanceLines, line)
 	}
-currencies = map[string]bool{}
+	currencies = map[string]bool{}
 	for j, line := range params.AmountDueLines {
 		field := fmt.Sprintf("amount_due_lines[%d]", j)
 		currency, err := settingsCurrency(string(line.Currency), field+".currency", currencies)
@@ -285,6 +295,23 @@ func settingsCurrency(code, param string, seen map[string]bool) (string, error) 
 	normalized := moneyutil.NormalizeCurrency(code)
 	if err := moneyutil.ValidateCurrency(normalized); err != nil {
 		return "", fmt.Errorf("%w: %q", ErrCurrencyUnsupported.WithParam(param), normalized)
+	}
+	if seen[normalized] {
+		return "", apperr.Invalidf("currency %s is named twice", normalized).WithParam(param)
+	}
+	seen[normalized] = true
+	return normalized, nil
+}
+
+// lowLineCurrency is a low-balance line's currency: a merchant's unit, the
+// only thing a wallet holds; a real currency is refused.
+func lowLineCurrency(code, param string, seen map[string]bool) (string, error) {
+	normalized := moneyutil.NormalizeCurrency(strings.TrimSpace(code))
+	if normalized == "" {
+		return "", apperr.Invalidf("currency is required").WithParam(param)
+	}
+	if moneyutil.ValidateCurrency(normalized) == nil || !currency.IsUnitCode(normalized) {
+		return "", apperr.Invalidf("a low-balance line is a wallet's, and a wallet holds one of the merchant's units, never %s: declare a unit in settings.currencies", normalized).WithParam(param)
 	}
 	if seen[normalized] {
 		return "", apperr.Invalidf("currency %s is named twice", normalized).WithParam(param)

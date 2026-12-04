@@ -125,3 +125,10 @@ ORDER BY customer_id;
 SELECT customer_id, currency FROM billing.usage_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND post_due_at IS NOT NULL
 ORDER BY customer_id, currency;
+
+-- name: ListCustomerUnitUsageAccounts :many
+-- The currencies a customer's usage counts in: what the line its policy
+-- currency extends is shared across.
+SELECT currency FROM billing.usage_accounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+ORDER BY currency;

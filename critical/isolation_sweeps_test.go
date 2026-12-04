@@ -583,7 +583,7 @@ func TestIsolationSweeps(t *testing.T) {
 			map[string]string{"Idempotency-Key": "alice-open"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		draft := setDraftLine(t, a, a.aliceToken, extra.ID, nil)
-		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/USD", a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(int64(5_000_000))})
+		status, raw = a.request(t, http.MethodPut, "/v1/me/low-balance-lines/"+walletUnit, a.aliceToken, billing.SetLowBalanceLineParams{Amount: ptr(int64(5_000_000))})
 		require.Equal(t, http.StatusOK, status, string(raw))
 
 		mine := party{}
