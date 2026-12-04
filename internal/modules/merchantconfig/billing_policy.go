@@ -140,7 +140,8 @@ func normalizePolicyTerms(label string, in billing.BillingPolicyTerms, currency 
 		}
 		out.DelinquencyGraceDays = in.DelinquencyGraceDays
 	}
-	if in.BadSpendWindows != nil {
+	// A nil list is null on the wire, and defers as it does.
+	if in.BadSpendWindows != nil && *in.BadSpendWindows != nil {
 		windows, err := NormalizeBudgetWindows(label, "bad_spend_windows", budgetWindows(*in.BadSpendWindows))
 		if err != nil {
 			return out, err

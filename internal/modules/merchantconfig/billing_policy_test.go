@@ -31,6 +31,13 @@ func TestPolicyLevelsApplyInListOrder(t *testing.T) {
 	require.NotNil(t, both.BadSpendWindows)
 	require.Empty(t, both.BadSpendWindows, "the empty list clears the base's")
 
+	var none []billing.BudgetWindow
+	deferring, err := NormalizeBillingPolicy(&billing.BillingPolicy{PolicyCurrency: "USD",
+		BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1, Currency: "USD"}}},
+		Levels:             []billing.BillingPolicyLevel{{Entitlement: "enterprise", BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &none}}}})
+	require.NoError(t, err)
+	require.Len(t, deferring.For("", func(string) bool { return true }).BadSpendWindows, 1, "a nil list defers, as null does on the wire")
+
 	_, err = NormalizeBillingPolicy(&billing.BillingPolicy{Levels: []billing.BillingPolicyLevel{{Tier: "t", Entitlement: "e"}}})
 	require.ErrorContains(t, err, "names exactly one of tier and entitlement")
 }
