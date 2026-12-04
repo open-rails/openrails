@@ -27,8 +27,9 @@ var rollupTables = []string{"usage_periods", "usage_history", "limit_usage"}
 // event, sourceID, as if the store had taken it at at.
 func seedUsage(t *testing.T, w *world, source string, at time.Time, sourceID string) {
 	t.Helper()
+	// The subquery selects it: a WHERE beside REPLACE reads the new source_id.
 	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (generateUUIDv4() AS event_id, toDateTime64('%s', 6, 'UTC') AS ingested_at, '%s' AS source_id) "+
-		"FROM {db}.usage_events WHERE merchant_id = {m} AND source_id = '%s'", at.UTC().Format("2006-01-02 15:04:05.000000"), sourceID, source))
+		"FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND source_id = '%s')", at.UTC().Format("2006-01-02 15:04:05.000000"), sourceID, source))
 }
 
 // usageSums are usage's requests, meter quantity and limit units.

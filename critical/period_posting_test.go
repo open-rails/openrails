@@ -355,6 +355,8 @@ func unitPostingWithoutStore(t *testing.T) {
 	require.True(t, runPass(t, fleet), "the posting waits for the store")
 	require.Empty(t, periodUsageInvoices(t, a.alpha, alice))
 	conn.down.Store(false)
+	// Usage fails fast until the health probe hears the store again.
+	storeAnswers(t, a.world)
 	require.False(t, runPass(t, fleet))
 	require.False(t, runPass(t, fleet))
 	invoices := periodUsageInvoices(t, a.alpha, alice)
