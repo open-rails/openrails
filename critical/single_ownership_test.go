@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -330,7 +330,7 @@ func TestSingleOwnership(t *testing.T) {
 
 		// An empty order search proves nothing: the stalled sale stays unresolved.
 		unresolved := func(t *testing.T) int {
-			return len(incidentsOf(t, nmi.alpha, incidents.OperationUnsettled, payment.SaleUnresolved, ""))
+			return len(incidentsOf(t, nmi.alpha, incidents.OperationUnsettled, checkout.SaleUnresolved, ""))
 		}
 		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")

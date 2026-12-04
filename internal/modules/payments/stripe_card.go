@@ -80,7 +80,6 @@ func SnapshotPaymentCard(ctx context.Context, database *db.DB, txnIDs []string, 
 	return nil
 }
 
-
 // UpsertStripeCardForCustomer mirrors one currently attached Stripe card,
 // reporting whether it created the mirror. It never decides which card a
 // subscription should use, and never changes a mirrored card: that is

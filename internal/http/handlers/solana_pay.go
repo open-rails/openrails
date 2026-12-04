@@ -10,7 +10,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 )
 
@@ -131,15 +130,15 @@ func postSolanaPay(r *httprequest.Request, build func(string) (*solanamodule.Pay
 
 func writeInvoiceSolanaPayError(r *httprequest.Request, err error) {
 	switch {
-	case errors.Is(err, payment.ErrCollectionNotFound):
+	case errors.Is(err, checkout.ErrCollectionNotFound):
 		r.ErrorCode(billing.CodeResourceNotFound, "invoice not found")
 	case errors.Is(err, checkout.ErrNotPayable):
 		r.ErrorCode(billing.CodeCheckoutSessionNotPayable, "the checkout takes no Solana payment now")
-	case errors.Is(err, invoices.ErrNotPayable), errors.Is(err, payment.ErrCollectionNotSolana):
+	case errors.Is(err, invoices.ErrNotPayable), errors.Is(err, checkout.ErrCollectionNotSolana):
 		r.ErrorCode(billing.CodeInvoiceNotPayable, "the invoice takes no Solana payment now")
-	case errors.Is(err, payment.ErrCollectionAlreadyCompleted), errors.Is(err, payment.ErrCollectionConflict), errors.Is(err, invoices.ErrInProgress):
+	case errors.Is(err, checkout.ErrCollectionAlreadyCompleted), errors.Is(err, checkout.ErrCollectionConflict), errors.Is(err, invoices.ErrInProgress):
 		r.ErrorCode(billing.CodeResourceConflict, err.Error())
-	case errors.Is(err, payment.ErrCollectionValidation):
+	case errors.Is(err, checkout.ErrCollectionValidation):
 		r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()))
 	default:
 		writeRefusal(r, err, "solana pay request failed")

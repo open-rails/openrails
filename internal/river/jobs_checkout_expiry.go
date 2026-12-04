@@ -15,7 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/failures"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/payment"
 )
 
 // KindCheckoutExpiry is the billing pass's checkout session expiry scan.
@@ -27,7 +26,7 @@ const KindCheckoutExpiry = "openrails.checkout_session_expiry"
 type CheckoutExpiryWorker struct {
 	DB        *db.DB
 	Checkouts *checkout.Service
-	Pages     *payment.CollectionService
+	Pages     *checkout.CollectionService
 	Clock     clockwork.Clock
 }
 
@@ -90,7 +89,7 @@ func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
 		}
 		after = merchants[len(merchants)-1]
 	}
-	before := now.Add(-payment.SetupAbandonAfter)
+	before := now.Add(-checkout.SetupAbandonAfter)
 	for after := uuid.Nil; ; {
 		stale, err := w.DB.GenDirectory().ListStaleSetupMerchants(ctx, gen.ListStaleSetupMerchantsParams{Before: before, Now: now, AfterMerchantID: after, MerchantLimit: checkoutExpiryBatch})
 		if err != nil {

@@ -20,7 +20,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -223,7 +223,7 @@ func resumeStripe(ctx context.Context, r *httprequest.Request, sub *models.Subsc
 			return apperr.New(http.StatusServiceUnavailable, code, why)
 		}
 		r.Log.WarnContext(ctx, "customer resume refused", "subscription_id", sub.ID, "reason", why)
-		return payment.ErrProviderWritesDisabled
+		return checkout.ErrProviderWritesDisabled
 	}
 	if posture := (controls.View{DB: r.State.DB}).Posture(ctx, sub.MerchantID); posture.ReadOnly() {
 		return refuse(billing.CodeProviderWritesDisabled, "provider writes are off, so Stripe cannot be told of the resume: "+posture.Reason)

@@ -18,10 +18,9 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
@@ -349,8 +348,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
 	)
 	tierChanges := intents.NewTierChangeHandler(
-		payment.NewNMITierChangeAdapter(r.PurchaseService),
-		payment.NewStripeTierChangeAdapter(r.PurchaseService),
+		checkout.NewNMITierChangeAdapter(r.PurchaseService),
+		checkout.NewStripeTierChangeAdapter(r.PurchaseService),
 		r.SolanaPlanChanges(clock),
 	)
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
@@ -366,13 +365,13 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		rebill,
 		// Invoice collection rides the intent ledger like every other money
 		// mover.
-		money.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Invoices, r.Posture(), clock),
-		money.NewSubscriptionCollectionHandler(r.DB, r.CollectionResolver, r.Config, clock),
+		checkout.NewInvoiceCollectionHandler(r.DB, r.MoneyCharger, r.CollectionResolver, r.Invoices, r.Posture(), clock),
+		checkout.NewSubscriptionCollectionHandler(r.DB, r.CollectionResolver, r.Config, clock),
 		// Write-through kinds live with their domain services, which every
 		// worker runtime has (validateBillingWorkerRuntime): an accepted
 		// operation of an unregistered kind would never run.
-		payment.NewNMISaleIntentHandler(r.Log, r.PurchaseService.NMISaleService),
-		payment.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.CollectionResolver),
+		checkout.NewNMISaleIntentHandler(r.Log, r.PurchaseService.NMISaleService),
+		checkout.NewInitialMembershipIntentHandler(r.Log, r.PurchaseService, r.CollectionResolver),
 		tierChanges,
 		// A price migration's moves carried to Stripe and NMI schedules.
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
@@ -519,12 +518,12 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 			if err != nil {
 				return err
 			}
-			receipt, err := money.ReadObservedNMIUsageReceipt(ctx, r.CollectionResolver, mid.UUID(), psp, transaction)
+			receipt, err := checkout.ReadObservedNMIUsageReceipt(ctx, r.CollectionResolver, mid.UUID(), psp, transaction)
 			if err != nil {
 				return err
 			}
 			_, err = r.MoneyService.RecoverObservedUsagePayment(ctx, receipt)
-			var owned *money.UsageRecoveryOperationOwned
+			var owned *checkout.UsageRecoveryOperationOwned
 			if errors.As(err, &owned) {
 				if wakeErr := intents.NewStore(r.DB).WakeOperation(ctx, owned.OperationID, clock.Now()); wakeErr != nil {
 					return wakeErr

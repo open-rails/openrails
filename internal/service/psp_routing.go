@@ -7,7 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -32,7 +32,7 @@ func (s *Service) PreviewPSPRouting(ctx context.Context, in billing.PreviewPSPRo
 	if strings.TrimSpace(in.Country) != "" {
 		return nil, apperr.Invalidf("country routing is not supported").WithParam("country")
 	}
-	var decision *payment.RoutingDecision
+	var decision *checkout.RoutingDecision
 	var mode models.PurchaseKind
 	if err := rt.DB.RunInMerchantConn(ctx, func(scopedCtx context.Context) error {
 		var runErr error
