@@ -28,13 +28,14 @@ var meteringRoutes = []Route{
 		Query: billing.GetUsageSeriesParams{}, Responses: []Reply{{200, billing.UsageSeries{}}}, Errors: withCustomer("currency_unsupported", "customer_not_found", "too_many_buckets"), Handler: h(handlers.GetUsageSeries)},
 	{Method: POST, Path: "/v1/app/usage/events", EventStore: true, Group: App, Auth: AuthApplication, Permission: needUsage, Name: "CreateUsageEvents",
 		Doc: "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most " +
-			"billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id): one sent again, by " +
-			"this route or a gate, counts once while the store keeps raw events, and is answered as its first copy " +
-			"was; an event with no id is given one, so its retry counts again. It answers the refused events by " +
-			"index, each kept with its code; every other event is stored. While the event store is out of reach " +
-			"nothing is stored (service_unavailable).",
+			"billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one " +
+			"customer: one sent again, by this route or a gate, counts once per customer while the store keeps raw " +
+			"events, and is answered as its first copy was; the same id sent for two customers is a sender error and " +
+			"may count for both. An event with no id is given one, so its retry counts again. It answers the refused " +
+			"events by index, each kept with its code (an event that does not decode is refused alone); every other " +
+			"event is stored. While the event store is out of reach nothing is stored (service_unavailable).",
 		Request: billing.CreateUsageEventsParams{}, Responses: []Reply{{200, billing.CreateUsageEventsResult{}}},
-		Errors: codes("currency_unsupported", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageNotPriced), Handler: h(handlers.CreateUsageEvents)},
+		Errors: codes("currency_unsupported", "customer_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents)},
 	{Method: POST, Path: "/v1/app/running-charges", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartRunningCharge",
 		Doc: "StartRunningCharge starts charging a customer at a rate per hour, or answers the charge " +
 			"params.Reference already names. A changed term is billing.ErrIdempotencyKeyReused; a MinimumAmount " +

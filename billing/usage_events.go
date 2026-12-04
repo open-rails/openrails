@@ -19,10 +19,13 @@ const (
 )
 
 // UsageEvent is one usage event: what the endpoint, a gate's sync, Gate.Record
-// and a gate's outbox carry. Its identity is (merchant, Source, ID): a copy
-// sent again, by any path, counts once while the store keeps raw events, and
-// is answered as its first copy was. An event with no ID is given a UUIDv7,
-// so a retry of it counts again.
+// and a gate's outbox carry. Its identity is (merchant, Source, ID), and it
+// names one event of one customer: a copy sent again, by either path, counts
+// once per customer while the store keeps raw events, and is answered as its
+// first copy was. The same id sent for two customers is a sender error and
+// may count for both. An event with no ID is given a UUIDv7, so a retry of it
+// counts again. An event that does not decode from JSON is refused alone
+// (DecodeError).
 //
 // It names its customer by CustomerID or by CustomerKey, the merchant's own
 // key for it (UpdateCustomerParams.Key), exactly one (invalid_param); a key no
@@ -32,8 +35,9 @@ const (
 // value_property, by default value, and its dimensions) and anything else
 // the sender keeps with it.
 //
-// Currency is inferred when one currency prices EventType; with none or
-// several it is required (invalid_param). Outcome is succeeded when empty;
+// Currency is inferred when the merchant's metered prices price EventType in
+// exactly one currency; when none prices it, several do, or a price takes any
+// currency, it is required (invalid_param). Outcome is succeeded when empty;
 // a failed event states its cost in Amount, which otherwise is what a
 // dynamic price charges. Invoker is who acted, of InvokerType (customer when
 // empty). AdmittedAt is when a gate admitted its request, placing it in the
@@ -52,7 +56,35 @@ type UsageEvent struct {
 	InvokerType InvokerType      `json:"invoker_type,omitempty"`
 	Amount      *int64           `json:"amount,omitempty,string"`
 	AdmittedAt  *time.Time       `json:"admitted_at,omitempty"`
+
+	decodeErr error
 }
+
+// UnmarshalJSON decodes an event strictly, refusing a field it does not
+// declare. An event that does not decode keeps its id and source and why, so
+// intake refuses it alone and never its batch.
+func (e *UsageEvent) UnmarshalJSON(raw []byte) error {
+	type plain UsageEvent
+	var p plain
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	err := d.Decode(&p)
+	if err == nil {
+		*e = UsageEvent(p)
+		return nil
+	}
+	var named struct {
+		ID     string `json:"id"`
+		Source string `json:"source"`
+	}
+	_ = json.Unmarshal(raw, &named)
+	*e = UsageEvent{ID: named.ID, Source: named.Source, decodeErr: err}
+	return nil
+}
+
+// DecodeError is why the event did not decode from JSON, nil for one that did
+// or was built in Go.
+func (e UsageEvent) DecodeError() error { return e.decodeErr }
 
 // UsageProperties are a usage event's properties: strings, numbers, booleans
 // and objects of them. Numbers decode exactly, as json.Number.

@@ -149,7 +149,12 @@ func TestUsageExactlyOnce(t *testing.T) {
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "and once")
 	})
 
-	t.Run("OR-J24-S95/two-replicas-syncing-one-resent-batch-at-once-store-it-once-and-both-answer-it-stored", func(t *testing.T) {
+	t.Run("OR-J24-S95/two-replicas-syncing-one-batch-at-once-count-it-once-and-both-answer-it", func(t *testing.T) {
+		// Expected to fail until P1 (#1581): a first send looks no id up, so
+		// the replica that waited on the stream's lock takes the batch again
+		// and its metered entitlement twice. The store's reads count it once;
+		// its raw copies may be two until they merge. P1 derives allowance
+		// use from the stored events.
 		w, _ := exactlyOnceWorld(t)
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
@@ -161,10 +166,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 			var wg sync.WaitGroup
 			for i := range outs {
 				wg.Go(func() {
-					// A gate resends a batch whose answer it did not get,
-					// marked so: the second waits on the stream's lock and
-					// finds the first's copies.
-					outs[i], errs[i] = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items, Resend: true})
+					outs[i], errs[i] = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 				})
 			}
 			wg.Wait()
@@ -173,11 +175,16 @@ func TestUsageExactlyOnce(t *testing.T) {
 				require.Empty(t, outs[i].Refused, "replica %d", i)
 			}
 		}
-		// The stream's first sync, which both create, then a later one.
+		// The stream's first sync, which both create, then a later one: each
+		// event counts once, in the store's reads and the quota.
+		counted := func() [3]uint64 {
+			c := storeCounts(t, w)
+			return [3]uint64(c[1:])
+		}
 		together(unitItems(customer, 1, 3))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		require.Equal(t, [3]uint64{3, 3, 3}, counted())
 		together(unitItems(customer, 4, 2))
-		require.Equal(t, [4]uint64{5, 5, 5, 5}, storeCounts(t, w))
+		require.Equal(t, [3]uint64{5, 5, 5}, counted())
 		balance(t, w.alpha, customer, 995, 5, 1000)
 	})
 

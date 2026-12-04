@@ -125,7 +125,7 @@ type UsageItem struct {
 	Failed     bool
 	OccurredAt time.Time
 	// AdmittedAt places an item in the windows current when its request was
-	// admitted; nil, in those current at intake.
+	// admitted; nil, in those current when it occurred.
 	AdmittedAt *time.Time
 	// FailedWindows are the windows a failed item counts toward: its grace,
 	// or its delegated invoker's cutoff.
@@ -709,12 +709,19 @@ func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now ti
 	return nil
 }
 
-// admittedAt is when an item's request was admitted: its windows' instant.
+// admittedAt is when an item's request was admitted, its windows' instant:
+// its AdmittedAt, else when it occurred (Check dates an item naming neither
+// at intake), never later than now. A backfill counts in the windows of its
+// own time, not today's.
 func admittedAt(it UsageItem, now time.Time) time.Time {
-	if it.AdmittedAt != nil && it.AdmittedAt.Before(now) {
-		return it.AdmittedAt.UTC()
+	at := it.OccurredAt
+	if it.AdmittedAt != nil {
+		at = *it.AdmittedAt
 	}
-	return now
+	if at.IsZero() || at.After(now) {
+		return now
+	}
+	return at.UTC()
 }
 
 // event is an item as the event store keeps it.

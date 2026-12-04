@@ -63,7 +63,7 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 			return err
 		}
 		out = &billing.CreateUsageEventsResult{Refused: run.refused}
-		return nil
+		return run.withinTimeout()
 	})
 	if lockTimedOut(err) {
 		return nil, errLockBudget

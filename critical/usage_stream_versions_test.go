@@ -317,20 +317,24 @@ func TestUsageStreamVersions(t *testing.T) {
 		stream := newStream()
 		require.True(t, strings.HasPrefix(stream.String(), "ust_"), stream.String())
 		status, raw := a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret,
-			map[string]any{"stream_id": stream.String(), "usage": []billing.UsageEvent{usageInput(alice, "wire", 1)}})
+			map[string]any{"stream_id": stream.String(), "events": []billing.UsageEvent{usageInput(alice, "wire", 1)}})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var out struct {
 			Stream struct {
 				ID string `json:"id"`
 			} `json:"stream"`
-			Usage struct {
-				ThroughN int64 `json:"through_n"`
-			} `json:"usage"`
+			Refused []billing.UsageEventRefusal `json:"refused"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &out))
 		require.Equal(t, stream.String(), out.Stream.ID)
-		require.EqualValues(t, 1, out.Usage.ThroughN)
+		require.NotNil(t, out.Refused, "refused is present, empty")
+		require.Empty(t, out.Refused)
 		balance(t, a.alphaRemote, alice, 900, 100, 1000)
+		// The numbered spelling is gone too.
+		status, raw = a.request(t, http.MethodPost, "/v1/app/usage/sync", a.alphaKey.Secret,
+			map[string]any{"stream_id": stream.String(), "usage": []billing.UsageEvent{usageInput(alice, "numbered", 1)}})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"unknown_field"`)
 
 		// The lease spelling is gone: its route, its body field and its id prefix.
 		status, raw = a.request(t, http.MethodPost, "/v1/app/leases/sync", a.alphaKey.Secret, map[string]any{"stream_id": newStream().String()})

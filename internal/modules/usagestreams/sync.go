@@ -8,7 +8,8 @@
 // Intake shares the merchant's catalog fence; it locks a customer only to
 // open a window or charge a failure. Every event it takes, refused ones too,
 // goes to the event store's usage_events, identified by (merchant, source,
-// id): a copy sent again, by any path, counts once in the store's rollups.
+// id), one event of one customer: a copy sent again, by either path, counts
+// once per customer in the store's rollups.
 // A resent sync and every endpoint call look the batch's ids up first and
 // answer an event an earlier copy stored as that copy says. Views are read
 // in batches from a snapshot (views.go).
@@ -205,19 +206,6 @@ func lockTimedOut(err error) bool {
 func setLockTimeout(ctx context.Context, q *gen.Queries, d time.Duration) error {
 	_, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "lock_timeout", Value: strconv.FormatInt(max(d.Milliseconds(), 1), 10), IsLocal: true})
 	return err
-}
-
-// withinTimeout is a sync's last statement: one that ran past its timeout
-// less the margin rolls back.
-func (r *syncRun) withinTimeout() error {
-	elapsed, err := r.q.SyncElapsed(r.ctx)
-	if err != nil {
-		return err
-	}
-	if time.Duration(elapsed)*time.Microsecond > limits.SyncTimeout-commitMargin {
-		return apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the sync ran too long to commit; retry it")
-	}
-	return nil
 }
 
 // syncRun is one sync's transaction: its intake, and its stream.

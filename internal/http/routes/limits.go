@@ -56,14 +56,14 @@ var limitsRoutes = []Route{
 		Doc: "SyncUsage syncs one gate's usage stream, the protocol under Gate (hosts call NewGate; batch reporters " +
 			"call CreateUsageEvents). A sync carries usage events (billing.UsageEvent), its gate's usage holds (what it " +
 			"has had open across a sync) and the customers whose views it asks for; it takes all of its events or none, " +
-			"and answers the events it refused by index (an event sent again, by any path, counts once and is answered " +
-			"as its first copy was; a resend marked so finds those copies), each view (where the customer stands on " +
+			"and answers the events it refused by index (an event sent again, by either path, counts once per customer and " +
+			"is answered as its first copy was; a resend marked so finds those copies), each view (where the customer stands on " +
 			"its limits, reserving nothing), the limit set of each invoker's attributes, the pricing a gate " +
 			"costs requests with, and how many of the merchant's streams are live. The first sync under a new " +
 			"StreamID creates the stream. Usage posts to the balance at the end of its pricing period, and before " +
 			"any other movement of the customer's balance.",
 		Request: billing.SyncUsageParams{}, Responses: []Reply{{200, billing.SyncUsageResult{}}},
-		Errors: codes("currency_unsupported", "invalid_param", "resource_conflict", billing.CodeUsageStreamNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
+		Errors: codes("currency_unsupported", "customer_not_found", "invalid_param", "resource_conflict", billing.CodeUsageStreamNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
 	{Method: POST, Path: "/v1/admin/customers/{customer_id}/limit-resets", Group: Admin, Auth: AuthMerchant, Name: "ResetCustomerLimit", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
 		Doc:     "ResetCustomerLimit refills the customer's metered entitlement on the limit's meter now: to its capacity, or with rollover by one refill; a first-use, session or lifetime window restarts now. It answers the line of the entitlement that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
 		Request: billing.ResetCustomerLimitParams{}, Responses: []Reply{{200, billing.CustomerLimit{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeLimitNotFound, billing.CodeAllowanceNotGranted), Handler: h(handlers.ResetCustomerLimit)},

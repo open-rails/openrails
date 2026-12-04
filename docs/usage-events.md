@@ -47,9 +47,9 @@ for _, r := range res.Refused { // kept with their codes: sent again, they answe
 | `source` | no | The id's namespace, as in CloudEvents and OpenMeter. Up to 255 bytes. |
 | `customer_id` or `customer_key` | one of them | The customer's id, or your own key for it (`Customers.Update`). |
 | `event_type` | yes | What the meters of that `event_type` read. |
-| `timestamp` | no | RFC 3339, up to 35 days back and not ahead; receipt when absent. Places the event in its pricing period. |
+| `timestamp` | no | RFC 3339, up to 35 days back and not ahead; receipt when absent. Places the event in its pricing period and, with no `admitted_at`, in the limit and grace windows of its time. |
 | `properties` | no | Strings, numbers (or numeric strings), booleans and objects of them, at most 4 KiB as compact JSON. A meter reads its value and dimensions here. |
-| `currency` | no | The currency the event type is priced in when absent; required when it is priced in more than one. |
+| `currency` | no | When absent, the one currency the merchant's metered prices price the event type in; required when none prices it, several do, or a price takes any currency. |
 | `outcome` | no | `succeeded`, or `failed` with its cost in `amount`. |
 | `amount` | no | The cost a dynamic price charges, or a failed event's. A decimal string of the currency's native units. |
 | `invoker`, `invoker_type` | no | Who acted: `customer` (the default) or `delegated`. |
@@ -58,7 +58,8 @@ A batch is 1 to 10,000 events in at most 4 MiB, taken all or none. The answer is
 
 ## Ids and retries
 
-- An event is (`source`, `id`) within the merchant. Sent again, by this route or a gate, it counts once while the deployment keeps raw events (`ClickHouseConfig.EventsKeptDays`, 7 days by default), and is answered as its first copy was: stored, or refused with that copy's code. Within one batch the first copy wins.
+- An event is (`source`, `id`) within the merchant, and names one event of one customer. Sent again, by this route or a gate, it counts once per customer while the deployment keeps raw events (`ClickHouseConfig.EventsKeptDays`, 7 days by default), and is answered as its first copy was: stored, or refused with that copy's code. Within one batch the first copy wins. The same id sent for two customers is a sender error and may count for both.
+- An event that does not decode (a field of the wrong type, one the event does not declare, a customer id or timestamp that does not parse) is refused alone, never its batch.
 - A changed payload under the same id is not compared: the first copy stands.
 - Retry a batch whose answer you did not get with the same ids. Give an id to every event you may retry.
 - A gate's capture is its request id from `admit`; `Gate.Record` gives an event with no id a UUIDv7 before it is queued, so the gate's resends count once.
