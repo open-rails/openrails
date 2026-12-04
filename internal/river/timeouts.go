@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -51,7 +51,7 @@ var kinds = map[string]time.Duration{
 	notice.JobKind:                       DefaultTimeout,
 	eventnotice.Kind:                     DefaultTimeout,
 	jobargs.KindProviderOperation:        DefaultTimeout,
-	paymentmethods.KindStoredCardRefresh: DefaultTimeout,
+	payments.KindStoredCardRefresh:       DefaultTimeout,
 	webhooks.KindNMICardUpdate:           DefaultTimeout,
 	merchants.SecretCleanupArgs{}.Kind(): DefaultTimeout,
 	merchants.UsagePurgeArgs{}.Kind():    DefaultTimeout,

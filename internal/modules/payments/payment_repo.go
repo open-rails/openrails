@@ -16,7 +16,6 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/pagination"
-	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -607,7 +606,7 @@ func (s *PaymentService) before(ctx context.Context, merchantID, id uuid.UUID) (
 	return &row, nil
 }
 
-// changed keeps what a write of payment id changed (paymentlog.Changed): old
+// changed keeps what a write of payment id changed (LogChanged): old
 // is the row before it, nil for an insert.
 func (s *PaymentService) changed(ctx context.Context, merchantID, id uuid.UUID, old *gen.BillingPayment) error {
 	q := s.db.Gen(ctx)
@@ -615,5 +614,5 @@ func (s *PaymentService) changed(ctx context.Context, merchantID, id uuid.UUID, 
 	if err != nil {
 		return fmt.Errorf("read payment %s: %w", id, err)
 	}
-	return paymentlog.Changed(ctx, q, old, &row)
+	return LogChanged(ctx, q, old, &row)
 }

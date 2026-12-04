@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -111,8 +111,8 @@ func (b *MerchantCollectionAdapterBuilder) ResolveCollectionAdapter(ctx context.
 		return nil, false, nil // rail has no store-armable collection adapter
 	}
 	mid := billing.MerchantID(method.MerchantID)
-	if err := charge.MayCharge(ctx, b.DB.Gen(ctx), method, psp); errors.Is(err, charge.ErrPSPCannotCharge) {
-		return nil, false, fmt.Errorf("%w: %w", charge.ErrInstrumentChanged, err)
+	if err := payments.MayCharge(ctx, b.DB.Gen(ctx), method, psp); errors.Is(err, payments.ErrPSPCannotCharge) {
+		return nil, false, fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
 	} else if err != nil {
 		return nil, false, err
 	}

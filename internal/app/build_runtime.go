@@ -58,7 +58,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -553,7 +552,7 @@ func (rt *Runtime) initServices(collectionResolver *money.MerchantCollectionAdap
 	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database),
 		&subscriptions.StripeService{StripeClients: stripeClients, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
 
-	railPMService := paymentmethods.NewRailPaymentMethodService(database, clock)
+	railPMService := payments.NewRailPaymentMethodService(database, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, payment.IdempotencyTTL, payment.IdempotencyLease)
 	if err != nil {
 		return err

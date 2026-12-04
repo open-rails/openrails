@@ -1,4 +1,4 @@
-package charge
+package payments
 
 import (
 	"errors"
@@ -7,6 +7,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
 // ValidateEngineInstrument checks an accepted engine operation's execution
@@ -65,7 +66,7 @@ var ErrNoRecurringMandate = fmt.Errorf("engine renewal requires an active recurr
 
 // ValidateRenewalMandate checks a frozen renewal cites its recurring mandate.
 func ValidateRenewalMandate(instrument FrozenInstrument) error {
-	if m := instrument.Mandate; m == nil || m.Kind != AgreementRecurring || strings.TrimSpace(m.InitialTransactionID) == "" {
+	if m := instrument.Mandate; m == nil || m.Kind != charge.AgreementRecurring || strings.TrimSpace(m.InitialTransactionID) == "" {
 		return ErrNoRecurringMandate
 	}
 	return nil

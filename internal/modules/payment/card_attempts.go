@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/paymentpage"
 )
 
@@ -78,7 +78,7 @@ func (s *CollectionService) clientNetwork(ctx context.Context, user *CustomerIde
 
 // cardAttemptFailed reports a provider refusal, never a transport ambiguity.
 func cardAttemptFailed(err error) bool {
-	var pmErr *paymentmethods.PaymentMethodError
+	var pmErr *payments.PaymentMethodError
 	if errors.As(err, &pmErr) {
 		return true
 	}

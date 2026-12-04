@@ -8,6 +8,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -37,7 +38,7 @@ func (h *SubscriptionCollectionHandler) executeStripeEngine(ctx context.Context,
 	}
 	_, proof, first, err := h.validateAndFence(ctx, in, p, h.firstSubmission(in))
 	if err != nil {
-		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, charge.ErrInstrumentChanged) {
+		if errors.Is(err, errEngineObligationChanged) || errors.Is(err, payments.ErrInstrumentChanged) {
 			return h.completeNotExecuted(ctx, in, p, "instrument_changed", err.Error())
 		}
 		return intents.Parked(err.Error())

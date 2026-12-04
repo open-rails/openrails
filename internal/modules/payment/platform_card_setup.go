@@ -14,8 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -83,7 +82,7 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 		if verifyErr != nil {
 			var refusal *nmi.CustomerVaultError
 			if errors.As(verifyErr, &refusal) && !nmi.RequiresVerification(verifyErr) {
-				return SavedCard{}, &paymentmethods.PaymentMethodError{Err: verifyErr, Message: "card verification failed", Rail: "nmi", LocalizationID: refusal.LocalizationID}
+				return SavedCard{}, &payments.PaymentMethodError{Err: verifyErr, Message: "card verification failed", Rail: "nmi", LocalizationID: refusal.LocalizationID}
 			}
 			return SavedCard{}, verifyErr
 		}
@@ -101,7 +100,7 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 		return SavedCard{}, errors.New("platform vault returned incomplete card details")
 	}
 	now := s.now()
-	method := &models.PaymentMethod{ID: id, Status: paymentmethods.StatusActive, CustomerID: customer, Rail: models.RailNMI, Custodian: cfg.Custody.Custodian, CustodianID: custody,
+	method := &models.PaymentMethod{ID: id, Status: payments.CardStatusActive, CustomerID: customer, Rail: models.RailNMI, Custodian: cfg.Custody.Custodian, CustodianID: custody,
 		RailMethodRef: saved.ID, Fingerprint: saved.Fingerprint, ChargeVia: nmiproxy.ViaPANProxy, CreatedAt: now, UpdatedAt: now,
 		Card: models.ParseCard(saved.Card.Brand, saved.Card.Last4, ""), BillingDetails: models.NormalizeBillingDetails(req.BillingDetails)}
 	method.Card.ExpMonth, method.Card.ExpYear = saved.Card.ExpirationMonth, saved.Card.ExpirationYear
@@ -115,11 +114,11 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
 			return err
 		}
-		handle := paymentmethods.CustodianHandle{Custodian: custody, Method: saved.ID}
-		if err := paymentmethods.LockCustodianHandles(ctx, q, mid.UUID(), handle); err != nil {
+		handle := payments.CustodianHandle{Custodian: custody, Method: saved.ID}
+		if err := payments.LockCustodianHandles(ctx, q, mid.UUID(), handle); err != nil {
 			return err
 		}
-		if err := paymentmethods.RequireCustodianHandleAvailable(ctx, q, mid.UUID(), handle); err != nil {
+		if err := payments.RequireCustodianHandleAvailable(ctx, q, mid.UUID(), handle); err != nil {
 			return err
 		}
 		existing, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: mid.UUID(), ID: id})
@@ -130,10 +129,10 @@ func (s *PurchaseService) SaveBasisTheoryCard(ctx context.Context, req billing.C
 		if !db.IsNotFound(err) {
 			return err
 		}
-		if err := paymentmethods.NewPaymentMethodRepo(td).Create(ctx, method); err != nil {
+		if err := payments.NewPaymentMethodRepo(td).Create(ctx, method); err != nil {
 			return err
 		}
-		_, err = mandates.Create(ctx, q, mandates.Agreement{MerchantID: mid.UUID(), CustomerID: customer, PaymentMethodID: id, PSPID: req.PSPID.UUID(),
+		_, err = payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: mid.UUID(), CustomerID: customer, PaymentMethodID: id, PSPID: req.PSPID.UUID(),
 			Rail: "nmi", Kind: charge.AgreementCardOnFile, Lineage: &charge.Mandate{InitialTransactionID: saved.Metadata["verification_id"]}, AcceptedAt: now})
 		return err
 	})
@@ -147,7 +146,7 @@ func platformSetupResult(row gen.BillingPaymentMethod, customer uuid.UUID) (Save
 	if row.CustomerID != customer {
 		return SavedCard{}, ErrCollectionConflict
 	}
-	if !paymentmethods.Chargeable(row) {
+	if !payments.Chargeable(row) {
 		return SavedCard{}, ErrPaymentMethodStale
 	}
 	method, err := models.PaymentMethodFromGen(row)

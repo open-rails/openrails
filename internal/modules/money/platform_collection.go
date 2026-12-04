@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
@@ -28,9 +28,9 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 		return nil, err
 	}
 	if mid.UUID() != method.MerchantID || custodians.ProtocolOf(method.Custodian) != custodians.ProtocolBasisTheory {
-		return nil, charge.ErrInstrumentChanged
+		return nil, payments.ErrInstrumentChanged
 	}
-	if err := charge.ValidateEngineInstrument(method.Rail, charge.FreezeInstrument(method, psp), nil); err != nil {
+	if err := payments.ValidateEngineInstrument(method.Rail, payments.FreezeInstrument(method, psp), nil); err != nil {
 		return nil, err
 	}
 	svc := b.merchants()
@@ -53,7 +53,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 	}
 	transport := b.custodianTransport(custody.Custodian)
 	if custody.Custodian != method.Custodian || transport != nil && custody.Environment != config.ClassTest {
-		return nil, charge.ErrInstrumentChanged
+		return nil, payments.ErrInstrumentChanged
 	}
 	bt, err := railresolve.BasisTheoryClient(ctx, controls.View{DB: b.DB}, mid, basistheory.Config{APIKey: custody.APIKey, BaseURL: custody.APIBaseURL, Transport: transport})
 	if err != nil {
@@ -74,7 +74,7 @@ func (b *MerchantCollectionAdapterBuilder) ResolveBasisTheoryNMICharge(ctx conte
 }
 
 // platformRenewalAccount selects an account for a new attempt, not a retry of
-// an accepted operation: one the card's record lets charge it (charge.MayCharge)
+// an accepted operation: one the card's record lets charge it (payments.MayCharge)
 // that can use the recurring reference, which the rail decides.
 func platformRenewalAccount(ctx context.Context, q *gen.Queries, configuration *merchants.Service, method gen.BillingPaymentMethod, agreement gen.BillingMandate) (uuid.UUID, error) {
 	mid := billing.MerchantID(method.MerchantID)
@@ -86,7 +86,7 @@ func platformRenewalAccount(ctx context.Context, q *gen.Queries, configuration *
 		if !account.Declared || account.DuplicateAccount {
 			continue
 		}
-		if err := charge.MayCharge(ctx, q, method, account.ID); errors.Is(err, charge.ErrPSPCannotCharge) {
+		if err := payments.MayCharge(ctx, q, method, account.ID); errors.Is(err, payments.ErrPSPCannotCharge) {
 			continue
 		} else if err != nil {
 			return uuid.Nil, err
@@ -99,5 +99,5 @@ func platformRenewalAccount(ctx context.Context, q *gen.Queries, configuration *
 			return account.ID, nil
 		}
 	}
-	return uuid.Nil, fmt.Errorf("%w: no configured account can use the recurring reference from account %s", charge.ErrNoRoute, agreement.PspID)
+	return uuid.Nil, fmt.Errorf("%w: no configured account can use the recurring reference from account %s", payments.ErrNoRoute, agreement.PspID)
 }

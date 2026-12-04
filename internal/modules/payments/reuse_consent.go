@@ -1,4 +1,4 @@
-package mandates
+package payments
 
 import "strings"
 

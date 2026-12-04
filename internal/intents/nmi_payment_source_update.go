@@ -17,8 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -443,14 +442,14 @@ func (h *NMIPaymentSourceUpdateHandler) finalize(ctx context.Context, intent gen
 		}
 		now := h.now()
 		newID := p.NewPaymentMethodID
-		lineage, err := mandates.Citable(ctx, q, intent.MerchantID, sub.CustomerID, newID, sub.PspID, string(sub.Rail), charge.AgreementRecurring)
+		lineage, err := payments.CitableMandate(ctx, q, intent.MerchantID, sub.CustomerID, newID, sub.PspID, string(sub.Rail), charge.AgreementRecurring)
 		if err != nil {
 			return err
 		}
 		if lineage == nil && p.VerifiedTransactionID != "" {
 			lineage = &charge.Mandate{Kind: charge.AgreementRecurring, InitialTransactionID: p.VerifiedTransactionID}
 		}
-		if _, err := mandates.Replace(ctx, q, mandates.Agreement{MerchantID: intent.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: newID, PSPID: sub.PspID,
+		if _, err := payments.ReplaceMandate(ctx, q, payments.MandateAgreement{MerchantID: intent.MerchantID, CustomerID: sub.CustomerID, PaymentMethodID: newID, PSPID: sub.PspID,
 			Rail: string(sub.Rail), Kind: charge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: lineage, AcceptedAt: now}, now); err != nil {
 			return err
 		}
@@ -519,7 +518,7 @@ func (t *PaymentSourceUpdateThrough) ExecutePaymentSourceUpdate(ctx context.Cont
 		row, lerr := gen.New(tx).GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: sub.MerchantID, ID: newPM.ID})
 		if lerr != nil {
 			if errors.Is(lerr, pgx.ErrNoRows) {
-				return fmt.Errorf("payment method %s: %w", newPM.ID, paymentmethods.ErrPaymentMethodNotFound)
+				return fmt.Errorf("payment method %s: %w", newPM.ID, payments.ErrPaymentMethodNotFound)
 			}
 			return lerr
 		}

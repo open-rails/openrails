@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -47,7 +47,7 @@ func setRetryAfter(r *httprequest.Request, err error) {
 func Refusal(err error) *api.APIError {
 	var line *invoices.LineError
 	var blocked *payment.CardAttemptsBlockedError
-	var refused *paymentmethods.PaymentMethodError
+	var refused *payments.PaymentMethodError
 	var lastActive *merchants.LastActivePSPError
 	var limited *merchants.ProbeLimitedError
 	var catalogFailed *service.CatalogApplyError

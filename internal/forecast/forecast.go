@@ -37,7 +37,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
@@ -289,7 +289,7 @@ func (r *run) manualRebill(ctx context.Context, d *db.DB, observed *models.Subsc
 	switch {
 	case errors.Is(err, intents.ErrRebillNotRetryable):
 		return nil
-	case errors.Is(err, charge.ErrAgreementRequired):
+	case errors.Is(err, payments.ErrAgreementRequired):
 		r.change(sub, r.dueAt(sub), "awaiting_method", "its card's agreement does not cover recovery charges: it waits for a card the customer agrees to", r.passBlockers(billing.ForecastCharge))
 		return nil
 	case err != nil:

@@ -27,7 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	billingservice "github.com/open-rails/openrails/internal/service"
@@ -79,7 +79,7 @@ func listPaymentMethods(r *httprequest.Request, customer billing.CustomerID, end
 	if !ok {
 		return
 	}
-	methods, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ListPage(r.Request.Context(), customer.UUID(), page)
+	methods, err := payments.NewPaymentMethodRepo(r.State.DB).ListPage(r.Request.Context(), customer.UUID(), page)
 	if err != nil {
 		writeRefusal(r, err, "failed to list payment methods")
 		return
@@ -293,7 +293,7 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 	if details.Email == "" && user.Email != nil {
 		details.Email = strings.TrimSpace(*user.Email)
 	}
-	create := &paymentmethods.CreatePaymentMethodRequest{
+	create := &payments.CreatePaymentMethodRequest{
 		PaymentToken:   strings.TrimSpace(req.Token),
 		Card:           (*cardguard.Card)(req.Card),
 		PSPID:          pspID,
@@ -316,14 +316,14 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 	if err != nil {
 		r.Log.ErrorContext(ctx, "Failed to create payment method", logx.Err(err), "request_id", r.RequestID(), "user_id", user.ID)
 		switch {
-		case errors.Is(err, paymentmethods.ErrPSPRequired), errors.Is(err, paymentmethods.ErrPSPUnavailable),
-			errors.Is(err, paymentmethods.ErrPaymentMethodsUnsupportedOnRail):
+		case errors.Is(err, payments.ErrPSPRequired), errors.Is(err, payments.ErrPSPUnavailable),
+			errors.Is(err, payments.ErrPaymentMethodsUnsupportedOnRail):
 			r.APIError(api.Coded(billing.CodeInvalidParam, err.Error()).WithParam("psp_id"))
 			return
 		case errors.Is(err, merchants.ErrConfigUnavailable):
 			r.ErrorCode(billing.CodeServiceUnavailable, "payment rail credentials are temporarily unavailable")
 			return
-		case errors.Is(err, paymentmethods.ErrPaymentDuplicateRefused):
+		case errors.Is(err, payments.ErrPaymentDuplicateRefused):
 			r.ErrorCode(billing.CodePaymentDuplicateRefused, err.Error())
 			return
 		case writeCardEntryError(r, err):
@@ -334,10 +334,10 @@ func savePaymentMethod(r *httprequest.Request, user *payment.CustomerIdentity, r
 			return
 		}
 		// Only a card the provider refused counts toward card-testing blocks.
-		if paymentmethods.CardRefused(err) {
+		if payments.CardRefused(err) {
 			recordCardFailure(r, abuse.CustomerSubject(user.ID), abuse.AddressSubject(r.ClientIP()), abuse.MerchantSubject)
 		}
-		var pmErr *paymentmethods.PaymentMethodError
+		var pmErr *payments.PaymentMethodError
 		if errors.As(err, &pmErr) {
 			writePaymentMethodError(r, pmErr)
 			return
@@ -384,7 +384,7 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 		return
 	}
-	method, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).GetByID(r.Request.Context(), id.UUID())
+	method, err := payments.NewPaymentMethodRepo(r.State.DB).GetByID(r.Request.Context(), id.UUID())
 	if err != nil || method.CustomerID.String() != user.ID {
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 		return
@@ -418,13 +418,13 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 }
 
 func writeSavedCard(r *httprequest.Request, user *payment.CustomerIdentity, status int, saved payment.SavedCard, err error) {
-	var refused *paymentmethods.PaymentMethodError
+	var refused *payments.PaymentMethodError
 	switch {
 	case errors.As(err, &refused):
 		recordCardFailure(r, abuse.CustomerSubject(user.ID), abuse.AddressSubject(r.ClientIP()), abuse.MerchantSubject)
 		writePaymentMethodError(r, refused)
 		return
-	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound):
+	case errors.Is(err, payments.ErrPaymentMethodNotFound):
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 		return
 	case errors.Is(err, payment.ErrPaymentMethodStale):
@@ -503,9 +503,9 @@ func deletePaymentMethod(r *httprequest.Request, customer billing.CustomerID) {
 // ownedPaymentMethod loads a method the customer owns; another customer's is
 // indistinguishable from a missing one.
 func ownedPaymentMethod(r *httprequest.Request, id uuid.UUID, customerID string) (*models.PaymentMethod, bool) {
-	pm, err := paymentmethods.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(r.Request.Context(), id, customerID)
+	pm, err := payments.NewPaymentMethodRepo(r.State.DB).ValidatePaymentMethodOperation(r.Request.Context(), id, customerID)
 	switch {
-	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound), errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied):
+	case errors.Is(err, payments.ErrPaymentMethodNotFound), errors.Is(err, payments.ErrPaymentMethodAccessDenied):
 		r.ErrorCode(billing.CodeResourceNotFound, "Payment method not found")
 		return nil, false
 	case err != nil:

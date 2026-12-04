@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -219,7 +219,7 @@ func writeChangeTierError(r *httprequest.Request, err error) {
 		return
 	}
 
-	var pmErr *paymentmethods.PaymentMethodError
+	var pmErr *payments.PaymentMethodError
 	if errors.As(err, &pmErr) {
 		writePaymentMethodError(r, pmErr)
 		return

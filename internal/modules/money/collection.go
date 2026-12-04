@@ -13,8 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -101,8 +100,8 @@ func (c *ScopedCharger) Prepare(ctx context.Context, req ChargeRequest) (Prepare
 	if method.CustomerID != req.Customer.UUID() {
 		return nil, fmt.Errorf("payment method belongs to another customer")
 	}
-	if !paymentmethods.Chargeable(method) {
-		return nil, fmt.Errorf("%w: payment method cannot be charged", charge.ErrInstrumentChanged)
+	if !payments.Chargeable(method) {
+		return nil, fmt.Errorf("%w: payment method cannot be charged", payments.ErrInstrumentChanged)
 	}
 	if err := req.Instrument.Validate(); err != nil {
 		return nil, err
@@ -113,9 +112,9 @@ func (c *ScopedCharger) Prepare(ctx context.Context, req ChargeRequest) (Prepare
 	if req.Initiator == charge.InitiatorMerchant {
 		// The card lost its agreement after enqueue: nothing is sent, and the
 		// next attempt stops for the customer.
-		if err := requireCollectionAgreement(ctx, c.db.Gen(ctx), charge.CustodyOf(c.db), method, false); err != nil {
-			if errors.Is(err, charge.ErrAgreementRequired) {
-				return nil, fmt.Errorf("%w: %w", charge.ErrInstrumentChanged, err)
+		if err := requireCollectionAgreement(ctx, c.db.Gen(ctx), payments.CustodyOf(c.db), method, false); err != nil {
+			if errors.Is(err, payments.ErrAgreementRequired) {
+				return nil, fmt.Errorf("%w: %w", payments.ErrInstrumentChanged, err)
 			}
 			return nil, err
 		}
@@ -178,21 +177,21 @@ func (c *ScopedCharger) checkInstrumentForSubmit(ctx context.Context, req Charge
 		}
 		method, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: req.MerchantID, ID: req.PaymentMethodID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return charge.ErrInstrumentChanged
+			return payments.ErrInstrumentChanged
 		}
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != req.Customer.UUID() || !paymentmethods.Chargeable(method) || normalizeRail(method.Rail) != rail {
-			return charge.ErrInstrumentChanged
+		if method.CustomerID != req.Customer.UUID() || !payments.Chargeable(method) || normalizeRail(method.Rail) != rail {
+			return payments.ErrInstrumentChanged
 		}
 		if err := req.Instrument.Matches(method); err != nil {
 			return err
 		}
-		if err := mandates.Recheck(ctx, q, req.MerchantID, req.Instrument.Mandate); err != nil {
-			return errors.Join(charge.ErrInstrumentChanged, err)
+		if err := payments.RecheckMandate(ctx, q, req.MerchantID, req.Instrument.Mandate); err != nil {
+			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
-		if err := charge.RecheckCustodianBinding(ctx, nil, q, charge.CustodyOf(c.db), method, req.Instrument.PSPID, "", req.CustodianBinding); err != nil {
+		if err := payments.RecheckCustodianBinding(ctx, nil, q, payments.CustodyOf(c.db), method, req.Instrument.PSPID, "", req.CustodianBinding); err != nil {
 			return err
 		}
 		return nil

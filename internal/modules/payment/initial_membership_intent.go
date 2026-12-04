@@ -20,10 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
 	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
@@ -501,7 +499,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				return err
 			}
 			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, attempts.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Purchases.now()); err != nil {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Purchases.now()); err != nil {
 					return err
 				}
 			}
@@ -545,7 +543,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 				}
 			}
 			if paid {
-				if err := recordInitialAttempt(ctx, d, in, p, attempts.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Purchases.now()); err != nil {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Approved: true, TransactionID: transaction, PaymentID: &p.Terms.PaymentID}, h.Purchases.now()); err != nil {
 					return err
 				}
 			}
@@ -561,7 +559,7 @@ func (h *InitialMembershipIntentHandler) complete(ctx context.Context, in gen.Bi
 			}
 		} else {
 			if answer, transaction, declined := refusal.Declined(); declined && p.Terms.Amount > 0 {
-				if err := recordInitialAttempt(ctx, d, in, p, attempts.Attempt{Answer: answer, TransactionID: transaction}, h.Purchases.now()); err != nil {
+				if err := recordInitialAttempt(ctx, d, in, p, payments.Attempt{Answer: answer, TransactionID: transaction}, h.Purchases.now()); err != nil {
 					return err
 				}
 			}
@@ -705,14 +703,14 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Cont
 		if err != nil {
 			return err
 		}
-		if method.CustomerID != p.Terms.CustomerID || !paymentmethods.Chargeable(method) {
-			return charge.ErrInstrumentChanged
+		if method.CustomerID != p.Terms.CustomerID || !payments.Chargeable(method) {
+			return payments.ErrInstrumentChanged
 		}
 		if err = p.Instrument.Matches(method); err != nil {
 			return err
 		}
-		if err = mandates.Recheck(ctx, d.Gen(ctx), in.MerchantID, p.Instrument.Mandate); err != nil {
-			return errors.Join(charge.ErrInstrumentChanged, err)
+		if err = payments.RecheckMandate(ctx, d.Gen(ctx), in.MerchantID, p.Instrument.Mandate); err != nil {
+			return errors.Join(payments.ErrInstrumentChanged, err)
 		}
 		var deploymentURL string
 		if h.Purchases != nil && h.Purchases.Config != nil {
@@ -722,7 +720,7 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Cont
 		if h.Purchases != nil {
 			reg = h.Purchases.Custodians
 		}
-		if err := charge.RecheckCustodianBinding(ctx, reg, d.Gen(ctx), charge.CustodyOf(d), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
+		if err := payments.RecheckCustodianBinding(ctx, reg, d.Gen(ctx), payments.CustodyOf(d), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
 			return err
 		}
 		proof, submitted, err = intents.NewStore(d).BeginInitialMembershipPayment(ctx, in)
@@ -740,11 +738,11 @@ func (h *InitialMembershipIntentHandler) completeInitialNonexecution(ctx context
 
 // recordInitialAttempt records the enrollment charge's answer in its
 // completion transaction.
-func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p InitialMembershipPayload, a attempts.Attempt, at time.Time) error {
+func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p InitialMembershipPayload, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Terms.CustomerID, *in.PspID, in.Rail
-	a.Kind, a.Owner, a.At, a.Target, a.Step = attempts.Initial, attempts.OwnerOf(p.Terms.CollectionPolicy), at, p.Terms.PriceID.String(), "charge"
+	a.Kind, a.Owner, a.At, a.Target, a.Step = payments.AttemptKindInitial, payments.OwnerOf(p.Terms.CollectionPolicy), at, p.Terms.PriceID.String(), "charge"
 	if p.Change() {
-		a.Kind = attempts.Upgrade
+		a.Kind = payments.AttemptKindUpgrade
 	}
 	a.Amount, a.Currency = p.Terms.Amount, p.Terms.Currency
 	a.SubscriptionID, a.PaymentMethodID, a.ProviderIntentID = &p.Terms.SubscriptionID, &p.Terms.PaymentMethodID, &in.ID
@@ -753,7 +751,7 @@ func recordInitialAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderI
 		a.TokenType = charge.TokenTypePANViaProxy
 	}
 	a.Sent = p.Instrument.Mandate
-	return attempts.Record(ctx, d.Gen(ctx), a)
+	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
 
 // recordEnrollmentMandate records the new subscription's recurring mandate.
@@ -769,7 +767,7 @@ func recordEnrollmentMandate(ctx context.Context, q *gen.Queries, in gen.Billing
 		}
 		lineage = &charge.Mandate{InitialTransactionID: ref}
 	}
-	_, err := mandates.Create(ctx, q, mandates.Agreement{MerchantID: in.MerchantID, CustomerID: p.Terms.CustomerID, PaymentMethodID: p.Terms.PaymentMethodID, PSPID: *in.PspID,
+	_, err := payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: in.MerchantID, CustomerID: p.Terms.CustomerID, PaymentMethodID: p.Terms.PaymentMethodID, PSPID: *in.PspID,
 		Rail: in.Rail, Kind: charge.AgreementRecurring, SubscriptionID: &p.Terms.SubscriptionID, Lineage: lineage, AcceptedAt: p.Terms.AcceptedAt})
 	return err
 }

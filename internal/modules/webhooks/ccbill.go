@@ -29,7 +29,6 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	identitydir "github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/lifecycle"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/money"
@@ -620,9 +619,9 @@ func (s *CCBillWebhookService) handleNewSaleFailure(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			if err := attempts.Record(ctx, db.NewWithPgxTx(s.Log, tx).Gen(ctx), attempts.Attempt{
+			if err := payments.RecordAttempt(ctx, db.NewWithPgxTx(s.Log, tx).Gen(ctx), payments.Attempt{
 				MerchantID: price.MerchantID, CustomerID: customer.UUID(), PSPID: psp, Rail: string(models.RailCCBill),
-				Kind: attempts.Initial, Owner: attempts.OwnerProvider, NewCard: true, ObservedVia: "webhook", Target: price.ID.String(),
+				Kind: payments.AttemptKindInitial, Owner: payments.OwnerProvider, NewCard: true, ObservedVia: "webhook", Target: price.ID.String(),
 				Answer: decline.Evidence{Code: strings.TrimSpace(failureCode), Text: strings.TrimSpace(failureReason)}, TransactionID: strings.TrimSpace(transactionID),
 				Amount: price.Amount, Currency: price.Currency, At: s.now(),
 			}); err != nil {
@@ -1562,7 +1561,7 @@ func (s *CCBillWebhookService) handleRenewalSuccessInternal(ctx context.Context,
 			return err
 		}
 		read := err == nil && prior.SubscriptionID != nil && *prior.SubscriptionID == sub.ID
-		inserted, err := attempts.Insert(ctx, q, attempts.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: rail, Kind: attempts.Rebill, Owner: attempts.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil})
+		inserted, err := payments.InsertAttempt(ctx, q, payments.Attempt{MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: rail, Kind: payments.AttemptKindRebill, Owner: payments.OwnerProvider, ProviderSchedule: true, ObservedVia: "webhook", Approved: true, TransactionID: transactionID, Amount: bill.Total, Currency: bill.Currency, At: *at, SubscriptionID: &sub.ID, Renewal: &payments.RenewalAttempt{SubscriptionID: sub.ID, DueAt: bill.PeriodStart}, InvoiceID: nil})
 		if err != nil {
 			return err
 		}
@@ -1751,16 +1750,16 @@ func ccbillDeclinedPeriod(sub *models.Subscription, renewalAt *time.Time) time.T
 // per transaction. CCBill's RenewalFailure states no amount or currency: the
 // attempt's stay unknown, and its renewal bills its terms.
 func (s *CCBillWebhookService) recordCCBillDecline(ctx context.Context, d *db.DB, sub *models.Subscription, due time.Time, invoice *uuid.UUID, transactionID string, at time.Time, answer decline.Evidence) error {
-	a := attempts.Attempt{
+	a := payments.Attempt{
 		MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(models.RailCCBill),
-		Kind: attempts.Rebill, Owner: attempts.OwnerOf(sub.CollectionPolicy), ProviderSchedule: true, ObservedVia: "webhook",
+		Kind: payments.AttemptKindRebill, Owner: payments.OwnerOf(sub.CollectionPolicy), ProviderSchedule: true, ObservedVia: "webhook",
 		Answer: answer, TransactionID: strings.TrimSpace(transactionID), At: at, SubscriptionID: &sub.ID, PaymentMethodID: sub.PaymentMethodID,
 		InvoiceID: invoice,
 	}
 	if !due.IsZero() {
-		a.Renewal = &attempts.Renewal{SubscriptionID: sub.ID, DueAt: due}
+		a.Renewal = &payments.RenewalAttempt{SubscriptionID: sub.ID, DueAt: due}
 	}
-	return attempts.Record(ctx, d.Gen(ctx), a)
+	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
 
 // handleCancel mirrors CCBill ending its schedule. A cancel CCBill states was

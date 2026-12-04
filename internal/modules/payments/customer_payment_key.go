@@ -1,4 +1,4 @@
-package charge
+package payments
 
 import (
 	"crypto/sha256"

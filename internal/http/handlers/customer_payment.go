@@ -13,7 +13,7 @@ import (
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	billingservice "github.com/open-rails/openrails/internal/service"
 )
@@ -123,7 +123,7 @@ func customerPaymentError(r *httprequest.Request, err error) {
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentNotRetryable, "this card is not charged again for this renewal; set another payment method on the subscription"))
 	case errors.Is(err, intents.ErrRebillNotRetryable):
 		r.APIError(api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePaymentNotRetryable, "resource is not payable now"))
-	case errors.Is(err, money.ErrDefaultPaymentMethodInvalid), errors.Is(err, money.ErrDefaultPaymentMethodRequired), errors.Is(err, charge.ErrAgreementRequired):
+	case errors.Is(err, money.ErrDefaultPaymentMethodInvalid), errors.Is(err, money.ErrDefaultPaymentMethodRequired), errors.Is(err, payments.ErrAgreementRequired):
 		r.APIError(api.NewAPIError(http.StatusBadRequest, billing.ErrorTypeInvalidRequest, billing.CodeInvalidPaymentMethod, "payment method is not eligible"))
 	default:
 		r.InternalError("customer payment failed", err)

@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -73,13 +73,13 @@ func withCardVaultBilling(ctx context.Context, billing nmi.CreateCustomerVaultDa
 type NMICardVaultHandler struct {
 	DB      *db.DB
 	Posture ModeView
-	Clients *paymentmethods.RailPaymentMethodService
+	Clients *payments.RailPaymentMethodService
 	Store   *Store
 	Clock   clockwork.Clock
 	Policy  BackoffPolicy
 }
 
-func NewNMICardVaultHandler(d *db.DB, clients *paymentmethods.RailPaymentMethodService, store *Store, posture ModeView, clock clockwork.Clock) *NMICardVaultHandler {
+func NewNMICardVaultHandler(d *db.DB, clients *payments.RailPaymentMethodService, store *Store, posture ModeView, clock clockwork.Clock) *NMICardVaultHandler {
 	return &NMICardVaultHandler{DB: d, Clients: clients, Store: store, Posture: posture, Clock: clock, Policy: DefaultBackoff}
 }
 
@@ -205,8 +205,8 @@ func (h *NMICardVaultHandler) advance(ctx context.Context, intent gen.BillingPro
 }
 
 func (h *NMICardVaultHandler) methodSaved(ctx context.Context, id uuid.UUID) (bool, error) {
-	_, err := paymentmethods.NewPaymentMethodRepo(h.DB).GetByID(ctx, id)
-	if errors.Is(err, paymentmethods.ErrPaymentMethodNotFound) {
+	_, err := payments.NewPaymentMethodRepo(h.DB).GetByID(ctx, id)
+	if errors.Is(err, payments.ErrPaymentMethodNotFound) {
 		return false, nil
 	}
 	return err == nil, err
@@ -215,8 +215,8 @@ func (h *NMICardVaultHandler) methodSaved(ctx context.Context, id uuid.UUID) (bo
 // CardVaultThrough posts the card-vault intent and executes it in this request.
 type CardVaultThrough struct{ Runner *Runner }
 
-func (t *CardVaultThrough) ExecuteCardVault(ctx context.Context, req paymentmethods.CardVaultRequest) (paymentmethods.CardVaultOutcome, error) {
-	var out paymentmethods.CardVaultOutcome
+func (t *CardVaultThrough) ExecuteCardVault(ctx context.Context, req payments.CardVaultRequest) (payments.CardVaultOutcome, error) {
+	var out payments.CardVaultOutcome
 	if t == nil || t.Runner == nil {
 		req.Card.Zero()
 		return out, errors.New("card vault intent runner not wired")

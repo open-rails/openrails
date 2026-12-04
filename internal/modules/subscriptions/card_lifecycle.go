@@ -12,14 +12,14 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/lifecycle"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // ApplyCardLifecycle applies a card event and carries it to the subscriptions
 // the card pays, in d's transaction. Notices are recorded there too; a remote
 // account-inbox channel delivers its durable work after commit.
-func (s *SubscriptionLifecycleService) ApplyCardLifecycle(ctx context.Context, d *db.DB, ev paymentmethods.CardEvent) (paymentmethods.CardLifecycle, []*models.NotificationEvent, error) {
-	life, err := paymentmethods.ApplyCardLifecycle(ctx, d.Gen(ctx), ev)
+func (s *SubscriptionLifecycleService) ApplyCardLifecycle(ctx context.Context, d *db.DB, ev payments.CardEvent) (payments.CardLifecycle, []*models.NotificationEvent, error) {
+	life, err := payments.ApplyCardLifecycle(ctx, d.Gen(ctx), ev)
 	if err != nil {
 		return life, nil, err
 	}
@@ -31,7 +31,7 @@ func (s *SubscriptionLifecycleService) ApplyCardLifecycle(ctx context.Context, d
 // reissue wakes those waiting on the card. A brand change, closure or contact
 // advice asks their members to act; renewals then wait for the customer
 // (mandates hold or end), and a closed card never cancels a subscription.
-func (s *SubscriptionLifecycleService) FollowCardChange(ctx context.Context, d *db.DB, life paymentmethods.CardLifecycle, now time.Time) ([]*models.NotificationEvent, error) {
+func (s *SubscriptionLifecycleService) FollowCardChange(ctx context.Context, d *db.DB, life payments.CardLifecycle, now time.Time) ([]*models.NotificationEvent, error) {
 	switch {
 	case life.Change.NeedsCustomer():
 		return s.AskForCard(ctx, d, life.Method.MerchantID, life.Method.ID, now)

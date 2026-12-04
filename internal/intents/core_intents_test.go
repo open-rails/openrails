@@ -12,7 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 )
 
@@ -144,7 +144,7 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 	platPayload, _ := json.Marshal(PlatformMethodDeletePayload{
 		CustomerID:      cid,
 		PaymentMethodID: pmid,
-		Instrument: charge.FrozenInstrument{
+		Instrument: payments.FrozenInstrument{
 			Custodian:     models.CustodianPlatform,
 			CustodianID:   custID,
 			RailMethodRef: "tok_123",

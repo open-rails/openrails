@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -56,7 +55,7 @@ type PurchaseService struct {
 	EntitlementService       *entitlements.EntitlementService
 	NMISaleService           *NMISaleService
 	CustodianSaleService     *CustodianSaleService
-	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
+	RailPaymentMethodService *payments.RailPaymentMethodService
 	MerchantSecrets          merchants.MerchantSecretReader
 	ProviderSecrets          *merchants.Service
 	// StripeService resolves or creates the Stripe customer and runs the
@@ -100,7 +99,7 @@ func NewPurchaseService(logger *slog.Logger,
 	priceService *catalog.PriceService,
 	paymentService *payments.PaymentService,
 	entitlementService *entitlements.EntitlementService,
-	railPMService *paymentmethods.RailPaymentMethodService,
+	railPMService *payments.RailPaymentMethodService,
 	cfg *billing.Config,
 	railSet railresolve.Source,
 	clocks ...clockwork.Clock,

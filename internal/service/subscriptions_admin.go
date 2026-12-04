@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -164,7 +164,7 @@ func (s *Service) SubscriptionMandates(ctx context.Context, subs []billing.Subsc
 	for i, sub := range subs {
 		ids[i] = sub.ID.UUID()
 	}
-	byID, err := mandates.ForSubscriptions(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
+	byID, err := payments.MandatesForSubscriptions(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids)
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,4 @@
-package paymentmethods
+package payments
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/normalize"
@@ -27,7 +26,7 @@ type PaymentMethodRepo struct {
 func NewPaymentMethodRepo(d *db.DB) *PaymentMethodRepo { return &PaymentMethodRepo{db: d} }
 
 func (r *PaymentMethodRepo) Create(ctx context.Context, m *models.PaymentMethod) error {
-	if neutralVault(m) || !strings.EqualFold(strings.TrimSpace(string(m.Rail)), "nmi") {
+	if isNeutralVault(m) || !strings.EqualFold(strings.TrimSpace(string(m.Rail)), "nmi") {
 		return r.create(ctx, m)
 	}
 	return r.createNMI(ctx, m, nil)
@@ -37,7 +36,7 @@ func (r *PaymentMethodRepo) Create(ctx context.Context, m *models.PaymentMethod)
 // card_on_file mandate that verification established, in one transaction.
 func (r *PaymentMethodRepo) CreateStored(ctx context.Context, m *models.PaymentMethod, storing charge.Mandate, at time.Time) error {
 	return r.createNMI(ctx, m, func(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
-		_, err := mandates.Create(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: m.CustomerID, PaymentMethodID: m.ID, PSPID: *m.PspID,
+		_, err := CreateMandate(ctx, q, MandateAgreement{MerchantID: merchantID, CustomerID: m.CustomerID, PaymentMethodID: m.ID, PSPID: *m.PspID,
 			Rail: string(m.Rail), Kind: charge.AgreementCardOnFile, Lineage: &storing, AcceptedAt: at})
 		return err
 	})
@@ -74,9 +73,9 @@ func (r *PaymentMethodRepo) createNMI(ctx context.Context, m *models.PaymentMeth
 	})
 }
 
-// neutralVault reports a card saved into a neutral vault; any other is saved
+// isNeutralVault reports a card saved into a neutral vault; any other is saved
 // into its PSP's own.
-func neutralVault(m *models.PaymentMethod) bool {
+func isNeutralVault(m *models.PaymentMethod) bool {
 	return m.Custodian != "" && !models.PSPVault(m.Custodian)
 }
 
@@ -107,7 +106,7 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 	}
 	// The vault: a neutral one by its id, else the PSP's own by its PSP.
 	var vault *uuid.UUID
-	if neutralVault(m) {
+	if isNeutralVault(m) {
 		m.PspID = nil
 		if m.CustodianID == uuid.Nil {
 			m.CustodianID = db.CustodianIDFromContext(ctx)
@@ -157,9 +156,9 @@ func (r *PaymentMethodRepo) create(ctx context.Context, m *models.PaymentMethod)
 	m.Custodian, m.CustodianID = held.Custodian, held.CustodianID
 	// The status the row was stored with: active, or requires_action while
 	// its setup awaits the customer.
-	m.Status = StatusActive
+	m.Status = CardStatusActive
 	if m.SetupRef != "" {
-		m.Status = StatusRequiresAction
+		m.Status = CardStatusRequiresAction
 	}
 	return nil
 }

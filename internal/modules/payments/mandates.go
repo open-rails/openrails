@@ -1,10 +1,10 @@
-// Package mandates owns stored-credential agreements: one agreement on one
+// Mandates are stored-credential agreements: one agreement on one
 // saved card, recurring for a subscription, unscheduled for collection on the
 // customer's default card, or card_on_file for one-click reuse. A mandate holds the network
 // lineage its storing transaction established, scoped to the gateway account
 // that ran it. Charges cite a mandate, never references of their own. Every
 // lookup is scoped by merchant and customer.
-package mandates
+package payments
 
 import (
 	"bytes"
@@ -23,34 +23,34 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
-// End reasons.
+// Mandate end reasons.
 const (
-	EndReplaced             = "replaced"
-	EndBrandChanged         = "brand_changed"
-	EndClosed               = "closed"
-	EndSubscriptionEnded    = "subscription_ended"
-	EndPaymentMethodRemoved = "payment_method_removed"
-	// EndDisputed: a charge on the card was charged back.
-	EndDisputed = "disputed"
+	MandateEndReplaced             = "replaced"
+	MandateEndBrandChanged         = "brand_changed"
+	MandateEndClosed               = "closed"
+	MandateEndSubscriptionEnded    = "subscription_ended"
+	MandateEndPaymentMethodRemoved = "payment_method_removed"
+	// MandateEndDisputed: a charge on the card was charged back.
+	MandateEndDisputed = "disputed"
 )
 
 // Statuses a mandate can charge or be re-consented from.
 const (
-	StatusActive            = "active"
-	StatusRequiresReconsent = "requires_reconsent"
+	MandateStatusActive            = "active"
+	MandateStatusRequiresReconsent = "requires_reconsent"
 )
 
 var (
-	// ErrMissing: no mandate covers the charge on this card and account.
-	ErrMissing = fmt.Errorf("no mandate covers this charge: %w", charge.ErrAgreementRequired)
-	// ErrNotActive: the mandate exists but cannot authorize a charge now.
-	ErrNotActive = fmt.Errorf("mandate is not active: %w", charge.ErrAgreementRequired)
-	// ErrChanged: the mandate a charge froze no longer matches its row.
-	ErrChanged = errors.New("mandate changed since the charge was accepted")
+	// ErrMandateMissing: no mandate covers the charge on this card and account.
+	ErrMandateMissing = fmt.Errorf("no mandate covers this charge: %w", ErrAgreementRequired)
+	// ErrMandateNotActive: the mandate exists but cannot authorize a charge now.
+	ErrMandateNotActive = fmt.Errorf("mandate is not active: %w", ErrAgreementRequired)
+	// ErrMandateChanged: the mandate a charge froze no longer matches its row.
+	ErrMandateChanged = errors.New("mandate changed since the charge was accepted")
 )
 
-// Lineage is the mandate's references as a charge cites them.
-func Lineage(m gen.BillingMandate) *charge.Mandate {
+// MandateLineage is the mandate's references as a charge cites them.
+func MandateLineage(m gen.BillingMandate) *charge.Mandate {
 	out := &charge.Mandate{ID: m.ID, Kind: charge.Agreement(m.Kind)}
 	if m.InitialTransactionID != nil {
 		out.InitialTransactionID = *m.InitialTransactionID
@@ -64,10 +64,10 @@ func Lineage(m gen.BillingMandate) *charge.Mandate {
 	return out
 }
 
-// CitableKinds are the mandates whose lineage a charge under a may cite: the
+// CitableMandateKinds are the mandates whose lineage a charge under a may cite: the
 // same network sequence, or any on Stripe, whose off-session setup covers every
 // later off-session use and which links merchant-initiated charges itself.
-func CitableKinds(rail string, a charge.Agreement) []string {
+func CitableMandateKinds(rail string, a charge.Agreement) []string {
 	if rail == "stripe" {
 		return []string{string(charge.AgreementRecurring), string(charge.AgreementUnscheduled), string(charge.AgreementCardOnFile)}
 	}
@@ -77,21 +77,21 @@ func CitableKinds(rail string, a charge.Agreement) []string {
 	return []string{string(charge.AgreementUnscheduled), string(charge.AgreementCardOnFile)}
 }
 
-// Cites is the one rule for an agreement a charge cites: m's lineage backs a
+// MandateCites is the one rule for an agreement a charge cites: m's lineage backs a
 // charge on its card through psp under one of kinds when it is active on that
 // account and carries its storing transaction's references.
-func Cites(m gen.BillingMandate, psp uuid.UUID, kinds []string) bool {
-	return m.Status == StatusActive && m.InitialTransactionID != nil && m.PspID == psp && slices.Contains(kinds, m.Kind)
+func MandateCites(m gen.BillingMandate, psp uuid.UUID, kinds []string) bool {
+	return m.Status == MandateStatusActive && m.InitialTransactionID != nil && m.PspID == psp && slices.Contains(kinds, m.Kind)
 }
 
-// Cite is the lineage a charge through psp under one of kinds cites among a
+// CiteMandate is the lineage a charge through psp under one of kinds cites among a
 // card's agreements already read: the earliest that qualifies, nil when none
 // does.
-func Cite(agreements []gen.BillingMandate, psp uuid.UUID, kinds []string) *charge.Mandate {
+func CiteMandate(agreements []gen.BillingMandate, psp uuid.UUID, kinds []string) *charge.Mandate {
 	var first *gen.BillingMandate
 	for i := range agreements {
 		m := &agreements[i]
-		if !Cites(*m, psp, kinds) {
+		if !MandateCites(*m, psp, kinds) {
 			continue
 		}
 		if first == nil || m.CreatedAt.Before(first.CreatedAt) || m.CreatedAt.Equal(first.CreatedAt) && bytes.Compare(m.ID[:], first.ID[:]) < 0 {
@@ -101,28 +101,28 @@ func Cite(agreements []gen.BillingMandate, psp uuid.UUID, kinds []string) *charg
 	if first == nil {
 		return nil
 	}
-	return Lineage(*first)
+	return MandateLineage(*first)
 }
 
-// Citable is the lineage a charge under a on this customer's card, through
+// CitableMandate is the lineage a charge under a on this customer's card, through
 // psp, cites: nil when there is none and the charge is the storing transaction.
-func Citable(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, rail string, a charge.Agreement) (*charge.Mandate, error) {
+func CitableMandate(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, rail string, a charge.Agreement) (*charge.Mandate, error) {
 	if a == charge.AgreementNone {
 		return nil, nil
 	}
-	return CitableOf(ctx, q, merchantID, customerID, methodID, pspID, CitableKinds(rail, a))
+	return CitableMandateOf(ctx, q, merchantID, customerID, methodID, pspID, CitableMandateKinds(rail, a))
 }
 
-// CitableOf reads the card's agreements and returns the lineage Cite picks,
+// CitableMandateOf reads the card's agreements and returns the lineage CiteMandate picks,
 // held under a shared lock that conflicts with ending it.
-func CitableOf(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, kinds []string) (*charge.Mandate, error) {
+func CitableMandateOf(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, kinds []string) (*charge.Mandate, error) {
 	rows, err := q.ListLiveMandatesOfPaymentMethods(ctx, gen.ListLiveMandatesOfPaymentMethodsParams{MerchantID: merchantID, CustomerID: customerID, PaymentMethodIds: []uuid.UUID{methodID}})
 	if err != nil {
 		return nil, err
 	}
 	// Oldest first: the first that still qualifies once locked.
 	for _, m := range rows {
-		if !Cites(m, pspID, kinds) {
+		if !MandateCites(m, pspID, kinds) {
 			continue
 		}
 		locked, err := q.GetMandateForShare(ctx, gen.GetMandateForShareParams{MerchantID: merchantID, ID: m.ID})
@@ -132,8 +132,8 @@ func CitableOf(ctx context.Context, q *gen.Queries, merchantID, customerID, meth
 		if err != nil {
 			return nil, err
 		}
-		if Cites(locked, pspID, kinds) {
-			return Lineage(locked), nil
+		if MandateCites(locked, pspID, kinds) {
+			return MandateLineage(locked), nil
 		}
 	}
 	return nil, nil
@@ -145,7 +145,7 @@ func CitableOf(ctx context.Context, q *gen.Queries, merchantID, customerID, meth
 func SubscriptionAgreement(ctx context.Context, q *gen.Queries, merchantID, customerID, subscriptionID, methodID uuid.UUID) (gen.BillingMandate, error) {
 	m, err := q.GetLiveRecurringMandateForShare(ctx, gen.GetLiveRecurringMandateForShareParams{MerchantID: merchantID, SubscriptionID: subscriptionID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return m, ErrMissing
+		return m, ErrMandateMissing
 	}
 	if err != nil {
 		return m, err
@@ -153,35 +153,35 @@ func SubscriptionAgreement(ctx context.Context, q *gen.Queries, merchantID, cust
 	return m, validateAgreement(m, customerID, methodID)
 }
 
-// ForSubscription requires an agreement usable on the subscription's bound account.
-func ForSubscription(ctx context.Context, q *gen.Queries, merchantID, customerID, subscriptionID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
+// MandateForSubscription requires an agreement usable on the subscription's bound account.
+func MandateForSubscription(ctx context.Context, q *gen.Queries, merchantID, customerID, subscriptionID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
 	m, err := SubscriptionAgreement(ctx, q, merchantID, customerID, subscriptionID, methodID)
 	if err != nil {
 		return nil, err
 	}
 	if m.PspID != pspID {
-		return nil, fmt.Errorf("%w: mandate %s is on another account", ErrMissing, m.ID)
+		return nil, fmt.Errorf("%w: mandate %s is on another account", ErrMandateMissing, m.ID)
 	}
-	return Lineage(m), nil
+	return MandateLineage(m), nil
 }
 
-// ForCollection is the active unscheduled mandate a collection on this card,
+// MandateForCollection is the active unscheduled mandate a collection on this card,
 // through psp, charges under, read under a shared lock.
-func ForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
+func MandateForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
 	m, err := q.GetLiveUnscheduledMandateForShare(ctx, gen.GetLiveUnscheduledMandateForShareParams{MerchantID: merchantID, CustomerID: customerID})
 	return forCollection(m, err, customerID, methodID, pspID)
 }
 
-// ReadForCollection is ForCollection without the lock: whether a collection
+// ReadMandateForCollection is MandateForCollection without the lock: whether a collection
 // could charge, as a read-only snapshot asks it.
-func ReadForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
+func ReadMandateForCollection(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
 	m, err := q.GetLiveUnscheduledMandate(ctx, gen.GetLiveUnscheduledMandateParams{MerchantID: merchantID, CustomerID: customerID})
 	return forCollection(m, err, customerID, methodID, pspID)
 }
 
 func forCollection(m gen.BillingMandate, err error, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrMissing
+		return nil, ErrMandateMissing
 	}
 	if err != nil {
 		return nil, err
@@ -193,51 +193,51 @@ func forCollection(m gen.BillingMandate, err error, customerID, methodID, pspID 
 // the card it charges, with references from the account it charges through.
 func chargeable(m gen.BillingMandate, customerID, methodID, pspID uuid.UUID) (*charge.Mandate, error) {
 	if m.PspID != pspID {
-		return nil, fmt.Errorf("%w: mandate %s is on another account", ErrMissing, m.ID)
+		return nil, fmt.Errorf("%w: mandate %s is on another account", ErrMandateMissing, m.ID)
 	}
 	if err := validateAgreement(m, customerID, methodID); err != nil {
 		return nil, err
 	}
-	return Lineage(m), nil
+	return MandateLineage(m), nil
 }
 
 func validateAgreement(m gen.BillingMandate, customerID, methodID uuid.UUID) error {
 	if m.CustomerID != customerID || m.PaymentMethodID == nil || *m.PaymentMethodID != methodID {
-		return fmt.Errorf("%w: mandate %s is on another customer or card", ErrMissing, m.ID)
+		return fmt.Errorf("%w: mandate %s is on another customer or card", ErrMandateMissing, m.ID)
 	}
-	if m.Status != StatusActive {
-		return fmt.Errorf("%w: mandate %s is %s", ErrNotActive, m.ID, m.Status)
+	if m.Status != MandateStatusActive {
+		return fmt.Errorf("%w: mandate %s is %s", ErrMandateNotActive, m.ID, m.Status)
 	}
 	if m.InitialTransactionID == nil {
-		return fmt.Errorf("%w: mandate %s has no storing transaction", ErrMissing, m.ID)
+		return fmt.Errorf("%w: mandate %s has no storing transaction", ErrMandateMissing, m.ID)
 	}
 	return nil
 }
 
-// Recheck confirms, under a shared lock, that a lineage a charge froze is
+// RecheckMandate confirms, under a shared lock, that a lineage a charge froze is
 // still its mandate's and the mandate is active. nil cites nothing.
-func Recheck(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cited *charge.Mandate) error {
+func RecheckMandate(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, cited *charge.Mandate) error {
 	if cited == nil {
 		return nil
 	}
 	m, err := q.GetMandateForShare(ctx, gen.GetMandateForShareParams{MerchantID: merchantID, ID: cited.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("%w: mandate %s is gone", ErrChanged, cited.ID)
+		return fmt.Errorf("%w: mandate %s is gone", ErrMandateChanged, cited.ID)
 	}
 	if err != nil {
 		return err
 	}
-	if m.Status != StatusActive {
-		return fmt.Errorf("%w: mandate %s is %s", ErrNotActive, m.ID, m.Status)
+	if m.Status != MandateStatusActive {
+		return fmt.Errorf("%w: mandate %s is %s", ErrMandateNotActive, m.ID, m.Status)
 	}
-	if *Lineage(m) != *cited {
-		return fmt.Errorf("%w: mandate %s", ErrChanged, m.ID)
+	if *MandateLineage(m) != *cited {
+		return fmt.Errorf("%w: mandate %s", ErrMandateChanged, m.ID)
 	}
 	return nil
 }
 
-// Agreement is one mandate to record.
-type Agreement struct {
+// MandateAgreement is one mandate to record.
+type MandateAgreement struct {
 	MerchantID, CustomerID, PaymentMethodID, PSPID uuid.UUID
 	Rail                                           string
 	Kind                                           charge.Agreement
@@ -252,7 +252,7 @@ type Agreement struct {
 	AcceptedAt time.Time
 }
 
-func (a Agreement) insert() (gen.InsertMandateParams, error) {
+func (a MandateAgreement) insert() (gen.InsertMandateParams, error) {
 	p := gen.InsertMandateParams{
 		MerchantID: a.MerchantID, CustomerID: a.CustomerID, PaymentMethodID: a.PaymentMethodID, PspID: a.PSPID,
 		Rail: a.Rail, Kind: string(a.Kind), SubscriptionID: a.SubscriptionID,
@@ -287,8 +287,8 @@ func (a Agreement) insert() (gen.InsertMandateParams, error) {
 	return p, nil
 }
 
-// Create records a new active mandate.
-func Create(ctx context.Context, q *gen.Queries, a Agreement) (gen.BillingMandate, error) {
+// CreateMandate records a new active mandate.
+func CreateMandate(ctx context.Context, q *gen.Queries, a MandateAgreement) (gen.BillingMandate, error) {
 	p, err := a.insert()
 	if err != nil {
 		return gen.BillingMandate{}, err
@@ -296,9 +296,9 @@ func Create(ctx context.Context, q *gen.Queries, a Agreement) (gen.BillingMandat
 	return q.InsertMandate(ctx, p)
 }
 
-// Replace makes a the live mandate of its scope: an equivalent live one (same
+// ReplaceMandate makes a the live mandate of its scope: an equivalent live one (same
 // card, account and lineage) stands; any other ends as replaced first.
-func Replace(ctx context.Context, q *gen.Queries, a Agreement, now time.Time) (gen.BillingMandate, error) {
+func ReplaceMandate(ctx context.Context, q *gen.Queries, a MandateAgreement, now time.Time) (gen.BillingMandate, error) {
 	p, err := a.insert()
 	if err != nil {
 		return gen.BillingMandate{}, err
@@ -308,12 +308,12 @@ func Replace(ctx context.Context, q *gen.Queries, a Agreement, now time.Time) (g
 		return gen.BillingMandate{}, err
 	}
 	if found {
-		if live.Status == StatusActive && live.PaymentMethodID != nil && *live.PaymentMethodID == a.PaymentMethodID && live.PspID == a.PSPID && sameLineage(live, a.Lineage) {
+		if live.Status == MandateStatusActive && live.PaymentMethodID != nil && *live.PaymentMethodID == a.PaymentMethodID && live.PspID == a.PSPID && sameLineage(live, a.Lineage) {
 			return live, nil
 		}
-		reason := EndReplaced
-		if live.Status == StatusRequiresReconsent {
-			reason = EndBrandChanged
+		reason := MandateEndReplaced
+		if live.Status == MandateStatusRequiresReconsent {
+			reason = MandateEndBrandChanged
 		}
 		if _, err := q.EndMandate(ctx, gen.EndMandateParams{MerchantID: a.MerchantID, ID: live.ID, Reason: reason, Now: now.UTC()}); err != nil {
 			return gen.BillingMandate{}, err
@@ -322,7 +322,7 @@ func Replace(ctx context.Context, q *gen.Queries, a Agreement, now time.Time) (g
 	return q.InsertMandate(ctx, p)
 }
 
-func liveInScope(ctx context.Context, q *gen.Queries, a Agreement) (gen.BillingMandate, bool, error) {
+func liveInScope(ctx context.Context, q *gen.Queries, a MandateAgreement) (gen.BillingMandate, bool, error) {
 	var m gen.BillingMandate
 	var err error
 	switch a.Kind {
@@ -346,19 +346,19 @@ func sameLineage(m gen.BillingMandate, l *charge.Mandate) bool {
 	if l == nil {
 		return m.InitialTransactionID == nil
 	}
-	got := Lineage(m)
+	got := MandateLineage(m)
 	got.ID, got.Kind = uuid.Nil, ""
 	want := *l
 	want.ID, want.Kind = uuid.Nil, ""
 	return *got == want
 }
 
-// Stored records what an approved customer-present charge in the unscheduled
+// StoredMandate records what an approved customer-present charge in the unscheduled
 // sequence established on a card: its card_on_file consent (always save), and,
 // when the card is the customer's default, no collection mandate is live and
 // collection is not revoked, that agreement too. A charge that cited a
 // lineage records only what has none yet.
-type Stored struct {
+type StoredMandate struct {
 	MerchantID, CustomerID, PaymentMethodID, PSPID uuid.UUID
 	Rail                                           string
 	// Lineage is the cited mandate's, or the storing transaction's references.
@@ -366,22 +366,22 @@ type Stored struct {
 	AcceptedAt time.Time
 }
 
-// RecordStored applies Stored.
-func RecordStored(ctx context.Context, q *gen.Queries, s Stored) error {
+// RecordStoredMandate applies StoredMandate.
+func RecordStoredMandate(ctx context.Context, q *gen.Queries, s StoredMandate) error {
 	lineage := s.Lineage
 	lineage.ID, lineage.Kind = uuid.Nil, ""
 	if strings.TrimSpace(lineage.InitialTransactionID) == "" {
 		return errors.New("mandate: a stored card needs its initial transaction id")
 	}
-	onFile := Agreement{MerchantID: s.MerchantID, CustomerID: s.CustomerID, PaymentMethodID: s.PaymentMethodID, PSPID: s.PSPID, Rail: s.Rail, Kind: charge.AgreementCardOnFile, Lineage: &lineage, AcceptedAt: s.AcceptedAt}
-	if err := fill(ctx, q, onFile); err != nil {
+	onFile := MandateAgreement{MerchantID: s.MerchantID, CustomerID: s.CustomerID, PaymentMethodID: s.PaymentMethodID, PSPID: s.PSPID, Rail: s.Rail, Kind: charge.AgreementCardOnFile, Lineage: &lineage, AcceptedAt: s.AcceptedAt}
+	if err := fillMandate(ctx, q, onFile); err != nil {
 		return err
 	}
 	// The collection agreement shares the card's standing lineage.
 	if live, found, err := liveInScope(ctx, q, onFile); err != nil {
 		return err
 	} else if found && live.InitialTransactionID != nil {
-		standing := Lineage(live)
+		standing := MandateLineage(live)
 		standing.ID, standing.Kind = uuid.Nil, ""
 		onFile.Lineage = standing
 	}
@@ -400,29 +400,29 @@ func RecordStored(ctx context.Context, q *gen.Queries, s Stored) error {
 	}
 	collection := onFile
 	collection.Kind = charge.AgreementUnscheduled
-	return fill(ctx, q, collection)
+	return fillMandate(ctx, q, collection)
 }
 
-// fill creates a's scope's mandate when none is live, or gives a live one
+// fillMandate creates a's scope's mandate when none is live, or gives a live one
 // without references its lineage. A live one with references stands, unless
 // it waits for consent: the customer's storing charge is that consent, and
 // replaces it.
-func fill(ctx context.Context, q *gen.Queries, a Agreement) error {
+func fillMandate(ctx context.Context, q *gen.Queries, a MandateAgreement) error {
 	live, found, err := liveInScope(ctx, q, a)
 	if err != nil {
 		return err
 	}
-	if (!found || live.Status == StatusRequiresReconsent) && a.AcceptedAt.IsZero() {
+	if (!found || live.Status == MandateStatusRequiresReconsent) && a.AcceptedAt.IsZero() {
 		return errors.New("mandate: a consent given now has its instant")
 	}
-	if found && live.Status == StatusRequiresReconsent {
-		if _, err := q.EndMandate(ctx, gen.EndMandateParams{MerchantID: a.MerchantID, ID: live.ID, Reason: EndBrandChanged, Now: a.AcceptedAt.UTC()}); err != nil {
+	if found && live.Status == MandateStatusRequiresReconsent {
+		if _, err := q.EndMandate(ctx, gen.EndMandateParams{MerchantID: a.MerchantID, ID: live.ID, Reason: MandateEndBrandChanged, Now: a.AcceptedAt.UTC()}); err != nil {
 			return err
 		}
 		found = false
 	}
 	if !found {
-		_, err := Create(ctx, q, a)
+		_, err := CreateMandate(ctx, q, a)
 		return err
 	}
 	if live.InitialTransactionID != nil || live.PaymentMethodID == nil || *live.PaymentMethodID != a.PaymentMethodID || live.PspID != a.PSPID {
@@ -435,9 +435,9 @@ func fill(ctx context.Context, q *gen.Queries, a Agreement) error {
 	return err
 }
 
-// SetLineage gives a mandate made before its storing transaction that
+// SetMandateLineage gives a mandate made before its storing transaction that
 // transaction's references.
-func SetLineage(ctx context.Context, q *gen.Queries, merchantID, mandateID uuid.UUID, lineage charge.Mandate) error {
+func SetMandateLineage(ctx context.Context, q *gen.Queries, merchantID, mandateID uuid.UUID, lineage charge.Mandate) error {
 	n, err := q.SetMandateLineage(ctx, gen.SetMandateLineageParams{
 		MerchantID: merchantID, ID: mandateID, InitialTransactionID: lineage.InitialTransactionID,
 		NetworkTransactionID: optional(lineage.NetworkTransactionID), TransactionLinkID: optional(lineage.TransactionLinkID),
@@ -446,65 +446,65 @@ func SetLineage(ctx context.Context, q *gen.Queries, merchantID, mandateID uuid.
 		return err
 	}
 	if n != 1 {
-		return fmt.Errorf("%w: mandate %s already has references or ended", ErrChanged, mandateID)
+		return fmt.Errorf("%w: mandate %s already has references or ended", ErrMandateChanged, mandateID)
 	}
 	return nil
 }
 
-// RequireReconsent holds a card's active mandates for the customer's fresh
+// RequireMandateReconsent holds a card's active mandates for the customer's fresh
 // consent: an account updater reissued it under another brand, so no network
 // lineage survives. Merchant-initiated charges under them are refused.
-func RequireReconsent(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
+func RequireMandateReconsent(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
 	_, err := q.RequireMandatesReconsent(ctx, gen.RequireMandatesReconsentParams{MerchantID: merchantID, PaymentMethodID: methodID, Now: now.UTC()})
 	return err
 }
 
-// AwaitingConsent are a card's mandates waiting for the customer's consent,
+// MandatesAwaitingConsent are a card's mandates waiting for the customer's consent,
 // locked for their replacement.
-func AwaitingConsent(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID) ([]gen.BillingMandate, error) {
+func MandatesAwaitingConsent(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID) ([]gen.BillingMandate, error) {
 	return q.ListMandatesAwaitingConsent(ctx, gen.ListMandatesAwaitingConsentParams{MerchantID: merchantID, PaymentMethodID: methodID})
 }
 
-// Reconsent replaces a mandate waiting for consent with an active one in the
+// ReconsentMandate replaces a mandate waiting for consent with an active one in the
 // same scope, citing the lineage the customer's verification established.
-func Reconsent(ctx context.Context, q *gen.Queries, m gen.BillingMandate, lineage charge.Mandate, now time.Time) (gen.BillingMandate, error) {
-	if m.Status != StatusRequiresReconsent || m.PaymentMethodID == nil {
-		return gen.BillingMandate{}, fmt.Errorf("%w: mandate %s is not waiting for consent", ErrChanged, m.ID)
+func ReconsentMandate(ctx context.Context, q *gen.Queries, m gen.BillingMandate, lineage charge.Mandate, now time.Time) (gen.BillingMandate, error) {
+	if m.Status != MandateStatusRequiresReconsent || m.PaymentMethodID == nil {
+		return gen.BillingMandate{}, fmt.Errorf("%w: mandate %s is not waiting for consent", ErrMandateChanged, m.ID)
 	}
 	lineage.ID, lineage.Kind = uuid.Nil, ""
-	a := Agreement{MerchantID: m.MerchantID, CustomerID: m.CustomerID, PaymentMethodID: *m.PaymentMethodID, PSPID: m.PspID, Rail: m.Rail,
+	a := MandateAgreement{MerchantID: m.MerchantID, CustomerID: m.CustomerID, PaymentMethodID: *m.PaymentMethodID, PSPID: m.PspID, Rail: m.Rail,
 		Kind: charge.Agreement(m.Kind), SubscriptionID: m.SubscriptionID, Lineage: &lineage, AcceptedAt: now}
-	return Replace(ctx, q, a, now)
+	return ReplaceMandate(ctx, q, a, now)
 }
 
-// Reuse is the customer's consent to reuse a card for one-click buys, on the
+// ReuseMandate is the customer's consent to reuse a card for one-click buys, on the
 // account psp: an existing live consent stands; a new one cites the card's
 // standing unscheduled lineage there, or none until its next storing charge.
-func Reuse(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, rail string, now time.Time) error {
-	if _, found, err := liveInScope(ctx, q, Agreement{MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID, PSPID: pspID, Kind: charge.AgreementCardOnFile}); err != nil || found {
+func ReuseMandate(ctx context.Context, q *gen.Queries, merchantID, customerID, methodID, pspID uuid.UUID, rail string, now time.Time) error {
+	if _, found, err := liveInScope(ctx, q, MandateAgreement{MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID, PSPID: pspID, Kind: charge.AgreementCardOnFile}); err != nil || found {
 		return err
 	}
-	lineage, err := Citable(ctx, q, merchantID, customerID, methodID, pspID, rail, charge.AgreementCardOnFile)
+	lineage, err := CitableMandate(ctx, q, merchantID, customerID, methodID, pspID, rail, charge.AgreementCardOnFile)
 	if err != nil {
 		return err
 	}
 	if lineage != nil {
 		lineage.ID, lineage.Kind = uuid.Nil, ""
 	}
-	_, err = Create(ctx, q, Agreement{MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID, PSPID: pspID, Rail: rail,
+	_, err = CreateMandate(ctx, q, MandateAgreement{MerchantID: merchantID, CustomerID: customerID, PaymentMethodID: methodID, PSPID: pspID, Rail: rail,
 		Kind: charge.AgreementCardOnFile, Lineage: lineage, AcceptedAt: now})
 	return err
 }
 
-// RevokeReuse withdraws a card's one-click reuse.
-func RevokeReuse(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
+// RevokeMandateReuse withdraws a card's one-click reuse.
+func RevokeMandateReuse(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, now time.Time) error {
 	_, err := q.RevokeCardOnFileMandates(ctx, gen.RevokeCardOnFileMandatesParams{MerchantID: merchantID, PaymentMethodID: methodID, Now: now.UTC()})
 	return err
 }
 
-// EndForPaymentMethod ends every live mandate on a card; a zero now is the
+// EndMandatesForPaymentMethod ends every live mandate on a card; a zero now is the
 // database's time.
-func EndForPaymentMethod(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, reason string, now time.Time) ([]gen.BillingMandate, error) {
+func EndMandatesForPaymentMethod(ctx context.Context, q *gen.Queries, merchantID, methodID uuid.UUID, reason string, now time.Time) ([]gen.BillingMandate, error) {
 	p := gen.EndPaymentMethodMandatesParams{MerchantID: merchantID, PaymentMethodID: methodID, Reason: reason}
 	if !now.IsZero() {
 		at := now.UTC()
@@ -513,8 +513,8 @@ func EndForPaymentMethod(ctx context.Context, q *gen.Queries, merchantID, method
 	return q.EndPaymentMethodMandates(ctx, p)
 }
 
-// EndForSubscription ends a subscription's live recurring mandate, if any.
-func EndForSubscription(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, reason string, now time.Time) error {
+// EndMandatesForSubscription ends a subscription's live recurring mandate, if any.
+func EndMandatesForSubscription(ctx context.Context, q *gen.Queries, merchantID, subscriptionID uuid.UUID, reason string, now time.Time) error {
 	m, err := q.GetLiveRecurringMandateForShare(ctx, gen.GetLiveRecurringMandateForShareParams{MerchantID: merchantID, SubscriptionID: subscriptionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -526,17 +526,9 @@ func EndForSubscription(ctx context.Context, q *gen.Queries, merchantID, subscri
 	return err
 }
 
-func optional(s string) *string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	return &s
-}
-
-// ForPaymentMethods is the agreements on each card, newest first: those
+// MandatesForPaymentMethods is the agreements on each card, newest first: those
 // that can still authorize a charge, or with ended included every one.
-func ForPaymentMethods(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, methodIDs []uuid.UUID, ended bool) (map[uuid.UUID][]gen.BillingMandate, error) {
+func MandatesForPaymentMethods(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, methodIDs []uuid.UUID, ended bool) (map[uuid.UUID][]gen.BillingMandate, error) {
 	out := make(map[uuid.UUID][]gen.BillingMandate, len(methodIDs))
 	if len(methodIDs) == 0 {
 		return out, nil
@@ -553,9 +545,9 @@ func ForPaymentMethods(ctx context.Context, q *gen.Queries, merchantID uuid.UUID
 	return out, nil
 }
 
-// ForSubscriptions is the agreement each subscription renews under, by
+// MandatesForSubscriptions is the agreement each subscription renews under, by
 // subscription; one without a live recurring mandate is absent.
-func ForSubscriptions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subscriptionIDs []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+func MandatesForSubscriptions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, subscriptionIDs []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
 	out := make(map[uuid.UUID]uuid.UUID, len(subscriptionIDs))
 	if len(subscriptionIDs) == 0 {
 		return out, nil
@@ -570,8 +562,8 @@ func ForSubscriptions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID,
 	return out, nil
 }
 
-// View is a mandate as the API shows it.
-func View(m gen.BillingMandate) billing.Mandate {
+// MandateView is a mandate as the API shows it.
+func MandateView(m gen.BillingMandate) billing.Mandate {
 	out := billing.Mandate{
 		ID: billing.MandateID(m.ID), CustomerID: billing.CustomerID(m.CustomerID), PSPID: billing.PSPID(m.PspID),
 		Kind: billing.MandateKind(m.Kind), Status: billing.MandateStatus(m.Status), EndedAt: m.EndedAt,

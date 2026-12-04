@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/paymentlog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -211,7 +210,7 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 		if -tr.Owed != in.Amount || tr.InvoiceID == nil || *tr.InvoiceID != in.InvoiceID || tr.PaymentID == nil || *tr.PaymentID != id {
 			return billing.ErrIdempotencyKeyReused
 		}
-		if e := paymentlog.Inserted(ctx, q, mid.UUID(), id); e != nil {
+		if e := payments.LogInserted(ctx, q, mid.UUID(), id); e != nil {
 			return e
 		}
 		if _, e := usage.Pay(ctx, s.db.NewWithPgxTx(tx), mid.UUID(), in.InvoiceID, in.Amount, &id, nil, now); e != nil {

@@ -34,7 +34,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -421,7 +420,7 @@ func stripeChargeSnapshotTransactionIDs(charge stripeCharge) []string {
 // its current Stripe state, then converges subscription links from provider
 // defaults. The event payload never decides which card is current.
 func (s *StripeWebhookService) handlePaymentMethodAttached(ctx context.Context, eventID string, obj json.RawMessage) error {
-	return s.foldPaymentMethod(ctx, eventID, obj, paymentmethods.SourceProviderRead)
+	return s.foldPaymentMethod(ctx, eventID, obj, payments.SourceProviderRead)
 }
 
 // handlePaymentMethodAutomaticallyUpdated folds Stripe's card updater: the
@@ -430,16 +429,16 @@ func (s *StripeWebhookService) handlePaymentMethodAttached(ctx context.Context, 
 // members waiting on the card; another brand holds the card's mandates until
 // the customer verifies it, and its members are asked to act.
 func (s *StripeWebhookService) handlePaymentMethodAutomaticallyUpdated(ctx context.Context, eventID string, obj json.RawMessage) error {
-	return s.foldPaymentMethod(ctx, eventID, obj, paymentmethods.SourceStripeUpdater)
+	return s.foldPaymentMethod(ctx, eventID, obj, payments.SourceStripeUpdater)
 }
 
 // handlePaymentMethodUpdated folds a change made through Stripe's API (an
 // expiry edit, a billing portal) the same way.
 func (s *StripeWebhookService) handlePaymentMethodUpdated(ctx context.Context, eventID string, obj json.RawMessage) error {
-	return s.foldPaymentMethod(ctx, eventID, obj, paymentmethods.SourceProviderRead)
+	return s.foldPaymentMethod(ctx, eventID, obj, payments.SourceProviderRead)
 }
 
-func (s *StripeWebhookService) foldPaymentMethod(ctx context.Context, eventID string, obj json.RawMessage, source paymentmethods.CardSource) error {
+func (s *StripeWebhookService) foldPaymentMethod(ctx context.Context, eventID string, obj json.RawMessage, source payments.CardSource) error {
 	var pm stripePaymentMethod
 	if err := json.Unmarshal(obj, &pm); err != nil {
 		return fmt.Errorf("parse payment_method: %w", err)

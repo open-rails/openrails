@@ -15,8 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/hyperswitch"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
@@ -32,9 +31,9 @@ type hyperSwitchCollectionAdapter struct {
 // the durable submission fence. This helper compares the retained binding.
 func PrepareHyperSwitchCharge(ctx context.Context, resolver *MerchantCollectionAdapterBuilder, method gen.BillingPaymentMethod, psp uuid.UUID, accepted custodians.FrozenBinding) (*hscharge.Charger, error) {
 	if resolver == nil || method.Custodian != models.CustodianHyperSwitch {
-		return nil, charge.ErrInstrumentChanged
+		return nil, payments.ErrInstrumentChanged
 	}
-	if err := charge.ValidateCustodianBinding(resolver.Custodians, method.Custodian, accepted); err != nil {
+	if err := payments.ValidateCustodianBinding(resolver.Custodians, method.Custodian, accepted); err != nil {
 		return nil, err
 	}
 	adapter, armed, err := resolver.ResolveCollectionAdapter(ctx, method, psp)
@@ -46,7 +45,7 @@ func PrepareHyperSwitchCharge(ctx context.Context, resolver *MerchantCollectionA
 		return nil, errors.New("HyperSwitch charge is not armed")
 	}
 	if !custodians.BindingEqual(hs.binding, accepted) {
-		return nil, charge.ErrInstrumentChanged
+		return nil, payments.ErrInstrumentChanged
 	}
 	return hs.charger, nil
 }
@@ -57,7 +56,7 @@ func (s *MoneyService) SetHyperSwitchDeployment(apiBaseURL string) error {
 	if s.hyperSwitchDeployment != "" {
 		return errors.New("HyperSwitch deployment is already configured")
 	}
-	canonical, err := charge.CanonicalHyperSwitchDeployment(apiBaseURL)
+	canonical, err := payments.CanonicalHyperSwitchDeployment(apiBaseURL)
 	if err != nil {
 		return err
 	}
@@ -67,9 +66,9 @@ func (s *MoneyService) SetHyperSwitchDeployment(apiBaseURL string) error {
 
 func (a *hyperSwitchCollectionAdapter) Prepare(ctx context.Context, method gen.BillingPaymentMethod, req ChargeRequest) (PreparedCharge, error) {
 	if !custodians.BindingEqual(req.CustodianBinding, a.binding) {
-		return nil, fmt.Errorf("%w: accepted HyperSwitch custody profile changed", charge.ErrInstrumentChanged)
+		return nil, fmt.Errorf("%w: accepted HyperSwitch custody profile changed", payments.ErrInstrumentChanged)
 	}
-	if method.Custodian != models.CustodianHyperSwitch || method.ChargeVia != "pan_proxy" || method.RailCustomerRef == nil || method.RailMethodRef == nil || !paymentmethods.Chargeable(method) {
+	if method.Custodian != models.CustodianHyperSwitch || method.ChargeVia != "pan_proxy" || method.RailCustomerRef == nil || method.RailMethodRef == nil || !payments.Chargeable(method) {
 		return nil, fmt.Errorf("HyperSwitch collection requires an owned, usable permanent card")
 	}
 	// Read-only contract qualification precedes the durable submission marker.
@@ -102,7 +101,7 @@ func (b *MerchantCollectionAdapterBuilder) hyperSwitchAdapter(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	binding, err := charge.FreezeCustodianBindingFromScope(b.Custodians, custodian, b.Config.HyperSwitch.APIBaseURL)
+	binding, err := payments.FreezeCustodianBindingFromScope(b.Custodians, custodian, b.Config.HyperSwitch.APIBaseURL)
 	if err != nil {
 		return nil, err
 	}

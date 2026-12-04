@@ -17,8 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -252,16 +251,16 @@ func (s *PurchaseService) processProviderNMITierChange(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	if methodRow.CustomerID != customerID || methodRow.Custodian != models.CustodianNMI || methodRow.RailCustomerRef == nil || !paymentmethods.Chargeable(methodRow) {
+	if methodRow.CustomerID != customerID || methodRow.Custodian != models.CustodianNMI || methodRow.RailCustomerRef == nil || !payments.Chargeable(methodRow) {
 		return nil, ErrPaymentMethodStale
 	}
-	if err := charge.MayCharge(ctx, database.Gen(ctx), methodRow, sub.PspID); errors.Is(err, charge.ErrPSPCannotCharge) {
+	if err := payments.MayCharge(ctx, database.Gen(ctx), methodRow, sub.PspID); errors.Is(err, payments.ErrPSPCannotCharge) {
 		return nil, ErrPaymentMethodStale
 	} else if err != nil {
 		return nil, err
 	}
-	instrument := charge.FreezeInstrument(methodRow, sub.PspID)
-	if instrument.Mandate, err = mandates.Citable(ctx, database.Gen(ctx), mid.UUID(), customerID, methodRow.ID, sub.PspID, methodRow.Rail, charge.AgreementCardOnFile); err != nil {
+	instrument := payments.FreezeInstrument(methodRow, sub.PspID)
+	if instrument.Mandate, err = payments.CitableMandate(ctx, database.Gen(ctx), mid.UUID(), customerID, methodRow.ID, sub.PspID, methodRow.Rail, charge.AgreementCardOnFile); err != nil {
 		return nil, err
 	}
 	email := ""

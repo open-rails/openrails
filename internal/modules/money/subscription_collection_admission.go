@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -51,7 +52,7 @@ func (s *MoneyService) AdmitCustomerSubscriptionCollection(ctx context.Context, 
 	if customer == uuid.Nil || strings.TrimSpace(key) == "" || len(key) > 255 || (method != nil && *method == uuid.Nil) {
 		return gen.BillingProviderIntent{}, false, errors.New("customer and a 1-255 byte retry key required")
 	}
-	return s.admitSubscriptionCollection(ctx, subscriptionID, s.now(), customer, charge.CustomerPaymentKey(subscriptions.TypeManualRebill, customer, strings.TrimSpace(key)), method)
+	return s.admitSubscriptionCollection(ctx, subscriptionID, s.now(), customer, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customer, strings.TrimSpace(key)), method)
 }
 
 func (s *MoneyService) admitSubscriptionCollection(ctx context.Context, subscriptionID uuid.UUID, admittedAt time.Time, customer uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
@@ -239,7 +240,7 @@ func (s *MoneyService) QuoteDueSubscriptionCollection(ctx context.Context, d *db
 // card it charges, through which PSP, for what.
 type collectionQuote struct {
 	method     gen.BillingPaymentMethod
-	instrument charge.FrozenInstrument
+	instrument payments.FrozenInstrument
 	binding    custodians.FrozenBinding
 	terms      subscriptions.RenewalTerms
 	minor      moneyutil.Cents

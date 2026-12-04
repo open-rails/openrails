@@ -1,4 +1,4 @@
-package paymentmethods
+package payments
 
 import (
 	"context"

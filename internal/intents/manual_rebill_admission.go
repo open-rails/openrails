@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
 
 	"github.com/google/uuid"
@@ -55,7 +55,7 @@ func (h *ManualRebillHandler) EnqueueCustomer(ctx context.Context, subscriptionI
 	if method != nil && *method == uuid.Nil {
 		return gen.BillingProviderIntent{}, false, errors.New("payment method is invalid")
 	}
-	return h.enqueueRebill(ctx, subscriptionID, customerID, charge.CustomerPaymentKey(subscriptions.TypeManualRebill, customerID, strings.TrimSpace(clientKey)), method)
+	return h.enqueueRebill(ctx, subscriptionID, customerID, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customerID, strings.TrimSpace(clientKey)), method)
 }
 
 func (h *ManualRebillHandler) enqueueRebill(ctx context.Context, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
@@ -260,7 +260,7 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if method.CustomerID != sub.CustomerID || method.Rail != sub.Rail {
 		return quote, errors.New("rebill method is not owned by this customer and provider account")
 	}
-	if err := charge.MayCharge(ctx, d.Gen(ctx), methodRow, sub.PspID); err != nil {
+	if err := payments.MayCharge(ctx, d.Gen(ctx), methodRow, sub.PspID); err != nil {
 		return quote, err
 	}
 	if customer && (!rails.IsNMI(sub.Rail) || sub.CollectionPolicy != models.CollectionPolicyNMISchedule || method.Custodian != models.CustodianNMI) {
@@ -270,8 +270,8 @@ func quoteRebill(ctx context.Context, d *db.DB, sub *models.Subscription, now ti
 	if err != nil {
 		return quote, err
 	}
-	instrument := charge.FreezeInstrument(methodRow, sub.PspID)
-	if instrument.Mandate, err = mandates.ForSubscription(ctx, d.Gen(ctx), mid.UUID(), sub.CustomerID, sub.ID, method.ID, sub.PspID); err != nil {
+	instrument := payments.FreezeInstrument(methodRow, sub.PspID)
+	if instrument.Mandate, err = payments.MandateForSubscription(ctx, d.Gen(ctx), mid.UUID(), sub.CustomerID, sub.ID, method.ID, sub.PspID); err != nil {
 		return quote, fmt.Errorf("rebill: %w", err)
 	}
 	p := subscriptions.ManualRebillPayload{Initiator: initiator, RequestedPaymentMethodID: requestedMethod, Renewal: terms, PaymentMethodID: method.ID, Instrument: instrument, Rail: string(sub.Rail), RailSubscriptionID: sub.RailSubscriptionID, OrderReference: subscriptions.ObligationOrderReference(sub.ID, terms.PeriodStart), Attempt: ordinal, FailureCount: failures, AmountMinor: minor}

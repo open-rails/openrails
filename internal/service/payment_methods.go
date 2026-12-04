@@ -16,9 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -45,7 +44,7 @@ func (s *Service) CustomerPaymentMethods(ctx context.Context, customer billing.C
 		return nil, err
 	}
 	defer release()
-	methods, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).ListByIDs(ctx, customer.UUID(), uuidutil.Of(ids))
+	methods, err := payments.NewPaymentMethodRepo(s.rt.DB).ListByIDs(ctx, customer.UUID(), uuidutil.Of(ids))
 	if err != nil {
 		return nil, err
 	}
@@ -70,9 +69,9 @@ func (s *Service) DeletePaymentMethod(ctx context.Context, customer billing.Cust
 		return err
 	}
 	defer release()
-	pm, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, id.UUID(), customer.String())
+	pm, err := payments.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, id.UUID(), customer.String())
 	switch {
-	case errors.Is(err, paymentmethods.ErrPaymentMethodNotFound), errors.Is(err, paymentmethods.ErrPaymentMethodAccessDenied):
+	case errors.Is(err, payments.ErrPaymentMethodNotFound), errors.Is(err, payments.ErrPaymentMethodAccessDenied):
 		return api.Coded(billing.CodeResourceNotFound, "Payment method not found")
 	case err != nil:
 		return fmt.Errorf("validate payment method: %w", err)
@@ -87,10 +86,10 @@ func (s *Service) DeletePaymentMethod(ctx context.Context, customer billing.Cust
 
 // paymentMethodDeleteRefusal is a removal's failure as its routes answer it.
 func paymentMethodDeleteRefusal(ctx context.Context, log *slog.Logger, pm *models.PaymentMethod, err error) error {
-	var processing *paymentmethods.PaymentMethodDeleteProcessingError
-	var terminal *paymentmethods.PaymentMethodDeleteFailedError
+	var processing *payments.PaymentMethodDeleteProcessingError
+	var terminal *payments.PaymentMethodDeleteFailedError
 	switch {
-	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteProcessing):
+	case errors.Is(err, payments.ErrPaymentMethodDeleteProcessing):
 		log.InfoContext(ctx, "Payment method deletion was not confirmed", logx.Err(err))
 		if !errors.As(err, &processing) {
 			return api.Coded(billing.CodeServiceUnavailable, "Card removal could not be confirmed. Please try again.")
@@ -102,20 +101,20 @@ func paymentMethodDeleteRefusal(ctx context.Context, log *slog.Logger, pm *model
 			message = "Support needs to finish removing this card. Share the removal reference when you contact support."
 		}
 		return api.Coded(billing.CodeServiceUnavailable, message).WithMetadata(map[string]any{"removal": removal})
-	case errors.Is(err, paymentmethods.ErrPaymentMethodInUse):
+	case errors.Is(err, payments.ErrPaymentMethodInUse):
 		return api.Coded(billing.CodeResourceConflict, "A subscription still uses this payment method: add a new card first")
-	case errors.Is(err, paymentmethods.ErrPaymentMethodDeleteUnsafe):
+	case errors.Is(err, payments.ErrPaymentMethodDeleteUnsafe):
 		return api.Coded(billing.CodeResourceConflict, "Payment method cannot be deleted safely; contact support")
-	case errors.Is(err, paymentmethods.ErrPaymentMethodVaultUnqualified):
+	case errors.Is(err, payments.ErrPaymentMethodVaultUnqualified):
 		log.InfoContext(ctx, "Payment method deletion refused for an unqualified vault", logx.Err(err))
 		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, "This card can't be removed here. Contact support to remove it.")
-	case errors.Is(err, paymentmethods.ErrPaymentMethodCustodianUnsupported):
+	case errors.Is(err, payments.ErrPaymentMethodCustodianUnsupported):
 		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"custodian": pm.Custodian})
-	case errors.Is(err, paymentmethods.ErrPaymentMethodsUnsupportedOnRail):
+	case errors.Is(err, payments.ErrPaymentMethodsUnsupportedOnRail):
 		return api.Coded(billing.CodePaymentMethodDeleteUnsupported, err.Error()).WithMetadata(map[string]any{"rail": pm.Rail})
 	case errors.Is(err, destructive.ErrHeld):
 		return err
-	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, paymentmethods.ErrPaymentMethodProviderUnavailable):
+	case errors.Is(err, merchants.ErrConfigUnavailable), errors.Is(err, payments.ErrPaymentMethodProviderUnavailable):
 		log.WarnContext(ctx, "Payment method delete unavailable because provider credentials could not be loaded", logx.Err(err))
 		return api.Coded(billing.CodeServiceUnavailable, "Payment rail credentials are temporarily unavailable")
 	case errors.As(err, &terminal):
@@ -133,7 +132,7 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 	if len(methods) == 0 {
 		return out, nil
 	}
-	charges, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).LatestCharges(ctx, methods)
+	charges, err := payments.NewPaymentMethodRepo(s.rt.DB).LatestCharges(ctx, methods)
 	if err != nil {
 		return nil, err
 	}
@@ -149,12 +148,12 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 	for i, pm := range methods {
 		ids[i] = pm.ID
 	}
-	agreements, err := mandates.ForPaymentMethods(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids, ended)
+	agreements, err := payments.MandatesForPaymentMethods(ctx, s.rt.DB.Gen(ctx), mid.UUID(), ids, ended)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC() //openrails:clock card expiry follows the real calendar
-	custody := charge.CustodyOf(s.rt.DB)
+	custody := payments.CustodyOf(s.rt.DB)
 	for _, pm := range methods {
 		var latest *models.PaymentMethodCharge
 		if c, ok := charges[pm.ID]; ok {
@@ -162,12 +161,12 @@ func (s *Service) PaymentMethodViews(ctx context.Context, customer billing.Custo
 		}
 		view := paymentMethodView(pm, latest, def != nil && *def == pm.ID, now)
 		for _, row := range agreements[pm.ID] {
-			m := mandates.View(row)
+			m := payments.MandateView(row)
 			view.Mandates = append(view.Mandates, m)
 			view.Reusable = view.Reusable || (m.Kind == billing.MandateCardOnFile && m.Status == billing.MandateActive)
 		}
 		_, _, err := subscriptions.DefaultCandidate(ctx, custody, mid.UUID(), pm, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
-			return mandates.Cite(agreements[pm.ID], psp, kinds), nil
+			return payments.CiteMandate(agreements[pm.ID], psp, kinds), nil
 		})
 		if err != nil && !errors.Is(err, subscriptions.ErrDefaultPaymentMethodInvalid) {
 			return nil, err

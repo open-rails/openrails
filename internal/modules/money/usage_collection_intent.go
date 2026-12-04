@@ -14,9 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/paymentlog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -28,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
@@ -172,7 +169,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 		return intents.Parked("invoice collection charger not wired")
 	}
 	prepared, err := h.Charger.Prepare(ctx, h.chargeRequest(intent, p))
-	if errors.Is(err, charge.ErrInstrumentChanged) {
+	if errors.Is(err, payments.ErrInstrumentChanged) {
 		// Nothing was sent and the frozen instrument is gone: release the
 		// invoice so the next attempt freezes the method as it now is.
 		return h.finalizeNotExecuted(ctx, intent, p, "instrument_changed", err.Error())
@@ -192,7 +189,7 @@ func (h *InvoiceCollectionHandler) Execute(ctx context.Context, intent gen.Billi
 	}
 
 	res, err := prepared.Submit(ctx)
-	if errors.Is(err, charge.ErrInstrumentChanged) {
+	if errors.Is(err, payments.ErrInstrumentChanged) {
 		// Only this executor owns the freshly inserted fence, and the scoped
 		// charger raises this refusal before entering its provider callback.
 		// An existing marker never reaches this path or authorizes nonexecution.
@@ -523,7 +520,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			if chargedAmount != p.Amount {
 				return fmt.Errorf("merchant invoice %s was charged %d, not its total %d", p.InvoiceID, chargedAmount, p.Amount)
 			}
-			if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
+			if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
 				return err
 			}
 			if _, err := h.Invoices.Paid(ctx, h.DB.NewWithPgxTx(tx), p.InvoiceID, invoices.Charge{PaymentID: p.PaymentID, OperationID: intent.ID,
@@ -553,7 +550,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 		}); err != nil {
 			return fmt.Errorf("record invoice payment: %w", err)
 		}
-		if err := paymentlog.Inserted(ctx, q, intent.MerchantID, p.PaymentID); err != nil {
+		if err := payments.LogInserted(ctx, q, intent.MerchantID, p.PaymentID); err != nil {
 			return err
 		}
 		invoiceID, paymentID := p.InvoiceID, p.PaymentID
@@ -573,13 +570,13 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 				return fmt.Errorf("credit collection rounding surplus: %w", err)
 			}
 		}
-		if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
+		if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Approved: true, TransactionID: transactionID}, now); err != nil {
 			return err
 		}
 		if storing {
 			// Another storing charge on this card may have settled first; its
 			// lineage stands and this payment still counts.
-			if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: intent.MerchantID, CustomerID: p.CustomerID, PaymentMethodID: p.PaymentMethodID, PSPID: p.Instrument.PSPID,
+			if err := payments.RecordStoredMandate(ctx, q, payments.StoredMandate{MerchantID: intent.MerchantID, CustomerID: p.CustomerID, PaymentMethodID: p.PaymentMethodID, PSPID: p.Instrument.PSPID,
 				Rail: rail, Lineage: charge.Mandate{InitialTransactionID: transactionID}, AcceptedAt: now}); err != nil {
 				return err
 			}
@@ -663,7 +660,7 @@ func (h *InvoiceCollectionHandler) finalizeRefusal(ctx context.Context, intent g
 		if err != nil {
 			return err
 		}
-		if err := recordCollectionAttempt(ctx, q, intent, p, rail, attempts.Attempt{Answer: answer, TransactionID: transactionID}, now); err != nil {
+		if err := recordCollectionAttempt(ctx, q, intent, p, rail, payments.Attempt{Answer: answer, TransactionID: transactionID}, now); err != nil {
 			return err
 		}
 		failure := classified.Reason.Failure()
@@ -806,15 +803,15 @@ func (h *InvoiceCollectionHandler) qualifyAndSettle(ctx context.Context, in gen.
 
 // recordCollectionAttempt records the collection charge's answer as a
 // payment attempt on the invoice, in the transaction that settles or fails it.
-func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, rail string, a attempts.Attempt, at time.Time) error {
+func recordCollectionAttempt(ctx context.Context, q *gen.Queries, in gen.BillingProviderIntent, p intents.InvoiceCollectionPayload, rail string, a payments.Attempt, at time.Time) error {
 	if rail == "" {
 		rail = in.Rail
 	}
-	a.MerchantID, a.CustomerID, a.PSPID, a.Rail, a.Kind, a.At, a.Step = in.MerchantID, p.CustomerID, p.Instrument.PSPID, rail, attempts.Collection, at, "charge"
+	a.MerchantID, a.CustomerID, a.PSPID, a.Rail, a.Kind, a.At, a.Step = in.MerchantID, p.CustomerID, p.Instrument.PSPID, rail, payments.AttemptKindCollection, at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID, a.InvoiceID = p.Amount, p.Currency, &p.PaymentMethodID, &in.ID, &p.InvoiceID
 	a.TokenType = payments.DefaultTokenType(rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
-	return attempts.Record(ctx, q, a)
+	return payments.RecordAttempt(ctx, q, a)
 }
 
 // invoicePaymentRecorded reports whether the collection's payment is written:

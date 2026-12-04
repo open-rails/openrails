@@ -17,7 +17,6 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -210,18 +209,18 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 	if err != nil {
 		return false, err
 	}
-	var life paymentmethods.CardLifecycle
+	var life payments.CardLifecycle
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		life, err = paymentmethods.ApplyCardLifecycle(ctx, gen.New(tx), paymentmethods.CardEvent{
+		life, err = payments.ApplyCardLifecycle(ctx, gen.New(tx), payments.CardEvent{
 			MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
-			Source: paymentmethods.SourceProviderRead, Card: paymentmethods.Card{Card: a.Card}, At: w.now(),
+			Source: payments.SourceProviderRead, Card: payments.Card{Card: a.Card}, At: w.now(),
 		})
 		return err
 	})
 	if err != nil {
 		return false, err
 	}
-	if life.Method.Status == paymentmethods.StatusActive {
+	if life.Method.Status == payments.CardStatusActive {
 		return life.Change != "", nil
 	}
 	_, last4, month, year := a.Card.Columns()

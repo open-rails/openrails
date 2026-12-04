@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/mandates"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -53,7 +53,7 @@ func (s *Service) BlockCard(ctx context.Context, d *db.DB, payment *models.Payme
 			if err := subscriptionlog.ReleaseInactiveDefault(ctx, q, mid.UUID(), *payment.PaymentMethodID); err != nil {
 				return err
 			}
-			if _, err := mandates.EndForPaymentMethod(ctx, q, mid.UUID(), *payment.PaymentMethodID, mandates.EndDisputed, s.now()); err != nil {
+			if _, err := payments.EndMandatesForPaymentMethod(ctx, q, mid.UUID(), *payment.PaymentMethodID, payments.MandateEndDisputed, s.now()); err != nil {
 				return fmt.Errorf("end the disputed card's mandates: %w", err)
 			}
 		}

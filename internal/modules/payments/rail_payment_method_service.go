@@ -1,4 +1,4 @@
-package paymentmethods
+package payments
 
 import (
 	"context"
@@ -26,7 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -101,9 +100,9 @@ type CreatePaymentMethodRequest struct {
 	// BillingDetails are kept with the card and shown back.
 	BillingDetails *billing.BillingDetails
 	// AttemptTarget and AttemptOwner place the card's verification in its
-	// purchase: the price being bought, or attempts.CardSave.
+	// purchase: the price being bought, or CardSave.
 	AttemptTarget string
-	AttemptOwner  attempts.Owner
+	AttemptOwner  CollectionOwner
 	// ClientNetwork is the keyed hash of the network the customer entered
 	// the card from, which its verification records.
 	ClientNetwork string
@@ -255,7 +254,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		}
 		if v5 != nil {
 			answer := decline.Evidence{Rail: "nmi", Code: v5.Code}
-			s.recordVerification(ctx, userID, pspID, req, attempts.Attempt{Answer: answer, Step: "vault"})
+			s.recordVerification(ctx, userID, pspID, req, Attempt{Answer: answer, Step: "vault"})
 			if v5.CardRefused() {
 				return nil, &PaymentMethodError{Err: err, Message: "the payment provider refused the card", Rail: "nmi", Reason: billing.DeclineGeneric}
 			}
@@ -289,7 +288,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 			}
 			answer := decline.Evidence{Rail: "nmi", Code: code, AVS: nmiErr.AVSResponse, CVV: nmiErr.CVVResponse, Text: nmiErr.ResponseText}
 			if !nmi.RequiresVerification(err) {
-				s.recordVerification(ctx, userID, pspID, req, attempts.Attempt{Answer: answer, TransactionID: nmiErr.TransactionID, Step: "verify"})
+				s.recordVerification(ctx, userID, pspID, req, Attempt{Answer: answer, TransactionID: nmiErr.TransactionID, Step: "verify"})
 			}
 			return nil, &PaymentMethodError{Err: err, LocalizationID: code, Message: fmt.Sprintf("card verification failed: %s", err.Error()), Rail: "nmi", Reason: decline.ClassifyEvidence(answer).Reason}
 		}
@@ -328,7 +327,7 @@ func (s *RailPaymentMethodService) CreatePaymentMethod(ctx context.Context, user
 		return nil, fmt.Errorf("failed to store payment method locally: %w", err)
 	}
 	databaseDuration = time.Since(databaseStartedAt)
-	s.recordVerification(ctx, userID, pspID, req, attempts.Attempt{Approved: true, TransactionID: agreementRef, PaymentMethodID: &methodID, Step: "verify",
+	s.recordVerification(ctx, userID, pspID, req, Attempt{Approved: true, TransactionID: agreementRef, PaymentMethodID: &methodID, Step: "verify",
 		Answer: decline.Evidence{CardBIN: nmi.BINOf(nmiResponse.Card.CardNumber), CardBrand: pm.Card.Brand, CardLast4: pm.Card.Last4}, TokenType: charge.TokenTypePSPToken})
 
 	outcome = "success"
@@ -443,7 +442,7 @@ func (s *RailPaymentMethodService) vaultCard(ctx context.Context, client *nmi.NM
 			code = fmt.Sprintf("nmi_response_%d", out.ResponseCode)
 		}
 		answer := decline.Evidence{Rail: "nmi", Code: code, CardBrand: card.Brand(), CardLast4: card.LastFour()}
-		s.recordVerification(ctx, userID, &pspID, req, attempts.Attempt{Answer: answer, Step: "vault"})
+		s.recordVerification(ctx, userID, &pspID, req, Attempt{Answer: answer, Step: "vault"})
 		return nil, &PaymentMethodError{Err: errors.New("the gateway refused the card"), LocalizationID: code, Message: "failed to create payment method: the gateway refused the card", Rail: "nmi", Reason: decline.ClassifyEvidence(answer).Reason}
 	case out.Unknown:
 		return nil, &nmi.TransportAmbiguousError{Err: errors.New("card vault outcome unknown")}
@@ -629,7 +628,7 @@ func (e *PaymentMethodDeleteFailedError) Error() string {
 
 // PaymentMethodDeleteOutcome mirrors the durable intent's post-execution state without
 // importing the intents package (import cycle: intents → subscriptions →
-// paymentmethods). Neither Done nor Terminal means an explicit retry is needed.
+// payments). Neither Done nor Terminal means an explicit retry is needed.
 type PaymentMethodDeleteOutcome struct {
 	// Done: the remote delete is confirmed and the card is no longer usable or listed.
 	Done bool
@@ -731,17 +730,17 @@ func (s *RailPaymentMethodService) ResolveClientForPaymentMethod(ctx context.Con
 
 // recordVerification records the new card's verification answer. The
 // answer already reached the buyer; a failed write is logged, never returned.
-func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userID string, pspID *uuid.UUID, req *CreatePaymentMethodRequest, a attempts.Attempt) {
+func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userID string, pspID *uuid.UUID, req *CreatePaymentMethodRequest, a Attempt) {
 	merchantID, ok := merchant.FromContext(ctx)
 	if s.DB == nil || pspID == nil || !ok {
 		return
 	}
 	customer, _ := billing.ParseCustomerID(userID)
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = merchantID.UUID(), customer.UUID(), *pspID, string(models.RailNMI)
-	a.Kind, a.Owner, a.NewCard, a.At, a.Target = attempts.Verify, req.AttemptOwner, true, s.now(), req.AttemptTarget
+	a.Kind, a.Owner, a.NewCard, a.At, a.Target = AttemptKindVerify, req.AttemptOwner, true, s.now(), req.AttemptTarget
 	a.ClientNetwork = req.ClientNetwork
 	if a.Target == "" {
-		a.Target = attempts.CardSave
+		a.Target = CardSave
 	}
 	// A card the request carried labels its own attempt.
 	if c := req.Card; c != nil {
@@ -753,7 +752,7 @@ func (s *RailPaymentMethodService) recordVerification(ctx context.Context, userI
 			a.Answer.CardLast4 = c.LastFour()
 		}
 	}
-	if err := attempts.Record(ctx, s.DB.Gen(ctx), a); err != nil {
+	if err := RecordAttempt(ctx, s.DB.Gen(ctx), a); err != nil {
 		s.Log.ErrorContext(ctx, "record card verification attempt", logx.Err(err), "user_id", userID)
 	}
 }

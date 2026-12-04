@@ -18,15 +18,15 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 
 // acuAdvice maps NMI's Account Updater notices that carry no card.
-var acuAdvice = map[string]paymentmethods.CardAdvice{
-	EventTypeNMIACUClosedAccount:   paymentmethods.AdviceClosed,
-	EventTypeNMIACUContactCustomer: paymentmethods.AdviceContactCardholder,
+var acuAdvice = map[string]payments.CardAdvice{
+	EventTypeNMIACUClosedAccount:   payments.AdviceClosed,
+	EventTypeNMIACUContactCustomer: payments.AdviceContactCardholder,
 }
 
 // KindNMICardUpdate is NMICardUpdateArgs' River kind.
@@ -97,7 +97,7 @@ func (s *NMIWebhookService) handleACUEvent(ctx context.Context) error {
 		queued := map[string]bool{}
 		for _, m := range cards {
 			if isAdvice {
-				ev := paymentmethods.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: m.ID, Source: paymentmethods.SourceNMIACU, Advice: advice, At: now}
+				ev := payments.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: m.ID, Source: payments.SourceNMIACU, Advice: advice, At: now}
 				if _, _, err := s.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, ev); err != nil {
 					return err
 				}
@@ -234,7 +234,7 @@ func (u *NMICardUpdater) Apply(ctx context.Context, args NMICardUpdateArgs) erro
 				logger.WarnContext(ctx, "NMI account updater: the vault no longer holds this card as stored", logx.Err(err), "payment_method_id", m.ID)
 				continue
 			}
-			ev := paymentmethods.CardEvent{MerchantID: args.MerchantID, PaymentMethodID: m.ID, Source: paymentmethods.SourceNMIACU, Card: paymentmethods.Card{Card: card}, At: now}
+			ev := payments.CardEvent{MerchantID: args.MerchantID, PaymentMethodID: m.ID, Source: payments.SourceNMIACU, Card: payments.Card{Card: card}, At: now}
 			if _, _, err := u.Lifecycle.ApplyCardLifecycle(ctx, d, ev); err != nil {
 				return err
 			}

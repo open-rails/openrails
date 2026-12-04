@@ -1,4 +1,4 @@
-package paymentmethods
+package payments
 
 import (
 	"context"
@@ -14,20 +14,19 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/mandates"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
 
 // Method statuses. A method is chargeable only while active; the others are
 // final.
 const (
-	// StatusRequiresAction is a card being saved: the customer completes the
+	// CardStatusRequiresAction is a card being saved: the customer completes the
 	// bank's authentication first. It is never charged.
-	StatusRequiresAction = "requires_action"
-	StatusActive         = "active"
-	StatusClosed         = "closed"
-	StatusReplaced       = "replaced"
-	StatusRemoved        = "removed"
+	CardStatusRequiresAction = "requires_action"
+	CardStatusActive         = "active"
+	CardStatusClosed         = "closed"
+	CardStatusReplaced       = "replaced"
+	CardStatusRemoved        = "removed"
 )
 
 // CardSource is who reported a change to a stored card.
@@ -260,7 +259,7 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 		return CardLifecycle{}, err
 	}
 	out := CardLifecycle{Method: m}
-	if m.Status != StatusActive {
+	if m.Status != CardStatusActive {
 		return out, nil
 	}
 	next := m
@@ -286,19 +285,19 @@ func ApplyCardLifecycle(ctx context.Context, q *gen.Queries, ev CardEvent) (Card
 	}
 	switch out.Change {
 	case CardClosed:
-		next.Status = StatusClosed
-		if _, err := mandates.EndForPaymentMethod(ctx, q, ev.MerchantID, m.ID, mandates.EndClosed, at); err != nil {
+		next.Status = CardStatusClosed
+		if _, err := EndMandatesForPaymentMethod(ctx, q, ev.MerchantID, m.ID, MandateEndClosed, at); err != nil {
 			return out, err
 		}
 	case CardGone:
-		next.Status = StatusRemoved
-		if _, err := mandates.EndForPaymentMethod(ctx, q, ev.MerchantID, m.ID, mandates.EndPaymentMethodRemoved, at); err != nil {
+		next.Status = CardStatusRemoved
+		if _, err := EndMandatesForPaymentMethod(ctx, q, ev.MerchantID, m.ID, MandateEndPaymentMethodRemoved, at); err != nil {
 			return out, err
 		}
 	case CardContactCardholder:
 		next.ContactCardholderAt = &at
 	case CardBrandChanged:
-		if err := mandates.RequireReconsent(ctx, q, ev.MerchantID, m.ID, at); err != nil {
+		if err := RequireMandateReconsent(ctx, q, ev.MerchantID, m.ID, at); err != nil {
 			return out, err
 		}
 		fallthrough
@@ -422,5 +421,5 @@ func CardNetwork(brand string) string {
 
 // Chargeable reports whether a method can be charged now: active.
 func Chargeable(m gen.BillingPaymentMethod) bool {
-	return m.Status == StatusActive
+	return m.Status == CardStatusActive
 }
