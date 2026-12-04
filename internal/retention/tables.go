@@ -31,7 +31,9 @@ var Tables = map[string]Table{
 	"destructive_actions": {Permanent, permanent},
 	// Money, wallet grants, owed usage and receipts.
 	"wallet_transactions":     {Permanent, permanent},
-	"money_accounts":          {Class: State},
+	"wallets":                 {Class: State},
+	"receivables":             {Class: State},
+	"usage_accounts":          {Class: State},
 	"wallet_grants":           {Permanent, permanent},
 	"payments":                {Permanent, permanent},
 	"disputes":                {Permanent, permanent},
@@ -40,7 +42,12 @@ var Tables = map[string]Table{
 	"maintenance_runs":        {Permanent, permanent},
 	"mandates":                {Permanent, permanent},
 	"price_migrations":        {Permanent, permanent},
-	"mrr_log":                 {Permanent, permanent},
+	// What billing judges allowances with overage charge by: the
+	// definitions, grants and trust tiers in force at each use.
+	"catalog_allowance_versions": {Permanent, permanent},
+	"catalog_grant_versions":     {Permanent, permanent},
+	"tier_changes":               {Permanent, permanent},
+	"mrr_log":                    {Permanent, permanent},
 
 	"subscription_changes":   {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent."},
 	"provider_intents":       {Rows, "a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent."},
@@ -48,6 +55,7 @@ var Tables = map[string]Table{
 	"incident_items":         {Rows, "deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing."},
 	"invoices":               {Permanent, permanent},
 	"invoice_lines":          {Rows, "deleted with their invoice."},
+	"usage_line_postings":    {Rows, "deleted with their invoice line."},
 	"checkout_sessions":      {Rows, "a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent."},
 	"checkout_session_lines": {Rows, "deleted with their checkout session."},
 	"webhook_events":         {Rows, "completed events are deleted 90 days after completed_at."},
@@ -78,6 +86,7 @@ var Tables = map[string]Table{
 	"catalog_allowances":     {Class: State},
 	"catalog_grants":         {Class: State},
 	"allowance_balances":     {Class: State},
+	"charge_checkpoints":     {Class: State},
 	"payment_methods":        {Class: State},
 	"subscriptions":          {Class: State},
 	"stored_card_checks":     {Class: State},
@@ -92,6 +101,6 @@ var Tables = map[string]Table{
 var EventStoreTTLs = map[string]string{
 	"usage_events":  "Config.ClickHouse.EventsKeptDays (7) after ingested_at, by whole days",
 	"usage_periods": "kept: no TTL, per pricing period, meter cell and price version; a merchant purge deletes its rows",
-	"limit_usage":   "a cutoff window a day after it ends, an allowance's 40 days, a grace window's 112; a window without an end is kept",
+	"limit_usage":   "a cutoff window a day after it ends, an allowance's 40 days, a grace window's 112 and a meter's charged usage 180 days; a window without an end is kept",
 	"usage_history": "kept: no TTL, by UTC quarter hour; a merchant purge deletes its rows",
 }

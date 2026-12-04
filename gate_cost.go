@@ -110,10 +110,15 @@ func unmetered(set *billing.AllowanceSet, lines []*lineState) (*billing.Allowanc
 var errUnpriced = &billing.StatusError{Status: http.StatusUnprocessableEntity, ErrorDetails: billing.ErrorDetails{Type: billing.ErrorTypeInvalidRequest,
 	Code: billing.CodeUsageNotPriced, Message: "no rate card prices the request's usage"}}
 
-// costs is what r takes from each allowance of a view, by key: a money allowance the
-// request's rated cost in the allowance's currency, and a named-unit allowance the
-// units its meter counts from usage.
-func (p *pricing) costs(lines []*lineState, r request, currency string, spendRates map[string]float64) ([]int64, error) {
+// free is what of a meter's usage the view's allowances with overage charge
+// still include: the least room any of them has, none without one.
+type free func(meter string) int64
+
+// costs is what r takes from each allowance of a view, by key: a money
+// allowance the request's rated cost in the allowance's currency, of the
+// usage past what allowances still include (free), and a named-unit
+// allowance the units its meter counts from usage.
+func (p *pricing) costs(lines []*lineState, r request, currency string, spendRates map[string]float64, included free) ([]int64, error) {
 	out := make([]int64, len(lines))
 	var money int64
 	priced := false
@@ -135,7 +140,7 @@ func (p *pricing) costs(lines []*lineState, r request, currency string, spendRat
 		}
 		if !priced {
 			var err error
-			if money, err = p.moneyCost(r); err != nil {
+			if money, err = p.moneyCost(r, included); err != nil {
 				return nil, err
 			}
 			priced = true
@@ -152,7 +157,9 @@ func (p *pricing) costs(lines []*lineState, r request, currency string, spendRat
 	return out, nil
 }
 
-func (p *pricing) moneyCost(r request) (int64, error) {
+// moneyCost prices r's usage past what its meters' allowances still
+// include, at each cell's price bound.
+func (p *pricing) moneyCost(r request, included free) (int64, error) {
 	if r.usage == nil {
 		return r.amount, nil
 	}
@@ -171,17 +178,23 @@ func (p *pricing) moneyCost(r request) (int64, error) {
 		if !counted {
 			continue
 		}
+		billable := q
+		if included != nil {
+			billable = max(q-max(included(mc.card.Meter), 0), 0)
+		}
 		var c int64
 		if mc.card.Pricing.Model == catalog.ModelDynamic {
-			if r.stated != nil {
-				c = *r.stated
+			if r.stated != nil && billable > 0 {
+				if c, err = ceilMulDiv(*r.stated, billable, q); err != nil {
+					return 0, err
+				}
 			}
 		} else {
 			b, ok := p.bounds[boundKey{mc.card.Meter, cell}]
 			if !ok || b.DivideBy <= 0 || b.PackageSize <= 0 {
 				return 0, errUnpriced
 			}
-			if c, err = boundCost(q, b); err != nil {
+			if c, err = boundCost(billable, b); err != nil {
 				return 0, err
 			}
 		}

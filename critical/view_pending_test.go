@@ -33,11 +33,11 @@ func usageReads(t *testing.T, w *world, run func()) uint64 {
 func TestViewPending(t *testing.T) {
 	t.Run("OR-J24-S123/a-view-of-an-account-the-replica-knows-reads-nothing-from-the-event-store-and-counts-what-it-committed", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
 		stream, observer := newStream(), newStream()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "one", 2))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "one", 2))
 		// The replica reads an account's pending usage the first time a view
 		// asks for it, and no more.
 		var first, again billing.ViewAllowance
@@ -45,26 +45,26 @@ func TestViewPending(t *testing.T) {
 		require.Zero(t, usageReads(t, w, func() { again = balanceView(t, w, observer, customer) }), "a view of an account the replica knows reads nothing from the event store")
 		require.Equal(t, first.Remaining, again.Remaining)
 		// What the replica's syncs commit counts at once.
-		settleUsage(t, w.alpha, stream, usageInput(customer, "two", 3))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "two", 3))
 		require.Equal(t, first.Remaining-300, balanceView(t, w, observer, customer).Remaining, "a view counts the usage the replica committed")
 	})
 
 	t.Run("OR-J24-S125/a-replica-reads-again-an-account-its-views-left-alone", func(t *testing.T) {
 		w := newWorld(t, withRedis(t))
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		clients := replicaClients(t, newReplicaSet(t, w, 2, nil))
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 10_000)
-		settleUsage(t, clients[0], newStream(), usageInput(customer, "one", 2))
+		settleUsage(t, clients[0], newStream(), walletInput(customer, "one", 2))
 		view := func(client *openrails.Client) billing.ViewAllowance {
 			t.Helper()
-			out := syncUsage(t, client, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})
+			out := syncUsage(t, client, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 			return lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance)
 		}
 		// The first replica knows the account; usage the other stores, while
 		// no view of the first asks, reaches the first's next view.
 		first := view(clients[0])
-		settleUsage(t, clients[1], newStream(), usageInput(customer, "elsewhere", 3))
+		settleUsage(t, clients[1], newStream(), walletInput(customer, "elsewhere", 3))
 		time.Sleep(3 * time.Second)
 		require.Equal(t, first.Remaining-300, view(clients[0]).Remaining, "a replica answers from no read older than a few seconds")
 	})

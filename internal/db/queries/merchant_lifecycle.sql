@@ -89,6 +89,18 @@ SELECT count(*) FROM billing.allowance_balances WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsAllowanceBalances :exec
 DELETE FROM billing.allowance_balances WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsChargeCheckpoints :one
+SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsChargeCheckpoints :exec
+DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsTierChanges :one
+SELECT count(*) FROM billing.tier_changes WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsTierChanges :exec
+DELETE FROM billing.tier_changes WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 
@@ -115,17 +127,17 @@ SELECT count(*) FROM billing.provider_intents WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsProviderIntents :exec
 DELETE FROM billing.provider_intents WHERE merchant_id = $1;
 
--- name: CountMerchantRowsMoneyAccounts :one
--- The accounts whose settings or earned tier a purge clears; their balances
--- stay with the transactions.
-SELECT count(*) FROM billing.money_accounts WHERE merchant_id = $1
-  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
+-- name: CountMerchantRowsReceivables :one
+-- The receivables whose settings or earned tier a purge clears; what they
+-- owe stays with their invoices.
+SELECT count(*) FROM billing.receivables WHERE merchant_id = $1
+  AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL);
 
--- name: PurgeMerchantRowsMoneyAccounts :exec
-UPDATE billing.money_accounts SET billing_mode = NULL, credit_limit_amount = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
+-- name: PurgeMerchantRowsReceivables :exec
+UPDATE billing.receivables SET billing_mode = NULL, credit_limit = NULL, assigned_tier = NULL, earned_tier = NULL, tier_next_at = NULL, tier_rules_generation = NULL,
     usage_billing_anchor = NULL, usage_next_bill_at = NULL, usage_period_starts_at = NULL, usage_minimum_invoice_amount = NULL,
-    usage_due_at = NULL, updated_at = now()
-WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL);
+    usage_due_at = NULL, due_alert_amount = NULL, updated_at = now()
+WHERE merchant_id = $1 AND (billing_mode IS NOT NULL OR tier_rules_generation IS NOT NULL OR tier_next_at IS NOT NULL OR due_alert_amount IS NOT NULL);
 
 -- name: CountMerchantRowsNotifierContacts :one
 SELECT count(*) FROM billing.notifier_contacts WHERE merchant_id = $1;

@@ -13,6 +13,13 @@ func TestBalanceAllowanceIsReserved(t *testing.T) {
 	require.NoError(t, syntax.ValidateAllowanceKey("seats"))
 }
 
+// includedDocument is a metered price still declaring included, refused
+// with the allowance that replaces it (in divide_by units).
+const (
+	includedDocument = "products:\n  p: {display_name: P, prices: {u: {kind: metered, metered: {meter: votes, included: 5, pricing: {model: per_unit, per_unit: {unit_amount: 1 USD, divide_by: 1000}}}}}}\n"
+	includedRefusal  = `included is gone: declare an allowance on the meter with overage: charge and usage_period: {interval: billing_period}, amount: "5000"`
+)
+
 func TestDeclaredAllowance(t *testing.T) {
 	app, err := ParseApplicationYAML([]byte(`schema_version: 1
 meters:
@@ -41,17 +48,18 @@ allowances:
 	require.False(t, app.Allowances["lifetime"].UsagePeriod.Set, "no usage_period never resets")
 
 	for document, refusal := range map[string]string{
-		"allowances:\n  a: {meter: votes, unit: votes, amount: \"1\"}\n":                                                  "unit is gone",
-		"allowances:\n  a: {meter: votes, issue_after_reset: {amount: 1}}\n":                                              "issue_after_reset is gone: write amount",
-		"allowances:\n  a: {meter: votes, amount: \"1\", max_balance: 3}\n":                                               "max_balance is gone",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: week}}\n":                                   "kind week is gone",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: fixed, window_seconds: 60}}\n":              "window_seconds is gone",
-		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n":                             "ambiguous",
-		"allowances:\n  a: {amount: \"10 USD\"}\n":                                                                        "never a real currency",
-		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                                      "counts its units",
-		"allowances:\n  a: {amount: \"10\"}\n":                                                                            "names a meter, or an amount in a declared unit",
-		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                                        "names a real currency",
-		"allowances:\n  a: {meter: votes, amount: \"1\", overage: charge}\n":                                              "not available yet",
+		"allowances:\n  a: {meter: votes, unit: votes, amount: \"1\"}\n":                                     "unit is gone",
+		"allowances:\n  a: {meter: votes, issue_after_reset: {amount: 1}}\n":                                 "issue_after_reset is gone: write amount",
+		"allowances:\n  a: {meter: votes, amount: \"1\", max_balance: 3}\n":                                  "max_balance is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: week}}\n":                      "kind week is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {kind: fixed, window_seconds: 60}}\n": "window_seconds is gone",
+		"allowances:\n  a: {meter: votes, amount: \"1\", usage_period: {interval: \"1m\"}}\n":                "ambiguous",
+		"allowances:\n  a: {amount: \"10 USD\"}\n":                                                           "never a real currency",
+		"allowances:\n  a: {meter: votes, amount: \"10 CREDITS\"}\n":                                         "counts its units",
+		"allowances:\n  a: {amount: \"10\"}\n":                                                               "names a meter, or an amount in a declared unit",
+		"allowances:\n  a: {meter: rated-spend, amount: \"10\"}\n":                                           "names a real currency",
+		"allowances:\n  a: {meter: votes, amount: \"1\", overage: discard}\n":                                "overage must be refuse or charge",
+		includedDocument: includedRefusal,
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{amount: \"2\"}]}\n":                                    "exactly one of tier and entitlement",
 		"allowances:\n  a: {meter: votes, amount: \"1\", levels: [{tier: t, amount: \"2\"}, {tier: t, amount: \"3\"}]}\n": "repeats",
 		"allowances:\n  a: {amount: \"1 CREDITS\", levels: [{entitlement: pro, amount: \"2\"}]}\n":                        "must take the form",
@@ -59,9 +67,9 @@ allowances:
 		"default_entitlements: [votes]\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                            "no list or product grants",
 		"tier_entitlements: {gold: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n":                       "no list or product grants",
 		"products:\n  p: {display_name: P, entitlements: [votes]}\nallowances:\n  votes: {meter: votes, amount: \"1\"}\n": "no list or product grants",
-		"default_entitlements: null\n":                                                                                    "default_entitlements must be a string list",
-		"tier_entitlements: {gold: [a, a]}\n":                                                                             "duplicate entitlement",
-		"tier_entitlements: {\" gold\": [a]}\n":                                                                           "unpadded",
+		"default_entitlements: null\n":          "default_entitlements must be a string list",
+		"tier_entitlements: {gold: [a, a]}\n":   "duplicate entitlement",
+		"tier_entitlements: {\" gold\": [a]}\n": "unpadded",
 	} {
 		_, err := ParseApplicationYAML([]byte("schema_version: 1\n" + document))
 		require.Error(t, err, document)

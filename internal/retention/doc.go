@@ -5,7 +5,8 @@
 //   - permanent: wallet transactions (owed usage included), wallet grants,
 //     payments, invoices (usage invoices included), receipts, operation
 //     authorizations, refusals, running charges,
-//     maintenance runs; also a collection that reached a provider, and a cost
+//     maintenance runs, allowance and catalog grant revisions and trust tier
+//     changes; also a collection that reached a provider, and a cost
 //     observation while its operation is open;
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.
@@ -28,8 +29,9 @@
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events the deployment's Config.ClickHouse.EventsKeptDays (7 by
 // default, the owner's choice) after ingestion, limit_usage's cutoff windows
-// a day after they end, allowance windows 40 days and grace windows 112 (past
-// the last posting that charges them). usage_periods and
+// a day after they end, allowance windows 40 days, grace windows 112 (past
+// the last posting that charges them) and a meter's charged usage
+// ChargedUsage. usage_periods and
 // usage_history have no TTL and name no invoker (a customer's erasure clears
 // the raw events'); a merchant purge deletes their rows. What posted is in
 // PostgreSQL, permanently, and no posting reads the store's rollups.

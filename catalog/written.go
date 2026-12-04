@@ -72,8 +72,8 @@ func written(value int64, cur Currency) (string, error) {
 func rateCardAmount(key string) bool { return strings.HasSuffix(key, "amount") }
 
 // A metered price's quantities, in micro-units natively, are written as
-// decimals in the meter's unit ("1.5"): its included units and its rate
-// card's tier bounds and package sizes.
+// decimals in the meter's unit ("1.5"): its rate card's tier bounds and
+// package sizes.
 func rateCardQuantity(key string) bool {
 	return key == "up_to" || key == "package_size" || key == "free_units"
 }
@@ -101,13 +101,6 @@ func writeQuantity(path string, value any) (any, error) {
 
 // meteredQuantities converts a metered price tree's quantities with convert.
 func meteredQuantities(top map[string]any, convert func(path string, value any) (any, error)) error {
-	if v, ok := top["included"]; ok && v != nil {
-		converted, err := convert("included", v)
-		if err != nil {
-			return err
-		}
-		top["included"] = converted
-	}
 	if top["pricing"] == nil {
 		return nil
 	}

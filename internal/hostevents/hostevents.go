@@ -73,7 +73,8 @@ func check(f Fact) error {
 			return fmt.Errorf("host event %s: names its payment and a positive amount", f.EventType)
 		}
 		want = shape{"payment", true, true, true}
-	case billing.HostEventDelinquencyGrace, billing.HostEventDelinquencyEntered, billing.HostEventDelinquencyCleared, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted:
+	case billing.HostEventDelinquencyGrace, billing.HostEventDelinquencyEntered, billing.HostEventDelinquencyCleared, billing.HostEventBalanceLow, billing.HostEventBalanceDepleted,
+		billing.HostEventReceivableHigh:
 		want = shape{subject: "customer", currency: true}
 	case billing.HostEventCustomerErased:
 		want = shape{subject: "customer"}

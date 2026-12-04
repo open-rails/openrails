@@ -174,12 +174,12 @@ export function BillingCustomerSummary(props: BillingCustomerSummaryProps) {
           )}
           {data && (
             <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-y-3">
-              {data.customer.balances.map((balance) => (
+              {data.customer.wallets.map((wallet) => (
                 <SummaryRow
-                  key={balance.currency}
+                  key={wallet.currency}
                   label="Available balance"
                   items={[
-                    formatBalanceAmount(balance.available_amount, balance),
+                    formatBalanceAmount(wallet.available_amount, wallet),
                   ]}
                 />
               ))}

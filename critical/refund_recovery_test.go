@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/require"
@@ -559,6 +560,10 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.EqualValues(t, 5_000_000, read.AmountRefunded)
 				} else {
+					err := resolve(release)
+					require.ErrorIs(t, err, intents.ErrResolutionRejected, "NMI's search may lag the send")
+					require.ErrorContains(t, err, "release it after")
+					a.clock.Advance(nmirail.RefundReleaseWait - time.Hour)
 					require.NoError(t, resolve(release))
 					require.Equal(t, intents.StatusFailedTerminal, row.Status)
 					require.Equal(t, "operator attested release; NMI shows no unrecorded refund of the sale", *row.LastFailureReason)

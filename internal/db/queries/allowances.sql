@@ -23,6 +23,23 @@ ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
     min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
     window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now();
 
+-- Where customers' charged meters stood at their checkpoints.
+-- name: ListChargeCheckpoints :many
+SELECT customer_id, meter_key, checkpoint_at, windows, excess
+FROM billing.charge_checkpoints
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+ORDER BY customer_id, meter_key;
+
+-- Moves charged meters' checkpoints forward, never back.
+-- name: SaveChargeCheckpoints :exec
+INSERT INTO billing.charge_checkpoints AS c (merchant_id, customer_id, meter_key, checkpoint_at, windows, excess)
+SELECT sqlc.arg(merchant_id)::uuid, x.customer_id, x.meter_key, x.checkpoint_at, x.windows, x.excess
+FROM jsonb_to_recordset(sqlc.arg(checkpoints)::jsonb) AS x(customer_id uuid, meter_key text, checkpoint_at timestamptz, windows jsonb, excess jsonb)
+ORDER BY x.customer_id, x.meter_key
+ON CONFLICT (merchant_id, customer_id, meter_key) DO UPDATE SET
+    checkpoint_at = EXCLUDED.checkpoint_at, windows = EXCLUDED.windows, excess = EXCLUDED.excess, updated_at = now()
+WHERE c.checkpoint_at < EXCLUDED.checkpoint_at;
+
 -- Merchants declaring an allowance on a named meter, with where the fold
 -- job read their ended windows through.
 -- name: ListAllowanceFoldMerchants :many

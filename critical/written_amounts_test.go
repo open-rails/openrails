@@ -22,7 +22,7 @@ func TestWrittenAmounts(t *testing.T) {
 	t.Run("OR-J05-S37/a-rate-card-of-0.001-usd-a-call-bills-exactly", writtenRateBills)
 	t.Run("OR-J05-S38/the-integer-form-of-an-amount-is-refused-with-the-written-amount-it-means", integerAmountRefused)
 	t.Run("OR-J05-S39/an-amount-in-another-currency-than-its-price-is-refused", foreignAmountRefused)
-	t.Run("OR-J48-S21/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
+	t.Run("OR-J48-S26/a-merchant-units-amounts-are-written-in-whole-units-and-stored-at-its-scale", writtenUnitAmounts)
 	t.Run("OR-J48-S22/a-credit-grant-counts-the-merchants-own-unit-never-a-currency", creditGrantInUnit)
 	t.Run("OR-J48-S23/catalog-staff-read-the-merchants-units-without-its-configuration", catalogStaffReadUnits)
 }
@@ -203,20 +203,13 @@ products:
 		require.ErrorContains(t, err, refusal, document)
 	}
 
+	// The API refuses a dollar pack as the document does.
 	_, err = invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "usd-pack", DisplayName: "USD pack",
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
-	require.NoError(t, err)
-	status, written := a.request(t, http.MethodGet, "/v1/catalog/document", a.alphaKey.Secret, nil)
-	require.Equal(t, http.StatusOK, status, string(written))
-	var decoded catalog.Application
-	require.NoError(t, json.Unmarshal(written, &decoded), "the Go client decodes it")
-	require.EqualValues(t, "USD", decoded.Products["usd-pack"].CreditGrant.Value.Currency)
-	status, body := applyRaw(t, a, string(written))
-	require.Equal(t, http.StatusBadRequest, status, body)
-	require.Contains(t, body, `credit_grant.amount \"25 USD\": credits are the merchant's own unit, never a currency`)
+	require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit")
 
-	// The top-up the refusal recommends applies; buying units by the amount
-	// paid is refused plainly until a build grants it.
+	// The top-up the refusal recommends applies and is sold: it grants what
+	// was paid divided by its unit price (OR-J22-S306).
 	receipt, err = declare(t, w.alpha, catalogFile(t, `schema_version: 1
 products:
   top-up:
@@ -231,7 +224,7 @@ products:
 	require.Equal(t, &catalog.UnitPrice{Amount: 1_000_000, Currency: "USD"}, stored.UnitPrice, "the unit's price is stored")
 	_, err = w.alpha.Invoices().Create(t.Context(), "top-up", billing.CreateInvoiceParams{CustomerID: billing.CustomerID(uuid.New()),
 		Lines: []billing.LineParams{{PriceID: priceByKey(t, w.alpha, "top-up", "buy").ID}}})
-	require.ErrorContains(t, err, "Buying the merchant's units by the amount paid is not available yet")
+	require.NoError(t, err)
 }
 
 // Staff who read the catalog and not the merchant's configuration read its

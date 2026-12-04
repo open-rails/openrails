@@ -7449,13 +7449,13 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/balance/transactions": {
+    "/v1/admin/customers/{customer_id}/wallet/transactions": {
       "get": {
         "tags": [
           "admin"
         ],
         "operationId": "ListWalletTransactions",
-        "description": "ListWalletTransactions lists a customer's wallet transactions in one currency, newest first, or the transactions params.IDs names.",
+        "description": "ListWalletTransactions lists a customer's wallet transactions in one currency, newest first, each with the wallet's balance after it, or the transactions params.IDs names.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7565,13 +7565,13 @@
         ]
       }
     },
-    "/v1/admin/customers/{customer_id}/balance": {
+    "/v1/admin/customers/{customer_id}/wallet": {
       "get": {
         "tags": [
           "admin"
         ],
-        "operationId": "GetBalance",
-        "description": "GetBalance reads a customer's balance, holds and owed amount in params.Currency.",
+        "operationId": "GetWallet",
+        "description": "GetWallet reads a customer's wallet in params.Currency: its balance, what is pending against it, and what the customer owes there (its receivable).",
         "parameters": [
           {
             "name": "customer_id",
@@ -7604,7 +7604,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Balance"
+                  "$ref": "#/components/schemas/Wallet"
                 }
               }
             }
@@ -7721,7 +7721,7 @@
         ]
       }
     },
-    "/v1/me/balance/transactions": {
+    "/v1/me/wallet/transactions": {
       "get": {
         "tags": [
           "customer"
@@ -8759,7 +8759,7 @@
           "catalog"
         ],
         "operationId": "SetAllowance",
-        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter and usage period, a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
+        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage, a refuse allowance's first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
         "parameters": [
           {
             "name": "key",
@@ -9253,7 +9253,7 @@
           "admin"
         ],
         "operationId": "RecordExternalPayment",
-        "description": "RecordExternalPayment records money the merchant received outside OpenRails for one invoice: part or all of what a usage invoice owes, or another invoice's total. Recording the same TransactionID again with the same terms answers the first payment; with other terms it is billing.ErrIdempotencyKeyReused.",
+        "description": "RecordExternalPayment records money the merchant received outside OpenRails for one invoice: for a usage invoice any amount, which pays what it has due (the rest is the payer's: a charge.unexpected incident item for staff to refund it, never credit), or another invoice's total. Recording the same TransactionID again with the same terms answers the first payment; with other terms it is billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -15692,6 +15692,29 @@
           "refusal"
         ]
       },
+      "AmountDueLine": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "currency",
+          "amount"
+        ]
+      },
       "Application": {
         "type": "object",
         "properties": {
@@ -16363,87 +16386,6 @@
           "affiliate"
         ]
       },
-      "Balance": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "currency": {
-            "type": "string"
-          },
-          "unit": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/MerchantCurrency"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "billing_mode": {
-            "type": "string",
-            "enum": [
-              "arrears",
-              "prepaid"
-            ]
-          },
-          "balance_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "pending_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "accrued_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "available_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "owed_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "accrual_rate_per_hour": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "as_of": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "depletes_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "customer_id",
-          "currency",
-          "unit",
-          "billing_mode",
-          "balance_amount",
-          "pending_amount",
-          "accrued_amount",
-          "available_amount",
-          "owed_amount",
-          "accrual_rate_per_hour",
-          "as_of",
-          "depletes_at"
-        ]
-      },
       "BalanceNoticeAmount": {
         "type": "object",
         "properties": {
@@ -16464,6 +16406,12 @@
         "type": "object",
         "properties": {
           "low_amounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BalanceNoticeAmount"
+            }
+          },
+          "due_amounts": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/BalanceNoticeAmount"
@@ -18427,6 +18375,9 @@
               "promotion"
             ]
           },
+          "priority": {
+            "type": "integer"
+          },
           "invoker": {
             "type": "string"
           },
@@ -18649,10 +18600,10 @@
           "settings": {
             "$ref": "#/components/schemas/CustomerSettings"
           },
-          "balances": {
+          "wallets": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Balance"
+              "$ref": "#/components/schemas/Wallet"
             }
           },
           "default_payment_method_id": {
@@ -18678,7 +18629,7 @@
           "contact",
           "created_at",
           "settings",
-          "balances",
+          "wallets",
           "default_payment_method_id",
           "trust_levels"
         ]
@@ -18689,10 +18640,10 @@
           "id": {
             "type": "string"
           },
-          "balances": {
+          "wallets": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Balance"
+              "$ref": "#/components/schemas/Wallet"
             }
           },
           "default_payment_method_id": {
@@ -18714,7 +18665,7 @@
         },
         "required": [
           "id",
-          "balances",
+          "wallets",
           "default_payment_method_id",
           "low_balance_lines"
         ]
@@ -19000,6 +18951,12 @@
               "$ref": "#/components/schemas/LowBalanceLine"
             }
           },
+          "amount_due_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AmountDueLine"
+            }
+          },
           "invoice_profile": {
             "oneOf": [
               {
@@ -19015,6 +18972,7 @@
           "credit_limits",
           "trust_levels",
           "low_balance_lines",
+          "amount_due_lines",
           "invoice_profile"
         ]
       },
@@ -22974,10 +22932,6 @@
               }
             }
           },
-          "included": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -23001,14 +22955,6 @@
                 "type": "string"
               }
             }
-          },
-          "included": {
-            "type": "string",
-            "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
-            "examples": [
-              "1.5",
-              "1000"
-            ]
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePriceDocument"
@@ -24907,6 +24853,7 @@
                   "fraud_warning",
                   "fraudulent",
                   "other",
+                  "overpayment",
                   "requested_by_customer",
                   "unknown"
                 ]
@@ -27507,6 +27454,26 @@
           "up_to"
         ]
       },
+      "Receivable": {
+        "type": "object",
+        "properties": {
+          "billing_mode": {
+            "type": "string",
+            "enum": [
+              "arrears",
+              "prepaid"
+            ]
+          },
+          "amount_due": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          }
+        },
+        "required": [
+          "billing_mode",
+          "amount_due"
+        ]
+      },
       "RecordExternalPaymentParams": {
         "type": "object",
         "properties": {
@@ -27562,6 +27529,7 @@
               "fraud_warning",
               "fraudulent",
               "other",
+              "overpayment",
               "requested_by_customer",
               "unknown"
             ]
@@ -29897,6 +29865,12 @@
               "$ref": "#/components/schemas/LowBalanceLine"
             }
           },
+          "amount_due_lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AmountDueLine"
+            }
+          },
           "invoice_profile": {
             "oneOf": [
               {
@@ -30797,6 +30771,13 @@
               }
             ]
           },
+          "overage": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "refuse"
+            ]
+          },
           "overrun": {
             "type": "string",
             "enum": [
@@ -30873,6 +30854,7 @@
           "meter",
           "unit",
           "usage_period",
+          "overage",
           "overrun",
           "capacity",
           "used",
@@ -30978,10 +30960,6 @@
               }
             ]
           },
-          "included": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "price": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -30993,7 +30971,6 @@
           "aggregation",
           "dimensions",
           "filter",
-          "included",
           "price"
         ]
       },
@@ -31150,6 +31127,85 @@
           "remaining"
         ]
       },
+      "Wallet": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "unit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MerchantCurrency"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "balance": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "pending_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "accrued_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "available_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "accrual_rate_per_hour": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "depletes_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receivable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Receivable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "customer_id",
+          "currency",
+          "unit",
+          "balance",
+          "pending_amount",
+          "accrued_amount",
+          "available_amount",
+          "accrual_rate_per_hour",
+          "as_of",
+          "depletes_at",
+          "receivable"
+        ]
+      },
       "WalletGrant": {
         "type": "object",
         "properties": {
@@ -31182,6 +31238,9 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
+          "priority": {
+            "type": "integer"
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -31189,7 +31248,8 @@
               "expired",
               "refunded",
               "scheduled",
-              "spent"
+              "spent",
+              "voided"
             ]
           },
           "funding_source": {
@@ -31198,20 +31258,12 @@
               "grant",
               "import",
               "promotion",
-              "purchase",
-              "recurring"
+              "purchase"
             ]
           },
           "paid_amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "paid_currency": {
             "oneOf": [
@@ -31243,11 +31295,22 @@
               }
             ]
           },
-          "starts_at": {
+          "effective_at": {
             "type": "string",
             "format": "date-time"
           },
           "expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "voided_at": {
             "oneOf": [
               {
                 "type": "string",
@@ -31275,14 +31338,16 @@
           "remaining_amount",
           "expired_amount",
           "refunded_amount",
+          "priority",
           "state",
           "funding_source",
           "paid_amount",
           "paid_currency",
           "source_id",
           "description",
-          "starts_at",
+          "effective_at",
           "expires_at",
+          "voided_at",
           "created_at",
           "replayed"
         ]
@@ -31304,11 +31369,6 @@
             "enum": [
               "deposit",
               "expire",
-              "owed_accrual",
-              "owed_payment",
-              "owed_reopened",
-              "owed_repayment",
-              "owed_writeoff",
               "refund",
               "spend"
             ]
@@ -31317,15 +31377,12 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
+          "ending_balance": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
           "wallet_grant_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "invoker": {
             "oneOf": [
@@ -31374,6 +31431,7 @@
           "currency",
           "type",
           "amount",
+          "ending_balance",
           "wallet_grant_id",
           "invoker",
           "resource",
@@ -32038,7 +32096,7 @@
     "payment_exceeds_due": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A recorded payment must equal the invoice's total; a usage payment must not exceed the amount due."
+      "meaning": "A recorded payment must equal the invoice's total."
     },
     "payment_failed": {
       "status": 402,

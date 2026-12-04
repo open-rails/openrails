@@ -155,6 +155,13 @@ func TestDueWork(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, access.Entitlements["stripe:member"], "an unanswered grace keeps access")
 	})
+	t.Run("OR-J15-S305/a-provider-billed-renewal-late-under-suspend-keeps-access", func(t *testing.T) {
+		// Suspending held renewals stops what OpenRails would send; a provider
+		// that bills its own renewal and is late to say so holds nothing of ours.
+		a, _, sub := stripeMembership(t, suspendHeld)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
+		require.True(t, entitled(t, a.alpha, sub.CustomerID, "stripe:member"), "a late provider renewal keeps access under suspend")
+	})
 	t.Run("OR-J15-S70/an-nmi-renewal-unpaid-a-day-past-its-period-is-unverified-access-kept", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		// NMI answers no read: only the due pass's deadline moves the row.

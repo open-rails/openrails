@@ -15,11 +15,11 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 - **Refund intent**: a `provider_intents` row of type `refund` carrying
   `intents.RefundPayload`, dispatched by `rail` (`nmi`, `stripe`, or `ccbill`),
   keyed by `intents.RefundIdempotencyKey`.
-- **Refundable** (`PaymentService.ValidateRefund`): a charge taken at a rail (`channel = 'rail'`) whose non-failed reversals plus this amount stay within it. A usage invoice's payment (one an `owed_payment` names) is refundable and can be charged back: a refund leaves its owed settled, a chargeback owes it again (`owed.SyncUsageReversals`, [revenue and balances](revenue.md)).
+- **Refundable** (`PaymentService.ValidateRefund`): a charge taken at a rail (`channel = 'rail'`) whose non-failed reversals plus this amount stay within it. A usage invoice's payment is refundable and can be charged back: a refund leaves what it settled settled, a chargeback owes it again (`ledger.SyncUsageReversals`, [revenue and balances](revenue.md)).
 - **Credit line**: the invoice line that bought a wallet grant; reversals return its money first ([credits](credits.md)).
 - **External payment**: a `payments` row with `channel = 'manual'`.
 - **Dispute**: a `disputes` row per case a processor reports about a charge (`disputes.Service.Record`, `RecordFraudWarning`): `kind` `inquiry` (nothing withdrawn), `chargeback`, `prevented` (an RDR refund or a Compelling Evidence 3.0 block) or `fraud_warning` (an issuer's fraud report, Visa TC40 or Mastercard SAFE, such as a Stripe early fraud warning), with its network, reason family (`disputerules.Classify`), code, dates and outcome. The money stays in the `payments` rows it names (`reversal_payment_id`, `recovery_payment_id`). A fraud warning also carries `actionable`, its `response` and `ended_at`; its fraud type is its `provider_reason`, its status `unreported`.
-- **Refund reason**: `payments.refund_reason`, set exactly on refund rows.
+- **Refund reason**: `payments.refund_reason`, set exactly on refund rows. `overpayment` is OpenRails' own (what a payment brought beyond what was due); a staff refund naming it is refused.
 - **Ledger repair**: a `ledger.unbooked` incident item for a provider
   reversal OpenRails could not book (`incidents.RecordLedgerRepair`), one per
   event: its idempotency key, else its operation, transaction and the
@@ -68,7 +68,8 @@ Every gate that can hold a refund (the write posture, the PSP's credential postu
   `unknown_needs_verify` with an `operation.unsettled` incident until an operator
   names the refund and NMI confirms it is a refund of the original sale
   (`Resolve`, `ConfirmRefund`), or attests release when NMI's report shows no
-  refund of the sale that OpenRails has not recorded (`ReadRefundTransactions`).
+  refund of the sale that OpenRails has not recorded (`ReadRefundTransactions`)
+  and `RefundReleaseWait` (2 hours) has passed since the send.
 - **CCBill** (`RefundHandler`, CCBill adapter): DataLink's `refundTransaction` refunds a subscription's first charge and cancels it, naming no transaction, so only a subscription's one charge is refunded, whole (`intents.CCBillRefundTarget`): the subscription it is the only charge of, or the one a sale held for refund opened. Anything else is `refund_unsupported` with why. A status read must show that one sale (no rebill, refund, void or chargeback) before the send and the refund and cancel after it. The answer books nothing: CCBill's Refund notice completes the reservation (`intents.BookCCBillRefund`; by subscription and amount when it names no recorded charge, `BookCCBillRefundOfSubscription`) and the operation with it, so a staff refund answers `202`. Only `1` is success and only a refusal code CCBill documents is a refusal: `-7`, any other answer or a timeout is decided by a status read for `CCBillReadWindow` (72 hours) after the send, never resent, and an operator may release it (`--not-executed`, when CCBill shows no refund) or confirm it (`--receipt`, when CCBill shows one; it then waits for the notice). A refusal, or a refund the read never shows, releases or keeps the reservation and raises the sale's `ledger.unbooked` repair; a refund CCBill shows that no notice books within `CCBillNoticeWait` (24 hours) raises it too. Any booked refund of the sale clears it.
 
 System refunds use the same reservation and intents with `OriginSystem`
@@ -118,8 +119,8 @@ A settled refund or chargeback of a credit purchase withdraws live units (`refun
 ### External payments
 
 `POST /v1/admin/payments` records money received outside OpenRails for one
-engine-collected invoice: up to what a usage invoice owes (`RecordUsageRemittance`,
-an `owed_payment` at `manual_invoice_payment`), or exactly another invoice's total
+engine-collected invoice: any amount for a usage invoice (`RecordUsageRemittance`),
+which pays what it has due (the rest is the payer's, a `charge.unexpected` item for staff to refund), or exactly another invoice's total
 (`invoices.Service.RecordRemittance`). `transaction_id` is its identity
 (`payments_channel_transaction_id_key`). Its `channel` is `manual`: it moved no
 money at a rail, so it is never refundable through OpenRails.

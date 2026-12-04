@@ -44,7 +44,7 @@ export function createCreditEndpoints(client: AdminClient) {
     signal?: AbortSignal
   ) =>
     api<ListPage<WalletTransaction>>(
-      `${customerPath(customer)}/balance/transactions`,
+      `${customerPath(customer)}/wallet/transactions`,
       {
         query: { currency, limit, cursor },
         signal,

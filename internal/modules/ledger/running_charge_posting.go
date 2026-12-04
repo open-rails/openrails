@@ -27,17 +27,6 @@ const runningChargeOwedSource = "running_charge"
 type ledgerPosting struct {
 	accruedAsOf, liveAt time.Time
 	invoice             uuid.UUID
-	// owed splits what the posting leaves owed, each share dated.
-	owed []owedShare
-}
-
-// owedShare is one part of what a posting leaves owed, one owed accrual: its
-// usage invoice line kind (metered:<meter>, running_charge), its weight, when
-// its charges began (its key's) and when it is dated.
-type owedShare struct {
-	source   string
-	weight   int64
-	from, at time.Time
 }
 
 func (s *Service) accruedAsOf() *time.Time {

@@ -18,10 +18,15 @@
 -- (version), so an event stays in the window that first took it. Kept the
 -- deployment's Config.ClickHouse.EventsKeptDays after ingestion (Open sets
 -- the TTL; 7 days here), whole days at a time: usage dated back to the late
--- window still reaches the rollups. by_ingest indexes the rows by
--- ingested_at for the rollup job and the reads of the tail it has not rolled
--- up yet; by_event by event id, for intake's lookup of an earlier copy under
--- whichever customer. What varies per event compresses with ZSTD.
+-- window still reaches the rollups. Reads by ingest time (the rollup job,
+-- the tail it has not rolled up yet) skip the parts whose ingested_at range
+-- misses theirs, and by_ingest (its minmax) the granules: event ids are
+-- hashes, so only a granule of customers idle then is skipped. by_event, a
+-- bloom filter on event_id, keeps intake's lookup of an earlier copy under
+-- whichever customer to the granules holding it. No projection: ClickHouse
+-- checks a projection's built-in merge pool settings (up to 25 tasks), not
+-- the server's, so one refuses a small server. What varies per event
+-- compresses with ZSTD.
 CREATE TABLE IF NOT EXISTS {database}.usage_events (
     merchant_id UUID,
     event_id UUID,
@@ -51,13 +56,13 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     `limits.window_ends_at` Array(Nullable(DateTime64(6, 'UTC'))),
     `limits.units` Array(Int64),
     version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at)),
-    PROJECTION by_ingest (SELECT _part_offset ORDER BY ingested_at),
-    PROJECTION by_event (SELECT _part_offset ORDER BY merchant_id, event_id)
+    INDEX by_ingest ingested_at TYPE minmax GRANULARITY 1,
+    INDEX by_event event_id TYPE bloom_filter(0.001) GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, customer_id, event_id)
 TTL toDateTime(ingested_at) + INTERVAL 7 DAY
-SETTINGS ttl_only_drop_parts = 1, deduplicate_merge_projection_mode = 'rebuild';
+SETTINGS ttl_only_drop_parts = 1;
 
 -- Every rollup holds three kinds of row, by ingest_window (minutes since the
 -- epoch). Window 0 is the running total every read sums. A window's own rows
@@ -128,15 +133,22 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- allowance:<key>) in each window of its usage period, or in each bucket of
 -- a window its first use opens; a customer's failed usage in each of its
 -- grace windows (grace:<currency>:<grace>:<seconds>:<window>, the grace in
--- force when it counted and the window's length); a delegated invoker's in each of its cutoff windows
--- (cutoff:<currency>:<window>:<invoker>). Rated spend is priced from history
--- when read. A finished cutoff window's units go a day after it ends: only
--- admission reads one, while it is current, and the day covers clock skew
--- and syncs in flight. An allowance's go 40 days after it ends: balances read
--- them until a fold burns them into the customer's grant, which the fold job
--- does minutes after the window closes. A grace window's go 112 days after it
--- ends, past the last posting that charges what it holds beyond its grace. A
--- window without an end (a lifetime allowance) stays.
+-- force when it counted and the window's length); a delegated invoker's in
+-- each of its cutoff windows (cutoff:<currency>:<window>:<invoker>). Rated
+-- spend is priced from history when read. A finished cutoff window's units
+-- go a day after it ends: only admission reads one, while it is current, and
+-- the day covers clock skew and syncs in flight. An allowance's go 40 days
+-- after it ends: balances read them until a fold burns them into the
+-- customer's grant, which the fold job does minutes after the window closes.
+-- A grace window's go 112 days after it ends, past the last posting that
+-- charges what it holds beyond its grace. A window without an end (a
+-- lifetime allowance) stays. A meter's charged usage (limit_key
+-- charge:<meter>, per price line, in its charge grid's buckets) goes 180
+-- days after its bucket ends: billing judges what allowances with overage
+-- charge include over it while a period it holds is read. by_window_end,
+-- a minmax of window_ends_at, lets the fold job's read of the windows that
+-- ended since its last pass skip the granules holding none: a window that
+-- never ends is in no range.
 CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     ingest_window UInt32,
     merchant_id UUID,
@@ -146,11 +158,13 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     window_ends_at SimpleAggregateFunction(anyLast, Nullable(DateTime64(6, 'UTC'))),
     units SimpleAggregateFunction(sum, Int128),
     rolled_through SimpleAggregateFunction(max, UInt32),
-    checked_through SimpleAggregateFunction(max, UInt32)
+    checked_through SimpleAggregateFunction(max, UInt32),
+    INDEX by_window_end window_ends_at TYPE minmax GRANULARITY 1
 ) ENGINE = AggregatingMergeTree
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
 TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'cutoff:'),
     toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'allowance:'),
     toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 112 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'grace:'),
+    toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 180 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'charge:'),
     toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;

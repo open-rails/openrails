@@ -20,8 +20,9 @@ import (
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
-// GetBalance returns a customer's money in one currency.
-func (s *Service) GetBalance(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Balance, error) {
+// GetWallet returns a customer's wallet in one currency, with what it owes
+// there.
+func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, currency string) (*billing.Wallet, error) {
 	currency, err := s.balanceCurrency(ctx, "currency", currency)
 	if err != nil {
 		return nil, err
@@ -29,27 +30,31 @@ func (s *Service) GetBalance(ctx context.Context, customer billing.CustomerID, c
 	if customer.IsZero() {
 		return nil, fmt.Errorf("customer_id required")
 	}
-	var out *billing.Balance
+	var out *billing.Wallet
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		bal, err := s.ledgerService().GetBalanceForCustomer(ctx, customer, currency)
 		if err != nil {
 			return err
 		}
-		billingMode, err := s.ledgerService().GetAdmissionBillingMode(ctx, customer, currency)
-		if err != nil {
-			return err
+		var receivable *billing.Receivable
+		if !ledger.IsMerchantUnit(currency) {
+			billingMode, err := s.ledgerService().GetAdmissionBillingMode(ctx, customer, currency)
+			if err != nil {
+				return err
+			}
+			due, err := s.ledgerService().GetOutstandingOwed(ctx, customer, currency)
+			if err != nil {
+				return err
+			}
+			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: due}
 		}
-		owed, err := s.ledgerService().GetOutstandingOwed(ctx, customer, currency)
-		if err != nil {
-			return err
-		}
-		out, err = s.ledgerService().PublicBalance(ctx, bal, billing.BillingMode(billingMode), owed)
+		out, err = s.ledgerService().PublicWallet(ctx, bal, receivable)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	one := []billing.Balance{*out}
+	one := []billing.Wallet{*out}
 	if err := s.withUnits(ctx, one); err != nil {
 		return nil, err
 	}
@@ -412,7 +417,7 @@ func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing
 
 // GetCreditAccountSettings returns a customer's stored account settings in one
 // currency (billing mode, default card, credit limit).
-func (s *Service) GetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.MoneyAccount, error) {
+func (s *Service) GetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string) (*models.ReceivableTerms, error) {
 	ctx, release, pinErr := s.pin(ctx)
 	if pinErr != nil {
 		return nil, pinErr

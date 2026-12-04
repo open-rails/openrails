@@ -158,10 +158,13 @@ func (r *Rail) EditVaultedCard(ctx context.Context, target rails.PSPTarget, _, m
 	return svc.EditPaymentMethodCard(ctx, methodRef, expMonth, expYear, details, idempotencyKey)
 }
 
-func (r *Rail) ConfirmCardSetup(ctx context.Context, target rails.PSPTarget, params rails.CardSetupParams, _ string) (rails.CardSetupResult, error) {
+func (r *Rail) ConfirmCardSetup(ctx context.Context, target rails.PSPTarget, params rails.CardSetupParams, methodRef string) (rails.CardSetupResult, error) {
 	svc, err := r.accountService(ctx, target)
 	if err != nil {
 		return rails.CardSetupResult{}, err
+	}
+	if strings.TrimSpace(methodRef) == "" {
+		methodRef = params.MethodRef
 	}
 	setup, err := svc.ConfirmEngineSetup(ctx, StripeEngineSetupParams{
 		MerchantID:  params.MerchantID,
@@ -169,7 +172,7 @@ func (r *Rail) ConfirmCardSetup(ctx context.Context, target rails.PSPTarget, par
 		CustomerID:  params.CustomerID,
 		SessionID:   params.SessionID,
 		CustomerRef: params.CustomerRef,
-	}, params.MethodRef)
+	}, methodRef)
 	if err != nil {
 		return rails.CardSetupResult{}, err
 	}
@@ -321,7 +324,7 @@ func (r *Rail) CreateHostedCheckout(ctx context.Context, target rails.PSPTarget,
 	values.Set("adaptive_pricing[enabled]", "false")
 	values.Set("metadata[user_id]", req.UserID)
 	if req.OperationID != uuid.Nil {
-		values.Set("metadata[order_attempt_id]", req.OperationID.String())
+		values.Set("metadata[order_attempt_id]", billing.ProviderIntentID(req.OperationID).String())
 	}
 	if req.OrderID != "" {
 		values.Set("metadata[order_id]", req.OrderID)

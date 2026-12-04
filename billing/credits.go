@@ -55,10 +55,12 @@ func (id *WalletTransactionID) UnmarshalText(text []byte) error {
 // CreateWalletGrantParams grants a customer prepaid credit. SourceID identifies the
 // grant per customer and must be reproducible across retries: an identical
 // retry returns the existing grant (Replayed), one whose amount, currency,
-// expiry or named funding source differs is ErrIdempotencyKeyReused; a retry
-// that names no funding source matches the grant's. Source labels
-// where the credit came from; Invoker records who granted it (default: the
-// customer), at most 512 bytes.
+// expiry, priority or named funding source differs is
+// ErrIdempotencyKeyReused; a retry that names no funding source or priority
+// matches the grant's. Source labels where the credit came from; Invoker
+// records who granted it (default: the customer), at most 512 bytes.
+// Priority orders spending, 0 to 255, lowest first; absent, a staff grant
+// takes 1, before paid credit's 2.
 type CreateWalletGrantParams struct {
 	CustomerID    CustomerID         `json:"customer_id"`
 	Currency      catalog.Currency   `json:"currency"`
@@ -66,6 +68,7 @@ type CreateWalletGrantParams struct {
 	SourceID      string             `json:"source_id"`
 	Source        string             `json:"source"`
 	FundingSource WalletGrantFunding `json:"funding_source,omitempty"`
+	Priority      *int               `json:"priority,omitempty"`
 	Invoker       string             `json:"invoker,omitempty"`
 	ExpiresAt     *time.Time         `json:"expires_at,omitempty"`
 	Description   *string            `json:"description,omitempty"`
@@ -82,14 +85,13 @@ const (
 	WalletGrantFundingImport    WalletGrantFunding = "import"
 )
 
-// WalletFundingSource is where a wallet grant's units came from: bought
-// (purchase, or recurring for a recurring price's cycle), given (grant,
-// promotion) or brought from another system (import).
+// WalletFundingSource is where a wallet grant's amount came from: bought
+// (purchase), given (grant, promotion) or brought from another system
+// (import).
 type WalletFundingSource string
 
 const (
 	WalletFundingPurchase  WalletFundingSource = "purchase"
-	WalletFundingRecurring WalletFundingSource = "recurring"
 	WalletFundingGrant     WalletFundingSource = "grant"
 	WalletFundingPromotion WalletFundingSource = "promotion"
 	WalletFundingImport    WalletFundingSource = "import"
@@ -97,9 +99,9 @@ const (
 
 // WalletGrantState is where a wallet grant stands. The first that holds
 // wins: refunded, when settled refunds or chargebacks took all of it,
-// whatever its expiry;
-// expired, past its expiry; spent, when nothing is left (what refunds took is
-// in RefundedAmount); scheduled, before it starts; else active.
+// whatever its expiry; voided, once voided; expired, past its expiry; spent,
+// when nothing is left (what refunds took is in RefundedAmount); scheduled,
+// before it is effective; else active.
 type WalletGrantState string
 
 const (
@@ -108,15 +110,18 @@ const (
 	WalletGrantSpent     WalletGrantState = "spent"
 	WalletGrantExpired   WalletGrantState = "expired"
 	WalletGrantRefunded  WalletGrantState = "refunded"
+	WalletGrantVoided    WalletGrantState = "voided"
 )
 
-// WalletGrant is one grant of prepaid credit on a customer's balance, spent
-// soonest expiry first. Amount is what it delivered; RemainingAmount what is
-// left, and the spent, expired and refunded amounts what left it.
-// RefundedAmount is what settled refunds and chargebacks took.
-// PaidAmount and PaidCurrency are what was paid for it, null for a gift.
-// SourceID is the funding's id: the payment that bought it, or the caller's
-// key. Replayed: a create that found the grant already made.
+// WalletGrant is one grant of prepaid credit in a customer's wallet, spent
+// in priority order (lowest first), then soonest expiry, then oldest. Amount
+// is its face value; RemainingAmount what is left, and the spent, expired
+// and refunded amounts what left it. RefundedAmount is what settled refunds
+// and chargebacks took. PaidAmount and PaidCurrency are what was paid for
+// it: 0 and null for a free grant. Its money follows what was paid, pro rata
+// as its face is spent. SourceID is the funding's id: the payment that
+// bought it, or the caller's key. Replayed: a create that found the grant
+// already made.
 type WalletGrant struct {
 	ID              WalletGrantID       `json:"id"`
 	CustomerID      CustomerID          `json:"customer_id"`
@@ -126,14 +131,16 @@ type WalletGrant struct {
 	RemainingAmount int64               `json:"remaining_amount,string"`
 	ExpiredAmount   int64               `json:"expired_amount,string"`
 	RefundedAmount  int64               `json:"refunded_amount,string"`
+	Priority        int                 `json:"priority"`
 	State           WalletGrantState    `json:"state"`
 	FundingSource   WalletFundingSource `json:"funding_source"`
-	PaidAmount      *int64              `json:"paid_amount,string"`
+	PaidAmount      int64               `json:"paid_amount,string"`
 	PaidCurrency    *catalog.Currency   `json:"paid_currency"`
 	SourceID        *string             `json:"source_id"`
 	Description     *string             `json:"description"`
-	StartsAt        time.Time           `json:"starts_at"`
+	EffectiveAt     time.Time           `json:"effective_at"`
 	ExpiresAt       *time.Time          `json:"expires_at"`
+	VoidedAt        *time.Time          `json:"voided_at"`
 	CreatedAt       time.Time           `json:"created_at"`
 	Replayed        bool                `json:"replayed"`
 }
@@ -161,43 +168,38 @@ type CreateWalletGrantBatchResult struct {
 	Items []WalletGrant `json:"items"`
 }
 
-// WalletTransactionType is what a balance movement did.
+// WalletTransactionType is what a wallet movement did.
 type WalletTransactionType string
 
 const (
 	WalletTransactionDeposit WalletTransactionType = "deposit"
-	WalletTransactionSpend   WalletTransactionType = "spend"
-	WalletTransactionExpire  WalletTransactionType = "expire"
-	// Refund removes live units when a refund or chargeback settles.
+	// Spend draws a grant: usage, an invoice it paid, or what a usage
+	// invoice had due (InvoiceID names it). Positive, it is usage given back.
+	WalletTransactionSpend  WalletTransactionType = "spend"
+	WalletTransactionExpire WalletTransactionType = "expire"
+	// Refund removes live amounts when a refund or chargeback settles.
 	WalletTransactionRefund WalletTransactionType = "refund"
-	// The owed_ types move what the customer owes in arrears.
-	WalletTransactionOwedAccrual  WalletTransactionType = "owed_accrual"
-	WalletTransactionOwedPayment  WalletTransactionType = "owed_payment"
-	WalletTransactionOwedWriteoff WalletTransactionType = "owed_writeoff"
-	// WalletTransactionOwedRepayment pays debt from newly funded credit; Amount is the
-	// (negative) change to both the balance and what is owed.
-	WalletTransactionOwedRepayment WalletTransactionType = "owed_repayment"
-	// WalletTransactionOwedReopened owes again what a usage invoice payment paid,
-	// once it is charged back.
-	WalletTransactionOwedReopened WalletTransactionType = "owed_reopened"
 )
 
-// WalletTransaction is one movement on a customer's balance. Amount is
-// signed: the change to the balance, or for owed_ types to what is owed.
+// WalletTransaction is one change to a customer's wallet. Amount is the
+// signed change to its balance and to the grant it names; EndingBalance is
+// the wallet's balance after it.
 type WalletTransaction struct {
 	ID            WalletTransactionID   `json:"id"`
 	CustomerID    CustomerID            `json:"customer_id"`
 	Currency      catalog.Currency      `json:"currency"`
 	Type          WalletTransactionType `json:"type"`
 	Amount        int64                 `json:"amount,string"`
-	WalletGrantID *WalletGrantID        `json:"wallet_grant_id"`
+	EndingBalance int64                 `json:"ending_balance,string"`
+	WalletGrantID WalletGrantID         `json:"wallet_grant_id"`
 	Invoker       *string               `json:"invoker"`
 	Resource      *string               `json:"resource"`
 	Source        string                `json:"source"`
 	SourceID      string                `json:"source_id"`
-	// InvoiceID is the invoice the movement pays or bills: every leg of a
-	// usage posting names its usage invoice, whose lines list the usage and
-	// running charges it took. Null on other movements.
+	// InvoiceID is the invoice the movement pays: every draw of a usage
+	// posting names its usage invoice, whose lines list the usage and running
+	// charges it took, and a payment of what a usage invoice had due names
+	// it. Null on other movements.
 	InvoiceID *InvoiceID `json:"invoice_id"`
 	CreatedAt time.Time  `json:"created_at"`
 }
@@ -220,40 +222,51 @@ const (
 	BillingModeArrears BillingMode = "arrears"
 )
 
-// GetBalanceParams names the currency of a customer's balance.
-type GetBalanceParams struct {
+// GetWalletParams names the currency of a customer's wallet.
+type GetWalletParams struct {
 	Currency catalog.Currency `form:"currency"`
 }
 
-// Balance is a customer's money in one currency, as of AsOf. BalanceAmount
-// is what its wallet grants hold; AvailableAmount is BalanceAmount less
-// PendingAmount and AccruedAmount; OwedAmount is unpaid arrears.
+// Wallet is a customer's wallet in one currency or merchant unit, as of AsOf.
+// Balance is what its grants hold; AvailableAmount is Balance less
+// PendingAmount and AccruedAmount. No wallet holds a real currency: there
+// Balance is 0, AvailableAmount is minus what is pending and accrued, and it
+// returns to 0 when a posting moves that usage onto a usage invoice, owed in
+// Receivable.
 //
-// PendingAmount is usage the balance has not taken yet, at the prices intake
+// PendingAmount is usage the wallet has not taken yet, at the prices intake
 // gave it: it posts at the end of the merchant's accounting day, before a
-// usage invoice, and before a wallet grant's expiry, revocation or refund.
+// usage invoice, and before a grant's expiry, revocation or refund.
 // AccruedAmount is what the customer's running charges have accrued and the
-// balance has not taken, and AccrualRatePerHour their rates summed: until
+// wallet has not taken, and AccrualRatePerHour their rates summed: until
 // DepletesAt a page shows AvailableAmount - AccrualRatePerHour x hours since
 // AsOf, without reading again. DepletesAt is when the customer's capacity
-// (what is available less what is owed, plus its overdraft or credit line)
-// reaches zero at that rate, counting each wallet grant's expiry; null with no
-// running charge.
-type Balance struct {
+// (what is available less what it owes, plus its overdraft or credit line)
+// reaches zero at that rate, counting each grant's expiry; null with no
+// running charge. Receivable is what the customer owes in the currency and
+// how it is billed; null in a merchant's unit, which is never owed.
+type Wallet struct {
 	CustomerID CustomerID       `json:"customer_id"`
 	Currency   catalog.Currency `json:"currency"`
 	// Unit is the merchant's own unit Currency is, with the name, symbol and
 	// scale its amounts show at; null for a currency of OpenRails' registry.
 	Unit               *MerchantCurrency `json:"unit"`
-	BillingMode        BillingMode       `json:"billing_mode"`
-	BalanceAmount      int64             `json:"balance_amount,string"`
+	Balance            int64             `json:"balance,string"`
 	PendingAmount      int64             `json:"pending_amount,string"`
 	AccruedAmount      int64             `json:"accrued_amount,string"`
 	AvailableAmount    int64             `json:"available_amount,string"`
-	OwedAmount         int64             `json:"owed_amount,string"`
 	AccrualRatePerHour int64             `json:"accrual_rate_per_hour,string"`
 	AsOf               time.Time         `json:"as_of"`
 	DepletesAt         *time.Time        `json:"depletes_at"`
+	Receivable         *Receivable       `json:"receivable"`
+}
+
+// Receivable is what a customer owes in a registry currency: AmountDue is
+// what its usage invoices leave due, never negative; BillingMode how its
+// spend is paid, from the wallet first or billed in arrears.
+type Receivable struct {
+	BillingMode BillingMode `json:"billing_mode"`
+	AmountDue   int64       `json:"amount_due,string"`
 }
 
 // BudgetWindow caps spend at Limit per WindowSeconds, in Currency. A spend
@@ -321,14 +334,18 @@ type MerchantCheckoutSettings struct {
 	BillingFields *BillingFieldSettings `json:"billing_fields,omitempty"`
 }
 
-// BalanceNoticeSettings are a merchant's default low-balance lines: a
-// customer's own line (LowBalanceLine) overrides one. A balance is low once
-// what the customer may spend is at or under its currency's amount; a
-// currency not listed has no line, and 0 turns it off. balance.depleted
-// cannot be turned off.
+// BalanceNoticeSettings are a merchant's default alert lines: a customer's
+// own line (LowBalanceLine, AmountDueLine) overrides one. A wallet is low
+// once what the customer may spend is at or under its currency's low amount;
+// a receivable is high once what the customer owes is at or over its
+// currency's due amount (receivable.high). A currency not listed has no line,
+// and 0 turns it off. balance.depleted cannot be turned off.
 type BalanceNoticeSettings struct {
-	// LowAmounts are amount lines per currency; none for a currency not listed.
+	// LowAmounts are low-balance lines per currency; none for a currency not listed.
 	LowAmounts []BalanceNoticeAmount `json:"low_amounts,omitempty"`
+	// DueAmounts are amount-due lines per registry currency; none for a
+	// currency not listed.
+	DueAmounts []BalanceNoticeAmount `json:"due_amounts,omitempty"`
 }
 
 // BalanceNoticeAmount is an amount line in one currency.
@@ -580,7 +597,9 @@ type DunningPolicy struct {
 	// outcome because collection is stopped keeps access until it is
 	// attempted) or DunningAccessSuspend (access ends at the renewal
 	// allowance, min(24h, max(2h, period/10)) past the paid period, while
-	// nothing is sent). An NMI charge sent but unresolved keeps access
+	// nothing is sent). Suspend applies only to a subscription OpenRails
+	// charges; one its provider bills keeps access until the provider's
+	// answer is read. An NMI charge sent but unresolved keeps access
 	// under either policy; proven nonexecution restores this held-renewal rule.
 	AccessWhileRenewalHeld DunningAccess `json:"access_while_renewal_held,omitempty"`
 }

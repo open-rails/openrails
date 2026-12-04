@@ -68,11 +68,13 @@ func (s *Service) FoldAllowances(ctx context.Context, since time.Time) error {
 	return s.db.Gen(ctx).SetAllowancesFoldedThrough(ctx, gen.SetAllowancesFoldedThroughParams{MerchantID: mid.UUID(), FoldedThrough: through})
 }
 
-// foldCustomers folds customers' grants through at. The event store's usage
-// is read first, from the grants as they stood then, so no lock is held
-// across it; under their locks, taken at once, the grants are read again
-// (they only move forward, so what was read covers them) with the
-// customers' grants and tiers, once for all of them.
+// foldCustomers folds customers' grants through at, and moves their charged
+// meters' checkpoints forward. The event store's usage is read first, from
+// the grants and checkpoints as they stood then, so no lock is held across
+// it; under their locks, taken at once, the grants are read again (they
+// only move forward, so what was read covers them) with the customers'
+// grants and tiers, once for all of them, and a checkpoint is written only
+// over an older one.
 func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, customers []uuid.UUID, store *eventstore.Store, at time.Time) error {
 	q := s.db.Gen(ctx)
 	defs, err := allowances.Definitions(ctx, q, merchantID)
@@ -91,11 +93,20 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 	if err != nil {
 		return err
 	}
+	checkpoints, err := s.chargeCheckpoints(ctx, q, merchantID, customers, s.now())
+	if err != nil {
+		return err
+	}
 	return s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		s := s.WithDatabase(s.db.NewWithPgxTx(tx))
 		q := gen.New(tx)
 		if err := q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: merchantID, CustomerIds: customers}); err != nil {
 			return err
+		}
+		if checkpoints != nil {
+			if err := q.SaveChargeCheckpoints(ctx, gen.SaveChargeCheckpointsParams{MerchantID: merchantID, Checkpoints: checkpoints}); err != nil {
+				return err
+			}
 		}
 		currencyTiers, err := s.CustomersQualifyingTiers(ctx, customers)
 		if err != nil {

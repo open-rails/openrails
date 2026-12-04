@@ -14,7 +14,7 @@ import (
 func fundedCustomer(t *testing.T, w *world) (billing.CustomerID, billing.WalletGrant) {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "funded"}})
 	require.NoError(t, err)
 	require.Len(t, grants, 1)
 	return customer, grants[0]

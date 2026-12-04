@@ -42,10 +42,10 @@ const DestructiveRunKindMerchantPurge = "merchant_purge"
 var merchantOwnedTables = []string{
 	"payment_attempts", "mandates",
 	"provider_intents",
-	"product_access", "allowance_log", "allowance_balances", "disputes", "payments", "subscriptions",
+	"product_access", "allowance_log", "allowance_balances", "charge_checkpoints", "tier_changes", "disputes", "payments", "subscriptions",
 	"checkout_session_lines", "checkout_sessions",
-	// money_accounts: its settings and earned tier; the balance stays.
-	"money_accounts", "payment_methods", "psp_customers",
+	// receivables: their settings and earned tier; what is owed stays.
+	"receivables", "payment_methods", "psp_customers",
 	// The notifier's contacts of the merchant's customers and its notice
 	// destinations' circuits, the customers' billing contacts and keys, the
 	// invoices' billing contacts, and imported roster contact facts.
@@ -93,6 +93,10 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsAllowanceLog(ctx, id)
 	case "allowance_balances":
 		return q.CountMerchantRowsAllowanceBalances(ctx, id)
+	case "charge_checkpoints":
+		return q.CountMerchantRowsChargeCheckpoints(ctx, id)
+	case "tier_changes":
+		return q.CountMerchantRowsTierChanges(ctx, id)
 	case "payment_attempts":
 		return q.CountMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
@@ -101,8 +105,8 @@ func countMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.CountMerchantRowsRailCustomers(ctx, id)
 	case "provider_intents":
 		return q.CountMerchantRowsProviderIntents(ctx, id)
-	case "money_accounts":
-		return q.CountMerchantRowsMoneyAccounts(ctx, id)
+	case "receivables":
+		return q.CountMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
 		return q.CountMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
@@ -163,6 +167,10 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsAllowanceLog(ctx, id)
 	case "allowance_balances":
 		return q.PurgeMerchantRowsAllowanceBalances(ctx, id)
+	case "charge_checkpoints":
+		return q.PurgeMerchantRowsChargeCheckpoints(ctx, id)
+	case "tier_changes":
+		return q.PurgeMerchantRowsTierChanges(ctx, id)
 	case "payment_attempts":
 		return q.PurgeMerchantRowsPaymentAttempts(ctx, id)
 	case "mandates":
@@ -171,8 +179,8 @@ func purgeMerchantRows(ctx context.Context, q *gen.Queries, table string, id uui
 		return q.PurgeMerchantRowsRailCustomers(ctx, id)
 	case "provider_intents":
 		return q.PurgeMerchantRowsProviderIntents(ctx, id)
-	case "money_accounts":
-		return q.PurgeMerchantRowsMoneyAccounts(ctx, id)
+	case "receivables":
+		return q.PurgeMerchantRowsReceivables(ctx, id)
 	case "notifier_contacts":
 		return q.PurgeMerchantRowsNotifierContacts(ctx, id)
 	case "notice_circuits":
@@ -208,7 +216,7 @@ func notCaptured(counts map[string]int, secrets int) []string {
 		fmt.Sprintf("CONFIGURATION. %d Vault configuration documents are listed by name; no credential is ever read or written out. "+
 			"A purge deletes them from Vault, and nothing here can recreate them; a file holding the configuration stays the operator's.", secrets),
 		"CATALOG IDENTITY. Default and creator catalog IDs and owner-subject bindings are retained with the tombstoned merchant; product/price purge does not reassign or erase this ownership metadata.",
-		"THE APPEND-ONLY SPINE. wallet_transactions, money_accounts' balances, wallet_grants, " +
+		"THE APPEND-ONLY SPINE. wallet_transactions, wallets, wallet_grants, receivables' amounts due, " +
 			"subscription_changes, the MRR log (mrr_log) and the configuration history (merchant_config_changes) are not purged (the app role holds no DELETE on them) " +
 			"and are not captured here either. After a purge they outlive the control-plane rows " +
 			"they referenced.",

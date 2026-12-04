@@ -57,6 +57,11 @@ const (
 	// once per crossing, re-armed by a funding.
 	HostEventBalanceLow      HostEventType = "balance.low"
 	HostEventBalanceDepleted HostEventType = "balance.depleted"
+	// What a customer owes in one registry currency reached its amount-due
+	// line (settings.balance_notices.due_amounts, or the customer's own):
+	// once per crossing, re-armed once it is back under the line or the line
+	// changes.
+	HostEventReceivableHigh HostEventType = "receivable.high"
 	// A PSP's record went stale past its renewal deadline or its provider
 	// refused the credentials (psp.stale), and was caught up (psp.recovered):
 	// once per crossing.
@@ -108,6 +113,17 @@ type BalanceHostEvent struct {
 	LowBalanceAmount   int64            `json:"low_balance_amount,string"`
 	AsOf               time.Time        `json:"as_of"`
 	DepletesAt         *time.Time       `json:"depletes_at"`
+}
+
+// ReceivableHostEvent is receivable.high: what the customer owes in one
+// currency as the crossing was seen, at AsOf, and the amount-due line it was
+// judged at.
+type ReceivableHostEvent struct {
+	CustomerID  CustomerID       `json:"customer_id"`
+	Currency    catalog.Currency `json:"currency"`
+	AmountDue   int64            `json:"amount_due,string"`
+	AlertAmount int64            `json:"alert_amount,string"`
+	AsOf        time.Time        `json:"as_of"`
 }
 
 // InvoiceHostEvent is one invoice transition: the invoice's status and its
@@ -194,6 +210,8 @@ type HostEvent struct {
 	Mandate *MandateHostEvent `json:"mandate"`
 	// Balance is set for balance.low and balance.depleted.
 	Balance *BalanceHostEvent `json:"balance"`
+	// Receivable is set for receivable.high.
+	Receivable *ReceivableHostEvent `json:"receivable"`
 	// PSP is set for psp.stale and psp.recovered.
 	PSP *PSPHostEvent `json:"psp"`
 	// Incident is set for the incident.* events.

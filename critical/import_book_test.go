@@ -33,9 +33,9 @@ type claimWorld struct {
 
 const claimDay = 24 * time.Hour
 
-func newClaimWorld(t *testing.T) *claimWorld {
+func newClaimWorld(t *testing.T, configure ...func(*world)) *claimWorld {
 	t.Helper()
-	a, p := newNMIWorld(t)
+	a, p := newNMIWorld(t, configure...)
 	p.core.AddPlan(nmimock.Plan{ID: "weekly", Name: "Weekly", Amount: "10.00", Days: 7})
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "nmi-membership", DisplayName: "NMI membership", Entitlements: []string{"nmi:member"}})
 	require.NoError(t, err)

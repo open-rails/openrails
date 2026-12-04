@@ -105,6 +105,11 @@ export type AllowanceSet = {
   refusal: Refusal | null
 }
 
+export type AmountDueLine = {
+  currency: string
+  amount: string | null
+}
+
 export type Application = {
   schema_version: number
   entitlement_replacements?: EntitlementReplacement[]
@@ -196,21 +201,6 @@ export type Attribution = {
   affiliate: string | null
 }
 
-export type Balance = {
-  customer_id: string
-  currency: string
-  unit: MerchantCurrency | null
-  billing_mode: "arrears" | "prepaid"
-  balance_amount: string
-  pending_amount: string
-  accrued_amount: string
-  available_amount: string
-  owed_amount: string
-  accrual_rate_per_hour: string
-  as_of: string
-  depletes_at: string | null
-}
-
 export type BalanceNoticeAmount = {
   currency: string
   amount: string
@@ -218,6 +208,7 @@ export type BalanceNoticeAmount = {
 
 export type BalanceNoticeSettings = {
   low_amounts?: BalanceNoticeAmount[]
+  due_amounts?: BalanceNoticeAmount[]
 }
 
 export type BillingAddress = {
@@ -656,6 +647,7 @@ export type CreateWalletGrantParams = {
   source_id?: string
   source?: string
   funding_source?: "grant" | "import" | "promotion"
+  priority?: number
   invoker?: string
   expires_at?: string
   description?: string
@@ -712,14 +704,14 @@ export type Customer = {
   contact: CustomerContact | null
   created_at: string
   settings: CustomerSettings
-  balances: Balance[]
+  wallets: Wallet[]
   default_payment_method_id: string | null
   trust_levels: EffectiveTrustLevel[]
 }
 
 export type CustomerAccount = {
   id: string
-  balances: Balance[]
+  wallets: Wallet[]
   default_payment_method_id: string | null
   low_balance_lines: EffectiveLowBalanceLine[]
 }
@@ -783,6 +775,7 @@ export type CustomerSettings = {
   credit_limits: CreditLimit[]
   trust_levels: TrustLevel[]
   low_balance_lines: LowBalanceLine[]
+  amount_due_lines: AmountDueLine[]
   invoice_profile: InvoiceProfile | null
 }
 
@@ -1487,14 +1480,12 @@ export type Meter = {
 export type MeteredPrice = {
   meter: string
   filter?: Record<string, string[]>
-  included?: string
   pricing: RatePrice
 }
 
 export type MeteredPriceDocument = {
   meter: string
   filter?: Record<string, string[]>
-  included?: string
   pricing: RatePriceDocument
 }
 
@@ -1871,7 +1862,7 @@ export type Payment = {
   card: CardDetails | null
   refunded_payment_id: string | null
   reason: string | null
-  refund_reason: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "requested_by_customer" | "unknown" | null
+  refund_reason: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "overpayment" | "requested_by_customer" | "unknown" | null
   refunds: Payment[]
   created_at: string
 }
@@ -2327,6 +2318,11 @@ export type RateTierDocument = {
   flat_amount?: string
 }
 
+export type Receivable = {
+  billing_mode: "arrears" | "prepaid"
+  amount_due: string
+}
+
 export type RecordExternalPaymentParams = {
   invoice_id?: string
   amount?: string
@@ -2344,7 +2340,7 @@ export type RefundPaymentParams = {
   amount?: string
   full?: boolean
   reason?: string
-  refund_reason?: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "requested_by_customer" | "unknown"
+  refund_reason?: "charged_after_cancel" | "dispute_prevention" | "duplicate" | "fraud_warning" | "fraudulent" | "other" | "overpayment" | "requested_by_customer" | "unknown"
   revoke_access?: boolean
 }
 
@@ -2842,6 +2838,7 @@ export type UpdateCustomerParams = {
   credit_limits?: CreditLimit[]
   trust_levels?: TrustLevel[]
   low_balance_lines?: LowBalanceLine[]
+  amount_due_lines?: AmountDueLine[]
   invoice_profile?: InvoiceProfile | null
 }
 
@@ -3039,6 +3036,7 @@ export type ViewAllowance = {
   meter: string
   unit: string
   usage_period: UsagePeriod | null
+  overage: "charge" | "refuse"
   overrun: "admit_while_positive" | "require_estimate"
   capacity: string
   used: string
@@ -3068,7 +3066,6 @@ export type ViewMeteredPrice = {
   aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
   dimensions: Record<string, string> | null
   filter: Record<string, string[]> | null
-  included: string
   price: RatePrice
 }
 
@@ -3104,6 +3101,20 @@ export type ViewWindow = {
   remaining: string
 }
 
+export type Wallet = {
+  customer_id: string
+  currency: string
+  unit: MerchantCurrency | null
+  balance: string
+  pending_amount: string
+  accrued_amount: string
+  available_amount: string
+  accrual_rate_per_hour: string
+  as_of: string
+  depletes_at: string | null
+  receivable: Receivable | null
+}
+
 export type WalletGrant = {
   id: string
   customer_id: string
@@ -3113,14 +3124,16 @@ export type WalletGrant = {
   remaining_amount: string
   expired_amount: string
   refunded_amount: string
-  state: "active" | "expired" | "refunded" | "scheduled" | "spent"
-  funding_source: "grant" | "import" | "promotion" | "purchase" | "recurring"
-  paid_amount: string | null
+  priority: number
+  state: "active" | "expired" | "refunded" | "scheduled" | "spent" | "voided"
+  funding_source: "grant" | "import" | "promotion" | "purchase"
+  paid_amount: string
   paid_currency: string | null
   source_id: string | null
   description: string | null
-  starts_at: string
+  effective_at: string
   expires_at: string | null
+  voided_at: string | null
   created_at: string
   replayed: boolean
 }
@@ -3129,9 +3142,10 @@ export type WalletTransaction = {
   id: string
   customer_id: string
   currency: string
-  type: "deposit" | "expire" | "owed_accrual" | "owed_payment" | "owed_reopened" | "owed_repayment" | "owed_writeoff" | "refund" | "spend"
+  type: "deposit" | "expire" | "refund" | "spend"
   amount: string
-  wallet_grant_id: string | null
+  ending_balance: string
+  wallet_grant_id: string
   invoker: string | null
   resource: string | null
   source: string

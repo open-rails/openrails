@@ -535,7 +535,7 @@ allowances:
 		tag := uuid.NewString()[:8]
 		carol, dave := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		for _, id := range []billing.CustomerID{carol, dave} {
-			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: "USD", Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
+			_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: id, Currency: walletUnit, Amount: 1000, Source: "host", SourceID: "named-" + id.String()}})
 			require.NoError(t, err)
 		}
 		declareContact(t, a.alpha, carol, "carol-"+tag, "carol-"+tag+"@declared.invalid")
@@ -557,9 +557,9 @@ allowances:
 		// Carol and thirty more customers hold credit, not access: no member.
 		tag := uuid.NewString()[:8]
 		carol := billing.CustomerID(uuid.New())
-		grants := []billing.CreateWalletGrantParams{{CustomerID: carol, Currency: "USD", Amount: 100, Source: "host", SourceID: "book-carol"}}
+		grants := []billing.CreateWalletGrantParams{{CustomerID: carol, Currency: walletUnit, Amount: 100, Source: "host", SourceID: "book-carol"}}
 		for i := range 30 {
-			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 100, Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
+			grants = append(grants, billing.CreateWalletGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: walletUnit, Amount: 100, Source: "host", SourceID: fmt.Sprintf("book-%d", i)})
 		}
 		_, err = a.alpha.Customers().Credit(t.Context(), grants)
 		require.NoError(t, err)

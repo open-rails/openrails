@@ -44,7 +44,10 @@ const (
 // not know; the rest are read again in the background, one read per
 // merchant and currency at most once a viewPendingRefresh, so another
 // replica's usage counts within about a second. A posting the replica
-// commits forgets its account.
+// commits forgets its account. Usage of a meter an allowance with overage
+// charge includes is never added: what of it is included is judged over the
+// meter's whole window by a read, so the account is forgotten, and its next
+// view reads it.
 type viewPending struct {
 	root *Service
 
@@ -174,15 +177,29 @@ func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, custom
 
 // install keeps what a read started after add seq found, with the adds
 // committed since: an add the read already saw counts twice until the
-// next read, which never leaves a view more to spend.
+// next read, which never leaves a view more to spend. A read that missed
+// usage of a meter an allowance includes counts it whole for its view and is
+// not kept.
 func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readAt, usedAt time.Time) *customerUsage {
 	if prior := vp.accounts[k]; prior != nil && prior.readAt.After(readAt) {
 		return prior.usage
 	}
+	missed := false
 	for _, a := range vp.adds[k] {
-		if a.seq > seq {
-			a.apply(u)
+		if a.seq <= seq {
+			continue
 		}
+		if a.grace != nil {
+			a.apply(u)
+			continue
+		}
+		// Usage of a meter an allowance includes counts whole, as if none
+		// were included, in the view that read it; the next view reads it.
+		missed = missed || u.charged[a.key.meter]
+		a.apply(u)
+	}
+	if missed {
+		return u
 	}
 	if prev := vp.accounts[k]; prev != nil && prev.usedAt.After(usedAt) {
 		usedAt = prev.usedAt
@@ -228,6 +245,12 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 			a.seq = vp.seq
 			if reading {
 				vp.adds[k] = append(vp.adds[k], a)
+			}
+			// A known account's usage of a meter an allowance includes is read
+			// again by its next view.
+			if known && a.grace == nil && entry.usage.charged[a.key.meter] {
+				delete(vp.accounts, k)
+				known = false
 			}
 			if known {
 				a.apply(entry.usage)
@@ -372,6 +395,7 @@ func (s *Service) CloseViews() {
 // clone copies the usage a view prices outside the lock.
 func (u *customerUsage) clone() *customerUsage {
 	out := newCustomerUsage()
+	out.charged = u.charged
 	for _, from := range []struct{ src, dst periodTotals }{{u.total, out.total}, {u.posted, out.posted}} {
 		for period, lines := range from.src {
 			for k, q := range lines {
@@ -382,7 +406,7 @@ func (u *customerUsage) clone() *customerUsage {
 	for id, w := range u.failed {
 		out.failed[id] = &graceWindow{grace: w.grace, units: w.units}
 	}
-	maps.Copy(out.charged, u.charged)
+	maps.Copy(out.failedPosted, u.failedPosted)
 	return out
 }
 

@@ -1,0 +1,22 @@
+name: Small ClickHouse
+description: >-
+  Restarts the job's ClickHouse service with small.xml, configured like a
+  small deployment, so the event store runs on a small merge pool. A service
+  container starts before checkout, so its configuration comes in here.
+
+inputs:
+  container:
+    description: The ClickHouse service container (job.services.clickhouse.id).
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CONTAINER: ${{ inputs.container }}
+      run: |
+        set -euo pipefail
+        docker cp "$GITHUB_ACTION_PATH/small.xml" "$CONTAINER:/etc/clickhouse-server/config.d/small.xml"
+        docker restart "$CONTAINER" >/dev/null
+        timeout 60 bash -c 'until docker exec "$CONTAINER" clickhouse-client --query "SELECT 1" >/dev/null 2>&1; do sleep 1; done'
+        docker exec "$CONTAINER" clickhouse-client --query "SELECT name, value FROM system.server_settings WHERE name IN ('background_pool_size', 'background_merges_mutations_concurrency_ratio')"

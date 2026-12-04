@@ -16,7 +16,7 @@ const creditExpiryDueBy = `-- name: CreditExpiryDueBy :one
 SELECT EXISTS (
     SELECT 1 FROM billing.wallet_grants
     WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
-      AND units_remaining > 0
+      AND remaining > 0
 )
 `
 
@@ -29,9 +29,9 @@ func (q *Queries) CreditExpiryDueBy(ctx context.Context, now time.Time) (bool, e
 }
 
 const getPurchasedWalletGrant = `-- name: GetPurchasedWalletGrant :one
-SELECT merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at FROM billing.wallet_grants
+SELECT merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND payment_id = $2::uuid
-  AND paid_amount IS NOT NULL
+  AND funding_source = 'purchase'
 `
 
 type GetPurchasedWalletGrantParams struct {
@@ -39,6 +39,7 @@ type GetPurchasedWalletGrantParams struct {
 	PaymentID  uuid.UUID
 }
 
+// The grant a payment bought.
 func (q *Queries) GetPurchasedWalletGrant(ctx context.Context, arg GetPurchasedWalletGrantParams) (BillingWalletGrant, error) {
 	row := q.db.QueryRow(ctx, getPurchasedWalletGrant, arg.MerchantID, arg.PaymentID)
 	var i BillingWalletGrant
@@ -46,10 +47,11 @@ func (q *Queries) GetPurchasedWalletGrant(ctx context.Context, arg GetPurchasedW
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.Unit,
+		&i.Currency,
 		&i.UnitScale,
-		&i.Units,
-		&i.UnitsRemaining,
+		&i.Amount,
+		&i.Remaining,
+		&i.Priority,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -60,8 +62,9 @@ func (q *Queries) GetPurchasedWalletGrant(ctx context.Context, arg GetPurchasedW
 		&i.InvoiceLineID,
 		&i.PaymentID,
 		&i.Description,
-		&i.StartsAt,
+		&i.EffectiveAt,
 		&i.ExpiresAt,
+		&i.VoidedAt,
 		&i.EmptiedAt,
 		&i.CreatedAt,
 	)
@@ -69,14 +72,13 @@ func (q *Queries) GetPurchasedWalletGrant(ctx context.Context, arg GetPurchasedW
 }
 
 const getWalletGrant = `-- name: GetWalletGrant :one
-SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
-       g.units_remaining AS remaining,
+SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
+       g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.wallet_grants g
 LEFT JOIN LATERAL (
-  SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
+  SELECT -sum(x.amount) FILTER (WHERE x.type = 'spend' AND x.amount < 0) AS spent,
          -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
          -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
   FROM billing.wallet_transactions x
@@ -93,15 +95,17 @@ type GetWalletGrantParams struct {
 type GetWalletGrantRow struct {
 	ID            uuid.UUID
 	CustomerID    uuid.UUID
-	Unit          string
-	Units         int64
+	Currency      string
+	Amount        int64
+	Priority      int16
 	FundingSource string
-	PaidAmount    *int64
+	PaidAmount    int64
 	PaidCurrency  *string
 	SourceID      *string
 	Description   *string
-	StartsAt      time.Time
+	EffectiveAt   time.Time
 	ExpiresAt     *time.Time
+	VoidedAt      *time.Time
 	CreatedAt     time.Time
 	Remaining     int64
 	Spent         int64
@@ -115,15 +119,17 @@ func (q *Queries) GetWalletGrant(ctx context.Context, arg GetWalletGrantParams) 
 	err := row.Scan(
 		&i.ID,
 		&i.CustomerID,
-		&i.Unit,
-		&i.Units,
+		&i.Currency,
+		&i.Amount,
+		&i.Priority,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
 		&i.SourceID,
 		&i.Description,
-		&i.StartsAt,
+		&i.EffectiveAt,
 		&i.ExpiresAt,
+		&i.VoidedAt,
 		&i.CreatedAt,
 		&i.Remaining,
 		&i.Spent,
@@ -134,7 +140,7 @@ func (q *Queries) GetWalletGrant(ctx context.Context, arg GetWalletGrantParams) 
 }
 
 const getWalletGrantByID = `-- name: GetWalletGrantByID :one
-SELECT merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at FROM billing.wallet_grants
+SELECT merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND id = $2::uuid
 `
 
@@ -150,10 +156,11 @@ func (q *Queries) GetWalletGrantByID(ctx context.Context, arg GetWalletGrantByID
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.Unit,
+		&i.Currency,
 		&i.UnitScale,
-		&i.Units,
-		&i.UnitsRemaining,
+		&i.Amount,
+		&i.Remaining,
+		&i.Priority,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -164,8 +171,9 @@ func (q *Queries) GetWalletGrantByID(ctx context.Context, arg GetWalletGrantByID
 		&i.InvoiceLineID,
 		&i.PaymentID,
 		&i.Description,
-		&i.StartsAt,
+		&i.EffectiveAt,
 		&i.ExpiresAt,
+		&i.VoidedAt,
 		&i.EmptiedAt,
 		&i.CreatedAt,
 	)
@@ -173,7 +181,7 @@ func (q *Queries) GetWalletGrantByID(ctx context.Context, arg GetWalletGrantByID
 }
 
 const getWalletGrantBySourceID = `-- name: GetWalletGrantBySourceID :one
-SELECT merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at FROM billing.wallet_grants
+SELECT merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
   AND source_id = $3::text
 `
@@ -192,10 +200,11 @@ func (q *Queries) GetWalletGrantBySourceID(ctx context.Context, arg GetWalletGra
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.Unit,
+		&i.Currency,
 		&i.UnitScale,
-		&i.Units,
-		&i.UnitsRemaining,
+		&i.Amount,
+		&i.Remaining,
+		&i.Priority,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -206,8 +215,9 @@ func (q *Queries) GetWalletGrantBySourceID(ctx context.Context, arg GetWalletGra
 		&i.InvoiceLineID,
 		&i.PaymentID,
 		&i.Description,
-		&i.StartsAt,
+		&i.EffectiveAt,
 		&i.ExpiresAt,
+		&i.VoidedAt,
 		&i.EmptiedAt,
 		&i.CreatedAt,
 	)
@@ -217,26 +227,28 @@ func (q *Queries) GetWalletGrantBySourceID(ctx context.Context, arg GetWalletGra
 const insertWalletGrant = `-- name: InsertWalletGrant :one
 
 INSERT INTO billing.wallet_grants (
-    merchant_id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency,
-    source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at
+    merchant_id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency,
+    source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at
 ) VALUES (
     $1::uuid, $2::uuid, $3::text, $4::smallint,
-    $5::bigint, $5::bigint, $6::text, $7::bigint, $8::text,
-    $9::text, $10::text, $11::text, $12::uuid,
-    $13::uuid, $14::uuid, $15::text,
-    $16::timestamptz, $17::timestamptz
+    $5::bigint, $5::bigint, $6::smallint, $7::text,
+    $8::bigint, $9::text,
+    $10::text, $11::text, $12::text, $13::uuid,
+    $14::uuid, $15::uuid, $16::text,
+    $17::timestamptz, $18::timestamptz
 )
-RETURNING merchant_id, id, customer_id, unit, unit_scale, units, units_remaining, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, starts_at, expires_at, emptied_at, created_at
+RETURNING merchant_id, id, customer_id, currency, unit_scale, amount, remaining, priority, funding_source, paid_amount, paid_currency, source, source_id, invoker, product_id, invoice_line_id, payment_id, description, effective_at, expires_at, voided_at, emptied_at, created_at
 `
 
 type InsertWalletGrantParams struct {
 	MerchantID    uuid.UUID
 	CustomerID    uuid.UUID
-	Unit          string
+	Currency      string
 	UnitScale     int16
-	Units         int64
+	Amount        int64
+	Priority      int16
 	FundingSource string
-	PaidAmount    *int64
+	PaidAmount    int64
 	PaidCurrency  *string
 	Source        string
 	SourceID      *string
@@ -245,20 +257,23 @@ type InsertWalletGrantParams struct {
 	InvoiceLineID *uuid.UUID
 	PaymentID     *uuid.UUID
 	Description   *string
-	StartsAt      time.Time
+	EffectiveAt   time.Time
 	ExpiresAt     *time.Time
 }
 
-// Wallet grants (billing.wallet_grants). A grant's remaining units are units plus
-// the wallet transactions naming it, kept on the row by balance.Post.
-// A grant, inserted with its deposit: units_remaining starts at units.
+// Wallet grants (billing.wallet_grants). A grant's remaining amount is its
+// amount plus the wallet transactions naming it, kept on the row by
+// balance.Post. Spending order is priority, then the soonest expiry (none
+// last), then the oldest: one order for every read that spends or projects.
+// A grant, inserted with its deposit: remaining starts at amount.
 func (q *Queries) InsertWalletGrant(ctx context.Context, arg InsertWalletGrantParams) (BillingWalletGrant, error) {
 	row := q.db.QueryRow(ctx, insertWalletGrant,
 		arg.MerchantID,
 		arg.CustomerID,
-		arg.Unit,
+		arg.Currency,
 		arg.UnitScale,
-		arg.Units,
+		arg.Amount,
+		arg.Priority,
 		arg.FundingSource,
 		arg.PaidAmount,
 		arg.PaidCurrency,
@@ -269,7 +284,7 @@ func (q *Queries) InsertWalletGrant(ctx context.Context, arg InsertWalletGrantPa
 		arg.InvoiceLineID,
 		arg.PaymentID,
 		arg.Description,
-		arg.StartsAt,
+		arg.EffectiveAt,
 		arg.ExpiresAt,
 	)
 	var i BillingWalletGrant
@@ -277,10 +292,11 @@ func (q *Queries) InsertWalletGrant(ctx context.Context, arg InsertWalletGrantPa
 		&i.MerchantID,
 		&i.ID,
 		&i.CustomerID,
-		&i.Unit,
+		&i.Currency,
 		&i.UnitScale,
-		&i.Units,
-		&i.UnitsRemaining,
+		&i.Amount,
+		&i.Remaining,
+		&i.Priority,
 		&i.FundingSource,
 		&i.PaidAmount,
 		&i.PaidCurrency,
@@ -291,8 +307,9 @@ func (q *Queries) InsertWalletGrant(ctx context.Context, arg InsertWalletGrantPa
 		&i.InvoiceLineID,
 		&i.PaymentID,
 		&i.Description,
-		&i.StartsAt,
+		&i.EffectiveAt,
 		&i.ExpiresAt,
+		&i.VoidedAt,
 		&i.EmptiedAt,
 		&i.CreatedAt,
 	)
@@ -302,24 +319,23 @@ func (q *Queries) InsertWalletGrant(ctx context.Context, arg InsertWalletGrantPa
 const listCustomerWalletGrants = `-- name: ListCustomerWalletGrants :many
 
 WITH page AS (
-  SELECT g.merchant_id, g.id, g.customer_id, g.unit, g.unit_scale, g.units, g.units_remaining, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.starts_at, g.expires_at, g.emptied_at, g.created_at FROM billing.wallet_grants g
+  SELECT g.merchant_id, g.id, g.customer_id, g.currency, g.unit_scale, g.amount, g.remaining, g.priority, g.funding_source, g.paid_amount, g.paid_currency, g.source, g.source_id, g.invoker, g.product_id, g.invoice_line_id, g.payment_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.emptied_at, g.created_at FROM billing.wallet_grants g
   WHERE g.merchant_id = $1::uuid
     AND g.customer_id = $2::uuid
-    AND ($3::text IS NULL OR g.unit = $3::text)
+    AND ($3::text IS NULL OR g.currency = $3::text)
     AND ($4::text IS NULL OR g.source_id = $4::text)
     AND ($5::timestamptz IS NULL
      OR (g.created_at, g.id) < ($5::timestamptz, $6::uuid))
   ORDER BY g.created_at DESC, g.id DESC
   LIMIT $7::int
 )
-SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
-       g.units_remaining AS remaining,
+SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
+       g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM page g
 LEFT JOIN LATERAL (
-  SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
+  SELECT -sum(x.amount) FILTER (WHERE x.type = 'spend' AND x.amount < 0) AS spent,
          -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
          -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
   FROM billing.wallet_transactions x
@@ -341,15 +357,17 @@ type ListCustomerWalletGrantsParams struct {
 type ListCustomerWalletGrantsRow struct {
 	ID            uuid.UUID
 	CustomerID    uuid.UUID
-	Unit          string
-	Units         int64
+	Currency      string
+	Amount        int64
+	Priority      int16
 	FundingSource string
-	PaidAmount    *int64
+	PaidAmount    int64
 	PaidCurrency  *string
 	SourceID      *string
 	Description   *string
-	StartsAt      time.Time
+	EffectiveAt   time.Time
 	ExpiresAt     *time.Time
+	VoidedAt      *time.Time
 	CreatedAt     time.Time
 	Remaining     int64
 	Spent         int64
@@ -378,15 +396,17 @@ func (q *Queries) ListCustomerWalletGrants(ctx context.Context, arg ListCustomer
 		if err := rows.Scan(
 			&i.ID,
 			&i.CustomerID,
-			&i.Unit,
-			&i.Units,
+			&i.Currency,
+			&i.Amount,
+			&i.Priority,
 			&i.FundingSource,
 			&i.PaidAmount,
 			&i.PaidCurrency,
 			&i.SourceID,
 			&i.Description,
-			&i.StartsAt,
+			&i.EffectiveAt,
 			&i.ExpiresAt,
+			&i.VoidedAt,
 			&i.CreatedAt,
 			&i.Remaining,
 			&i.Spent,
@@ -404,10 +424,10 @@ func (q *Queries) ListCustomerWalletGrants(ctx context.Context, arg ListCustomer
 }
 
 const listDueCreditExpiries = `-- name: ListDueCreditExpiries :many
-SELECT merchant_id, id, customer_id, unit, expires_at::timestamptz AS expires_at
+SELECT merchant_id, id, customer_id, currency, expires_at::timestamptz AS expires_at
 FROM billing.wallet_grants
 WHERE expires_at IS NOT NULL AND expires_at <= $1::timestamptz
-  AND units_remaining > 0
+  AND remaining > 0
   AND ($2::timestamptz IS NULL OR
        (expires_at, merchant_id, id) > ($2::timestamptz, $3::uuid, $4::uuid))
 ORDER BY expires_at, merchant_id, id
@@ -426,7 +446,7 @@ type ListDueCreditExpiriesRow struct {
 	MerchantID uuid.UUID
 	ID         uuid.UUID
 	CustomerID uuid.UUID
-	Unit       string
+	Currency   string
 	ExpiresAt  time.Time
 }
 
@@ -450,7 +470,7 @@ func (q *Queries) ListDueCreditExpiries(ctx context.Context, arg ListDueCreditEx
 			&i.MerchantID,
 			&i.ID,
 			&i.CustomerID,
-			&i.Unit,
+			&i.Currency,
 			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
@@ -464,10 +484,10 @@ func (q *Queries) ListDueCreditExpiries(ctx context.Context, arg ListDueCreditEx
 }
 
 const listLapsedWalletGrants = `-- name: ListLapsedWalletGrants :many
-SELECT id, expires_at::timestamptz AS expires_at, units_remaining AS remaining
+SELECT id, expires_at::timestamptz AS expires_at, remaining
 FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND unit = $3::text AND units_remaining > 0
+  AND currency = $3::text AND remaining > 0
   AND expires_at IS NOT NULL AND expires_at <= $4::timestamptz
 ORDER BY expires_at ASC, id ASC
 `
@@ -485,7 +505,7 @@ type ListLapsedWalletGrantsRow struct {
 	Remaining int64
 }
 
-// Grants past their expiry with units left, to expire.
+// Grants past their expiry with an amount left, to expire.
 func (q *Queries) ListLapsedWalletGrants(ctx context.Context, arg ListLapsedWalletGrantsParams) ([]ListLapsedWalletGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listLapsedWalletGrants,
 		arg.MerchantID,
@@ -512,13 +532,13 @@ func (q *Queries) ListLapsedWalletGrants(ctx context.Context, arg ListLapsedWall
 }
 
 const listSpendableWalletGrants = `-- name: ListSpendableWalletGrants :many
-SELECT id, units, expires_at, units_remaining AS available
+SELECT id, amount, expires_at, remaining AS available
 FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND unit = $3::text AND units_remaining > 0
-  AND starts_at <= $4::timestamptz
+  AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
+  AND effective_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
-ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
 `
 
 type ListSpendableWalletGrantsParams struct {
@@ -531,13 +551,13 @@ type ListSpendableWalletGrantsParams struct {
 
 type ListSpendableWalletGrantsRow struct {
 	ID        uuid.UUID
-	Units     int64
+	Amount    int64
 	ExpiresAt *time.Time
 	Available int64
 }
 
-// Live grants (started and unexpired) with units left, in spend order: soonest
-// expiry first. A posting through an instant draws the grants that had not
+// Live grants (effective, unexpired, not voided) with an amount left, in
+// spending order. A posting through an instant draws the grants that had not
 // lapsed just before it (live_at). Reads only; a draw locks them.
 func (q *Queries) ListSpendableWalletGrants(ctx context.Context, arg ListSpendableWalletGrantsParams) ([]ListSpendableWalletGrantsRow, error) {
 	rows, err := q.db.Query(ctx, listSpendableWalletGrants,
@@ -556,7 +576,7 @@ func (q *Queries) ListSpendableWalletGrants(ctx context.Context, arg ListSpendab
 		var i ListSpendableWalletGrantsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.Units,
+			&i.Amount,
 			&i.ExpiresAt,
 			&i.Available,
 		); err != nil {
@@ -571,14 +591,13 @@ func (q *Queries) ListSpendableWalletGrants(ctx context.Context, arg ListSpendab
 }
 
 const listWalletGrantsByIDs = `-- name: ListWalletGrantsByIDs :many
-SELECT g.id, g.customer_id, g.unit, g.units, g.funding_source, g.paid_amount, g.paid_currency,
-       g.source_id, g.description, g.starts_at, g.expires_at, g.created_at,
-       g.units_remaining AS remaining,
+SELECT g.id, g.customer_id, g.currency, g.amount, g.priority, g.funding_source, g.paid_amount, g.paid_currency,
+       g.source_id, g.description, g.effective_at, g.expires_at, g.voided_at, g.created_at, g.remaining,
        COALESCE(t.spent, 0)::bigint AS spent, COALESCE(t.expired, 0)::bigint AS expired,
        COALESCE(t.refunded, 0)::bigint AS refunded
 FROM billing.wallet_grants g
 LEFT JOIN LATERAL (
-  SELECT -sum(x.amount) FILTER (WHERE x.type IN ('spend', 'owed_repayment') AND x.amount < 0) AS spent,
+  SELECT -sum(x.amount) FILTER (WHERE x.type = 'spend' AND x.amount < 0) AS spent,
          -sum(x.amount) FILTER (WHERE x.type = 'expire') AS expired,
          -sum(x.amount) FILTER (WHERE x.type = 'refund') AS refunded
   FROM billing.wallet_transactions x
@@ -596,15 +615,17 @@ type ListWalletGrantsByIDsParams struct {
 type ListWalletGrantsByIDsRow struct {
 	ID            uuid.UUID
 	CustomerID    uuid.UUID
-	Unit          string
-	Units         int64
+	Currency      string
+	Amount        int64
+	Priority      int16
 	FundingSource string
-	PaidAmount    *int64
+	PaidAmount    int64
 	PaidCurrency  *string
 	SourceID      *string
 	Description   *string
-	StartsAt      time.Time
+	EffectiveAt   time.Time
 	ExpiresAt     *time.Time
+	VoidedAt      *time.Time
 	CreatedAt     time.Time
 	Remaining     int64
 	Spent         int64
@@ -625,15 +646,17 @@ func (q *Queries) ListWalletGrantsByIDs(ctx context.Context, arg ListWalletGrant
 		if err := rows.Scan(
 			&i.ID,
 			&i.CustomerID,
-			&i.Unit,
-			&i.Units,
+			&i.Currency,
+			&i.Amount,
+			&i.Priority,
 			&i.FundingSource,
 			&i.PaidAmount,
 			&i.PaidCurrency,
 			&i.SourceID,
 			&i.Description,
-			&i.StartsAt,
+			&i.EffectiveAt,
 			&i.ExpiresAt,
+			&i.VoidedAt,
 			&i.CreatedAt,
 			&i.Remaining,
 			&i.Spent,
@@ -651,13 +674,13 @@ func (q *Queries) ListWalletGrantsByIDs(ctx context.Context, arg ListWalletGrant
 }
 
 const lockSpendableWalletGrants = `-- name: LockSpendableWalletGrants :many
-SELECT id, units, expires_at, units_remaining AS available
+SELECT id, amount, expires_at, remaining AS available
 FROM billing.wallet_grants
 WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
-  AND unit = $3::text AND units_remaining > 0
-  AND starts_at <= $4::timestamptz
+  AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
+  AND effective_at <= $4::timestamptz
   AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
-ORDER BY expires_at ASC NULLS LAST, created_at ASC, id ASC
+ORDER BY priority ASC, expires_at ASC NULLS LAST, created_at ASC, id ASC
 FOR UPDATE
 `
 
@@ -671,12 +694,12 @@ type LockSpendableWalletGrantsParams struct {
 
 type LockSpendableWalletGrantsRow struct {
 	ID        uuid.UUID
-	Units     int64
+	Amount    int64
 	ExpiresAt *time.Time
 	Available int64
 }
 
-// ListSpendableWalletGrants, locked in spend order for a draw.
+// ListSpendableWalletGrants, locked in spending order for a draw.
 func (q *Queries) LockSpendableWalletGrants(ctx context.Context, arg LockSpendableWalletGrantsParams) ([]LockSpendableWalletGrantsRow, error) {
 	rows, err := q.db.Query(ctx, lockSpendableWalletGrants,
 		arg.MerchantID,
@@ -694,10 +717,60 @@ func (q *Queries) LockSpendableWalletGrants(ctx context.Context, arg LockSpendab
 		var i LockSpendableWalletGrantsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.Units,
+			&i.Amount,
 			&i.ExpiresAt,
 			&i.Available,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumCustomersSpendableGrants = `-- name: SumCustomersSpendableGrants :many
+SELECT customer_id, COALESCE(sum(remaining), 0)::bigint AS available
+FROM billing.wallet_grants
+WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
+  AND currency = $3::text AND remaining > 0 AND voided_at IS NULL
+  AND effective_at <= $4::timestamptz
+  AND (expires_at IS NULL OR expires_at > COALESCE($5::timestamptz, $4::timestamptz))
+GROUP BY customer_id
+`
+
+type SumCustomersSpendableGrantsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	Currency    string
+	AsOf        time.Time
+	LiveAt      *time.Time
+}
+
+type SumCustomersSpendableGrantsRow struct {
+	CustomerID uuid.UUID
+	Available  int64
+}
+
+// What ListSpendableWalletGrants can take, summed per customer, for many.
+func (q *Queries) SumCustomersSpendableGrants(ctx context.Context, arg SumCustomersSpendableGrantsParams) ([]SumCustomersSpendableGrantsRow, error) {
+	rows, err := q.db.Query(ctx, sumCustomersSpendableGrants,
+		arg.MerchantID,
+		arg.CustomerIds,
+		arg.Currency,
+		arg.AsOf,
+		arg.LiveAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SumCustomersSpendableGrantsRow
+	for rows.Next() {
+		var i SumCustomersSpendableGrantsRow
+		if err := rows.Scan(&i.CustomerID, &i.Available); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

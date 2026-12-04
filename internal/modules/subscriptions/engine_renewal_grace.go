@@ -66,8 +66,8 @@ const EngineAuthenticationWindow = time.Hour
 
 // pushRenewalGrace appends explicit grace of the subscription's product after
 // matched paid access and billing boundaries: open-ended by default, bounded
-// when the merchant suspends held renewals. Paid grants remain finite for both
-// engine and provider schedules.
+// when the merchant suspends held renewals of an engine subscription. Paid
+// grants remain finite for both engine and provider schedules.
 func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.EntitlementService, sub *models.Subscription, periodStart *time.Time, periodEnd time.Time) error {
 	if ent == nil || sub == nil || sub.CanceledAt != nil || !lifecycle.Status(sub.Status).Live() || !accessMatchesBillingPeriod(sub, periodStart, periodEnd) {
 		return nil
@@ -85,7 +85,9 @@ func pushRenewalGrace(ctx context.Context, d *db.DB, ent *entitlements.Entitleme
 	start := *subscriptionAccessEnd(sub, periodStart)
 	end := start.Add(grace)
 	p := entitlements.PushAccessParams{UserID: sub.CustomerID.String(), ProductID: sub.ProductID, NotBefore: &start, EndsAt: &end, SourceType: models.AccessSourceGrace, SourceID: sub.ID.String(), Quantity: sub.Quantity}
-	if !policy.SuspendWhenHeld {
+	// Suspending stops only a renewal OpenRails sends: a provider bills its own,
+	// and a late word from it is no evidence to end access on.
+	if !policy.SuspendWhenHeld || sub.CollectionPolicy != models.CollectionPolicyEngine {
 		p.EndsAt, p.Indefinite = nil, true
 	}
 	if _, err := ent.PushAccess(ctx, p); err != nil {

@@ -643,6 +643,8 @@ Without an event store (`clickhouse.url` empty, or the default one unreachable a
 
 The first boot with ClickHouse records the store's identity in PostgreSQL. A later boot against a ClickHouse with another identity, an empty or different one, is refused: restore the event store's backup instead. Where none exists, `openrails usage attach` records the configured ClickHouse as the store: the new store starts without the old one's history, limit counts and usage not yet posted, which is lost, and each period that posted usage raises `usage.store_behind_postings` until the new store's totals pass what posted. After startup, a ClickHouse outage pauses usage with 503 `service_unavailable`: events and syncs store nothing (gates spend their offline share and send the events again), and the balances of customers with usage to post and their postings wait and retry; every other balance reads and moves as before. A health probe retries with capped backoff and checks the store's identity before usage resumes, and the next sync stores what the gate kept, each event once. A gate's resend of events its stream could first have sent longer ago than raw retention less a day is refused `usage_expired`, with a `usage.batch_expired` incident: an earlier copy may have been stored and dropped since.
 
+The store fits any ClickHouse merge pool. Below 25 merge tasks (`background_pool_size` × `background_merges_mutations_concurrency_ratio`), ClickHouse refuses to create a MergeTree table until `<merge_tree>`'s `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, `number_of_free_entries_in_pool_to_execute_mutation` and `number_of_free_entries_in_pool_to_execute_optimize_entire_partition` are at most the pool: 2, 5 and 6 for 4 × 2, for example.
+
 ## Scaling and Redis
 
 Any number of instances can serve one book: `openrails run-server` replicas,
@@ -712,7 +714,7 @@ Before v1 the schema is one baseline migration that a release may change. A data
 
 Before rewriting, check the database for customers assigned a policy (`SELECT merchant_id, id, billing_policy FROM billing.customers WHERE billing_policy IS NOT NULL`, before 0.290 drops the column): a customer assigned a policy also bound to a tier is under its tier's level once rewritten, and the Vault tool cannot see that. Give each such customer a tier or an entitlement level that keeps its terms. An amount whose currency the document never named (an earlier build's spend window, then in the request's currency) is listed instead, for the operator to name. A configuration file is rewritten by hand.
 
-**Usage in micro-units (0.290): rebuild before upgrading.** From 0.290 every usage quantity is counted in micro-units, millionths of its meter's unit ([sending usage events](usage-events.md#values)). PostgreSQL's `billing` schema and the event store's usage tables an earlier build wrote hold whole units, which 0.290 reads a million times too small, and the migration does not refuse them: their only schema change is in comments. Rebuild both together before you start 0.290: drop and migrate the `billing` schema fresh and import its data again, and drop the ClickHouse database (`usage_events`, `usage_periods`, `usage_history`, `limit_usage`) so the start migrates it and records its identity.
+**Usage in micro-units (0.290): rebuild before upgrading.** From 0.290 every usage quantity is counted in micro-units, millionths of its meter's unit ([sending usage events](usage-events.md#values)). PostgreSQL's `billing` schema and the event store's usage tables an earlier build wrote hold whole units, which 0.290 reads a million times too small, and the migration does not refuse them: their only schema change is in comments. Rebuild both together before you start 0.290: drop and migrate the `billing` schema fresh and import its data again, and drop the ClickHouse database (`usage_events`, `usage_periods`, `usage_history`, `limit_usage`) so the start migrates it and records its identity. The rebuilt `limit_usage` carries its index by window end, which the allowance fold job reads, and keeps each meter's charged usage, which billing judges allowances with `overage: charge` over.
 
 From v1.0.0 the Go API, the HTTP API and the schema change only by addition
 ([compatibility](../compatibility/README.md)).
@@ -891,8 +893,9 @@ refresh.
 
 An unresolved NMI refund raises `life.refund.unresolved`. It accepts
 `--not-executed` when NMI's transaction report shows no refund of the original
-sale since the refund was requested that OpenRails has not recorded, with
-`--actor` and `--reason` attesting release. A refund NMI refused outright is
+sale since the refund was requested that OpenRails has not recorded, and at
+least 2 hours have passed since the refund was sent, with `--actor` and
+`--reason` attesting release. A refund NMI refused outright is
 released automatically.
 
 A card removal OpenRails cannot confirm answers 503 `service_unavailable` with `metadata.removal`: `status` and `reference`, the operation's `pin_` id. `pending` means a retry runs the same removal. On NMI, `needs_support` means a retry cannot confirm it: NMI no longer holds the card (deleted there, or an imported vault that is gone), or the PSP's key changed while the removal awaited verification. Support resolves it with `--intent <reference> --receipt <the card's vault id>`, `--actor` and `--reason` attesting that the current key is the card's NMI account; the current key must read the vault as no longer holding the card, and nothing is sent to NMI.
@@ -962,7 +965,7 @@ openrails prune list --merchant <name>
 
 ## Retention
 
-Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (wallet transactions, wallet grants, payments, invoices, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs and MRR movements), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
+Periods are constants, the same for every merchant. Each table's comment states its class: **permanent** (wallet transactions, wallet grants, payments, invoices, owed usage, usage postings, receipts, operation authorizations, refusals, running charges, maintenance runs, MRR movements, and the allowance revisions, catalog grant revisions and trust tier changes billing judges included usage by), **rows** (deleted by the hourly cleanup) or **state** (one row per thing that exists).
 
 | Table | Deleted |
 |---|---|
@@ -978,7 +981,7 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `usage_streams` (with their usage holds) | 61 days after the last sync |
 | `signal_counts` | 90 days after `hour_at` |
 
-The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, a delegated invoker's failed-usage cutoff window's usage a day after it ends, an allowance window's 40 days and a grace window's 112 days after it ends (past the last posting that charges it). Usage periods and history have no TTL; a merchant purge deletes their rows.
+The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, a delegated invoker's failed-usage cutoff window's usage a day after it ends, an allowance's usage 40 days after its window ends, a failed-usage grace window's 112 days after it ends (past the last posting that charges it), and a meter's charged usage (what allowances with `overage: charge` are judged over, per price line, in buckets of at most 15 minutes) 180 days after its bucket ends. Usage periods and history have no TTL; a merchant purge deletes their rows.
 
 The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a usage stream answers resends for 61 days after its last sync, and usage settled after its allowance window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 
@@ -1065,7 +1068,7 @@ the merchant the token is bound to.
 | `openrails holds list`, `openrails holds resolve` | open holds; resetting a breaker trip or an erasure hold |
 | `openrails admin-lockouts unlock '<issuer>\|<subject>'` | end an administrator's lockout |
 | `openrails workers [--json]` | job health from River's tables |
-| `openrails balance-audit [--merchant NAME] [--format json]` | check that each wallet grant's remaining units and each customer's balance and owed equal their wallet transactions; non-zero on any drift. Nothing schedules it |
+| `openrails balance-audit [--merchant NAME] [--format json]` | check each wallet grant's remaining amount and each wallet against their transactions, each receivable against its usage invoices and each usage line against its postings; non-zero on any drift. Nothing schedules it |
 
 ## Kubernetes and Helm
 

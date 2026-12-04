@@ -209,7 +209,7 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	logf("[posting] period-end posting: %s in %.1fs %s", r.PeriodPosting.State, r.PeriodPosting.Seconds, r.PeriodPosting.Error)
 	var after2, pending int64
 	_ = e.pool.QueryRow(ctx, issued).Scan(&after2)
-	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".money_accounts WHERE usage_post_due_at <= $1", clock.Now()).Scan(&pending)
+	_ = e.pool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{schema}.Sanitize()+".usage_accounts WHERE post_due_at <= $1", clock.Now()).Scan(&pending)
 	r.PeriodInvoices = after2 - before
 	r.check("period-posting-bills-everyone", r.PeriodPosting.State == "completed" && pending == 0, "%d usage invoices issued at the period's end, %d customers still due", r.PeriodInvoices, pending)
 	e.checkPostedOnce(ctx, r, schema, id)
@@ -226,21 +226,21 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	return r
 }
 
-// usdBalance is the customer's USD balance; absent is zero.
-func usdBalance(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.Balance, error) {
+// usdBalance is the customer's USD wallet; absent is zero.
+func usdBalance(ctx context.Context, c *openrails.Client, customer billing.CustomerID) (billing.Wallet, error) {
 	got, err := c.Customers().Get(ctx, customer)
 	if errors.Is(err, billing.ErrNotFound) {
-		return billing.Balance{CustomerID: customer, Currency: "USD"}, nil
+		return billing.Wallet{CustomerID: customer, Currency: "USD"}, nil
 	}
 	if err != nil {
-		return billing.Balance{}, err
+		return billing.Wallet{}, err
 	}
-	for _, b := range got.Balances {
+	for _, b := range got.Wallets {
 		if b.Currency == "USD" {
 			return b, nil
 		}
 	}
-	return billing.Balance{CustomerID: customer, Currency: "USD"}, nil
+	return billing.Wallet{CustomerID: customer, Currency: "USD"}, nil
 }
 
 // walletGrant reads a grant over its route: the client has no operation for it.

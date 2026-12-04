@@ -51,7 +51,7 @@ func CustomerNotificationActionRequested(kind string) bool {
 	switch kind {
 	case "payment_method_failed", "payment_method_update_required", "payment_authentication_required",
 		"invoice_due", "invoice_overdue", "invoice_collection_stopped", "account_delinquent",
-		"balance_low", "balance_depleted":
+		"balance_low", "balance_depleted", "receivable_high":
 		return true
 	default:
 		return false
@@ -147,6 +147,9 @@ type NotificationData struct {
 	AvailableAmount  *int64 `json:"available_amount,omitempty,string"`
 	OwedAmount       *int64 `json:"owed_amount,omitempty,string"`
 	LowBalanceAmount *int64 `json:"low_balance_amount,omitempty,string"`
+	// What the customer owes reached its amount-due line (receivable_high):
+	// AmountDue is what it owes in Currency, AmountDueLine the line.
+	AmountDueLine *int64 `json:"amount_due_line,omitempty,string"`
 
 	// Rail context on payment_method_failed. PSPID is the account a decline
 	// came from when the fact names no payment, invoice or subscription that

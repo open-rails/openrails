@@ -73,9 +73,10 @@ func (d Definition) Restriction() bool { return d.Meter == catalog.RatedSpendMet
 func (d Definition) Credit() bool { return d.Meter == "" }
 
 // Throttle reports a counter allowance on a named meter, counted in the
-// admission store.
+// admission store: a refuse allowance of a day or less. A charge allowance
+// is never one: its excess is money, which a counter cannot price.
 func (d Definition) Throttle() bool {
-	return !d.Restriction() && !d.Credit() && IsThrottle(d.UsagePeriod)
+	return !d.Restriction() && !d.Credit() && !d.Charge() && IsThrottle(d.UsagePeriod)
 }
 
 // Never reports a usage period that never resets.
@@ -223,6 +224,10 @@ type Customer struct {
 	// Subscriptions are the customer's live subscriptions, when already
 	// read (LoadSubscriptions).
 	Subscriptions []Subscription
+	// Charges reads where its allowances with overage charge stand now, by
+	// key: billing's walk of their meters (ledger.Service.ChargeStandings).
+	// Their lines are read from it alone.
+	Charges func(ctx context.Context) (map[string]ChargeStanding, error)
 }
 
 // Subscription is a live subscription: what its product grants and the
@@ -565,13 +570,26 @@ func (c Customer) read(ctx context.Context, defs, lines []Definition) ([]Line, e
 		}
 		stored = c.Balances
 	}
+	var charges map[string]ChargeStanding
+	if slices.ContainsFunc(lines, Definition.Charge) {
+		if c.Charges == nil {
+			return nil, errors.New("allowances: a line with overage charge reads billing's standings")
+		}
+		var err error
+		if charges, err = c.Charges(ctx); err != nil {
+			return nil, err
+		}
+	}
 	out := make([]Line, 0, len(lines))
 	for _, def := range lines {
 		var line Line
 		var err error
-		if def.Balanced() {
+		switch {
+		case def.Charge():
+			line, err = c.chargeLine(ctx, defs, def, charges[def.Key])
+		case def.Balanced():
 			line, err = c.balanceLine(ctx, defs, def, stored)
-		} else {
+		default:
 			line, err = c.claimLine(ctx, def)
 		}
 		if err != nil {
@@ -658,6 +676,11 @@ func (c Customer) anchors(ctx context.Context, def Definition, _ []Definition) (
 		return out, err
 	}
 	return out, nil
+}
+
+// Anchors place the customer's windows of def.
+func (c Customer) Anchors(ctx context.Context, def Definition) (Anchors, error) {
+	return c.anchors(ctx, def, nil)
 }
 
 // window is the current window of a rate allowance or a rated-spend allowance.

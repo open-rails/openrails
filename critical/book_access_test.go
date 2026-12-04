@@ -210,6 +210,24 @@ func TestBookAccess(t *testing.T) {
 		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub), "a live member's access is not cut at its paid-through")
 	})
 
+	t.Run("OR-J61-S39/a-live-import-a-read-dates-keeps-open-grace-under-suspend", func(t *testing.T) {
+		// Suspend stops only renewals OpenRails sends; NMI runs this one.
+		c := newClaimWorld(t, suspendHeld)
+		start := c.now.Add(-3 * claimDay).Truncate(time.Second)
+		dee := c.schedule(t, start, start.Add(7*claimDay))
+		c.p.core.AddScheduleSale(dee.schedule, start)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{c.subscription(dee, "sub-dee", nil)}})
+		require.Equal(t, []string{"sub-dee"}, res.Imported, "%v", res.Reasons)
+		sub := onlySubscription(t, c.a.alpha, dee.customer).ID.UUID()
+		c.readAll(t, dee)
+		s := c.stored(t, dee)
+		require.Equal(t, "active", s.Status)
+		require.NotNil(t, s.PeriodEnd)
+		got, err := c.a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: dee.customer, Entitlements: []string{"nmi:member"}, At: s.PeriodEnd.Add(3 * claimDay)})
+		require.NoError(t, err)
+		require.True(t, got.Entitlements["nmi:member"], "a late NMI renewal keeps access under suspend")
+		require.Zero(t, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'access'", sub), "a live member's access is not cut at its paid-through")
+	})
 	t.Run("OR-J61-S34/an-imported-ccbill-cancel-ends-at-ccbills-expiry", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)

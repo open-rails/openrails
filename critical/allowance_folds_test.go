@@ -420,4 +420,91 @@ products:
 		w.clock.advanceTo(week1.AddDate(0, 0, 14).Add(time.Hour))
 		require.EqualValues(t, -30*catalog.Unit, customerAllowance(t, w.alpha, customer, "tokens").Remaining, "-70, -40, -10, then this week's ten less premium's thirty")
 	})
+
+	t.Run("OR-J24-S195/the-fold-job-reads-the-windows-that-ended-by-their-end-not-every-window-the-merchant-keeps", func(t *testing.T) {
+		w := newWorld(t)
+		start := nextWeekday(w, time.Wednesday)
+		w.clock.advanceTo(start)
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+  seats: {event_type: seat, value_property: n, aggregation: sum}
+allowances:
+  weekly: {meter: work, amount: "100", usage_period: {interval: "1 week"}}
+  seats: {meter: seats, amount: "1000000"}
+`)
+		// Two thousand customers hold a window that never ends; one a week
+		// that ends on Monday.
+		seats := make([]billing.UsageEvent, 2000)
+		for i := range seats {
+			c := billing.CustomerID(uuid.New())
+			seats[i] = billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "seat",
+				Properties: billing.UsageProperties{"n": 1}, Source: "critical", ID: "seat-" + strconv.Itoa(i)}
+		}
+		for first := 0; first < len(seats); first += 1000 {
+			settleUsage(t, w.alpha, newStream(), seats[first:first+1000]...)
+		}
+		customer := billing.CustomerID(uuid.New())
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "used", 30))
+		ageUsage(t, w, "1", 5*time.Minute)
+		rollUp(t, w)
+		require.EqualValues(t, 2001, storeCount(t, w, "SELECT count() FROM (SELECT customer_id, limit_key FROM {db}.limit_usage FINAL WHERE ingest_window = 0 AND merchant_id = {m} GROUP BY customer_id, limit_key)"))
+
+		monday := mondayAfter(start)
+		w.clock.advanceTo(monday.Add(ledger.AllowanceFoldDelay + time.Minute))
+		fleet := startFleet(t, w)
+		from := storeNow(t, w)
+		runRegistered(t, fleet, "openrails.allowance_folds", 1)
+		to := storeNow(t, w)
+		same(t, map[string]storedBalance{"work": {Key: "weekly", Remaining: 100 * catalog.Unit, WindowStartsAt: monday}}, storedBalances(t, w, customer))
+
+		// The read of the windows that ended skips the granules holding none
+		// (by_window_end), and reads fewer rows than the merchant keeps.
+		storeExec(t, w, "SYSTEM FLUSH LOGS")
+		rows := storeRows(t, w, fmt.Sprintf(`SELECT toString(read_rows)
+FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND has(tables, '%[1]s.limit_usage') AND match(query, 'window_ends_at > ')
+  AND event_time_microseconds BETWEEN toDateTime64('%[2]s', 6, 'UTC') AND toDateTime64('%[3]s', 6, 'UTC')`, w.schema, from.Format(clickHouseTime), to.Format(clickHouseTime)))
+		require.Len(t, rows, 1, "one read of the windows that ended")
+		read, err := strconv.Atoi(rows[0][0])
+		require.NoError(t, err)
+		require.Less(t, read, 2001, "fewer rows than the merchant's windows")
+	})
+
+	t.Run("OR-J24-S196/an-allowance-whose-synced-usage-is-not-folded-keeps-its-meter-and-usage-period", func(t *testing.T) {
+		w := newWorld(t)
+		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+  idle: {event_type: idle, value_property: units, aggregation: sum}
+allowances:
+  weekly: {meter: work, amount: "100", usage_period: {interval: "1 week"}}
+  unused: {meter: idle, amount: "50", usage_period: {interval: "1 week"}}
+`)
+		monthly := billing.SetAllowanceParams{Meter: "work", Amount: "100", UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}}
+		unused := billing.SetAllowanceParams{Meter: "idle", Amount: "50", UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}}
+
+		customer := billing.CustomerID(uuid.New())
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "used", 30))
+		require.Empty(t, storedBalances(t, w, customer), "the usage is the store's, folded into no grant")
+
+		// The used allowance keeps its window, whether the edit is a
+		// dashboard's or a document's; its amount may change.
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", monthly)
+		requireCode(t, err, billing.CodeResourceConflict)
+		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  weekly: {meter: work, amount: \"100\", usage_period: {interval: \"1 month\"}}\n"))
+		require.NoError(t, err)
+		receipt, err := declare(t, w.alpha, document)
+		requireCode(t, err, billing.CodeCatalogApplyFailed)
+		require.Len(t, receipt.Failed, 1)
+		require.Equal(t, "weekly", receipt.Failed[0].Key)
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", billing.SetAllowanceParams{Meter: "work", Amount: "120",
+			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
+		require.NoError(t, err)
+		require.EqualValues(t, 90*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
+
+		// An allowance nothing used changes its window freely.
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "unused", unused)
+		require.NoError(t, err)
+	})
 }
