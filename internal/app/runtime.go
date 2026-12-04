@@ -58,8 +58,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/metrics"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -166,7 +164,7 @@ type Runtime struct {
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
 	LedgerService        *ledger.Service
-	MoneyService         *money.MoneyService
+	MoneyService         *checkout.MoneyService
 	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
 	// Disputes records disputes and fraud warnings and evaluates the card
@@ -195,7 +193,7 @@ type Runtime struct {
 	// class's published key, fetched over the Basis Theory wire.
 	BasisTheoryWebhooks *basistheory.WebhookVerifiers
 
-	MoneyCharger *money.ScopedCharger
+	MoneyCharger *checkout.ScopedCharger
 	Merchants    *merchants.Service
 	// Vault is the runtime's Vault connection: the merchant configuration
 	// mount when one is named, and Transit signing.
@@ -214,7 +212,7 @@ type Runtime struct {
 	// CollectionResolver is the ONE store-armed per-merchant
 	// credential resolver (invoice collection adapters + NMI clients for rebills,
 	// cancels, refunds and admin actions).
-	CollectionResolver *money.MerchantCollectionAdapterBuilder
+	CollectionResolver *checkout.MerchantCollectionAdapterBuilder
 	// RailConfigs is the ONE rail resolution seam: every
 	// decision-time rail credential/armed-state read resolves the ctx
 	// merchant's psps row + scoped secrets through it.
@@ -262,8 +260,8 @@ type Runtime struct {
 	WebhookDispatcher            *webhooks.WebhookDispatcher
 	DeduplicationService         *webhooks.DeduplicationService
 
-	PurchaseService   *payment.PurchaseService
-	CollectionService *payment.CollectionService
+	PurchaseService   *checkout.PurchaseService
+	CollectionService *checkout.CollectionService
 	// Invoices are purchases.
 	Invoices  *invoices.Service
 	Checkouts *checkout.Service

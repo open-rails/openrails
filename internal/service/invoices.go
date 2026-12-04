@@ -17,11 +17,10 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -101,9 +100,9 @@ type InvoiceAnswer struct {
 // a Solana wallet. keepDefault: a card pays without becoming the default.
 type invoicePayment struct {
 	method      uuid.UUID
-	card        *payment.InvoiceCard
-	solana      *payment.InvoiceSolana
-	hosted      *payment.InvoiceHosted
+	card        *checkout.InvoiceCard
+	solana      *checkout.InvoiceSolana
+	hosted      *checkout.InvoiceHosted
 	keepDefault bool
 }
 
@@ -134,26 +133,26 @@ func readPaymentParams(p *billing.PaymentParams, reusable *bool) (invoicePayment
 	case (wallet || hosted) && (reusable != nil || p.BillingDetails != nil):
 		return invoicePayment{}, apperr.Invalidf("billing_details and reusable describe a new card").WithParam("payment")
 	case hosted:
-		pay := &payment.InvoiceHosted{ReturnURL: strings.TrimSpace(p.ReturnURL)}
+		pay := &checkout.InvoiceHosted{ReturnURL: strings.TrimSpace(p.ReturnURL)}
 		if p.PSPID != nil {
 			pay.PSPID = p.PSPID.UUID()
 		}
 		return invoicePayment{hosted: pay}, nil
 	case wallet:
-		pay := &payment.InvoiceSolana{TokenSymbol: strings.TrimSpace(p.TokenSymbol)}
+		pay := &checkout.InvoiceSolana{TokenSymbol: strings.TrimSpace(p.TokenSymbol)}
 		if p.PSPID != nil {
 			pay.PSPID = p.PSPID.UUID()
 		}
 		return invoicePayment{solana: pay}, nil
 	}
-	card := &payment.InvoiceCard{Token: p.Token, Billing: p.BillingDetails, Reusable: reusable}
+	card := &checkout.InvoiceCard{Token: p.Token, Billing: p.BillingDetails, Reusable: reusable}
 	if p.PSPID != nil {
 		card.PSPID = p.PSPID.UUID()
 	}
 	return invoicePayment{card: card}, nil
 }
 
-func (s *Service) invoiceAnswer(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, id uuid.UUID, status int, charged payment.InvoiceCharge, replayed bool, err error) (InvoiceAnswer, error) {
+func (s *Service) invoiceAnswer(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, id uuid.UUID, status int, charged checkout.InvoiceCharge, replayed bool, err error) (InvoiceAnswer, error) {
 	if err != nil {
 		return InvoiceAnswer{}, err
 	}
@@ -255,7 +254,7 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	}
 	work, stop := claim.Hold(ctx)
 	work = db.WithCommitGuard(work, claim.InTx)
-	var charged payment.InvoiceCharge
+	var charged checkout.InvoiceCharge
 	var replayed bool
 	switch {
 	case params.ExpectedTotal != invoice.Total:
@@ -265,7 +264,7 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 	case invoice.Origin == string(billing.InvoiceOriginUsage):
 		charged, replayed, err = s.payUsage(work, actor, invoice, pay, key)
 	default:
-		_, attemptErr := rt.DB.Gen(work).GetCollection(work, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: payment.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)})
+		_, attemptErr := rt.DB.Gen(work).GetCollection(work, gen.GetCollectionParams{MerchantID: mid.UUID(), ID: checkout.CollectionID(mid.UUID(), invoice.ID, "pay:"+key)})
 		replayed = attemptErr == nil
 		charged, err = s.payInvoice(work, rt, actor, invoice, pay, "pay:"+key)
 	}
@@ -280,27 +279,27 @@ func (s *Service) PayInvoice(ctx context.Context, actor InvoiceActor, id billing
 
 // payInvoice pays a purchase. A saved card awaiting the customer's consent
 // (its brand changed) is verified with them present first.
-func (s *Service) payInvoice(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, invoice *invoices.Invoice, pay invoicePayment, key string) (payment.InvoiceCharge, error) {
+func (s *Service) payInvoice(ctx context.Context, rt *invoiceRuntime, actor InvoiceActor, invoice *invoices.Invoice, pay invoicePayment, key string) (checkout.InvoiceCharge, error) {
 	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) {
-		return payment.InvoiceCharge{}, invoices.ErrNotPayable
+		return checkout.InvoiceCharge{}, invoices.ErrNotPayable
 	}
 	quote, err := s.frozenQuote(ctx, invoice)
 	if err != nil {
-		return payment.InvoiceCharge{}, err
+		return checkout.InvoiceCharge{}, err
 	}
 	if err := s.reconsentPaying(ctx, actor.Customer.UUID(), pay.method, key); err != nil {
-		return payment.InvoiceCharge{}, err
+		return checkout.InvoiceCharge{}, err
 	}
-	user := &payment.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
-	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
-	return rt.Attempts.PayInvoice(ctx, payment.InvoicePayInput{Invoice: invoice, PaymentMethodID: pay.method, Card: pay.card, Solana: pay.solana, Hosted: pay.hosted, KeepDefault: pay.keepDefault, Key: key, User: user,
+	user := &checkout.CustomerIdentity{ID: actor.Customer.String(), ClientIP: actor.ClientIP}
+	identify := func(ctx context.Context, user *checkout.CustomerIdentity) error { return s.identify(ctx, actor, user) }
+	return rt.Attempts.PayInvoice(ctx, checkout.InvoicePayInput{Invoice: invoice, PaymentMethodID: pay.method, Card: pay.card, Solana: pay.solana, Hosted: pay.hosted, KeepDefault: pay.keepDefault, Key: key, User: user,
 		Identify: identify, Prices: quote.prices, Products: quote.products})
 }
 
 // identify names the customer to a provider's own page (a CCBill FlexForm):
 // the verified email and username their credential carries, else the
 // merchant's directory's.
-func (s *Service) identify(ctx context.Context, actor InvoiceActor, user *payment.CustomerIdentity) error {
+func (s *Service) identify(ctx context.Context, actor InvoiceActor, user *checkout.CustomerIdentity) error {
 	if p := actor.Principal; p.EmailVerified && strings.TrimSpace(p.Email) != "" {
 		email := strings.TrimSpace(p.Email)
 		user.Email = &email
@@ -584,11 +583,11 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 		if actor != nil && o.Rail == string(models.RailCCBill) {
 			// A hint only: paying checks again, so a directory outage
 			// leaves the option without it rather than failing the read.
-			user := &payment.CustomerIdentity{ID: actor.Customer.String()}
+			user := &checkout.CustomerIdentity{ID: actor.Customer.String()}
 			if err := s.identify(ctx, *actor, user); err != nil {
 				s.Log.WarnContext(ctx, "ccbill option: cannot read the customer's identity", logx.Err(err), "customer_id", actor.Customer.String())
 			} else {
-				option.Requires = payment.CCBillIdentityMissing(user)
+				option.Requires = checkout.CCBillIdentityMissing(user)
 			}
 		}
 		out = append(out, option)
@@ -600,7 +599,7 @@ func (s *Service) invoiceOptions(ctx context.Context, customer uuid.UUID, actor 
 // writes are fenced.
 func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.CustomerID) error {
 	if err := s.rt.CollectionService.TakesInvoices(ctx); err != nil {
-		if errors.Is(err, payment.ErrProviderWritesDisabled) {
+		if errors.Is(err, checkout.ErrProviderWritesDisabled) {
 			return err
 		}
 		return errInvoicesFenced
@@ -610,7 +609,7 @@ func (s *Service) invoiceCustomerAllowed(ctx context.Context, _ billing.Customer
 
 type invoiceRuntime struct {
 	Invoices    *invoices.Service
-	Attempts    *payment.CollectionService
+	Attempts    *checkout.CollectionService
 	Idempotency *idempotency.Store
 	DB          interface {
 		Gen(context.Context) *gen.Queries
@@ -655,8 +654,8 @@ func (s *Service) RecordPayment(ctx context.Context, params billing.RecordExtern
 		return nil, false, invoices.ErrNotPayable
 	}
 	if invoice.Origin == string(billing.InvoiceOriginUsage) {
-		payment, created, err = s.moneyService().RecordUsageRemittance(ctx, money.UsageRemittance{InvoiceID: invoice.ID, Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
-		if errors.Is(err, money.ErrUsageActionNotAllowed) {
+		payment, created, err = s.moneyService().RecordUsageRemittance(ctx, checkout.UsageRemittance{InvoiceID: invoice.ID, Amount: params.Amount, TransactionID: params.TransactionID, PaidAt: params.PaidAt})
+		if errors.Is(err, checkout.ErrUsageActionNotAllowed) {
 			err = errUsageActionRefused
 		}
 		return payment, created, err

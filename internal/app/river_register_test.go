@@ -20,8 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchantdocs"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/payment"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/rails"
 	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
 	"github.com/open-rails/openrails/internal/retention"
@@ -142,7 +141,7 @@ func TestRegisteredWorkersPaceLiveDataLink(t *testing.T) {
 
 // Every intent type retention deletes is one a registered handler runs.
 func TestOutboxIntentTypesHaveHandlers(t *testing.T) {
-	r := &Runtime{Log: slog.Default(), DB: &db.DB{Log: slog.Default()}, PurchaseService: &payment.PurchaseService{}, CollectionResolver: &money.MerchantCollectionAdapterBuilder{}}
+	r := &Runtime{Log: slog.Default(), DB: &db.DB{Log: slog.Default()}, PurchaseService: &checkout.PurchaseService{}, CollectionResolver: &checkout.MerchantCollectionAdapterBuilder{}}
 	registered := r.buildIntentRegistry(clockwork.NewFakeClock()).Types()
 	for _, typ := range retention.OutboxIntentTypes {
 		require.Contains(t, registered, typ, "retention.OutboxIntentTypes names %q, which no handler runs", typ)
