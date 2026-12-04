@@ -27,8 +27,8 @@ const (
 	viewPendingFresh = 2*viewPendingRefresh + viewPendingRefresh/2
 	// viewPendingIdle forgets an account no view used for this long.
 	viewPendingIdle = 10 * time.Minute
-	// viewPendingMax bounds the accounts a replica keeps; past it a view
-	// reads an account it does not know without keeping it.
+	// viewPendingMax bounds the accounts a replica keeps; past it those
+	// used longest ago are forgotten.
 	viewPendingMax = 100_000
 	// viewPendingBudget bounds one background read; viewPendingReads how
 	// many run at once, each merchant and currency on its own.
