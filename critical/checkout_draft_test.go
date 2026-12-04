@@ -259,8 +259,9 @@ func TestCheckoutDraft(t *testing.T) {
 		status, raw := freezeDraft(t, a, draft, 19_980_000, "freeze")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		frozen := readCheckout(t, raw)
-		p.core.SetDecline("4242", "auth")
+		// The issuer challenges the card: a decline is set on cards that exist.
 		pay := billing.PayParams{ExpectedTotal: 19_980_000, Payment: newCard(p)}
+		p.core.SetDecline("4242", "auth")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions/"+frozen.ID.String()+"/pay", a.aliceToken, pay, map[string]string{"Idempotency-Key": "pay-challenged"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		waiting := readCheckout(t, raw)

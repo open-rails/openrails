@@ -379,7 +379,7 @@ func TestUsageStore(t *testing.T) {
 		requireUnavailable(t, err)
 		require.Zero(t, conn.loseAck.Load())
 		storeAnswers(t, w)
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt")
+		require.Equal(t, [4]uint64{3, 3, 3, 0}, storeCounts(t, w), "the store took the attempt; PostgreSQL took nothing of the quota")
 		resendUsage(t, w.alpha, stream, first...)
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "its resend took nothing again")

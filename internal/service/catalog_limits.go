@@ -85,10 +85,13 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 		if err != nil {
 			return err
 		}
-		for _, other := range stored {
-			if d, ok := declared[other.Key]; ok {
-				other = d
-			}
+		others := make(map[string]limits.Definition, len(stored)+len(declared))
+		for _, d := range stored {
+			others[d.Key] = d
+		}
+		maps.Copy(others, declared)
+		for _, key := range slices.Sorted(maps.Keys(others)) {
+			other := others[key]
 			if other.Key != next.Key && other.Allowance() && other.Meter == next.Meter && other.Reset != next.Reset {
 				return apperr.New(http.StatusConflict, billing.CodeAllowanceResetMismatch,
 					fmt.Sprintf("limit %q resets unlike %q on meter %q: metered entitlements on one meter share a reset", next.Key, other.Key, next.Meter)).WithParam("reset")

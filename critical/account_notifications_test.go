@@ -167,6 +167,15 @@ func customerNoticeJobs(t *testing.T, w *world, states ...rivertype.JobState) []
 	return jobs.Jobs
 }
 
+// snoozed reports whether job has been held: River gives a snooze back its
+// attempt and counts it in the job's metadata.
+func snoozed(job *rivertype.JobRow) bool {
+	var meta struct {
+		Snoozes int `json:"snoozes"`
+	}
+	return job.State == rivertype.JobStateScheduled && json.Unmarshal(job.Metadata, &meta) == nil && meta.Snoozes > 0
+}
+
 // noticesDelivered waits until every notice job queued so far has completed,
 // so a scenario reads the inbox as its committed facts left it. A cancelled
 // or discarded job is a failure, not a delivery.

@@ -7,10 +7,12 @@ import (
 )
 
 // intake settles a chunk of the sync's usage in its transaction: stamped and
-// located, then what PostgreSQL keeps written. Its events join the sync's
-// settlement, which the event store takes once the sync committed.
-func (r *syncRun) intake(items []ledger.UsageItem) ([]ledger.UsageResult, error) {
-	in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items)
+// located, then what PostgreSQL keeps written; copies, the chunk's items an
+// earlier attempt stored, take again what that attempt's rollback gave back
+// of metered entitlements. Its events join the sync's settlement, which the
+// event store takes once the sync committed.
+func (r *syncRun) intake(items []ledger.UsageItem, copies []eventstore.UsageEvent) ([]ledger.UsageResult, error) {
+	in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items, copies)
 	if err != nil {
 		return nil, err
 	}

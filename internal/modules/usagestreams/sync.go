@@ -577,9 +577,10 @@ func (r *syncRun) settle() (int64, error) {
 	}
 	// A resend's earlier attempt may have reached the store before its
 	// commit failed. The first copy wins: an item it stored is settled as
-	// stored (answered, charged and queued as its copy says) and not taken
-	// again, whatever intake would decide now. A first send has no copies:
-	// it reads nothing.
+	// stored (answered, charged and queued as its copy says) and not stored
+	// again, whatever intake would decide now; what it took of metered
+	// entitlements rolled back with that attempt, and intake takes it again.
+	// A first send has no copies: it reads nothing.
 	if store := r.DB.EventStore(); store != nil && r.p.Resend {
 		probe := make([]eventstore.UsageEvent, 0, end-first)
 		for i := first; i < end; i++ {
@@ -629,8 +630,8 @@ func (r *syncRun) settle() (int64, error) {
 		}
 		r.storedQueued = queued
 	}
-	if len(items) > 0 {
-		results, err := r.intake(items)
+	if len(items) > 0 || len(copies) > 0 {
+		results, err := r.intake(items, copies)
 		if err != nil {
 			return 0, err
 		}
