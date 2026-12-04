@@ -149,7 +149,7 @@ func periodBilledOnce(t *testing.T) {
 	require.Equal(t, [2]int64{500, 0}, [2]int64{invoice.Usage.AmountPaid, invoice.Usage.AmountDue})
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "the calendar month: %s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	same(t, []meteredLine{{meter: "compute", price: price, period: month, quantity: 5 * catalog.Unit, amount: 500}}, meteredLines(t, invoice))
-	require.Equal(t, []int64{-500}, invoiceLegs(t, w.alpha, customer, "USD", invoice.ID), "the grant it drew names the invoice")
+	require.Equal(t, []int64{-500}, invoiceLegs(t, w.alpha, customer, walletUnit, invoice.ID), "the grant it drew names the invoice")
 	g, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grant.ID)
 	require.NoError(t, err)
 	require.EqualValues(t, 500, g.SpentAmount)
@@ -171,7 +171,7 @@ func priceVersionSplit(t *testing.T) {
 	require.NoError(t, err)
 	_, err = invoke[*billing.Price](t.Context(), w.alpha, "UpdatePrice", first, billing.UpdatePriceParams{Archived: catalog.Value(true), ExpectedRevision: &old.Revision})
 	require.NoError(t, err)
-	next, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: old.ProductID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
+	next, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: old.ProductID, Key: "compute", Kind: catalog.PriceMetered, Currency: walletUnit,
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 150, DivideBy: 1}}}}})
 	require.NoError(t, err)
 	require.NotEqual(t, first, next.ID)
@@ -224,7 +224,7 @@ func lapseOnTheDraft(t *testing.T) {
 	require.Equal(t, billing.InvoiceDraft, draft.Status, "the period runs")
 	require.Nil(t, draft.Number)
 	require.Equal(t, [2]int64{60, 60}, [2]int64{draft.Total, draft.Usage.AmountPaid})
-	require.Equal(t, []int64{-60}, invoiceLegs(t, w.alpha, customer, "USD", draft.ID))
+	require.Equal(t, []int64{-60}, invoiceLegs(t, w.alpha, customer, walletUnit, draft.ID))
 
 	// The period's end bills the rest on the same invoice, from the grant left.
 	nextDay(w)
@@ -238,7 +238,7 @@ func lapseOnTheDraft(t *testing.T) {
 	lines := meteredLines(t, invoice)
 	require.Len(t, lines, 1, "the line grew")
 	require.Equal(t, [2]int64{85, 85}, [2]int64{lines[0].quantity, lines[0].amount})
-	require.ElementsMatch(t, []int64{-60, -25}, invoiceLegs(t, w.alpha, customer, "USD", invoice.ID))
+	require.ElementsMatch(t, []int64{-60, -25}, invoiceLegs(t, w.alpha, customer, walletUnit, invoice.ID))
 	g, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lasting.ID)
 	require.NoError(t, err)
 	require.EqualValues(t, 25, g.SpentAmount, "what came after the lapse drew the grant that lasts")
@@ -306,14 +306,15 @@ func forgivenOnTheLine(t *testing.T) {
 
 func lateFallLine(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
-	// 10 a unit, 5 each once there are more than 10; storage 3 a gigabyte.
-	priceMeter(t, w.alpha, "compute", "compute", "units", "USD", tiers(catalog.TierModeVolume, 10, 5, 10))
-	priceMeter(t, w.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
+	// 10 a unit, 5 each once there are more than 10; storage 3 a gigabyte:
+	// in the unit the customer's wallet holds, which a net fall credits.
+	priceMeter(t, w.alpha, "compute", "compute", "units", walletUnit, tiers(catalog.TierModeVolume, 10, 5, 10))
+	priceMeter(t, w.alpha, "storage", "storage", "gb", walletUnit, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
 	customer, _ := fundedCustomer(t, w)
 	last := w.clock.Now().UTC()
 	october, november := monthOf(last)
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, usageInput(customer, "eight", 8))
+	settleUsage(t, w.alpha, stream, walletInput(customer, "eight", 8))
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
@@ -324,9 +325,9 @@ func lateFallLine(t *testing.T) {
 	// Four more of October, reported late, bring its price to 12 at 5: 20
 	// less than billed. November's storage costs 15.
 	w.clock.Advance(10 * time.Hour)
-	late := usageInput(customer, "late", 4)
+	late := walletInput(customer, "late", 4)
 	late.Timestamp = last.Add(time.Hour)
-	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit, EventType: "storage",
 		Properties: billing.UsageProperties{"gb": 5}, Source: "critical", ID: "storage"}
 	settleUsage(t, w.alpha, stream, late, storage)
 	nextMonth(w)
@@ -344,8 +345,8 @@ func lateFallLine(t *testing.T) {
 	require.EqualValues(t, -5, second.Total, "the fall exceeds the rise")
 	require.Equal(t, billing.InvoicePaid, second.Status, "nothing is due")
 	require.Equal(t, int64(-5), invoicePaidAmount(t, w.alpha, second.ID), "invoice.paid tells the host the credit")
-	require.Equal(t, []int64{5}, invoiceLegs(t, w.alpha, customer, "USD", second.ID), "the net fall is credited")
-	balance(t, w.alpha, customer, 925, 0, 925)
+	require.Equal(t, []int64{5}, invoiceLegs(t, w.alpha, customer, walletUnit, second.ID), "the net fall is credited")
+	walletBalance(t, w.alpha, customer, 925, 0, 925)
 }
 
 func postpaidCollected(t *testing.T, manual bool) {
@@ -366,7 +367,7 @@ func postpaidCollected(t *testing.T, manual bool) {
 	same(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: bill.AddDate(0, -1, 0), quantity: 2 * catalog.Unit, amount: 20_000_000}},
 		meteredLines(t, invoice))
 	require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)
-	require.Equal(t, []int64{20_000_000}, invoiceLegs(t, a.alpha, customer, "USD", invoice.ID), "the owed accrual names the invoice")
+	require.Empty(t, invoiceLegs(t, a.alpha, customer, "USD", invoice.ID), "no wallet holds dollars: the invoice is what is owed")
 
 	runUsageDue(t, fleet)
 	if manual {

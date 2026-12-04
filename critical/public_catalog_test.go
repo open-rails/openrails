@@ -423,7 +423,7 @@ products:
 		full := billing.CreateProductParams{
 			Key: " retry-full ", DisplayName: " Retry full ", Description: " Description ",
 			Entitlements: []string{"z:read", "a:read"}, RequiredEntitlements: []string{"z:owned", "a:owned"},
-			CreditGrant: &catalog.CreditGrantSpec{Currency: "usd", Amount: ptr(int64(1_000_000))},
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "credits", Amount: ptr(int64(1_000_000))},
 			TierGroup:   ptr(""), TierRank: 2, Ownership: catalog.OwnershipConsumable, Archived: true,
 		}
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)

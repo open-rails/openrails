@@ -42,14 +42,14 @@ func TestCreditBooksEdges(t *testing.T) {
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
 		require.Empty(t, grantTransactions(t, w, grant, "refund"), "nothing was left to withdraw")
 		require.Zero(t, grantMatchesTransactions(t, w, grant).RefundedAmount)
-		balance(t, a.alpha, s.customer, 0, 0, 0)
+		walletBalance(t, a.alpha, s.customer, 0, 0, 0)
 
 		_, later := s.buy(t, price, 50_000_000, "later-pack")
 		applyGrantReversal(t, w, payment.UUID(), refund.ID.UUID())
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
 		require.Empty(t, grantTransactions(t, w, later, "refund"), "a retry withdraws nothing from a later purchase")
 		require.EqualValues(t, 55_000_000, grantMatchesTransactions(t, w, later).RemainingAmount)
-		balance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
+		walletBalance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 		require.Equal(t, map[string]int64{"usage_revenue": 50_000_000, "refunds": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
 			"the spent pack's refund is contra; the later pack is untouched")
 		require.EqualValues(t, 50_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
@@ -101,14 +101,6 @@ func (s *creditShop) recover(t *testing.T, payment billing.PaymentID, chargeback
 		Currency: original.Currency, ReversalKind: &kind, Status: payments.PaymentStatusSucceededValue,
 		OccurredAt: reversal.OccurredAt, CreatedAt: reversal.CreatedAt,
 	}))
-}
-
-// owes gives the customer usage owed beyond its balance.
-func (s *creditShop) owes(t *testing.T, amount int64, request string) {
-	t.Helper()
-	_, err := s.a.alpha.Customers().Update(t.Context(), s.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 100_000_000}}})
-	require.NoError(t, err)
-	s.usage(t, amount, request)
 }
 
 // grantUnits is what a grant holds.
