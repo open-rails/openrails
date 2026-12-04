@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -431,7 +432,7 @@ func (s *MoneyService) stampItems(ctx context.Context, q *gen.Queries, b *UsageI
 			b.Results[i].Err = cardErr[key]
 			continue
 		}
-		quantities, err := usageQuantities(current[key], eventFields{Dimensions: it.Dimensions, Metadata: it.Metadata, Amount: it.Amount})
+		quantities, err := usageQuantities(current[key], eventFields{Event: catalogrules.Event{Dimensions: it.Dimensions, Metadata: it.Metadata}, Amount: it.Amount})
 		if err != nil {
 			b.Results[i].Err = settleRefusal(err)
 			continue

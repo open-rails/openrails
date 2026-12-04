@@ -4,9 +4,9 @@
 -- Every meter of an event type that has a metered price, with its terms.
 -- name: ListUsageRatingCards :many
 SELECT cm.key AS meter_key,
-       COALESCE(NULLIF(cm.value_property, ''), cm.key)::text AS value_property,
+       COALESCE(cm.value_property, '')::text AS value_property,
        COALESCE(NULLIF(cm.aggregation, ''), 'sum')::text AS aggregation,
-       cm.group_by,
+       cm.dimensions,
        price.public_id AS price_id,
        price.id AS price_version,
        price.currency,

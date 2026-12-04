@@ -14,7 +14,7 @@ import (
 // meter's quantity, and the matrix cell u falls in ("" without a matrix). A
 // matrix with no cell for u's value refuses u.
 func Measure(m Meter, card catalog.MeteredPrice, u Usage) (int64, string, bool, error) {
-	if m.EventType != u.EventType || !admits(m, card.Filter, u) {
+	if m.EventType != u.EventType || !m.Admits(card.Filter, u.event()) {
 		return 0, "", false, nil
 	}
 	q, err := quantity(m, u)
@@ -24,15 +24,12 @@ func Measure(m Meter, card catalog.MeteredPrice, u Usage) (int64, string, bool, 
 	cell := ""
 	if card.Pricing.PerUnit != nil && card.Pricing.PerUnit.Matrix != nil {
 		matrix := card.Pricing.PerUnit.Matrix
-		value, param := eventValue(u, property(m, matrix.Dimension))
+		value, field := u.event().Text(m.Property(matrix.Dimension))
 		if _, ok := matrix.Cells[value]; !ok {
-			return 0, "", false, &apperr.Error{Status: http.StatusUnprocessableEntity, Code: billing.CodeUsageNotPriced, Param: param,
+			return 0, "", false, &apperr.Error{Status: http.StatusUnprocessableEntity, Code: billing.CodeUsageNotPriced, Param: "usage." + field,
 				Message: fmt.Sprintf("meter %q has no price for %s %q", card.Meter, matrix.Dimension, value)}
 		}
 		cell = value
 	}
 	return q, cell, true, nil
 }
-
-// PropertyKey is a meter property as events carry it.
-func PropertyKey(p string) string { return propertyKey(p) }

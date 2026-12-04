@@ -104,7 +104,7 @@ export type ApplyMeter = {
   value_property?: string | null
   aggregation?: "count" | "latest" | "max" | "min" | "sum" | "unique_count" | null
   unit?: string | null
-  group_by?: Record<string, string> | null
+  dimensions?: Record<string, string> | null
 }
 
 export type ApplyPrice = {
@@ -1465,7 +1465,7 @@ export type Meter = {
   value_property: string
   aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
   unit: string
-  group_by: Record<string, string> | null
+  dimensions: Record<string, string> | null
   billing_supported: boolean
   price_id: string | null
   revision: number
@@ -2451,7 +2451,7 @@ export type SetMeterParams = {
   value_property?: string
   aggregation?: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
   unit?: string
-  group_by?: Record<string, string>
+  dimensions?: Record<string, string>
   expected_revision?: number
 }
 
@@ -3013,7 +3013,7 @@ export type ViewMeteredPrice = {
   event_type: string
   value_property: string
   aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
-  group_by: Record<string, string> | null
+  dimensions: Record<string, string> | null
   filter: Record<string, string[]> | null
   included: number
   price: RatePrice

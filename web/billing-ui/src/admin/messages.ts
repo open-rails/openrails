@@ -842,6 +842,8 @@ export const billingAdminMessages = {
   Username: "Username",
   Value: "Value",
   "Value property": "Value property",
+  "A property key or a JSONPath such as $.usage.tokens; value when empty.":
+    "A property key or a JSONPath such as $.usage.tokens; value when empty.",
   Values: "Values",
   View: "View",
   "View all ": "View all ",
@@ -863,6 +865,7 @@ export const billingAdminMessages = {
     "Your directory holds no contact for this customer.",
   "Your role does not have permission to read the merchant catalog.":
     "Your role does not have permission to read the merchant catalog.",
+  "$.model": "$.model",
   "access revocations": "access revocations",
   active: "active",
   "active-seats": "active-seats",
@@ -891,7 +894,6 @@ export const billingAdminMessages = {
   inactive: "inactive",
   landed: "landed",
   linked: "linked",
-  "metadata.model": "metadata.model",
   "missed charges": "missed charges",
   "missed refunds": "missed refunds",
   model: "model",
@@ -928,6 +930,7 @@ export const billingAdminMessages = {
   transaction: "transaction",
   unmatched: "unmatched",
   unresolved: "unresolved",
+  value: "value",
   "via ": "via ",
   "waiting for import": "waiting for import",
   "why is this being canceled?": "why is this being canceled?",

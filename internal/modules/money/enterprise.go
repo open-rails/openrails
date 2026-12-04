@@ -25,9 +25,9 @@ func (s *MoneyService) EnsureUsageMeter(ctx context.Context, meter catalogrules.
 	if err := catalogrules.ValidateMeter("usage meter", &meter); err != nil {
 		return err
 	}
-	groupByJSON, err := json.Marshal(meter.GroupBy)
+	dimensionsJSON, err := json.Marshal(meter.Dimensions)
 	if err != nil {
-		return fmt.Errorf("encode usage meter group_by: %w", err)
+		return fmt.Errorf("encode usage meter dimensions: %w", err)
 	}
 	tid, err := merchant.Require(ctx)
 	if err != nil {
@@ -53,8 +53,8 @@ func (s *MoneyService) EnsureUsageMeter(ctx context.Context, meter catalogrules.
 			operation = "update usage meter"
 			existing := catalogrules.Meter{Key: row.Key, EventType: row.EventType,
 				ValueProperty: row.ValueProperty, Aggregation: catalog.Aggregation(row.Aggregation), Unit: row.Unit}
-			if err := json.Unmarshal(row.GroupBy, &existing.GroupBy); err != nil {
-				return fmt.Errorf("decode usage meter group_by: %w", err)
+			if err := json.Unmarshal(row.Dimensions, &existing.Dimensions); err != nil {
+				return fmt.Errorf("decode usage meter dimensions: %w", err)
 			}
 			if usageMeterSemanticsEqual(existing, meter) {
 				return nil
@@ -80,7 +80,7 @@ func (s *MoneyService) EnsureUsageMeter(ctx context.Context, meter catalogrules.
 				ValueProperty: meter.ValueProperty,
 				Aggregation:   string(meter.Aggregation),
 				Unit:          meter.Unit,
-				GroupBy:       groupByJSON,
+				Dimensions:    dimensionsJSON,
 			})
 		}); err != nil {
 			return fmt.Errorf("%s: %w", operation, err)

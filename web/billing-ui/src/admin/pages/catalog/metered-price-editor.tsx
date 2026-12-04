@@ -451,7 +451,7 @@ function PerUnitFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
               id={adminId("rate-matrix")}
               checked={field.state.value}
               onCheckedChange={field.handleChange}
-              disabled={Object.keys(meter.group_by ?? {}).length === 0}
+              disabled={Object.keys(meter.dimensions ?? {}).length === 0}
             />
           </div>
         )}
@@ -558,7 +558,7 @@ function MatrixFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                 <SelectValue placeholder={adminText("Select dimension")} />
               </SelectTrigger>
               <SelectContent>
-                {Object.keys(meter.group_by ?? {}).map((key) => (
+                {Object.keys(meter.dimensions ?? {}).map((key) => (
                   <SelectItem key={key} value={key}>
                     {key}
                   </SelectItem>
@@ -887,7 +887,7 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
                       <SelectValue placeholder={adminText("Dimension")} />
                     </SelectTrigger>
                     <SelectContent>
-                      {Object.keys(meter.group_by ?? {}).map((key) => (
+                      {Object.keys(meter.dimensions ?? {}).map((key) => (
                         <SelectItem key={key} value={key}>
                           {key}
                         </SelectItem>
@@ -916,7 +916,7 @@ function FilterFields({ form, meter }: { form: MeteringForm; meter: Meter }) {
               variant="outline"
               size="sm"
               className="w-fit"
-              disabled={Object.keys(meter.group_by ?? {}).length === 0}
+              disabled={Object.keys(meter.dimensions ?? {}).length === 0}
               onClick={() => field.pushValue({ key: "", value: "" })}
             >
               <HugeiconsIcon icon={Add01Icon} className="size-4" />
