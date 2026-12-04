@@ -58,8 +58,9 @@ WITH erased AS (
   FROM billing.import_records r, erased
   WHERE r.merchant_id = $1::uuid
     AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id
-      OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
-        JOIN emails ON emails.email = lower(e.v)))
+      OR r.customer_id IS NULL AND r.manual_customer_id IS NULL AND (r.id = ANY($4::uuid[])
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
+          JOIN emails ON emails.email = lower(e.v))))
 )
 UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
 FROM scrubbed s
@@ -70,16 +71,23 @@ type EraseCustomerImportRecordContactsParams struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	Emails     []string
+	RecordIds  []uuid.UUID
 }
 
 // The erased customer's imported records keep only their refs, their
 // provider copies lose its contact and raw record, and their evidence goes:
-// the records linked to it, and any naming, in any case, its kept email or
-// one of emails, the host directory's (an unmatched or conflicting one names
-// no customer; a fact holds a list of values), so it runs before the contact
-// goes.
+// the records linked to it, and the unmatched ones (they name no customer;
+// a conflicting one names none either) among record_ids, its admission's, or
+// naming, in any case, its kept email or one of emails, the host directory's
+// (a fact holds a list of values). A record linked to another customer stays,
+// whatever address it shares. It runs before the contact goes.
 func (q *Queries) EraseCustomerImportRecordContacts(ctx context.Context, arg EraseCustomerImportRecordContactsParams) error {
-	_, err := q.db.Exec(ctx, eraseCustomerImportRecordContacts, arg.MerchantID, arg.CustomerID, arg.Emails)
+	_, err := q.db.Exec(ctx, eraseCustomerImportRecordContacts,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Emails,
+		arg.RecordIds,
+	)
 	return err
 }
 
@@ -191,6 +199,49 @@ func (q *Queries) ListEmailSharers(ctx context.Context, arg ListEmailSharersPara
 			return nil, err
 		}
 		items = append(items, customer_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listErasureImportRecords = `-- name: ListErasureImportRecords :many
+WITH emails AS (
+  SELECT lower(n.email) AS email FROM billing.notifier_contacts n
+  WHERE n.merchant_id = $1::uuid AND n.customer_id = $2::uuid AND n.email IS NOT NULL
+  UNION
+  SELECT lower(e) FROM unnest($3::text[]) AS e
+)
+SELECT r.id FROM billing.import_records r
+WHERE r.merchant_id = $1::uuid AND r.customer_id IS NULL AND r.manual_customer_id IS NULL
+  AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE jsonb_typeof(r.facts->'email') WHEN 'array' THEN r.facts->'email' END) AS e(v)
+    JOIN emails ON emails.email = lower(e.v))
+ORDER BY r.id
+`
+
+type ListErasureImportRecordsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Emails     []string
+}
+
+// The unmatched import records naming, in any case, the customer's kept email
+// or one of emails, the host directory's: what its erasure, admitted now,
+// scrubs when it runs, whatever the directory holds by then.
+func (q *Queries) ListErasureImportRecords(ctx context.Context, arg ListErasureImportRecordsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listErasureImportRecords, arg.MerchantID, arg.CustomerID, arg.Emails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

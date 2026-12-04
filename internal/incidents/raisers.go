@@ -242,6 +242,33 @@ func RecordNoticeRefused(ctx context.Context, database *db.DB, now time.Time, r 
 	return nil
 }
 
+// ErasureHeld is a contact erasure the customer directory has not answered
+// for a day.
+type ErasureHeld struct {
+	ErasureID, CustomerID uuid.UUID
+	StartedAt             time.Time
+}
+
+// RecordErasureHeld raises the erasure as an item of the merchant's
+// erasures.held incident, named by the erasure.
+func RecordErasureHeld(ctx context.Context, database *db.DB, now time.Time, h ErasureHeld) error {
+	if database == nil {
+		return fmt.Errorf("erasure held: database is required")
+	}
+	raw, err := json.Marshal(map[string]any{"erasure_id": h.ErasureID.String(), "customer_id": billing.CustomerID(h.CustomerID).String(),
+		"started_at": h.StartedAt.UTC().Format(time.RFC3339), "observed_at": now.UTC().Format(time.RFC3339)})
+	if err != nil {
+		return err
+	}
+	err = RaiseOn(ctx, database, Incident{Type: ErasuresHeld, Evidence: raw,
+		Action: fmt.Sprintf("The erasure %s of customer %s has waited since %s for the customer directory, which does not answer it. Restore the directory; it is tried again every ten minutes.",
+			h.ErasureID, billing.CustomerID(h.CustomerID), h.StartedAt.UTC().Format(time.RFC3339))}, Item{Key: h.ErasureID.String(), Body: raw})
+	if err != nil {
+		return fmt.Errorf("erasure held: %w", err)
+	}
+	return nil
+}
+
 // NoticeEndpoint is a merchant's notice destination that takes no notice:
 // Endpoint names it among the merchant's ("default", "issuer:<issuer>",
 // "host"), Digest its configuration, Detail what a person may read of its
