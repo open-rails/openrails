@@ -252,24 +252,6 @@ func (q *Queries) CountPriceCohort(ctx context.Context, arg CountPriceCohortPara
 	return items, nil
 }
 
-const countSubscriptionsByCustomer = `-- name: CountSubscriptionsByCustomer :one
-SELECT count(*) FROM billing.subscriptions sub
-WHERE sub.merchant_id = $2::uuid AND sub.customer_id = $1
-  AND sub.deleted_at IS NULL
-`
-
-type CountSubscriptionsByCustomerParams struct {
-	CustomerID uuid.UUID
-	MerchantID uuid.UUID
-}
-
-func (q *Queries) CountSubscriptionsByCustomer(ctx context.Context, arg CountSubscriptionsByCustomerParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countSubscriptionsByCustomer, arg.CustomerID, arg.MerchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const createSubscription = `-- name: CreateSubscription :one
 
 INSERT INTO billing.subscriptions (
@@ -1536,95 +1518,6 @@ func (q *Queries) ListStripeSubscriptionIDsOnPaymentMethod(ctx context.Context, 
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSubscriptionsByCustomerPaged = `-- name: ListSubscriptionsByCustomerPaged :many
-SELECT id, price_id, product_id, status, rail, collection_policy, card_subscription, rail_subscription_id, payment_method_id, current_period_starts_at, current_period_ends_at, started_at, ended_at, canceled_at, cancel_type, provider_order_ref, created_at, updated_at, tier_group, deletion_scheduled_at, merchant_id, customer_id, psp_id, deleted_at, row_version, access_duration_hours_snapshot, quantity, provider_access_default_snapshot, rail_subscription_key, checkout_session_id, unverified_reason, provider_ended_at, provider_read_at, terms_source, terms_price_id, terms_amount, terms_currency, terms_cadence_hours, terms_cadence_months, terms_anchor_at, terms_due_at, rail_state, pending_from_price_id, pending_price_id, pending_quantity, pending_effective_at, pending_at, tier_change_receipt FROM billing.subscriptions sub
-WHERE sub.merchant_id = $2::uuid AND sub.customer_id = $1
-  AND sub.deleted_at IS NULL
-ORDER BY sub.created_at DESC
-LIMIT $4::int OFFSET $3::int
-`
-
-type ListSubscriptionsByCustomerPagedParams struct {
-	CustomerID uuid.UUID
-	MerchantID uuid.UUID
-	PageOffset int32
-	PageLimit  int32
-}
-
-func (q *Queries) ListSubscriptionsByCustomerPaged(ctx context.Context, arg ListSubscriptionsByCustomerPagedParams) ([]BillingSubscription, error) {
-	rows, err := q.db.Query(ctx, listSubscriptionsByCustomerPaged,
-		arg.CustomerID,
-		arg.MerchantID,
-		arg.PageOffset,
-		arg.PageLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingSubscription
-	for rows.Next() {
-		var i BillingSubscription
-		if err := rows.Scan(
-			&i.ID,
-			&i.PriceID,
-			&i.ProductID,
-			&i.Status,
-			&i.Rail,
-			&i.CollectionPolicy,
-			&i.CardSubscription,
-			&i.RailSubscriptionID,
-			&i.PaymentMethodID,
-			&i.CurrentPeriodStartsAt,
-			&i.CurrentPeriodEndsAt,
-			&i.StartedAt,
-			&i.EndedAt,
-			&i.CanceledAt,
-			&i.CancelType,
-			&i.ProviderOrderRef,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.TierGroup,
-			&i.DeletionScheduledAt,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.PspID,
-			&i.DeletedAt,
-			&i.RowVersion,
-			&i.AccessDurationHoursSnapshot,
-			&i.Quantity,
-			&i.ProviderAccessDefaultSnapshot,
-			&i.RailSubscriptionKey,
-			&i.CheckoutSessionID,
-			&i.UnverifiedReason,
-			&i.ProviderEndedAt,
-			&i.ProviderReadAt,
-			&i.TermsSource,
-			&i.TermsPriceID,
-			&i.TermsAmount,
-			&i.TermsCurrency,
-			&i.TermsCadenceHours,
-			&i.TermsCadenceMonths,
-			&i.TermsAnchorAt,
-			&i.TermsDueAt,
-			&i.RailState,
-			&i.PendingFromPriceID,
-			&i.PendingPriceID,
-			&i.PendingQuantity,
-			&i.PendingEffectiveAt,
-			&i.PendingAt,
-			&i.TierChangeReceipt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

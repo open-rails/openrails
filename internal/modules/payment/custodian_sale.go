@@ -39,7 +39,6 @@ type CustodianSaleService struct {
 	DB                   *db.DB
 	clock                clockwork.Clock
 	Rails                railresolve.Source
-	Config               *billing.Config
 	Log                  *slog.Logger
 }
 

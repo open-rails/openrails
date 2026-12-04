@@ -60,7 +60,7 @@ func (b *MerchantCollectionAdapterBuilder) nmiArmer() *railresolve.NMIArmer {
 	if b == nil {
 		return nil
 	}
-	return &railresolve.NMIArmer{Config: b.Config, DB: b.DB, MerchantsFn: b.MerchantsFn, Factory: b.nmiFactory(), Log: b.Log}
+	return &railresolve.NMIArmer{DB: b.DB, MerchantsFn: b.MerchantsFn, Factory: b.nmiFactory(), Log: b.Log}
 }
 
 // nmiFactory is the runtime's shared factory.
@@ -211,7 +211,7 @@ func (b *MerchantCollectionAdapterBuilder) stripeService(ctx context.Context, sv
 	if err != nil {
 		return nil, err
 	}
-	service := subscriptions.NewAccountStripeService(b.Config, mid.UUID(), scope.ID, scope.AccountID, secretKey)
+	service := subscriptions.NewAccountStripeService(mid.UUID(), scope.ID, scope.AccountID, secretKey)
 	service.StripeClients = b.StripeClients
 	return service, nil
 }

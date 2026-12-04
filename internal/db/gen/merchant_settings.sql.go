@@ -11,17 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const lockMerchantSettings = `-- name: LockMerchantSettings :one
-SELECT id FROM billing.merchants WHERE id = $1 FOR NO KEY UPDATE
-`
-
-func (q *Queries) LockMerchantSettings(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockMerchantSettings, id)
-	var id_2 uuid.UUID
-	err := row.Scan(&id_2)
-	return id_2, err
-}
-
 const readMerchantSettingsLock = `-- name: ReadMerchantSettingsLock :one
 SELECT id FROM billing.merchants WHERE id = $1 FOR SHARE
 `

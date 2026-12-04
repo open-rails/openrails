@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -34,13 +33,12 @@ var errConfirmationChanged = errors.New("same-card confirmation is no longer app
 
 type NMIRecurringConfirmationHandler struct {
 	DB       *db.DB
-	Config   *billing.Config
 	Resolver railresolve.NMIClientResolver
 	Clock    clockwork.Clock
 }
 
-func NewNMIRecurringConfirmationHandler(d *db.DB, cfg *billing.Config, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMIRecurringConfirmationHandler {
-	return &NMIRecurringConfirmationHandler{d, cfg, resolver, timeutil.FirstClock(clock)}
+func NewNMIRecurringConfirmationHandler(d *db.DB, resolver railresolve.NMIClientResolver, clock clockwork.Clock) *NMIRecurringConfirmationHandler {
+	return &NMIRecurringConfirmationHandler{d, resolver, timeutil.FirstClock(clock)}
 }
 func (h *NMIRecurringConfirmationHandler) Type() string { return TypeNMIRecurringConfirmation }
 func (h *NMIRecurringConfirmationHandler) Backoff(n int32) time.Duration {
@@ -87,9 +85,6 @@ func (h *NMIRecurringConfirmationHandler) Execute(ctx context.Context, in gen.Bi
 	}
 	if EvidenceString(in, confirmationSubmitted) != "" {
 		return h.Verify(ctx, in)
-	}
-	if h.Config == nil {
-		return Parked("confirmation execution mode is not configured")
 	}
 	if blocked, reason := GateExecution(ctx, controls.View{DB: h.DB}, in.MerchantID, ActingOrigin(in)); blocked {
 		return Parked(reason)

@@ -95,10 +95,6 @@ func (s *MoneyService) SetAdmission(store *admissionstate.Store) { s.admission =
 // Admission is where usage holds and rate limits' counts are kept.
 func (s *MoneyService) Admission() *admissionstate.Store { return s.admission }
 
-func (s *MoneyService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
 func (s *MoneyService) Clock() clockwork.Clock {
 	return s.clock
 }

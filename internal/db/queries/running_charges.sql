@@ -56,10 +56,6 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND currency = sqlc.arg(currency)::text AND stopped_at IS DISTINCT FROM posted_through_at
 ORDER BY started_at, id;
 
--- name: ListRunningChargesByIDs :many
-SELECT * FROM billing.running_charges
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]);
-
 -- name: ListRunningCharges :many
 -- Newest first: ids are uuidv7, so the primary key is the invoice.
 SELECT * FROM billing.running_charges

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/railresolve"
 
 	"github.com/open-rails/openrails/internal/db/models"
@@ -66,7 +65,6 @@ func stripeCallError(status int, body []byte, fallback string) *StripeAPICallErr
 
 type StripeRefundService struct {
 	StripeClients *stripeapi.Factory
-	Config        *billing.Config
 	Rails         railresolve.Source
 }
 

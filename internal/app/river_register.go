@@ -341,17 +341,17 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
-		intents.NewNMIRecurringConfirmationHandler(r.DB, r.Config, r.CollectionResolver, clock),
-		intents.NewNMIDeleteHandler(r.DB, r.Config, r.CollectionResolver, clock),
+		intents.NewNMIRecurringConfirmationHandler(r.DB, r.CollectionResolver, clock),
+		intents.NewNMIDeleteHandler(r.DB, r.CollectionResolver, clock),
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
 		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
 		ccbillCancel,
 		ccbillRefund,
 		intents.NewNMIRefundHandler(r.DB, r.CollectionResolver, clock),
-		intents.NewStripeRefundHandler(r.DB, r.Config, r.RailConfigs, clock, r.StripeClients),
-		intents.NewStripeCancelHandler(r.DB, r.Config, r.RailConfigs, r.StripeClients, clock),
-		intents.NewStripeResumeHandler(r.DB, r.Config, r.RailConfigs, r.StripeClients, clock),
-		intents.NewStripePaymentMethodDomainHandler(r.Config, r.RailConfigs, r.StripeClients),
+		intents.NewStripeRefundHandler(r.DB, r.RailConfigs, clock, r.StripeClients),
+		intents.NewStripeCancelHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
+		intents.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
+		intents.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
 		rebill,
 		// Invoice collection rides the intent ledger like every other money
 		// mover.
@@ -371,7 +371,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewNMIPaymentMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		// A declined card's vault, removed on the breaker's cleanup allowance.
 		intents.NewNMIVaultDiscardHandler(r.CollectionResolver),
-		intents.NewHyperSwitchMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
+		intents.NewHyperSwitchMethodDeleteHandler(r.DB, r.Config, clock),
 		intents.NewPlatformMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock),
 		intents.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
 	)

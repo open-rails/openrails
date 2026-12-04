@@ -155,45 +155,6 @@ func (s *Server) handle(mux router.Registrar, pattern string, h http.Handler) {
 // New assembles the standalone surface over the engine's initialized runtime
 // and the server's control plane.
 func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
-	if deps.Config == nil {
-		return nil, fmt.Errorf("server config is required")
-	}
-	if deps.Runtime == nil {
-		return nil, fmt.Errorf("server runtime is required")
-	}
-	if deps.Runtime.DB == nil {
-		return nil, fmt.Errorf("server runtime DB is required")
-	}
-	if deps.Runtime.Clock == nil {
-		return nil, fmt.Errorf("server runtime clock is required")
-	}
-	if deps.Runtime.PaymentService == nil {
-		return nil, fmt.Errorf("server runtime payment service is required")
-	}
-	if deps.Runtime.PurchaseService == nil {
-		return nil, fmt.Errorf("server runtime purchase service is required")
-	}
-	if deps.Runtime.CollectionService == nil {
-		return nil, fmt.Errorf("server runtime collection service is required")
-	}
-	if deps.Runtime.SubscriptionRepo == nil {
-		return nil, fmt.Errorf("server runtime subscription service is required")
-	}
-	if deps.Runtime.CustomerSubscriptionService == nil {
-		return nil, fmt.Errorf("server runtime user subscription service is required")
-	}
-	if deps.Runtime.AdminSubscriptionService == nil {
-		return nil, fmt.Errorf("server runtime admin subscription service is required")
-	}
-	if deps.Runtime.RailPaymentMethodService == nil {
-		return nil, fmt.Errorf("server runtime payment method service is required")
-	}
-	if deps.Runtime.RailCustomerService == nil {
-		return nil, fmt.Errorf("server runtime rail customer service is required")
-	}
-	if deps.Runtime.RiverProducer == nil {
-		return nil, fmt.Errorf("server runtime river producer is required")
-	}
 	if deps.ControlPlane == nil || deps.ControlPlane.Core() == nil {
 		return nil, fmt.Errorf("control plane is required")
 	}

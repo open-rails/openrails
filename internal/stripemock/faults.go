@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// SetClock replaces Options.Clock. The clock must be safe for concurrent use.
-func (m *Mock) SetClock(now func() time.Time) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.now = now
-}
-
 // SetDecline sets the issuer's answer (see Card.Decline) for future charges
 // on every card ending in last4.
 func (m *Mock) SetDecline(last4, decline string) {
