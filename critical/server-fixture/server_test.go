@@ -65,7 +65,8 @@ type config struct {
 	// (Config.Vault); NMIURL is a fake NMI gateway the parent runs.
 	VaultAddr, VaultToken, VaultMount, NMIURL string
 	// Notices is a file the host's inbox appends every publication to, one
-	// JSON line each, for one operator of every merchant.
+	// JSON line each, for one operator of every merchant. The server then
+	// runs its background work, which tells the inbox.
 	Notices string
 	At      time.Time
 }
@@ -265,6 +266,16 @@ func TestServerFixture(t *testing.T) {
 	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: engineDeps, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
+	started := false
+	start := func() {
+		if !started {
+			require.NoError(t, srv.Start(t.Context()))
+			started = true
+		}
+	}
+	if cfg.Notices != "" {
+		start()
+	}
 	handler := srv.Handler()
 	current.Store(&handler)
 	ak := srv.AuthKit()
@@ -464,7 +475,7 @@ func TestServerFixture(t *testing.T) {
 				require.NoError(t, err)
 				result.Result = token
 			case "soft-delete":
-				require.NoError(t, srv.Start(t.Context()))
+				start()
 				rows, err := ak.DeleteUsers(t.Context(), iam.SystemIdentity(), []string{cmd.ID})
 				require.NoError(t, err)
 				for _, row := range rows {
