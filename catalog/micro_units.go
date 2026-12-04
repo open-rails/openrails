@@ -61,12 +61,11 @@ const maxQuantity = int64(^uint64(0) >> 1)
 // FormatQuantity writes micro-units as the shortest exact decimal in the
 // meter's unit: 250000 is "0.25".
 func FormatQuantity(micro int64) string {
+	text := strconv.FormatInt(micro, 10)
 	sign := ""
-	u := uint64(micro)
-	if micro < 0 {
-		sign, u = "-", uint64(-(micro + 1))+1
+	if strings.HasPrefix(text, "-") {
+		sign, text = "-", text[1:]
 	}
-	text := strconv.FormatUint(u, 10)
 	if len(text) <= UnitScale {
 		text = strings.Repeat("0", UnitScale-len(text)+1) + text
 	}

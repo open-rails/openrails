@@ -82,8 +82,9 @@ type BillingCatalogLimit struct {
 	MerchantID uuid.UUID
 	Key        string
 	// NULL represents the built-in rated-spend meter.
-	MeterKey      *string
-	Unit          string
+	MeterKey *string
+	Unit     string
+	// Micro-units (millionths) of a named meter's unit, at most 2^53; native units of a rated-spend limit's currency.
 	Capacity      int64
 	ResetKind     string
 	WindowSeconds *int32
@@ -603,7 +604,7 @@ type BillingInvoiceLine struct {
 	PeriodEndsAt   *time.Time
 	// A metered line's matrix cell; NULL without one.
 	Cell *string
-	// The usage a metered line bills, in its meter's units: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
+	// The usage a metered line bills, in micro-units (millionths) of its meter's unit: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
 	MeteredQuantity *int64
 	// Of a metered line's amount, what a merchant's unit could not take (negative: forgiveness a fall took back); the invoice's total excludes it.
 	Forgiven        *int64
@@ -1508,7 +1509,7 @@ type BillingUsageTotal struct {
 	Cell string
 	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
-	// The running total the postings took: the next takes the event store's total less it.
+	// The running total the postings took, in micro-units (millionths) of the meter's unit: the next takes the event store's total less it.
 	Quantity  int64
 	Stated    int64
 	UpdatedAt time.Time
