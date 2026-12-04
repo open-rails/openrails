@@ -864,11 +864,19 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 		due = owed
 	case net < 0:
 		// A fall takes back first what the draft still has due, then gives
-		// the rest back as a grant.
+		// the rest back: in a unit as a grant; in a real currency, which no
+		// wallet holds, off the customer's issued invoices, or refunded.
 		due = -min(-net, usage.Due(*a.draft))
 		if rest := -net + due; rest > 0 {
-			if err := s.creditFall(ctx, q, a, coord, rest); err != nil {
-				return err
+			if unit {
+				if err := s.creditFall(ctx, q, a, coord, rest); err != nil {
+					return err
+				}
+			} else {
+				if err := s.creditBack(ctx, q, a, coord, rest); err != nil {
+					return err
+				}
+				net += rest
 			}
 		}
 	}

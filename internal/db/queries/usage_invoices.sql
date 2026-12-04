@@ -496,6 +496,49 @@ WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(in
   AND p.reversal_kind IS NULL AND p.deleted_at IS NULL AND p.receivable_change IS NOT NULL
 ORDER BY p.created_at, p.id;
 
+-- name: ListCustomerCashSettlements :many
+-- The payments that settled the customer's usage invoices in a currency in
+-- cash, newest first, with what each settled, what was returned of it and
+-- what its own reversals took back: what a price drop may refund.
+SELECT p.id, (-p.receivable_change)::bigint AS settled,
+       COALESCE((SELECT sum((o.metadata ->> 'overpayment_excess')::bigint) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason = 'overpayment'
+           AND o.metadata ->> 'overpayment_of' <> p.id::text
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0)::bigint AS returned,
+       GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason IS DISTINCT FROM 'overpayment'
+           AND o.reversal_kind IN ('refund', 'chargeback', 'dispute_reversal')
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed
+FROM billing.payments p
+JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage' AND i.reopens_payment_id IS NULL
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.customer_id = sqlc.arg(customer_id)::uuid AND p.currency = sqlc.arg(currency)::text
+  AND p.reversal_kind IS NULL AND p.deleted_at IS NULL AND p.receivable_change IS NOT NULL
+ORDER BY p.created_at DESC, p.id DESC;
+
+-- name: ListIssuedUsageInvoicesDue :many
+-- The customer's issued usage invoices in a currency that still have due
+-- and no collection in flight, newest first: where a price drop is taken
+-- off.
+SELECT * FROM billing.invoices
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND origin = 'usage' AND reopens_payment_id IS NULL AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND amount_paid < total
+ORDER BY created_at DESC, id DESC
+FOR UPDATE;
+
+-- name: WriteDownUsageInvoice :one
+-- What a price drop takes off an issued usage invoice still due: its total
+-- falls with what it has due; nothing due ends its collection.
+UPDATE billing.invoices
+SET total = total - sqlc.arg(amount)::bigint,
+    next_collection_attempt_at = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN amount_paid = total - sqlc.arg(amount)::bigint THEN NULL ELSE dunning_wait END,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
+  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND sqlc.arg(amount)::bigint > 0 AND amount_paid <= total - sqlc.arg(amount)::bigint
+RETURNING *;
+
 -- name: GetChargebackRecovery :one
 -- What a chargeback's won disputes recovered, and of them those recorded
 -- but not yet resolved (a win while its reopened debt's collection was in

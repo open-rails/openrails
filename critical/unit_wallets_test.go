@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -28,6 +29,8 @@ func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J22-S307/a-staff-grant-in-a-real-currency-is-refused-over-http-and-by-the-go-client", realCurrencyStaffGrantRefused)
 	t.Run("OR-J22-S308/a-top-up-declared-over-http-takes-its-unit-price-and-grants-what-was-paid-divided-by-it", topUpDeclaredOverHTTP)
 	t.Run("OR-J48-S24/a-unit-shortfall-is-bought-on-account-at-the-list-price-up-to-the-policy-line-and-the-rest-forgiven", shortfallOnAccount)
+	t.Run("OR-J24-S197/a-dollar-price-drop-after-issue-comes-off-the-unpaid-invoice", func(t *testing.T) { priceDropAfterIssue(t, false) })
+	t.Run("OR-J24-S198/a-dollar-price-drop-after-issue-on-a-paid-invoice-is-refunded-on-its-payment", func(t *testing.T) { priceDropAfterIssue(t, true) })
 }
 
 // $10 of USD credit is no unit: the catalog refuses it, as the API does,
@@ -273,4 +276,49 @@ func creditsLine(t *testing.T, a *authorityWorld, customer billing.CustomerID) b
 	}
 	t.Fatalf("no CREDITS balance line")
 	return billing.CustomerLimit{}
+}
+
+// Alice's 8 units bill $80 at the first volume band on an issued invoice;
+// 4 more of that period arrive late, and 12 units all cost $5: $20 less. No
+// wallet holds dollars, so the drop is never a grant: it comes off what the
+// issued invoice still has due, or, paid, is refunded on its payment (a
+// remittance: an item for staff).
+func priceDropAfterIssue(t *testing.T, paid bool) {
+	a, _, customer := usageBillingAccount(t, true, func(w *world) {
+		m := cfgMerchant(w.cfg, "alpha")
+		terms := *m.UsageBilling
+		terms.Currencies = append([]billing.UsageBillingCurrency(nil), terms.Currencies...)
+		terms.Currencies[0].CreditLimit = 1_000_000_000
+		m.UsageBilling = &terms
+		setCfgMerchant(&w.cfg, "alpha", m)
+	})
+	w := a.world
+	pricedMeter(t, a.alpha, tiers(catalog.TierModeVolume, 10_000_000, 5_000_000, 10))
+	occurred := w.clock.Now()
+	settleUsage(t, a.alpha, newStream(), usageInput(customer, "first", 8))
+	fleet := quietFleet(t, w)
+	toBillDate(w)
+	runUsageDue(t, fleet)
+	first := oneUsageInvoice(t, a, customer)
+	require.EqualValues(t, 80_000_000, first.Total)
+	if paid {
+		remit(t, a, first.ID, 80_000_000, "drop-paid")
+	}
+	late := usageInput(customer, "late", 4)
+	late.Timestamp = occurred
+	settleUsage(t, a.alpha, newStream(), late)
+	w.clock.advanceTo(billDate(w.clock.Now().AddDate(0, 1, 0)).Add(10 * time.Second))
+	runUsageDue(t, fleet)
+	after, err := a.alpha.Invoices().Get(t.Context(), first.ID)
+	require.NoError(t, err)
+	if paid {
+		owedIsReceivable(t, a, customer, 0)
+		overpaid := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeOverpaid, "")
+		require.Len(t, overpaid, 1, "no rail returns a remittance: staff refund the $20")
+	} else {
+		require.EqualValues(t, 60_000_000, after.Total, "the drop came off the issued invoice")
+		require.EqualValues(t, 60_000_000, after.Usage.AmountDue)
+		owedIsReceivable(t, a, customer, 60_000_000)
+	}
+	booksAudited(t, w)
 }

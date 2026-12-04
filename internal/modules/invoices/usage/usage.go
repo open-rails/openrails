@@ -303,6 +303,29 @@ func StopCollection(ctx context.Context, q *gen.Queries, merchantID, invoiceID u
 	return nil
 }
 
+// WriteDownIssued takes amount off what an issued usage invoice still has
+// due, a price drop of usage it billed: a line of source carries it (one
+// dated posting), its total and due fall together, and it completes when
+// nothing is left due.
+func WriteDownIssued(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, amount int64, source, description string, now time.Time) (gen.BillingInvoice, error) {
+	if amount <= 0 || amount > Due(invoice) {
+		return invoice, fmt.Errorf("usage invoice %s: no write-down of %d of %d due", invoice.ID, amount, Due(invoice))
+	}
+	q := d.Gen(ctx)
+	after, err := q.WriteDownUsageInvoice(ctx, gen.WriteDownUsageInvoiceParams{MerchantID: invoice.MerchantID, ID: invoice.ID, Amount: amount, Now: now})
+	if err != nil {
+		return invoice, err
+	}
+	if err := q.AddUsageUnitsLine(ctx, gen.AddUsageUnitsLineParams{MerchantID: invoice.MerchantID, ID: uuidutil.NewV7(), InvoiceID: invoice.ID,
+		CustomerID: invoice.CustomerID, Description: description, Source: source, Amount: -amount, Now: now}); err != nil {
+		return after, err
+	}
+	if err := moveDue(ctx, q, after, -amount, now); err != nil {
+		return after, err
+	}
+	return complete(ctx, d, invoice, after, nil, now)
+}
+
 // WriteDownReopened takes amount off what a chargeback's reopened debt
 // still has due, as its won dispute recovered it: its chargeback line, total
 // and due fall together, and it completes when nothing is left due. All it

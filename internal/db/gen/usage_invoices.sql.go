@@ -1039,6 +1039,64 @@ func (q *Queries) LatestIssuedUsageInvoiceEnd(ctx context.Context, arg LatestIss
 	return period_end, err
 }
 
+const listCustomerCashSettlements = `-- name: ListCustomerCashSettlements :many
+SELECT p.id, (-p.receivable_change)::bigint AS settled,
+       COALESCE((SELECT sum((o.metadata ->> 'overpayment_excess')::bigint) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason = 'overpayment'
+           AND o.metadata ->> 'overpayment_of' <> p.id::text
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0)::bigint AS returned,
+       GREATEST(COALESCE((SELECT sum(-o.amount) FROM billing.payments o
+         WHERE o.merchant_id = p.merchant_id AND o.refunded_payment_id = p.id AND o.refund_reason IS DISTINCT FROM 'overpayment'
+           AND o.reversal_kind IN ('refund', 'chargeback', 'dispute_reversal')
+           AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL), 0), 0)::bigint AS reversed
+FROM billing.payments p
+JOIN billing.invoices i ON i.merchant_id = p.merchant_id AND i.id = p.invoice_id AND i.origin = 'usage' AND i.reopens_payment_id IS NULL
+WHERE p.merchant_id = $1::uuid AND p.customer_id = $2::uuid AND p.currency = $3::text
+  AND p.reversal_kind IS NULL AND p.deleted_at IS NULL AND p.receivable_change IS NOT NULL
+ORDER BY p.created_at DESC, p.id DESC
+`
+
+type ListCustomerCashSettlementsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+type ListCustomerCashSettlementsRow struct {
+	ID       uuid.UUID
+	Settled  int64
+	Returned int64
+	Reversed int64
+}
+
+// The payments that settled the customer's usage invoices in a currency in
+// cash, newest first, with what each settled, what was returned of it and
+// what its own reversals took back: what a price drop may refund.
+func (q *Queries) ListCustomerCashSettlements(ctx context.Context, arg ListCustomerCashSettlementsParams) ([]ListCustomerCashSettlementsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerCashSettlements, arg.MerchantID, arg.CustomerID, arg.Currency)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerCashSettlementsRow
+	for rows.Next() {
+		var i ListCustomerCashSettlementsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Settled,
+			&i.Returned,
+			&i.Reversed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueUsageCollections = `-- name: ListDueUsageCollections :many
 SELECT merchant_id, id, customer_id, origin, next_collection_attempt_at::timestamptz AS next_collection_attempt_at
 FROM billing.invoices
@@ -1323,6 +1381,96 @@ func (q *Queries) ListInvoiceCollectionsForArchive(ctx context.Context, arg List
 			&i.PaymentAmount,
 			&i.PaymentCurrency,
 			&i.PaymentStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIssuedUsageInvoicesDue = `-- name: ListIssuedUsageInvoicesDue :many
+SELECT merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key FROM billing.invoices
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
+  AND origin = 'usage' AND reopens_payment_id IS NULL AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND amount_paid < total
+ORDER BY created_at DESC, id DESC
+FOR UPDATE
+`
+
+type ListIssuedUsageInvoicesDueParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Currency   string
+}
+
+// The customer's issued usage invoices in a currency that still have due
+// and no collection in flight, newest first: where a price drop is taken
+// off.
+func (q *Queries) ListIssuedUsageInvoicesDue(ctx context.Context, arg ListIssuedUsageInvoicesDueParams) ([]BillingInvoice, error) {
+	rows, err := q.db.Query(ctx, listIssuedUsageInvoicesDue, arg.MerchantID, arg.CustomerID, arg.Currency)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingInvoice
+	for rows.Next() {
+		var i BillingInvoice
+		if err := rows.Scan(
+			&i.MerchantID,
+			&i.ID,
+			&i.CustomerID,
+			&i.Origin,
+			&i.Status,
+			&i.Currency,
+			&i.Total,
+			&i.Number,
+			&i.IdempotencyKey,
+			&i.RequestDigest,
+			&i.PaymentMethodID,
+			&i.PspID,
+			&i.OperationID,
+			&i.PaymentID,
+			&i.ReopensPaymentID,
+			&i.LastPaymentError,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.PaymentStatus,
+			&i.PayUrlSecretHash,
+			&i.PayUrlExpiresAt,
+			&i.SuccessUrl,
+			&i.CancelUrl,
+			&i.SavedPaymentMethods,
+			&i.SubscriptionID,
+			&i.PeriodStartsAt,
+			&i.PeriodEndsAt,
+			&i.DueAt,
+			&i.VoidedAt,
+			&i.AmountPaid,
+			&i.UncollectibleAt,
+			&i.CollectionMethod,
+			&i.PoNumber,
+			&i.Memo,
+			&i.Tax,
+			&i.BillingContacts,
+			&i.NextCollectionAttemptAt,
+			&i.DunningDeclines,
+			&i.DunningTransientDeclines,
+			&i.DunningDeclinedAt,
+			&i.DunningAdvisedAt,
+			&i.DunningWait,
+			&i.DunningEndsAt,
+			&i.DunningResumedAt,
+			&i.CollectionOwner,
+			&i.SubscriptionBillKind,
+			&i.Embedded,
+			&i.CheckoutSessionID,
+			&i.SourceKind,
+			&i.SourceKey,
 		); err != nil {
 			return nil, err
 		}
@@ -2319,6 +2467,91 @@ type WriteDownReopenedInvoiceParams struct {
 // its total falls with what it has due; nothing due ends its collection.
 func (q *Queries) WriteDownReopenedInvoice(ctx context.Context, arg WriteDownReopenedInvoiceParams) (BillingInvoice, error) {
 	row := q.db.QueryRow(ctx, writeDownReopenedInvoice,
+		arg.Amount,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	var i BillingInvoice
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.Origin,
+		&i.Status,
+		&i.Currency,
+		&i.Total,
+		&i.Number,
+		&i.IdempotencyKey,
+		&i.RequestDigest,
+		&i.PaymentMethodID,
+		&i.PspID,
+		&i.OperationID,
+		&i.PaymentID,
+		&i.ReopensPaymentID,
+		&i.LastPaymentError,
+		&i.CompletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PaymentStatus,
+		&i.PayUrlSecretHash,
+		&i.PayUrlExpiresAt,
+		&i.SuccessUrl,
+		&i.CancelUrl,
+		&i.SavedPaymentMethods,
+		&i.SubscriptionID,
+		&i.PeriodStartsAt,
+		&i.PeriodEndsAt,
+		&i.DueAt,
+		&i.VoidedAt,
+		&i.AmountPaid,
+		&i.UncollectibleAt,
+		&i.CollectionMethod,
+		&i.PoNumber,
+		&i.Memo,
+		&i.Tax,
+		&i.BillingContacts,
+		&i.NextCollectionAttemptAt,
+		&i.DunningDeclines,
+		&i.DunningTransientDeclines,
+		&i.DunningDeclinedAt,
+		&i.DunningAdvisedAt,
+		&i.DunningWait,
+		&i.DunningEndsAt,
+		&i.DunningResumedAt,
+		&i.CollectionOwner,
+		&i.SubscriptionBillKind,
+		&i.Embedded,
+		&i.CheckoutSessionID,
+		&i.SourceKind,
+		&i.SourceKey,
+	)
+	return i, err
+}
+
+const writeDownUsageInvoice = `-- name: WriteDownUsageInvoice :one
+UPDATE billing.invoices
+SET total = total - $1::bigint,
+    next_collection_attempt_at = CASE WHEN amount_paid = total - $1::bigint THEN NULL ELSE next_collection_attempt_at END,
+    dunning_wait = CASE WHEN amount_paid = total - $1::bigint THEN NULL ELSE dunning_wait END,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid AND id = $4::uuid AND origin = 'usage'
+  AND status IN ('open', 'uncollectible') AND payment_status <> 'processing'
+  AND $1::bigint > 0 AND amount_paid <= total - $1::bigint
+RETURNING merchant_id, id, customer_id, origin, status, currency, total, number, idempotency_key, request_digest, payment_method_id, psp_id, operation_id, payment_id, reopens_payment_id, last_payment_error, completed_at, created_at, updated_at, payment_status, pay_url_secret_hash, pay_url_expires_at, success_url, cancel_url, saved_payment_methods, subscription_id, period_starts_at, period_ends_at, due_at, voided_at, amount_paid, uncollectible_at, collection_method, po_number, memo, tax, billing_contacts, next_collection_attempt_at, dunning_declines, dunning_transient_declines, dunning_declined_at, dunning_advised_at, dunning_wait, dunning_ends_at, dunning_resumed_at, collection_owner, subscription_bill_kind, embedded, checkout_session_id, source_kind, source_key
+`
+
+type WriteDownUsageInvoiceParams struct {
+	Amount     int64
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// What a price drop takes off an issued usage invoice still due: its total
+// falls with what it has due; nothing due ends its collection.
+func (q *Queries) WriteDownUsageInvoice(ctx context.Context, arg WriteDownUsageInvoiceParams) (BillingInvoice, error) {
+	row := q.db.QueryRow(ctx, writeDownUsageInvoice,
 		arg.Amount,
 		arg.Now,
 		arg.MerchantID,
