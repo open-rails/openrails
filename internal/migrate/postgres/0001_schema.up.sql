@@ -1850,7 +1850,9 @@ CREATE TABLE billing.payments (
     refund_reason text,
     payment_method_id uuid,
     receivable_change bigint,
+    receivable_change_at timestamptz,
     PRIMARY KEY (merchant_id, id),
+    CONSTRAINT payments_receivable_change_at_check CHECK ((receivable_change IS NULL) = (receivable_change_at IS NULL)),
     CONSTRAINT payments_customer_id_currency_id_key UNIQUE (merchant_id, customer_id, currency, id),
     CONSTRAINT payments_customer_id_id_key UNIQUE (merchant_id, customer_id, id),
     CONSTRAINT payments_psp_id_rail_fkey FOREIGN KEY (merchant_id, psp_id, rail) REFERENCES billing.psps (merchant_id, id, rail) ON DELETE RESTRICT,
@@ -1885,6 +1887,7 @@ COMMENT ON COLUMN billing.payments.invoice_id IS 'The bill a payment or reversal
 COMMENT ON COLUMN billing.payments.checkout_session_id IS 'Money that landed on an expired checkout session it could not complete, held for refund; exactly one of it and invoice_id is set.';
 COMMENT ON COLUMN billing.payments.refund_reason IS 'Why a refund was made: requested_by_customer, duplicate, fraudulent, fraud_warning (an issuer''s fraud report), dispute_prevention (resolved before a dispute was filed), charged_after_cancel, other or unknown (a provider dashboard refund that names none). Set exactly on refund rows.';
 COMMENT ON COLUMN billing.payments.receivable_change IS 'What the payment moved of what the customer owes: a usage invoice payment what it settled (negative, at its insert; beyond it is refunded or rounding), its chargeback what it reopened (positive) and its won dispute what it settled again (negative), each written once when the reversal is synced; NULL before, and on every other payment.';
+COMMENT ON COLUMN billing.payments.receivable_change_at IS 'When receivable_change was written: at the payment''s insert, its reversal''s sync, or, for a won dispute whose reopened debt''s collection was in flight, when that collection ended. A won dispute''s effect on revenue and on what is owed is dated then, or at occurred_at when later.';
 COMMENT ON COLUMN billing.payments.payment_method_id IS 'The saved card a charge was taken from, when its writer knows it; NULL on reversals, off-rail payments and charges no saved card names.';
 
 CREATE UNIQUE INDEX payments_channel_transaction_id_key ON billing.payments (merchant_id, channel, transaction_id)

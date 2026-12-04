@@ -834,6 +834,8 @@ type BillingPayment struct {
 	PaymentMethodID *uuid.UUID
 	// What the payment moved of what the customer owes: a usage invoice payment what it settled (negative, at its insert; beyond it is refunded or rounding), its chargeback what it reopened (positive) and its won dispute what it settled again (negative), each written once when the reversal is synced; NULL before, and on every other payment.
 	ReceivableChange *int64
+	// When receivable_change was written: at the payment's insert, its reversal's sync, or, for a won dispute whose reopened debt's collection was in flight, when that collection ended. A won dispute's effect on revenue and on what is owed is dated then, or at occurred_at when later.
+	ReceivableChangeAt *time.Time
 }
 
 // Every authorization a PSP answered (card checks, first charges, renewals, retries), approved or declined, with its response codes; never the card number or CVV. Retention: rows are deleted 25 months (761 days) after attempted_at.
