@@ -86,16 +86,18 @@ type TieredPrice struct {
 	Tiers []RateTier `json:"tiers,omitempty"`
 }
 
-// PackagePrice charges Amount per started PackageSize units after FreeUnits.
+// PackagePrice charges Amount per started PackageSize after FreeUnits, both
+// in micro-units (Unit).
 type PackagePrice struct {
 	Amount      int64 `json:"amount,omitempty,string"`
-	PackageSize int64 `json:"package_size,omitempty"`
-	FreeUnits   int64 `json:"free_units,omitempty"`
+	PackageSize int64 `json:"package_size,omitempty,string"`
+	FreeUnits   int64 `json:"free_units,omitempty,string"`
 }
 
-// RateTier is one band. UpTo is its inclusive ceiling; nil marks the last.
+// RateTier is one band. UpTo is its inclusive ceiling in micro-units (Unit);
+// nil marks the last. UnitAmount is money per unit.
 type RateTier struct {
-	UpTo       *int64 `json:"up_to"`
+	UpTo       *int64 `json:"up_to,string"`
 	UnitAmount int64  `json:"unit_amount,omitempty,string"`
 	FlatAmount int64  `json:"flat_amount,omitempty,string"`
 }

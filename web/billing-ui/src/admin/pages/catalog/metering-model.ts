@@ -9,6 +9,9 @@ import {
   amountFromInput,
   currencyScale,
   formatNativeAmount,
+  formatQuantity,
+  quantityFromInput,
+  quantityToInput,
   supportedCurrencies,
   unitsToDecimal,
   type MerchantUnits,
@@ -174,19 +177,19 @@ export function meteredPriceFormValues(
         { up_to: null, unit_amount: "0", flat_amount: "0" },
       ]
     ).map((tier) => ({
-      upTo: tier.up_to === null ? "" : String(tier.up_to),
+      upTo: quantityToInput(tier.up_to),
       unitAmount: moneyToInput(money, tier.unit_amount),
       flatAmount: moneyToInput(money, tier.flat_amount),
     })),
     packageAmount: moneyToInput(money, pricing?.package?.amount),
-    packageSize: integerToInput(pricing?.package?.package_size, "1"),
-    freeUnits: integerToInput(pricing?.package?.free_units),
+    packageSize: quantityInput(pricing?.package?.package_size, "1"),
+    freeUnits: quantityInput(pricing?.package?.free_units),
     filters: Object.entries(card?.filter ?? {}).map(([key, values]) => ({
       key,
       value: values.join(", "),
     })),
     allowanceMode,
-    allowanceIncluded: integerToInput(included),
+    allowanceIncluded: quantityInput(included),
   }
 }
 
@@ -350,7 +353,7 @@ function buildPrice(
       return {
         up_to: last
           ? null
-          : positiveInteger(
+          : positiveQuantity(
               upTo,
               `Tier ${index + 1} limit`,
               `tier-${index}-limit`
@@ -371,7 +374,9 @@ function buildPrice(
       }
     })
     for (let index = 1; index < tiers.length - 1; index += 1) {
-      if ((tiers[index].up_to ?? 0) <= (tiers[index - 1].up_to ?? 0)) {
+      if (
+        BigInt(tiers[index].up_to ?? 0) <= BigInt(tiers[index - 1].up_to ?? 0)
+      ) {
         meteredPriceError(`tier-${index}-limit`, "Tier limits must increase.")
       }
     }
@@ -390,19 +395,23 @@ function buildPrice(
         "Package price",
         "package-amount"
       ),
-      package_size: positiveInteger(
+      package_size: positiveQuantity(
         values.packageSize,
         "Package size",
         "package-size"
       ),
-      free_units: optionalWhole(values.freeUnits, "Free units", "package-free"),
+      free_units: optionalQuantity(
+        values.freeUnits,
+        "Free units",
+        "package-free"
+      ),
     },
   }
 }
 
-function buildIncluded(values: MeteredPriceFormValues): number | undefined {
+function buildIncluded(values: MeteredPriceFormValues): string | undefined {
   if (values.allowanceMode === "none") return undefined
-  return optionalWhole(
+  return optionalQuantity(
     values.allowanceIncluded,
     "Included allowance",
     "allowance-included"
@@ -500,16 +509,41 @@ function positiveInteger(
   return amount
 }
 
-function optionalWhole(value: string, label: string, fieldId: string): number {
-  if (!value.trim()) return 0
-  const amount = Number(value)
-  if (!Number.isSafeInteger(amount) || amount < 0) {
+// A quantity is entered in the meter's unit, to six decimal places, and
+// sent as micro-units.
+function positiveQuantity(
+  value: string,
+  label: string,
+  fieldId: string
+): string {
+  const micro = quantityFromInput(value)
+  if (micro === null || micro === "0") {
     meteredPriceError(
       fieldId,
-      `${label} must be zero or a positive whole number.`
+      `${label} must be a positive number with at most 6 decimal places.`
     )
   }
-  return amount
+  return micro
+}
+
+function optionalQuantity(
+  value: string,
+  label: string,
+  fieldId: string
+): string {
+  if (!value.trim()) return "0"
+  const micro = quantityFromInput(value)
+  if (micro === null) {
+    meteredPriceError(
+      fieldId,
+      `${label} must be zero or a positive number with at most 6 decimal places.`
+    )
+  }
+  return micro
+}
+
+function quantityInput(micro?: string, fallback = ""): string {
+  return micro && micro !== "0" ? quantityToInput(micro) : fallback
 }
 
 function meteredPriceError(fieldId: string, message: string): never {
@@ -548,7 +582,7 @@ export function summarizeMeteredPrice(
     return `${pricing.tiered.tiers?.length ?? 0} ${pricing.tiered.mode} tiers · ${currency}`
   }
   if (pricing.model === "package" && pricing.package) {
-    return `${amount(pricing.package.amount ?? "0")} per ${(pricing.package.package_size ?? 1).toLocaleString()} units`
+    return `${amount(pricing.package.amount ?? "0")} per ${formatQuantity(pricing.package.package_size ?? "1000000")} units`
   }
   return `Unsupported price · ${currency}`
 }

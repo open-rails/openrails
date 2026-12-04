@@ -2,6 +2,7 @@ package recurring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -466,6 +467,102 @@ func (s *PlanService) ensureReceivingATA(ctx context.Context, tenantID billing.M
 		return fmt.Errorf("recurring: ensure receiving ata for %s: %w", owner, err)
 	}
 	return nil
+}
+
+// OnChainPlan is a decoded subscription plan account read from chain.
+type OnChainPlan struct {
+	PlanID       uint64
+	Owner        solanago.PublicKey
+	Bump         uint8
+	Mint         solanago.PublicKey
+	Amount       uint64
+	PeriodHours  uint64
+	CreatedAt    int64
+	EndTs        int64
+	Active       bool
+	Destinations [4]solanago.PublicKey
+}
+
+// Plan read errors returned by PlanService.ReadPlanAccount.
+var (
+	ErrPlanMissingOnChain = errors.New("recurring: plan account missing on-chain")
+	ErrPlanAccountInvalid = errors.New("recurring: account is not a valid subscription plan")
+)
+
+// DerivePlanPDA derives the deterministic on-chain plan PDA for owner and planID.
+func DerivePlanPDA(owner solanago.PublicKey, planID uint64) (solanago.PublicKey, uint8, error) {
+	return subscriptions.DerivePlanPDA(owner, planID)
+}
+
+// HasReader reports whether the plan service has an on-chain reader wired.
+func (s *PlanService) HasReader() bool {
+	return s != nil && s.reader != nil
+}
+
+// ReadPlanAccount reads and decodes the on-chain subscription plan account at pda.
+func (s *PlanService) ReadPlanAccount(ctx context.Context, pda solanago.PublicKey) (*OnChainPlan, error) {
+	if s == nil || s.reader == nil {
+		return nil, fmt.Errorf("recurring: no chain reader armed")
+	}
+	raw, err := s.reader.GetAccountData(ctx, pda)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, ErrPlanMissingOnChain
+	}
+	account, err := subscriptions.DecodePlanAccount(raw)
+	if err != nil {
+		return nil, ErrPlanAccountInvalid
+	}
+	return &OnChainPlan{
+		PlanID:       account.PlanID,
+		Owner:        account.Owner,
+		Bump:         account.Bump,
+		Mint:         account.Mint,
+		Amount:       account.Amount,
+		PeriodHours:  account.PeriodHours,
+		CreatedAt:    account.CreatedAt,
+		EndTs:        account.EndTs,
+		Active:       account.Status == subscriptions.PlanStatusActive,
+		Destinations: account.Destinations,
+	}, nil
+}
+
+// FindExistingPlan reads a plan already published at the deterministic PDA for
+// planID and verifies it pays into the merchant's treasury; found=false on any
+// read or decode failure.
+func (s *PlanService) FindExistingPlan(ctx context.Context, tenantID billing.MerchantID, planID uint64, symbol string) (*PlanHandle, bool) {
+	if s == nil || s.reader == nil {
+		return nil, false
+	}
+	owner, err := s.Publisher(ctx)
+	if err != nil {
+		return nil, false
+	}
+	pda, _, err := subscriptions.DerivePlanPDA(owner, planID)
+	if err != nil {
+		return nil, false
+	}
+	data, err := s.reader.GetAccountData(ctx, pda)
+	if err != nil || len(data) == 0 {
+		return nil, false
+	}
+	acct, err := subscriptions.DecodePlanAccount(data)
+	if err != nil || s.PaysInto(ctx, tenantID, pda, acct.Destinations) != nil {
+		return nil, false
+	}
+	return &PlanHandle{
+		PlanPDA:         pda.String(),
+		PlanID:          planID,
+		Mint:            acct.Mint.String(),
+		MintSymbol:      symbol,
+		AmountBaseUnits: acct.Amount,
+		PeriodHours:     acct.PeriodHours,
+		CreatedAt:       acct.CreatedAt,
+		MerchantAddress: owner.String(),
+		Treasury:        acct.Destinations[0].String(),
+	}, true
 }
 
 func normalizeSymbol(s string) string {

@@ -18,7 +18,7 @@ type BillingAllowanceBalance struct {
 	MeterKey   string
 	// The catalog allowance the grant is of: allowances on one meter each keep their own.
 	AllowanceKey string
-	// Units held at window_starts_at less the exact consumptions since; the event store's usage of the window is not in it.
+	// Micro-units of the meter's unit held at window_starts_at less the exact consumptions since; the event store's usage of the window is not in it.
 	Remaining int64
 	// The amount the window was issued with, as the customer's levels gave it. With the rollover amounts and preserve_overage_at_reset, the terms it was last settled under: windows that close before the current one reset under them, and only the current one takes the customer's terms now (a changed amount moves it by the difference), so a level never pays out for periods before the customer had it.
 	Amount                 int64
@@ -79,9 +79,9 @@ type BillingCatalogAllowance struct {
 	RatedSpend bool
 	// The currency its amounts name: rated spend's real currency, or a credit allowance's declared unit; NULL on a declared meter.
 	Currency *string
-	// The base: what every customer gets each usage period, in native units of its currency or its meter's units.
+	// The base: what every customer gets each usage period: micro-units (millionths) of a meter's unit, at most 2^53, else native units of its currency.
 	Amount int64
-	// In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in native units: the last one a customer qualifies for gives its amount, else the base.
+	// In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount's units: the last one a customer qualifies for gives its amount, else the base.
 	Levels []byte
 	// How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.
 	UsagePeriodInterval *string
@@ -616,7 +616,7 @@ type BillingInvoiceLine struct {
 	PeriodEndsAt   *time.Time
 	// A metered line's matrix cell; NULL without one.
 	Cell *string
-	// The usage a metered line bills, in its meter's units: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
+	// The usage a metered line bills, in micro-units (millionths) of its meter's unit: its amount is its price version's price of the period's quantity less what earlier invoices billed of it.
 	MeteredQuantity *int64
 	// Of a metered line's amount, what a merchant's unit could not take (negative: forgiveness a fall took back); the invoice's total excludes it.
 	Forgiven        *int64
@@ -1523,7 +1523,7 @@ type BillingUsageTotal struct {
 	Cell string
 	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
-	// The running total the postings took: the next takes the event store's total less it.
+	// The running total the postings took, in micro-units (millionths) of the meter's unit: the next takes the event store's total less it.
 	Quantity  int64
 	Stated    int64
 	UpdatedAt time.Time

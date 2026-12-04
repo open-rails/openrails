@@ -65,9 +65,9 @@ products:
   plan: {display_name: Plan, entitlements: [plan]}
 `
 
-// quotaHold is a usage hold of amount on the customer's quota.
+// quotaHold holds amount whole units of the customer's quota.
 func quotaHold(customer billing.CustomerID, amount int64) []billing.UsageHold {
-	return []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "work", Amount: amount}}
+	return []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "work", Amount: amount * catalog.Unit}}
 }
 
 // grantQuota declares quotaPlan and gives the customer its quota.
@@ -108,7 +108,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		require.EqualValues(t, 100, customerAllowance(t, w.alpha, customer, "quota").Held)
+		require.EqualValues(t, 100*catalog.Unit, customerAllowance(t, w.alpha, customer, "quota").Held)
 		// The process dies with item 3 unsent and a request open; once the
 		// stream stops syncing its usage hold counts nowhere.
 		w.clock.Advance(allowances.StreamLifetime + time.Second)
@@ -170,7 +170,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		w := newWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "graduated", DisplayName: "Graduated"})
 		require.NoError(t, err)
-		ten := int64(10)
+		ten := 10 * catalog.Unit
 		_, err = setMeterAndPrice(t.Context(), w.alpha, "graduated", billing.SetMeterParams{EventType: "graduated", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
 
 		// Two items of 8 units in two pricing periods (30-day tiles from the
@@ -225,7 +225,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.True(t, invoice.Usage.PeriodEndsAt.Equal(end), "the period's invoice: %s", invoice.Usage.PeriodEndsAt)
 		require.Equal(t, [2]any{int64(300), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 300}}, periodless(t, now, invoice))
+		same(t, []meteredLine{{meter: "compute", quantity: 3 * catalog.Unit, amount: 300}}, periodless(t, now, invoice))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted period posts nothing again")
 	})
@@ -270,7 +270,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 			require.NotNil(t, out.AllowanceSets[0])
 			require.Nil(t, out.AllowanceSets[0].Refusal)
 			require.Contains(t, out.AllowanceSets[0].Allowances, "quota")
-			require.EqualValues(t, 99, lineOf(t, viewOf(t, out, customer), "quota").Remaining, "each process sees what is left")
+			require.EqualValues(t, 99*catalog.Unit, lineOf(t, viewOf(t, out, customer), "quota").Remaining, "each process sees what is left")
 			require.Equal(t, i+2, out.Gates, "every live stream counts, the batch job's too")
 		}
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "quota").Held, "views reserve nothing")
@@ -280,8 +280,8 @@ func TestUsageStreamSyncs(t *testing.T) {
 		for _, gate := range gates {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: gate, Views: []billing.ViewParams{workView(customer)}})
 			line := lineOf(t, viewOf(t, out, customer), "quota")
-			require.EqualValues(t, 96, line.Used)
-			require.EqualValues(t, 4, line.Remaining)
+			require.EqualValues(t, 96*catalog.Unit, line.Used)
+			require.EqualValues(t, 4*catalog.Unit, line.Remaining)
 		}
 	})
 	t.Run("OR-J24-S16/a-closed-stream-settles-and-clears-its-usage-holds", func(t *testing.T) {
@@ -291,7 +291,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		grantQuota(t, w, customer)
 		stream := newStream()
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
-		require.EqualValues(t, 200, customerAllowance(t, w.alpha, customer, "quota").Held)
+		require.EqualValues(t, 200*catalog.Unit, customerAllowance(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// A sync with close settles its usage, then clears its usage holds

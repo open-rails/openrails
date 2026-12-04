@@ -682,7 +682,8 @@ export const customerEntitlementSchema: z.ZodType<wire.CustomerEntitlement> =
 export type CustomerEntitlement = wire.CustomerEntitlement
 
 /**
- * Where the customer stands on one allowance in its current window, in `unit`.
+ * Where the customer stands on one allowance in its current window, in `unit`:
+ * micro-units (millionths) of a named meter's unit, native units of a currency.
  * For a metered entitlement `capacity` is the most a refill leaves it and
  * `remaining` its balance less `held` by open holds; for a rate or spend
  * allowance `used` is what usage took. `remaining` may be negative. A window
@@ -754,14 +755,15 @@ export type Account = z.infer<typeof accountSchema>
 /**
  * One group of a usage report: its usage items and their total `amount`.
  * Grouped by meter, `key` is the meter, `cell` its matrix cell and
- * `quantity` what it priced.
+ * `quantity` what it priced, in micro-units (millionths) of the meter's unit:
+ * `"250000"` is 0.25.
  */
 export const usageRowSchema = z.object({
   key: z.string(),
   cell: z.string().nullish(),
   event_count: z.number(),
   amount,
-  quantity: z.number().nullish(),
+  quantity: amount.nullish(),
 })
 export type UsageRow = z.infer<typeof usageRowSchema>
 

@@ -94,6 +94,26 @@ func TestUnitSumsSaturateToInt64(t *testing.T) {
 	}
 }
 
+// A period total past int64, its quantity or its stated amount, is clamped
+// and flagged: a posting refuses it rather than bill the clamp.
+func TestPeriodSumsFlagATotalPastInt64(t *testing.T) {
+	past := new(big.Int).Add(big.NewInt(math.MaxInt64), big.NewInt(1))
+	for _, c := range []struct {
+		quantity, stated *big.Int
+		q, s             int64
+		over             bool
+	}{
+		{big.NewInt(9_223_372_036_854_775_807), big.NewInt(0), math.MaxInt64, 0, false},
+		{past, big.NewInt(5), math.MaxInt64, 5, true},
+		{big.NewInt(3), past, 3, math.MaxInt64, true},
+	} {
+		q, s, over := periodSums(c.quantity, c.stated)
+		if q != c.q || s != c.s || over != c.over {
+			t.Errorf("periodSums(%s, %s) = %d, %d, %v; want %d, %d, %v", c.quantity, c.stated, q, s, over, c.q, c.s, c.over)
+		}
+	}
+}
+
 type fakeConn struct {
 	driver.Conn
 	id       uuid.UUID

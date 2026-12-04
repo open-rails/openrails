@@ -6,9 +6,9 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
-	solanarpc "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/logx"
+	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 )
 
@@ -21,7 +21,7 @@ func solanaUnavailable(logger *slog.Logger, err error) *api.APIError {
 		return api.Coded(billing.CodeProviderWritesDisabled, "the merchant is not taking payments right now")
 	case errors.Is(err, vault.ErrUnavailable):
 		return api.Coded(billing.CodeServiceUnavailable, "Solana signer is temporarily unavailable; please retry")
-	case errors.Is(err, solanarpc.ErrAllRPCEndpointsFailed):
+	case errors.Is(err, solanamodule.ErrAllRPCEndpointsFailed):
 		logger.Warn("solana: RPC chain unavailable; returning a generic error to the client (#SEC-17)", "detail", logx.RedactSecrets(err.Error()))
 		return api.Coded(billing.CodeSolanaRPCUnavailable, "Solana RPC is temporarily unavailable; please retry")
 	}

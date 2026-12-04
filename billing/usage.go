@@ -23,14 +23,14 @@ const (
 // UsageCharge is what one meter charged one usage item. Dynamic charges
 // take the stated amount; other models price the group of items settled
 // together, R(Q+Σq) - R(Q), and share it out by quantity: q is Quantity in
-// the meter's unit, Q the customer's quantity of the meter (and Cell)
+// micro-units of the meter's unit, Q the customer's quantity of the meter (and Cell)
 // earlier in the billing period, and R the metered Price's charge for a period.
 // Cell is the matrix cell it was priced in, null without a matrix.
 type UsageCharge struct {
 	MeterKey string        `json:"meter_key"`
 	Model    catalog.Model `json:"model"`
 	Cell     *string       `json:"cell"`
-	Quantity int64         `json:"quantity"`
+	Quantity int64         `json:"quantity,string"`
 	Amount   int64         `json:"amount,string"`
 }
 
@@ -79,14 +79,14 @@ type GetUsageParams struct {
 // included; in a merchant's own unit that includes any part a posting
 // forgave. Grouped by meter, Key is the meter key, Cell its
 // matrix cell (null without a matrix), EventCount the items it priced,
-// Quantity the summed quantity and Amount what it cost; Quantity is null in
-// other groupings.
+// Quantity the summed quantity in micro-units of the meter's unit (0.25 is
+// 250000) and Amount what it cost; Quantity is null in other groupings.
 type UsageRow struct {
 	Key        string  `json:"key"`
 	Cell       *string `json:"cell"`
 	EventCount int64   `json:"event_count"`
 	Amount     int64   `json:"amount,string"`
-	Quantity   *int64  `json:"quantity"`
+	Quantity   *int64  `json:"quantity,string"`
 }
 
 // Usage is one page of a customer's usage over a window, on Timezone's days:

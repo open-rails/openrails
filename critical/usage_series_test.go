@@ -338,7 +338,7 @@ func TestUsageSeries(t *testing.T) {
 		// Usage admitted now is taken from the week it is in; neither leaves
 		// limit units in the store.
 		settleUsage(t, w.alpha, newStream(), usageInput(customer, "now", 1))
-		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Used)
 		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})

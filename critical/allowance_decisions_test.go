@@ -216,8 +216,8 @@ func TestAllowanceDecisions(t *testing.T) {
 		applyAllowances(t, w.alpha, unitPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
-		const most, bound = int64(math.MaxInt64), int64(1) << 53 // allowances.MaxUnits
-		// A usage hold past allowances.MaxUnits claims that much, on an allowance and
+		const most, bound = int64(math.MaxInt64), billing.MaxUsageValue
+		// A usage hold past the bound claims that much, on an allowance and
 		// the balance alike: a hold lasts a moment, so the sync takes it rather
 		// than failing every customer the gate serves, and a view still answers.
 		for _, amount := range []int64{most, bound} {
@@ -228,7 +228,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "the usage holds fill the limit")
 		require.EqualValues(t, 2*bound, lineOf(t, viewOf(t, out, customer), catalog.BalanceAllowance).Held, "each balance hold claims at most the bound")
 
-		// A usage item counting more than allowances.MaxUnits toward an allowance is
+		// A usage item counting more than billing.MaxUsageValue toward an allowance is
 		// refused alone; the next settles.
 		other := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, other, "plan", 24)
@@ -240,7 +240,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.Len(t, out.Refused, 1)
 		require.Equal(t, 0, out.Refused[0].Index)
 		require.Equal(t, billing.CodeInvalidParam, out.Refused[0].Error.Code)
-		require.EqualValues(t, 1, customerAllowance(t, w.alpha, other, "quota").Used, "only the item within the bound counts")
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, other, "quota").Used, "only the item within the bound counts")
 	})
 	t.Run("OR-J23-S53/a-rated-spend-window-reads-the-same-spend-however-often-the-store-has-run-the-read", func(t *testing.T) {
 		w := newWorld(t)
@@ -270,16 +270,16 @@ func TestAllowanceDecisions(t *testing.T) {
 		five := customerAllowance(t, w.alpha, customer, "five_hour")
 		require.NotNil(t, five.WindowStartsAt, "first use opens the session")
 		require.True(t, five.WindowStartsAt.Add(5*time.Hour).Equal(*five.ResetsAt))
-		require.EqualValues(t, 500, five.Used)
-		require.EqualValues(t, 500, five.Remaining)
+		require.EqualValues(t, 500*catalog.Unit, five.Used)
+		require.EqualValues(t, 500*catalog.Unit, five.Remaining)
 		weekly := customerAllowance(t, w.alpha, customer, "weekly")
 		require.NotNil(t, weekly.WindowStartsAt, "the weekly window is anchored at the first use")
-		require.EqualValues(t, 1000, weekly.Remaining)
+		require.EqualValues(t, 1000*catalog.Unit, weekly.Remaining)
 
 		second := admitOne(t, w.alpha, chatAdmission(customer, "second", "small", 400))
 		require.True(t, second.Allowed())
 		second.capture(t, chatUsage("small", 400))
-		require.EqualValues(t, 100, customerAllowance(t, w.alpha, customer, "five_hour").Remaining)
+		require.EqualValues(t, 100*catalog.Unit, customerAllowance(t, w.alpha, customer, "five_hour").Remaining)
 
 		// The session has 100 left: the crossing request is admitted while
 		// any capacity remains and settles in full.
@@ -287,9 +287,9 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.True(t, crossing.Allowed(), "admit_while_positive admits while any capacity remains")
 		crossing.capture(t, chatUsage("large", 500))
 		five = customerAllowance(t, w.alpha, customer, "five_hour")
-		require.EqualValues(t, 1400, five.Used, "never clamped")
-		require.EqualValues(t, -400, five.Remaining)
-		require.EqualValues(t, 100, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
+		require.EqualValues(t, 1400*catalog.Unit, five.Used, "never clamped")
+		require.EqualValues(t, -400*catalog.Unit, five.Remaining)
+		require.EqualValues(t, 100*catalog.Unit, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
 
 		next := admitOne(t, w.alpha, chatAdmission(customer, "next", "small", 10))
 		refusal := requireAllowanceExhausted(t, next, "five_hour")
@@ -297,7 +297,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.True(t, five.ResetsAt.Equal(*refusal.ResetsAt), "the session resets five hours after its first use")
 		require.NotNil(t, refusal.RetryAfterSeconds)
 		require.Positive(t, *refusal.RetryAfterSeconds)
-		require.EqualValues(t, 1400, customerAllowance(t, w.alpha, customer, "five_hour").Used, "a refusal takes nothing")
+		require.EqualValues(t, 1400*catalog.Unit, customerAllowance(t, w.alpha, customer, "five_hour").Used, "a refusal takes nothing")
 	})
 
 	t.Run("OR-J23-S35/a-product-allowance-counts-only-its-selected-meter", func(t *testing.T) {
@@ -318,8 +318,8 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.NoError(t, first.Capture(t.Context(), new(billing.CaptureUsage{Properties: billing.UsageProperties{"input_tokens": 60, "output_tokens": 1000}})))
 		gateFlush(t, g)
 		line := customerAllowance(t, w.alpha, customer, "tokens")
-		require.EqualValues(t, 60, line.Used)
-		require.EqualValues(t, 40, line.Remaining)
+		require.EqualValues(t, 60*catalog.Unit, line.Used)
+		require.EqualValues(t, 40*catalog.Unit, line.Remaining)
 		refused, err := g.Admit(t.Context(), request("too-many", 41, 0))
 		require.NoError(t, err)
 		require.False(t, refused.Allowed())
@@ -327,7 +327,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		second := gateAdmit(t, g, request("exact", 40, 500))
 		require.NoError(t, second.Capture(t.Context(), new(billing.CaptureUsage{Properties: billing.UsageProperties{"input_tokens": 40, "output_tokens": 500}})))
 		gateFlush(t, g)
-		require.EqualValues(t, 100, customerAllowance(t, w.alpha, customer, "tokens").Used)
+		require.EqualValues(t, 100*catalog.Unit, customerAllowance(t, w.alpha, customer, "tokens").Used)
 	})
 
 	t.Run("OR-J23-S14/a-request-past-the-balance-or-a-monthly-spend-cap-takes-from-neither", func(t *testing.T) {
@@ -394,8 +394,8 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.True(t, estimate.Allowed())
 		estimate.capture(t, units(130))
 		quota := customerAllowance(t, w.alpha, customer, "quota")
-		require.EqualValues(t, 130, quota.Used, "usage above its estimate settles in full")
-		require.EqualValues(t, -30, quota.Remaining)
+		require.EqualValues(t, 130*catalog.Unit, quota.Used, "usage above its estimate settles in full")
+		require.EqualValues(t, -30*catalog.Unit, quota.Remaining)
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, work("refused", 1)), "quota")
 
 		// Increasing the product allowance makes room in the same window.
@@ -404,8 +404,8 @@ func TestAllowanceDecisions(t *testing.T) {
 		require.True(t, refilled.Allowed())
 		refilled.capture(t, units(40))
 		quota = customerAllowance(t, w.alpha, customer, "quota")
-		require.EqualValues(t, 170, quota.Used)
-		require.EqualValues(t, 150, quota.Capacity)
+		require.EqualValues(t, 170*catalog.Unit, quota.Used)
+		require.EqualValues(t, 150*catalog.Unit, quota.Capacity)
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, work("refused-again", 1)), "quota")
 
 		// Reaching capacity is recorded nowhere: no measure counts it.
@@ -494,8 +494,8 @@ func TestAllowanceDecisions(t *testing.T) {
 		// The EUR tier reaches the gold level, whatever the request's
 		// currency: the customer's highest tier in any currency.
 		requests := customerAllowance(t, w.alpha, customer, "requests")
-		require.EqualValues(t, 4, requests.Used)
-		require.EqualValues(t, 20, requests.Capacity)
+		require.EqualValues(t, 4*catalog.Unit, requests.Used)
+		require.EqualValues(t, 20*catalog.Unit, requests.Capacity)
 		more := reservation(customer, "over", 1)
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, more), "hourly")
 		more.Currency = "EUR"

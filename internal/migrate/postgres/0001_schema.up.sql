@@ -915,8 +915,8 @@ CREATE TABLE billing.catalog_allowances (
 COMMENT ON TABLE billing.catalog_allowances IS 'An allowance, a metered entitlement: what spends it (a meter''s count, rated spend, or credit in a declared unit), the amount every customer gets per usage period and the levels that raise it. A balance that refills (allowance_balances), or a counter in Redis for a refuse allowance of a day or less (rolling and rate included); on rated spend a cap on what usage cost.';
 COMMENT ON COLUMN billing.catalog_allowances.meter_key IS 'The declared meter it counts; NULL on rated spend or for credit.';
 COMMENT ON COLUMN billing.catalog_allowances.currency IS 'The currency its amounts name: rated spend''s real currency, or a credit allowance''s declared unit; NULL on a declared meter.';
-COMMENT ON COLUMN billing.catalog_allowances.amount IS 'The base: what every customer gets each usage period, in native units of its currency or its meter''s units.';
-COMMENT ON COLUMN billing.catalog_allowances.levels IS 'In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in native units: the last one a customer qualifies for gives its amount, else the base.';
+COMMENT ON COLUMN billing.catalog_allowances.amount IS 'The base: what every customer gets each usage period: micro-units (millionths) of a meter''s unit, at most 2^53, else native units of its currency.';
+COMMENT ON COLUMN billing.catalog_allowances.levels IS 'In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in the amount''s units: the last one a customer qualifies for gives its amount, else the base.';
 COMMENT ON COLUMN billing.catalog_allowances.usage_period_interval IS 'How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.';
 COMMENT ON COLUMN billing.catalog_allowances.max_rollover_amount IS 'At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.';
 COMMENT ON COLUMN billing.catalog_allowances.preserve_overage_at_reset IS 'An overspend (a balance below zero) carries into the next period, where otherwise a reset clears it.';
@@ -2031,7 +2031,7 @@ COMMENT ON COLUMN billing.invoice_lines.billing_interval_months IS 'Calendar-mon
 COMMENT ON COLUMN billing.invoice_lines.price_id IS 'The price sold, or a metered line''s price version; NULL on another usage line and on an imported sale with no recorded price.';
 COMMENT ON COLUMN billing.invoice_lines.period_starts_at IS 'A metered line''s pricing period, or the span a running charge line bills: [period_starts_at, period_ends_at).';
 COMMENT ON COLUMN billing.invoice_lines.cell IS 'A metered line''s matrix cell; NULL without one.';
-COMMENT ON COLUMN billing.invoice_lines.metered_quantity IS 'The usage a metered line bills, in its meter''s units: its amount is its price version''s price of the period''s quantity less what earlier invoices billed of it.';
+COMMENT ON COLUMN billing.invoice_lines.metered_quantity IS 'The usage a metered line bills, in micro-units (millionths) of its meter''s unit: its amount is its price version''s price of the period''s quantity less what earlier invoices billed of it.';
 COMMENT ON COLUMN billing.invoice_lines.forgiven IS 'Of a metered line''s amount, what a merchant''s unit could not take (negative: forgiveness a fall took back); the invoice''s total excludes it.';
 COMMENT ON COLUMN billing.invoice_lines.service_starts_at IS 'Where the service a paid line sells starts: its subscription period, its access window, or the payment instant for delivery at once. Set by fulfilment; NULL while unpaid or ungranted. Revenue is recognised over [service_starts_at, service_ends_at).';
 COMMENT ON COLUMN billing.invoice_lines.service_ended_at IS 'An early end (an immediate cancellation, a revocation): the line earns the rest of its money there. Only ever moved earlier, so a closed month never changes.';
@@ -2941,7 +2941,7 @@ CREATE TABLE billing.allowance_balances (
 );
 COMMENT ON TABLE billing.allowance_balances IS 'A customer''s grant of one metered entitlement, folded through the start of its window: the balance is remaining less the event store''s usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.';
 COMMENT ON COLUMN billing.allowance_balances.allowance_key IS 'The catalog allowance the grant is of: allowances on one meter each keep their own.';
-COMMENT ON COLUMN billing.allowance_balances.remaining IS 'Units held at window_starts_at less the exact consumptions since; the event store''s usage of the window is not in it.';
+COMMENT ON COLUMN billing.allowance_balances.remaining IS 'Micro-units of the meter''s unit held at window_starts_at less the exact consumptions since; the event store''s usage of the window is not in it.';
 COMMENT ON COLUMN billing.allowance_balances.amount IS 'The amount the window was issued with, as the customer''s levels gave it. With the rollover amounts and preserve_overage_at_reset, the terms it was last settled under: windows that close before the current one reset under them, and only the current one takes the customer''s terms now (a changed amount moves it by the difference), so a level never pays out for periods before the customer had it.';
 COMMENT ON COLUMN billing.allowance_balances.window_starts_at IS 'The start of the window remaining is held in: every window before it is folded, and usage the event store places before it is not counted.';
 COMMENT ON COLUMN billing.allowance_balances.window_ends_at IS 'The window''s end, when it refreshes; NULL for a lifetime allowance, equal to window_starts_at when a session or first-use window closed and none is open.';
@@ -3026,7 +3026,7 @@ CREATE TABLE billing.usage_totals (
 COMMENT ON TABLE billing.usage_totals IS 'Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store''s running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.';
 COMMENT ON COLUMN billing.usage_totals.cell IS 'The meter''s matrix cell; empty without one.';
 COMMENT ON COLUMN billing.usage_totals.price_id IS 'The immutable price version in force for the usage: posting prices the period''s quantity with its terms, so a later version never re-rates it.';
-COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postings took: the next takes the event store''s total less it.';
+COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postings took, in micro-units (millionths) of the meter''s unit: the next takes the event store''s total less it.';
 COMMENT ON COLUMN billing.usage_totals.period_ends_at IS 'The period''s end as the last posting billed it, from the account; a period is named by its start.';
 
 CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_starts_at);

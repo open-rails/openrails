@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -70,6 +71,49 @@ func written(value int64, cur Currency) (string, error) {
 // one an int64 written as a string (TestRateCardAmountsAreNamedAmount).
 func rateCardAmount(key string) bool { return strings.HasSuffix(key, "amount") }
 
+// A metered price's quantities, in micro-units natively, are written as
+// decimals in the meter's unit ("1.5"): its included units and its rate
+// card's tier bounds and package sizes.
+func rateCardQuantity(key string) bool {
+	return key == "up_to" || key == "package_size" || key == "free_units"
+}
+
+// readQuantity is a document's quantity, a number or a numeric string in the
+// meter's unit, as its native micro-units' string.
+func readQuantity(path string, value any) (any, error) {
+	text := fmt.Sprint(value)
+	n, err := ParseQuantity(text)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return strconv.FormatInt(n, 10), nil
+}
+
+// writeQuantity is a native quantity's string written in the meter's unit.
+func writeQuantity(path string, value any) (any, error) {
+	text, _ := value.(string)
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return FormatQuantity(n), nil
+}
+
+// meteredQuantities converts a metered price tree's quantities with convert.
+func meteredQuantities(top map[string]any, convert func(path string, value any) (any, error)) error {
+	if v, ok := top["included"]; ok && v != nil {
+		converted, err := convert("included", v)
+		if err != nil {
+			return err
+		}
+		top["included"] = converted
+	}
+	if top["pricing"] == nil {
+		return nil
+	}
+	return walkRateCard(top["pricing"], "pricing", rateCardQuantity, convert)
+}
+
 // decodeMetered reads a document's metered price, its rate card's amounts
 // written, into native units.
 func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, error) {
@@ -77,8 +121,14 @@ func decodeMetered(raw json.RawMessage, in *Field[Currency]) (*MeteredPrice, err
 	if err != nil {
 		return nil, err
 	}
-	if top, ok := tree.(map[string]any); ok && top["pricing"] != nil {
-		if err := walkRateCard(top["pricing"], "pricing", func(path string, value any) (any, error) {
+	top, ok := tree.(map[string]any)
+	if ok {
+		if err := meteredQuantities(top, readQuantity); err != nil {
+			return nil, err
+		}
+	}
+	if ok && top["pricing"] != nil {
+		if err := walkRateCard(top["pricing"], "pricing", rateCardAmount, func(path string, value any) (any, error) {
 			raw, err := json.Marshal(value)
 			if err != nil {
 				return nil, err
@@ -121,8 +171,14 @@ func encodeMetered(m MeteredPrice, cur Currency) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if top, ok := tree.(map[string]any); ok && top["pricing"] != nil {
-		if err := walkRateCard(top["pricing"], "pricing", func(path string, value any) (any, error) {
+	top, ok := tree.(map[string]any)
+	if ok {
+		if err := meteredQuantities(top, writeQuantity); err != nil {
+			return nil, err
+		}
+	}
+	if ok && top["pricing"] != nil {
+		if err := walkRateCard(top["pricing"], "pricing", rateCardAmount, func(path string, value any) (any, error) {
 			text, _ := value.(string)
 			n, err := json.Number(text).Int64()
 			if err != nil {
@@ -149,9 +205,9 @@ func decodeTree(raw json.RawMessage) (any, error) {
 	return tree, nil
 }
 
-// walkRateCard replaces every amount of a rate card's JSON tree, in key
-// order, with what convert makes of it.
-func walkRateCard(node any, path string, convert func(path string, value any) (any, error)) error {
+// walkRateCard replaces every field of a rate card's JSON tree that match
+// names, in key order, with what convert makes of it.
+func walkRateCard(node any, path string, match func(key string) bool, convert func(path string, value any) (any, error)) error {
 	switch v := node.(type) {
 	case map[string]any:
 		for _, key := range slices.Sorted(func(yield func(string) bool) {
@@ -164,11 +220,11 @@ func walkRateCard(node any, path string, convert func(path string, value any) (a
 			child, at := v[key], path+"."+key
 			switch child.(type) {
 			case map[string]any, []any:
-				if err := walkRateCard(child, at, convert); err != nil {
+				if err := walkRateCard(child, at, match, convert); err != nil {
 					return err
 				}
 			default:
-				if !rateCardAmount(key) || child == nil {
+				if !match(key) || child == nil {
 					continue
 				}
 				converted, err := convert(at, child)
@@ -180,7 +236,7 @@ func walkRateCard(node any, path string, convert func(path string, value any) (a
 		}
 	case []any:
 		for i, child := range v {
-			if err := walkRateCard(child, fmt.Sprintf("%s[%d]", path, i), convert); err != nil {
+			if err := walkRateCard(child, fmt.Sprintf("%s[%d]", path, i), match, convert); err != nil {
 				return err
 			}
 		}

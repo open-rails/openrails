@@ -44,12 +44,14 @@ func trustedTiers(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// capacities are the customer's lines' capacities, by allowance.
+// capacities are the customer's lines' capacities, by allowance, in whole
+// units of their meters.
 func capacities(t *testing.T, client *openrails.Client, customer billing.CustomerID) map[string]int64 {
 	t.Helper()
 	out := map[string]int64{}
 	for _, line := range mustAllowances(t, client, customer) {
-		out[line.Allowance] = line.Capacity
+		require.Zero(t, line.Capacity%catalog.Unit, line.Allowance)
+		out[line.Allowance] = line.Capacity / catalog.Unit
 	}
 	return out
 }
@@ -145,8 +147,8 @@ func TestAllowanceLevels(t *testing.T) {
 		// against it.
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
 		votes := customerAllowance(t, w.alpha, customer, "votes")
-		require.EqualValues(t, 1, votes.Capacity)
-		require.EqualValues(t, 1, votes.Used)
+		require.EqualValues(t, catalog.Unit, votes.Capacity)
+		require.EqualValues(t, catalog.Unit, votes.Used)
 		require.Zero(t, votes.Remaining)
 		require.Equal(t, billing.DenyAllowanceExhausted, consumeOne(t, w.alpha, customer, "vote-2", "vote").Refusal.DenyCode)
 
@@ -191,7 +193,7 @@ func TestAllowanceLevels(t *testing.T) {
 		require.EqualValues(t, 10, lines["api-calls-per-minute"])
 		require.EqualValues(t, 200, lines["api-calls-per-hour"])
 		require.Zero(t, customerAllowance(t, w.alpha, customer, "api-calls-per-minute").Used, "a new minute")
-		require.EqualValues(t, 200, customerAllowance(t, w.alpha, customer, "api-calls-per-hour").Used)
+		require.EqualValues(t, 200*catalog.Unit, customerAllowance(t, w.alpha, customer, "api-calls-per-hour").Used)
 		hourly := consumeOne(t, w.alpha, customer, "past-the-hour", "api-call").Refusal
 		require.NotNil(t, hourly)
 		require.Equal(t, ptr("api-calls-per-hour"), hourly.Allowance)
@@ -396,7 +398,7 @@ allowances:
 			require.Equal(t, billing.DenyAllowanceExhausted, results[i].Refusal.DenyCode)
 		}
 		require.Equal(t, 1, taken, "the last unit is taken once")
-		require.EqualValues(t, 3, customerAllowance(t, w.alpha, customer, "votes-daily").Used)
+		require.EqualValues(t, 3*catalog.Unit, customerAllowance(t, w.alpha, customer, "votes-daily").Used)
 	})
 
 	t.Run("OR-J23-S109/a-retried-strict-consumption-of-a-counter-takes-once-and-reverses", func(t *testing.T) {
@@ -414,7 +416,7 @@ allowances:
 		again, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "retried", strict(customer, "retried", "vote"))
 		require.NoError(t, err)
 		require.Equal(t, first.ID, again.ID, "a retry answers the consumption it made")
-		require.EqualValues(t, 1, customerAllowance(t, a.alpha, customer, "votes-daily").Used, "and takes nothing again")
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, a.alpha, customer, "votes-daily").Used, "and takes nothing again")
 		reversed, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
 		require.NotNil(t, reversed.ReversedAt)
@@ -436,8 +438,8 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		startOfHour(w)
 		require.Nil(t, consumeOne(t, w.alpha, customer, "one", "call").Refusal)
-		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "minute-small").Used)
-		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "minute-large").Used)
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "minute-small").Used)
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "minute-large").Used)
 		for i := range 4 {
 			require.Nil(t, consumeOne(t, w.alpha, customer, fmt.Sprintf("more-%d", i), "call").Refusal)
 		}
@@ -518,10 +520,10 @@ allowances:
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour"}})
 		require.NoError(t, err)
 		require.Nil(t, consumeOne(t, w.alpha, customer, "hour", "call").Refusal)
-		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "calls-window").Used)
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "calls-window").Used)
 		_, err = invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "calls-window").Used, "the minute's take goes back to the minute, not the hour")
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "calls-window").Used, "the minute's take goes back to the minute, not the hour")
 	})
 
 	t.Run("OR-J23-S115/a-reversal-after-its-window-turned-gives-back-nothing", func(t *testing.T) {
@@ -540,7 +542,7 @@ allowances:
 		_, err := invoke[*billing.Consumption](t.Context(), w.alpha, "ReverseConsumption", yesterday.ID)
 		require.NoError(t, err)
 		require.Equal(t, map[string]int64{"votes": 0}, reversalUnits(t, w, yesterday.ID), "the day it was taken in has ended")
-		require.EqualValues(t, 1, customerAllowance(t, w.alpha, customer, "votes-daily").Used, "today's count stands")
+		require.EqualValues(t, catalog.Unit, customerAllowance(t, w.alpha, customer, "votes-daily").Used, "today's count stands")
 	})
 
 	t.Run("OR-J23-S116/an-undeclared-assigned-tier-keeps-the-earned-tiers-entitlements", func(t *testing.T) {

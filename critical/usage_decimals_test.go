@@ -1,0 +1,306 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails"
+	"github.com/open-rails/openrails/billing"
+)
+
+// An event's value may be a decimal, as the sender writes it: a JSON number
+// or a numeric string in its meter's unit, read exactly into micro-units
+// (millionths of the unit) and refused with more than six decimal places.
+// Every quantity OpenRails reports is micro-units.
+
+// storageDocument is a GB-hours meter priced by pricing.
+func storageDocument(pricing string) string {
+	return fmt.Sprintf(`schema_version: 1
+meters:
+  storage: {event_type: storage, value_property: gb_hours, aggregation: sum}
+products:
+  metered:
+    display_name: Metered
+    prices:
+      storage: {kind: metered, currency: USD, metered: %s}
+`, pricing)
+}
+
+// storageEvent is one storage event of the customer's, its value as the
+// sender wrote it.
+func storageEvent(customer billing.CustomerID, id string, gbHours any) billing.UsageEvent {
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+		Properties: billing.UsageProperties{"gb_hours": gbHours}, Source: "critical", ID: id}
+}
+
+// meterQuantities are the customer's USD usage this hour by meter, in
+// micro-units.
+func meterQuantities(t *testing.T, w *world, client *openrails.Client, customer billing.CustomerID) map[string]int64 {
+	t.Helper()
+	now := w.clock.Now()
+	report, err := invoke[*billing.Usage](t.Context(), client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByMeter,
+		From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+	require.NoError(t, err)
+	out := map[string]int64{}
+	for _, r := range report.Rows {
+		require.NotNil(t, r.Quantity)
+		out[r.Key] = *r.Quantity
+	}
+	return out
+}
+
+// decimalCustomer is a customer funded with amount native USD units.
+func decimalCustomer(t *testing.T, client *openrails.Client, amount int64) billing.CustomerID {
+	t.Helper()
+	customer := billing.CustomerID(uuid.New())
+	fund(t, client, customer, "funds", amount)
+	return customer
+}
+
+func TestUsageDecimals(t *testing.T) {
+	t.Run("OR-J24-S172/a-quarter-gb-hour-bills-exactly-a-quarter-of-the-unit-price", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 0.10 USD}}}`))
+		customer := decimalCustomer(t, w.alpha, 100_000)
+		at := w.clock.Now()
+		// A numeric string, a JSON number and a quarter: 0.1 + 0.2 + 0.25 is
+		// 0.55 GB-hours exactly, never 0.5500000000000000444 as floating
+		// point adds it.
+		body := fmt.Sprintf(`{"events":[
+{"id":"a","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":"0.1"}},
+{"id":"b","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":0.2}},
+{"id":"c","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":"0.25"}}]}`, customer)
+		require.Empty(t, postEvents(t, w.alpha, body).Refused)
+		// 0.55 GB-hours at $0.10 is $0.055: 55,000 micros.
+		balance(t, w.alpha, customer, 45_000, 55_000, 100_000)
+		same(t, map[string]int64{"storage": 550_000}, meterQuantities(t, w, w.alpha, customer), "reported in micro-units")
+		// A lone quarter GB-hour is a quarter of the price: $0.025.
+		quarter := decimalCustomer(t, w.alpha, 100_000)
+		require.Empty(t, createEvents(t, w.alpha, storageEvent(quarter, "quarter", "0.25")).Refused)
+		balance(t, w.alpha, quarter, 75_000, 25_000, 100_000)
+
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 45_000, 0, 45_000)
+		invoices := periodUsageInvoices(t, w.alpha, customer)
+		require.Len(t, invoices, 1)
+		same(t, []meteredLine{{meter: "storage", quantity: 550_000, amount: 55_000}}, periodless(t, at, &invoices[0]))
+	})
+
+	t.Run("OR-J24-S173/a-value-with-seven-decimal-places-is-refused-and-one-with-six-is-accepted", func(t *testing.T) {
+		w := newWorld(t)
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 1 USD}}}`))
+		customer := decimalCustomer(t, w.alpha, 10_000_000)
+		body := fmt.Sprintf(`{"events":[
+{"id":"seven","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":"0.0000001"}},
+{"id":"six","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":0.000001}},
+{"id":"seven-number","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":1.0000005}},
+{"id":"six-string","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":"2.123456"}},
+{"id":"zeros","event_type":"storage","customer_id":%[1]q,"currency":"USD","properties":{"gb_hours":3.5000000}}]}`, customer)
+		out := postEvents(t, w.alpha, body)
+		require.Len(t, out.Refused, 2)
+		for _, i := range []int{0, 2} {
+			refused := refusedAt(t, out.Refused, i)
+			require.Equal(t, http.StatusBadRequest, refused.Status)
+			require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
+			require.Equal(t, fmt.Sprintf("events[%d].properties.gb_hours", i), *refused.Error.Param)
+		}
+		// 0.000001 + 2.123456 + 3.5 (its trailing zeros are no places) at $1.
+		balance(t, w.alpha, customer, 10_000_000-5_623_457, 5_623_457, 10_000_000)
+		same(t, map[string]int64{"storage": 5_623_457}, meterQuantities(t, w, w.alpha, customer))
+	})
+
+	t.Run("OR-J24-S174/a-pre-aggregated-decimal-total-bills-the-same-as-its-decimal-events-on-a-sum-meter", func(t *testing.T) {
+		w := newWorld(t, calendarMonths)
+		// 1.5 GB-hours at 7 micros is 10.5, rounded once on the period's
+		// total: each event's share telescopes to it.
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: per_unit, per_unit: {unit_amount: 0.000007 USD}}}`))
+		aggregated, _ := fundedCustomer(t, w)
+		individual, _ := fundedCustomer(t, w)
+		at := w.clock.Now()
+		require.Empty(t, createEvents(t, w.alpha, storageEvent(aggregated, "storage:2026-12-04T10", "1.5")).Refused)
+		each := make([]billing.UsageEvent, 10)
+		for i := range each {
+			each[i] = storageEvent(individual, fmt.Sprintf("storage-%d", i), "0.15")
+		}
+		require.Empty(t, createEvents(t, w.alpha, each...).Refused)
+		for _, customer := range []billing.CustomerID{aggregated, individual} {
+			balance(t, w.alpha, customer, 989, 11, 1000)
+			same(t, map[string]int64{"storage": 1_500_000}, meterQuantities(t, w, w.alpha, customer))
+		}
+
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		for _, customer := range []billing.CustomerID{aggregated, individual} {
+			balance(t, w.alpha, customer, 989, 0, 989)
+			invoices := periodUsageInvoices(t, w.alpha, customer)
+			require.Len(t, invoices, 1)
+			same(t, []meteredLine{{meter: "storage", quantity: 1_500_000, amount: 11}}, periodless(t, at, &invoices[0]))
+		}
+	})
+
+	t.Run("OR-J24-S175/a-tier-boundary-and-included-units-on-a-decimal-quantity-bill-as-declared", func(t *testing.T) {
+		w := newWorld(t)
+		// Half a GB-hour free, then $1 up to 1.5 billable GB-hours and $0.50
+		// past them.
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, included: '0.5', pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		customer := decimalCustomer(t, w.alpha, 5_000_000)
+		for i, step := range []struct {
+			gbHours string
+			pending int64
+		}{
+			{"1.0", 500_000},   // 0.5 billable
+			{"1.0", 1_500_000}, // 1.5 billable: at the boundary, all in the first band
+			{"0.5", 1_750_000}, // 2.0 billable: 0.5 of it in the second band
+		} {
+			require.Empty(t, createEvents(t, w.alpha, storageEvent(customer, fmt.Sprintf("step-%d", i), step.gbHours)).Refused)
+			balance(t, w.alpha, customer, 5_000_000-step.pending, step.pending, 5_000_000)
+		}
+		same(t, map[string]int64{"storage": 2_500_000}, meterQuantities(t, w, w.alpha, customer))
+	})
+
+	t.Run("OR-J24-S176/a-fractional-capacity-and-the-gates-cost-of-a-decimal-estimate-decide-as-declared", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyAllowances(t, a.alpha, `schema_version: 1
+meters:
+  gpu: {event_type: render, value_property: hours, aggregation: sum}
+allowances:
+  gpu-day:
+    meter: gpu
+    amount: "0"
+    levels: [{entitlement: plan, amount: "2.5"}]
+    usage_period: {interval: "1 day", anchor: first_use}
+products:
+  plan: {display_name: Plan, entitlements: [plan]}
+  metered:
+    display_name: Metered
+    prices:
+      gpu: {kind: metered, currency: USD, metered: {meter: gpu, pricing: {model: per_unit, per_unit: {unit_amount: 0.40 USD}}}}
+`)
+		// A cost or a count refuses on its own customer: a request past both
+		// would name either.
+		customer := func(funds int64) billing.CustomerID {
+			c := billing.CustomerID(uuid.New())
+			grantAllowanceProduct(t, a.alpha, c, "plan", 48)
+			fund(t, a.alpha, c, "funds", funds)
+			return c
+		}
+		render := func(c billing.CustomerID, id, hours string) billing.AdmitParams {
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+				Usage: &billing.UsageEstimate{EventType: "render", Properties: billing.UsageProperties{"hours": hours}}}
+		}
+		g := newGate(t, a.alpha, openrails.GateDeps{})
+		refuse := func(p billing.AdmitParams, code billing.DenyCode) {
+			t.Helper()
+			ticket, err := g.Admit(t.Context(), p)
+			require.NoError(t, err)
+			require.False(t, ticket.Allowed(), "%s admitted", p.RequestID)
+			require.Equal(t, code, ticket.Refusal().DenyCode)
+		}
+
+		// 1.5 of 2.5 hours used: 1.25 more does not fit the day, 1.0 does.
+		counted := customer(10_000_000)
+		require.NoError(t, gateAdmit(t, g, render(counted, "first", "1.5")).Capture(t.Context(), nil))
+		refuse(render(counted, "too-long", "1.25"), billing.DenyAllowanceExhausted)
+		require.NoError(t, gateAdmit(t, g, render(counted, "to-the-hour", "1.0")).Capture(t.Context(), nil))
+
+		// $0.30 buys 0.75 hours at $0.40: 0.8 costs $0.32.
+		priced := customer(300_000)
+		refuse(render(priced, "too-dear", "0.8"), billing.DenyInsufficientBalance)
+		require.NoError(t, gateAdmit(t, g, render(priced, "exactly", "0.75")).Capture(t.Context(), nil))
+		gateFlush(t, g)
+
+		day := customerAllowance(t, a.alpha, counted, "gpu-day")
+		require.EqualValues(t, 2_500_000, day.Capacity)
+		require.EqualValues(t, 2_500_000, day.Used)
+		require.EqualValues(t, 750_000, customerAllowance(t, a.alpha, priced, "gpu-day").Used)
+		balance(t, a.alpha, counted, 9_000_000, 1_000_000, 10_000_000)
+		balance(t, a.alpha, priced, 0, 300_000, 300_000)
+	})
+
+	t.Run("OR-J24-S177/one-value-bound-refuses-above-it-and-accepts-it-on-every-path", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		const bound = "9007199254.740992" // 2^53 micro-units
+		applyAllowances(t, a.alpha, `schema_version: 1
+meters:
+  upload: {event_type: upload, value_property: mb, aggregation: sum}
+allowances:
+  uploads:
+    meter: upload
+    amount: "0"
+    levels: [{entitlement: plan, amount: "9007199254.740992"}]
+products:
+  plan: {display_name: Plan, entitlements: [plan]}
+  metered:
+    display_name: Metered
+    prices:
+      upload: {kind: metered, currency: USD, metered: {meter: upload, pricing: {model: per_unit, per_unit: {unit_amount: 0.000001 USD}}}}
+`)
+		// Each path on a customer of its own, the lifetime allowance whole.
+		customer := func() billing.CustomerID {
+			c := billing.CustomerID(uuid.New())
+			grantAllowanceProduct(t, a.alpha, c, "plan", 48)
+			fund(t, a.alpha, c, "funds", 10_000_000_000)
+			return c
+		}
+		upload := func(c billing.CustomerID, id string, mb any) billing.UsageEvent {
+			return billing.UsageEvent{CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "upload",
+				Properties: billing.UsageProperties{"mb": mb}, Source: "critical", ID: id}
+		}
+		estimate := func(c billing.CustomerID, id string, mb any, strict bool) billing.AdmitParams {
+			return billing.AdmitParams{RequestID: id, CustomerID: c, Invoker: c.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", Strict: strict,
+				Usage: &billing.UsageEstimate{EventType: "upload", Properties: billing.UsageProperties{"mb": mb}}}
+		}
+		used := func(c billing.CustomerID) int64 { return customerAllowance(t, a.alpha, c, "uploads").Used }
+		g := newGate(t, a.alpha, openrails.GateDeps{})
+
+		// A gate's estimate.
+		estimated := customer()
+		_, err := g.Admit(t.Context(), estimate(estimated, "above", "9007199254.740993", false))
+		require.Equal(t, "usage.properties.mb", *requireCode(t, err, billing.CodeInvalidParam).Param)
+		require.NoError(t, gateAdmit(t, g, estimate(estimated, "at", bound, false)).Release(t.Context()))
+
+		// An exact consumption, decided on OpenRails.
+		consumed := customer()
+		_, err = g.Admit(t.Context(), estimate(consumed, "consume-above", "9007199254.740993", true))
+		requireCode(t, err, billing.CodeInvalidParam)
+		require.Zero(t, used(consumed), "the refused consumption takes nothing")
+		require.NoError(t, gateAdmit(t, g, estimate(consumed, "consume-at", bound, true)).Capture(t.Context(), nil))
+		require.EqualValues(t, int64(1)<<53, used(consumed))
+
+		// A gate's capture: the store refuses the one above, as the events
+		// route would, and counts the one at the bound.
+		captured := customer()
+		above := gateAdmit(t, g, estimate(captured, "capture-above", "1", false))
+		require.NoError(t, above.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": "9007199254.740993"}}))
+		at := gateAdmit(t, g, estimate(captured, "capture-at", "1", false))
+		require.NoError(t, at.Capture(t.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"mb": bound}}))
+		gateFlush(t, g)
+		require.EqualValues(t, 1, storeCount(t, a.world, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND id = 'capture-above' AND outcome = 'refused'"))
+		require.EqualValues(t, int64(1)<<53, used(captured))
+
+		// The events route, rating and the allowance alike.
+		sent := customer()
+		out := createEvents(t, a.alpha, upload(sent, "above", "9007199254.740993"), upload(sent, "past-any-int64", "9223372036854775808"), upload(sent, "at", bound))
+		require.Len(t, out.Refused, 2)
+		for _, i := range []int{0, 1} {
+			refused := refusedAt(t, out.Refused, i)
+			require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
+			require.Equal(t, fmt.Sprintf("events[%d].properties.mb", i), *refused.Error.Param)
+		}
+		uploads := customerAllowance(t, a.alpha, sent, "uploads")
+		require.EqualValues(t, int64(1)<<53, uploads.Used)
+		require.EqualValues(t, 0, uploads.Remaining)
+		// 9,007,199,254.740992 MB at a micro each rounds half up once.
+		balance(t, a.alpha, sent, 10_000_000_000-9_007_199_255, 9_007_199_255, 10_000_000_000)
+	})
+}

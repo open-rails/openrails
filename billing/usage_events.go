@@ -33,7 +33,10 @@ const (
 // places it in its pricing period and day: receipt when zero, up to 35 days
 // back and not ahead. Properties hold what its meters read (a meter's
 // value_property, by default value, and its dimensions) and anything else
-// the sender keeps with it.
+// the sender keeps with it. A meter's value is a decimal in its unit, a JSON
+// number or a numeric string ("0.25"), read exactly into micro-units
+// (catalog.Unit to a unit): more than six decimal places, a negative value or
+// more than MaxUsageValue micro-units is refused invalid_param naming it.
 //
 // Currency is inferred when the merchant's metered prices price EventType in
 // exactly one currency; when none prices it, several do, or a price takes any
@@ -85,6 +88,12 @@ func (e *UsageEvent) UnmarshalJSON(raw []byte) error {
 // DecodeError is why the event did not decode from JSON, nil for one that did
 // or was built in Go.
 func (e UsageEvent) DecodeError() error { return e.decodeErr }
+
+// MaxUsageValue is the most micro-units one event, or one admission's
+// estimate, adds to a meter: 9007199254.740992 of its unit. Limits count
+// usage in the admission store, whose scripts count in doubles, exact to
+// 2^53; rating, limits and gates refuse the same values.
+const MaxUsageValue int64 = 1 << 53
 
 // UsageProperties are a usage event's properties: strings, numbers, booleans
 // and objects of them. Numbers decode exactly, as json.Number.

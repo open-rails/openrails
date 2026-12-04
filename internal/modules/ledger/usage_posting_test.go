@@ -15,17 +15,17 @@ func TestAPostingPricesThePeriodsTotalLessWhatPosted(t *testing.T) {
 	nov := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	key := lineKey{"work", "", version(0)}
 	posted, taken := periodTotals{}, periodTotals{}
-	posted.add(nov, key, 80, 0)
-	taken.add(nov, key, 80, 0)
-	taken.add(nov, key, 15, 0)
-	taken.add(nov, key, 15, 0)
-	require.Equal(t, []periodQuantity{{period: nov, key: key, quantity: 110}}, taken.quantities(nov)) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
+	posted.add(nov, key, 80*u, 0)
+	taken.add(nov, key, 80*u, 0)
+	taken.add(nov, key, 15*u, 0)
+	taken.add(nov, key, 15*u, 0)
+	require.Equal(t, []periodQuantity{{period: nov, key: key, quantity: 110 * u}}, taken.quantities(nov)) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
 	ends := map[time.Time]time.Time{nov: nov.AddDate(0, 1, 0)}
 
 	r := &posting{}
 	require.NoError(t, r.priceUsage(versions(graduated(10, 5, 100)), posted, taken, ends))
 	require.Equal(t, []postedLine{{periodStartsAt: nov, periodEndsAt: ends[nov], //openrails:testequal values computed from UTC dates, no zone or monotonic reading
-		postingLine: postingLine{key: key, Quantity: 30, Amount: 20*10 + 10*5}}}, r.lines, "the band is crossed once, at the period's total")
+		postingLine: postingLine{key: key, Quantity: 30 * u, Amount: 20*10 + 10*5}}}, r.lines, "the band is crossed once, at the period's total")
 
 	r = &posting{}
 	require.NoError(t, r.priceUsage(versions(volume(10, 5, 100)), posted, taken, ends))

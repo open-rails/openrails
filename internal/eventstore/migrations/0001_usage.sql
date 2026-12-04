@@ -6,7 +6,8 @@
 -- Raw usage: what was reported, its identity (event_id: a name-based UUID
 -- of the merchant, source and id), its meter cells, each under the price
 -- version in force, in its pricing period (quantities, never prices), and
--- the limit windows that count it. stream_id is the gate's stream that sent
+-- the limit windows that count it. Quantities and limit units are
+-- micro-units, millionths of the meter's unit, at most 2^53 an event. stream_id is the gate's stream that sent
 -- it, zero for an event sent to the endpoint. A refused event is kept with
 -- its error code and counts nowhere. properties are the event's own, as
 -- compact JSON. ingested_at is when the store took this copy, stamped by

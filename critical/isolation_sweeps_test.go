@@ -663,11 +663,11 @@ func TestIsolationSweeps(t *testing.T) {
 		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Capacity: 5000, Used: 700, Remaining: 4300},
 			customerAllowance(t, w.beta, customer, catalog.BalanceAllowance), "alpha's hold is not beta's")
 		// Allowances: alpha's vote is not beta's, nor beta's alpha's.
-		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Used)
+		require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Used)
 		require.EqualValues(t, 0, voteLine(t, w.beta, customer).Used)
 		vote(t, w.beta, customer, "beta-vote")
-		require.EqualValues(t, 1, voteLine(t, w.beta, customer).Used)
-		require.EqualValues(t, 1, voteLine(t, w.alpha, customer).Used)
+		require.EqualValues(t, catalog.Unit, voteLine(t, w.beta, customer).Used)
+		require.EqualValues(t, catalog.Unit, voteLine(t, w.alpha, customer).Used)
 		// Usage reads, series and the metrics' customer filter.
 		window := [2]time.Time{w.clock.Now().Add(-time.Hour), w.clock.Now().Add(time.Hour)}
 		for client, amount := range map[*openrails.Client]int64{w.alpha: 300, w.beta: 700} {

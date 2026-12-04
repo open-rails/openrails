@@ -690,7 +690,3 @@ func Applies(def Definition, meters map[string]Meter, currency, eventType string
 	}
 	return eventType != "" && Counts(def, meters, eventType)
 }
-
-// MaxUnits bounds the units one usage item can count toward an allowance and
-// one usage hold can claim.
-const MaxUnits = int64(1) << 53
