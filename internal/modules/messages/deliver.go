@@ -211,8 +211,10 @@ func (s *Service) deliver(ctx context.Context, args notice.Args, out *gen.GetNot
 // erasure names (notice.Args.Erased), in batches, each under the sequence of
 // its customer.erased fact: past every change its customer's facts made, so
 // a publication of theirs that arrives later is ignored. A withdrawal of a
-// notice never shown leaves the receiver its fence alone. Direct keeps no
-// notice and ignores them.
+// notice never shown leaves the receiver its fence alone. A batch the
+// destination refuses holds back none of the rest: the notices it named are
+// an item of notices.refused, and the job completes. Direct keeps no notice
+// and ignores them.
 func (s *Service) withdrawErased(ctx context.Context, args notice.Args, out *gen.GetNoticeFactRow) error {
 	mid := billing.MerchantID(args.MerchantID)
 	q := s.DB.Gen(ctx)
@@ -241,16 +243,30 @@ func (s *Service) withdrawErased(ctx context.Context, args notice.Args, out *gen
 	}
 	publisher := s.Destinations.Publisher(s.DB, mid, s.Direct())
 	sequence := fact.RecordedAt.UnixMicro()
+	var refused []string
+	var refusal error
 	for keys := range slices.Chunk(args.Erased, notify.MaxMutations) {
 		batch := make([]notify.Withdrawal, len(keys))
 		for i, key := range keys {
 			batch[i] = notify.Withdrawal{RecipientID: customer.String(), ID: notice.ID(mid.UUID(), key), Sequence: sequence}
 		}
-		if err := publisher.Withdraw(notice.WithDelivery(ctx, delivery), batch); err != nil {
+		err := publisher.Withdraw(notice.WithDelivery(ctx, delivery), batch)
+		switch {
+		case err == nil:
+		case errors.Is(err, notify.ErrInvalid) || errors.Is(err, notify.ErrConflict):
+			for _, w := range batch {
+				refused = append(refused, w.ID)
+			}
+			refusal = err
+		default:
 			return s.failed(ctx, args, notice.Change{Kind: out.EventType, Withdrawn: true}, customer, err)
 		}
 	}
-	return nil
+	if len(refused) == 0 {
+		return nil
+	}
+	return incidents.RecordNoticeRefused(ctx, s.DB, s.Clock.Now(), incidents.NoticeRefused{
+		CustomerID: customer, EventID: args.EventID, EventType: out.EventType, Notices: refused, Err: refusal})
 }
 
 // failed classifies the publisher's answer to one change (Deliver).
