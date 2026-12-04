@@ -56,7 +56,7 @@
     "TestCreditBooksEdges": 34.4,
     "TestCreditExpiry": 7.3,
     "TestCreditLifecycleSurface": 2.7,
-    "TestCreditLotCounters": 18.6,
+    "TestWalletGrantCounters": 18.6,
     "TestCredits": 10.7,
     "TestCustomerAddress": 9.2,
     "TestCustomerBindingContracts": 10.4,

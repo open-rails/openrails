@@ -37,10 +37,10 @@ func TestTimeConsistency(t *testing.T) {
 		now := embedded.Graph(w.engine).Runtime.Clock.Now()
 		require.Equal(t, at.UTC().Truncate(time.Microsecond), now, "the engine reads its clock in UTC at the microsecond") //openrails:testequal the zone is what it reads
 		customer := billing.CustomerID(uuid.New())
-		granted, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000,
+		granted, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000,
 			Source: "critical", SourceID: "precise", ExpiresAt: ptr(at.Add(time.Hour))}})
 		require.NoError(t, err)
-		read, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", granted[0].ID)
+		read, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", granted[0].ID)
 		require.NoError(t, err)
 		require.Equal(t, now, read.StartsAt, "a grant starts at the clock's instant and reads back as it")                           //openrails:testequal the zone is what it reads
 		require.Equal(t, now.Add(time.Hour), *read.ExpiresAt, "an instant it was given reads back in UTC at the microsecond stored") //openrails:testequal the zone is what it reads

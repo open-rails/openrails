@@ -21,7 +21,7 @@ import (
 
 // tieredSales is a world of $10 Stripe sales whose merchant graduates its
 // customers by tiers: the default tier spends $5 a month, a graduated one
-// $50. Alice and Bob are funded to spend; credit grants are no payment.
+// $50. Alice and Bob are funded to spend; wallet grants are no payment.
 func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 	t.Helper()
 	s := newSales(t, func(w *world) {

@@ -40,7 +40,7 @@ func recurringCredits(t *testing.T) {
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
-	grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)
 	first := grants.Items[0]
@@ -86,9 +86,9 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, 50_000_000, 0, 50_000_000)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	balance(t, a.alpha, customer, 50_000_000, 0, 50_000_000)
-	grants, err = invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+	grants, err = invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
-	require.Len(t, grants.Items, 2, "each paid cycle funds exactly one credit lot")
+	require.Len(t, grants.Items, 2, "each paid cycle funds exactly one wallet grant")
 	for _, grant := range grants.Items {
 		require.EqualValues(t, 25_000_000, grant.Amount)
 		sameInstant(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
@@ -99,7 +99,7 @@ func recurringCredits(t *testing.T) {
 		require.EqualValues(t, 2000, effect.Amount)
 	}
 
-	// A full cash refund returns $20 and reverses the matching 25-credit lot.
+	// A full cash refund returns $20 and reverses the matching 25-wallet grant.
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)

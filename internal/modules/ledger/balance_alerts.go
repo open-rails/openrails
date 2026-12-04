@@ -96,7 +96,7 @@ type balanceView struct {
 	floor, spendFloor int64
 	// available is the balance less pending usage and accrual.
 	available int64
-	lots      []creditLot
+	grants    []walletGrant
 }
 
 // capacityFloors are the floors of a balance: capacity is zero at floor
@@ -141,15 +141,15 @@ func (s *Service) viewBalance(ctx context.Context, q *gen.Queries, bal *models.M
 	var limit int64
 	v.arrears, limit = capacity.BillingMode == BillingModeArrears, capacity.CreditLimit
 	v.floor, v.spendFloor = capacityFloors(v.arrears, limit, v.owed, lines.overdraft)
-	rows, err := q.ListSpendableCreditLots(ctx, gen.ListSpendableCreditLotsParams{
+	rows, err := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
 		MerchantID: bal.MerchantID, CustomerID: bal.CustomerID, Currency: bal.Currency, AsOf: bal.AsOf,
 	})
 	if err != nil {
 		return v, err
 	}
-	v.lots = make([]creditLot, len(rows))
+	v.grants = make([]walletGrant, len(rows))
 	for i, row := range rows {
-		v.lots[i] = creditLot{remaining: row.Available, endsAt: row.ExpiresAt}
+		v.grants[i] = walletGrant{remaining: row.Available, endsAt: row.ExpiresAt}
 	}
 	return v, nil
 }
@@ -157,7 +157,7 @@ func (s *Service) viewBalance(ctx context.Context, q *gen.Queries, bal *models.M
 // balanceProjection is what a balance does next.
 type balanceProjection struct {
 	// depletesAt is when capacity reaches zero at the running charges' rate
-	// and the lots' lapses, exact; nil when neither moves it there.
+	// and the grants' lapses, exact; nil when neither moves it there.
 	depletesAt *time.Time
 	depleted   bool
 	// line is the low line; 0 is none. lowAt is the exact instant the
@@ -168,9 +168,9 @@ type balanceProjection struct {
 }
 
 // exactAt is the first instant the balance is at or under target as the
-// running charges and the lots' lapses move it; nil when they never do.
+// running charges and the grants' lapses move it; nil when they never do.
 func (v balanceView) exactAt(target int64) *time.Time {
-	at := firstInstantAtOrUnder(v.asOf, v.available, v.lots, v.accrualRate, target)
+	at := firstInstantAtOrUnder(v.asOf, v.available, v.grants, v.accrualRate, target)
 	if v.accrualRate == 0 && at.Equal(v.asOf.Add(balanceHorizon)) {
 		return nil
 	}
@@ -236,7 +236,7 @@ func (s *Service) applyBalanceAction(ctx context.Context, q *gen.Queries, change
 	}
 	p := view.project(line)
 	// While a lapse awaits its expiry the balance still counts the lapsed
-	// lot: the expiry transaction owns any crossing it causes, and no alert
+	// grant: the expiry transaction owns any crossing it causes, and no alert
 	// re-arms on that count.
 	settled := next == nil || next.After(bal.AsOf)
 	if !settled {
@@ -272,7 +272,7 @@ func (s *Service) applyBalanceAction(ctx context.Context, q *gen.Queries, change
 	return err
 }
 
-// CheckBalanceDeadline settles due lots under the customer lock before checking
+// CheckBalanceDeadline settles due grants under the customer lock before checking
 // the balance. An expiry and a threshold crossing can share a deadline.
 func (s *Service) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, customer billing.CustomerID, currency string) error {
 	mid, err := merchant.Require(ctx)
@@ -280,7 +280,7 @@ func (s *Service) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, custome
 		return err
 	}
 	q := txDB.Gen(ctx)
-	if err := s.ExpireCreditLotsInTx(ctx, txDB, customer, currency, s.now()); err != nil {
+	if err := s.ExpireWalletGrantsInTx(ctx, txDB, customer, currency, s.now()); err != nil {
 		return err
 	}
 	return db.MarkBalanceChanged(ctx, q, mid.UUID(), customer.UUID(), currency)

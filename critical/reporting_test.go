@@ -515,7 +515,7 @@ func moneyPerCurrency(t *testing.T) {
 	a, p := newPaymentWorld(t)
 	sub := buyMembership(t, a, a.alpha, p, 24)
 	sellOnce(t, a, p, "euro", "EUR", 50_000_000)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
 		{CustomerID: sub.CustomerID, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "usd-credit"},
 		{CustomerID: sub.CustomerID, Currency: "EUR", Amount: 3_000_000, Source: "critical", SourceID: "eur-credit"},
 	})

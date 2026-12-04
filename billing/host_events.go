@@ -96,7 +96,7 @@ type IncidentHostEvent struct {
 // BalanceHostEvent is balance.low or balance.depleted: the customer's balance
 // in one currency as the crossing was seen, at AsOf. LowBalanceAmount is the
 // line it was judged at, 0 with none. AccrualRatePerHour is its running
-// charges' rate; DepletesAt is exact (running charges and credit lot lapses),
+// charges' rate; DepletesAt is exact (running charges and wallet grant lapses),
 // null when neither moves the balance. On balance.depleted, stop what the
 // customer's running charges pay for.
 type BalanceHostEvent struct {

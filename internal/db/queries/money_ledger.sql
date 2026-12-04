@@ -1,5 +1,5 @@
--- modules/money serialization: a balance is balances and balance_transactions
--- (balance.sql), credit lots are credit_lots.sql, and the per-customer spend
+-- modules/money serialization: a balance is balances and wallet_transactions
+-- (balance.sql), wallet grants are wallet_grants.sql, and the per-customer spend
 -- mutex is a FOR NO KEY UPDATE lock on the customers row.
 
 -- name: LockCustomerForSpend :one

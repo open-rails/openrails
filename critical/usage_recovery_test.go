@@ -68,19 +68,19 @@ func (c *failingConn) Exec(ctx context.Context, query string, args ...any) error
 }
 
 func TestUsageRecovery(t *testing.T) {
-	t.Run("OR-J24-S61/a-lot-lapsing-mid-month-funds-exactly-the-usage-before-its-lapse", func(t *testing.T) {
-		lapsing := func(t *testing.T, w *world, customer billing.CustomerID, amount int64) (billing.CreditGrantID, time.Time) {
+	t.Run("OR-J24-S61/a-grant-lapsing-mid-month-funds-exactly-the-usage-before-its-lapse", func(t *testing.T) {
+		lapsing := func(t *testing.T, w *world, customer billing.CustomerID, amount int64) (billing.WalletGrantID, time.Time) {
 			t.Helper()
 			lapse := w.clock.Now().UTC().Add(time.Hour)
-			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount,
+			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount,
 				Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 			require.NoError(t, err)
 			return grants[0].ID, lapse
 		}
-		expired := func(t *testing.T, w *world, lot billing.CreditGrantID) billing.CreditGrant {
+		expired := func(t *testing.T, w *world, grantID billing.WalletGrantID) billing.WalletGrant {
 			t.Helper()
-			eventually(t, func() bool { return lotExpired(t, w.alpha, lot) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the lot")
-			grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lot)
+			eventually(t, func() bool { return grantExpired(t, w.alpha, grantID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the grant")
+			grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grantID)
 			require.NoError(t, err)
 			return *grant
 		}
@@ -88,15 +88,15 @@ func TestUsageRecovery(t *testing.T) {
 			w := newWorld(t, earlyInMonth, calendarMonths)
 			usageMeter(t, w.alpha, 1)
 			customer := billing.CustomerID(uuid.New())
-			lot, lapse := lapsing(t, w, customer, 100)
+			grantID, lapse := lapsing(t, w, customer, 100)
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, usageInput(customer, "before", 70))
 			w.clock.advanceTo(lapse.Add(10 * time.Minute))
 			settleUsage(t, w.alpha, stream, usageInput(customer, "after", 50))
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
-			grant := expired(t, w, lot)
-			require.EqualValues(t, 70, grant.SpentAmount, "the lot funds all the usage before its lapse")
+			grant := expired(t, w, grantID)
+			require.EqualValues(t, 70, grant.SpentAmount, "the grant funds all the usage before its lapse")
 			require.EqualValues(t, 30, grant.ExpiredAmount)
 			require.Zero(t, owed(t, w.alpha, customer), "the usage after the lapse waits for the period's end")
 			nextMonth(w)
@@ -110,7 +110,7 @@ func TestUsageRecovery(t *testing.T) {
 			w := newWorld(t, earlyInMonth)
 			usageMeter(t, w.alpha, 1)
 			customer := billing.CustomerID(uuid.New())
-			lot, lapse := lapsing(t, w, customer, 100)
+			grantID, lapse := lapsing(t, w, customer, 100)
 			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapsing", CustomerID: customer, Currency: "USD", RatePerHour: 30})
 			require.NoError(t, err)
 			stream := newStream()
@@ -119,23 +119,23 @@ func TestUsageRecovery(t *testing.T) {
 			settleUsage(t, w.alpha, stream, usageInput(customer, "after", 40))
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
-			grant := expired(t, w, lot)
+			grant := expired(t, w, grantID)
 			require.EqualValues(t, 80, grant.SpentAmount, "50 of usage and 30 accrued before the lapse")
 			require.EqualValues(t, 20, grant.ExpiredAmount)
 		})
 	})
 
-	t.Run("OR-J24-S85/usage-reported-after-a-lapse-is-split-at-it-and-only-what-came-before-draws-the-lot", func(t *testing.T) {
+	t.Run("OR-J24-S85/usage-reported-after-a-lapse-is-split-at-it-and-only-what-came-before-draws-the-grant", func(t *testing.T) {
 		// The posting before the lapse takes what occurred before it from
 		// history's quarter hours and the raw events of the last.
 		w := newWorld(t, earlyInMonth, calendarMonths)
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
-		// One sync after the lapse, before any look expired the lot, carries
+		// One sync after the lapse, before any look expired the grant, carries
 		// usage from either side of it.
 		w.clock.advanceTo(lapse.Add(30 * time.Minute))
 		before := usageInput(customer, "before", 60)
@@ -145,8 +145,8 @@ func TestUsageRecovery(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), before, after)
 		fleet := quietFleet(t, w)
 		require.False(t, runPass(t, fleet))
-		eventually(t, func() bool { return lotExpired(t, w.alpha, grants[0].ID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the lot")
-		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grants[0].ID)
+		eventually(t, func() bool { return grantExpired(t, w.alpha, grants[0].ID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the grant")
+		grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grants[0].ID)
 		require.NoError(t, err)
 		require.EqualValues(t, 60, grant.SpentAmount, "the posting before the lapse took only the usage before it")
 		require.EqualValues(t, 40, grant.ExpiredAmount)
@@ -160,7 +160,7 @@ func TestUsageRecovery(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		settleUsage(t, w.alpha, newStream(), usageInput(customer, "before", 30))
@@ -171,9 +171,9 @@ func TestUsageRecovery(t *testing.T) {
 		// transaction, and the load runs on its own.
 		embedded.Graph(w.engine).Runtime.MerchantConfig.Forget(w.alpha.MerchantID())
 		require.False(t, runPass(t, fleet), "every look of the pass succeeds")
-		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grants[0].ID)
+		grant, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grants[0].ID)
 		require.NoError(t, err)
-		require.EqualValues(t, 30, grant.SpentAmount, "the lot funds the usage before its lapse")
+		require.EqualValues(t, 30, grant.SpentAmount, "the grant funds the usage before its lapse")
 		require.EqualValues(t, 70, grant.ExpiredAmount, "the look expired the rest")
 	})
 

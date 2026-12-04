@@ -23,7 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
-// A credit lot's money, read from its units' movements: a paid lot is worth
+// A wallet grant's money, read from its units' movements: a paid grant is worth
 // its price at its rate, recognised as its units are spent or lapse; a gift
 // is worth nothing. Amounts are micros of USD.
 func TestCreditBooks(t *testing.T) {
@@ -65,8 +65,8 @@ func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days i
 	return created.ID
 }
 
-// buy pays for one pack by card and returns its payment and its lot.
-func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key string) (billing.PaymentID, billing.CreditGrantID) {
+// buy pays for one pack by card and returns its payment and its grant.
+func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key string) (billing.PaymentID, billing.WalletGrantID) {
 	t.Helper()
 	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(total), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: s.p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
@@ -75,24 +75,24 @@ func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key s
 	invoice := paidCheckoutInvoice(t, s.a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
 	require.NotNil(t, invoice.Payment.PaymentID)
-	return *invoice.Payment.PaymentID, paymentLot(t, s.a.alpha, s.customer, *invoice.Payment.PaymentID)
+	return *invoice.Payment.PaymentID, paymentGrant(t, s.a.alpha, s.customer, *invoice.Payment.PaymentID)
 }
 
-// paymentLot is the lot a payment bought.
-func paymentLot(t *testing.T, client *openrails.Client, customer billing.CustomerID, payment billing.PaymentID) billing.CreditGrantID {
+// paymentGrant is the grant a payment bought.
+func paymentGrant(t *testing.T, client *openrails.Client, customer billing.CustomerID, payment billing.PaymentID) billing.WalletGrantID {
 	t.Helper()
-	lots, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer, Currency: "USD"})
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: "USD"})
 	require.NoError(t, err)
-	for _, lot := range lots.Items {
-		if lot.SourceID != nil && *lot.SourceID == payment.String() {
-			return lot.ID
+	for _, grant := range grants.Items {
+		if grant.SourceID != nil && *grant.SourceID == payment.String() {
+			return grant.ID
 		}
 	}
-	t.Fatalf("no lot for payment %s", payment)
-	return billing.CreditGrantID{}
+	t.Fatalf("no grant for payment %s", payment)
+	return billing.WalletGrantID{}
 }
 
-// spend draws the customer's lots as every spend does (balance.Book.Spend),
+// spend draws the customer's grants as every spend does (balance.Book.Spend),
 // soonest expiry first, at its own key.
 func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 	t.Helper()
@@ -119,19 +119,19 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	require.Equal(t, amount, invoice.Total)
 }
 
-// lotTransactions is the amounts of a lot's balance transactions of one type,
+// grantTransactions is the amounts of a grant's wallet transactions of one type,
 // in the order they were made.
-func lotTransactions(t *testing.T, w *world, lot billing.CreditGrantID, typ string) []int64 {
+func grantTransactions(t *testing.T, w *world, grant billing.WalletGrantID, typ string) []int64 {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "balance_transactions")+" WHERE merchant_id=$1 AND lot_id=$2 AND type=$3 ORDER BY created_at, id",
-		w.alpha.MerchantID().UUID(), lot.UUID(), typ)
+	rows, err := w.pool.Query(t.Context(), "SELECT amount FROM "+booksTable(w, "wallet_transactions")+" WHERE merchant_id=$1 AND grant_id=$2 AND type=$3 ORDER BY created_at, id",
+		w.alpha.MerchantID().UUID(), grant.UUID(), typ)
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require.NoError(t, err)
 	return out
 }
 
-// booksAudited is balance-audit's verdict on alpha: every lot's remaining
+// booksAudited is balance-audit's verdict on alpha: every grant's remaining
 // units and every balance are what their transactions say.
 func booksAudited(t *testing.T, w *world) {
 	t.Helper()
@@ -144,12 +144,12 @@ func booksAudited(t *testing.T, w *world) {
 func packReleasesAtItsRate(t *testing.T) {
 	s := newCreditShop(t)
 	w := s.a.world
-	_, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+	_, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	balance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
-	read, err := invoke[*billing.CreditGrant](t.Context(), s.a.alpha, "GetCreditGrant", lot)
+	read, err := invoke[*billing.WalletGrant](t.Context(), s.a.alpha, "GetWalletGrant", grant)
 	require.NoError(t, err)
 	require.EqualValues(t, 50_000_000, *read.PaidAmount)
-	require.Equal(t, []int64{55_000_000}, lotTransactions(t, w, lot, "deposit"))
+	require.Equal(t, []int64{55_000_000}, grantTransactions(t, w, grant, "deposit"))
 	require.EqualValues(t, 50_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "its price is deferred whole")
 	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
 
@@ -169,7 +169,7 @@ func packReleasesAtItsRate(t *testing.T) {
 	require.Equal(t, map[string]int64{"usage_revenue": 50_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "the whole price, the last credit carrying the remainder")
 	require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 55_000_000, billing.BalanceTransactionSpend: -55_000_000},
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 55_000_000, billing.WalletTransactionSpend: -55_000_000},
 		balanceMoves(t, s.a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }
@@ -181,7 +181,7 @@ func creditBreakage(t *testing.T) {
 	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")
 	require.Equal(t, map[string]int64{"usage_revenue": 909_090}, revenueIn(t, a.alpha, window(w), "USD"))
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
 		Source: "critical", SourceID: "lapsing-gift", ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 
@@ -193,13 +193,13 @@ func creditBreakage(t *testing.T) {
 		require.EqualValues(t, 15_000_000, expired)
 		return err
 	}))
-	require.Equal(t, []int64{-10_000_000}, lotTransactions(t, w, short, "expire"))
-	require.Equal(t, []int64{-5_000_000}, lotTransactions(t, w, gift[0].ID, "expire"))
+	require.Equal(t, []int64{-10_000_000}, grantTransactions(t, w, short, "expire"))
+	require.Equal(t, []int64{-5_000_000}, grantTransactions(t, w, gift[0].ID, "expire"))
 	require.Equal(t, map[string]int64{"usage_revenue": 909_090, "breakage_revenue": 9_090_910}, revenueIn(t, a.alpha, window(w), "USD"),
 		"one credit spent at the rate, the ten lapsed are breakage; the gift breaks nothing")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 16_000_000, billing.BalanceTransactionSpend: -1_000_000,
-		billing.BalanceTransactionExpire: -15_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 16_000_000, billing.WalletTransactionSpend: -1_000_000,
+		billing.WalletTransactionExpire: -15_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }
 
@@ -216,9 +216,9 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	// $3 owed, then a $5 gift: the usage billed owed, and the gift repays
 	// it.
 	s.usage(t, 3_000_000, "owed-before-the-gift")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
-	require.Equal(t, []int64{-3_000_000}, lotTransactions(t, w, gift[0].ID, "owed_repayment"), "the gift repaid it at face")
+	require.Equal(t, []int64{-3_000_000}, grantTransactions(t, w, gift[0].ID, "owed_repayment"), "the gift repaid it at face")
 	require.Equal(t, map[string]int64{"usage_revenue": 3_000_000, "revenue_adjustments": -3_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
 	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
@@ -228,7 +228,7 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	// of discount.
 	s.usage(t, 13_000_000, "beyond-the-gift")
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	require.Equal(t, []int64{-11_000_000}, lotTransactions(t, w, pack, "owed_repayment"))
+	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, pack, "owed_repayment"))
 	balance(t, a.alpha, s.customer, 44_000_000, 0, 44_000_000)
 	require.Equal(t, map[string]int64{"usage_revenue": 14_000_000, "revenue_adjustments": -4_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
 		"$14 accrued, less the gift's $3 and the bonus credit's $1 that repaid it; the gift's spend is no revenue")
@@ -244,14 +244,14 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 func creditRefundsAndWonDispute(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
-	payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-refund")
 
 	refund, err := a.alpha.Payments().Refund(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Half back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
 	balance(t, a.alpha, s.customer, 16_500_000, 0, 16_500_000)
-	require.Equal(t, []int64{-27_500_000}, lotTransactions(t, w, lot, "refund"), "27.5 unspent credits were worth $25")
+	require.Equal(t, []int64{-27_500_000}, grantTransactions(t, w, grant, "refund"), "27.5 unspent credits were worth $25")
 	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "the refund took deferred money only")
 	require.EqualValues(t, 15_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "16.5 credits left are worth $15")
 
@@ -264,7 +264,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	dispute := stripemock.Object{"id": "dp_credit_books", "object": "dispute", "amount": 2500, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
 	m := &mixedSale{a: a, p: s.p}
 	m.notice(t, "evt_credit_books_dispute", "charge.dispute.created", dispute)
-	require.Equal(t, []int64{-27_500_000}, lotTransactions(t, w, lot, "refund"), "nothing was left to withdraw")
+	require.Equal(t, []int64{-27_500_000}, grantTransactions(t, w, grant, "refund"), "nothing was left to withdraw")
 	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000, "chargebacks": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 
 	// Winning the dispute restores the contra-revenue. The withdrawal stays.
@@ -273,7 +273,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	balance(t, a.alpha, s.customer, 0, 0, 0)
 	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 55_000_000, billing.BalanceTransactionSpend: -27_500_000,
-		billing.BalanceTransactionRefund: -27_500_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 55_000_000, billing.WalletTransactionSpend: -27_500_000,
+		billing.WalletTransactionRefund: -27_500_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }

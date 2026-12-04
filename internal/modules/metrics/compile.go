@@ -463,7 +463,7 @@ LEFT JOIN LATERAL (
   SELECT bal.customer_id
   FROM (
     SELECT b.customer_id, b.currency,
-           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.balance_transactions x
+           b.balance - COALESCE((SELECT SUM(x.amount) FROM billing.wallet_transactions x
                WHERE x.merchant_id = b.merchant_id AND x.customer_id = b.customer_id AND x.currency = b.currency
                  AND x.created_at >= edge.bucket), 0) AS balance
     FROM billing.money_accounts b

@@ -136,8 +136,8 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 		{"DELETE /v1/admin/customers/{customer_id}", "/v1/admin/customers/" + customer.String(), "", nil, func(c *Client) error {
 			return c.Customers().Delete(ctx, customer)
 		}},
-		{"POST /v1/admin/credit-grants", "/v1/admin/credit-grants", "", billing.CreateCreditGrantBatchParams{Items: []billing.CreateCreditGrantParams{{CustomerID: customer}}}, func(c *Client) error {
-			_, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: customer}})
+		{"POST /v1/admin/wallet-grants", "/v1/admin/wallet-grants", "", billing.CreateWalletGrantBatchParams{Items: []billing.CreateWalletGrantParams{{CustomerID: customer}}}, func(c *Client) error {
+			_, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer}})
 			return err
 		}},
 		{"GET /v1/admin/subscriptions", "/v1/admin/subscriptions", "", billing.SubscriptionListParams{CustomerID: customer}, func(c *Client) error {
@@ -333,7 +333,7 @@ func TestOperationTypesSurviveTheWire(t *testing.T) {
 	for _, v := range []any{
 		&billing.CheckEntitlementsParams{}, &billing.EntitlementCheck{}, &billing.CustomerEntitlement{}, &billing.CreateProductAccessParams{},
 		&billing.ProductAccessGrant{}, &billing.RevokeProductAccessParams{}, &billing.Customer{}, &billing.UpdateCustomerParams{},
-		&billing.CustomerSettingsResult{}, &billing.EnsureCustomersParams{}, &billing.CreateCreditGrantParams{}, &billing.CreditGrant{},
+		&billing.CustomerSettingsResult{}, &billing.EnsureCustomersParams{}, &billing.CreateWalletGrantParams{}, &billing.WalletGrant{},
 		&billing.Subscription{}, &billing.CancelSubscriptionParams{}, &billing.PreviewParams{}, &billing.Preview{},
 		&billing.CreateCheckoutSessionParams{}, &billing.CheckoutSession{}, &billing.CreateInvoiceParams{}, &billing.Invoice{},
 		&billing.Payment{}, &billing.RefundPaymentParams{}, &billing.StartRunningChargeParams{}, &billing.StopRunningChargeParams{},
