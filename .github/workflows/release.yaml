@@ -3,8 +3,8 @@ name: Release
 # A v* tag publishes the GitHub Release (.goreleaser.yaml): binaries, checksums,
 # SBOMs, generated notes and build provenance; then @openrails/billing-ui to npm
 # and the Helm chart to oci://ghcr.io/open-rails/charts/openrails.
-# tools/release tags root, server and adapters/authkit at one master commit. The
-# binary is built from the server module.
+# tools/release tags root and server at one master commit. The binary is built
+# from the server module.
 # Pull requests that change the release build run it as a snapshot.
 # workflow_dispatch publishes an older release's attached billing-ui tarball.
 on:

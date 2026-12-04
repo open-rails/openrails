@@ -106,7 +106,7 @@ func (s *Service) failedUsageWindows(ctx context.Context, customer billing.Custo
 		limit := w.Limit
 		wc := ledger.NormalizeCurrency(w.Currency)
 		// No rate converts money into a merchant's unit, and a limit naming no
-		// currency (the defaults among them) is ledger.
+		// currency (the defaults among them) is money.
 		if unit && wc != currency {
 			continue
 		}

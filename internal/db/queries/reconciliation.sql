@@ -10,7 +10,8 @@ ORDER BY type, subject;
 
 -- pull.* incidents of the given state-roster types absent from the
 -- just-completed run covering their PSP vanished on their own, a dismissed
--- one too. Batched by row_limit; each with its state before.
+-- one too, but for one holding an item a person approved whose work has not
+-- all succeeded. Batched by row_limit; each with its state before.
 -- name: ResolveVanishedPullIncidents :many
 UPDATE billing.incidents n
 SET state = 'resolved', resolved_at = now(), updated_at = now()
@@ -21,6 +22,10 @@ FROM (
       AND f.state <> 'resolved'
       AND f.last_seen_run IS DISTINCT FROM sqlc.arg(run_id)
       AND f.type = ANY (sqlc.arg(types)::text[])
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.incident_items i
+          JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+          WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
     ORDER BY f.id
     LIMIT sqlc.arg(row_limit)::int
     FOR UPDATE

@@ -14,7 +14,6 @@ import (
 const (
 	testMerchantID = "11111111-1111-4111-8111-111111111111"
 	testOtherID    = "22222222-2222-4222-8222-222222222222"
-	testTenantID   = "33333333-3333-4333-8333-333333333333"
 )
 
 func testSchemaDigest() string {
@@ -27,9 +26,9 @@ func ptr(s string) *string { return &s }
 func buildSampleArchive(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	w, err := NewWriterWithTenant(&buf, testMerchantID, testTenantID, testSchemaDigest(), 7)
+	w, err := NewWriter(&buf, testMerchantID, testSchemaDigest(), 7)
 	if err != nil {
-		t.Fatalf("NewWriterWithTenant: %v", err)
+		t.Fatalf("NewWriter: %v", err)
 	}
 	if err := w.TableWithColumns("customers", []string{"merchant_id", "id", "issuer"}); err != nil {
 		t.Fatalf("TableWithColumns customers: %v", err)
@@ -69,7 +68,7 @@ func TestRoundTripReaderAndCopyVerified(t *testing.T) {
 	if !bytes.Equal(copied.Bytes(), raw) {
 		t.Fatalf("CopyVerified output differs from input")
 	}
-	if info.Rows != 3 || info.MerchantID != testMerchantID || info.TenantID != testTenantID || info.Digest == "" {
+	if info.Rows != 3 || info.MerchantID != testMerchantID || info.Digest == "" {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 
@@ -398,12 +397,12 @@ func drainReader(rd *Reader) error {
 }
 
 func TestWriterValidation(t *testing.T) {
-	if _, err := NewWriterWithTenant(io.Discard, testMerchantID, "", "not-a-digest", 0); err == nil {
+	if _, err := NewWriter(io.Discard, testMerchantID, "not-a-digest", 0); err == nil {
 		t.Fatal("expected error for invalid schema_digest")
 	}
-	w, err := NewWriterWithTenant(io.Discard, testMerchantID, "", testSchemaDigest(), 0)
+	w, err := NewWriter(io.Discard, testMerchantID, testSchemaDigest(), 0)
 	if err != nil {
-		t.Fatalf("NewWriterWithTenant: %v", err)
+		t.Fatalf("NewWriter: %v", err)
 	}
 	if err := w.TableWithColumns("t", []string{"id"}); err == nil {
 		t.Fatal("expected error when columns[0] != merchant_id")

@@ -19,6 +19,9 @@ import (
 // ErrUnreadable is a PSP whose rail OpenRails cannot re-read the record on.
 var ErrUnreadable = errors.New("this PSP's records cannot be read back one at a time")
 
+// ErrNoStatus is a schedule read back with no status it states.
+var ErrNoStatus = errors.New("the provider states no status for the schedule")
+
 // ChargeStanding is what a PSP says now of one of its charges.
 type ChargeStanding struct {
 	// Settled: it holds the charge, approved.
@@ -40,7 +43,10 @@ func (b MerchantFetcherBuilder) ReadCharge(ctx context.Context, mid billing.Merc
 	return cr.ReadCharge(ctx, armed, transactionID, paidAt)
 }
 
-// ScheduleLive reports whether sub's provider still bills its schedule.
+// ScheduleLive reports whether sub's provider still bills its schedule: the
+// subscription it reads back is active or past due. Stripe answers a canceled
+// one and CCBill one that no longer rebills by status, NMI by deleting it;
+// one with no status it states is ErrNoStatus.
 func (b MerchantFetcherBuilder) ScheduleLive(ctx context.Context, mid billing.MerchantID, sub *models.Subscription) (bool, error) {
 	armed, provider, arming := b.ArmPSP(ctx, mid, sub.PspID)
 	if arming != PSPArmed {
@@ -55,9 +61,13 @@ func (b MerchantFetcherBuilder) ScheduleLive(ctx context.Context, mid billing.Me
 		return false, err
 	}
 	for _, r := range snap.Subscriptions {
-		if r.RailSubscriptionID == sub.RailSubscriptionID {
-			return true, nil
+		if r.RailSubscriptionID != sub.RailSubscriptionID {
+			continue
 		}
+		if r.Status == SubscriptionStatusUnknown {
+			return false, ErrNoStatus
+		}
+		return remoteLive(r.Status), nil
 	}
 	return false, nil
 }

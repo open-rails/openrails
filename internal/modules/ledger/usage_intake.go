@@ -977,7 +977,7 @@ func (u *UsageCurrencies) Supported(ctx context.Context, code string) bool {
 }
 
 // FailedCharge is what a failed item's grace did not forgive, charged to its
-// customer's
+// customer's balance.
 type FailedCharge struct {
 	Customer  billing.CustomerID
 	Currency  string

@@ -20,6 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
@@ -126,7 +127,7 @@ func (s *MoneyService) destructiveUsageInvoice(ctx context.Context, id uuid.UUID
 			return false, ErrUsageActionNotAllowed
 		}
 		if due > 0 {
-			_, err = ledger.NewBook(q, mid.UUID(), s.now).WriteOff(ctx, invoice.CustomerID, normalizeCurrency(invoice.Currency), due,
+			_, err = ledger.NewBook(q, mid.UUID(), s.now).WriteOff(ctx, invoice.CustomerID, moneyutil.NormalizeCurrency(invoice.Currency), due,
 				ledger.Coord{Operation: ledger.OpInvoiceVoid, Source: "invoice_void", SourceID: id.String()}, &id)
 		}
 		return true, err
@@ -203,7 +204,7 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 			return e
 		}
 		coord := ledger.Coord{Operation: ledger.OpManualInvoicePayment, Source: "manual_invoice_payment", SourceID: in.TransactionID}
-		tr, e := ledger.NewBook(q, mid.UUID(), s.now).Pay(ctx, invoice.CustomerID, normalizeCurrency(invoice.Currency), in.Amount, coord, &in.InvoiceID, &id)
+		tr, e := ledger.NewBook(q, mid.UUID(), s.now).Pay(ctx, invoice.CustomerID, moneyutil.NormalizeCurrency(invoice.Currency), in.Amount, coord, &in.InvoiceID, &id)
 		if e != nil {
 			return e
 		}

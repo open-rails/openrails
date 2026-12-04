@@ -64,7 +64,7 @@ func signedInPerson(r *httprequest.Request) bool {
 		r.ErrorCode(billing.CodeAuthenticationRequired, "")
 		return false
 	}
-	own, declared := r.State.IssuerMerchant(c.Issuer)
+	own, declared := r.State.IssuerMerchant(c.Issuer, c.TenantID)
 	bound, isBound := v.(auth.Bound)
 	if !scope.Present() || c.Credential.Kind != billingauth.CredentialSession && c.Credential.Kind != billingauth.CredentialDeviceKey ||
 		isBound && bound.BoundScope() != (billingauth.Scope{}) || !declared || own != scope.Merchant() {
