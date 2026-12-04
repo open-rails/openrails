@@ -71,7 +71,7 @@ func proCustomer(t *testing.T, w *world, credits, limit int64) billing.CustomerI
 }
 
 func TestAllowanceOverage(t *testing.T) {
-	t.Run("OR-J24-S197/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-owed", func(t *testing.T) {
+	t.Run("OR-J24-S203/pro-usage-within-five-hours-and-the-week-is-free-and-past-either-is-paid-from-credits-then-owed", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)
@@ -118,7 +118,7 @@ func TestAllowanceOverage(t *testing.T) {
 		balance(t, w.alpha, customer, 0, 0, 0)
 	})
 
-	t.Run("OR-J24-S198/a-prepaid-customer-is-admitted-free-within-the-allowance-and-refused-once-its-credits-run-out-past-it", func(t *testing.T) {
+	t.Run("OR-J24-S204/a-prepaid-customer-is-admitted-free-within-the-allowance-and-refused-once-its-credits-run-out-past-it", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(overageMonday(w))
 		applyAllowances(t, w.alpha, claudeCode)
@@ -140,7 +140,7 @@ func TestAllowanceOverage(t *testing.T) {
 		require.True(t, admitOne(t, w.alpha, usageAdmission(customer, "within", "completion", billing.UsageProperties{"tokens": 10})).Allowed(), "what the credits still cover")
 	})
 
-	t.Run("OR-J24-S199/a-refuse-rate-limit-on-the-meter-refuses-while-the-included-allowance-has-room", func(t *testing.T) {
+	t.Run("OR-J24-S205/a-refuse-rate-limit-on-the-meter-refuses-while-the-included-allowance-has-room", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(overageMonday(w))
 		applyAllowances(t, w.alpha, claudeCode)
@@ -159,7 +159,7 @@ func TestAllowanceOverage(t *testing.T) {
 		require.EqualValues(t, 100, customerAllowance(t, w.alpha, customer, "five-hours").Remaining, "the refused request took nothing")
 	})
 
-	t.Run("OR-J24-S200/a-view-a-sync-answer-and-the-history-show-what-is-included-and-what-is-paid-as-the-posting-bills-it", func(t *testing.T) {
+	t.Run("OR-J24-S206/a-view-a-sync-answer-and-the-history-show-what-is-included-and-what-is-paid-as-the-posting-bills-it", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		w.clock.advanceTo(overageMonday(w))
 		applyAllowances(t, w.alpha, claudeCode)
@@ -199,7 +199,7 @@ func TestAllowanceOverage(t *testing.T) {
 		balance(t, w.alpha, customer, 700, 0, 700)
 	})
 
-	t.Run("OR-J24-S201/a-quarter-hour-a-fold-decided-stays-decided-and-usage-reaching-it-later-is-priced", func(t *testing.T) {
+	t.Run("OR-J24-S207/a-quarter-hour-a-fold-decided-stays-decided-and-usage-reaching-it-later-is-priced", func(t *testing.T) {
 		w := newWorld(t)
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)
@@ -233,7 +233,7 @@ func TestAllowanceOverage(t *testing.T) {
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
 
-	t.Run("OR-J24-S202/an-allowance-with-overage-charge-names-a-meter-resets-in-fixed-windows-and-carries-no-overage", func(t *testing.T) {
+	t.Run("OR-J24-S208/an-allowance-with-overage-charge-names-a-meter-resets-in-fixed-windows-and-carries-no-overage", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		applyAllowances(t, a.alpha, claudeCode)
 		week := &catalog.UsagePeriod{Interval: "1 week"}
