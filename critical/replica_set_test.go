@@ -120,12 +120,15 @@ func TestReplicaSet(t *testing.T) {
 		require.True(t, ok)
 		require.Zero(t, one.Fallbacks(), "a slot already due is kept in Redis, never taken for Redis failing")
 		// Both replicas still decide on the one shared state.
+		// A slot keeps whole milliseconds, never opening before next.
 		next := now.Add(time.Minute)
-		_, ok = one.Claim(t.Context(), key+":slot", now, next)
+		opens, ok := one.Claim(t.Context(), key+":slot", now, next)
 		require.True(t, ok)
+		require.False(t, opens.Before(next))
+		require.Less(t, opens.Sub(next), time.Millisecond)
 		held, ok := two.Claim(t.Context(), key+":slot", now, next)
 		require.False(t, ok, "the other replica sees the slot taken")
-		sameInstant(t, next, held)
+		sameInstant(t, opens, held, "the other replica sees when it opens")
 		require.Equal(t, "first", string(one.Keep(t.Context(), key+":kept", []byte("first"), time.Minute)))
 		require.Equal(t, "first", string(two.Keep(t.Context(), key+":kept", []byte("second"), time.Minute)), "every replica reads the first value kept")
 		require.Zero(t, one.Fallbacks()+two.Fallbacks())

@@ -704,6 +704,11 @@ func TestGate(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, a.alpha, customer, "plan", 24)
 		a.clock.Advance(time.Since(a.clock.Now()))
+		// The window is filled before it ends: start early in one.
+		if end := customerLimit(t, a.alpha, customer, "tick").ResetsAt; end != nil && time.Until(*end) < 3*time.Second {
+			time.Sleep(time.Until(*end) + 100*time.Millisecond)
+			a.clock.Advance(time.Since(a.clock.Now()))
+		}
 		client, wire := gateRemote(t, a)
 		g := newGate(t, client, openrails.GateDeps{})
 		_, err := admitCaptured(t.Context(), g, gateWork(customer, "first", 1))
