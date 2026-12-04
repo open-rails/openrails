@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
-	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // A customer's wallet holds what it was given or bought, spent in priority
@@ -88,8 +88,8 @@ func endingBalanceUnderConcurrency(t *testing.T) {
 		go func() {
 			defer group.Done()
 			errs <- booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-				_, err := moneybalance.New(q, mid, w.clock.Now).Spend(ctx, customer.UUID(), "USD", 50_000, customer.String(), "critical",
-					moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: "s304-spend-" + string(rune('a'+i))})
+				_, err := ledger.NewBook(q, mid, w.clock.Now).Spend(ctx, customer.UUID(), "USD", 50_000, customer.String(), "critical",
+					ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: "s304-spend-" + string(rune('a'+i))})
 				return err
 			})
 		}()

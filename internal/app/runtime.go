@@ -54,12 +54,12 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/idempotency"
 	"github.com/open-rails/openrails/internal/modules/invoices"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/messages"
 	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/productaccess"
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
@@ -147,7 +147,7 @@ type Runtime struct {
 	ProductService           *catalog.ProductService
 	PriceService             *catalog.PriceService
 	PaymentService           *payments.PaymentService
-	RailPaymentMethodService *paymentmethods.RailPaymentMethodService
+	RailPaymentMethodService *payments.RailPaymentMethodService
 	// PriceMigrationService moves subscribers to another price at their
 	// renewal.
 	PriceMigrationService *subscriptions.PriceMigrationService
@@ -165,6 +165,7 @@ type Runtime struct {
 
 	EntitlementService   *entitlements.EntitlementService
 	ProductAccessService *productaccess.Service
+	LedgerService        *ledger.Service
 	MoneyService         *money.MoneyService
 	// MetricsService is the merchant analytics query engine.
 	MetricsService *metrics.Service
@@ -415,8 +416,8 @@ func (r *Runtime) Close(ctx context.Context) error {
 	r.riverCompositionMu.Unlock()
 
 	r.background.stop()
-	if r.MoneyService != nil {
-		r.MoneyService.CloseViews()
+	if r.LedgerService != nil {
+		r.LedgerService.CloseViews()
 	}
 	if r.meterRegistration != nil {
 		_ = r.meterRegistration.Unregister()

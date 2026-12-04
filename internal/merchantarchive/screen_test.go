@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 const (
@@ -99,7 +99,7 @@ func TestArrayItems(t *testing.T) {
 func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 	customers := testPlan("customers", "invoice_memo text", "invoice_billing_contacts jsonb", "invoice_tax jsonb")
 	products := testPlan("products", "entitlements text[]")
-	payments := testPlan("payments", "metadata jsonb", "transaction_id text")
+	paymentsPlan := testPlan("payments", "metadata jsonb", "transaction_id text")
 	refused := []struct {
 		t   *tablePlan
 		row map[string]string
@@ -109,7 +109,7 @@ func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 		{customers, map[string]string{"invoice_tax": `{"4111111111111111": "x"}`}},
 		{customers, map[string]string{"invoice_tax": `{"memo": "4111111111111111", "memo": "1"}`}},
 		{products, map[string]string{"entitlements": `{member,"4111 1111 1111 1111"}`}},
-		{payments, map[string]string{"transaction_id": "4111111111111111"}},
+		{paymentsPlan, map[string]string{"transaction_id": "4111111111111111"}},
 	}
 	for _, secret := range []string{"sk_live_x", "sk_test_x", "rk_live_x", "rk_test_x", "whsec_x", "token hvs.CAESIx", "-----BEGIN PRIVATE KEY-----"} {
 		refused = append(refused, struct {
@@ -132,7 +132,7 @@ func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 		t.Error("an escaped card number was accepted")
 	}
 	// Application metadata is opaque, as it always was.
-	if err := inspectRow(payments, map[string]string{"metadata": `{"order": "4111111111111111"}`}); err != nil {
+	if err := inspectRow(paymentsPlan, map[string]string{"metadata": `{"order": "4111111111111111"}`}); err != nil {
 		t.Errorf("metadata: %v", err)
 	}
 }
@@ -141,7 +141,7 @@ func TestScreenRefusesCardNumbersAndSecrets(t *testing.T) {
 // in its own form; the same digits anywhere else are refused.
 func TestScreenExemptsIdentifiersInTheirShape(t *testing.T) {
 	customer, invoice := "01a211d7-a76c-7291-9740-dfd33f683595", "01a211d7-a76c-7291-9740-dfd33f683596"
-	key := charge.CustomerPaymentKey("invoice_collection", uuid.MustParse(customer), "the customer's own key")
+	key := payments.CustomerPaymentKey("invoice_collection", uuid.MustParse(customer), "the customer's own key")
 	key = key[:len(key)-64] + testDigest
 	bindings := testPlan("price_psp_bindings", "rail text", "plan_id text")
 	history := testPlan("merchant_config_changes", "changes jsonb")
@@ -239,12 +239,12 @@ func TestEngineKeysAreTheRowsOwn(t *testing.T) {
 		row map[string]string
 		ok  bool
 	}{
-		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(charge.CustomerPaymentKey("invoice_collection", customer, "k"))}, true},
-		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(charge.CustomerPaymentKey("invoice_collection", other, "k"))}, false},
-		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(charge.CustomerPaymentKey("nmi_sale", customer, "k"))}, false},
-		{map[string]string{"intent_type": "nmi_sale", "customer_id": customer.String(), "idempotency_key": withDigest(charge.CustomerPaymentKey("nmi_sale", customer, "k"))}, false},
-		{map[string]string{"intent_type": "subscription_collection", "payload": `{"renewal": {"customer_id": "` + customer.String() + `"}}`, "idempotency_key": withDigest(charge.CustomerPaymentKey("manual_rebill", customer, "k"))}, true},
-		{map[string]string{"intent_type": "subscription_collection", "payload": `{"renewal": {"customer_id": "` + other.String() + `"}}`, "idempotency_key": withDigest(charge.CustomerPaymentKey("manual_rebill", customer, "k"))}, false},
+		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("invoice_collection", customer, "k"))}, true},
+		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("invoice_collection", other, "k"))}, false},
+		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("nmi_sale", customer, "k"))}, false},
+		{map[string]string{"intent_type": "nmi_sale", "customer_id": customer.String(), "idempotency_key": withDigest(payments.CustomerPaymentKey("nmi_sale", customer, "k"))}, false},
+		{map[string]string{"intent_type": "subscription_collection", "payload": `{"renewal": {"customer_id": "` + customer.String() + `"}}`, "idempotency_key": withDigest(payments.CustomerPaymentKey("manual_rebill", customer, "k"))}, true},
+		{map[string]string{"intent_type": "subscription_collection", "payload": `{"renewal": {"customer_id": "` + other.String() + `"}}`, "idempotency_key": withDigest(payments.CustomerPaymentKey("manual_rebill", customer, "k"))}, false},
 		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "invoice_id": invoice.String(), "idempotency_key": retry}, true},
 		{map[string]string{"intent_type": "invoice_collection", "customer_id": customer.String(), "invoice_id": other.String(), "idempotency_key": retry}, false},
 	} {
@@ -431,7 +431,7 @@ func TestRestoreLineDerivesSubscriptionColumns(t *testing.T) {
 // an exponent above all, is refused in every JSON column.
 func TestJSONNumbersAreAsPostgreSQLWritesThem(t *testing.T) {
 	customers := testPlan("customers", "invoice_tax jsonb", "low_balance_amounts jsonb")
-	payments := testPlan("payments", "metadata jsonb")
+	paymentsPlan := testPlan("payments", "metadata jsonb")
 	for _, c := range []struct {
 		t   *tablePlan
 		row map[string]string
@@ -440,7 +440,7 @@ func TestJSONNumbersAreAsPostgreSQLWritesThem(t *testing.T) {
 		{customers, map[string]string{"invoice_tax": `{"a": 4.111111111111111e15}`}, false},
 		{customers, map[string]string{"invoice_tax": `{"a": 4111111111111111E0}`}, false},
 		{customers, map[string]string{"low_balance_amounts": `{"USD": 4.111111111111111e15}`}, false},
-		{payments, map[string]string{"metadata": `{"a": 1e3}`}, false},
+		{paymentsPlan, map[string]string{"metadata": `{"a": 1e3}`}, false},
 		{customers, map[string]string{"invoice_tax": `{"a": -3, "b": 1.50, "c": 0}`}, true},
 		{customers, map[string]string{"low_balance_amounts": `{"USD": ` + testCard + `}`}, true},
 	} {

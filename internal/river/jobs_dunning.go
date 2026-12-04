@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -782,8 +781,8 @@ func (w *DunningWorker) admitEngineCollection(ctx context.Context, sub *models.S
 		// merchant's dunning access policy.
 		w.Log.WarnContext(ctx, "renewal: the payment method cannot be charged; the member pays the renewal invoice", logx.Err(err), "subscription_id", sub.ID)
 		code := "payment_method_unusable"
-		if errors.Is(err, charge.ErrAgreementRequired) {
-			code = charge.AgreementRequiredCode
+		if errors.Is(err, payments.ErrAgreementRequired) {
+			code = payments.AgreementRequiredCode
 		}
 		return w.awaitCard(ctx, sub, lifecycle, code)
 	}
@@ -815,9 +814,9 @@ func (w *DunningWorker) awaitCard(ctx context.Context, sub *models.Subscription,
 func (w *DunningWorker) enqueueManualRebill(ctx context.Context, logEntry *slog.Logger, sub *models.Subscription, lifecycle *subscriptions.SubscriptionLifecycleService, materialize bool) (dunningOutcome, error) {
 	producer := intents.NewManualRebillHandler(w.DB, w.Config, w.NMIResolver, w.Clock)
 	intent, err := producer.EnqueueScheduled(ctx, sub.ID)
-	if errors.Is(err, charge.ErrAgreementRequired) {
+	if errors.Is(err, payments.ErrAgreementRequired) {
 		// Only the member can fix this: wait for a card they agree to.
-		reason, code := "payment_method_unusable", charge.AgreementRequiredCode
+		reason, code := "payment_method_unusable", payments.AgreementRequiredCode
 		if err := lifecycle.FailMembership(ctx, &subscriptions.FailMembershipParams{Rail: sub.Rail, SubscriptionID: &sub.ID, FailureID: subscriptions.RenewalFailureID(sub, reason),
 			FailureReason: &reason, FailureCode: &code, Decline: decline.FixPaymentMethod}); err != nil {
 			return dunningOutcomeFailed, fmt.Errorf("await a payment method: %w", err)

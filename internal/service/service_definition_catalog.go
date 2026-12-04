@@ -23,7 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/catalog"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -464,7 +464,7 @@ func (s *Service) inlinePriceLinks(ctx context.Context, req billing.CreatePriceP
 	}
 	req.ProductData = nil
 	req.ProductID = billing.ProductID(product.ID)
-	req.Currency = catalogwire.Currency(money.NormalizeCurrency(string(req.Currency)))
+	req.Currency = catalogwire.Currency(ledger.NormalizeCurrency(string(req.Currency)))
 	defaultRecurringAccess(&req)
 	if err := validateCatalogPriceTerms(req); err != nil {
 		return nil, err
@@ -504,7 +504,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	// CUR-6: canonicalise at the price WRITE boundary. currency.ForPrice below
 	// is case-insensitive, so without this a caller-supplied "usd" validated
 	// fine and then failed the prices_currency_check CHECK at INSERT.
-	req.Currency = catalogwire.Currency(money.NormalizeCurrency(string(req.Currency)))
+	req.Currency = catalogwire.Currency(ledger.NormalizeCurrency(string(req.Currency)))
 	if err := s.ownUnit(ctx, "currency", string(req.Currency)); err != nil {
 		return nil, err
 	}

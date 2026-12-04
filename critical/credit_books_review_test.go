@@ -17,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
-	moneybalance "github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
@@ -245,8 +245,8 @@ func piecedAndUnitRefunds(t *testing.T) {
 		payment := s.cardPayment(t, 20_000_000, "gold-pack")
 		grant := s.issue(t, "GOLD", 400, 20_000_000, payment)
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-			_, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "GOLD", 100, s.customer.String(), "critical",
-				moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: "gold-spend"})
+			_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "GOLD", 100, s.customer.String(), "critical",
+				ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: "gold-spend"})
 			return err
 		}))
 		require.Equal(t, map[string]int64{"usage_revenue": 5_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "100 GOLD at $0.05")
@@ -277,7 +277,7 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 		" VALUES ($1, $2, $3, 'checkout', 'paid', 'USD', $4, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider', 'charge_automatically', $5, $5, $5)",
 		mid, invoice, s.customer.UUID(), amount, w.clock.Now())
 	require.NoError(t, err)
-	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, wallet_grant, source)"+
+	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, credit_grant, source)"+
 		" VALUES ($1, $2, $3, $4, 0, 'Credit pack', 1, $5, $5, '{\"from_payment\": true}', 'provider_line')", mid, uuid.New(), invoice, s.customer.UUID(), amount)
 	require.NoError(t, err)
 	database, err := producerDB(w.pool, w.schema)
@@ -301,8 +301,8 @@ func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment
 	var grant uuid.UUID
 	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
-		issued, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, moneybalance.Issue{
-			Customer: s.customer.UUID(), Currency: unit, Amount: units, Funding: moneybalance.Purchase, PaidAmount: paid, PaidCurrency: ptr("USD"),
+		issued, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, ledger.Issue{
+			Customer: s.customer.UUID(), Currency: unit, Amount: units, Funding: ledger.Purchase, PaidAmount: paid, PaidCurrency: ptr("USD"),
 			Source: "payment", SourceID: payment.String(), Invoker: s.customer.String(), Payment: &payment,
 		})
 		grant = issued.ID

@@ -14,9 +14,9 @@ import (
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/invoices"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -47,7 +47,7 @@ func setRetryAfter(r *httprequest.Request, err error) {
 func Refusal(err error) *api.APIError {
 	var line *invoices.LineError
 	var blocked *payment.CardAttemptsBlockedError
-	var refused *paymentmethods.PaymentMethodError
+	var refused *payments.PaymentMethodError
 	var lastActive *merchants.LastActivePSPError
 	var limited *merchants.ProbeLimitedError
 	var catalogFailed *service.CatalogApplyError
@@ -81,13 +81,13 @@ func Refusal(err error) *api.APIError {
 		return railPaymentRefusalError(refused.Rail, strings.TrimSpace(refused.LocalizationID), refused.Reason)
 	case errors.Is(err, payment.ErrPaymentMethodStale):
 		return paymentMethodStale()
-	case errors.Is(err, money.ErrIdempotencyKeyReused):
+	case errors.Is(err, ledger.ErrIdempotencyKeyReused):
 		return api.Coded(billing.CodeIdempotencyKeyReused, err.Error())
 	case errors.Is(err, billing.ErrIdempotencyKeyReused):
 		return api.Coded(billing.CodeIdempotencyKeyReused, "")
 	case errors.Is(err, billing.ErrInsufficientCredits):
 		return api.Coded(billing.CodeInsufficientCredits, err.Error())
-	case errors.Is(err, money.ErrWalletGrantNotFound):
+	case errors.Is(err, ledger.ErrWalletGrantNotFound):
 		return api.Coded(billing.CodeWalletGrantNotFound, err.Error())
 	case errors.Is(err, payment.ErrCollectionValidation):
 		return api.Coded(billing.CodeInvalidParam, err.Error())

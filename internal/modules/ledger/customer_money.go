@@ -1,0 +1,208 @@
+package ledger
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/admissionstate"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/merchant"
+)
+
+// CustomerMoney is a customer's money: its wallet in every currency it holds
+// money, settings or debt in, with what it owes there.
+type CustomerMoney struct {
+	Wallets []billing.Wallet
+}
+
+// CustomersMoney reads the named customers' money: their wallets and
+// receivables in one read each, then each wallet's pending usage and
+// accrual, and the run-out of each that a running charge draws.
+func (s *Service) CustomersMoney(ctx context.Context, customers []uuid.UUID) (map[uuid.UUID]*CustomerMoney, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("money service not initialized")
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]*CustomerMoney, len(customers))
+	for _, id := range customers {
+		out[id] = &CustomerMoney{Wallets: []billing.Wallet{}}
+	}
+	if len(customers) == 0 {
+		return out, nil
+	}
+	// One snapshot: a posting between the balance and the pending usage would
+	// count its usage in neither.
+	err = s.db.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		s, q := s.WithDatabase(s.db.NewWithPgxTx(tx)), gen.New(tx)
+		type key struct {
+			customer uuid.UUID
+			currency string
+		}
+		rows := int32(len(customers) * len(catalog.Currencies())) // #nosec G115 -- customers is at most one page (MaxPageLimit), times the currency registry
+		currencies, err := q.ListCustomersBalanceCurrencies(ctx, gen.ListCustomersBalanceCurrenciesParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
+		if err != nil {
+			return err
+		}
+		wallets, err := q.ListCustomersWallets(ctx, gen.ListCustomersWalletsParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
+		if err != nil {
+			return err
+		}
+		held, hasWallet := map[key]int64{}, map[key]bool{}
+		for _, w := range wallets {
+			k := key{w.CustomerID, w.Currency}
+			held[k], hasWallet[k] = w.Balance, true
+		}
+		receivables, err := q.ListCustomersReceivables(ctx, gen.ListCustomersReceivablesParams{MerchantID: mid.UUID(), CustomerIds: customers, RowLimit: rows})
+		if err != nil {
+			return err
+		}
+		receivableByKey := map[key]gen.BillingReceivable{}
+		for _, row := range receivables {
+			receivableByKey[key{row.CustomerID, row.Currency}] = row
+		}
+		now := s.now()
+		for _, c := range currencies {
+			k := key{c.CustomerID, c.Currency}
+			bal := &models.MoneyBalance{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency, Balance: held[k], AsOf: now}
+			if hasWallet[k] {
+				row, err := ReadUnposted(ctx, q, s, mid.UUID(), k.customer, k.currency, now, nil)
+				if err != nil {
+					return err
+				}
+				bal.Pending, bal.Accrued = row.Pending, row.Accrued
+			}
+			var receivable *billing.Receivable
+			if !IsMerchantUnit(k.currency) {
+				row, ok := receivableByKey[k]
+				if !ok {
+					row = gen.BillingReceivable{MerchantID: mid.UUID(), CustomerID: k.customer, Currency: k.currency}
+				}
+				mode, err := s.usageAdmissionBillingMode(ctx, row)
+				if err != nil {
+					return err
+				}
+				receivable = &billing.Receivable{BillingMode: billing.BillingMode(mode), AmountDue: row.AmountDue}
+			}
+			w, err := s.PublicWallet(ctx, bal, receivable)
+			if err != nil {
+				return err
+			}
+			m := out[k.customer]
+			m.Wallets = append(m.Wallets, *w)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// BalanceLimits are the customer's built-in limit balance in each currency
+// it holds a wallet in, as admission sees it: capacity is the balance plus
+// the credit line usage billing gives (none when prepaid), used what is spent
+// for sure (what it owes, its pending usage and running charges' accrual),
+// and held what live streams' holds claim in the admission store (none while
+// it is out of reach). Display values: a billing policy's own cap is not
+// applied.
+func (s *Service) BalanceLimits(ctx context.Context, q *gen.Queries, customer uuid.UUID) ([]billing.CustomerLimit, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := q.ListCustomersWallets(ctx, gen.ListCustomersWalletsParams{MerchantID: mid.UUID(), CustomerIds: []uuid.UUID{customer}, RowLimit: int32(len(catalog.Currencies()))}) // #nosec G115 -- the currency registry
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	held := s.balanceHeld(ctx, mid.UUID(), customer)
+	out := []billing.CustomerLimit{}
+	for _, a := range accounts {
+		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: a.Currency})
+		if err != nil {
+			return nil, err
+		}
+		accrued, err := Accrued(ctx, q, mid.UUID(), a.Currency, []uuid.UUID{customer}, now)
+		if err != nil {
+			return nil, err
+		}
+		pending, err := s.PendingUsage(ctx, q, mid.UUID(), customer, a.Currency)
+		if err != nil {
+			return nil, err
+		}
+		capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), a.Currency, admissionCapacityFromRow(row, pending, accrued[customer]))
+		if err != nil {
+			return nil, err
+		}
+		line := billing.CustomerLimit{CustomerID: billing.CustomerID(customer), Limit: catalog.BalanceLimit, Unit: a.Currency,
+			Capacity: capacity.Balance, Used: satAdd(capacity.OutstandingOwed, capacity.Unposted()), Held: held[a.Currency]}
+		if capacity.BillingMode == BillingModeArrears && capacity.CreditLimit > 0 {
+			line.Capacity += capacity.CreditLimit
+		}
+		line.Remaining = satAdd(satAdd(line.Capacity, -line.Used), -line.Held)
+		out = append(out, line)
+	}
+	return out, nil
+}
+
+// balanceHeld is what live streams hold of each of the customer's balances,
+// read from the admission store; empty without one or while it is out of
+// reach.
+func (s *Service) balanceHeld(ctx context.Context, merchantID, customer uuid.UUID) map[string]int64 {
+	out, err := s.walletHolds(ctx, merchantID, customer)
+	if err != nil {
+		if s.db.Log != nil {
+			s.db.Log.WarnContext(ctx, "balance limits: the admission store is out of reach; holds read as none", logx.Err(err))
+		}
+		return map[string]int64{}
+	}
+	return out
+}
+
+// walletHolds is what live streams hold of each of the customer's wallets,
+// by currency: none without an admission store.
+func (s *Service) walletHolds(ctx context.Context, merchantID, customer uuid.UUID) (map[string]int64, error) {
+	out := map[string]int64{}
+	if s.admission == nil {
+		return out, nil
+	}
+	read, err := s.admission.Read(ctx, s.now(), []admissionstate.ReadRequest{{Merchant: merchantID, Customer: customer}})
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range read[0].Held {
+		if k.Limit == catalog.BalanceLimit {
+			out[k.Unit] = v
+		}
+	}
+	return out, nil
+}
+
+// WalletAvailable is what a customer's wallet in currency may spend now that
+// a gate does not: its balance less its pending usage, its running charges'
+// accrual and what live gates hold of it. A spend outside the gates (an
+// invoice paid from the wallet) takes it; while the admission store is out
+// of reach it fails rather than spend what a gate may hold.
+func (s *Service) WalletAvailable(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, now time.Time) (int64, error) {
+	row, found, err := s.balances(q, merchantID).Get(ctx, customer, currency)
+	if err != nil || !found {
+		return 0, err
+	}
+	unposted, err := ReadUnposted(ctx, q, s, merchantID, customer, currency, now, nil)
+	if err != nil {
+		return 0, err
+	}
+	held, err := s.walletHolds(ctx, merchantID, customer)
+	if err != nil {
+		return 0, fmt.Errorf("wallet holds: %w", err)
+	}
+	return satSub(satSub(row.Balance, unposted.Pending), satAdd(unposted.Accrued, held[currency])), nil
+}

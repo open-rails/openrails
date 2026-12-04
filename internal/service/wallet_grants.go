@@ -9,12 +9,11 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/modules/money"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-var ErrWalletGrantNotFound = money.ErrWalletGrantNotFound
+var ErrWalletGrantNotFound = ledger.ErrWalletGrantNotFound
 
 // maxSourceIDBytes bounds a caller's source_id, as the tables holding it do;
 // maxInvokerBytes its invoker, as wallet_grants does.
@@ -37,7 +36,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	if len(items) == 0 || len(items) > billing.MaxBatchItems {
 		return nil, apperr.Invalidf("items must hold 1 to %d grants", billing.MaxBatchItems).WithParam("items")
 	}
-	deposits := make([]money.DepositParams, len(items))
+	deposits := make([]ledger.DepositParams, len(items))
 	seen := make(map[[2]string]bool, len(items))
 	for i, item := range items {
 		param := func(field string) string { return apperr.ItemParam(i, field) }
@@ -55,22 +54,22 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		}
 		// Left out, a new grant is a grant and a replay matches what the grant
 		// recorded (a deposit migrated as a purchase among them).
-		var funding balance.FundingSource
+		var funding ledger.FundingSource
 		switch item.FundingSource {
 		case "":
 		case billing.WalletGrantFundingGrant, billing.WalletGrantFundingPromotion, billing.WalletGrantFundingImport:
-			funding = balance.FundingSource(item.FundingSource)
+			funding = ledger.FundingSource(item.FundingSource)
 		default:
 			return nil, apperr.Invalidf("funding_source must be grant, promotion or import").WithParam(param("funding_source"))
 		}
-		if item.Priority != nil && (*item.Priority < 0 || *item.Priority > balance.MaxPriority) {
-			return nil, apperr.Invalidf("priority must be 0 to %d", balance.MaxPriority).WithParam(param("priority"))
+		if item.Priority != nil && (*item.Priority < 0 || *item.Priority > ledger.MaxPriority) {
+			return nil, apperr.Invalidf("priority must be 0 to %d", ledger.MaxPriority).WithParam(param("priority"))
 		}
 		currency, err := s.balanceCurrency(ctx, param("currency"), string(item.Currency))
 		if err != nil {
 			return nil, err
 		}
-		key, err := money.NewIdempotencyKey(money.OpDeposit, item.Source, item.SourceID)
+		key, err := ledger.NewIdempotencyKey(ledger.OpDeposit, item.Source, item.SourceID)
 		if err != nil {
 			return nil, apperr.Invalidf("%s", err.Error()).WithParam(param("source"))
 		}
@@ -92,15 +91,15 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 			v := item.ExpiresAt.UTC()
 			expiresAt = &v
 		}
-		deposits[i] = money.DepositParams{
+		deposits[i] = ledger.DepositParams{
 			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: item.Amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
 			Funding: funding, Priority: item.Priority, RepayOwed: true,
 		}
 	}
-	trxs, err := s.moneyService().DepositBatch(ctx, deposits)
-	var refused *money.DepositItemError
-	if errors.As(err, &refused) && errors.Is(refused.Err, money.ErrIdempotencyKeyReused) {
+	trxs, err := s.ledgerService().DepositBatch(ctx, deposits)
+	var refused *ledger.DepositItemError
+	if errors.As(err, &refused) && errors.Is(refused.Err, ledger.ErrIdempotencyKeyReused) {
 		return nil, apperr.New(http.StatusUnprocessableEntity, billing.CodeIdempotencyKeyReused, refused.Err.Error()).WithParam(apperr.ItemParam(refused.Index, "source_id"))
 	}
 	var invalid *apperr.Error
@@ -112,7 +111,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 	}
 	out := make([]billing.WalletGrant, len(trxs))
 	for i, trx := range trxs {
-		grant, err := s.moneyService().GetWalletGrant(ctx, trx.ID)
+		grant, err := s.ledgerService().GetWalletGrant(ctx, trx.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +128,7 @@ func (s *Service) ListWalletGrants(ctx context.Context, params billing.WalletGra
 		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	defer release()
-	return s.moneyService().ListWalletGrants(ctx, params)
+	return s.ledgerService().ListWalletGrants(ctx, params)
 }
 
 // GetWalletGrant reads one wallet grant.
@@ -139,7 +138,7 @@ func (s *Service) GetWalletGrant(ctx context.Context, id billing.WalletGrantID) 
 		return nil, err
 	}
 	defer release()
-	return s.moneyService().GetWalletGrant(ctx, id.UUID())
+	return s.ledgerService().GetWalletGrant(ctx, id.UUID())
 }
 
 // ListWalletTransactions lists a customer's ledger in one currency, newest
@@ -157,5 +156,5 @@ func (s *Service) ListWalletTransactions(ctx context.Context, customer billing.C
 		}
 		params.Currency = catalog.Currency(currency)
 	}
-	return s.moneyService().ListWalletTransactions(ctx, customer, params)
+	return s.ledgerService().ListWalletTransactions(ctx, customer, params)
 }

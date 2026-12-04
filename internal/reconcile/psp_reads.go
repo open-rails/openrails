@@ -20,9 +20,8 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -870,7 +869,7 @@ func settlePSPRead(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 			if _, err := backfillSubscriptionPayments(ctx, d, current, txns, now, historyLookback); err != nil && !errors.As(err, &unresolved) {
 				return fmt.Errorf("record charges: %w", err)
 			}
-			if err := recordScheduleAttempts(attempts.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
+			if err := recordScheduleAttempts(payments.ObservedVia(ctx, "pull"), d.Gen(ctx), current, txns); err != nil {
 				return fmt.Errorf("record attempts: %w", err)
 			}
 		}
@@ -904,8 +903,8 @@ func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 	return d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := d.NewWithPgxTx(tx)
 		for _, c := range cards {
-			ev := paymentmethods.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: paymentmethods.SourceProviderRead,
-				Card: paymentmethods.Card{Card: c.Card}, At: now}
+			ev := payments.CardEvent{MerchantID: merchantID, PaymentMethodID: c.PaymentMethodID, Source: payments.SourceProviderRead,
+				Card: payments.Card{Card: c.Card}, At: now}
 			if _, _, err := lc.ApplyCardLifecycle(ctx, txdb, ev); err != nil {
 				return err
 			}

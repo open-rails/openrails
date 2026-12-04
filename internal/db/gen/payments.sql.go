@@ -572,34 +572,6 @@ func (q *Queries) GetSolanaPeriodPaidAmount(ctx context.Context, arg GetSolanaPe
 	return amount, err
 }
 
-const getStripeAliasCardSnapshot = `-- name: GetStripeAliasCardSnapshot :one
-SELECT card_brand, card_last4 FROM billing.payments
-WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
-  AND rail = 'stripe'
-  AND transaction_id = ANY($3::text[])
-  AND card_last4 IS NOT NULL
-  AND deleted_at IS NULL
-LIMIT 1
-`
-
-type GetStripeAliasCardSnapshotParams struct {
-	MerchantID     uuid.UUID
-	PspID          uuid.UUID
-	TransactionIds []string
-}
-
-type GetStripeAliasCardSnapshotRow struct {
-	CardBrand *string
-	CardLast4 *string
-}
-
-func (q *Queries) GetStripeAliasCardSnapshot(ctx context.Context, arg GetStripeAliasCardSnapshotParams) (GetStripeAliasCardSnapshotRow, error) {
-	row := q.db.QueryRow(ctx, getStripeAliasCardSnapshot, arg.MerchantID, arg.PspID, arg.TransactionIds)
-	var i GetStripeAliasCardSnapshotRow
-	err := row.Scan(&i.CardBrand, &i.CardLast4)
-	return i, err
-}
-
 const linkRefundedPayment = `-- name: LinkRefundedPayment :execrows
 UPDATE billing.payments
 SET refunded_payment_id = $2
@@ -1070,32 +1042,6 @@ func (q *Queries) MatchChargebackPayments(ctx context.Context, arg MatchChargeba
 		return nil, err
 	}
 	return items, nil
-}
-
-const mergeStripePaymentMetadata = `-- name: MergeStripePaymentMetadata :exec
-UPDATE billing.payments
-SET metadata = COALESCE(metadata, '{}'::jsonb) || $1::jsonb
-WHERE merchant_id = $2::uuid AND psp_id = $3::uuid
-  AND rail = 'stripe'
-  AND transaction_id = $4
-  AND deleted_at IS NULL
-`
-
-type MergeStripePaymentMetadataParams struct {
-	Patch         []byte
-	MerchantID    uuid.UUID
-	PspID         uuid.UUID
-	TransactionID string
-}
-
-func (q *Queries) MergeStripePaymentMetadata(ctx context.Context, arg MergeStripePaymentMetadataParams) error {
-	_, err := q.db.Exec(ctx, mergeStripePaymentMetadata,
-		arg.Patch,
-		arg.MerchantID,
-		arg.PspID,
-		arg.TransactionID,
-	)
-	return err
 }
 
 const recordRefundProviderReceipt = `-- name: RecordRefundProviderReceipt :exec

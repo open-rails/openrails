@@ -16,8 +16,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money/receivable"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
@@ -408,7 +408,7 @@ func (s *PaymentService) CompleteRefundReservation(ctx context.Context, reservat
 // syncReversals records what a payment's reversal does beyond the cash, in
 // the transaction that settled or linked it, once: to the credit balance it
 // bought, and to the owed a usage invoice's payment paid
-// (receivable.SyncUsageReversals). Revenue reads the reversal itself.
+// (ledger.SyncUsageReversals). Revenue reads the reversal itself.
 func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current uuid.UUID) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -417,7 +417,7 @@ func (s *PaymentService) syncReversals(ctx context.Context, paymentID, current u
 	if err := s.adjustPurchasedUnits(ctx, mid.UUID(), paymentID, current); err != nil {
 		return err
 	}
-	return receivable.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.now())
+	return ledger.SyncUsageReversals(ctx, s.db, mid.UUID(), paymentID, s.now())
 }
 
 func (s *PaymentService) ValidateRefund(ctx context.Context, orig *models.Payment, amount int64) error {

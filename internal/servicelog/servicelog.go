@@ -15,7 +15,7 @@ import (
 
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/revenue"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
@@ -26,7 +26,7 @@ import (
 // record the invoice again. services names the service of a line its caller
 // knows better than the invoice does. A usage invoice, a line that buys
 // credit and a provider's tax or shipping line sell no service.
-func Record(ctx context.Context, q *gen.Queries, merchant, invoiceID uuid.UUID, services map[uuid.UUID]revenue.Service) error {
+func Record(ctx context.Context, q *gen.Queries, merchant, invoiceID uuid.UUID, services map[uuid.UUID]ledger.ServicePeriod) error {
 	invoice, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: merchant, ID: invoiceID})
 	if err != nil {
 		return err
@@ -93,7 +93,7 @@ func paidAt(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice) (ti
 // plan is the service a paid line sells, an end already reached (a
 // subscription's, revoked access) and the access window that serves it;
 // ready is false for timed access not yet granted.
-func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line gen.BillingInvoiceLine, services map[uuid.UUID]revenue.Service, at time.Time) (svc revenue.Service, ended *time.Time, access *uuid.UUID, ready bool, err error) {
+func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line gen.BillingInvoiceLine, services map[uuid.UUID]ledger.ServicePeriod, at time.Time) (svc ledger.ServicePeriod, ended *time.Time, access *uuid.UUID, ready bool, err error) {
 	switch {
 	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil || invoice.PeriodStartsAt != nil:
 		months := 0
@@ -104,11 +104,11 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 		case ok:
 			svc = known
 		case invoice.PeriodStartsAt != nil && invoice.PeriodEndsAt != nil:
-			svc = revenue.Service{Starts: *invoice.PeriodStartsAt, Ends: *invoice.PeriodEndsAt, Months: months}
+			svc = ledger.ServicePeriod{Starts: *invoice.PeriodStartsAt, Ends: *invoice.PeriodEndsAt, Months: months}
 		case months > 0:
-			svc = revenue.Service{Starts: *invoice.CompletedAt, Ends: calendarutil.AddMonths(*invoice.CompletedAt, months), Months: months}
+			svc = ledger.ServicePeriod{Starts: *invoice.CompletedAt, Ends: calendarutil.AddMonths(*invoice.CompletedAt, months), Months: months}
 		case line.BillingIntervalHours != nil:
-			svc = revenue.Service{Starts: *invoice.CompletedAt, Ends: invoice.CompletedAt.Add(time.Duration(*line.BillingIntervalHours) * time.Hour)}
+			svc = ledger.ServicePeriod{Starts: *invoice.CompletedAt, Ends: invoice.CompletedAt.Add(time.Duration(*line.BillingIntervalHours) * time.Hour)}
 		}
 		// An end before the line was paid (a charge after cancellation, a
 		// subscription imported canceled) is its early end; a replaced
@@ -142,9 +142,9 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 		if err != nil {
 			return svc, nil, nil, false, err
 		}
-		svc, ended, access = revenue.Service{Starts: window.StartsAt, Ends: *window.EndsAt}, window.RevokedAt, &window.ID
+		svc, ended, access = ledger.ServicePeriod{Starts: window.StartsAt, Ends: *window.EndsAt}, window.RevokedAt, &window.ID
 	default:
-		svc = revenue.Service{Starts: at, Ends: at}
+		svc = ledger.ServicePeriod{Starts: at, Ends: at}
 	}
 	if svc.Ends.Before(svc.Starts) || svc.Ends.Equal(svc.Starts) && (line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil || line.AccessDurationHours != nil) {
 		return svc, nil, nil, false, fmt.Errorf("no service period to recognise over")
@@ -154,7 +154,7 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 
 // creditLine reports a line that buys credit: its money is its wallet grant's.
 func creditLine(ctx context.Context, q *gen.Queries, line gen.BillingInvoiceLine) (bool, error) {
-	if granted(line.WalletGrant) {
+	if granted(line.CreditGrant) {
 		return true, nil
 	}
 	if line.ProductID == nil {
@@ -164,7 +164,7 @@ func creditLine(ctx context.Context, q *gen.Queries, line gen.BillingInvoiceLine
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && granted(product.WalletGrant), err
+	return err == nil && granted(product.CreditGrant), err
 }
 
 func granted(raw []byte) bool { return len(raw) > 0 && string(raw) != "null" }

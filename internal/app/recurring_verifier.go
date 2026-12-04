@@ -15,8 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -29,7 +28,7 @@ func (rt *Runtime) RecurringVerifier(merchantID uuid.UUID, origin intents.Origin
 		if blocked, reason := intents.GateExecution(ctx, controls.View{DB: rt.DB}, merchantID, origin); blocked {
 			return "", apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the recurring verification cannot be sent: "+reason)
 		}
-		if err := charge.MayCharge(ctx, rt.DB.Gen(ctx), method, psp); err != nil {
+		if err := payments.MayCharge(ctx, rt.DB.Gen(ctx), method, psp); err != nil {
 			return "", err
 		}
 		var ref string
@@ -52,7 +51,7 @@ func (rt *Runtime) RecurringVerifier(merchantID uuid.UUID, origin intents.Origin
 		}
 		var refusal *nmi.CustomerVaultError
 		if errors.As(err, &refusal) && !nmi.UncertainResponseCode(refusal.ResponseCode) {
-			return "", &paymentmethods.PaymentMethodError{Err: err, LocalizationID: nmidirect.FailureCode(refusal), Rail: "nmi"}
+			return "", &payments.PaymentMethodError{Err: err, LocalizationID: nmidirect.FailureCode(refusal), Rail: "nmi"}
 		}
 		return ref, err
 	}

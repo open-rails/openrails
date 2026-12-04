@@ -22,8 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/payment"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/paymentpage"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -191,11 +190,11 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		}
 		return nil
 	}
-	pm, err := paymentmethods.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
+	pm, err := payments.NewPaymentMethodRepo(s.rt.DB).ValidatePaymentMethodOperation(ctx, pay.method, customer.String())
 	if err != nil {
 		return fmt.Errorf("%w: %w", payment.ErrPaymentMethodStale, err)
 	}
-	if pm.Status != paymentmethods.StatusActive {
+	if pm.Status != payments.CardStatusActive {
 		return fmt.Errorf("%w: the card is %s", payment.ErrPaymentMethodStale, pm.Status)
 	}
 	mid, err := merchant.Require(ctx)
@@ -213,11 +212,11 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		if !strings.EqualFold(string(pm.Rail), o.Rail) {
 			continue
 		}
-		err := charge.MayChargeCard(ctx, s.rt.DB.Gen(ctx), mid.UUID(), pm, o.PSPID)
+		err := payments.MayChargeCard(ctx, s.rt.DB.Gen(ctx), mid.UUID(), pm, o.PSPID)
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, charge.ErrPSPCannotCharge) {
+		if !errors.Is(err, payments.ErrPSPCannotCharge) {
 			return err
 		}
 		refused = err

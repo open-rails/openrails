@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/paymentlog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -29,56 +28,6 @@ import (
 // or on an explicit close.
 
 var ErrUsageActionNotAllowed = errors.New("usage invoice action is not allowed in its current state")
-
-// FinalizeUsage closes [from, to) for one customer and currency at now, the
-// caller's clock: its usage and running charges post through its end, and
-// the period's draft is issued with its period ending at to, due after the
-// customer's net terms. A second close of the same window answers the first
-// invoice. Nil when nothing was billed.
-func (s *MoneyService) FinalizeUsage(ctx context.Context, customer billing.CustomerID, currency string, from, to, now time.Time) (*gen.BillingInvoice, error) {
-	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("money service not initialized")
-	}
-	if customer.IsZero() {
-		return nil, fmt.Errorf("customer required")
-	}
-	if !to.After(from) {
-		return nil, fmt.Errorf("invalid period: to must be after from")
-	}
-	cur := normalizeCurrency(currency)
-	if err := RequireBillingCurrency(cur); err != nil {
-		return nil, err
-	}
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.db.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		return ensureCustomer(ctx, s.db.Gen(ctx), mid.UUID(), customer.UUID())
-	}); err != nil {
-		return nil, err
-	}
-	var out *gen.BillingInvoice
-	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		// Concurrent closes and money writes serialize on the customer.
-		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer.UUID()}); err != nil {
-			return fmt.Errorf("lock usage customer: %w", err)
-		}
-		existing, err := q.GetUsageInvoiceOfWindow(ctx, gen.GetUsageInvoiceOfWindowParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: cur,
-			PeriodEndsAt: to.UTC(), WindowStartsAt: from.UTC()})
-		if err == nil {
-			out = &existing
-			return nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		out, err = s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now).billUsageTx(ctx, q, mid.UUID(), customer.UUID(), cur, to.UTC(), billForced, nil)
-		return err
-	})
-	return out, err
-}
 
 // lockUsageInvoice locks a usage invoice under its customer, in the caller's
 // transaction.
@@ -240,7 +189,7 @@ func (s *MoneyService) RecordUsageRemittance(ctx context.Context, in UsageRemitt
 			}
 			return e
 		}
-		if e := paymentlog.Inserted(ctx, q, mid.UUID(), id); e != nil {
+		if e := payments.LogInserted(ctx, q, mid.UUID(), id); e != nil {
 			return e
 		}
 		settled := min(in.Amount, usage.Due(invoice))

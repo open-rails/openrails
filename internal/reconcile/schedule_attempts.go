@@ -6,8 +6,8 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/modules/attempts"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -24,8 +24,8 @@ import (
 // OpenRails' own retries share these transaction ids and are recorded when
 // they complete.
 func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Subscription, txns []RemoteTransaction) error {
-	owner := attempts.OwnerOf(sub.CollectionPolicy)
-	if (owner != attempts.OwnerNMISchedule && owner != attempts.OwnerProvider) || sub.CurrentPeriodEndsAt == nil {
+	owner := payments.OwnerOf(sub.CollectionPolicy)
+	if (owner != payments.OwnerNMISchedule && owner != payments.OwnerProvider) || sub.CurrentPeriodEndsAt == nil {
 		return nil
 	}
 	due := sub.CurrentPeriodEndsAt.UTC()
@@ -47,13 +47,13 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		}
 	}
 	sort.SliceStable(charges, func(i, j int) bool { return charges[i].OccurredAt.Before(charges[j].OccurredAt) })
-	via := attempts.ObservedFrom(ctx, "pull")
+	via := payments.ObservedFrom(ctx, "pull")
 	for _, t := range charges {
 		// The provider's billed currency, else the one its amount is
 		// accounted in (CCBill DataLink's USD).
-		currency, amount := money.NormalizeCurrency(t.Currency), int64(0)
+		currency, amount := ledger.NormalizeCurrency(t.Currency), int64(0)
 		if currency == "" {
-			currency = money.NormalizeCurrency(t.AccountingCurrency)
+			currency = ledger.NormalizeCurrency(t.AccountingCurrency)
 		}
 		if currency != "" {
 			if n, err := t.nativeIn(currency); err == nil {
@@ -75,17 +75,17 @@ func recordScheduleAttempts(ctx context.Context, q *gen.Queries, sub *models.Sub
 		if placed {
 			renewal = t.ObservedBill.PeriodStart.UTC()
 		}
-		a := attempts.Attempt{
+		a := payments.Attempt{
 			MerchantID: sub.MerchantID, CustomerID: sub.CustomerID, PSPID: sub.PspID, Rail: string(sub.Rail),
-			Kind: attempts.Rebill, Owner: owner, ProviderSchedule: true, ObservedVia: via,
+			Kind: payments.AttemptKindRebill, Owner: owner, ProviderSchedule: true, ObservedVia: via,
 			Approved: t.Success, Answer: answer,
 			TransactionID: t.TransactionID, Amount: amount, Currency: currency, At: t.OccurredAt,
-			Renewal: &attempts.Renewal{SubscriptionID: sub.ID, DueAt: renewal}, InvoiceID: t.PlacedInvoice, PaymentMethodID: charged,
+			Renewal: &payments.RenewalAttempt{SubscriptionID: sub.ID, DueAt: renewal}, InvoiceID: t.PlacedInvoice, PaymentMethodID: charged,
 		}
-		if owner == attempts.OwnerNMISchedule {
+		if owner == payments.OwnerNMISchedule {
 			a.TokenType = charge.TokenTypePSPToken
 		}
-		if err := attempts.Record(ctx, q, a); err != nil {
+		if err := payments.RecordAttempt(ctx, q, a); err != nil {
 			return err
 		}
 		switch {

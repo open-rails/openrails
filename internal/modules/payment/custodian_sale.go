@@ -21,7 +21,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -165,9 +165,9 @@ func (s *CustodianSaleService) provisionNetworkToken(ctx context.Context, bt *ba
 		return
 	}
 	err = s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := paymentmethods.ApplyCardLifecycle(ctx, s.DB.NewWithPgxTx(tx).Gen(ctx), paymentmethods.CardEvent{
-			MerchantID: merchantID, PaymentMethodID: instrumentID, Source: paymentmethods.SourceNetworkToken,
-			Card: paymentmethods.Card{NetworkTokenID: nt.ID, NetworkTokenStatus: nt.Status, NetworkTokenPAR: nt.PAR}, At: s.clock.Now(),
+		_, err := payments.ApplyCardLifecycle(ctx, s.DB.NewWithPgxTx(tx).Gen(ctx), payments.CardEvent{
+			MerchantID: merchantID, PaymentMethodID: instrumentID, Source: payments.SourceNetworkToken,
+			Card: payments.Card{NetworkTokenID: nt.ID, NetworkTokenStatus: nt.Status, NetworkTokenPAR: nt.PAR}, At: s.clock.Now(),
 		})
 		return err
 	})

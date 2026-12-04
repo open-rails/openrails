@@ -13,6 +13,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	billingservice "github.com/open-rails/openrails/internal/service"
@@ -28,13 +30,18 @@ type duplicatePlan struct {
 	// other CCBill charges, each reported refused with why.
 	refunds  []uuid.UUID
 	atCCBill map[uuid.UUID]string
+	// attempt is the approval's (approvalAttempt); stop, a retry's admitted
+	// stop of a duplicate canceled already whose provider still bills it.
+	attempt string
+	stop    *destructive.Command
 }
 
 // checkDuplicate re-checks a duplicate subscription's facts, sending
-// nothing: the subscription it duplicates is live, and each charge it
-// refunds since that began is held settled and unrefunded at its PSP.
-func checkDuplicate(r *httprequest.Request, params map[string]any) (duplicatePlan, error) {
-	var plan duplicatePlan
+// nothing: the subscription it duplicates is live, each charge it refunds
+// since that began is held settled and unrefunded at its PSP, and, on a
+// retry of a duplicate canceled already, its provider still bills it.
+func checkDuplicate(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any) (duplicatePlan, error) {
+	plan := duplicatePlan{attempt: approvalAttempt(item)}
 	var err error
 	if plan.dupID, err = paramTypedID(params, "subscription_id", billing.ParseSubscriptionID); err != nil {
 		return plan, err
@@ -62,6 +69,19 @@ func checkDuplicate(r *httprequest.Request, params map[string]any) (duplicatePla
 	}
 	if !kept.Status.Live() {
 		return plan, factsMovedf("%s, the subscription kept, has ended: dismiss this record instead", plan.keptID)
+	}
+	if _, bills := intents.ProviderCancelType(plan.dup); bills && plan.attempt != "" && plan.dup.Status == models.StatusCanceled {
+		live, err := scheduleBills(r, mid, plan.dup)
+		if err != nil {
+			return plan, err
+		}
+		if live {
+			stop, err := providerStop(ctx, row, item, incidents.ActionCancelAndRefund, mid, plan.dup, plan.attempt)
+			if err != nil {
+				return plan, err
+			}
+			plan.stop = &stop
+		}
 	}
 	since := kept.CreatedAt
 	if kept.StartedAt != nil {
@@ -99,8 +119,9 @@ func checkDuplicate(r *httprequest.Request, params map[string]any) (duplicatePla
 
 // executeCancelDuplicate cancels a subscription that bills one account a
 // second time beside the one kept (one customer, or customers sharing an
-// email: each keeps its own), now and as the merchant's, and refunds the
-// charges its check re-read. The cancel and refunds are admitted together.
+// email: each keeps its own), now and as the merchant's, or on a retry stops
+// its provider schedule, and refunds the charges its check re-read, keyed to
+// the approval's attempt. The cancel and refunds are admitted together.
 // While destructive provider actions are disarmed the cancel lands and its
 // provider stop waits for arming; while writes are read-only the stop and
 // the refunds wait on the intent ledger: the approval stands and the writes
@@ -120,15 +141,18 @@ func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident
 	}
 
 	var commands []destructive.Command
-	if dup.Status != models.StatusCanceled {
+	switch {
+	case dup.Status != models.StatusCanceled:
 		command, err := subscriptions.CancellationCommand(ctx, dup, reason, true, false, false)
 		if err != nil {
 			return err
 		}
 		commands = append(commands, command)
+	case plan.stop != nil:
+		commands = append(commands, *plan.stop)
 	}
 	for _, id := range refunds {
-		key := incidentRefundKey(incident.ID, id, "")
+		key := incidentRefundKey(incident.ID, id, plan.attempt)
 		if found, err := billingSvc.RefundReplayed(ctx, id, key); err != nil {
 			return err
 		} else if found {
@@ -154,6 +178,12 @@ func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident
 	result["subscription_id"], result["kept_subscription_id"] = dupID.String(), keptID.String()
 	if dup.Status == models.StatusCanceled {
 		result["cancel"] = "noop_already_canceled"
+		if plan.stop != nil {
+			if _, err := stopProviderSchedule(r, incident, *plan.stop, dup, notes); err != nil {
+				return fmt.Errorf("stop %s at its provider: %w", dupID, err)
+			}
+			result["provider_cancel"] = "queued"
+		}
 	} else {
 		if err := r.State.AdminSubscriptionService.CancelDuplicate(ctx, dup, reason); err != nil {
 			return fmt.Errorf("cancel %s: %w", dupID, err)
@@ -170,7 +200,7 @@ func executeCancelDuplicate(r *httprequest.Request, incident gen.BillingIncident
 	}
 	for _, id := range refunds {
 		outcome := map[string]any{"payment_id": billing.PaymentID(id).String()}
-		refund, settled, err := billingSvc.ExecuteRefund(ctx, id, request, incidentRefundKey(incident.ID, id, ""))
+		refund, settled, err := billingSvc.ExecuteRefund(ctx, id, request, incidentRefundKey(incident.ID, id, plan.attempt))
 		var refused *api.APIError
 		switch {
 		case err != nil && (refusalOf(err) != nil || errors.As(err, &refused)):

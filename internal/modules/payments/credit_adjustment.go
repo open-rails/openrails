@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // adjustPurchasedUnits is the credit effect of a settled payment debit, in
@@ -48,8 +48,8 @@ func (s *PaymentService) adjustPurchasedUnits(ctx context.Context, mid, original
 		return new(big.Int).Quo(new(big.Int).Mul(big.NewInt(grant.Amount), big.NewInt(cash)), big.NewInt(paid)).Int64()
 	}
 	now := s.now()
-	book := balance.New(q, mid, func() time.Time { return now })
-	coord := balance.Coord{Operation: balance.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
+	book := ledger.NewBook(q, mid, func() time.Time { return now })
+	coord := ledger.Coord{Operation: ledger.OpCreditAdjustment, Source: "credit", SourceID: reversal.ID.String()}
 	_, err = book.AdjustDown(ctx, grant.CustomerID, grant.Currency, units(after)-units(before), grant.ID, coord, &reversal.ID)
 	return err
 }

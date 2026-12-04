@@ -5,7 +5,7 @@
 //
 // A charge on a stored credential is customer- (CIT) or merchant-initiated
 // (MIT), and either its agreement's storing transaction or a later use. An
-// agreement is a mandate (internal/modules/mandates): recurring for one
+// agreement is a mandate (internal/modules/payments): recurring for one
 // subscription, unscheduled for collection on the default card,
 // card_on_file for one-click reuse. The storing transaction's references are
 // its lineage, scoped to the gateway account that ran it; later charges send
@@ -18,12 +18,17 @@ package charge
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
+
+// ErrNotDispatched proves this call refused before attempting a provider write.
+// It says nothing about any earlier call or durable submission marker.
+var ErrNotDispatched = errors.New("charge refused before provider dispatch")
 
 // Initiator is who initiates a charge on a stored credential.
 type Initiator string

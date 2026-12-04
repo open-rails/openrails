@@ -10,7 +10,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -54,7 +54,7 @@ func (s *Service) createPriceWithProduct(ctx context.Context, req billing.Create
 		}
 		req.ProductID = product.ID
 		req.ProductData = nil
-		req.Currency = catalog.Currency(money.NormalizeCurrency(string(req.Currency)))
+		req.Currency = catalog.Currency(ledger.NormalizeCurrency(string(req.Currency)))
 		products, prices, err := scoped.requireCatalogServices()
 		if err != nil {
 			return err

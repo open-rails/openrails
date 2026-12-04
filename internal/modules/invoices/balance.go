@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -32,7 +32,7 @@ func InMerchantUnit(code string) bool { return currency.IsUnitCode(code) }
 func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice) (Outcome, error) {
 	q := d.Gen(ctx)
 	now := s.now()
-	grants := balance.New(q, invoice.MerchantID, s.now)
+	grants := ledger.NewBook(q, invoice.MerchantID, s.now)
 	if _, err := grants.SettleRunningCharges(ctx, invoice.CustomerID, invoice.Currency, now); err != nil {
 		return "", err
 	}
@@ -47,10 +47,10 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 		if line.Amount == 0 {
 			continue
 		}
-		coord := balance.Coord{Operation: balance.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
-		into := &balance.Line{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
+		coord := ledger.Coord{Operation: ledger.OpInvoice, Source: "order_line", SourceID: line.ID.String()}
+		into := &ledger.SpendLine{Invoice: invoice.ID, InvoiceLine: line.ID, Product: line.ProductID}
 		if _, err := grants.SpendInto(ctx, invoice.CustomerID, invoice.Currency, line.Amount, invoice.CustomerID.String(), "order", coord, into); err != nil {
-			if errors.Is(err, balance.ErrInsufficientCredits) {
+			if errors.Is(err, ledger.ErrInsufficientCredits) {
 				return "", ErrBalanceShort
 			}
 			return "", fmt.Errorf("pay invoice line %s from the balance: %w", line.ID, err)
@@ -63,5 +63,5 @@ func (s *Service) payFromBalance(ctx context.Context, d *db.DB, invoice *Invoice
 // spend now: its balance less its pending usage, running charges' accrual
 // and what live gates hold of it.
 func availableUnits(ctx context.Context, q *gen.Queries, invoice *Invoice, now time.Time) (int64, error) {
-	return balance.Available(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency, now)
+	return ledger.Available(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency, now)
 }

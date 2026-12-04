@@ -49,7 +49,7 @@ export const ACTIONS: Record<string, { label: string; does: string }> = {
   },
   cancel_and_refund: {
     label: "Cancel and refund",
-    does: "Cancels the subscription this record names, at its provider and in OpenRails, and refunds the charges it names, after re-reading them.",
+    does: "Cancels this duplicate subscription, at its provider and in OpenRails, and refunds what it charged since the kept one began, after re-reading each charge.",
   },
   cancel_provider_schedule: {
     label: "Stop the provider's schedule",
@@ -71,17 +71,25 @@ export const ACTIONS: Record<string, { label: string; does: string }> = {
     label: "Release what it holds",
     does: "Releases every operation this hold holds: each runs as your request. Nothing is released if it holds another number by then.",
   },
+  discard_held: {
+    label: "Discard what it holds",
+    does: "Cancels every operation this hold holds that never reached its provider; a renewal or a bill's payment is owed and stays. Nothing is discarded if it holds another number by then.",
+  },
   deliver_envelope: { label: "Deliver", does: "Delivers the parked usage." },
   discard_envelope: { label: "Discard", does: "Discards the parked usage." },
 }
 
 export const actionLabel = (action: string) => ACTIONS[action]?.label ?? action
 
-// releasable: a merchant's open hold that releases every operation it holds
-// (release_held). discard_held names the operations it discards: the API
-// takes it.
-export const releasable = (i: Incident) =>
-  !i.deployment && i.state === "open" && i.actions.includes("release_held")
+// holdAction: an action on every operation a hold holds, which sends the
+// count it holds (expect).
+export const holdAction = (action: string) =>
+  action === "release_held" || action === "discard_held"
+
+// holdActions are what a merchant's open hold does with every operation it
+// holds.
+export const holdActions = (i: Incident) =>
+  !i.deployment && i.state === "open" ? i.actions.filter(holdAction) : []
 
 // UNMAPPED_PRICE begins the subject of the orphans an unmapped provider
 // price keeps: price.unmapped:<psp>:<ref>; ref is the provider's reference.

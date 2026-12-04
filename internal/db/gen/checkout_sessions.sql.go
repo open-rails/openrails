@@ -49,12 +49,12 @@ const copyCheckoutInvoiceLines = `-- name: CopyCheckoutInvoiceLines :exec
 INSERT INTO billing.invoice_lines (
     merchant_id, invoice_id, customer_id, "position", price_id, product_id, description,
     quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours,
-    billing_interval_months, access_duration_hours, wallet_grant, provider_access_default, created_at
+    billing_interval_months, access_duration_hours, credit_grant, provider_access_default, created_at
 )
 SELECT line.merchant_id, $1::uuid, checkout.customer_id,
     line."position", line.price_id, line.product_id, line.description, line.quantity,
     line.unit_amount, line.amount, line.ownership, line.claim_key, line.billing_interval_hours,
-    line.billing_interval_months, line.access_duration_hours, line.wallet_grant, line.provider_access_default,
+    line.billing_interval_months, line.access_duration_hours, line.credit_grant, line.provider_access_default,
     $2::timestamptz
 FROM billing.checkout_session_lines line
 JOIN billing.checkout_sessions checkout ON checkout.merchant_id = line.merchant_id AND checkout.id = line.checkout_session_id
@@ -239,7 +239,7 @@ const createCheckoutSessionLine = `-- name: CreateCheckoutSessionLine :exec
 INSERT INTO billing.checkout_session_lines (
     merchant_id, checkout_session_id, "position", price_id, product_id, description,
     quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours,
-    billing_interval_months, access_duration_hours, wallet_grant, provider_access_default
+    billing_interval_months, access_duration_hours, credit_grant, provider_access_default
 )
 VALUES (
     $1::uuid, $2::uuid, $3::integer,
@@ -266,7 +266,7 @@ type CreateCheckoutSessionLineParams struct {
 	BillingIntervalHours  *int32
 	BillingIntervalMonths *int32
 	AccessDurationHours   *int32
-	WalletGrant           []byte
+	CreditGrant           []byte
 	ProviderAccessDefault bool
 }
 
@@ -286,7 +286,7 @@ func (q *Queries) CreateCheckoutSessionLine(ctx context.Context, arg CreateCheck
 		arg.BillingIntervalHours,
 		arg.BillingIntervalMonths,
 		arg.AccessDurationHours,
-		arg.WalletGrant,
+		arg.CreditGrant,
 		arg.ProviderAccessDefault,
 	)
 	return err
@@ -819,7 +819,7 @@ func (q *Queries) GetOpenCheckoutSessionByLines(ctx context.Context, arg GetOpen
 }
 
 const listCheckoutSessionLines = `-- name: ListCheckoutSessionLines :many
-SELECT merchant_id, checkout_session_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, wallet_grant, provider_access_default FROM billing.checkout_session_lines
+SELECT merchant_id, checkout_session_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, credit_grant, provider_access_default FROM billing.checkout_session_lines
 WHERE merchant_id = $1::uuid AND checkout_session_id = $2::uuid
 ORDER BY "position"
 `
@@ -853,7 +853,7 @@ func (q *Queries) ListCheckoutSessionLines(ctx context.Context, arg ListCheckout
 			&i.BillingIntervalHours,
 			&i.BillingIntervalMonths,
 			&i.AccessDurationHours,
-			&i.WalletGrant,
+			&i.CreditGrant,
 			&i.ProviderAccessDefault,
 		); err != nil {
 			return nil, err
@@ -867,7 +867,7 @@ func (q *Queries) ListCheckoutSessionLines(ctx context.Context, arg ListCheckout
 }
 
 const listCheckoutSessionLinesByIDs = `-- name: ListCheckoutSessionLinesByIDs :many
-SELECT merchant_id, checkout_session_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, wallet_grant, provider_access_default
+SELECT merchant_id, checkout_session_id, position, price_id, product_id, description, quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours, billing_interval_months, access_duration_hours, credit_grant, provider_access_default
 FROM billing.checkout_session_lines
 WHERE merchant_id = $1::uuid AND checkout_session_id = ANY($2::uuid[])
 ORDER BY checkout_session_id, "position"
@@ -902,7 +902,7 @@ func (q *Queries) ListCheckoutSessionLinesByIDs(ctx context.Context, arg ListChe
 			&i.BillingIntervalHours,
 			&i.BillingIntervalMonths,
 			&i.AccessDurationHours,
-			&i.WalletGrant,
+			&i.CreditGrant,
 			&i.ProviderAccessDefault,
 		); err != nil {
 			return nil, err

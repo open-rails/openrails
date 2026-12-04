@@ -8,14 +8,14 @@ import (
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/decline"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 )
 
 // writePaymentMethodError renders a provider refusal as the shared payment
 // refusal contract (billing.CodeCardDeclined / CodePaymentProviderRejected).
 // Classification uses the provider's code and AVS/CVV results; processor text
 // stays in server-side logs and the caller receives safe actionable copy.
-func writePaymentMethodError(r *httprequest.Request, pmErr *paymentmethods.PaymentMethodError) {
+func writePaymentMethodError(r *httprequest.Request, pmErr *payments.PaymentMethodError) {
 	r.APIError(railPaymentRefusalError(pmErr.Rail, strings.TrimSpace(pmErr.LocalizationID), pmErr.Reason))
 }
 

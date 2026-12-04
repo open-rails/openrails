@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -147,7 +147,7 @@ func armedResend(in gen.BillingProviderIntent) int {
 // closeChangedResend ends a Stripe retry whose obligation changed after its
 // provider lookup returned no payment inside the key retention window.
 func (h *SubscriptionCollectionHandler) closeChangedResend(ctx context.Context, in gen.BillingProviderIntent, p subscriptions.SubscriptionCollectionPayload, attempt int, cause error) intents.Outcome {
-	if !errors.Is(cause, errEngineObligationChanged) && !errors.Is(cause, charge.ErrInstrumentChanged) {
+	if !errors.Is(cause, errEngineObligationChanged) && !errors.Is(cause, payments.ErrInstrumentChanged) {
 		return intents.Parked("fence engine resend: " + cause.Error())
 	}
 	proof, first, err := intents.NewStore(h.DB).BeginLostSubmissionResend(ctx, in, attempt, h.now())

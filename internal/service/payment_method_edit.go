@@ -16,9 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/attempts"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -70,7 +68,7 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 		if err != nil {
 			return err
 		}
-		if locked.CustomerID != customerID || !paymentmethods.Chargeable(locked) {
+		if locked.CustomerID != customerID || !payments.Chargeable(locked) {
 			return ErrPaymentMethodNotUsable
 		}
 
@@ -88,8 +86,8 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 			}
 		}
 		if expMonth > 0 {
-			_, _, err := rt.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, paymentmethods.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: methodID,
-				Source: paymentmethods.SourceCustomerEdit, Card: paymentmethods.Card{Card: models.Card{ExpMonth: expMonth, ExpYear: expYear}}, At: now})
+			_, _, err := rt.SubscriptionLifecycleService.ApplyCardLifecycle(ctx, d, payments.CardEvent{MerchantID: mid.UUID(), PaymentMethodID: methodID,
+				Source: payments.SourceCustomerEdit, Card: payments.Card{Card: models.Card{ExpMonth: expMonth, ExpYear: expYear}}, At: now})
 			if err != nil {
 				return err
 			}
@@ -97,13 +95,13 @@ func (s *Service) EditPaymentMethod(ctx context.Context, customerID, methodID uu
 		}
 		if edit.Reusable != nil {
 			if !*edit.Reusable {
-				return mandates.RevokeReuse(ctx, q, mid.UUID(), methodID, now)
+				return payments.RevokeMandateReuse(ctx, q, mid.UUID(), methodID, now)
 			}
-			psp, err := reusePSP(ctx, charge.CustodyOf(d), locked)
+			psp, err := reusePSP(ctx, payments.CustodyOf(d), locked)
 			if err != nil {
 				return err
 			}
-			return mandates.Reuse(ctx, q, mid.UUID(), customerID, methodID, psp, locked.Rail, now)
+			return payments.ReuseMandate(ctx, q, mid.UUID(), customerID, methodID, psp, locked.Rail, now)
 		}
 		return nil
 	})
@@ -122,7 +120,7 @@ func (s *Service) pushCardEdit(ctx context.Context, method gen.BillingPaymentMet
 	case method.Custodian == models.CustodianNMI:
 		client, ok, err := rt.CollectionResolver.ResolveNMIClient(ctx, method.MerchantID, method.PspID)
 		if err != nil || !ok {
-			return fmt.Errorf("%w: %v", paymentmethods.ErrPaymentMethodProviderUnavailable, err)
+			return fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
 		}
 		update := nmi.UpdateCustomerVaultData{CustomerVaultID: models.DerefStr(method.RailCustomerRef), BillingID: models.DerefStr(method.RailMethodRef)}
 		if expMonth > 0 {
@@ -180,7 +178,7 @@ func (s *Service) reconsentCard(ctx context.Context, customerID, methodID uuid.U
 	}
 	recurring, unscheduled := false, false
 	for _, m := range waiting {
-		if m.Status != mandates.StatusRequiresReconsent {
+		if m.Status != payments.MandateStatusRequiresReconsent {
 			continue
 		}
 		if method.PspID == nil || m.PspID != *method.PspID {
@@ -207,16 +205,16 @@ func (s *Service) reconsentCard(ctx context.Context, customerID, methodID uuid.U
 		if err != nil {
 			return err
 		}
-		if !paymentmethods.Chargeable(locked) {
+		if !payments.Chargeable(locked) {
 			return ErrPaymentMethodNotUsable
 		}
 		for _, l := range lineages {
-			if err := attempts.Record(ctx, q, attempts.Attempt{MerchantID: mid.UUID(), CustomerID: customerID, PSPID: *method.PspID, Rail: method.Rail, Kind: attempts.Verify,
+			if err := payments.RecordAttempt(ctx, q, payments.Attempt{MerchantID: mid.UUID(), CustomerID: customerID, PSPID: *method.PspID, Rail: method.Rail, Kind: payments.AttemptKindVerify,
 				Approved: true, TransactionID: l.InitialTransactionID, PaymentMethodID: &methodID, Step: "verify:" + string(l.Kind), At: now, TokenType: charge.TokenTypePSPToken}); err != nil {
 				return err
 			}
 		}
-		awaiting, err := mandates.AwaitingConsent(ctx, q, mid.UUID(), methodID)
+		awaiting, err := payments.MandatesAwaitingConsent(ctx, q, mid.UUID(), methodID)
 		if err != nil {
 			return err
 		}
@@ -228,7 +226,7 @@ func (s *Service) reconsentCard(ctx context.Context, customerID, methodID uuid.U
 			if l.InitialTransactionID == "" {
 				continue
 			}
-			if _, err := mandates.Reconsent(ctx, q, m, l, now); err != nil {
+			if _, err := payments.ReconsentMandate(ctx, q, m, l, now); err != nil {
 				return err
 			}
 		}
@@ -245,13 +243,13 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 	case method.Custodian == models.CustodianNMI:
 		client, ok, err := s.rt.CollectionResolver.ResolveNMIClient(ctx, method.MerchantID, method.PspID)
 		if err != nil || !ok {
-			return nil, fmt.Errorf("%w: %v", paymentmethods.ErrPaymentMethodProviderUnavailable, err)
+			return nil, fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
 		}
 		verify := func(declareRecurring bool) (string, error) {
 			ref, err := client.VerifyStoredCredential(ctx, models.DerefStr(method.RailCustomerRef), models.DerefStr(method.RailMethodRef), "pmv-"+uuidutil.NewV7().String(), declareRecurring)
 			var refusal *nmi.CustomerVaultError
 			if errors.As(err, &refusal) && !nmi.UncertainResponseCode(refusal.ResponseCode) {
-				return "", &paymentmethods.PaymentMethodError{Err: err, LocalizationID: nmidirect.FailureCode(refusal), Rail: "nmi"}
+				return "", &payments.PaymentMethodError{Err: err, LocalizationID: nmidirect.FailureCode(refusal), Rail: "nmi"}
 			}
 			return ref, err
 		}
@@ -286,7 +284,7 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 			if code == "" {
 				code = refusal.Code
 			}
-			return nil, &paymentmethods.PaymentMethodError{Err: err, LocalizationID: code, Rail: "stripe"}
+			return nil, &payments.PaymentMethodError{Err: err, LocalizationID: code, Rail: "stripe"}
 		}
 		if err != nil {
 			return nil, err
@@ -295,7 +293,7 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 			// The issuer asked for authentication, which this route cannot
 			// run; the setup is canceled so nothing is left waiting.
 			_ = service.CancelSetup(ctx, verified.ID, key+":cancel")
-			return nil, &paymentmethods.PaymentMethodError{Err: fmt.Errorf("stripe setup %s is %s", verified.ID, verified.Status), Rail: "stripe", Reason: billing.DeclineAuthenticationRequired}
+			return nil, &payments.PaymentMethodError{Err: fmt.Errorf("stripe setup %s is %s", verified.ID, verified.Status), Rail: "stripe", Reason: billing.DeclineAuthenticationRequired}
 		}
 		lineage := charge.Mandate{Kind: charge.AgreementUnscheduled, InitialTransactionID: verified.ID}
 		out[charge.AgreementUnscheduled] = lineage
@@ -308,12 +306,12 @@ func (s *Service) verifyCard(ctx context.Context, method gen.BillingPaymentMetho
 func (s *Service) liveMethod(ctx context.Context, merchantID, customerID, methodID uuid.UUID) (gen.BillingPaymentMethod, error) {
 	method, err := s.rt.DB.Gen(ctx).GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: merchantID, ID: methodID})
 	if db.IsNotFound(err) || err == nil && method.CustomerID != customerID {
-		return method, paymentmethods.ErrPaymentMethodNotFound
+		return method, payments.ErrPaymentMethodNotFound
 	}
 	if err != nil {
 		return method, err
 	}
-	if !paymentmethods.Chargeable(method) {
+	if !payments.Chargeable(method) {
 		return method, ErrPaymentMethodNotUsable
 	}
 	return method, nil
@@ -321,20 +319,20 @@ func (s *Service) liveMethod(ctx context.Context, merchantID, customerID, method
 
 func (s *Service) stripeAccount(ctx context.Context, method gen.BillingPaymentMethod) (*subscriptions.StripeService, error) {
 	if s.rt.CollectionResolver == nil {
-		return nil, paymentmethods.ErrPaymentMethodProviderUnavailable
+		return nil, payments.ErrPaymentMethodProviderUnavailable
 	}
 	service, ok, err := s.rt.CollectionResolver.ResolveStripeEngineService(ctx, method.MerchantID, method.PspID)
 	if err != nil || !ok {
-		return nil, fmt.Errorf("%w: %v", paymentmethods.ErrPaymentMethodProviderUnavailable, err)
+		return nil, fmt.Errorf("%w: %v", payments.ErrPaymentMethodProviderUnavailable, err)
 	}
 	return service, nil
 }
 
 // reusePSP is the account a card's reuse consent belongs to: the one routing
-// picks for it (charge.RoutePSP).
+// picks for it (payments.RoutePSP).
 func reusePSP(ctx context.Context, custody *merchants.Service, method gen.BillingPaymentMethod) (uuid.UUID, error) {
-	psp, err := charge.RoutePSP(ctx, custody, method)
-	if errors.Is(err, charge.ErrNoRoute) {
+	psp, err := payments.RoutePSP(ctx, custody, method)
+	if errors.Is(err, payments.ErrNoRoute) {
 		return uuid.Nil, ErrPaymentMethodEditUnsupported
 	}
 	return psp, err

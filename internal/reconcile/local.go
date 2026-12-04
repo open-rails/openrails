@@ -104,7 +104,7 @@ type LocalPayment struct {
 	Currency      string
 	// Status is a reversal's; empty on a charge.
 	Status string
-	// UsageInvoiceID is the usage invoice an owed_payment settled.
+	// UsageInvoiceID is the usage invoice the payment settled.
 	UsageInvoiceID    *uuid.UUID
 	SubscriptionID    *uuid.UUID
 	RefundedPaymentID *uuid.UUID

@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
@@ -237,7 +237,7 @@ func CalculateTokenQuote(ctx context.Context, logger *slog.Logger, tokenSymbol, 
 
 	// Never invent a currency: the FX leg and the on-chain charge key off it,
 	// so an absent or unregistered code is an error, not a "usd" default.
-	currency = money.NormalizeCurrency(currency)
+	currency = ledger.NormalizeCurrency(currency)
 	if currency == "" {
 		return nil, fmt.Errorf("token quote requires a currency (refusing to default)")
 	}
@@ -260,7 +260,7 @@ func CalculateTokenQuote(ctx context.Context, logger *slog.Logger, tokenSymbol, 
 	}
 
 	fxRate := 1.0
-	if currency != money.DefaultCurrency {
+	if currency != ledger.DefaultCurrency {
 		if fxProvider == nil {
 			return nil, fmt.Errorf("FX conversion required for currency %s but no FX provider configured", currency)
 		}
@@ -300,7 +300,7 @@ func CalculateTokenQuote(ctx context.Context, logger *slog.Logger, tokenSymbol, 
 		tokenUnits uint64
 		err        error
 	)
-	if atPeg && currency == money.DefaultCurrency {
+	if atPeg && currency == ledger.DefaultCurrency {
 		tokenUnits, err = FiatMicrosToBaseUnitsAtPeg(amountMicros, tokenSymbol, decimals)
 	} else {
 		tokenUnits, err = nativeToBaseUnitsAtRate(int64(amountMicros), units.Decimals, tokenSymbol, decimals, fxRate, tokenPriceUSD)

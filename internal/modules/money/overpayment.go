@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/modules/money/balance"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // overpay keeps what a payment paid beyond what a usage invoice had due as
@@ -19,8 +19,8 @@ func overpay(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID
 	if excess <= 0 {
 		return nil
 	}
-	book := balance.New(q, merchantID, func() time.Time { return now })
-	_, err := book.Issue(ctx, balance.Issue{Customer: customer, Currency: currency, Amount: excess, Funding: balance.Overpayment,
+	book := ledger.NewBook(q, merchantID, func() time.Time { return now })
+	_, err := book.Issue(ctx, ledger.Issue{Customer: customer, Currency: currency, Amount: excess, Funding: ledger.Overpayment,
 		PaidAmount: excess, PaidCurrency: &currency, Source: "overpayment", SourceID: payment.String(), Invoker: customer.String(), Payment: &payment})
 	return err
 }

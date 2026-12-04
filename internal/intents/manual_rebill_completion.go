@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/attempts"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
@@ -229,7 +228,7 @@ func (h *ManualRebillHandler) finalizeSuccess(ctx context.Context, in gen.Billin
 		if current.Status == StatusSucceeded {
 			return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())
 		}
-		if err := recordRebillAttempt(ctx, d, in, p, sub, attempts.Attempt{Approved: true, TransactionID: retained.TransactionID()}, h.now()); err != nil {
+		if err := recordRebillAttempt(ctx, d, in, p, sub, payments.Attempt{Approved: true, TransactionID: retained.TransactionID()}, h.now()); err != nil {
 			return err
 		}
 		lifecycle := h.lifecycle(d)
@@ -276,7 +275,7 @@ func (h *ManualRebillHandler) finalizeDecline(ctx context.Context, in gen.Billin
 		if current.Status == StatusFailedTerminal {
 			return NewStore(d).CompleteManualRebill(ctx, in, outcome, h.now())
 		}
-		if err := recordRebillAttempt(ctx, d, in, p, sub, attempts.Attempt{Answer: answer, TransactionID: refusal.ProviderReference}, h.now()); err != nil {
+		if err := recordRebillAttempt(ctx, d, in, p, sub, payments.Attempt{Answer: answer, TransactionID: refusal.ProviderReference}, h.now()); err != nil {
 			return err
 		}
 		c, _, err := subscriptions.LockCase(ctx, d, sub)
@@ -330,11 +329,11 @@ func (h *ManualRebillHandler) finalizeNotExecuted(ctx context.Context, in gen.Bi
 
 // recordRebillAttempt records an OpenRails rebill's answer for its cycle in
 // the completion transaction.
-func recordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, sub *models.Subscription, a attempts.Attempt, at time.Time) error {
+func recordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p subscriptions.ManualRebillPayload, sub *models.Subscription, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, p.Renewal.CustomerID, p.Instrument.PSPID, p.Rail
-	a.Kind, a.Owner, a.At, a.Step = attempts.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), attempts.OwnerOf(sub.CollectionPolicy), at, "charge"
+	a.Kind, a.Owner, a.At, a.Step = payments.RebillKind(p.Initiator == charge.InitiatorCustomer, p.FailureCount), payments.OwnerOf(sub.CollectionPolicy), at, "charge"
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Renewal.Amount, p.Renewal.Currency, &p.PaymentMethodID, &in.ID
-	a.Renewal = &attempts.Renewal{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
+	a.Renewal = &payments.RenewalAttempt{SubscriptionID: p.Renewal.SubscriptionID, DueAt: p.Renewal.PeriodStart}
 	a.TokenType = payments.DefaultTokenType(p.Rail, p.Instrument.Custodian)
 	a.Sent = p.Instrument.Mandate
 	// Each try names the renewal invoice its case runs on.
@@ -343,5 +342,5 @@ func recordRebillAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIn
 	} else if ok {
 		a.InvoiceID = &c.InvoiceID
 	}
-	return attempts.Record(ctx, d.Gen(ctx), a)
+	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }

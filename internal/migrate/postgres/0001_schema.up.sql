@@ -652,12 +652,12 @@ CREATE TABLE billing.products (
     updated_at timestamptz NOT NULL DEFAULT now(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
-    wallet_grant jsonb CHECK (wallet_grant IS NULL OR (
-        jsonb_typeof(wallet_grant) = 'object'
-        AND COALESCE((wallet_grant ->> 'currency') ~ '^[A-Z0-9]{3,12}$', false)
-        AND COALESCE((wallet_grant ->> 'expires_after_days')::integer BETWEEN 1 AND 36500, false)
-        AND ((COALESCE((wallet_grant ->> 'amount')::bigint > 0, false) AND NOT COALESCE((wallet_grant ->> 'from_payment')::boolean, false))
-            OR (NOT (wallet_grant ? 'amount') AND COALESCE((wallet_grant ->> 'from_payment')::boolean, false)))
+    credit_grant jsonb CHECK (credit_grant IS NULL OR (
+        jsonb_typeof(credit_grant) = 'object'
+        AND COALESCE((credit_grant ->> 'currency') ~ '^[A-Z0-9]{3,12}$', false)
+        AND COALESCE((credit_grant ->> 'expires_after_days')::integer BETWEEN 1 AND 36500, false)
+        AND ((COALESCE((credit_grant ->> 'amount')::bigint > 0, false) AND NOT COALESCE((credit_grant ->> 'from_payment')::boolean, false))
+            OR (NOT (credit_grant ? 'amount') AND COALESCE((credit_grant ->> 'from_payment')::boolean, false)))
     )),
     ownership text CHECK (ownership IN ('unique', 'consumable', 'extend')),
     deleted_at timestamptz,
@@ -671,7 +671,7 @@ COMMENT ON TABLE billing.products IS 'The things a merchant sells (catalog produ
 COMMENT ON COLUMN billing.products.tier_group IS 'Products in one group are mutually exclusive: moving between them is an upgrade or downgrade.';
 COMMENT ON COLUMN billing.products.tier_rank IS 'Higher is more premium; orders upgrades and downgrades within tier_group.';
 COMMENT ON COLUMN billing.products.revision IS 'Advances when the product changes, its entitlement keys included.';
-COMMENT ON COLUMN billing.products.wallet_grant IS 'The credit a purchase grants; accepted purchases freeze its amount and expiry.';
+COMMENT ON COLUMN billing.products.credit_grant IS 'The credit a purchase grants; accepted purchases freeze its amount and expiry.';
 COMMENT ON COLUMN billing.products.ownership IS 'How holdings combine: unique (one live, per tier group), consumable (units stack) or extend (windows queue); NULL derives it.';
 COMMENT ON COLUMN billing.products.deleted_at IS 'Declaring the key again revives a deleted product.';
 COMMENT ON COLUMN billing.products.required_entitlements IS 'Keys a customer must hold to order the product, in byte order.';
@@ -1626,7 +1626,7 @@ CREATE TABLE billing.checkout_session_lines (
     billing_interval_hours integer CHECK (billing_interval_hours > 0),
     billing_interval_months integer CHECK (billing_interval_months BETWEEN 1 AND 1200),
     access_duration_hours integer CHECK (access_duration_hours > 0),
-    wallet_grant jsonb,
+    credit_grant jsonb,
     provider_access_default boolean NOT NULL DEFAULT false,
     PRIMARY KEY (merchant_id, checkout_session_id, "position"),
     FOREIGN KEY (merchant_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, id) ON DELETE CASCADE,
@@ -2012,7 +2012,7 @@ CREATE TABLE billing.invoice_lines (
     claim_key text,
     billing_interval_hours integer CHECK (billing_interval_hours > 0),
     access_duration_hours integer CHECK (access_duration_hours > 0),
-    wallet_grant jsonb,
+    credit_grant jsonb,
     subscription_id uuid,
     product_access_id uuid,
     created_at timestamptz NOT NULL DEFAULT now(),

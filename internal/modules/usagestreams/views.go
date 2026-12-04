@@ -18,9 +18,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/admission"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -47,7 +47,7 @@ type viewKey struct {
 // viewBuild is one view as the sync builds it.
 type viewBuild struct {
 	key        viewKey
-	cap        money.AdmissionCapacity
+	cap        ledger.AdmissionCapacity
 	view       billing.View
 	lines      map[string]bool
 	tier       billing.EffectiveTrustLevel
@@ -59,7 +59,7 @@ type viewing struct {
 	run    *syncRun
 	ctx    context.Context
 	q      *gen.Queries
-	money  *money.MoneyService
+	ledger *ledger.Service
 	usage  *storeUsage
 	defs   []limits.Definition
 	tiered map[string]bool
@@ -81,7 +81,7 @@ func (v *viewing) spend(customer uuid.UUID) limits.SpendFunc {
 	if v.spends == nil {
 		v.spends = map[uuid.UUID]limits.SpendFunc{}
 	}
-	f := v.money.RatedSpend(customer, v.run.FX)
+	f := v.ledger.RatedSpend(customer, v.run.FX.Convert)
 	v.spends[customer] = f
 	return f
 }
@@ -97,10 +97,10 @@ func (r *syncRun) views(ctx context.Context) error {
 		return nil
 	}
 	// What the views may be asked in is read before the snapshot.
-	currencies := r.Money.UsageCurrencies()
+	currencies := r.Ledger.UsageCurrencies()
 	r.viewable = map[string]bool{}
 	for _, vp := range r.p.Views {
-		code := money.NormalizeCurrency(string(vp.Currency))
+		code := ledger.NormalizeCurrency(string(vp.Currency))
 		r.viewable[code] = currencies.Supported(ctx, code)
 	}
 	return r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -110,9 +110,9 @@ func (r *syncRun) views(ctx context.Context) error {
 			return err
 		}
 		d := r.DB.NewWithPgxTx(tx)
-		v := &viewing{run: r, ctx: ctx, q: q, money: r.Money.WithDatabase(d),
+		v := &viewing{run: r, ctx: ctx, q: q, ledger: r.Ledger.WithDatabase(d),
 			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}}
-		v.usage = &storeUsage{v: v, admission: r.Money.Admission()}
+		v.usage = &storeUsage{v: v, admission: r.Ledger.Admission()}
 		return v.answer()
 	})
 }
@@ -147,7 +147,7 @@ func (v *viewing) answer() error {
 	var keys []viewKey
 	for _, vp := range r.p.Views {
 		if r.checkView(vp) == nil {
-			if k := (viewKey{vp.CustomerID.UUID(), money.NormalizeCurrency(string(vp.Currency))}); !slices.Contains(keys, k) {
+			if k := (viewKey{vp.CustomerID.UUID(), ledger.NormalizeCurrency(string(vp.Currency))}); !slices.Contains(keys, k) {
 				keys = append(keys, k)
 			}
 		}
@@ -163,7 +163,7 @@ func (v *viewing) answer() error {
 				customers = append(customers, k.customer)
 			}
 		}
-		if v.levels, err = v.money.CustomersTrustLevels(ctx, customers); err != nil {
+		if v.levels, err = v.ledger.CustomersTrustLevels(ctx, customers); err != nil {
 			return err
 		}
 	}
@@ -189,7 +189,7 @@ func (v *viewing) answer() error {
 			refuse(i, prefixParam(err, fmt.Sprintf("views[%d]", i)))
 			continue
 		}
-		k := viewKey{vp.CustomerID.UUID(), money.NormalizeCurrency(string(vp.Currency))}
+		k := viewKey{vp.CustomerID.UUID(), ledger.NormalizeCurrency(string(vp.Currency))}
 		if err := failed[k]; err != nil {
 			refuse(i, err)
 			continue
@@ -233,7 +233,7 @@ func (v *viewing) answer() error {
 			eventTypes = append(eventTypes, p.eventType)
 		}
 	}
-	prices, err := v.money.PricesInForce(ctx, v.q, customers, eventTypes)
+	prices, err := v.ledger.PricesInForce(ctx, v.q, customers, eventTypes)
 	if err != nil {
 		return err
 	}
@@ -287,7 +287,7 @@ func (r *syncRun) checkView(vp billing.ViewParams) error {
 		return apperr.New(http.StatusForbidden, billing.CodeServiceCredentialCustomerScopeDenied, "the credential's customer scope does not include the customer").WithParam("customer_id")
 	case vp.InvokerType != "" && vp.InvokerType != billing.InvokerTypeCustomer && vp.InvokerType != billing.InvokerTypeDelegated:
 		return invalid("invoker_type", `invoker_type must be "customer" or "delegated"`)
-	case !r.viewable[money.NormalizeCurrency(string(vp.Currency))]:
+	case !r.viewable[ledger.NormalizeCurrency(string(vp.Currency))]:
 		return apperr.New(http.StatusBadRequest, billing.CodeCurrencyUnsupported, "currency is not supported").WithParam("currency")
 	}
 	return nil
@@ -297,7 +297,7 @@ func (v *viewing) tier(key viewKey) (billing.EffectiveTrustLevel, error) {
 	if tier, ok := v.tiers[key]; ok {
 		return tier, nil
 	}
-	tier, err := v.money.TrustLevel(v.ctx, billing.CustomerID(key.customer), key.currency)
+	tier, err := v.ledger.TrustLevel(v.ctx, billing.CustomerID(key.customer), key.currency)
 	if err == nil {
 		v.tiers[key] = tier
 	}
@@ -370,7 +370,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
-				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
+				return v.ledger.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}
 		lines, err := reader.Standings(ctx, eligible)
 		if err != nil {
@@ -461,13 +461,13 @@ func (v *viewing) granted(b *viewBuild, eventType string) bool {
 // pricing is how a gate costs a customer's request of an event type in a
 // currency: how each named-unit limit counts it, and the money cards in
 // force for the customer with their price bounds.
-func (v *viewing) pricing(prices *money.PricesInForce, k pricingKey) (billing.ViewPricing, error) {
+func (v *viewing) pricing(prices *ledger.PricesInForce, k pricingKey) (billing.ViewPricing, error) {
 	currency, eventType := k.currency, k.eventType
 	pinned, unpriced, err := prices.Cards(k.customer, eventType, currency)
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
-	cards, bounds, err := money.ViewCards(pinned)
+	cards, bounds, err := ledger.ViewCards(pinned)
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}

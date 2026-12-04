@@ -14,7 +14,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/pagination"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
@@ -32,23 +32,23 @@ func (s *Service) GetWallet(ctx context.Context, customer billing.CustomerID, cu
 	}
 	var out *billing.Wallet
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		bal, err := s.moneyService().GetBalanceForCustomer(ctx, customer, currency)
+		bal, err := s.ledgerService().GetBalanceForCustomer(ctx, customer, currency)
 		if err != nil {
 			return err
 		}
 		var receivable *billing.Receivable
-		if !money.IsMerchantUnit(currency) {
-			billingMode, err := s.moneyService().GetAdmissionBillingMode(ctx, customer, currency)
+		if !ledger.IsMerchantUnit(currency) {
+			billingMode, err := s.ledgerService().GetAdmissionBillingMode(ctx, customer, currency)
 			if err != nil {
 				return err
 			}
-			due, err := s.moneyService().GetOutstandingOwed(ctx, customer, currency)
+			due, err := s.ledgerService().GetOutstandingOwed(ctx, customer, currency)
 			if err != nil {
 				return err
 			}
 			receivable = &billing.Receivable{BillingMode: billing.BillingMode(billingMode), AmountDue: due}
 		}
-		out, err = s.moneyService().PublicWallet(ctx, bal, receivable)
+		out, err = s.ledgerService().PublicWallet(ctx, bal, receivable)
 		return err
 	})
 	if err != nil {
@@ -189,12 +189,12 @@ func (s *Service) GetUsage(ctx context.Context, customer billing.CustomerID, par
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		zone := report.zone
 		if zone == nil {
-			if zone, err = s.moneyService().AccountingZone(ctx); err != nil {
+			if zone, err = s.ledgerService().AccountingZone(ctx); err != nil {
 				return err
 			}
 		}
 		out.Timezone = zone.String()
-		from, to := money.LocalDays(zone, report.from, report.to)
+		from, to := ledger.LocalDays(zone, report.from, report.to)
 		rows, err := s.usageRows(ctx, report.groupBy, eventstore.HistoryFilter{CustomerID: billing.CustomerID(customer.UUID()), Currency: report.currency, From: from, To: to, Zone: zone})
 		if err != nil {
 			return err
@@ -266,7 +266,7 @@ func (s *Service) GetUsageSeries(ctx context.Context, customer billing.CustomerI
 	out := &billing.UsageSeries{CustomerID: customer, Currency: catalog.Currency(currency), Interval: params.Interval, GroupBy: groupBy, Buckets: []billing.UsageBucket{}}
 	err = s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 		if zone == nil {
-			if zone, err = s.moneyService().AccountingZone(ctx); err != nil {
+			if zone, err = s.ledgerService().AccountingZone(ctx); err != nil {
 				return err
 			}
 		}
@@ -317,16 +317,16 @@ func (s *Service) GetUsageSeries(ctx context.Context, customer billing.CustomerI
 func (s *Service) usageRows(ctx context.Context, by billing.UsageGroupBy, f eventstore.HistoryFilter) ([]eventstore.UsageBucket, error) {
 	if by != billing.UsageByInvoker {
 		if f.Zone == nil {
-			return s.moneyService().UsageBuckets(ctx, f)
+			return s.ledgerService().UsageBuckets(ctx, f)
 		}
-		return s.moneyService().UsageHistory(ctx, f)
+		return s.ledgerService().UsageHistory(ctx, f)
 	}
 	if s.rt != nil && s.rt.EventStore != nil {
 		if err := s.rt.EventStore.RequireEventsKept(s.now(), f.From); err != nil {
 			return nil, err
 		}
 	}
-	return s.moneyService().UsageEvents(ctx, f)
+	return s.ledgerService().UsageEvents(ctx, f)
 }
 
 // groupRows are groups as a usage read answers them.
@@ -400,7 +400,7 @@ func usageGroups(rows []eventstore.UsageBucket, by billing.UsageGroupBy) []usage
 }
 
 // SetCreditAccountSettings upserts a customer's spend policy in one currency.
-func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in money.AccountSettingsInput) error {
+func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing.CustomerID, currency string, in ledger.AccountSettingsInput) error {
 	if customer.IsZero() {
 		return fmt.Errorf("customer required")
 	}
@@ -409,7 +409,7 @@ func (s *Service) SetCreditAccountSettings(ctx context.Context, customer billing
 		return err
 	}
 	return s.rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
-		_, err := s.moneyService().UpsertAccountSettings(ctx, customer, currency, in)
+		_, err := s.ledgerService().UpsertAccountSettings(ctx, customer, currency, in)
 		return err
 	})
 }
@@ -430,5 +430,5 @@ func (s *Service) GetCreditAccountSettings(ctx context.Context, customer billing
 	if err != nil {
 		return nil, err
 	}
-	return s.moneyService().GetAccountSettingsForCustomer(ctx, customer, currency)
+	return s.ledgerService().GetAccountSettingsForCustomer(ctx, customer, currency)
 }

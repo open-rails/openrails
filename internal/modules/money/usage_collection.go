@@ -12,8 +12,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -100,6 +100,24 @@ func cardCurrency(currency string) bool {
 	return moneyutil.RequireFiatCurrency(currency) == nil
 }
 
+// CanCollectUsage reports whether a customer's default card can collect usage
+// off-session in currency through one PSP under a live unscheduled mandate.
+func (s *MoneyService) CanCollectUsage(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, currency string, defaultCard *uuid.UUID) (bool, error) {
+	if defaultCard == nil || !cardCurrency(currency) {
+		return false, nil
+	}
+	method, err := s.collectionMethodFor(ctx, q, merchantID, customerID, currency, usageCollectionEnqueue{
+		paymentMethodID: defaultCard, initiator: charge.InitiatorMerchant, read: true,
+	})
+	if errors.Is(err, ErrDefaultPaymentMethodInvalid) || errors.Is(err, ErrDefaultPaymentMethodRequired) || errors.Is(err, payments.ErrAgreementRequired) || errors.Is(err, payments.ErrNoRoute) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return method != nil, nil
+}
+
 // CollectDueUsageInvoice queues the scheduled collection of a usage invoice whose
 // next charge is due: one invoice_collection operation, which its own job
 // charges. An invoice whose customer has no card that can pay it waits until a
@@ -152,7 +170,7 @@ func (s *MoneyService) collectUsage(ctx context.Context, runner *intents.Runner,
 	if request.IdempotencyKey == "" || len(request.IdempotencyKey) > 255 {
 		return nil, fmt.Errorf("idempotency_key must be between 1 and 255 bytes")
 	}
-	key := charge.CustomerPaymentKey(TypeInvoiceCollection, customer.UUID(), request.IdempotencyKey)
+	key := payments.CustomerPaymentKey(TypeInvoiceCollection, customer.UUID(), request.IdempotencyKey)
 	pm := request.PaymentMethodID
 	intentID, replayed, err := s.enqueueUsageCollection(ctx, customer, request.InvoiceID, usageCollectionEnqueue{
 		manual: true, paymentMethodID: &pm, operationKey: key, origin: intents.OriginUser, originReason: "verified customer usage payment", initiator: charge.InitiatorCustomer,
@@ -184,7 +202,7 @@ func collectible(invoice gen.BillingInvoice) int64 {
 }
 
 func scheduledUsageCollectionEligible(invoice gen.BillingInvoice, now time.Time) bool {
-	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod != CollectionChargeAutomatically ||
+	if invoice.CollectionOwner != string(billing.InvoiceCollectionEngine) || invoice.Status != string(billing.InvoiceOpen) || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.CollectionMethod != ledger.CollectionChargeAutomatically ||
 		collectible(invoice) <= 0 {
 		return false
 	}
@@ -385,7 +403,7 @@ type usageCharge struct {
 	method              *gen.BillingPaymentMethod
 	psp                 uuid.UUID
 	custody             custodians.FrozenBinding
-	instrument          charge.FrozenInstrument
+	instrument          payments.FrozenInstrument
 	due                 int64
 	amountMinor         moneyutil.Cents
 	providerCustomerRef string
@@ -418,7 +436,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 		}
 	}
 	method, err := s.collectionMethodFor(ctx, q, merchantID, customerID, invoice.Currency, opts)
-	if errors.Is(err, charge.ErrAgreementRequired) && !opts.manual {
+	if errors.Is(err, payments.ErrAgreementRequired) && !opts.manual {
 		return usageCharge{kind: usageChargeAgreementStop}, nil
 	}
 	if !opts.manual && (err == nil && method == nil || errors.Is(err, ErrDefaultPaymentMethodInvalid)) {
@@ -429,7 +447,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 	}
 	// The account the charge goes through: the card's own PSP, or the one
 	// PSP of its rail that reaches its custodian.
-	psp, err := charge.RoutePSP(ctx, charge.CustodyOf(s.db), *method)
+	psp, err := payments.RoutePSP(ctx, payments.CustodyOf(s.db), *method)
 	if err != nil {
 		return usageCharge{}, fmt.Errorf("route invoice %s collection: %w", invoice.ID, err)
 	}
@@ -442,7 +460,7 @@ func (s *MoneyService) usageCharge(ctx context.Context, q *gen.Queries, merchant
 			return usageCharge{kind: usageChargeObserved, method: method, psp: psp, receipt: receipt}, nil
 		}
 	}
-	custody, err := charge.FreezeCustodianBinding(ctx, s.custodiansRegistry(), q, charge.CustodyOf(s.db), *method, psp, s.hyperSwitchDeployment)
+	custody, err := payments.FreezeCustodianBinding(ctx, s.custodiansRegistry(), q, payments.CustodyOf(s.db), *method, psp, s.hyperSwitchDeployment)
 	if err != nil {
 		return usageCharge{}, err
 	}
@@ -566,7 +584,7 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 		}
 		return nil, fmt.Errorf("load collection payment method: %w", err)
 	}
-	if method.MerchantID != merchantID || method.CustomerID != customerID || !paymentmethods.Chargeable(method) {
+	if method.MerchantID != merchantID || method.CustomerID != customerID || !payments.Chargeable(method) {
 		return nil, ErrDefaultPaymentMethodInvalid
 	}
 	if descriptor, ok := rails.Lookup(models.Rail(method.Rail)); !ok || !descriptor.SupportsChargeSavedMethod {
@@ -576,8 +594,8 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 		return nil, ErrCustomerPaymentUnsupported
 	}
 	if opts.initiator == charge.InitiatorMerchant {
-		if err := requireCollectionAgreement(ctx, q, charge.CustodyOf(s.db), method, opts.read); err != nil {
-			if opts.manual && errors.Is(err, charge.ErrAgreementRequired) {
+		if err := requireCollectionAgreement(ctx, q, payments.CustodyOf(s.db), method, opts.read); err != nil {
+			if opts.manual && errors.Is(err, payments.ErrAgreementRequired) {
 				return nil, fmt.Errorf("%w: %w", ErrDefaultPaymentMethodInvalid, err)
 			}
 			return nil, err
@@ -591,14 +609,14 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 // account that charges it: never given, or waiting for consent after the
 // card was reissued under another brand.
 func requireCollectionAgreement(ctx context.Context, q *gen.Queries, custody *merchants.Service, method gen.BillingPaymentMethod, read bool) error {
-	psp, err := charge.RoutePSP(ctx, custody, method)
+	psp, err := payments.RoutePSP(ctx, custody, method)
 	if err != nil {
 		return err
 	}
 	if read {
-		_, err = mandates.ReadForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
+		_, err = payments.ReadMandateForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
 	} else {
-		_, err = mandates.ForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
+		_, err = payments.MandateForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
 	}
 	return err
 }
@@ -607,14 +625,14 @@ func requireCollectionAgreement(ctx context.Context, q *gen.Queries, custody *me
 // card carries no agreement for a merchant-initiated charge, and asks the
 // customer to act. Designating a card resumes it.
 func stopCollectionForAgreement(ctx context.Context, d *db.DB, invoice gen.BillingInvoice, now time.Time) error {
-	failure := billing.PaymentFailure{Reason: charge.AgreementRequiredCode, Message: charge.ErrAgreementRequired.Error()}
+	failure := billing.PaymentFailure{Reason: payments.AgreementRequiredCode, Message: payments.ErrAgreementRequired.Error()}
 	if err := usage.StopCollection(ctx, d.Gen(ctx), invoice.MerchantID, invoice.ID, failure, now); err != nil {
 		return err
 	}
 	action := collection.Decision{Outcome: collection.AwaitMethod, Action: decline.FixPaymentMethod}
 	// No attempt or decline names this stop: once stopped, the invoice is not
 	// stopped again until a card resumes it.
-	return queueCollectionOutcome(ctx, d, uuidutil.NewV7(), invoice, action, charge.AgreementRequiredCode, now)
+	return queueCollectionOutcome(ctx, d, uuidutil.NewV7(), invoice, action, payments.AgreementRequiredCode, now)
 }
 
 // endSpentCollection ends a case the merchant's lowered policy spends, at its
@@ -643,13 +661,13 @@ func endSpentCollection(ctx context.Context, d *db.DB, invoice gen.BillingInvoic
 // a merchant-initiated collection runs under the customer's active
 // unscheduled mandate; a customer-present payment cites the card's
 // unscheduled lineage, or stores it.
-func collectionInstrument(ctx context.Context, q *gen.Queries, method gen.BillingPaymentMethod, psp uuid.UUID, initiator charge.Initiator) (charge.FrozenInstrument, error) {
-	instrument := charge.FreezeInstrument(method, psp)
+func collectionInstrument(ctx context.Context, q *gen.Queries, method gen.BillingPaymentMethod, psp uuid.UUID, initiator charge.Initiator) (payments.FrozenInstrument, error) {
+	instrument := payments.FreezeInstrument(method, psp)
 	var err error
 	if initiator == charge.InitiatorMerchant {
-		instrument.Mandate, err = mandates.ForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
+		instrument.Mandate, err = payments.MandateForCollection(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp)
 		return instrument, err
 	}
-	instrument.Mandate, err = mandates.Citable(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp, method.Rail, charge.AgreementCardOnFile)
+	instrument.Mandate, err = payments.CitableMandate(ctx, q, method.MerchantID, method.CustomerID, method.ID, psp, method.Rail, charge.AgreementCardOnFile)
 	return instrument, err
 }

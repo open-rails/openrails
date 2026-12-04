@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failures"
-	"github.com/open-rails/openrails/internal/modules/money"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 const (
@@ -28,9 +28,9 @@ const (
 // row. A customer whose posting failed stays due and fails the pass once the
 // others are done.
 type UsagePostingWorker struct {
-	DB    *db.DB
-	Money *money.MoneyService
-	Log   *slog.Logger
+	DB     *db.DB
+	Ledger *ledger.Service
+	Log    *slog.Logger
 }
 
 // DueBy reports a customer whose usage was due to post by at.
@@ -40,7 +40,7 @@ func (w UsagePostingWorker) DueBy(ctx context.Context, at time.Time) (bool, erro
 }
 
 func (w UsagePostingWorker) Pass(ctx context.Context) error {
-	now := w.Money.Clock().Now()
+	now := w.Ledger.Clock().Now()
 	args := gen.ListDueUsagePostingsParams{DueAt: now, RowLimit: usagePostingBatch}
 	failed := failures.New("usage postings")
 	for {
@@ -50,7 +50,7 @@ func (w UsagePostingWorker) Pass(ctx context.Context) error {
 		}
 		for _, row := range due {
 			err := w.DB.RunInMerchantScope(ctx, billing.MerchantID(row.MerchantID), "usage posting", func(ctx context.Context) error {
-				_, err := w.Money.PostDueUsage(ctx, row.CustomerID, row.Currency, now)
+				_, err := w.Ledger.PostDueUsage(ctx, row.CustomerID, row.Currency, now)
 				return err
 			})
 			failed.Add(fmt.Sprintf("%s/%s/%s", row.MerchantID, row.CustomerID, row.Currency), err)

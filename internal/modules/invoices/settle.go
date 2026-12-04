@@ -20,8 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/money/revenue"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	paycharge "github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -261,7 +260,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 		return "", err
 	}
 	if charge != nil && !charge.Manual && charge.Reuse {
-		if err := mandates.RecordStored(ctx, q, mandates.Stored{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
+		if err := payments.RecordStoredMandate(ctx, q, payments.StoredMandate{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
 			Rail: charge.Rail, Lineage: *charge.lineage(), AcceptedAt: now}); err != nil {
 			return "", err
 		}
@@ -270,7 +269,7 @@ func (s *Service) settle(ctx context.Context, d *db.DB, invoice *Invoice, charge
 	if err != nil {
 		return "", err
 	}
-	services := map[uuid.UUID]revenue.Service{}
+	services := map[uuid.UUID]ledger.ServicePeriod{}
 	for _, line := range invoice.Lines {
 		if slices.ContainsFunc(owned, func(o intents.OwnedLine) bool { return o.Position == line.Position }) {
 			continue
@@ -421,7 +420,7 @@ func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, cha
 // wallet grant for a credit product, product access otherwise. A subscription's
 // first period is the service its line's revenue is recognised over; own: it
 // keeps the charge's card as its own (adoptCard).
-func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]revenue.Service, now time.Time) error {
+func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]ledger.ServicePeriod, now time.Time) error {
 	q := d.Gen(ctx)
 	switch {
 	case line.BillingIntervalHours != nil || line.BillingIntervalMonths != nil:
@@ -481,14 +480,14 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 		}
 		// The engine's card agreement; a provider holds its own.
 		if charge.Enrolled == nil && charge.PaymentMethodID != uuid.Nil {
-			if _, err := mandates.Create(ctx, q, mandates.Agreement{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
+			if _, err := payments.CreateMandate(ctx, q, payments.MandateAgreement{MerchantID: invoice.MerchantID, CustomerID: invoice.CustomerID, PaymentMethodID: charge.PaymentMethodID, PSPID: charge.PSPID,
 				Rail: charge.Rail, Kind: paycharge.AgreementRecurring, SubscriptionID: &sub.ID, Lineage: charge.lineage(), AcceptedAt: now}); err != nil {
 				return err
 			}
 		}
-		services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
+		services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd}
 		if line.BillingIntervalMonths != nil {
-			services[line.ID] = revenue.Service{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
+			services[line.ID] = ledger.ServicePeriod{Starts: terms.PeriodStart, Ends: terms.PeriodEnd, Months: int(*line.BillingIntervalMonths)}
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: invoice.MerchantID, ID: line.ID, SubscriptionID: &sub.ID}); err != nil {
 			return err
@@ -512,7 +511,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 				return err
 			}
 		}
-	case len(line.WalletGrant) > 0 && string(line.WalletGrant) != "null":
+	case len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null":
 		// Credit delivery is shared with recurring lines below. A one-time
 		// credit purchase produces no subscription or product-access window.
 	default:
@@ -537,7 +536,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			}
 		}
 	}
-	if len(line.WalletGrant) > 0 && string(line.WalletGrant) != "null" {
+	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
 		if charge == nil {
 			return errors.New("a credit line needs its charge")
 		}

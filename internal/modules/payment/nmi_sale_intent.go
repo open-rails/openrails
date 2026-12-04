@@ -24,9 +24,6 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/attempts"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
@@ -308,17 +305,17 @@ func (h *NMISaleIntentHandler) fenceSale(ctx context.Context, in gen.BillingProv
 		if err != nil {
 			return err
 		}
-		if method.CustomerID.String() != p.UserID || !paymentmethods.Chargeable(method) {
+		if method.CustomerID.String() != p.UserID || !payments.Chargeable(method) {
 			return errors.New("sale method changed before submission")
 		}
 		if err := p.Instrument.Matches(method); err != nil {
 			return err
 		}
 		q := h.database().NewWithPgxTx(tx).Gen(ctx)
-		if err := mandates.Recheck(ctx, q, in.MerchantID, p.ReuseConsent); err != nil {
+		if err := payments.RecheckMandate(ctx, q, in.MerchantID, p.ReuseConsent); err != nil {
 			return err
 		}
-		return mandates.Recheck(ctx, q, in.MerchantID, p.Instrument.Mandate)
+		return payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate)
 	})
 	if err != nil {
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence("instrument changed before submission", map[string]any{"not_executed": true})), false
@@ -743,9 +740,9 @@ func saleResultEvidence(evidence map[string]any) map[string]any {
 // recordSaleAttempt records the sale's answer in its completion transaction:
 // its target is the invoice it pays; method is the card charged, nil for a
 // new card that was not saved.
-func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID, method *uuid.UUID, a attempts.Attempt, at time.Time) error {
+func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID, method *uuid.UUID, a payments.Attempt, at time.Time) error {
 	a.MerchantID, a.CustomerID, a.PSPID, a.Rail = in.MerchantID, customer, *in.PspID, in.Rail
-	a.Kind, a.At, a.Target, a.Step = attempts.Initial, at, p.InvoiceID.String(), "charge"
+	a.Kind, a.At, a.Target, a.Step = payments.AttemptKindInitial, at, p.InvoiceID.String(), "charge"
 	if p.CheckoutSessionID != uuid.Nil {
 		a.Target, a.CheckoutSessionID = p.CheckoutSessionID.String(), &p.CheckoutSessionID
 	} else {
@@ -755,7 +752,7 @@ func recordSaleAttempt(ctx context.Context, d *db.DB, in gen.BillingProviderInte
 	a.Amount, a.Currency, a.PaymentMethodID, a.ProviderIntentID = p.Amount, p.Currency, method, &in.ID
 	a.TokenType = saleTokenType(p)
 	a.Sent = p.Instrument.Mandate
-	return attempts.Record(ctx, d.Gen(ctx), a)
+	return payments.RecordAttempt(ctx, d.Gen(ctx), a)
 }
 
 func salePayable(p payments.NMISalePayload) (string, string) {

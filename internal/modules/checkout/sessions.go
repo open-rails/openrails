@@ -291,7 +291,7 @@ func storeLines(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSess
 		}
 		if line.Credit != nil {
 			var err error
-			p.WalletGrant, err = json.Marshal(line.Credit)
+			p.CreditGrant, err = json.Marshal(line.Credit)
 			if err != nil {
 				return err
 			}

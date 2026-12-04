@@ -141,9 +141,9 @@ var referenceChecks = []rowCheck{
 	// product sells in a unit.
 	{"prices", `NOT archived AND EXISTS (SELECT 1 FROM billing.products pr
    WHERE pr.merchant_id=$1 AND pr.id=prices.product_id AND NOT pr.archived AND (
-    (prices.customer_amount IS NOT NULL AND (pr.wallet_grant IS NULL OR NOT COALESCE((pr.wallet_grant->>'from_payment')::boolean,false)))
-    OR (pr.wallet_grant IS NOT NULL AND (
-       (prices.currency IS DISTINCT FROM pr.wallet_grant->>'currency' AND pr.wallet_grant->>'currency' = ANY(` + registryCurrencies + `))
+    (prices.customer_amount IS NOT NULL AND (pr.credit_grant IS NULL OR NOT COALESCE((pr.credit_grant->>'from_payment')::boolean,false)))
+    OR (pr.credit_grant IS NOT NULL AND (
+       (prices.currency IS DISTINCT FROM pr.credit_grant->>'currency' AND pr.credit_grant->>'currency' = ANY(` + registryCurrencies + `))
        OR prices.currency <> ALL(` + registryCurrencies + `)
        OR (prices.customer_amount IS NULL AND prices.amount<=0)))))`},
 
@@ -182,8 +182,8 @@ var referenceChecks = []rowCheck{
   SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=wallet_grants.payment_id
     AND p.reversal_kind IS NULL AND p.customer_id=wallet_grants.customer_id AND p.currency=wallet_grants.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
-        AND l.product_id=wallet_grants.product_id AND l.wallet_grant IS NOT NULL
-        AND (l.wallet_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.amount
+        AND l.product_id=wallet_grants.product_id AND l.credit_grant IS NOT NULL
+        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.amount
         AND l.amount=wallet_grants.paid_amount))`},
 
 	{"provider_intents", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND

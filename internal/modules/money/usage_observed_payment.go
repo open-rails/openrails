@@ -14,8 +14,8 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/paymentlog"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
@@ -272,7 +272,7 @@ func (s *MoneyService) RecoverObservedUsagePayment(ctx context.Context, receipt 
 		if err = q.InsertInvoicePayment(ctx, gen.InsertInvoicePaymentParams{ID: paymentID, MerchantID: mid.UUID(), CustomerID: invoice.CustomerID, InvoiceID: invoiceID, Currency: invoice.Currency, Amount: charged, Channel: string(models.ChannelRail), Rail: new("nmi"), TransactionID: facts.Sale.TransactionID, PspID: &receipt.psp, PaidAt: facts.PaidAt, Now: s.now(), TokenType: new(charge.TokenTypePSPToken)}); err != nil {
 			return err
 		}
-		if err := paymentlog.Inserted(ctx, q, mid.UUID(), paymentID); err != nil {
+		if err := payments.LogInserted(ctx, q, mid.UUID(), paymentID); err != nil {
 			return err
 		}
 		if err := overpay(ctx, q, mid.UUID(), invoice.CustomerID, invoice.Currency, charged-due, paymentID, s.now()); err != nil {

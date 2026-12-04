@@ -11,8 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/jobargs"
 
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 
@@ -169,11 +168,11 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 				return errors.New("engine admission requires typed system-owned terms")
 			}
 			if p.CustodianID != uuid.Nil {
-				handle := paymentmethods.CustodianHandle{Custodian: p.CustodianID, Method: payload.Instrument.RailMethodRef}
-				if err := paymentmethods.LockCustodianHandles(ctx, d.Gen(ctx), p.MerchantID, handle); err != nil {
+				handle := payments.CustodianHandle{Custodian: p.CustodianID, Method: payload.Instrument.RailMethodRef}
+				if err := payments.LockCustodianHandles(ctx, d.Gen(ctx), p.MerchantID, handle); err != nil {
 					return err
 				}
-				if err := paymentmethods.RequireCustodianHandleAvailable(ctx, d.Gen(ctx), p.MerchantID, handle); err != nil {
+				if err := payments.RequireCustodianHandleAvailable(ctx, d.Gen(ctx), p.MerchantID, handle); err != nil {
 					return err
 				}
 			}
@@ -185,13 +184,13 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 			if err != nil {
 				return err
 			}
-			if charged == nil || method.ID != *charged || method.CustomerID != engineCustomer || !paymentmethods.Chargeable(method) {
+			if charged == nil || method.ID != *charged || method.CustomerID != engineCustomer || !payments.Chargeable(method) {
 				return errors.New("engine admission payment method changed")
 			}
 			if err := payload.Instrument.Matches(method); err != nil {
 				return err
 			}
-			if err := mandates.Recheck(ctx, d.Gen(ctx), p.MerchantID, payload.Instrument.Mandate); err != nil {
+			if err := payments.RecheckMandate(ctx, d.Gen(ctx), p.MerchantID, payload.Instrument.Mandate); err != nil {
 				return err
 			}
 			c, _, err := subscriptions.LockCase(ctx, d, sub)
@@ -292,10 +291,10 @@ func (s *Store) Enqueue(ctx context.Context, p EnqueueParams) (gen.BillingProvid
 		if err != nil {
 			return err
 		}
-		if method.CustomerID.String() != accepted.UserID || method.Rail != row.Rail || !paymentmethods.Chargeable(method) {
+		if method.CustomerID.String() != accepted.UserID || method.Rail != row.Rail || !payments.Chargeable(method) {
 			return apperr.Conflictf("payment method changed before upgrade admission")
 		}
-		if accepted.Instrument.Matches(method) != nil || mandates.Recheck(ctx, d.Gen(ctx), row.MerchantID, accepted.Instrument.Mandate) != nil {
+		if accepted.Instrument.Matches(method) != nil || payments.RecheckMandate(ctx, d.Gen(ctx), row.MerchantID, accepted.Instrument.Mandate) != nil {
 			return apperr.Conflictf("payment method changed before upgrade admission")
 		}
 		return nil

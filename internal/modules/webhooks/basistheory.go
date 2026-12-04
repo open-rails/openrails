@@ -20,7 +20,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
 	"github.com/open-rails/openrails/internal/rails"
@@ -145,9 +145,9 @@ func (s *basisTheoryWebhookService) cardsGone(ctx context.Context, evt basistheo
 	for _, id := range methods {
 		err := s.d.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			d := s.d.DB.NewWithPgxTx(tx)
-			applied, _, err := life.ApplyCardLifecycle(ctx, d, paymentmethods.CardEvent{MerchantID: mid, PaymentMethodID: id,
-				Source: paymentmethods.SourceProviderRead, Advice: paymentmethods.AdviceGone, At: s.now()})
-			if err != nil || applied.Change != paymentmethods.CardGone {
+			applied, _, err := life.ApplyCardLifecycle(ctx, d, payments.CardEvent{MerchantID: mid, PaymentMethodID: id,
+				Source: payments.SourceProviderRead, Advice: payments.AdviceGone, At: s.now()})
+			if err != nil || applied.Change != payments.CardGone {
 				return err
 			}
 			evidence, _ := json.Marshal(map[string]any{"payment_method_id": id, "custodian_id": cid, "event": evt.Type})
@@ -189,10 +189,10 @@ func (s *basisTheoryWebhookService) refreshInstrumentFromToken(ctx context.Conte
 	if err != nil {
 		return fmt.Errorf("basistheory token.updated: find instruments: %w", err)
 	}
-	card := paymentmethods.Card{Card: btCard(token.Card), Fingerprint: token.Fingerprint}
+	card := payments.Card{Card: btCard(token.Card), Fingerprint: token.Fingerprint}
 	for _, id := range methods {
-		if _, err := applyCardEvent(ctx, s.d.DB, s.d.SubscriptionLifecycleService, paymentmethods.CardEvent{MerchantID: mid, PaymentMethodID: id,
-			Source: paymentmethods.SourceProviderRead, Card: card, At: s.now()}); err != nil {
+		if _, err := applyCardEvent(ctx, s.d.DB, s.d.SubscriptionLifecycleService, payments.CardEvent{MerchantID: mid, PaymentMethodID: id,
+			Source: payments.SourceProviderRead, Card: card, At: s.now()}); err != nil {
 			return fmt.Errorf("basistheory token.updated: %w", err)
 		}
 	}
@@ -260,8 +260,8 @@ func (s *basisTheoryWebhookService) foldNetworkTokenStatus(ctx context.Context, 
 		return fmt.Errorf("basistheory %s: find instruments: %w", evt.Type, err)
 	}
 	for _, id := range methods {
-		if _, err := applyCardEvent(ctx, s.d.DB, s.d.SubscriptionLifecycleService, paymentmethods.CardEvent{MerchantID: mid, PaymentMethodID: id,
-			Source: paymentmethods.SourceNetworkToken, Card: paymentmethods.Card{NetworkTokenStatus: status}, At: s.now()}); err != nil {
+		if _, err := applyCardEvent(ctx, s.d.DB, s.d.SubscriptionLifecycleService, payments.CardEvent{MerchantID: mid, PaymentMethodID: id,
+			Source: payments.SourceNetworkToken, Card: payments.Card{NetworkTokenStatus: status}, At: s.now()}); err != nil {
 			return fmt.Errorf("basistheory %s: fold network token status: %w", evt.Type, err)
 		}
 	}
@@ -270,11 +270,11 @@ func (s *basisTheoryWebhookService) foldNetworkTokenStatus(ctx context.Context, 
 
 // applyCardEvent applies one card event in its own transaction and delivers
 // the notices it queued once it commits.
-func applyCardEvent(ctx context.Context, database *db.DB, life *subscriptions.SubscriptionLifecycleService, ev paymentmethods.CardEvent) (paymentmethods.CardLifecycle, error) {
+func applyCardEvent(ctx context.Context, database *db.DB, life *subscriptions.SubscriptionLifecycleService, ev payments.CardEvent) (payments.CardLifecycle, error) {
 	if life == nil {
-		return paymentmethods.CardLifecycle{}, errors.New("card lifecycle: no lifecycle service wired")
+		return payments.CardLifecycle{}, errors.New("card lifecycle: no lifecycle service wired")
 	}
-	var applied paymentmethods.CardLifecycle
+	var applied payments.CardLifecycle
 
 	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

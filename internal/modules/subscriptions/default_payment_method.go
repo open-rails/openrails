@@ -17,8 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/mandates"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -147,11 +146,11 @@ func DefaultCandidate(ctx context.Context, custody *merchants.Service, merchantI
 	if descriptor, ok := rails.Lookup(card.Rail); !ok || !descriptor.SupportsChargeSavedMethod {
 		return uuid.Nil, nil, fmt.Errorf("%w: rail %q charges no saved card", ErrDefaultPaymentMethodInvalid, card.Rail)
 	}
-	psp, err := charge.RouteCard(ctx, custody, merchantID, card)
+	psp, err := payments.RouteCard(ctx, custody, merchantID, card)
 	if err != nil {
 		return uuid.Nil, nil, fmt.Errorf("%w: %w", ErrDefaultPaymentMethodInvalid, err)
 	}
-	lineage, err := cite(psp, mandates.CitableKinds(string(card.Rail), charge.AgreementUnscheduled))
+	lineage, err := cite(psp, payments.CitableMandateKinds(string(card.Rail), charge.AgreementUnscheduled))
 	if err != nil {
 		return uuid.Nil, nil, err
 	}
@@ -348,8 +347,8 @@ func (s *SubscriptionLifecycleService) planDefault(ctx context.Context, d *db.DB
 	}
 	// The default carries the customer's consent to collection: its
 	// unscheduled mandate cites the card's own lineage.
-	if plan.psp, plan.unscheduled, err = DefaultCandidate(ctx, charge.CustodyOf(d), merchantID, card, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
-		return mandates.CitableOf(ctx, q, merchantID, c.Customer, method.ID, psp, kinds)
+	if plan.psp, plan.unscheduled, err = DefaultCandidate(ctx, payments.CustodyOf(d), merchantID, card, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
+		return payments.CitableMandateOf(ctx, q, merchantID, c.Customer, method.ID, psp, kinds)
 	}); err != nil {
 		return nil, nil, err
 	}
@@ -420,7 +419,7 @@ func (s *SubscriptionLifecycleService) applyDefault(ctx context.Context, d *db.D
 	if err := subscriptionlog.DefaultCardChanged(ctx, q, merchantID, customer, plan.previous, &method.ID, subscriptionlog.By(ctx, "")); err != nil {
 		return nil, err
 	}
-	if _, err := mandates.Replace(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: customer, PaymentMethodID: method.ID, PSPID: plan.psp, Rail: method.Rail,
+	if _, err := payments.ReplaceMandate(ctx, q, payments.MandateAgreement{MerchantID: merchantID, CustomerID: customer, PaymentMethodID: method.ID, PSPID: plan.psp, Rail: method.Rail,
 		Kind: charge.AgreementUnscheduled, Lineage: plan.unscheduled, AcceptedAt: now}, now); err != nil {
 		return nil, err
 	}
@@ -582,7 +581,7 @@ func (s *SubscriptionLifecycleService) VerifyNMIScheduleMove(ctx context.Context
 		if err != nil {
 			return err
 		}
-		if !paymentmethods.Chargeable(method) {
+		if !payments.Chargeable(method) {
 			return ErrCardUnusable
 		}
 		_, needs, err = recurringLineage(ctx, q, sub, method, nil)

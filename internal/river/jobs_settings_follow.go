@@ -19,8 +19,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/collection"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
+	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
@@ -32,9 +32,9 @@ import (
 // cards looked at.
 type SettingsFollowWorker struct {
 	WorkerDefaults[merchants.SettingsFollowArgs]
-	DB    *db.DB
-	Money *money.MoneyService
-	Clock clockwork.Clock
+	DB     *db.DB
+	Ledger *ledger.Service
+	Clock  clockwork.Clock
 	// Reload reads the merchant's configuration fresh: the work marked here
 	// reads the settings from this process's cache.
 	Reload func(context.Context, billing.MerchantID) error
@@ -77,8 +77,8 @@ func (w *SettingsFollowWorker) followMerchant(ctx context.Context, args merchant
 	if err != nil {
 		return nil // a document that does not normalize is not served
 	}
-	if w.Money != nil {
-		if err := w.Money.MarkUsageAccountsDue(ctx, after); err != nil {
+	if w.Ledger != nil {
+		if err := w.Ledger.MarkUsageAccountsDue(ctx, after); err != nil {
 			return fmt.Errorf("settings follow: usage accounts: %w", err)
 		}
 	}
@@ -98,13 +98,13 @@ func (w *SettingsFollowWorker) followMerchant(ctx context.Context, args merchant
 	if err := w.replanDunning(ctx, args, before); err != nil {
 		return fmt.Errorf("settings follow: dunning: %w", err)
 	}
-	if w.Money == nil {
+	if w.Ledger == nil {
 		return nil
 	}
-	if err := w.Money.FollowDefaultLowLines(ctx, lines, after.Config.BalanceNotices.LowAmounts, args.RecordedAt); err != nil {
+	if err := w.Ledger.FollowDefaultLowLines(ctx, lines, after.Config.BalanceNotices.LowAmounts, args.RecordedAt); err != nil {
 		return err
 	}
-	return w.Money.FollowDefaultDueLines(ctx, dues, after.Config.BalanceNotices.DueAmounts, args.RecordedAt)
+	return w.Ledger.FollowDefaultDueLines(ctx, dues, after.Config.BalanceNotices.DueAmounts, args.RecordedAt)
 }
 
 // replanDunning moves open dunning cases onto the merchant's current policy

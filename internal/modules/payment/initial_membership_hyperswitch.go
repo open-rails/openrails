@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
@@ -30,7 +30,7 @@ func (h *InitialMembershipIntentHandler) hyperSwitchCharger(ctx context.Context,
 // read and contract check precede the durable fence: they prove the accepted
 // binding and the held card, not a remote lock; Charge rechecks before
 // dispatch.
-func hyperSwitchProxy(ctx context.Context, reg *custodians.Registry, cfg *billing.Config, d *db.DB, accepted custodians.FrozenBinding, instrument charge.FrozenInstrument, gateway *nmi.NMIClient) (*hscharge.Charger, error) {
+func hyperSwitchProxy(ctx context.Context, reg *custodians.Registry, cfg *billing.Config, d *db.DB, accepted custodians.FrozenBinding, instrument payments.FrozenInstrument, gateway *nmi.NMIClient) (*hscharge.Charger, error) {
 	if cfg == nil || cfg.HyperSwitch == (billing.HyperSwitchConfig{}) || gateway == nil || gateway.ReadOnly || custodians.BindingEmpty(accepted) || instrument.Validate() != nil || !instrument.Proxied() {
 		return nil, errors.New("HyperSwitch custody is not armed")
 	}
@@ -46,11 +46,11 @@ func hyperSwitchProxy(ctx context.Context, reg *custodians.Registry, cfg *billin
 		return nil, err
 	}
 	if !held {
-		return nil, charge.ErrInstrumentChanged
+		return nil, payments.ErrInstrumentChanged
 	}
-	binding, err := charge.FreezeCustodianBindingFromScope(reg, custodian, cfg.HyperSwitch.APIBaseURL)
+	binding, err := payments.FreezeCustodianBindingFromScope(reg, custodian, cfg.HyperSwitch.APIBaseURL)
 	if err != nil || !custodians.BindingEqual(binding, accepted) {
-		return nil, charge.ErrInstrumentChanged
+		return nil, payments.ErrInstrumentChanged
 	}
 	client, err := railresolve.HyperSwitchClient(ctx, cfg, controls.View{DB: d}, mid, custodian)
 	if err != nil {
@@ -64,7 +64,7 @@ func hyperSwitchProxy(ctx context.Context, reg *custodians.Registry, cfg *billin
 		return nil, err
 	}
 	if method.ID != instrument.RailMethodRef {
-		return nil, charge.ErrInstrumentChanged
+		return nil, payments.ErrInstrumentChanged
 	}
 	return &hscharge.Charger{Client: client, Destination: gateway.DirectPostURL, SecurityKey: hyperswitch.Secret(gateway.SecurityKey), Posture: gateway}, nil
 }

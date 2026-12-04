@@ -60,7 +60,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `entitlement_required` | 403 | `invalid_request_error` | A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks. |
 | `event_cursor_expired` | 410 | `invalid_request_error` | The event cursor is no longer retained; resynchronize current state. |
 | `event_store_required` | 409 | `invalid_request_error` | The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off. |
-| `expected_count_mismatch` | 409 | `invalid_request_error` | A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again. |
+| `expected_count_mismatch` | 409 | `invalid_request_error` | A release or discard of every operation a hold holds found another number held than its expect; it acted on none. Read the incident again. |
 | `host_event_not_found` | 404 | `invalid_request_error` | The host event does not exist. |
 | `host_principal_invalid` | 401 | `authentication_error` | The in-process host principal is bound to no merchant, or names an invalid invoker. |
 | `idempotency_key_in_use` | 409 | `invalid_request_error` | The request first sent with this Idempotency-Key is still running; retry once it finishes. |

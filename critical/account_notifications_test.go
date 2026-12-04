@@ -27,7 +27,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/notice"
@@ -592,7 +592,7 @@ func TestNoticesFollowState(t *testing.T) {
 		var checked time.Time
 		require.NoError(t, v.pool.QueryRow(t.Context(), "SELECT account_updater_checked_at FROM "+pgx.Identifier{v.schema, "payment_methods"}.Sanitize()+
 			" WHERE id = $1", method.ID.UUID()).Scan(&checked))
-		_, err := fleet.Insert(t.Context(), paymentmethods.StoredCardRefreshArgs{MerchantID: v.alpha.MerchantID().UUID(), PaymentMethodID: method.ID.UUID(), CheckedAt: &checked}, nil)
+		_, err := fleet.Insert(t.Context(), payments.StoredCardRefreshArgs{MerchantID: v.alpha.MerchantID().UUID(), PaymentMethodID: method.ID.UUID(), CheckedAt: &checked}, nil)
 		require.NoError(t, err)
 		eventually(t, func() bool {
 			card := v.card(t, method)
@@ -640,7 +640,7 @@ func TestNoticesFollowState(t *testing.T) {
 
 		// A refresh of the card for another decline is running, and may have
 		// asked before this renewal declines.
-		args := paymentmethods.StoredCardRefreshArgs{MerchantID: v.alpha.MerchantID().UUID(), PaymentMethodID: method.ID.UUID(), Declined: true}
+		args := payments.StoredCardRefreshArgs{MerchantID: v.alpha.MerchantID().UUID(), PaymentMethodID: method.ID.UUID(), Declined: true}
 		opts := args.InsertOpts()
 		opts.ScheduledAt = riverNow(fleet).Add(time.Hour)
 		running, err := fleet.Insert(t.Context(), args, &opts)
@@ -671,7 +671,7 @@ func TestNoticesFollowState(t *testing.T) {
 				if job.State != rivertype.JobStateCompleted {
 					return false
 				}
-				var queued paymentmethods.StoredCardRefreshArgs
+				var queued payments.StoredCardRefreshArgs
 				require.NoError(t, json.Unmarshal(job.EncodedArgs, &queued))
 				if queued.Declined && queued.After == running.Job.ID {
 					after++
