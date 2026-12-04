@@ -114,7 +114,7 @@ or month in a zone it picks (the browser's by default), from
 - **Words and styles.** English is complete and the fallback; `messages` layers
   bundles and `t` lets your i18n win. Styles are scoped under `.orck`;
   `appearance.theme` is `light`, `dark`, `auto` or `inherit` (your shadcn tokens).
-- **Notifications.** The inbox's UI (User Intelligence's `@openrails/user-intelligence-ui`) owns the inbox; `BillingNotification` and `isBillingNotification` render billing items through its `renderItem`.
+- **Notifications.** The inbox's UI (User Intelligence's `@openrails/user-intelligence-ui`) owns the inbox; `BillingNotification` and `isBillingNotification` render OpenRails' notices (kind `openrails.<event type>`) through its `renderItem`. A payment problem, an ended membership and an applied downgrade get billing's own localized words, their facts read from the notice's keyed `fields` (`retry_status`, `next_attempt_at`, `ended_at`); any other notice shows its own `title` and `body`. The action is the notice's `recovery_action` field (update the card, resubscribe, authenticate, contact support), linked to the URL you pass in `actions`, else your `manage_billing` URL, else the notice's own `link`. `billingNotificationContent` and `billingNotificationField` read a notice's data yourself.
 - **Why they left.** The cancel dialog asks no reason and OpenRails stores none. To ask, your app composes User Intelligence's `FeedbackBox` itself, here after the cancel (`BillingProvider`'s `onChange` names it):
 
 ```tsx

@@ -135,7 +135,11 @@ export { BillingNotification } from "./components/billing-notification"
 export {
   isBillingNotification,
   billingNotificationAction,
+  contentOf as billingNotificationContent,
+  fieldOf as billingNotificationField,
   type BillingNotificationItem,
   type BillingNotificationActions,
   type BillingNotificationAction,
+  type BillingNotificationContent,
+  type BillingNotificationField,
 } from "./lib/billing-notification"

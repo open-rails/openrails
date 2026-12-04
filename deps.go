@@ -57,13 +57,12 @@ type Deps struct {
 	// cards, spend windows and usage history answer event_store_required.
 	ClickHouse driver.Conn
 
-	// Email is the direct notice destination: OpenRails words each
-	// customer notice (receipts, payment problems, cancellations, price
-	// changes) as a message.Message to the customer's email address and
-	// sends it here, for a merchant without a publishing destination (its
-	// document's notifications endpoint, or Notifications). A direct sender
-	// (helpers/message/email) or the host's own. OpenRails keeps no record of
-	// what it sent. Nil sends none.
+	// Email is the direct notice destination: a customer no endpoint or
+	// Notifications channel takes is sent each notice OpenRails words as a
+	// message (receipts, payment problems, cancellations, price changes), as
+	// a message.Message to their email address, once per case. A direct
+	// sender (helpers/message/email) or the host's own. OpenRails keeps no
+	// record of what it sent. Nil sends none.
 	Email message.Sender
 
 	// Logger receives everything OpenRails logs. Nil is slog.Default(), read
@@ -80,12 +79,15 @@ type Deps struct {
 	// userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
-	// Notifications are the host's in-process notice destinations: each
+	// Notifications are the host's in-process notice destinations: a
 	// merchant's customer notices are published to its channel's Publisher
-	// (the host's User Intelligence), and its incidents told to its
-	// Operators, by a job after the change that made them commits. A
-	// merchant whose document names a notifications endpoint publishes there
-	// instead; one with neither is sent direct through Email.
+	// (the host's User Intelligence) for each customer it addresses (its own
+	// users and listed issuers'), and its incidents told to its Operators, by
+	// a job after the change that made them commits. The merchant document's
+	// notifications endpoints come first, by the customer's issuer; a
+	// customer neither takes is sent direct through Email. A merchant several
+	// hosts share names each host's receiver in its document, by issuer,
+	// rather than here: any host's process may run a notice's job.
 	Notifications NotificationChannels
 
 	// DeploymentNotifications is where the deployment's own incidents (no

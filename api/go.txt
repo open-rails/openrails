@@ -2859,10 +2859,16 @@ pkg openrails/billing, type NotificationID [16]byte
 pkg openrails/billing, type NotificationRecoveryAction string
 pkg openrails/billing, type NotificationRetryStatus string
 pkg openrails/billing, type NotificationsConfig struct
+pkg openrails/billing, type NotificationsConfig struct, Issuers []NotificationsIssuer `yaml:"issuers,omitempty" json:"issuers,omitempty"`
 pkg openrails/billing, type NotificationsConfig struct, Operators []string `yaml:"operators,omitempty" json:"operators,omitempty"`
 pkg openrails/billing, type NotificationsConfig struct, Producer string `yaml:"producer" json:"producer"`
 pkg openrails/billing, type NotificationsConfig struct, Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
 pkg openrails/billing, type NotificationsConfig struct, URL string `yaml:"url" json:"url"`
+pkg openrails/billing, type NotificationsIssuer struct
+pkg openrails/billing, type NotificationsIssuer struct, Issuer string `yaml:"issuer" json:"issuer"`
+pkg openrails/billing, type NotificationsIssuer struct, Producer string `yaml:"producer" json:"producer"`
+pkg openrails/billing, type NotificationsIssuer struct, Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
+pkg openrails/billing, type NotificationsIssuer struct, URL string `yaml:"url" json:"url"`
 pkg openrails/billing, type NotificationsSecrets struct
 pkg openrails/billing, type NotificationsSecrets struct, SigningSecret string `yaml:"signing_secret" json:"signing_secret"`
 pkg openrails/billing, type OutboxItem struct

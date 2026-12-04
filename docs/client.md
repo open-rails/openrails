@@ -650,7 +650,7 @@ The envelope: `id`, `merchant_id`, `source`, `type`, `version`, `occurred_at`, `
 - `payment_method_failed`, `payment_method_update_required`, `payment_authentication_required` and `invoice_collection_stopped` carry the retry decision and a `recovery_action` you map to a page. Re-read before acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
 - `notice_updated` and `notice_resolved` change a customer's ongoing notice: its new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. A publishing destination is sent the update or the withdrawal; neither is emailed direct.
-- Each notice goes to the merchant's destination: the endpoint its document's `notifications` names, else the embedded host's `Deps.Notifications` ([embedded.md](embedded.md#customer-notices)), else an email through `Deps.Email`.
+- Each notice goes to the merchant's publisher, which takes it where the customer's issuer says: the endpoint its document's `notifications` names for that issuer, else its default; else the embedded host's `Deps.Notifications` when it addresses the customer ([embedded.md](embedded.md#customer-notices)); else an email through `Deps.Email`.
 
 ## HTTP-only operations
 
@@ -666,7 +666,7 @@ These routes have no Go operation: they are support, operator and reporting work
 
 ### Customer messages
 
-OpenRails tells customers about their receipts, payment problems, cancellation confirmations and price-change notices through the merchant's notice destination: the endpoint its document's `notifications` names, the embedded host's publisher, or direct email through `Deps.Email`; the merchant's `messages` document turns each event type on or off ([guide](guide.md#customer-messages)). No route reads what was told: OpenRails keeps no record of it, and the destination is where to look.
+OpenRails tells customers about their receipts, payment problems, cancellation confirmations and price-change notices through the merchant's publisher: the endpoint its document's `notifications` names for the customer's issuer, the embedded host's publisher, or direct email through `Deps.Email`; the merchant's `messages` document turns each event type on or off ([guide](guide.md#customer-messages)). No route reads what was told: OpenRails keeps no record of it, and the destination is where to look.
 
 ### Imports and archives
 
