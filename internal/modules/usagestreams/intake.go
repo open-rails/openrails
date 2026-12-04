@@ -256,8 +256,13 @@ func (r *intake) eventID(i int) uuid.UUID {
 // With lookup, each event's earlier copy stored since then is found by its
 // id, under whichever customer: a refused copy answers its refusal, a stored
 // one is answered stored (its failed charge and posting taken as the copy
-// says) and not taken again. Without it nothing is read from the store.
-func (r *intake) settle(lookup bool, since time.Time, expired error) error {
+// says) and not taken again. Without it nothing is read from the store. With
+// retake, a gate's marked resend, a stored copy also takes from metered
+// entitlements again, as its copy measured it at its admission: its attempt
+// may have rolled back what it took. A duplicate the events route finds takes
+// nothing again: wrongly refusing customers on an over-take is worse than
+// the rare under-take after a failed commit, until P1 derives it all.
+func (r *intake) settle(lookup, retake bool, since time.Time, expired error) error {
 	ids := make([]uuid.UUID, len(r.b.events))
 	first := map[uuid.UUID]int{}
 	copyOf := map[int]int{}
@@ -326,10 +331,12 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 		}
 		r.storedQueued = queued
 	}
-	// Copies an earlier attempt stored take again what that attempt's
-	// rollback gave back of metered entitlements, at their admission.
-	if len(items) > 0 || len(copies) > 0 {
-		in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items, copies)
+	var retaken []eventstore.UsageEvent
+	if retake {
+		retaken = copies
+	}
+	if len(items) > 0 || len(retaken) > 0 {
+		in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items, retaken)
 		if err != nil {
 			return err
 		}
