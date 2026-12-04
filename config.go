@@ -18,7 +18,7 @@ func DefaultConfig() Config { return billing.DefaultConfig() }
 // slug and the configuration beside it. A stale or retired field (card_vault,
 // charge_psps) is dropped and named in ignored ("path: why") for the host to
 // log; a field that nearly spells a key ("did you mean") refuses the
-// document. A MerchantDeclaration's Issuer and Binding are set in code.
+// document. A MerchantDeclaration's Issuer and Tenants are set in code.
 func ParseMerchantDocument(raw []byte) (merchant billing.MerchantDocument, ignored []string, err error) {
 	return config.ParseMerchantDocument(raw)
 }

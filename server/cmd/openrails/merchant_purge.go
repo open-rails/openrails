@@ -11,6 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/merchants"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
@@ -82,7 +83,7 @@ func withPurgeMerchants(cmd *cobra.Command, run func(context.Context, *db.DB, *m
 			return err
 		}
 		database.SetEventStore(events)
-		database.SetUsageLedger(ledger.NewService(database))
+		database.SetUsageLedger(ledger.NewService(database, checkout.NewMoneyService(database).CanCollectUsage))
 		rt, closeMerchants, err := openCLIMerchants(ctx, database, billing.MerchantID{})
 		if err != nil {
 			return err

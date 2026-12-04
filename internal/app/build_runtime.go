@@ -520,9 +520,8 @@ func (rt *Runtime) initServices(collectionResolver *checkout.MerchantCollectionA
 	paymentService := payments.NewPaymentService(database, clock)
 	entitlementService := entitlements.NewEntitlementService(database, clock)
 	productAccessService := productaccess.NewService(database, clock)
-	ledgerService := ledger.NewService(database, clock)
 	moneyService := checkout.NewMoneyService(database, clock)
-	ledgerService.SetUsageCollectibility(moneyService.CanCollectUsage)
+	ledgerService := ledger.NewService(database, moneyService.CanCollectUsage, clock)
 	if cfg.HyperSwitch != (billing.HyperSwitchConfig{}) {
 		if err := moneyService.SetHyperSwitchDeployment(cfg.HyperSwitch.APIBaseURL); err != nil {
 			rt.Refuse("hyperswitch", fmt.Errorf("%w; HyperSwitch collection is off", err))

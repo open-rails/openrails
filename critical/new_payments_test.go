@@ -16,19 +16,19 @@ import (
 )
 
 // vaultNMIWorld is an NMI merchant whose configuration lives in Vault, with
-// no PSP yet; the journal sees every gateway call.
-func vaultNMIWorld(t *testing.T) (*authorityWorld, *nmiJournal) {
+// no PSP yet; the journal sees every gateway call. configure runs after it.
+func vaultNMIWorld(t *testing.T, configure ...func(*world)) (*authorityWorld, *nmiJournal) {
 	t.Helper()
 	t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
 	t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
 	vault := vaulttest.New(t)
-	return newNMIWorld(t, func(w *world) {
+	return newNMIWorld(t, append([]func(*world){func(w *world) {
 		w.cfg.Vault = vault.Config()
 		w.deps.Vault = vault.Client()
 		for i := range w.cfg.Merchants {
 			w.cfg.Merchants[i].MerchantDocument = billing.MerchantDocument{Slug: w.cfg.Merchants[i].Slug}
 		}
-	})
+	}}, configure...)...)
 }
 
 func nmiAccount(key, gateway string) billing.CreatePSPParams {

@@ -482,7 +482,7 @@ func runningChargeFromRow(row gen.BillingRunningCharge, now time.Time) (*billing
 	if err != nil {
 		return nil, err
 	}
-	// A posting may run ahead of now by the clock skew a host's instant is all
+	// A posting may run ahead of now by the clock skew a host's instant is allowed.
 	out.ChargedAmount = max(total, row.PostedAmount)
 	return out, nil
 }
@@ -516,11 +516,11 @@ func (s *Service) capacityFloor(ctx context.Context, q *gen.Queries, merchantID,
 	}
 	arrears := err == nil && billingMode(settings) == BillingModeArrears
 	if arrears {
-		c, err := readCollection(ctx, q, merchantID, customer)
+		c, err := ReadCustomerCollection(ctx, q, merchantID, customer)
 		if err != nil {
 			return 0, 0, err
 		}
-		arrears = !c.revoked
+		arrears = !c.Revoked
 	}
 	floor, _ = capacityFloors(arrears, ownCreditLimit(settings), owed, overdraft)
 	return floor, owed, nil

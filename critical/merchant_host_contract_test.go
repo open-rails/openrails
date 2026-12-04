@@ -819,6 +819,41 @@ products:
 			return rows("usage_events", "usage_periods", "usage_history", "limit_usage") == 0
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
+	t.Run("OR-J32-S25/a-purge-posts-an-arrears-customers-usage-on-her-credit-line-and-raises-no-balance-alert", func(t *testing.T) {
+		a, alice := vaultUsageBillingAccount(t, behindWall(time.Second, "the host CLI's purge posts usage through its own wall clock"))
+		balance := func() *billing.Balance {
+			t.Helper()
+			b, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", alice, billing.GetBalanceParams{Currency: "USD"})
+			require.NoError(t, err)
+			return b
+		}
+		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(alice, "purge-arrears", 1))...)
+		require.Equal(t, billing.BillingModeArrears, balance().BillingMode, "her default card collects her usage on a credit line")
+		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"))
+
+		enableLifecycleMaintenance(t, a)
+		overlay := map[string]any{
+			"vault":      map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount},
+			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + a.schema},
+		}
+		purge := func(args ...string) *exec.Cmd {
+			return hostCLICommand(t, a.world, overlay, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...)
+		}
+		out, err := purge().Output()
+		require.NoError(t, err)
+		var inventory billing.MerchantPurgeInventory
+		require.NoError(t, json.Unmarshal(out, &inventory))
+		// The purge's own ledger posts her usage and issues its invoice, whose
+		// notice changes the rows counted: the purge refuses and her account
+		// stays to read.
+		raw, err := purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
+		require.Error(t, err, "%s", raw)
+		require.Contains(t, string(raw), "Take a fresh purge inventory")
+		require.EqualValues(t, 10_000_000, oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
+		require.Equal(t, billing.BillingModeArrears, balance().BillingMode)
+		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
+		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))
+	})
 	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		kept := keptCustomer(t, a, "purged-contact")

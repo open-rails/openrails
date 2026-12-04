@@ -195,7 +195,7 @@ tasks:
       - git diff --exit-code -- internal/db/gen
 
   lint:
-    desc: go vet and OpenRails' analyzers over every module (tools/lint), then golangci-lint over the root, server and AuthKit adapter modules
+    desc: go vet and OpenRails' analyzers over every module (tools/lint), then golangci-lint over the root and server modules
     cmds:
       - go -C tools run ./lint
       # Pinned: a floating version silently changes what the gate means.
@@ -216,7 +216,6 @@ tasks:
         esac
       - golangci-lint run --timeout=15m ./...
       - cd server && golangci-lint run --timeout=15m --config ../.golangci.yaml ./...
-      - cd adapters/authkit && golangci-lint run --timeout=15m --config ../../.golangci.yaml ./...
 
   test:
     desc: Every check CI runs, then the critical suite against owned disposable services (OPENRAILS_CRITICAL_*)
@@ -240,7 +239,7 @@ tasks:
       - go -C server test ./internal/hostconfig -run TestExamples -update
 
   release:
-    desc: "Release root, server and the AuthKit adapter in lockstep: task release -- prepare vX.Y.Z [rc/X.Y.Z], then task release -- publish vX.Y.Z [note]"
+    desc: "Release root and server in lockstep: task release -- prepare vX.Y.Z [rc/X.Y.Z], then task release -- publish vX.Y.Z [note]"
     cmds:
       - go -C tools run ./release {{.CLI_ARGS}}
 

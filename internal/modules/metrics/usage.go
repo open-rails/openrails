@@ -68,7 +68,7 @@ func (s *Service) runUsage(ctx context.Context, plan *Plan, groups map[string]*g
 	if len(leaves) == 0 {
 		return nil
 	}
-	svc := ledger.NewService(s.db)
+	svc := ledger.NewService(s.db, nil)
 	var rows []eventstore.UsageBucket
 	var err error
 	storeCtx, cancel := context.WithTimeout(ctx, usageReadTimeout)
@@ -256,7 +256,7 @@ func (s *Service) depletionBurns(ctx context.Context, plan *Plan) ([]burn, error
 	if allDayStarts {
 		filter.Zone = plan.zone()
 	}
-	rows, err := ledger.NewService(s.db).UsageHistory(storeCtx, filter)
+	rows, err := ledger.NewService(s.db, nil).UsageHistory(storeCtx, filter)
 	cancel()
 	if err != nil {
 		return nil, err

@@ -1,5 +1,6 @@
-// Package owed settles a customer's debt: from newly funded credit, and
-// again from a usage invoice payment's won dispute.
+// A customer's debt settles from newly funded credit, and again from a usage
+// invoice payment's won dispute.
+
 package ledger
 
 import (
@@ -14,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 )
 
-// Repay applies min(owed, funded) of a just-funded credit lot to what the
+// RepayOwed applies min(owed, funded) of a just-funded credit lot to what the
 // customer owes, in the caller's transaction and under its customer lock:
 // one owed_repayment on the lot per invoice it pays, at the funding's key, so
 // the lot's own once-only deposit makes the repayment once-only too. It

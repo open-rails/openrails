@@ -301,13 +301,17 @@ func (q *Queries) ClearSelectedItems(ctx context.Context, arg ClearSelectedItems
 }
 
 const closeIncident = `-- name: CloseIncident :one
-UPDATE billing.incidents
+UPDATE billing.incidents n
 SET state = $1::text,
-    resolved_at = CASE WHEN state = 'open' THEN coalesce($2::timestamptz, now()) ELSE resolved_at END,
+    resolved_at = CASE WHEN n.state = 'open' THEN coalesce($2::timestamptz, now()) ELSE n.resolved_at END,
     resolved_by = $3::text, reason = $4::text,
     updated_at = now()
-WHERE id = $5::uuid AND merchant_id IS NOT DISTINCT FROM $6::uuid
-  AND (state = 'open' OR ($1::text = 'resolved' AND state = 'dismissed'))
+WHERE n.id = $5::uuid AND n.merchant_id IS NOT DISTINCT FROM $6::uuid
+  AND (n.state = 'open' OR ($1::text = 'resolved' AND n.state = 'dismissed'))
+  AND ($3::text IS NOT NULL OR $1::text <> 'resolved' OR NOT EXISTS (
+      SELECT 1 FROM billing.incident_items i
+      JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+      WHERE i.incident_id = n.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded'))
 RETURNING id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at
 `
 
@@ -322,7 +326,8 @@ type CloseIncidentParams struct {
 
 // Resolves or dismisses one incident as a person's, or as OpenRails' when no
 // one is named, at at (now when null). Resolving takes an open or dismissed
-// one; dismissing an open one.
+// one; dismissing an open one. OpenRails resolves none holding an item a
+// person approved whose work has not all succeeded.
 func (q *Queries) CloseIncident(ctx context.Context, arg CloseIncidentParams) (BillingIncident, error) {
 	row := q.db.QueryRow(ctx, closeIncident,
 		arg.State,
@@ -1585,9 +1590,13 @@ func (q *Queries) NoticeClock(ctx context.Context) (time.Time, error) {
 const resolveIncidentOf = `-- name: ResolveIncidentOf :many
 UPDATE billing.incidents n
 SET state = 'resolved', resolved_at = now(), updated_at = now()
-FROM (SELECT id, state FROM billing.incidents
-      WHERE type = $1::text AND subject = $2::text
-        AND merchant_id IS NOT DISTINCT FROM $3::uuid AND psp_id IS NOT DISTINCT FROM $4::uuid
+FROM (SELECT f.id, f.state FROM billing.incidents f
+      WHERE f.type = $1::text AND f.subject = $2::text
+        AND f.merchant_id IS NOT DISTINCT FROM $3::uuid AND f.psp_id IS NOT DISTINCT FROM $4::uuid
+        AND NOT EXISTS (
+            SELECT 1 FROM billing.incident_items i
+            JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+            WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
       FOR UPDATE) o
 WHERE n.id = o.id AND n.state <> 'resolved'
 RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.snoozed_by, n.last_seen_run, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
@@ -1606,7 +1615,9 @@ type ResolveIncidentOfRow struct {
 }
 
 // A cause that no longer holds: its incident resolves, open or dismissed
-// (ClearIncidentItems clears its items). Returns each with its state before.
+// (ClearIncidentItems clears its items), unless it holds an item a person
+// approved whose work has not all succeeded: that work, or a person, clears
+// it. Returns each with its state before.
 func (q *Queries) ResolveIncidentOf(ctx context.Context, arg ResolveIncidentOfParams) ([]ResolveIncidentOfRow, error) {
 	rows, err := q.db.Query(ctx, resolveIncidentOf,
 		arg.Type,
