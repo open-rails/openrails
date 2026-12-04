@@ -173,7 +173,7 @@ deps.Email = sender
 Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickHouse.Database` naming its database. Money stays in PostgreSQL. Whether `Deps.ClickHouse` is set decides what is served; no setting does.
 
 - **With ClickHouse:** usage reporting (`POST /v1/app/usage/sync` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
-- **With PostgreSQL only:** subscriptions, one-time purchases, carts and checkout, entitlements, meters, limits and strict admissions (`AdmitParams.Strict`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
+- **With PostgreSQL only:** subscriptions, one-time purchases, checkout with its draft (the cart), entitlements, meters, limits and strict admissions (`AdmitParams.Strict`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
 
 Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `Catalog.Apply` refuses a document declaring metered prices, and `Merchant.Update` refuses the settings only usage reads. A `Gate` over the engine starts, since a strict admission needs no store, and its first sync answers `billing.ErrEventStoreRequired` to every other `Admit`. Metered prices already stored stay dormant: `New` names them in one log line and a `config.invalid` incident. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
 

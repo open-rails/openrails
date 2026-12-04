@@ -429,12 +429,10 @@ func TestCheckoutFunnel(t *testing.T) {
 			switch {
 			case r.Kind == "table":
 				table = r.Table
-			case r.Kind == "row" && table == "checkout_sessions":
+			case r.Kind == "copy" && table == "checkout_sessions":
 				archived++
-				for _, v := range r.Values {
-					if v != nil {
-						require.NotContains(t, *v, client)
-					}
+				if r.Data != nil {
+					require.NotContains(t, *r.Data, client)
 				}
 			}
 			return nil

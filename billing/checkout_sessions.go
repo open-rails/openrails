@@ -7,7 +7,8 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// CheckoutSessionID names a purchase that a customer can still pay.
+// CheckoutSessionID names a purchase: the customer's draft, or one they can
+// still pay.
 type CheckoutSessionID uuid.UUID
 
 const checkoutSessionIDPrefix = "cs_"
@@ -32,10 +33,12 @@ func (id *CheckoutSessionID) UnmarshalText(text []byte) error {
 	return err
 }
 
-// CheckoutSessionStatus is the purchase's lifecycle.
+// CheckoutSessionStatus is the purchase's lifecycle: draft while the customer
+// edits it, open once they start to pay.
 type CheckoutSessionStatus string
 
 const (
+	CheckoutSessionDraft    CheckoutSessionStatus = "draft"
 	CheckoutSessionOpen     CheckoutSessionStatus = "open"
 	CheckoutSessionComplete CheckoutSessionStatus = "complete"
 	CheckoutSessionExpired  CheckoutSessionStatus = "expired"
@@ -49,14 +52,20 @@ const (
 	CheckoutSessionOriginMerchant CheckoutSessionOrigin = "merchant"
 )
 
-// CheckoutSession is a purchase in progress with frozen terms and one payable
-// amount. Settlement creates its invoice.
+// CheckoutSession is a purchase in progress. A draft is the customer's cart:
+// one per customer of a merchant, shared by its sites, its lines priced on
+// every read; it reserves, claims and charges nothing. Starting to pay freezes
+// it (open): its terms and one payable amount no longer change, and
+// settlement creates its invoice.
 type CheckoutSession struct {
-	ID                  CheckoutSessionID     `json:"id"`
-	CustomerID          CustomerID            `json:"customer_id"`
-	CustomerContact     *CustomerContact      `json:"customer_contact,omitempty"`
-	Origin              CheckoutSessionOrigin `json:"origin"`
-	Status              CheckoutSessionStatus `json:"status"`
+	ID              CheckoutSessionID     `json:"id"`
+	CustomerID      CustomerID            `json:"customer_id"`
+	CustomerContact *CustomerContact      `json:"customer_contact,omitempty"`
+	Origin          CheckoutSessionOrigin `json:"origin"`
+	Status          CheckoutSessionStatus `json:"status"`
+	// Revision counts a draft's changes; freezing names the one its
+	// customer saw (ExpectedRevision).
+	Revision            int64                 `json:"revision"`
 	Currency            catalog.Currency      `json:"currency"`
 	Total               int64                 `json:"total,string"`
 	Lines               []CheckoutSessionLine `json:"lines"`
@@ -70,24 +79,28 @@ type CheckoutSession struct {
 	Embedded            bool                  `json:"embedded"`
 	// Facts is what OpenRails recorded of the checkout, on staff and
 	// application reads; null on the customer's own.
-	Facts       *CheckoutFacts `json:"facts"`
-	ExpiresAt   time.Time      `json:"expires_at"`
-	CreatedAt   time.Time      `json:"created_at"`
-	CompletedAt *time.Time     `json:"completed_at"`
-	ExpiredAt   *time.Time     `json:"expired_at"`
+	Facts *CheckoutFacts `json:"facts"`
+	// ExpiresAt is an open session's payment deadline, and a draft's
+	// deletion, 30 days after its last change. CreatedAt is when it froze.
+	ExpiresAt   time.Time  `json:"expires_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+	ExpiredAt   *time.Time `json:"expired_at"`
 }
 
-// CheckoutSessionLine freezes one set of catalog terms for the purchase.
+// CheckoutSessionLine freezes one set of catalog terms for the purchase. A
+// draft's line is priced now, and Refusal says why it cannot be bought.
 type CheckoutSessionLine struct {
-	PriceID               PriceID   `json:"price_id"`
-	ProductID             ProductID `json:"product_id"`
-	Description           string    `json:"description"`
-	Quantity              *int      `json:"quantity"`
-	UnitAmount            int64     `json:"unit_amount,string"`
-	Amount                int64     `json:"amount,string"`
-	BillingIntervalHours  *int      `json:"billing_interval_hours"`
-	BillingIntervalMonths *int      `json:"billing_interval_months"`
-	AccessDurationHours   *int      `json:"access_duration_hours"`
+	PriceID               PriceID      `json:"price_id"`
+	ProductID             ProductID    `json:"product_id"`
+	Description           string       `json:"description"`
+	Quantity              *int         `json:"quantity"`
+	UnitAmount            int64        `json:"unit_amount,string"`
+	Amount                int64        `json:"amount,string"`
+	BillingIntervalHours  *int         `json:"billing_interval_hours"`
+	BillingIntervalMonths *int         `json:"billing_interval_months"`
+	AccessDurationHours   *int         `json:"access_duration_hours"`
+	Refusal               *LineRefusal `json:"refusal"`
 }
 
 // CreateCheckoutSessionParams prepares a merchant's checkout for a customer.
@@ -108,18 +121,21 @@ type CheckoutPayURLParams struct {
 	SavedPaymentMethods bool    `json:"saved_payment_methods,omitempty"`
 }
 
-// CreateMyCheckoutSessionParams prepares the authenticated customer's purchase.
+// CreateMyCheckoutSessionParams prepares the authenticated customer's purchase
+// of Lines, or freezes their draft (DraftID) at the revision they saw
+// (ExpectedRevision, required with it): the draft keeps its id and opens.
 // Payment optionally submits it in the same request with ExpectedTotal and an
 // Idempotency-Key; Reusable and KeepDefault are then as PayParams'.
 type CreateMyCheckoutSessionParams struct {
-	Lines         []LineParams            `json:"lines,omitempty"`
-	Cart          bool                    `json:"cart,omitempty"`
-	ExpectedTotal *int64                  `json:"expected_total,string,omitempty"`
-	Payment       *PaymentParams          `json:"payment,omitempty"`
-	Reusable      *bool                   `json:"reusable,omitempty"`
-	KeepDefault   bool                    `json:"keep_default,omitempty"`
-	PayURL        *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
-	Attribution   *Attribution            `json:"attribution,omitempty"`
+	Lines            []LineParams            `json:"lines,omitempty"`
+	DraftID          CheckoutSessionID       `json:"draft_id,omitzero"`
+	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
+	ExpectedTotal    *int64                  `json:"expected_total,string,omitempty"`
+	Payment          *PaymentParams          `json:"payment,omitempty"`
+	Reusable         *bool                   `json:"reusable,omitempty"`
+	KeepDefault      bool                    `json:"keep_default,omitempty"`
+	PayURL           *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
+	Attribution      *Attribution            `json:"attribution,omitempty"`
 }
 
 // CheckoutSessionListParams selects purchases newest first. A customer's own
@@ -132,11 +148,18 @@ type CheckoutSessionListParams struct {
 }
 
 // PreviewMyCheckoutSessionParams prices lines for the signed-in customer
-// without creating a checkout session: Lines, or the customer's cart (Cart
-// true).
+// without creating a checkout session.
 type PreviewMyCheckoutSessionParams struct {
-	Lines []LineParams `json:"lines,omitempty"`
-	Cart  bool         `json:"cart,omitempty"`
+	Lines []LineParams `json:"lines"`
+}
+
+// SetDraftLineParams puts a price in the customer's draft, or changes its
+// line. Quantity is as on an invoice line (omitted: the price's default); 0
+// removes the line. Amount is the customer's choice on a price that takes
+// one. A price of a product already in the draft replaces that product's line.
+type SetDraftLineParams struct {
+	Quantity *int   `json:"quantity,omitempty"`
+	Amount   *int64 `json:"amount,omitempty,string"`
 }
 
 // MyCheckoutPayURLParams asks POST /v1/me/checkout-sessions for the

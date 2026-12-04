@@ -197,7 +197,7 @@ Checks:
 `stored_card_checks` are `State`. A removed card is a `removed` row, not a deletion. None is partitioned.
 
 Checks:
-- Each table is in `internal/retention/tables.go` and `internal/merchantarchive/owned_tables.go`.
+- Each table is in `internal/retention/tables.go` and covered by `internal/merchantarchive/schema.go`.
 - Removal leaves a `removed` row and ends its mandates (OR-J12-S72). The vault a refused sale left goes by a queued `nmi_vault_discard`, which the breaker counts on its decline-cleanup allowance.
 
 ### 7. Work scales with activity

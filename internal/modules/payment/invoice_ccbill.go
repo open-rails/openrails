@@ -379,7 +379,7 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 				return errCCBillSaleWaits
 			}
 			charge := invoices.Charge{PaymentID: paymentID, OperationID: attemptID, PSPID: pspOf(attempt),
-				Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: checkoutRow.Total, Currency: checkoutRow.Currency, PurchasedAt: start, Card: sale.Card,
+				Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: models.DerefInt64(checkoutRow.Total), Currency: models.DerefStr(checkoutRow.Currency), PurchasedAt: start, Card: sale.Card,
 				Metadata: saleMetadata(sale), Enrolled: &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}}
 			_, err = s.settleCollection(ctx, d, attempt, charge)
 			return err

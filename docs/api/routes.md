@@ -46,6 +46,9 @@ A customer acting on its own account.
 | POST | `/v1/me/invoices/{id}/confirm` | customer | — | `ConfirmParams` | 200 `Invoice` |  |
 | POST | `/v1/me/invoices/{id}/pay-url-failure` | customer | — | — | 204 — |  |
 | POST | `/v1/me/checkout-sessions` | customer | — | `CreateMyCheckoutSessionParams` | 200 `CheckoutSession`<br>201 `CheckoutSession` | `Idempotency-Key` |
+| GET | `/v1/me/checkout-sessions/draft` | customer | — | — | 200 `CheckoutSession` |  |
+| PUT | `/v1/me/checkout-sessions/draft/lines/{price_id}` | customer | — | `SetDraftLineParams` | 200 `CheckoutSession` |  |
+| DELETE | `/v1/me/checkout-sessions/draft` | customer | — | — | 204 — |  |
 | POST | `/v1/me/checkout-sessions/preview` | customer | — | `PreviewMyCheckoutSessionParams` | 200 `Preview` |  |
 | GET | `/v1/me/checkout-sessions` | customer | — | — | 200 `ListPage<CheckoutSession>` |  |
 | GET | `/v1/me/checkout-sessions/{id}` | customer | — | — | 200 `CheckoutSession` |  |
@@ -54,9 +57,6 @@ A customer acting on its own account.
 | POST | `/v1/me/checkout-sessions/{id}/confirm` | customer | — | `ConfirmParams` | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/{id}/expire` | customer | — | — | 200 `CheckoutSession` |  |
 | POST | `/v1/me/checkout-sessions/{id}/pay-url-failure` | customer | — | — | 204 — |  |
-| GET | `/v1/me/cart` | customer | — | — | 200 `Cart` |  |
-| PUT | `/v1/me/cart/lines/{price_id}` | customer | — | `SetCartLineParams` | 200 `Cart` |  |
-| DELETE | `/v1/me/cart` | customer | — | — | 204 — |  |
 | POST | `/v1/me/subscriptions/{id}/cancel` | customer | — | `CustomerCancelSubscriptionParams` | 200 `Subscription` |  |
 | POST | `/v1/me/subscriptions/{id}/resume` | customer | — | — | 200 `Subscription` |  |
 | PUT | `/v1/me/subscriptions/{id}/payment-method` | customer | — | `SetSubscriptionPaymentMethodParams` | 200 `Subscription` |  |

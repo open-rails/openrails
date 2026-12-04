@@ -71,8 +71,9 @@ const (
 	// UsageLateMargin is how late a delivery or a posting of usage may run
 	// and still be read.
 	UsageLateMargin = 14 * Day
-	// Carts keeps a cart 30 days past its last change.
-	Carts = 30 * Day
+	// CheckoutDrafts keeps a draft checkout session 30 days past its last
+	// change.
+	CheckoutDrafts = 30 * Day
 	// ResolvedIncidents keeps a resolved incident 12 months past its
 	// resolution and its last sighting.
 	ResolvedIncidents = 366 * Day

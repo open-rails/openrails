@@ -23,7 +23,6 @@ import {
   checkoutPreviewSchema,
   checkoutSessionSchema,
   collectionSchema,
-  cartSchema,
   paymentMethodSchema,
   paymentSchema,
   subscriptionSchema,
@@ -43,7 +42,6 @@ import {
   type NewCard,
   type CardCaptureReference,
   type NextAction,
-  type Cart,
   type CheckoutPreview,
   type CheckoutSession,
   type Invoice,
@@ -453,13 +451,16 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     /**
-     * Prepares a checkout from selected lines or the current cart. Without
-     * `idempotencyKey`, OpenRails answers the customer's open checkout of the
-     * same lines, so a second click or a reload reopens it.
+     * Prepares a checkout from selected lines, or freezes the customer's
+     * draft (`draftId`) at the `revision` they read (`expectedRevision`,
+     * required with it), which keeps its id. Without `idempotencyKey`,
+     * OpenRails answers the customer's open checkout of the same lines, so a
+     * second click or a reload reopens it.
      */
     createCheckoutSession(input: {
       lines?: { price_id: string; quantity?: number; amount?: string }[]
-      cart?: boolean
+      draftId?: string
+      expectedRevision?: number
       expectedTotal?: string
       payUrl?: wire.MyCheckoutPayURLParams
       attribution?: Partial<wire.Attribution>
@@ -468,7 +469,12 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       return json(checkoutSessionSchema, "/me/checkout-sessions", {
         method: "POST",
         body: {
-          ...(input.cart ? { cart: true } : { lines: input.lines ?? [] }),
+          ...(input.draftId
+            ? {
+                draft_id: input.draftId,
+                expected_revision: input.expectedRevision,
+              }
+            : { lines: input.lines ?? [] }),
           expected_total: input.expectedTotal,
           pay_url: input.payUrl,
           attribution: input.attribution,
@@ -484,13 +490,12 @@ export function createBillingClient(options: BillingClientOptions = {}) {
     },
 
     previewCheckoutSession(input: {
-      lines?: { price_id: string; quantity?: number; amount?: string }[]
-      cart?: boolean
+      lines: { price_id: string; quantity?: number; amount?: string }[]
       signal?: AbortSignal
     }): Promise<CheckoutPreview> {
       return json(checkoutPreviewSchema, "/me/checkout-sessions/preview", {
         method: "POST",
-        body: input.cart ? { cart: true } : { lines: input.lines ?? [] },
+        body: { lines: input.lines },
         signal: input.signal,
       })
     },
@@ -729,29 +734,45 @@ export function createBillingClient(options: BillingClientOptions = {}) {
       })
     },
 
-    /** The customer's cart, priced now. */
-    getCart(signal?: AbortSignal): Promise<Cart> {
-      return json(cartSchema, "/me/cart", { signal })
+    /**
+     * The customer's draft checkout session (their cart), priced now; null
+     * when they have none.
+     */
+    async getDraftCheckoutSession(
+      signal?: AbortSignal
+    ): Promise<CheckoutSession | null> {
+      try {
+        return await json(
+          checkoutSessionSchema,
+          "/me/checkout-sessions/draft",
+          { signal }
+        )
+      } catch (cause) {
+        if (isBillingError(cause) && cause.status === 404) return null
+        throw cause
+      }
     },
 
     /**
-     * Puts a price in the cart or changes its line, and answers the cart.
-     * `quantity` 0 removes the line; omitted, the price's default. `amount`
-     * is the customer's choice on a price that takes one.
+     * Puts a price in the customer's draft, starting one, or changes its
+     * line, and answers the draft. `quantity` 0 removes the line; omitted,
+     * the price's default. `amount` is the customer's choice on a price that
+     * takes one.
      */
-    setCartLine(
+    setDraftLine(
       priceId: string,
       input: { quantity?: number; amount?: string } = {}
-    ): Promise<Cart> {
-      return json(cartSchema, `/me/cart/lines/${id(priceId)}`, {
-        method: "PUT",
-        body: input satisfies wire.SetCartLineParams,
-      })
+    ): Promise<CheckoutSession> {
+      return json(
+        checkoutSessionSchema,
+        `/me/checkout-sessions/draft/lines/${id(priceId)}`,
+        { method: "PUT", body: input satisfies wire.SetDraftLineParams }
+      )
     },
 
-    /** Empties the cart. */
-    async clearCart(): Promise<void> {
-      await send("/me/cart", { method: "DELETE" })
+    /** Deletes the customer's draft. */
+    async deleteDraftCheckoutSession(): Promise<void> {
+      await send("/me/checkout-sessions/draft", { method: "DELETE" })
     },
 
     /**

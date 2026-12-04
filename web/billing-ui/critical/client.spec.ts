@@ -33,7 +33,7 @@ async function authenticate(page: Page, secret: string) {
   expect(result).toBe(204)
 }
 
-test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy", async ({
+test("OR-UI-01: exact draft, checkout ownership, paid receipt and customer policy", async ({
   page,
 }) => {
   const facts = await page.evaluate(async () => {
@@ -42,9 +42,10 @@ test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy
     const config = await c.getConfig(),
       customer = await c.getCustomerConfig(),
       account = await c.getAccount()
-    const cart = await c.setCartLine(f.price, { quantity: 3 })
-    await c.clearCart()
-    const empty = await c.getCart()
+    const cart = await c.setDraftLine(f.price, { quantity: 3 })
+    const draft = await c.getDraftCheckoutSession()
+    await c.deleteDraftCheckoutSession()
+    const empty = await c.getDraftCheckoutSession()
     const session = await c.createCheckoutSession({
       lines: [{ price_id: f.price, quantity: 3 }],
       idempotencyKey: "sdk-prepare-oneoff",
@@ -75,6 +76,7 @@ test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy
       customer,
       account,
       cart,
+      draft,
       empty,
       session: own,
       foreign,
@@ -89,13 +91,15 @@ test("OR-UI-01: exact cart, checkout ownership, paid receipt and customer policy
   })
   expect(facts.customer.merchant.display_name).toBe("Alpha")
   expect(facts.account.id).toBe(facts.f.alice)
-  expect(facts.cart.total).toBe("29970000")
+  expect(facts.cart).toMatchObject({ status: "draft", total: "29970000" })
   expect(facts.cart.lines[0]).toMatchObject({
     price_id: facts.f.price,
     quantity: 3,
     amount: "29970000",
+    refusal: null,
   })
-  expect(facts.empty.lines).toEqual([])
+  expect(facts.draft?.id).toBe(facts.cart.id)
+  expect(facts.empty).toBeNull()
   expect(facts.session).toMatchObject({
     customer_id: facts.f.alice,
     status: "open",
@@ -185,7 +189,7 @@ test("OR-UI-04: bounded read retry, inflight cancellation and write refusal", as
     try {
       await window
         .makeBilling(window.fixture.token, "write-unavailable")
-        .setCartLine(window.fixture.price, { quantity: 3 })
+        .setDraftLine(window.fixture.price, { quantity: 3 })
     } catch (error) {
       out.push((error as { status: number }).status)
     }
@@ -234,8 +238,10 @@ test("OR-UI-04: bounded read retry, inflight cancellation and write refusal", as
     "write-unavailable": 1,
     hang: 1,
   })
-  const cart = await page.evaluate(() => window.billing.getCart())
-  expect(cart.lines).toEqual([])
+  const draft = await page.evaluate(() =>
+    window.billing.getDraftCheckoutSession()
+  )
+  expect(draft).toBeNull()
 })
 
 test("OR-UI-05: a real expired-token refusal refreshes once before one accepted write", async ({

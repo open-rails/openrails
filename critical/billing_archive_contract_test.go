@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -32,11 +35,13 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/db/models"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchantarchive/contract"
+	"github.com/open-rails/openrails/internal/merchantarchive"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -97,20 +102,17 @@ func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *o
 	return target, client
 }
 
-// archivedRow is one of the merchant's rows as the archive carries it: the
-// columns its profile names.
+// archivedRow is one of the merchant's rows as the archive carries it: every
+// column except those merchantarchive omits.
 func archivedRow(t *testing.T, w *world, merchant billing.MerchantID, table, where string, args ...any) map[string]any {
 	t.Helper()
-	i := slices.IndexFunc(contract.Profiles, func(p contract.Profile) bool { return p.Name == table })
-	require.GreaterOrEqual(t, i, 0, table)
 	var row map[string]any
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_jsonb(t) FROM "+pgx.Identifier{w.schema, table}.Sanitize()+" t WHERE merchant_id = $1 AND "+where,
 		append([]any{merchant.UUID()}, args...)...).Scan(&row), table)
-	kept := make(map[string]any, len(contract.Profiles[i].Columns))
-	for _, c := range contract.Profiles[i].Columns {
-		kept[c.Name] = row[c.Name]
+	for _, col := range merchantarchive.OmittedColumns(table) {
+		delete(row, col)
 	}
-	return kept
+	return row
 }
 
 func TestBillingArchive(t *testing.T) {
@@ -604,9 +606,31 @@ func TestBillingArchive(t *testing.T) {
 		require.Contains(t, state, "recurring_billing_option_id")
 		require.Contains(t, state, "price_id")
 
-		// The book exports and restores with the collection as it stood.
+		// The book exports and restores with the collection as it stood. The
+		// signature is exempt, and only it: a card number as the buyer's name in
+		// the same state refuses the whole archive.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
+		checkoutURL := regexp.MustCompile(`("checkout_url": "[^"]*)"`)
+		for name, edit := range map[string]func(string) string{
+			"buyer": func(v string) string {
+				return strings.ReplaceAll(v, `"username": "`+buyer.Username+`"`, `"username": "4111111111111111"`)
+			},
+			// The rest of the signed link is read as written.
+			"link": func(v string) string { return checkoutURL.ReplaceAllString(v, `${1}&note=4111 1111 1111 1111"`) },
+		} {
+			forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {
+				if v := row["rail_state"]; v != nil {
+					row["rail_state"] = new(edit(*v))
+				}
+			})
+			require.NotEqual(t, archive, forged, name)
+			_, err = importArchive(t.Context(), client, bytes.NewReader(forged))
+			var refused *billing.StatusError
+			require.ErrorAs(t, err, &refused, name)
+			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
+			require.Equal(t, "provider_intents", refused.Metadata["table"], name)
+		}
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.Equal(t, paid, attempt(target))
@@ -811,7 +835,25 @@ func TestBillingArchive(t *testing.T) {
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
 			return err == nil && pending == 0
 		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
-		target, client := restoreSolanaBook(t, s, archiveBytes(t, s.alpha))
+		archive := archiveBytes(t, s.alpha)
+		// A pull whose key names another episode is the archive's fault.
+		_, refusing := archiveTarget(t, s.world, func(w *world) {
+			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
+			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
+		})
+		forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {
+			if v := row["intent_type"]; v != nil && *v == "solana_pull" {
+				row["idempotency_key"] = new(*row["idempotency_key"] + "0")
+			}
+		})
+		require.NotEqual(t, archive, forged)
+		_, err := importArchive(t.Context(), refusing, bytes.NewReader(forged))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusBadRequest, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
+		require.Equal(t, "provider_intents", refused.Metadata["table"])
+		target, client := restoreSolanaBook(t, s, archive)
 		fleet := quietFleet(t, target)
 		require.NotEmpty(t, operationJobs(t, fleet), "the restore queues the pull's wake")
 		// Pause the workers at each clock advance. River's JobRetry leaves a
@@ -930,4 +972,331 @@ func TestBillingArchive(t *testing.T) {
 		// Both renewals' records move again.
 		archiveBytes(t, client)
 	})
+	t.Run("OR-J31-S26/a-card-number-in-any-text-refuses-the-export-and-the-restore", func(t *testing.T) {
+		// SAQ A: an archive is one more door into OpenRails' tables, so no card
+		// number or secret goes out or comes in through one, whichever column
+		// holds it.
+		source := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "screened"}})
+		require.NoError(t, err)
+		memo := func(v *string) {
+			tag, err := source.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{source.schema, "customers"}.Sanitize()+
+				" SET invoice_collection_method='send_invoice', invoice_net_terms_days=30, invoice_memo=$3 WHERE merchant_id=$1 AND id=$2", source.alpha.MerchantID().UUID(), customer.UUID(), v)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, tag.RowsAffected())
+		}
+		// A card number the source holds refuses its export, which names the
+		// table and never the number.
+		memo(ptr("card 4111 1111 1111 1111"))
+		err = exportArchive(t.Context(), source.alpha, io.Discard)
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusConflict, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "customers", refused.Metadata["table"])
+		require.NotContains(t, refused.Error(), "4111")
+		memo(nil)
+		archive := archiveBytes(t, source.alpha)
+
+		// An archive carrying one is refused whole, however COPY spells it and
+		// whichever key holds it: an exemption is its own column's and path's.
+		// A value of another type is refused before PostgreSQL could quote it
+		// into its log.
+		target, client := archiveTarget(t, source)
+		forgedCustomer := `invoice_collection:customer:` + uuid.NewString() + `:6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50`
+		for _, forged := range []struct{ table, column, value string }{
+			{"customers", "invoice_memo", `card 4111\0401111 1111 1111`},
+			{"customers", "invoice_po_number", `\x34111111111111111`},
+			{"customers", "invoice_billing_contacts", `[{"name": "4111111111111111", "email": "billing@critical.invalid"}]`},
+			{"customers", "billing_policy", "sk_live_critical"},
+			{"customers", "billing_policy", "rk_live_critical"},
+			{"customers", "billing_policy", "whsec_critical"},
+			{"customers", "billing_policy", "vault hvs.CAESIcritical"},
+			{"customers", "invoice_tax", `{"amount": "4111111111111111"}`},
+			{"customers", "invoice_tax", `{"n": 4111111111111111}`},
+			{"customers", "invoice_tax", `{"n": 4.111111111111111e15}`},
+			{"customers", "invoice_tax", `{"rail": "solana", "plan_id": "4111111111111111"}`},
+			{"customers", "invoice_tax", `{"request_fingerprint": "4111111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`},
+			{"customers", "invoice_tax", `{"phone": "+4222222222222"}`},
+			{"customers", "invoice_tax", `{"checkout_url": "https://pay.critical.invalid/?signature=6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50&u=4111 1111 1111 1111"}`},
+			{"customers", "default_payment_method_id", "4111-1111-1111-1111-1111-1111-1111-1111"},
+			{"customers", "created_at", "4111 1111 1111 1111"},
+			{"balance_transactions", "source_id", forgedCustomer},
+		} {
+			name := forged.table + "." + forged.column + " " + forged.value
+			edited := forgedArchive(t, archive, forged.table, func(row map[string]*string) { row[forged.column] = &forged.value })
+			require.NotEqual(t, archive, edited, name)
+			_, err = importArchive(t.Context(), client, bytes.NewReader(edited))
+			require.ErrorAs(t, err, &refused, name)
+			require.Equal(t, http.StatusBadRequest, refused.Status, name)
+			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
+			require.Equal(t, forged.table, refused.Metadata["table"], name)
+		}
+		var held int
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "customers"}.Sanitize()+" WHERE merchant_id=$1", client.MerchantID().UUID()).Scan(&held))
+		require.Zero(t, held, "a refused archive writes nothing")
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+	})
+	t.Run("OR-J31-S27/an-open-card-capture-refuses-the-export-and-its-secret-the-restore", func(t *testing.T) {
+		// A HyperSwitch card save holds the SDK authorization, sealed for this
+		// deployment, until it completes or expires: it never leaves in an
+		// archive, and none comes in with one.
+		a, _ := newNMIWorld(t, func(w *world) {
+			hyperswitch := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, _ *http.Request) {
+				http.Error(out, "fixture answers nothing", http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(hyperswitch.Close)
+			w.cfg.HyperSwitch = billing.HyperSwitchConfig{APIBaseURL: hyperswitch.URL, SDKURL: hyperswitch.URL + "/sdk"}
+			merchant := cfgMerchant(w.cfg, "alpha")
+			merchant.Custodians = billing.Custodians{"hs": {Kind: billing.CardVaultHyperSwitch, Environment: billing.EnvironmentTest, AccountID: "merchant_critical",
+				Settings: map[string]any{"public_api_key": "pk_snd_critical", "profile_id": "pro_critical"}, Secrets: map[string]string{"api_key": "snd_critical_private"}}}
+			merchant.PSPs["hs"] = openrails.NMIPSP{GatewayID: "critical-hyperswitch", Environment: billing.EnvironmentTest, Custodian: "hs", SecurityKey: "critical-hs-key", WebhookSigningSecret: "critical-hs-webhook"}.PSPConfig()
+			setCfgMerchant(&w.cfg, "alpha", merchant)
+		})
+		mid := a.alpha.MerchantID().UUID()
+		customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "captured"}})
+		require.NoError(t, err)
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		var custodian, psp uuid.UUID
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("custodians")+" WHERE merchant_id=$1 AND kind='hyperswitch'", mid).Scan(&custodian))
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id FROM "+table("psps")+" WHERE merchant_id=$1 AND key='hs'", mid).Scan(&psp))
+		// The save as the purchase service opens it (CreateCapturedPaymentMethod).
+		capture, err := json.Marshal(models.CardCapture{MerchantID: mid, CustomerID: customer.UUID(), PSPID: psp, CustodianID: custodian, Environment: "test",
+			AccountID: "merchant_critical", ProfileID: "pro_critical", PublicAPIKey: "pk_snd_critical", APIBaseURL: "https://hyperswitch.critical.invalid", SDKURL: "https://hyperswitch.critical.invalid/sdk",
+			VendorCustomerID: "cus_critical", VendorSessionID: "ses_critical", ExpiresAt: a.clock.Now().Add(15 * time.Minute).UTC().Truncate(time.Microsecond), SecretCiphertext: "sealed-sdk-authorization"})
+		require.NoError(t, err)
+		method := uuid.New()
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+" (id,merchant_id,customer_id,rail,custodian,custodian_id,charge_via,status,setup_ref,capture,created_at,updated_at) "+
+			"VALUES ($1,$2,$3,'nmi','hyperswitch',$4,'pan_proxy','requires_action','ses_critical',$5,now(),now())", method, mid, customer.UUID(), custodian, capture)
+		require.NoError(t, err)
+		err = exportArchive(t.Context(), a.alpha, io.Discard)
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusConflict, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveUnsupportedState, refused.Code)
+		require.Equal(t, "payment_methods", refused.Metadata["table"])
+
+		// Expired (ExpireCapturedPaymentMethod), its binding moves without the secret.
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+table("payment_methods")+" SET status='removed', setup_ref=NULL, capture=capture-'secret_ciphertext' WHERE merchant_id=$1 AND id=$2", mid, method)
+		require.NoError(t, err)
+		archive := archiveBytes(t, a.alpha)
+		require.NotContains(t, string(archive), "sealed-sdk-authorization")
+		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		for name, edit := range map[string]func(string) string{
+			"secret": func(v string) string {
+				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimPrefix(v, "{")
+			},
+			"unknown key": func(v string) string { return `{"api_key": "snd_critical_private", ` + strings.TrimPrefix(v, "{") },
+			// encoding/json would read the last of these, in any case, as none.
+			"case variant": func(v string) string {
+				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimSuffix(strings.TrimPrefix(v, "{"), "}") + `, "SECRET_CIPHERTEXT": ""}`
+			},
+		} {
+			forged := forgedArchive(t, archive, "payment_methods", func(row map[string]*string) {
+				if v := row["capture"]; v != nil {
+					row["capture"] = new(edit(*v))
+				}
+			})
+			require.NotEqual(t, archive, forged, name)
+			_, err = importArchive(t.Context(), client, bytes.NewReader(forged))
+			require.ErrorAs(t, err, &refused, name)
+			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
+			require.Equal(t, "payment_methods", refused.Metadata["table"], name)
+		}
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		var restored []byte
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT capture FROM "+pgx.Identifier{target.schema, "payment_methods"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", mid, method).Scan(&restored))
+		require.Contains(t, string(restored), "ses_critical")
+		require.NotContains(t, string(restored), "secret_ciphertext")
+	})
+	t.Run("OR-J31-S28/a-restored-subscription-derives-whether-a-saved-card-pays-it", func(t *testing.T) {
+		// card_subscription follows from a subscription's rail and policy; a
+		// restore sets it as its writers do, not as the source held it.
+		a, _, sub := nmiEngineMembership(t)
+		subscriptions := pgx.Identifier{a.schema, "subscriptions"}.Sanitize()
+		var card bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT card_subscription FROM "+subscriptions+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&card))
+		require.True(t, card, "an NMI subscription OpenRails collects is paid by a saved card")
+		_, err := a.pool.Exec(t.Context(), "UPDATE "+subscriptions+" SET card_subscription=false WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), sub.ID.UUID())
+		require.NoError(t, err)
+		archive := archiveBytes(t, a.alpha)
+		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT card_subscription FROM "+pgx.Identifier{target.schema, "subscriptions"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), sub.ID.UUID()).Scan(&card))
+		require.True(t, card, "the restore derives it from rail and collection policy")
+	})
+	t.Run("OR-J31-S30/an-imported-member-awaiting-its-schedule-moves-with-the-book", func(t *testing.T) {
+		// A member an import knows only by a charge keeps access while a read
+		// finds the schedule: its subscription has no binding yet.
+		c := newClaimWorld(t)
+		eve := c.schedule(t, c.now.Add(-20*claimDay), c.now.Add(2*claimDay))
+		charge := c.p.core.AddScheduleSale(eve.schedule, eve.start)
+		res := c.post(t, billing.DeclaredBilling{Subscriptions: []billing.DeclaredSubscription{{SourceID: "sub-eve", Customer: eve.customer, Price: c.price, Rail: "nmi", RailTransactionID: charge.TransactionID}}})
+		require.Empty(t, res.Blocked, "%v", res.Reasons)
+		waiting := onlySubscription(t, c.a.alpha, eve.customer)
+		require.Nil(t, waiting.RailSubscriptionID, "it awaits its schedule")
+		archive := archiveBytes(t, c.a.alpha)
+		_, client := archiveTarget(t, c.a.world, func(w *world) { w.deps.NMITransport = c.a.deps.NMITransport })
+		_, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		kept := onlySubscription(t, client, eve.customer)
+		require.Equal(t, waiting.ID, kept.ID)
+		require.Nil(t, kept.RailSubscriptionID)
+	})
+	t.Run("OR-J31-S31/a-card-removal-set-aside-moves-with-the-book", func(t *testing.T) {
+		// The merchant's writes hold a card's removal and an operator sets it
+		// aside: the removal never ran, and keeps only its request.
+		a, journal := newNMIWorld(t)
+		quietFleet(t, a.world)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var method billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &method))
+		operator(t, a.world, "writes", "readonly", "alpha", "processor review")
+		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		removal := readCardRemoval(t, raw)
+		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{removal.Reference}, Reason: "set aside by hand"})
+		require.NoError(t, err)
+		require.Len(t, canceled.Canceled, 1)
+		operator(t, a.world, "writes", "full", "alpha", "review done")
+		archive := archiveBytes(t, a.alpha)
+		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		var kept string
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT status FROM "+pgx.Identifier{target.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id=$1 AND id=$2",
+			client.MerchantID().UUID(), uuid.UUID(removal.Reference)).Scan(&kept))
+		require.Equal(t, "superseded", kept)
+	})
+	t.Run("OR-J31-S32/a-derived-vault-id-that-looks-like-a-card-moves-with-the-book", func(t *testing.T) {
+		// A server card entry derives its NMI vault and billing ids, 18 digits
+		// (intents.CardVaultID), about one in 26 of which passes the card scan.
+		a, journal := newNMIWorld(t)
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken, billing.CreatePaymentMethodParams{
+			PSPID: psps.Items[0].ID, Token: journal.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242", Exp: "1235"}), BillingDetails: billedTo("US", "10001"),
+		})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		var method billing.PaymentMethod
+		require.NoError(t, json.Unmarshal(raw, &method))
+		const derived = "411111111111111118"
+		require.True(t, cardguard.ContainsPAN(derived), "the fixture passes the card scan")
+		methods := func(w *world) string { return pgx.Identifier{w.schema, "payment_methods"}.Sanitize() }
+		_, err = a.pool.Exec(t.Context(), "UPDATE "+methods(a.world)+" SET rail_customer_ref=$3, rail_method_ref=$3 WHERE merchant_id=$1 AND id=$2", a.alpha.MerchantID().UUID(), method.ID.UUID(), derived)
+		require.NoError(t, err)
+		archive := archiveBytes(t, a.alpha)
+		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		var vault, billingID string
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT rail_customer_ref, rail_method_ref FROM "+methods(target)+" WHERE merchant_id=$1 AND id=$2",
+			client.MerchantID().UUID(), method.ID.UUID()).Scan(&vault, &billingID))
+		require.Equal(t, []string{derived, derived}, []string{vault, billingID})
+	})
+	t.Run("OR-J31-S29/a-landed-archive-replays-after-its-schema-moves-and-a-new-one-is-refused", func(t *testing.T) {
+		source := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "digest-check"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+		target, client := archiveTarget(t, source)
+
+		// An archive of another schema is refused, and writes nothing.
+		lines := bytes.Split(bytes.TrimSuffix(archive, []byte("\n")), []byte("\n"))
+		var header archivewire.Header
+		require.NoError(t, json.Unmarshal(lines[0], &header))
+		header.SchemaDigest = strings.Repeat("0", 64)
+		lines[0], err = json.Marshal(header)
+		require.NoError(t, err)
+		_, err = importArchive(t.Context(), client, bytes.NewReader(resealedArchive(t, lines)))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusBadRequest, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
+		items, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, items.Items)
+		landed, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+
+		// The destination's schema moves on; the same archive still replays.
+		_, err = target.pool.Exec(t.Context(), "ALTER TABLE "+pgx.Identifier{target.schema, "mrr_log"}.Sanitize()+" ADD COLUMN critical_added text")
+		require.NoError(t, err)
+		replay, err := importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
+		require.True(t, replay.AlreadyImported)
+		require.Equal(t, landed.Digest, replay.Digest)
+	})
+}
+
+// forgedArchive is archive with each COPY row of table rewritten by edit (its
+// columns by name, as COPY spells them, NULL as nil) and its footer signed
+// again: well formed, and saying what edit made it say.
+func forgedArchive(t *testing.T, archive []byte, table string, edit func(row map[string]*string)) []byte {
+	t.Helper()
+	lines := bytes.Split(bytes.TrimSuffix(archive, []byte("\n")), []byte("\n"))
+	current, columns := "", []string(nil)
+	for i := 1; i < len(lines)-1; i++ {
+		var r archivewire.Record
+		require.NoError(t, json.Unmarshal(lines[i], &r))
+		switch {
+		case r.Kind == "table":
+			current, columns = r.Table, r.Columns
+		case r.Kind == "copy" && current == table:
+			fields := strings.Split(*r.Data, "\t")
+			require.Len(t, fields, len(columns))
+			row := map[string]*string{}
+			for j, c := range columns {
+				if fields[j] != `\N` {
+					row[c] = &fields[j]
+				}
+			}
+			edit(row)
+			for j, c := range columns {
+				if v := row[c]; v != nil {
+					fields[j] = *v
+				} else {
+					fields[j] = `\N`
+				}
+			}
+			data := strings.Join(fields, "\t")
+			r.Data = &data
+			var err error
+			lines[i], err = json.Marshal(r)
+			require.NoError(t, err)
+		}
+	}
+	return resealedArchive(t, lines)
+}
+
+// resealedArchive is an archive's lines with its footer's digest computed again.
+func resealedArchive(t *testing.T, lines [][]byte) []byte {
+	t.Helper()
+	var footer archivewire.Record
+	require.NoError(t, json.Unmarshal(lines[len(lines)-1], &footer))
+	digest := sha256.New()
+	var out bytes.Buffer
+	for _, line := range lines[:len(lines)-1] {
+		out.Write(line)
+		out.WriteByte('\n')
+		digest.Write(line)
+		digest.Write([]byte{'\n'})
+	}
+	footer.Digest = hex.EncodeToString(digest.Sum(nil))
+	raw, err := json.Marshal(footer)
+	require.NoError(t, err)
+	out.Write(raw)
+	out.WriteByte('\n')
+	return out.Bytes()
 }
