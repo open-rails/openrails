@@ -125,7 +125,8 @@ const (
 	// forgotten, and its events cannot be stored again safely.
 	CodeUsageStreamNotFound ErrorCode = "usage_stream_not_found"
 	// CodeUsageExpired: an event a gate's stream resends that it could first
-	// have sent longer ago than the event store keeps raw usage: an earlier
+	// have sent longer ago than the event store keeps raw usage, or one the
+	// events route takes dated that long ago with no copy found: an earlier
 	// copy may have been stored and dropped since, so it is refused, not
 	// billed.
 	CodeUsageExpired ErrorCode = "usage_expired"
@@ -511,7 +512,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the allowance's meter."},
 	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
 	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
-	{CodeUsageExpired, 422, invalid, "The gate's stream could first have sent the event longer ago than the event store keeps raw usage; it is refused and not billed."},
+	{CodeUsageExpired, 422, invalid, "The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed."},
 	{CodeUsageValueMissing, 422, invalid, "The usage event lacks the property its sum meter reads as its value (value_property, by default value)."},
 	{CodePurchaseReviewResolved, 409, invalid, "The purchase review was already resolved."},
 

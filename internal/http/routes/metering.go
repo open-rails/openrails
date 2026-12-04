@@ -33,9 +33,11 @@ var meteringRoutes = []Route{
 			"events, and is answered as its first copy was; the same id sent for two customers is a sender error and " +
 			"may count for both. An event with no id is given one, so its retry counts again. It answers the refused " +
 			"events by index, each kept with its code (an event that does not decode is refused alone); every other " +
-			"event is stored. While the event store is out of reach nothing is stored (service_unavailable).",
+			"event is stored. One whose first copy is not found and that is dated longer ago than the store keeps raw " +
+			"events, less a day, is refused usage_expired: an earlier copy may have been stored and dropped since. " +
+			"While the event store is out of reach nothing is stored (service_unavailable).",
 		Request: billing.CreateUsageEventsParams{}, Responses: []Reply{{200, billing.CreateUsageEventsResult{}}},
-		Errors: codes("currency_unsupported", "customer_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents)},
+		Errors: codes("currency_unsupported", "customer_not_found", "invalid_param", billing.CodeServiceUnavailable, billing.CodeUsageExpired, billing.CodeUsageNotPriced, billing.CodeUsageValueMissing), Handler: h(handlers.CreateUsageEvents)},
 	{Method: POST, Path: "/v1/app/running-charges", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "StartRunningCharge",
 		Doc: "StartRunningCharge starts charging a customer at a rate per hour, or answers the charge " +
 			"params.Reference already names. A changed term is billing.ErrIdempotencyKeyReused; a MinimumAmount " +

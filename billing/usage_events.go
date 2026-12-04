@@ -31,7 +31,8 @@ const (
 // key for it (UpdateCustomerParams.Key), exactly one (invalid_param); a key no
 // customer of the merchant holds refuses it customer_not_found. Timestamp
 // places it in its pricing period and day: receipt when zero, up to 35 days
-// back and not ahead. Properties hold what its meters read (a meter's
+// back and not ahead. The events route refuses one dated longer ago than the
+// store keeps raw events, less a day, with no copy found (usage_expired). Properties hold what its meters read (a meter's
 // value_property, by default value, and its dimensions) and anything else
 // the sender keeps with it. A meter's value is a decimal in its unit, a JSON
 // number or a numeric string ("0.25"), read exactly into micro-units

@@ -19,7 +19,10 @@ import (
 // Create takes one batch of usage events from the endpoint, all of them or
 // none. Every event is looked up first, by its id, over all the raw events
 // the store keeps: one an earlier copy stored is answered as that copy was
-// and not taken again. While the store is out of reach nothing is taken.
+// and not taken again. One with no copy found that is dated longer ago than
+// the store keeps raw events, less expiryMargin, is refused usage_expired:
+// an earlier copy may have been stored and dropped since. While the store
+// is out of reach nothing is taken.
 func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (*billing.CreateUsageEventsResult, error) {
 	switch {
 	case len(p.Events) == 0:
@@ -55,8 +58,9 @@ func (s Syncer) Create(ctx context.Context, p billing.CreateUsageEventsParams) (
 			return err
 		}
 		run := s.newIntake(ctx, q, tx, mid.UUID(), s.Now(), b, uuid.Nil, EventsFailpointKind)
-		since := time.Now().Add(-store.EventsKept()).UTC() //openrails:clock the store keeps raw events by real time
-		if err := run.settle(true, since, nil); err != nil {
+		now := time.Now() //openrails:clock the store keeps raw events by real time
+		run.expiresBefore = now.Add(-(store.EventsKept() - expiryMargin)).UTC()
+		if err := run.settle(true, now.Add(-store.EventsKept()).UTC(), nil); err != nil {
 			return err
 		}
 		if err := run.store(); err != nil {

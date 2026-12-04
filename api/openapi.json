@@ -8238,7 +8238,7 @@
           "app"
         ],
         "operationId": "CreateUsageEvents",
-        "description": "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one customer: one sent again, by this route or a gate, counts once per customer while the store keeps raw events, and is answered as its first copy was; the same id sent for two customers is a sender error and may count for both. An event with no id is given one, so its retry counts again. It answers the refused events by index, each kept with its code (an event that does not decode is refused alone); every other event is stored. While the event store is out of reach nothing is stored (service_unavailable).",
+        "description": "CreateUsageEvents takes a batch of 1 to billing.MaxUsageEvents usage events, at most billing.MaxUsageEventBytes as JSON, all of them or none. An event is (source, id), one event of one customer: one sent again, by this route or a gate, counts once per customer while the store keeps raw events, and is answered as its first copy was; the same id sent for two customers is a sender error and may count for both. An event with no id is given one, so its retry counts again. It answers the refused events by index, each kept with its code (an event that does not decode is refused alone); every other event is stored. One whose first copy is not found and that is dated longer ago than the store keeps raw events, less a day, is refused usage_expired: an earlier copy may have been stored and dropped since. While the event store is out of reach nothing is stored (service_unavailable).",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -8290,6 +8290,7 @@
           "customer_not_found",
           "invalid_param",
           "service_unavailable",
+          "usage_expired",
           "usage_not_priced",
           "usage_value_missing"
         ],
@@ -32503,7 +32504,7 @@
     "usage_expired": {
       "status": 422,
       "type": "invalid_request_error",
-      "meaning": "The gate's stream could first have sent the event longer ago than the event store keeps raw usage; it is refused and not billed."
+      "meaning": "The event could first have been sent longer ago than the event store keeps raw usage, less a day: a gate's resend, or an event dated that long ago on the events route. It is refused and not billed."
     },
     "usage_meter_invalid": {
       "status": 400,
