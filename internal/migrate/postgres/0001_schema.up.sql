@@ -902,6 +902,8 @@ CREATE TABLE billing.catalog_limits (
     window_seconds integer CHECK (window_seconds BETWEEN 1 AND 31622400),
     reset_anchor text CHECK (reset_anchor IN ('subscription', 'first_use')),
     overrun text NOT NULL CHECK (overrun IN ('require_estimate', 'admit_while_positive')),
+    rollover boolean NOT NULL,
+    max_balance bigint,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -909,11 +911,16 @@ CREATE TABLE billing.catalog_limits (
     CONSTRAINT catalog_limits_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
     CONSTRAINT catalog_limits_window_check CHECK ((window_seconds IS NOT NULL) = (reset_kind IN ('fixed', 'session', 'rolling', 'rate'))),
     CONSTRAINT catalog_limits_anchor_check CHECK ((reset_anchor IS NOT NULL) = (reset_kind = 'fixed')),
-    CONSTRAINT catalog_limits_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]'))
+    CONSTRAINT catalog_limits_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]')),
+    CONSTRAINT catalog_limits_rated_spend_check CHECK (meter_key IS NOT NULL OR reset_kind <> 'session' AND reset_anchor IS DISTINCT FROM 'first_use'),
+    CONSTRAINT catalog_limits_rollover_check CHECK ((max_balance IS NOT NULL) = rollover
+        AND (NOT rollover OR meter_key IS NOT NULL AND reset_kind NOT IN ('rolling', 'rate') AND max_balance >= capacity))
 );
-COMMENT ON TABLE billing.catalog_limits IS 'A metered limit: what it counts, its capacity and window. A customer holds it while granted its key, by catalog_grants or a product''s entitlements.';
+COMMENT ON TABLE billing.catalog_limits IS 'A metered limit: what it counts, its capacity and window. On a named meter it is a metered entitlement whose balance refills (allowance_balances), or a rate limit (rolling and rate resets) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product''s entitlements.';
 
 COMMENT ON COLUMN billing.catalog_limits.meter_key IS 'NULL represents the built-in rated-spend meter.';
+COMMENT ON COLUMN billing.catalog_limits.rollover IS 'A metered entitlement''s refill adds capacity to its balance up to max_balance; without, it resets the balance to capacity.';
+COMMENT ON COLUMN billing.catalog_limits.max_balance IS 'The most a rollover entitlement''s own balance refills to; NULL without rollover.';
 
 CREATE INDEX catalog_limits_meter_key_idx ON billing.catalog_limits (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
 
@@ -2903,59 +2910,63 @@ ALTER TABLE billing.invoice_lines ADD CONSTRAINT invoice_lines_running_charge_id
     FOREIGN KEY (merchant_id, running_charge_id) REFERENCES billing.running_charges (merchant_id, id);
 
 
-CREATE TABLE billing.limit_windows (
+CREATE TABLE billing.allowance_balances (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
-    window_starts_at timestamptz NOT NULL,
-    window_ends_at timestamptz NOT NULL,
-    source_id text CHECK (octet_length(source_id) BETWEEN 1 AND 255),
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, limit_key, window_starts_at),
-    CONSTRAINT limit_windows_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT limit_windows_window_check CHECK (window_ends_at > window_starts_at)
-);
-COMMENT ON TABLE billing.limit_windows IS 'Window starts the clock and subscription cannot place: a session or first-use window''s, and a staff reset''s inside a calendar week or month. Usage is counted in the event store and consumptions. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.';
-COMMENT ON COLUMN billing.limit_windows.limit_key IS 'A catalog limit''s key.';
-COMMENT ON COLUMN billing.limit_windows.source_id IS 'A staff reset''s source_id: a retry with it replays the reset. NULL for a first-use window.';
-
-CREATE INDEX limit_windows_window_ends_at_idx ON billing.limit_windows (merchant_id, window_ends_at)
-    WHERE source_id IS NULL;
-CREATE INDEX limit_windows_reset_starts_at_idx ON billing.limit_windows (merchant_id, window_starts_at)
-    WHERE source_id IS NOT NULL;
-CREATE UNIQUE INDEX limit_windows_source_id_key ON billing.limit_windows (merchant_id, customer_id, source_id)
-    WHERE source_id IS NOT NULL;
-
-CREATE TABLE billing.consumptions (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    id uuid NOT NULL,
-    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$' AND limit_key <> 'balance'),
     customer_id uuid NOT NULL,
     meter_key text NOT NULL,
-    units bigint NOT NULL CHECK (units BETWEEN 1 AND 9007199254740992),
-    idempotency_key text NOT NULL CHECK (octet_length(idempotency_key) BETWEEN 1 AND 255),
-    window_starts_at timestamptz NOT NULL,
-    window_ends_at timestamptz,
-    reversed_at timestamptz,
+    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
+    balance bigint NOT NULL,
+    capacity bigint NOT NULL CHECK (capacity >= 0),
+    refilled_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, id, limit_key),
-    CONSTRAINT consumptions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT consumptions_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
-    CONSTRAINT consumptions_window_check CHECK (window_ends_at IS NULL OR window_ends_at > window_starts_at)
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id, meter_key),
+    CONSTRAINT allowance_balances_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT allowance_balances_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT
 );
-COMMENT ON TABLE billing.consumptions IS 'Units an exact Consume took of a customer''s limits: one row per limit counting it, sharing the consumption''s id. Retention: rows are deleted a day after window_ends_at; a lifetime limit''s go with the customer.';
-COMMENT ON COLUMN billing.consumptions.id IS 'The consumption; csm_ on the wire.';
-COMMENT ON COLUMN billing.consumptions.idempotency_key IS 'The Idempotency-Key that took it: a retry with it for the customer replays it.';
-COMMENT ON COLUMN billing.consumptions.window_starts_at IS 'The window the units count in: a rolling or rate limit''s bucket.';
-COMMENT ON COLUMN billing.consumptions.window_ends_at IS 'When the row stops counting: its window''s end, or the end of the last read of a rolling or rate bucket; NULL for a lifetime limit.';
-COMMENT ON COLUMN billing.consumptions.reversed_at IS 'When the host reversed the consumption: a reversed row counts nothing.';
+COMMENT ON TABLE billing.allowance_balances IS 'A customer''s balance of the metered entitlement that applies to it on one meter, as of refilled_at: refills since are computed when it is read or spent, so a customer who never spends one has no row. Exact consumptions and synced usage take from it under the customer lock.';
+COMMENT ON COLUMN billing.allowance_balances.limit_key IS 'The catalog limit that last refilled it; when another applies, the balance settles under this one first.';
+COMMENT ON COLUMN billing.allowance_balances.balance IS 'Units held at refilled_at less what was taken since; below zero when synced usage overran it.';
+COMMENT ON COLUMN billing.allowance_balances.capacity IS 'The capacity balance was counted against: a changed capacity moves an unrefilled balance by the difference.';
+COMMENT ON COLUMN billing.allowance_balances.refilled_at IS 'The start of the window it was last refilled for: a calendar or billing period''s start, a first-use tile''s or a session''s first use.';
 
-CREATE INDEX consumptions_customer_window_idx ON billing.consumptions (merchant_id, customer_id, limit_key, window_starts_at)
-    WHERE reversed_at IS NULL;
-CREATE UNIQUE INDEX consumptions_idempotency_key ON billing.consumptions (merchant_id, customer_id, idempotency_key, limit_key);
-CREATE INDEX consumptions_window_ends_at_idx ON billing.consumptions (merchant_id, window_ends_at)
-    WHERE window_ends_at IS NOT NULL;
-CREATE INDEX consumptions_limit_key_idx ON billing.consumptions (merchant_id, limit_key);
+CREATE INDEX allowance_balances_limit_key_idx ON billing.allowance_balances (merchant_id, limit_key);
+COMMENT ON INDEX billing.allowance_balances_limit_key_idx IS 'Whether a limit has balances, before its meter or reset may change.';
+
+CREATE TABLE billing.allowance_log (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    id uuid NOT NULL,
+    customer_id uuid NOT NULL,
+    meter_key text NOT NULL,
+    type text NOT NULL,
+    limit_key text NOT NULL CHECK (limit_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
+    units bigint NOT NULL CHECK (units BETWEEN -9007199254740992 AND 9007199254740992),
+    idempotency_key text CHECK (octet_length(idempotency_key) BETWEEN 1 AND 255),
+    source_id text CHECK (octet_length(source_id) BETWEEN 1 AND 255),
+    created_at timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, id, meter_key, type),
+    CONSTRAINT allowance_log_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT allowance_log_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
+    CONSTRAINT allowance_log_type_check CHECK (
+        type = 'consume' AND units <= 0 AND idempotency_key IS NOT NULL AND source_id IS NULL
+        OR type = 'reversal' AND units >= 0 AND idempotency_key IS NULL AND source_id IS NULL
+        OR type = 'refill' AND units >= 0 AND idempotency_key IS NULL AND source_id IS NOT NULL)
+);
+COMMENT ON TABLE billing.allowance_log IS 'Exact changes to allowance balances, append-only: a Consume''s take of each meter (one row per meter, sharing the consumption''s id), its reversal (the same id), and a staff refill. Synced usage is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.';
+COMMENT ON COLUMN billing.allowance_log.id IS 'The consumption (csm_ on the wire), shared by its rows and their reversal; a refill''s own id.';
+COMMENT ON COLUMN billing.allowance_log.units IS 'The change to the balance: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added.';
+COMMENT ON COLUMN billing.allowance_log.limit_key IS 'The catalog limit that applied when it was written.';
+COMMENT ON COLUMN billing.allowance_log.idempotency_key IS 'The Idempotency-Key that took a consume: a retry with it for the customer replays it.';
+COMMENT ON COLUMN billing.allowance_log.source_id IS 'A staff refill''s source_id: a retry with it replays the refill.';
+COMMENT ON COLUMN billing.allowance_log.created_at IS 'When it happened, on the engine clock: a consume''s consumed_at, a reversal''s reversed_at.';
+
+CREATE UNIQUE INDEX allowance_log_idempotency_key ON billing.allowance_log (merchant_id, customer_id, idempotency_key, meter_key)
+    WHERE type = 'consume';
+CREATE UNIQUE INDEX allowance_log_source_id_key ON billing.allowance_log (merchant_id, customer_id, source_id)
+    WHERE type = 'refill';
+CREATE INDEX allowance_log_created_at_idx ON billing.allowance_log (merchant_id, created_at);
+CREATE INDEX allowance_log_meter_key_idx ON billing.allowance_log (merchant_id, meter_key);
+CREATE INDEX allowance_log_limit_key_idx ON billing.allowance_log (merchant_id, limit_key);
 
 CREATE TABLE billing.usage_streams (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

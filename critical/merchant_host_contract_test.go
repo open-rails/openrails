@@ -762,12 +762,14 @@ products:
 		require.True(t, refundPending, "the pending refund and frozen line survive the rollback")
 	})
 	t.Run("OR-J32-S07/a-purge-the-event-store-refused-to-delete-from-is-retried-by-its-job", func(t *testing.T) {
-		a, _ := newPSPWorld(t)
+		a, _ := newPSPWorld(t, meteredPolicy)
 		usageMeter(t, a.alpha, 100)
-		hourlyComputeLimit(t, a.alpha)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "purged-funds", 1000)
-		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2))...)
+		// A failed item counts in its grace window: limit usage to delete.
+		failed := usageInput(customer, "purged-failure", 1)
+		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
+		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2), failed)...)
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)

@@ -115,14 +115,22 @@ func (o Overrun) Validate() error {
 
 // ApplyLimit declares a metered limit: what it counts, its capacity and
 // window. A customer holds it while granted its key (default_entitlements,
-// tier_entitlements, a product's entitlements). A currency limit uses the
-// rated-spend meter. Unit and Overrun take defaults when omitted.
+// tier_entitlements, a product's entitlements). On a named meter it is a
+// metered entitlement, an allowance refilled with Capacity each window, or a
+// rate limit with a rolling or rate reset; several held on one meter never
+// add up, the largest applies. With Rollover an allowance's refill adds
+// Capacity up to MaxBalance, which caps its own balance; without, a refill
+// resets it to Capacity. A currency limit uses the rated-spend meter and
+// caps what usage cost in its window. Unit and Overrun take defaults when
+// omitted.
 type ApplyLimit struct {
-	Meter    Field[string]     `json:"meter,omitzero"`
-	Unit     Field[string]     `json:"unit,omitzero"`
-	Capacity Field[Capacity]   `json:"capacity,omitzero"`
-	Reset    Field[LimitReset] `json:"reset,omitzero"`
-	Overrun  Field[Overrun]    `json:"overrun,omitzero"`
+	Meter      Field[string]     `json:"meter,omitzero"`
+	Unit       Field[string]     `json:"unit,omitzero"`
+	Capacity   Field[Capacity]   `json:"capacity,omitzero"`
+	Reset      Field[LimitReset] `json:"reset,omitzero"`
+	Overrun    Field[Overrun]    `json:"overrun,omitzero"`
+	Rollover   Field[bool]       `json:"rollover,omitzero"`
+	MaxBalance Field[Capacity]   `json:"max_balance,omitzero"`
 }
 
 // Capacity is a limit's units in one window, in the limit's unit (native
@@ -156,8 +164,14 @@ func (l ApplyLimit) validate() error {
 	if err := validateApplicationFields(l); err != nil {
 		return err
 	}
-	if l.Meter.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null {
+	if l.Meter.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null || l.Rollover.Null || l.MaxBalance.Null {
 		return fmt.Errorf("nonnullable field is null")
+	}
+	if l.Rollover.Value != l.MaxBalance.Set {
+		return fmt.Errorf("rollover and max_balance are declared together")
+	}
+	if l.MaxBalance.Set && l.Capacity.Set && l.MaxBalance.Value < l.Capacity.Value {
+		return fmt.Errorf("max_balance cannot be below capacity")
 	}
 	if !l.Meter.Set || !l.Capacity.Set || !l.Reset.Set {
 		return fmt.Errorf("a limit declares its meter, capacity and reset")

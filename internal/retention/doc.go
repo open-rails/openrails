@@ -19,17 +19,15 @@
 // checkout sessions with no collection 397 days;
 // draft checkout sessions 30 days idle;
 // the event log 90 days; webhook_events
-// 90 days after completion; idempotency_keys at expiry; limit_windows a day after
-// window_ends_at, a staff reset 61 days after it started (usage settled after a
-// window ended counts toward none); consumptions a day after window_ends_at;
+// 90 days after completion; idempotency_keys at expiry; allowance_log 90 days;
 // usage_streams 61 days
 // after the last sync; usage_totals two days after their period is last read (UsageTotals after its start);
 // signal_counts 90 days.
 //
 // The event store's ClickHouse tables expire by their TTLs (EventStoreTTLs):
 // usage_events the deployment's Config.ClickHouse.EventsKeptDays (7 by
-// default, the owner's choice) after ingestion, limit_usage a day after its
-// window ends (a window without an end stays). usage_periods and
+// default, the owner's choice) after ingestion, limit_usage (failed usage's
+// grace windows) a day after its window ends. usage_periods and
 // usage_history have no TTL and name no invoker (a customer's erasure clears
 // the raw events'); a merchant purge deletes their rows. What posted is in
 // PostgreSQL, permanently, and no posting reads the store's rollups.

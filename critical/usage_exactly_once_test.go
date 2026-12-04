@@ -39,27 +39,39 @@ func holdMerges(t *testing.T, w *world) {
 	}
 }
 
-// exactlyOnceWorld meters compute at 1 a unit with an hourly limit on it,
-// on a ClickHouse whose usage inserts can be refused or lose their
+// exactlyOnceWorld meters compute at 1 a unit with a quota on it, on a
+// ClickHouse whose usage inserts can be refused or lose their
 // acknowledgment.
 func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusingInserts) {
 	t.Helper()
 	var conn *refusingInserts
 	w := newWorld(t, append(append([]func(*world){meteredPolicy}, configure...), refusable(&conn))...)
 	usageMeter(t, w.alpha, 1)
-	hourlyComputeLimit(t, w.alpha)
+	computeQuota(t, w.alpha)
 	return w, conn
 }
 
-// hourlyComputeLimit grants the free tier an hourly limit on the compute
-// meter: usage counts its units in limit_usage (a fixed hour; a rolling one
-// would be a rate limit, counted in the admission store).
-func hourlyComputeLimit(t *testing.T, client *openrails.Client) {
+// quotaCapacity is computeQuota's.
+const quotaCapacity = 1_000_000
+
+// computeQuota grants the free tier a lifetime metered entitlement of
+// compute units: a sync takes its usage from the balance in the transaction
+// that settles it, and the event store keeps no units of it.
+func computeQuota(t *testing.T, client *openrails.Client) {
 	t.Helper()
-	_, err := invoke[*billing.Limit](t.Context(), client, "SetLimit", "hourly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
-		Reset: catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: 3600, Anchor: catalog.AnchorSubscription}})
+	_, err := invoke[*billing.Limit](t.Context(), client, "SetLimit", "compute-quota", billing.SetLimitParams{Meter: "compute", Capacity: quotaCapacity,
+		Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
 	require.NoError(t, err)
-	grantTierKeys(t, client, "free", "hourly")
+	grantTierKeys(t, client, "free", "compute-quota")
+}
+
+// quotaTaken is what syncs took of alpha's customers' compute quotas.
+func quotaTaken(t *testing.T, w *world) int64 {
+	t.Helper()
+	var taken int64
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(sum($2::bigint - balance), 0)::bigint FROM "+booksTable(w, "allowance_balances")+
+		" WHERE merchant_id = $1 AND meter_key = 'compute'", w.alpha.MerchantID().UUID(), int64(quotaCapacity)).Scan(&taken))
+	return taken
 }
 
 // storeRows are a query's rows, every column as text.
@@ -295,7 +307,7 @@ func TestUsageRefusedItems(t *testing.T) {
 	t.Run("OR-J24-S116/refused-items-are-kept-in-the-event-store-with-their-codes-and-count-nowhere", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		hourlyComputeLimit(t, w.alpha)
+		computeQuota(t, w.alpha)
 		customer, _ := fundedCustomer(t, w)
 		ok := usageInput(customer, "ok", 2)
 		ok.Invoker = "app"
@@ -317,7 +329,8 @@ func TestUsageRefusedItems(t *testing.T) {
 		counted := func(what string) {
 			t.Helper()
 			balance(t, w.alpha, customer, 800, 200, 1000)
-			require.Equal(t, billedUsage{Requests: 1, Quantity: 2, PeriodQuantity: 2, Units: 2}, readUsage(t, w, w.alpha.MerchantID()), what)
+			require.Equal(t, billedUsage{Requests: 1, Quantity: 2, PeriodQuantity: 2}, readUsage(t, w, w.alpha.MerchantID()), what)
+			require.EqualValues(t, 2, quotaTaken(t, w), "%s: only the settled item took from the quota", what)
 			now := w.clock.Now()
 			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
 				From: now.Add(-time.Hour), To: now.Add(time.Hour)})

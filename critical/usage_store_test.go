@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -286,17 +288,17 @@ func meteredPolicy(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// storeCounts are what the store counts of alpha's usage: its raw copies as
-// stored (with merges held, holdMerges, a second copy of an event shows),
-// its raw events FINAL (one row an event), and as billing reads them,
-// history's requests and the hourly compute limit's units. Refused items
-// count in none.
+// storeCounts are what counts alpha's usage: its raw copies as stored (with
+// merges held, holdMerges, a second copy of an event shows), its raw events
+// FINAL (one row an event), history's requests as billing reads them, and
+// what syncs took of the compute quota (computeQuota) in PostgreSQL.
+// Refused items count in none.
 func storeCounts(t *testing.T, w *world) [4]uint64 {
 	t.Helper()
 	read := readUsage(t, w, w.alpha.MerchantID())
 	return [4]uint64{storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND outcome != 'refused'"),
 		storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome != 'refused'"),
-		uint64(read.Requests), uint64(read.Units)}
+		uint64(read.Requests), uint64(quotaTaken(t, w))}
 }
 
 type downRow struct{}
@@ -318,7 +320,7 @@ func TestUsageStore(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 1)
-		hourlyComputeLimit(t, w.alpha)
+		computeQuota(t, w.alpha)
 		stream := newStream()
 		items := unitItems(customer, 1, 3)
 		// The sync commits and the process dies before it answers: the store
@@ -357,7 +359,7 @@ func TestUsageStore(t *testing.T) {
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 1)
-		hourlyComputeLimit(t, w.alpha)
+		computeQuota(t, w.alpha)
 		stream := newStream()
 		// ClickHouse takes the sync's usage and the reply is lost: the sync
 		// answers 503 and commits nothing. Its resend finds the copies and
@@ -704,20 +706,24 @@ func TestUsageStore(t *testing.T) {
 		same(t, []meteredLine{{meter: "compute", quantity: 1, amount: 100}}, periodless(t, occurred, &invoices[1]), "its line names its own period")
 	})
 
-	t.Run("OR-J24-S51/every-limit-kind-reads-its-use-from-the-event-store", func(t *testing.T) {
+	t.Run("OR-J24-S51/every-limit-kind-takes-synced-usage-in-the-window-it-was-admitted-in", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
+  work-fixed: {event_type: work, value_property: units, aggregation: sum}
+  work-session: {event_type: work, value_property: units, aggregation: sum}
+  work-period: {event_type: work, value_property: units, aggregation: sum}
+  work-ever: {event_type: work, value_property: units, aggregation: sum}
 limits:
   fixed:
     capacity: '100'
-    meter: work
+    meter: work-fixed
     unit: units
     reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
   session:
     capacity: '100'
-    meter: work
+    meter: work-session
     unit: units
     reset: {kind: session, window_seconds: 3600}
   rolling:
@@ -732,12 +738,12 @@ limits:
     reset: {kind: rate, window_seconds: 600}
   period:
     capacity: '100'
-    meter: work
+    meter: work-period
     unit: units
     reset: {kind: billing_period}
   ever:
     capacity: '100'
-    meter: work
+    meter: work-ever
     unit: units
     reset: {kind: lifetime}
 products:
@@ -751,12 +757,20 @@ products:
 		for _, key := range []string{"fixed", "session", "rolling", "rate", "period", "ever"} {
 			require.EqualValues(t, 10, customerLimit(t, w.alpha, customer, key).Used, key)
 		}
+		// The metered entitlements took it from balances in PostgreSQL; the
+		// rate limits counted it in Redis, and the store keeps no units of it.
+		stored := storedBalances(t, w, customer)
+		require.ElementsMatch(t, []string{"work-fixed", "work-session", "work-period", "work-ever"}, slices.Collect(maps.Keys(stored)))
+		for meter, b := range stored {
+			require.EqualValues(t, 90, b.Balance, meter)
+		}
+		require.Zero(t, readUsage(t, w, w.alpha.MerchantID()).Units)
 		// The rate limit drains at its capacity per window: 600 in 600 s.
 		w.clock.Advance(2 * time.Minute)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "rate").Used)
 		require.EqualValues(t, 10, customerLimit(t, w.alpha, customer, "rolling").Used)
-		// Past the fixed window's end, an item admitted before it counts in the
-		// window it was admitted in.
+		// Past the fixed window's end, an item admitted before it is taken in
+		// the window it was admitted in, not from the next one's refill.
 		w.clock.Advance(time.Hour)
 		before := workReport(customer, "admitted-before-the-reset", 5)
 		before.AdmittedAt = &admitted
@@ -891,7 +905,7 @@ products:
 	t.Run("OR-J24-S54/an-archive-carries-the-merchants-usage-and-restores-it-into-an-empty-store", func(t *testing.T) {
 		source := newWorld(t, meteredPolicy)
 		product, _ := usageMeter(t, source.alpha, 100)
-		hourlyComputeLimit(t, source.alpha)
+		computeQuota(t, source.alpha)
 		fixed, err := invoke[*billing.Price](t.Context(), source.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "checkout",
 			Kind: catalog.PriceFixed, Currency: "USD", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 123}})
 		require.NoError(t, err)
@@ -979,7 +993,10 @@ products:
 		// window the job passes over.
 		mid := source.alpha.MerchantID()
 		billed := readUsage(t, source, mid)
-		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3, Units: 3}, billed)
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3}, billed, "the quota's usage left no limit units in the store")
+		quota := customerLimit(t, source.alpha, customer, "compute-quota")
+		require.EqualValues(t, 3, quota.Used)
+		same(t, quota, customerLimit(t, client, customer, "compute-quota"), "the quota's balance moved with the book")
 		require.Equal(t, billed, readUsage(t, target, mid))
 		rollUp(t, target)
 		require.Equal(t, billed, readUsage(t, target, mid), "after the destination's rollup job")

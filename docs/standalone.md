@@ -14,7 +14,7 @@ process instead, see [the embedded guide](embedded.md).
 | Service | Needed | Holds | Losing it |
 |---|---|---|---|
 | PostgreSQL 18+ | yes | everything: payments, balances, grants, subscriptions, access, catalog, provider intents and River's queue. OpenRails owns one schema (`billing`), its River schema (`billing_river`) and the server's AuthKit schema (`billing_auth`); the instance may be shared. | data loss. Provider-owned facts can be re-read with a PSP import; the ledger, credits, access and catalog exist nowhere else. |
-| ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, metered prices and usage history ([event store](#event-store)); meters, limits and exact consumptions need none | a ClickHouse without the store's identity is refused at boot: restore its backup |
+| ClickHouse 26.8 LTS | for usage | the event store usage needs: usage reporting, the gate, metered prices and usage history ([event store](#event-store)); meters, limits, metered entitlements and exact consumptions need none | a ClickHouse without the store's identity is refused at boot: restore its backup |
 | Redis 6.2+ (or a Redis-compatible server) | for more than one instance | usage holds and usage rate limits' counters, rate limits, admin lockouts, captcha challenges, card-testing declines, NMI request pacing, AuthKit's rate limits and spent DPoP proofs | each instance keeps them in memory: right for one instance only. No money path needs Redis, and nothing in it needs a backup. |
 | Vault | optional | with `vault.kv_mount`, every merchant's configuration, credentials included; a Transit mount signs for Solana crankers | without a KV mount the merchant manifest is the configuration, read-only |
 | SMTP | optional | billing mail, the server's own sign-in codes | no email |
@@ -968,12 +968,11 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | the event log | 90 days |
 | `webhook_events` | 90 days after completion |
 | `idempotency_keys` | at expiry |
-| `limit_windows` | a first-use window a day after `window_ends_at`; a staff reset 61 days after it |
-| `consumptions` | a day after `window_ends_at`, when the row stops counting; a lifetime limit's with the customer |
+| `allowance_log` | 90 days after `created_at` |
 | `usage_streams` (with their usage holds) | 61 days after the last sync |
 | `signal_counts` | 90 days after `hour_at` |
 
-The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, and a limit window's usage a day after it ends (a lifetime limit's stays). Usage periods and history have no TTL; a merchant purge deletes their rows.
+The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, and a failed-usage grace window's usage a day after it ends. Usage periods and history have no TTL; a merchant purge deletes their rows.
 
 The hourly cleanup deletes 1,000 rows per statement and at most 50,000 per merchant per pass. `subscription_changes` refuses other deletes (`billing.guard_retention_delete`). What integrators see: usage may be dated up to 35 days back; a usage stream answers resends for 61 days after its last sync, and usage settled after its limit window ended counts toward none; usage reports and series read all of history, and by invoker the raw events' 90 days.
 

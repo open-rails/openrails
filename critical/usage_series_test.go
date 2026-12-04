@@ -313,7 +313,7 @@ func TestUsageSeries(t *testing.T) {
 		require.Equal(t, map[string]int64{"succeeded": 1, "failed": 1}, units, "metrics still split them by outcome")
 	})
 
-	t.Run("OR-J24-S83/a-late-item-whose-limit-window-ended-settles-and-counts-toward-no-window", func(t *testing.T) {
+	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
 		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "weekly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
@@ -321,27 +321,26 @@ func TestUsageSeries(t *testing.T) {
 		require.NoError(t, err)
 		grantTierKeys(t, w.alpha, "free", "weekly")
 		customer, _ := fundedCustomer(t, w)
+		store, ctx := usageStore(t, w)
+		limitRows := func() int {
+			rows, err := store.LimitUsage(ctx, []billing.CustomerID{customer}, time.Unix(0, 0))
+			require.NoError(t, err)
+			return len(rows)
+		}
 		// A batch job reports now, on a stream of its own, an item admitted
-		// eight days ago: its calendar window is over.
+		// eight days ago: its calendar week is over, and the current one is
+		// whole.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
 		late := usageInput(customer, "late", 2)
 		late.OccurredAt, late.AdmittedAt = admitted, ptr(admitted)
 		settleUsage(t, w.alpha, newStream(), numbered(1, late)...)
-		store, ctx := usageStore(t, w)
-		windows := func(since time.Time) int {
-			rows, err := store.LimitUsage(ctx, []billing.CustomerID{customer}, since)
-			require.NoError(t, err)
-			return len(rows)
-		}
-		require.Zero(t, windows(time.Unix(0, 0)), "the ended window takes nothing and nothing opens")
-		var rows int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+fmt.Sprintf("%q", w.schema)+".limit_windows WHERE customer_id = $1", customer.UUID()).Scan(&rows))
-		require.Zero(t, rows)
+		require.Zero(t, customerLimit(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
 
-		// Usage admitted now counts toward the window it is in.
+		// Usage admitted now is taken from the week it is in; neither leaves
+		// limit units in the store.
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "now", 1))...)
-		require.Equal(t, 1, windows(time.Unix(0, 0)))
-		require.Equal(t, 1, windows(w.clock.Now()), "the window it counts in has not ended")
+		require.EqualValues(t, 1, customerLimit(t, w.alpha, customer, "weekly").Used)
+		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
 }

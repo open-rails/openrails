@@ -22,11 +22,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// gatePlan counts work units toward an hourly and a daily cap; usage is
+// gatePlan counts work units toward an hourly and a daily cap, each on a
+// meter of its own (on one meter only the larger would apply); usage is
 // money at a host-stated price.
 const gatePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
+  work-day: {event_type: work, value_property: units, aggregation: sum}
 limits:
   hourly:
     capacity: '100'
@@ -35,7 +37,7 @@ limits:
     reset: {kind: fixed, window_seconds: 3600, anchor: first_use}
   daily:
     capacity: '60'
-    meter: work
+    meter: work-day
     unit: units
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
 products:
@@ -56,6 +58,7 @@ products:
 const sessionPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
+  week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, group_by: {model: model}}
 limits:
   session:
     capacity: '1000'
@@ -65,7 +68,7 @@ limits:
     overrun: admit_while_positive
   weekly:
     capacity: '1500'
-    meter: input-tokens
+    meter: week-tokens
     unit: usage_units
     reset: {kind: fixed, window_seconds: 604800, anchor: first_use}
     overrun: admit_while_positive

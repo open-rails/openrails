@@ -285,6 +285,23 @@ products:
 		require.Empty(t, writes(counts), "browsing the tree and opening its dialogs writes nothing")
 	})
 
+	t.Run("OR-J38-S160/console-limit-edit-keeps-rollover", func(t *testing.T) {
+		a := newAuthorityWorld(t)
+		applyLimits(t, a.alphaRemote, `schema_version: 1
+meters:
+  ai-requests: {event_type: ai-request, aggregation: count}
+limits:
+  ai-weekly: {meter: ai-requests, capacity: 10, reset: {kind: week}, rollover: true, max_balance: 30}
+`)
+		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, a)}}, nil, "console-limit-edit-keeps-rollover")
+		require.Equal(t, 1, counts["PUT /v1/catalog/limits/ai-weekly"])
+		limit, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "ai-weekly")
+		require.NoError(t, err)
+		require.EqualValues(t, 12, limit.Capacity)
+		require.True(t, limit.Rollover, "an edit keeps the rollover")
+		require.Equal(t, ptr(int64(30)), limit.MaxBalance)
+	})
+
 	t.Run("OR-J38-S30/console-pull-link-map-apply-lands-once", func(t *testing.T) {
 		iw := bootImportWorld(t, "nmi")
 		start := iw.clock.Now().Add(-10 * 24 * time.Hour).Truncate(24 * time.Hour)
