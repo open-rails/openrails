@@ -23,6 +23,7 @@ import (
 func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J05-S40/a-credit-grant-in-a-real-currency-is-refused-with-a-hint-to-declare-a-unit", realCurrencyCreditRefused)
 	t.Run("OR-J05-S41/a-second-pay-any-amount-product-for-one-unit-and-currency-is-refused", secondListPriceRefused)
+	t.Run("OR-J05-S43/unarchiving-a-units-list-price-while-another-took-its-place-is-refused", unarchivedListPriceRefused)
 	t.Run("OR-J22-S305/a-recurring-price-carrying-a-credit-grant-is-refused-at-catalog-apply", recurringCreditRefused)
 	t.Run("OR-J22-S306/a-top-up-grants-what-was-paid-divided-by-its-unit-price", topUpAtUnitPrice)
 	t.Run("OR-J05-S42/a-real-currency-credit-grant-is-refused-over-http-and-by-the-go-client-on-create-and-update", realCurrencyProductRefusedEverywhere)
@@ -74,6 +75,31 @@ func secondListPriceRefused(t *testing.T) {
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: 500_000, Currency: "USD"}}})
 	refusal := requireCode(t, err, billing.CodeInvalidParam)
 	require.Contains(t, refusal.Message, "list price")
+}
+
+// CREDITS' USD list price is archived and a second takes its place:
+// unarchiving the first would make two live list prices in USD, and is
+// refused, whatever path the change takes.
+func unarchivedListPriceRefused(t *testing.T) {
+	s, _ := unitPaymentWorld(t)
+	a := s.a
+	create := func(key string, amount int64) *billing.Product {
+		t.Helper()
+		p, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key,
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: &catalog.UnitPrice{Amount: amount, Currency: "USD"}}})
+		require.NoError(t, err)
+		return p
+	}
+	first := create("credits-usd", 1_000_000)
+	_, err := invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", first.ID, billing.UpdateProductParams{Archived: catalog.Value(true)})
+	require.NoError(t, err)
+	create("credits-usd-again", 500_000)
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", first.ID, billing.UpdateProductParams{Archived: catalog.Value(false)})
+	refusal := requireCode(t, err, billing.CodeInvalidParam)
+	require.Contains(t, refusal.Message, "list price")
+	read, err := invoke[*billing.Product](t.Context(), a.alpha, "GetProduct", first.ID)
+	require.NoError(t, err)
+	require.True(t, read.Archived, "the first stays archived")
 }
 
 // Credits a plan delivers each period are an allowance: a recurring price on
