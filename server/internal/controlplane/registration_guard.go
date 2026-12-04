@@ -17,8 +17,9 @@ import (
 
 // RegistrationGuard is AuthKit's Deps.Wrap for the routes that register a
 // trusted application or an OAuth client at run time: every URL the server
-// would fetch or post to (a jwks_uri, a backchannel_logout_uri, or the issuer
-// whose metadata names the keys) must be https on a public host. Only an
+// would fetch or post to (a jwks_uri, a backchannel_logout_uri, or a new
+// application's issuer, whose metadata names its keys whenever it has no
+// jwks_uri or static keys) must be https on a public host. Only an
 // operator declares one on a private network: the merchant manifest, the
 // bootstrap manifest, or the system identity in code (SSRF).
 func RegistrationGuard(route iam.Route, next http.Handler) http.Handler {
@@ -32,12 +33,9 @@ func RegistrationGuard(route iam.Route, next http.Handler) http.Handler {
 			iam.WriteError(w, fmt.Errorf("%w: %v", g.refusal, err))
 			return
 		}
-		var in map[string]json.RawMessage
-		if json.Unmarshal(body, &in) == nil {
-			if err := g.check(in); err != nil {
-				iam.WriteError(w, fmt.Errorf("%w: %v", g.refusal, err))
-				return
-			}
+		if err := g.check(body); err != nil {
+			iam.WriteError(w, fmt.Errorf("%w: %v", g.refusal, err))
+			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		next.ServeHTTP(w, r)
@@ -47,51 +45,85 @@ func RegistrationGuard(route iam.Route, next http.Handler) http.Handler {
 // guard is what one registration route's body may name.
 type guard struct {
 	refusal iam.Error
-	// fields are the URLs the server fetches or posts to.
-	fields []string
-	// issuer: a new application with neither a jwks_uri nor static keys reads
-	// its keys from its issuer's metadata, so the issuer is fetched too.
-	issuer bool
+	// targets reads a body into the route's AuthKit request and names each
+	// URL the server would fetch or post to.
+	targets func(body []byte) ([]target, error)
 }
 
-// guarded is the guard of a run-time registration route.
+// target is one URL a registration names, by its field.
+type target struct{ field, url string }
+
+// guarded is the guard of a run-time registration route. A new remote
+// application's issuer is fetched for its keys now, or after an update drops
+// its jwks_uri or static keys.
 func guarded(route iam.Route) (guard, bool) {
 	path := strings.TrimSuffix(route.Path, "/")
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(path, "/remote-applications"):
-		return guard{iam.ErrInvalidRemoteApplication, []string{"jwks_uri"}, true}, true
+		return guard{iam.ErrInvalidRemoteApplication, read(func(in *remoteApplicationCreate) []target {
+			return []target{{"jwks_uri", in.JWKSURI}, {"issuer, whose metadata names its keys", in.Issuer}}
+		})}, true
 	case route.Method == http.MethodPatch && strings.HasSuffix(path, "/remote-applications/{id}"):
-		return guard{iam.ErrInvalidRemoteApplication, []string{"jwks_uri"}, false}, true
-	case route.Method == http.MethodPost && strings.HasSuffix(path, "/oauth-clients"),
-		route.Method == http.MethodPatch && strings.HasSuffix(path, "/oauth-clients/{client_id}"):
-		return guard{iam.ErrInvalidOAuthClient, []string{"jwks_uri", "backchannel_logout_uri"}, false}, true
+		return guard{iam.ErrInvalidRemoteApplication, read(func(in *remoteApplicationUpdate) []target {
+			return []target{{"jwks_uri", value(in.JWKSURI)}}
+		})}, true
+	case route.Method == http.MethodPost && strings.HasSuffix(path, "/oauth-clients"):
+		return guard{iam.ErrInvalidOAuthClient, read(func(in *iam.NewOAuthClient) []target {
+			return []target{{"jwks_uri", in.JWKSURI}, {"backchannel_logout_uri", in.BackchannelLogoutURI}}
+		})}, true
+	case route.Method == http.MethodPatch && strings.HasSuffix(path, "/oauth-clients/{client_id}"):
+		return guard{iam.ErrInvalidOAuthClient, read(func(in *iam.OAuthClientUpdate) []target {
+			return []target{{"jwks_uri", value(in.JWKSURI)}, {"backchannel_logout_uri", value(in.BackchannelLogoutURI)}}
+		})}, true
 	}
 	return guard{}, false
 }
 
-func (g guard) check(in map[string]json.RawMessage) error {
-	for _, field := range g.fields {
-		var raw *string
-		if json.Unmarshal(in[field], &raw) == nil && raw != nil && strings.TrimSpace(*raw) != "" {
-			if err := PublicHTTPS(*raw); err != nil {
-				return fmt.Errorf("%s: %w", field, err)
-			}
+// remoteApplicationCreate and remoteApplicationUpdate are AuthKit's remote
+// application requests' URL fields, with its types: a string keeps its value
+// past a repeated key's null, a pointer is reset by it.
+type remoteApplicationCreate struct {
+	Issuer  string `json:"issuer"`
+	JWKSURI string `json:"jwks_uri"`
+}
+
+type remoteApplicationUpdate struct {
+	JWKSURI *string `json:"jwks_uri"`
+}
+
+// read decodes a body as AuthKit does, with encoding/json into its request
+// type (keys in any case, the last of a repeated key winning), so the guard
+// reads what AuthKit stores.
+func read[T any](targets func(*T) []target) func([]byte) ([]target, error) {
+	return func(body []byte) ([]target, error) {
+		var in T
+		if err := json.Unmarshal(body, &in); err != nil {
+			return nil, err
 		}
+		return targets(&in), nil
 	}
-	if g.issuer && emptyJSON(in["jwks_uri"]) && emptyJSON(in["public_keys"]) {
-		var issuer string
-		if err := json.Unmarshal(in["issuer"], &issuer); err == nil {
-			if err := PublicHTTPS(issuer); err != nil {
-				return fmt.Errorf("issuer, whose metadata names its keys: %w", err)
+}
+
+func value(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func (g guard) check(body []byte) error {
+	targets, err := g.targets(body)
+	if err != nil {
+		return fmt.Errorf("body: %v", err)
+	}
+	for _, t := range targets {
+		if strings.TrimSpace(t.url) != "" {
+			if err := PublicHTTPS(t.url); err != nil {
+				return fmt.Errorf("%s: %w", t.field, err)
 			}
 		}
 	}
 	return nil
-}
-
-func emptyJSON(raw json.RawMessage) bool {
-	s := strings.TrimSpace(string(raw))
-	return s == "" || s == "null" || s == `""` || s == "[]"
 }
 
 // PublicHTTPS refuses a URL that is not https on a public host: a loopback,

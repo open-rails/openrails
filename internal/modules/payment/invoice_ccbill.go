@@ -18,7 +18,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
@@ -36,8 +35,8 @@ import (
 // lapses. CCBill's NewSaleSuccess for the collection completes the invoice and
 // opens the provider-billed subscription in one transaction; NewSaleFailure
 // declines it. A sale the invoice no longer takes is never granted: it is
-// recorded and held for refund when it paid an invoice, else refused, and the
-// merchant refunds and cancels it at CCBill.
+// recorded and held for refund when it paid an invoice, its refund queued
+// through DataLink (which also cancels its subscription), else refused.
 
 // ccbillPageTTL is how long an invoice waits on its CCBill page before another
 // payment may replace it. A sale CCBill reports later still settles.
@@ -308,8 +307,9 @@ func (s *CollectionService) confirmInvoiceCCBill(ctx context.Context, attempt ge
 // transaction the invoice completes and the subscription CCBill bills opens
 // with its access. A redelivered sale changes nothing. A sale for an invoice
 // another payment completed, or that closed while what it buys is held, is
-// recorded against the invoice and held for refund, with a repair to cancel
-// its subscription at CCBill. A sale for a membership the customer already
+// recorded against the invoice and held for refund, its refund queued: one
+// refundTransaction returns it and cancels its subscription at CCBill
+// (intents.CCBillRefundHandler). A sale for a membership the customer already
 // holds lands beside it, CCBill's subscription, a duplicate record to cancel.
 // One contradicting the collection answers CCBillSaleUnhonored and writes
 // nothing. An unresolved other payment on the
@@ -380,13 +380,9 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 			}
 			charge := invoices.Charge{PaymentID: paymentID, OperationID: attemptID, PSPID: pspOf(attempt),
 				Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: checkoutRow.Total, Currency: checkoutRow.Currency, PurchasedAt: start, Card: sale.Card,
-				Enrolled: &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}}
-			outcome, err := s.settleCollection(ctx, d, attempt, charge)
-			if err != nil || outcome != invoices.OutcomeRefunded {
-				return err
-			}
-			return recordCCBillRepair(ctx, d, now, "ccbill_sale_checkout_unpayable", "checkout session", "checkout_session_id",
-				billing.CheckoutSessionID(checkoutRow.ID).String(), attempt, paymentID, sale)
+				Metadata: saleMetadata(sale), Enrolled: &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}}
+			_, err = s.settleCollection(ctx, d, attempt, charge)
+			return err
 		}
 		invoice, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: mid.UUID(), ID: *attempt.InvoiceID})
 		if err != nil {
@@ -398,7 +394,8 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 		}
 		ours := invoice.OperationID != nil && *invoice.OperationID == attemptID
 		charge := invoices.Charge{PaymentID: paymentID, OperationID: attemptID, PSPID: pspOf(attempt),
-			Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: invoice.Total, Currency: invoice.Currency, PurchasedAt: start, Card: sale.Card}
+			Rail: string(models.RailCCBill), TransactionID: sale.TransactionID, Amount: invoice.Total, Currency: invoice.Currency, PurchasedAt: start, Card: sale.Card,
+			Metadata: saleMetadata(sale)}
 		switch {
 		case invoice.Status == string(billing.InvoicePaid):
 			if ours && current.TransactionID != nil && *current.TransactionID == sale.TransactionID {
@@ -406,19 +403,13 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 			}
 			// Another payment completed the invoice (a card or another page
 			// after this one lapsed, or an earlier sale on this page).
-			recorded, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
-			if err != nil || !recorded {
-				return err
-			}
-			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_invoice_paid", attempt, invoice.ID, paymentID, sale)
+			_, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
+			return err
 		case invoice.Status == string(billing.InvoiceVoid) && invoice.PaymentID != nil && *invoice.PaymentID != paymentID:
 			// An earlier sale already landed on the void invoice and is held
 			// for refund: this one is held beside it.
-			recorded, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
-			if err != nil || !recorded {
-				return err
-			}
-			return ccbillCancelRepair(ctx, d, now, "ccbill_sale_after_close", attempt, invoice.ID, paymentID, sale)
+			_, err := s.invoices.PaidAgain(ctx, d, invoice.ID, charge)
+			return err
 		case !ours && (invoice.PaymentStatus == string(billing.PaymentIntentProcessing) || invoice.PaymentStatus == string(billing.PaymentIntentRequiresAction)):
 			return errCCBillSaleWaits
 		case !ours && invoice.Status == string(billing.InvoiceOpen):
@@ -428,13 +419,10 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 				return errors.Join(err, invoices.ErrNotPayable)
 			}
 		}
+		// A void invoice holds the sale for refund.
 		charge.Enrolled = &invoices.Enrolled{RailSubscriptionID: sale.SubscriptionID, PeriodStart: start, PeriodEnd: end, PriceID: billedPrice}
-		outcome, err := s.invoices.Paid(ctx, d, invoice.ID, charge)
-		if err != nil || outcome != invoices.OutcomeRefunded {
-			return err
-		}
-		// The invoice is void: the sale is held for refund.
-		return ccbillCancelRepair(ctx, d, now, "ccbill_sale_after_close", attempt, invoice.ID, paymentID, sale)
+		_, err = s.invoices.Paid(ctx, d, invoice.ID, charge)
+		return err
 	})
 	if db.IsUniqueViolation(err) {
 		return unhonored("duplicate_sale", "CCBill transaction %s already settles another collection", sale.TransactionID)
@@ -442,21 +430,10 @@ func (s *CollectionService) SettleInvoiceCCBill(ctx context.Context, attemptID u
 	return err
 }
 
-// ccbillCancelRepair raises the repair a sale held for refund needs: CCBill
-// bills its subscription until the merchant cancels it there. OpenRails
-// neither refunds nor cancels at CCBill.
-func ccbillCancelRepair(ctx context.Context, d *db.DB, now time.Time, operation string, attempt gen.BillingProviderIntent, invoiceID, paymentID uuid.UUID, sale payments.CCBillSale) error {
-	return recordCCBillRepair(ctx, d, now, operation, "invoice", "invoice_id", billing.InvoiceID(invoiceID).String(), attempt, paymentID, sale)
-}
-
-func recordCCBillRepair(ctx context.Context, d *db.DB, now time.Time, operation, kind, idKey, id string, attempt gen.BillingProviderIntent, paymentID uuid.UUID, sale payments.CCBillSale) error {
-	return incidents.RecordLedgerRepair(ctx, d, now, incidents.LedgerRepair{
-		Provider: string(models.RailCCBill), Operation: operation, TransactionID: sale.TransactionID,
-		CustomerID: customerOf(attempt).String(), IdempotencyKey: operation + ":" + sale.TransactionID,
-		OriginalPaymentID: &paymentID, Err: errors.New("cancel the CCBill subscription and refund its sale"),
-		Action:   fmt.Sprintf("CCBill sale %s paid %s %s after another payment settled it or after it closed: OpenRails recorded the sale and holds it for refund. Refund transaction %s and cancel subscription %s in CCBill's admin; CCBill keeps billing the subscription until you cancel it there.", sale.TransactionID, kind, id, sale.TransactionID, sale.SubscriptionID),
-		Metadata: map[string]any{"rail_subscription_id": sale.SubscriptionID, idKey: id, "operation_id": billing.ProviderIntentID(attempt.ID).String()},
-	})
+// saleMetadata names the CCBill subscription a sale opened on its payment,
+// which a refund of the sale targets.
+func saleMetadata(sale payments.CCBillSale) map[string]any {
+	return map[string]any{ccbill.SaleSubscriptionKey: sale.SubscriptionID}
 }
 
 // ccbillSaleContradicts is why a sale is not the one its collection offered:

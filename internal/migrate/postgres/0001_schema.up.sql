@@ -666,11 +666,8 @@ COMMENT ON COLUMN billing.products.deleted_at IS 'Declaring the key again revive
 COMMENT ON COLUMN billing.products.required_entitlements IS 'Keys a customer must hold to order the product, in byte order.';
 COMMENT ON COLUMN billing.products.entitlements IS 'Keys the product grants, in byte order: a holder holds them for each of its windows of the product, whenever each key was added; a removed key is held in none.';
 
-CREATE INDEX products_archived_idx ON billing.products (archived);
 CREATE INDEX products_created_at_id_idx ON billing.products (merchant_id, created_at DESC, id DESC);
 CREATE INDEX products_entitlements_idx ON billing.products USING gin (entitlements) WITH (fastupdate = off);
-CREATE INDEX products_key_idx ON billing.products (key);
-CREATE INDEX products_tier_group_idx ON billing.products (tier_group) WHERE tier_group IS NOT NULL;
 
 CREATE FUNCTION billing.guard_product_identity() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -1021,7 +1018,8 @@ CREATE INDEX payment_methods_custodian_id_rail_method_ref_idx ON billing.payment
 CREATE INDEX payment_methods_customer_id_created_at_id_idx ON billing.payment_methods (merchant_id, customer_id, created_at DESC, id DESC);
 CREATE INDEX payment_methods_fingerprint_idx ON billing.payment_methods (merchant_id, fingerprint)
     WHERE fingerprint IS NOT NULL;
-CREATE INDEX payment_methods_psp_id_idx ON billing.payment_methods (psp_id);
+CREATE INDEX payment_methods_psp_id_refs_idx ON billing.payment_methods (merchant_id, psp_id, rail_customer_ref, rail_method_ref)
+    WHERE psp_id IS NOT NULL;
 CREATE INDEX payment_methods_rail_rail_method_ref_idx ON billing.payment_methods (rail, rail_method_ref);
 CREATE INDEX payment_methods_replaced_by_id_idx ON billing.payment_methods (merchant_id, replaced_by_id)
     WHERE replaced_by_id IS NOT NULL;
@@ -1314,7 +1312,8 @@ CREATE INDEX subscriptions_psp_id_idx ON billing.subscriptions (merchant_id, psp
 CREATE UNIQUE INDEX subscriptions_psp_id_rail_subscription_key_key ON billing.subscriptions (merchant_id, psp_id, rail_subscription_key)
     WHERE rail_subscription_key IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX subscriptions_started_at_idx ON billing.subscriptions (merchant_id, started_at);
-CREATE INDEX subscriptions_status_idx ON billing.subscriptions (status);
+CREATE INDEX subscriptions_status_idx ON billing.subscriptions (merchant_id, status, current_period_ends_at)
+    WHERE deleted_at IS NULL AND status <> 'canceled';
 -- The subscriptions still waiting for their price or start, by PSP.
 CREATE INDEX subscriptions_unknown_terms_idx ON billing.subscriptions (merchant_id, psp_id, started_at)
     WHERE deleted_at IS NULL AND (price_id IS NULL OR started_at IS NULL);
@@ -2395,7 +2394,11 @@ CREATE INDEX provider_intents_origin_created_at_intent_type_idx ON billing.provi
 -- The destructive-action breaker counts irreversible provider writes no
 -- admitted command owns (intents.IrreversibleIntentTypes).
 CREATE INDEX provider_intents_irreversible_idx ON billing.provider_intents (updated_at, merchant_id)
-    WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
+    WHERE destructive_action_id IS NULL AND intent_type IN ('ccbill_cancel_subscription', 'ccbill_refund', 'hyperswitch_method_delete', 'nmi_delete_subscription', 'nmi_refund', 'nmi_vault_delete', 'nmi_vault_discard', 'platform_method_delete', 'stripe_cancel_subscription', 'stripe_refund');
+-- A CCBill refund by the subscription it refunds, as CCBill's Refund notice
+-- names it.
+CREATE INDEX provider_intents_ccbill_refund_target_idx ON billing.provider_intents (merchant_id, (ltrim(payload ->> 'provider_target', '0')))
+    WHERE intent_type = 'ccbill_refund';
 CREATE INDEX provider_intents_admitted_idx ON billing.provider_intents (admitted_at, merchant_id)
     WHERE admitted_at IS NOT NULL;
 -- A holding incident's release reads only what it holds, in creation order.
@@ -2420,7 +2423,10 @@ CREATE UNIQUE INDEX provider_intents_subscription_id_tier_change_subscription_ke
 -- a provider. Intents that moved or refused money, enrolled a membership or
 -- erased a card are the record of that and are not in this index.
 CREATE INDEX provider_intents_updated_at_idx ON billing.provider_intents (merchant_id, updated_at)
-    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_method_update', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'network_token', 'stripe_archive_price', 'stripe_archive_product', 'solana_sunset_plan', 'account_updater');
+    WHERE status IN ('succeeded', 'failed_terminal', 'superseded', 'expired') AND intent_type IN ('nmi_delete_subscription', 'stripe_cancel_subscription', 'stripe_resume_subscription', 'ccbill_cancel_subscription', 'nmi_payment_source_update', 'nmi_schedule_pause', 'nmi_card_vault', 'account_updater');
+CREATE INDEX provider_intents_merchant_updated_at_idx ON billing.provider_intents (merchant_id, updated_at DESC);
+CREATE INDEX provider_intents_live_stuck_idx ON billing.provider_intents (merchant_id, (CASE WHEN status = 'pending' AND last_failure_reason IS NULL THEN next_attempt_at ELSE created_at END))
+    WHERE status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify');
 
 CREATE TABLE billing.webhook_events (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

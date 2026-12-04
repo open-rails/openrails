@@ -1228,8 +1228,8 @@ func (f *SolanaFetcher) mintDecimals(ctx context.Context, mint string) (int, boo
 	return d, true
 }
 
-// isUSDStablecoinMint reports whether the mint is mainnet USDC. Devnet
-// amounts stay unnormalized: devnet money is fake.
+// isUSDStablecoinMint reports whether the mint is USDC: devnet's normalizes
+// too, so a sandbox merchant on devnet reconciles as a live one does.
 func isUSDStablecoinMint(mint string) bool {
 	mint = strings.TrimSpace(mint)
 	return mint == solanatokens.MainnetUSDCMint || mint == solanatokens.DevnetUSDCMint

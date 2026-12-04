@@ -173,9 +173,10 @@ func (s *PriceMigrationService) pushSubject(ctx context.Context, migrationID, su
 // PushMove carries one subscriber's move to its provider: the body of its
 // price_migration_push operation. A canceled migration, or a subscriber gone
 // from its prices, needs no push; one before its last period before the
-// move, or with a change of its own pending, waits. An error is a push to
+// move, or with a change of its own pending, waits. sending durably records
+// that the push may reach its provider, before it can. An error is a push to
 // retry.
-func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subscriptionID uuid.UUID) (MovePush, error) {
+func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subscriptionID uuid.UUID, sending func(ctx context.Context, at time.Time) error) (MovePush, error) {
 	m, sub, move, superseded, err := s.pushSubject(ctx, migrationID, subscriptionID)
 	if err != nil || superseded != "" {
 		return MovePush{Superseded: superseded}, err
@@ -198,6 +199,9 @@ func (s *PriceMigrationService) PushMove(ctx context.Context, migrationID, subsc
 	}
 	product, err := catalog.NewProductService(s.db).GetByID(ctx, move.Target.ProductID)
 	if err != nil {
+		return MovePush{}, err
+	}
+	if err := sending(ctx, s.now()); err != nil {
 		return MovePush{}, err
 	}
 	switch sub.Rail {
@@ -238,13 +242,15 @@ func (s *PriceMigrationService) pushStripe(ctx context.Context, migration uuid.U
 	if s.stripe == nil {
 		return fmt.Errorf("stripe pusher not configured")
 	}
-	targetStripeID, _ := target.GetStripeConfig()
-	sourceStripeID, _ := source.GetStripeConfig()
+	// The subscription's own PSP names its Stripe prices: a price may link
+	// several Stripe accounts.
+	targetStripeID, _ := target.ForPSP(sub.PspID).GetStripeConfig()
+	sourceStripeID, _ := source.ForPSP(sub.PspID).GetStripeConfig()
 	if sub.CurrentPeriodStartsAt == nil || sub.CurrentPeriodStartsAt.IsZero() {
 		return refusePush(migrationBlockedRailPushFailed, "subscription's current period start is unknown")
 	}
 	key := migration.String() + ":" + sub.ID.String()
-	return s.stripe.ScheduleSubscriptionPriceChange(ctx, key, sub.RailSubscriptionID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays())
+	return s.stripe.ScheduleSubscriptionPriceChange(ctx, key, sub.RailSubscriptionID, sourceStripeID, targetStripeID, *sub.CurrentPeriodStartsAt, *sub.CurrentPeriodEndsAt, target.RecurringCycleDays(), target.BillingIntervalMonths)
 }
 
 // applyNow moves the subscription to the target now, as the migration's

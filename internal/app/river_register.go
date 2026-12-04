@@ -331,6 +331,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	// CollectionResolver, CCBill and Stripe through RailConfigs.
 	ccbillCancel := intents.NewCCBillCancelHandler(r.DB, r.RailConfigs, clock) // an unarmed rail parks
 	ccbillCancel.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
+	ccbillRefund := intents.NewCCBillRefundHandler(r.DB, r.RailConfigs, clock)
+	ccbillRefund.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
@@ -339,6 +341,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
 		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
 		ccbillCancel,
+		ccbillRefund,
 		intents.NewNMIRefundHandler(r.DB, r.CollectionResolver, clock),
 		intents.NewStripeRefundHandler(r.DB, r.Config, r.RailConfigs, clock, r.StripeClients),
 		intents.NewStripeCancelHandler(r.DB, r.Config, r.RailConfigs, r.StripeClients, clock),

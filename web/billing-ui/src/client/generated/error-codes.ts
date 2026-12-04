@@ -346,7 +346,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   rebill_terms_committed: { status: 409, type: "invalid_request_error", meaning: "An accepted recurring payment owns the pending price terms." },
   refund_failed: { status: 502, type: "api_error", meaning: "The provider refused the refund." },
   refund_rail_unavailable: { status: 409, type: "invalid_request_error", meaning: "The payment's rail cannot accept a refund right now." },
-  refund_unsupported: { status: 400, type: "invalid_request_error", meaning: "The payment's rail has no automatic refund." },
+  refund_unsupported: { status: 400, type: "invalid_request_error", meaning: "The payment's rail cannot refund it automatically." },
   request_body_too_large: { status: 413, type: "invalid_request_error", meaning: "The request body exceeds the deployment's cap." },
   resource_access_denied: { status: 403, type: "authorization_error", meaning: "The credential may not access this resource." },
   resource_conflict: { status: 409, type: "invalid_request_error", meaning: "The request conflicts with the resource's current state." },

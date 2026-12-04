@@ -61,8 +61,8 @@ const (
 	// could not be applied.
 	CardUpdater = "card.updater"
 	// OperationUnsettled: provider operations OpenRails cannot settle: stuck,
-	// abandoned, of unknown outcome, released unconfirmed, or answered after
-	// they finished.
+	// abandoned, of unknown outcome, released unconfirmed, answered after
+	// they finished, or a Solana Pay reference it could no longer read.
 	OperationUnsettled = "operation.unsettled"
 	// RenewalStalled: renewals or endings held past their allowance, a
 	// renewal the due pass could not bill, an NMI rebill that did not happen.
@@ -280,6 +280,9 @@ const (
 	OperationProviderUpdate      = "provider_update"
 	OperationReleasedUnconfirmed = "released_unconfirmed"
 	OperationFenced              = "fenced"
+	// OperationUnwatched: a Solana Pay watch past its end that no read could
+	// finish.
+	OperationUnwatched = "unwatched"
 
 	ChargeAfterCancel  = "after_cancel"
 	ChargeLateInvoice  = "late_invoice"

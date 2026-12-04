@@ -24,6 +24,7 @@ const TypeNMIVaultDiscard = "nmi_vault_discard"
 // provider_intents_irreversible_idx lists the same types.
 var irreversibleIntentTypes = []string{
 	TypeCCBillCancelSubscription,
+	TypeCCBillRefund,
 	TypeHyperSwitchMethodDelete,
 	TypeNMIDeleteSubscription,
 	TypeNMIRefund,

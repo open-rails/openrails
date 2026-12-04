@@ -433,6 +433,27 @@ func TestPriceMigrationContracts(t *testing.T) {
 		require.Zero(t, result.Scheduled)
 		require.Equal(t, 1, result.Pushed, "the move waits for Stripe's switch")
 	})
+	t.Run("OR-J19-S28/a-stripe-push-to-a-quarterly-price-bills-a-quarter-after-the-switch", func(t *testing.T) {
+		s := stripeSeatMembership(t)
+		s.stripe.AddPrice(stripemock.Price{ID: "price_gold_quarterly", Product: "prod_gold", Amount: 5400, Interval: "month", Count: 3})
+		target, err := invoke[*billing.Price](t.Context(), s.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: s.gold.ProductID, Key: "stripe-gold-quarterly", PSP: "seats", PriceID: "price_gold_quarterly"})
+		require.NoError(t, err)
+		migration, err := s.alpha.Catalog().Migrate(t.Context(), billing.CreatePriceMigrationParams{FromPriceID: s.gold.ID, ToPriceID: target.ID, AcknowledgeShortNotice: true})
+		require.NoError(t, err)
+		require.Equal(t, 1, migration.Scheduled)
+		remote := *s.sub.RailSubscriptionID
+		fleet := manualFleet(t, s.world)
+		var schedule string
+		eventually(t, func() bool {
+			wakeOperations(t, fleet)
+			schedule, _ = s.stripe.Subscription(remote)["schedule"].(string)
+			return schedule != "" && len(s.stripe.Mutations("/v1/subscription_schedules/"+schedule)) > 0
+		}, 20*time.Second, 50*time.Millisecond, "the push writes the schedule's phases")
+		writes := s.stripe.Submitted("/v1/subscription_schedules/" + schedule)
+		require.Len(t, writes, 1)
+		require.Equal(t, s.phasesForm("price_gold_quarterly", url.Values{"phases[1][duration][interval_count]": {"3"}}), writes[0].Form,
+			"after the switch the quarterly price bills one quarter, not a month")
+	})
 	t.Run("OR-J19-S24/an-nmi-amount-is-pushed-in-the-last-period-and-the-subscription-moves", func(t *testing.T) {
 		a, p, sub := nmiMembership(t, func(s *nmimock.Schedule) { s.Plan, s.Custom = "", true })
 		target, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: sub.ProductID, Key: "next-period-weekly", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 20_000_000, BillingIntervalHours: ptr(168), AccessDurationHours: ptr(168)}})

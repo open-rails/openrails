@@ -12,8 +12,8 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 - **Reservation**: a pending negative refund row (`PaymentService.ReserveRefund`)
   holding its cash amount until the provider answers. `MarkFailed` releases
   the reservation. The credit adjustment belongs to settlement ([credits](credits.md#refunds-and-chargebacks)).
-- **Refund intent**: a `provider_intents` row of type `nmi_refund` or
-  `stripe_refund` carrying `intents.RefundPayload`, keyed by
+- **Refund intent**: a `provider_intents` row of type `nmi_refund`,
+  `stripe_refund` or `ccbill_refund` carrying `intents.RefundPayload`, keyed by
   `intents.RefundIdempotencyKey`.
 - **Refundable** (`PaymentService.ValidateRefund`): a charge taken at a rail (`channel = 'rail'`) whose non-failed reversals plus this amount stay within it. A usage invoice's payment (one an `owed_payment` names) is refundable and can be charged back: a refund leaves its owed settled, a chargeback owes it again (`owed.SyncUsageReversals`, [revenue and balances](revenue.md)).
 - **Credit line**: the invoice line that bought a credit lot; reversals return its money first ([credits](credits.md)).
@@ -31,8 +31,9 @@ This system reverses charges: a staff refund OpenRails sends to the provider, a 
 
 1. `POST /v1/admin/payments/{id}/refunds` takes an `Idempotency-Key` and exactly
    one of `amount` or `full`.
-2. `adminRefundCommand` checks the rail (`checkAdminRefundRail`: a configured
-   Stripe rail or an armed NMI account; CCBill and other rails are
+2. `RefundCommand` checks the rail (`checkRefundRail`: a configured Stripe
+   rail, an armed NMI account, or a CCBill charge `intents.CCBillRefundTarget`
+   accepts on a PSP with a DataLink login; other rails are
    `refund_unsupported`), refundability and an exact minor amount;
    `destructive.AdmitCommand` admits a `destructive.Refund`.
 3. One transaction under `LockAdminRefund` (an advisory lock per payment):
@@ -57,7 +58,7 @@ perhaps still running. A caller sends a new key only after `no_effect`. An
 admission a crash leaves open stays `in_progress`: the key never refunds twice,
 and its holder starts over only deliberately.
 
-Before its first send a refund takes the charge's lock (`fenceSend`): its reservation must still be pending and the charge's open or lost disputes must leave room for it: what they claim beyond their booked reversals (`PaymentUnbookedDisputeAmount`), with every refund and reversal, may not pass the charge, so a won or closed dispute holds nothing and a partial one holds only its part. It records `refund_sent_at` in that transaction. Booking a chargeback takes the same lock and releases every refund of the charge without that fence (`ReleaseUnsentRefundReservations`), so a queued or held refund (limited posture, a breaker trip, a staff approval) is never sent after a chargeback returned the money; its intent is superseded when it next runs. A refund already sent is left to its provider.
+Every gate that can hold a refund (the write posture, the PSP's credential posture, the destructive admission, the executor's claim) runs first; then, just before its first send, a refund takes the charge's lock (`fenceSend`). A fence another claim already stamped is that claim's send: NMI and CCBill read it back and Stripe sends again only under the same key inside its replay window. A gate that refuses the send before the wire takes its fence back (`unsent`). Its reservation must still be pending and the charge's open or lost disputes must leave room for it: what they claim beyond their booked reversals (`PaymentUnbookedDisputeAmount`), with every refund and reversal, may not pass the charge, so a won or closed dispute holds nothing and a partial one holds only its part. It records `refund_sent_at` in that transaction. Booking a chargeback takes the same lock and releases every refund of the charge without that fence (`ReleaseUnsentRefundReservations`), so a queued or held refund (limited posture, a breaker trip, a staff approval) is never sent after a chargeback returned the money; its intent is superseded when it next runs. A refund already sent is left to its provider.
 
 - **Stripe** (`StripeRefundHandler`): the intent key is the Stripe `Idempotency-Key`; `Verify` pages the charge's refunds for it (`FindRefundByIdempotencyKey`). A refund it does not find is sent again with the same key only while Stripe still holds the key (`StripeReplaySafe`, counted from its first send, `refund_sent_at` on the handler's clock); after that it stays `unknown_needs_verify` with an `operation.unsettled` incident until its receipt is found or an operator resolves it (`Resolve`): a receipt must be a succeeded refund of the charge for the reserved amount (`GetRefund`) that OpenRails has not recorded and whose metadata names no other operation (`unclaimedRefund`), and a release needs Stripe to list no refund of the charge that OpenRails has not recorded (`ListChargeRefunds`). Only the live claim sends (`RequireClaim`). A refusal over the key (409 `idempotency_key_in_use`, `idempotency_error`) is ambiguous and read back by key, never released; any other 4xx is terminal, 429 retryable, 5xx ambiguous.
 - **NMI** (`NMIRefundHandler`): no request idempotency, so a second attempt never
@@ -68,14 +69,13 @@ Before its first send a refund takes the charge's lock (`fenceSend`): its reserv
   names the refund and NMI confirms it is a refund of the original sale
   (`Resolve`, `ConfirmRefund`), or attests release when NMI's report shows no
   refund of the sale that OpenRails has not recorded (`ReadRefundTransactions`).
-- **CCBill**: no API refund (`ccbill.ErrRefundUnsupported`); refunds made at
-  CCBill arrive as notices.
+- **CCBill** (`CCBillRefundHandler`): DataLink's `refundTransaction` refunds a subscription's first charge and cancels it, naming no transaction, so only a subscription's one charge is refunded, whole (`intents.CCBillRefundTarget`): the subscription it is the only charge of, or the one a sale held for refund opened. Anything else is `refund_unsupported` with why. A status read must show that one sale (no rebill, refund, void or chargeback) before the send and the refund and cancel after it. The answer books nothing: CCBill's Refund notice completes the reservation (`intents.BookCCBillRefund`; by subscription and amount when it names no recorded charge, `BookCCBillRefundOfSubscription`) and the operation with it, so a staff refund answers `202`. Only `1` is success and only a refusal code CCBill documents is a refusal: `-7`, any other answer or a timeout is decided by a status read for `CCBillReadWindow` (72 hours) after the send, never resent, and an operator may release it (`--not-executed`, when CCBill shows no refund) or confirm it (`--receipt`, when CCBill shows one; it then waits for the notice). A refusal, or a refund the read never shows, releases or keeps the reservation and raises the sale's `ledger.unbooked` repair; a refund CCBill shows that no notice books within `CCBillNoticeWait` (24 hours) raises it too. Any booked refund of the sale clears it.
 
 System refunds use the same reservation and intents with `OriginSystem`
 (`queueFullRefund`): a renewal charged after cancellation
 (`queueChargeAfterCancelRefund`; its `charge.unexpected` item clears
 when the refund completes) and an invoice paid after it closed
-(`RefundLateInvoicePayment`).
+(`RefundLatePayment`), a CCBill sale held for refund included.
 
 ### Provider-side reversals
 
@@ -269,6 +269,8 @@ Checks:
 - OR-J20-S09: a full NMI dashboard refund revokes its payment's access and the engine membership renews; redelivery changes nothing, and a partial refund keeps access. OR-J20-S10: an NMI void revokes only its sale's access and the membership renews.
 - OR-J27-S04: a staff refund's `revoke_access` never cancels the membership; OR-J38-S37 (CCBill
   chargeback); OR-J38-S43 (a late CCBill sale held for refund).
+- CCBill refunds through DataLink: OR-J38-S145 a duplicate FlexForm sale refunded and canceled once and booked from CCBill's notice; OR-J38-S146 a rebilled one refused with its repair; OR-J38-S147 a `-7` read back, never resent; OR-J20-S210 a staff refund of a one-charge subscription, a partial or rebilled one unsupported; OR-J15-S32 a duplicate subscription's one charge (`TestCCBillDuplicateRefund`, `TestCCBillAdminRefund`). OR-J38-S150 a stalled claim's late fence sends nothing; S151 a refused refund made in CCBill's admin clears its repair; S152 a notice naming no recorded charge books by subscription, and a day unbooked raises the repair; S153 an operator releases or confirms a refund the reads never showed, and the reads stop after three days (`TestCCBillRefundRecovery`).
+- OR-J20-S211: a refund the posture gate held is released by a chargeback and never sent once armed (`TestRefundSendFence`).
 - No Go package test covers this system; `sqlc vet` prepares its queries.
 
 Gaps:

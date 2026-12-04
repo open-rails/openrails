@@ -398,7 +398,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodePaymentNotRetryable, 409, invalid, "The resource is not payable now."},
 	{CodePaymentNotFound, 404, invalid, "The payment does not exist."},
 	{CodeRefundRailUnavailable, 409, invalid, "The payment's rail cannot accept a refund right now."},
-	{CodeRefundUnsupported, 400, invalid, "The payment's rail has no automatic refund."},
+	{CodeRefundUnsupported, 400, invalid, "The payment's rail cannot refund it automatically."},
 	{CodePaymentNotRefundable, 400, invalid, "The payment is not a completed rail charge, or the amount exceeds what remains refundable."},
 	{CodeRefundFailed, 502, fault, "The provider refused the refund."},
 

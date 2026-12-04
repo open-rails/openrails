@@ -28,6 +28,7 @@ UPDATE billing.invoice_lines l
 SET service_ended_at = GREATEST(sqlc.arg(ended_at)::timestamptz, l.service_starts_at)
 FROM billing.invoices i
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.subscription_id = sqlc.arg(subscription_id)::uuid
+  AND i.origin = 'subscription'
   AND l.merchant_id = i.merchant_id AND l.invoice_id = i.id AND l.subscription_id IS NULL
   AND l.service_starts_at IS NOT NULL AND l.service_ends_at > sqlc.arg(ended_at)::timestamptz
   AND (l.service_ended_at IS NULL OR l.service_ended_at > GREATEST(sqlc.arg(ended_at)::timestamptz, l.service_starts_at));

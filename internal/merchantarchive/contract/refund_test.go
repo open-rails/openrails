@@ -22,6 +22,18 @@ func TestRetainedRefund(t *testing.T) {
 			t.Errorf("%s accepted an unknown refund reason", typ)
 		}
 	}
+	for _, raw := range []string{
+		`{"rail_subscription_id":"0778899001122334455","amount":"10.00","results":"1","raw_status":"0","timesRebilled":0,"refundsIssued":1,"voidsIssued":0,"chargebacksIssued":0}`,
+		`{"rail_subscription_id":"0778899001122334455","raw_status":"2","timesRebilled":1,"destructive_no_effect":true}`,
+		`{"rail_subscription_id":"0778899001122334455","refund_sent_at":"2026-12-03T10:00:00Z","refund_confirmed_at":"2026-12-03T10:00:01Z","provider_reference":"refunded-in-admin"}`,
+	} {
+		if err := validateJSON("provider_intents.ccbill_refund.result_evidence", raw); err != nil {
+			t.Errorf("ccbill_refund evidence %s: %v", raw, err)
+		}
+	}
+	if err := validateJSON("provider_intents.ccbill_refund.payload", payload); err != nil {
+		t.Errorf("ccbill_refund payload: %v", err)
+	}
 	if err := validateJSON("provider_intents.payload", payload); err == nil {
 		t.Error("an untyped operation retained a refund's payload")
 	}

@@ -139,6 +139,55 @@ func TestNMIPagesSkipNothingWhenATransactionLeaves(t *testing.T) {
 	}
 }
 
+// A page's worth of transactions leaving a window while it is read last to
+// first (a settlement batch) shifts a page's first onto the one below: the
+// read goes on and skips nothing that stayed.
+func TestNMIPagesSkipNothingWhenAPageOfTransactionsLeaves(t *testing.T) {
+	at := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	gateway := nmimock.NewUnstarted(nmimock.Options{Clock: func() time.Time { return at.Add(time.Hour) }})
+	vault := gateway.AddVault(nmimock.Card{Brand: "visa", Last4: "4242"})
+	var sales []string
+	for range 2*nmi.QueryPageLimit + 1 {
+		sales = append(sales, gateway.AddSale(nmimock.Sale{Vault: vault, Amount: "1.00", At: at}).TransactionID)
+	}
+	// The probes found the last page; as the last-to-first pass starts there,
+	// the first page's sales settle and leave the window.
+	var mu sync.Mutex
+	reads := 0
+	gateway.Intercept(func(r *http.Request) bool {
+		_ = r.ParseForm()
+		return r.Form.Get("page_number") == "2"
+	}, func(_ *http.Request, serve func() *http.Response) (*http.Response, error) {
+		mu.Lock()
+		reads++
+		if reads == 2 {
+			for _, id := range sales[:nmi.QueryPageLimit] {
+				gateway.Settle(id)
+			}
+		}
+		mu.Unlock()
+		return serve(), nil
+	})
+	client, err := nmi.NewAccountClient(slog.New(slog.DiscardHandler), uuid.New(), uuid.New(), "gateway", &config.NMIProviderSettings{SecurityKey: "key", Environment: config.EnvironmentTest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.UseTransport(gateway.Transport())
+	txns, err := reconcile.NMIChangedTransactions(t.Context(), client, at.Add(-time.Minute), at.Add(time.Minute), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{}
+	for _, txn := range txns {
+		read[txn.TransactionID] = true
+	}
+	for _, id := range sales[nmi.QueryPageLimit:] {
+		if !read[id] {
+			t.Fatalf("sale %s, in the window throughout, was not read", id)
+		}
+	}
+}
+
 // A read through now is read through its own start, last page first, then
 // the tail after it: a gateway that lists by last change, moving a changed
 // transaction to the end, skips no other.

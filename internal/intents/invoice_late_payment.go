@@ -68,11 +68,15 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 		payable = payment.CheckoutSessionID
 		action = "A payment arrived after the checkout could no longer accept it."
 	}
-	amount := payment.Amount
-	if lines != nil {
+	amount, full := payment.Amount, lines == nil
+	if !full {
 		amount = 0
 		for _, l := range lines {
 			amount += l.Amount
+		}
+		// Owned lines that cost nothing leave nothing to refund.
+		if amount <= 0 {
+			return nil
 		}
 		reason = "paid for lines the customer already owned"
 		action = "A payment settled lines the customer already owned; the other lines were delivered."
@@ -82,11 +86,7 @@ func refundLate(ctx context.Context, d *db.DB, payment *models.Payment, lines []
 	}
 	clock = timeutil.FirstClock(clock)
 	key := RefundIdempotencyKey(payment.ID, invoiceLatePaymentRefundKey)
-	part := amount
-	if lines == nil {
-		part = 0
-	}
-	refund, _, err := queueRefund(ctx, d, mid.UUID(), payment, part, key, invoiceLatePaymentRefundKey, reason, billing.RefundDuplicate,
+	refund, _, err := queueRefund(ctx, d, mid.UUID(), payment, full, amount, key, invoiceLatePaymentRefundKey, reason, billing.RefundDuplicate,
 		map[string]any{"order_late_payment": true, "refund_reason": reason}, clock)
 	if err != nil {
 		return err

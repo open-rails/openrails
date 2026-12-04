@@ -18,10 +18,11 @@ func (s *Server) ListWorkerHealth(ctx context.Context) ([]billing.WorkerHealth, 
 }
 
 // UnlockAdminLockout ends a person's lockout from administrative operations
-// (the per-administrator operation limits) and resets their counters. Without
-// Redis a lockout lives in the process that imposed it.
-func (s *Server) UnlockAdminLockout(ctx context.Context, userID string) error {
-	return s.surface.UnlockAdminLockout(ctx, userID, "operator")
+// (the per-administrator operation limits) and resets their counters. admin
+// is "<issuer>|<subject>", as the lockout was logged. Without Redis a lockout
+// lives in the process that imposed it.
+func (s *Server) UnlockAdminLockout(ctx context.Context, admin string) error {
+	return s.surface.UnlockAdminLockout(ctx, admin, "operator")
 }
 
 // MetricsHandler is the operator's Prometheus GET /metrics, which Run and

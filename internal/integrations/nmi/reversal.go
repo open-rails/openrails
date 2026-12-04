@@ -1,8 +1,9 @@
 package nmi
 
 import (
-	"strconv"
 	"strings"
+
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // TransactionAction is one Query API action of a transaction.
@@ -22,29 +23,26 @@ func SaleReversed(condition string, actions []TransactionAction) bool {
 		if strings.TrimSpace(a.Success) != "1" {
 			continue
 		}
+		cents := amountCents(a.Amount)
 		switch strings.ToLower(strings.TrimSpace(a.Type)) {
 		case "void":
 			return true
 		case "sale":
-			sold += amountCents(a.Amount)
+			sold += max(cents, 0)
 		case "refund", "credit":
-			refunded += amountCents(a.Amount)
+			// A refund's amount may be signed: its size is what it returned.
+			refunded += max(cents, -cents)
 		}
 	}
 	return sold > 0 && refunded >= sold
 }
 
-// amountCents parses a Query API decimal amount ("9.99"); unparseable is 0.
+// amountCents parses a Query API decimal amount ("9.99", "-9.99");
+// unparseable is 0.
 func amountCents(s string) int64 {
-	whole, frac, _ := strings.Cut(strings.TrimSpace(s), ".")
-	w, err := strconv.ParseInt(whole, 10, 64)
-	if err != nil || w < 0 {
-		return 0
-	}
-	frac = (frac + "00")[:2]
-	f, err := strconv.ParseInt(frac, 10, 64)
+	cents, err := moneyutil.DecimalToRailMinor("USD", s)
 	if err != nil {
 		return 0
 	}
-	return w*100 + f
+	return int64(cents)
 }

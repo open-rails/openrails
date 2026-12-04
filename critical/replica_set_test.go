@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/abusestate"
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -109,6 +110,26 @@ func otherRedis(t *testing.T) redis.UniversalClient {
 }
 
 func TestReplicaSet(t *testing.T) {
+	t.Run("OR-J04-S129/replicas-share-abuse-state-after-a-claim-whose-slot-is-already-due", func(t *testing.T) {
+		rdb := criticalRedis(t)
+		one, two := abusestate.New(slog.New(slog.DiscardHandler), rdb), abusestate.New(slog.New(slog.DiscardHandler), rdb)
+		key := "critical:" + uuid.NewString()
+		now := time.Now().UTC()
+		// A pacer claims a slot whose next instant has already come.
+		_, ok := one.Claim(t.Context(), key+":due", now, now.Add(-time.Second))
+		require.True(t, ok)
+		require.Zero(t, one.Fallbacks(), "a slot already due is kept in Redis, never taken for Redis failing")
+		// Both replicas still decide on the one shared state.
+		next := now.Add(time.Minute)
+		_, ok = one.Claim(t.Context(), key+":slot", now, next)
+		require.True(t, ok)
+		held, ok := two.Claim(t.Context(), key+":slot", now, next)
+		require.False(t, ok, "the other replica sees the slot taken")
+		sameInstant(t, next, held)
+		require.Equal(t, "first", string(one.Keep(t.Context(), key+":kept", []byte("first"), time.Minute)))
+		require.Equal(t, "first", string(two.Keep(t.Context(), key+":kept", []byte("second"), time.Minute)), "every replica reads the first value kept")
+		require.Zero(t, one.Fallbacks()+two.Fallbacks())
+	})
 	t.Run("OR-J04-S103/replicas-share-one-queue-the-periodic-billing-pass-runs-once-and-host-jobs-stay-in-each-host", func(t *testing.T) {
 		w := newWorld(t)
 		set := newReplicaSet(t, w, 3, nil)

@@ -693,6 +693,19 @@ func (s *Store) RecordProgress(ctx context.Context, id uuid.UUID, keys map[strin
 	return s.db.Gen(ctx).RecordProviderIntentProgress(ctx, gen.RecordProviderIntentProgressParams{ID: id, MerchantID: mid.UUID(), Progress: b})
 }
 
+// TakeBackProgress removes the progress marker key in's claim wrote, while
+// that claim still holds the operation.
+func (s *Store) TakeBackProgress(ctx context.Context, in gen.BillingProviderIntent, key string) error {
+	n, err := s.db.Gen(ctx).TakeBackProviderIntentProgress(ctx, gen.TakeBackProviderIntentProgressParams{Key: key, ID: in.ID, MerchantID: in.MerchantID, ClaimToken: in.ClaimToken})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrClaimLost
+	}
+	return nil
+}
+
 // RecordProgressIfAbsent writes one write-ahead progress marker atomically.
 // It is intentionally narrower than RecordProgress: a provider step's
 // "started" marker must never be overwritten by a racing executor or by a
