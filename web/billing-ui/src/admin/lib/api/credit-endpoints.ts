@@ -1,9 +1,9 @@
 import type { AdminClient } from "./client"
 
 import type {
-  CreditGrant,
-  CreditGrantInput,
-  BalanceTransaction,
+  WalletGrant,
+  WalletGrantInput,
+  WalletTransaction,
   ListPage,
 } from "./credit-types"
 
@@ -12,38 +12,38 @@ const customerPath = (id: string) =>
 export function createCreditEndpoints(client: AdminClient) {
   const { api } = client
 
-  const listCreditGrants = (
+  const listWalletGrants = (
     customer: string,
     currency: string,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<CreditGrant>>("/admin/credit-grants", {
+    api<ListPage<WalletGrant>>("/admin/wallet-grants", {
       query: { customer_id: customer, currency, limit, cursor },
       signal,
     })
 
   // A grant is a batch of one; the batch route is all or none.
-  const createCreditGrant = async (
+  const createWalletGrant = async (
     customer: string,
-    body: CreditGrantInput
+    body: WalletGrantInput
   ) => {
-    const out = await api<{ items: CreditGrant[] }>("/admin/credit-grants", {
+    const out = await api<{ items: WalletGrant[] }>("/admin/wallet-grants", {
       method: "POST",
       body: { items: [{ customer_id: customer, ...body }] },
     })
     return out.items[0]
   }
 
-  const listBalanceTransactions = (
+  const listWalletTransactions = (
     customer: string,
     currency: string,
     limit: number,
     cursor: string,
     signal?: AbortSignal
   ) =>
-    api<ListPage<BalanceTransaction>>(
+    api<ListPage<WalletTransaction>>(
       `${customerPath(customer)}/balance/transactions`,
       {
         query: { currency, limit, cursor },
@@ -51,8 +51,8 @@ export function createCreditEndpoints(client: AdminClient) {
       }
     )
   return {
-    listCreditGrants,
-    createCreditGrant,
-    listBalanceTransactions,
+    listWalletGrants,
+    createWalletGrant,
+    listWalletTransactions,
   }
 }

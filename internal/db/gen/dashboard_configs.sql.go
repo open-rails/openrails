@@ -39,7 +39,7 @@ SELECT EXISTS (SELECT 1 FROM billing.subscriptions WHERE subscriptions.merchant_
     EXISTS (SELECT 1 FROM billing.payments WHERE payments.merchant_id = $1::uuid AND payments.rail IN ('nmi', 'ccbill', 'stripe'))::boolean AS has_card_payments,
     (EXISTS (SELECT 1 FROM billing.money_accounts WHERE money_accounts.merchant_id = $1::uuid AND money_accounts.usage_post_due_at IS NOT NULL)
      OR EXISTS (SELECT 1 FROM billing.invoices WHERE invoices.merchant_id = $1::uuid AND invoices.origin = 'usage'))::boolean AS has_usage,
-    EXISTS (SELECT 1 FROM billing.credit_lots WHERE credit_lots.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
+    EXISTS (SELECT 1 FROM billing.wallet_grants WHERE wallet_grants.merchant_id = $1::uuid AND funding_source IN ('purchase', 'recurring'))::boolean AS has_credits,
     EXISTS (SELECT 1 FROM billing.checkout_sessions WHERE checkout_sessions.merchant_id = $1::uuid AND status <> 'draft')::boolean AS has_checkouts,
     ((SELECT count(DISTINCT (p.product_id, r.key)) FROM billing.prices p
         CROSS JOIN LATERAL (SELECT o.key FROM billing.prices o
@@ -63,7 +63,7 @@ type GetDashboardProfileRow struct {
 }
 
 // What the merchant's data shows it sells: subscriptions, card payments,
-// metered usage, purchased credit lots, checkouts and more than one
+// metered usage, purchased wallet grants, checkouts and more than one
 // recurring plan (a product's recurring price key; its revisions are one
 // plan, and a provider's price on another of its product's terms is that
 // one's plan, as the metrics' planPrices reads it). Decides the default

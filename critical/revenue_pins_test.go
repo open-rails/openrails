@@ -92,14 +92,14 @@ func creditsSoldIn(t *testing.T, client *openrails.Client, r *billing.MetricsRan
 	return split(t, metricTable(t, client, billing.QueryMetricsParams{Measures: []string{"credits_sold"}, By: []string{"currency"}, Range: r}), "currency", "credits_sold")[currency]
 }
 
-// balanceMoves sums a customer's balance transactions in currency by type,
-// as ListBalanceTransactions signs them.
-func balanceMoves(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency catalog.Currency) map[billing.BalanceTransactionType]int64 {
+// balanceMoves sums a customer's wallet transactions in currency by type,
+// as ListWalletTransactions signs them.
+func balanceMoves(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency catalog.Currency) map[billing.WalletTransactionType]int64 {
 	t.Helper()
-	out := map[billing.BalanceTransactionType]int64{}
-	params := billing.BalanceTransactionListParams{Currency: currency, PageRequest: billing.PageRequest{Limit: 100}}
+	out := map[billing.WalletTransactionType]int64{}
+	params := billing.WalletTransactionListParams{Currency: currency, PageRequest: billing.PageRequest{Limit: 100}}
 	for {
-		page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, params)
+		page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, params)
 		require.NoError(t, err)
 		for _, tx := range page.Items {
 			out[tx.Type] += tx.Amount

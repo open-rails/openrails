@@ -9,14 +9,14 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// ExpireCreditLotsInTx settles the credit lots that lapsed by at. The balance
+// ExpireWalletGrantsInTx settles the wallet grants that lapsed by at. The balance
 // writer takes the customer lock before rereading and posting each balance.
-func (s *Service) ExpireCreditLotsInTx(ctx context.Context, txDB *db.DB, customer billing.CustomerID, currency string, at time.Time) error {
+func (s *Service) ExpireWalletGrantsInTx(ctx context.Context, txDB *db.DB, customer billing.CustomerID, currency string, at time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
 	svc := s.WithDatabase(txDB).at(at)
-	_, err = svc.creditLots(txDB.Gen(ctx), mid.UUID()).ExpireLapsed(ctx, customer.UUID(), currency)
+	_, err = svc.walletGrants(txDB.Gen(ctx), mid.UUID()).ExpireLapsed(ctx, customer.UUID(), currency)
 	return err
 }

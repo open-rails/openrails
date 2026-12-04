@@ -30,7 +30,7 @@ const (
 // line on the customer's usage invoice, issued at once whatever its minimum. Its won dispute settles the
 // reopened owed again as funding would, the invoices that claim the
 // customer's debt first; what it brings beyond that and the chargeback's
-// loss is the customer's, credited as a lot at face with a
+// loss is the customer's, credited as a grant at face with a
 // credits.dispute_credit finding. A merchant's refund reopens nothing. A
 // payment that settled no owed has nothing to sync.
 func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uuid.UUID, now time.Time) error {
@@ -51,7 +51,7 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 		return err
 	}
 	source := "usage_payment:" + p.ID.String()
-	legs, err := q.ListBalanceTransactionsAtSource(ctx, gen.ListBalanceTransactionsAtSourceParams{MerchantID: merchantID, CustomerID: p.CustomerID, Source: source})
+	legs, err := q.ListWalletTransactionsAtSource(ctx, gen.ListWalletTransactionsAtSourceParams{MerchantID: merchantID, CustomerID: p.CustomerID, Source: source})
 	if err != nil {
 		return err
 	}
@@ -136,10 +136,10 @@ func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, reopen
 }
 
 // credit gives the customer the cash a won dispute brought beyond the owed
-// and the loss: a lot at face, bought by the recovery.
+// and the loss: a grant at face, bought by the recovery.
 func (s reversalSync) credit(ctx context.Context, r gen.BillingPayment, excess int64) error {
 	currency := s.p.Currency
-	if _, err := s.q.GetCreditGrantBySourceID(ctx, gen.GetCreditGrantBySourceIDParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, SourceID: r.ID.String()}); err == nil {
+	if _, err := s.q.GetWalletGrantBySourceID(ctx, gen.GetWalletGrantBySourceIDParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID, SourceID: r.ID.String()}); err == nil {
 		return nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err

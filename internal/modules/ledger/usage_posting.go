@@ -45,16 +45,16 @@ import (
 // running charge from its last posting. It adds both to the draft's
 // lines and moves the balance at (usage_posting, usage_invoice:<id>,
 // posting), every leg naming the invoice: net of what a period whose price
-// fell gives back, the lots first, the rest owed in owed_accruals split by
+// fell gives back, the grants first, the rest owed in owed_accruals split by
 // meter; a net fall takes back what the draft has owed, then is credited as
-// a lot. In a merchant's unit, never owed, a fall first takes back what its
-// period forgave, and what the lots cannot take is forgiven.
+// a grant. In a merchant's unit, never owed, a fall first takes back what its
+// period forgave, and what the grants cannot take is forgiven.
 //
 // The posting an hour after a period's end takes the usage of the periods
 // that began before that end and the running charges through it, and issues
 // the draft. A
-// credit lot's lapse, revocation or refund, an invoice paid from the
-// balance and a merchant purge post into the draft first, so lots are spent
+// wallet grant's lapse, revocation or refund, an invoice paid from the
+// balance and a merchant purge post into the draft first, so grants are spent
 // in time order; a threshold, a chargeback, an agreement's end and an
 // explicit close issue it early.
 
@@ -173,7 +173,7 @@ func (s *Service) lockUsage(ctx context.Context, q *gen.Queries, merchantID, cus
 // the drafts whose periods ended by the cut, then posts into the draft the
 // usage before cut of the periods that began before the draft's end, and
 // the running charges through through. A zero cut takes all usage; a cut
-// before now (a lot's lapse) takes the lapse segments before it, in the
+// before now (a grant's lapse) takes the lapse segments before it, in the
 // periods that began before it.
 func (s *Service) postUsageTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, cut, through time.Time) (bool, error) {
 	if _, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency}); errors.Is(err, pgx.ErrNoRows) {
@@ -287,8 +287,8 @@ func (s *Service) draftPeriod(ctx context.Context, q *gen.Queries, a *usageAccou
 
 // closeEndedPeriods issues, in turn, each period's invoice whose period ended
 // by upTo, as of its end: it posts the usage of the periods that began before
-// the period's end and the running charges through it, drawing the lots live
-// at that end (a lot lapsing later pays for it), then issues the draft (or
+// the period's end and the running charges through it, drawing the grants live
+// at that end (a grant lapsing later pays for it), then issues the draft (or
 // carries one below the minimum into the next period).
 func (s *Service) closeEndedPeriods(ctx context.Context, q *gen.Queries, a *usageAccount, upTo time.Time) (bool, error) {
 	moved := false
@@ -346,7 +346,7 @@ func (s *Service) takePeriod(ctx context.Context, q *gen.Queries, a *usageAccoun
 
 // post prices and bills what it takes of p: the usage of the periods that
 // began before before, before cut (all of it with a zero cut), and the
-// running charges through through (none when zero), drawing the lots live
+// running charges through through (none when zero), drawing the grants live
 // just before liveAt (zero: the cut, never past now). It opens the draft
 // when it bills something and none is open, and records the totals it took
 // as the posted positions; the rest stays pending.
@@ -615,7 +615,7 @@ func (s *Service) takeRunningCharge(ctx context.Context, q *gen.Queries, r *post
 // posting is what one posting takes, before it is billed: its usage lines
 // in period order, each period's net, and its running charges.
 type posting struct {
-	// cut bounds the usage taken, liveAt the lots drawn; through is the
+	// cut bounds the usage taken, liveAt the grants drawn; through is the
 	// running charges' instant, zero when none post.
 	cut, liveAt, through time.Time
 	// start and end are the period of the draft it bills into.
@@ -717,8 +717,8 @@ func (r *posting) forgive(amount int64) {
 
 // settle decides what the posting moves: what it spends and what it credits.
 // In a merchant's unit a falling period takes back what it forgave before,
-// the rest of the fall is credited, and the rises are spent from the lots and
-// that credit, forgiving what neither holds; spendable is what the lots hold,
+// the rest of the fall is credited, and the rises are spent from the grants and
+// that credit, forgiving what neither holds; spendable is what the grants hold,
 // forgave each falling period's earlier forgiveness. Elsewhere nothing is
 // forgiven.
 func (r *posting) settle(unit bool, spendable int64, forgave map[time.Time]int64) (spend, credit int64) {
@@ -767,13 +767,13 @@ func (r *posting) shareForgiven(p periodNet, amount int64) {
 }
 
 // bill adds the posting to the draft (opening it when none is) and moves the
-// balance, every leg naming the invoice: net of the falls, the lots first and
+// balance, every leg naming the invoice: net of the falls, the grants first and
 // the rest owed, split by period and meter, each dated before its period's
 // end and when its usage was taken, and by running charges, dated before the
 // posting's instant, never before the end of the customer's last issued
 // usage invoice; a net fall takes back what the draft has owed, the rest
-// credited as a lot. In a merchant's unit, never owed, a period whose price
-// fell takes back what it forgave before, and what the lots cannot take is
+// credited as a grant. In a merchant's unit, never owed, a period whose price
+// fell takes back what it forgave before, and what the grants cannot take is
 // forgiven.
 func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *posting) error {
 	if err := s.openDraftFor(ctx, q, a, r.start, r.end); err != nil {
@@ -971,9 +971,9 @@ func (r *posting) owedShares(dated func(end time.Time) time.Time, chargesAt time
 }
 
 // creditFall credits what a posting's falls gave back beyond what the draft
-// owed, as a lot that never lapses, naming the invoice.
+// owed, as a grant that never lapses, naming the invoice.
 func (s *Service) creditFall(ctx context.Context, q *gen.Queries, a *usageAccount, coord Coord, amount int64) error {
-	// The revenue it takes back is the lot's, worth its units at face.
+	// The revenue it takes back is the grant's, worth its units at face.
 	invoice := a.draft.ID
 	if _, err := NewBook(q, a.merchant, func() time.Time { return a.now }).GiveBack(ctx, a.customer, a.currency, amount, coord, coord.SourceID, &invoice); err != nil {
 		return fmt.Errorf("usage invoice %s: give the usage back: %w", invoice, err)
@@ -1050,7 +1050,7 @@ func postingDelta(target, posted map[lineKey]*postingLine) ([]postingLine, int64
 
 // PostDueUsage closes, in its own transaction, a customer's usage periods in
 // a currency that ended an hour's grace (UsageInvoiceGrace) before now, so
-// late usage dated in them still makes their invoice: lots that lapsed
+// late usage dated in them still makes their invoice: grants that lapsed
 // expire first, each once what came before its lapse posted; then each
 // ended period's usage and running charges post and its invoice is issued.
 func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency string, now time.Time) (bool, error) {
@@ -1061,7 +1061,7 @@ func (s *Service) PostDueUsage(ctx context.Context, customer uuid.UUID, currency
 	var posted bool
 	err = s.db.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		svc, q := s.WithDatabase(s.db.NewWithPgxTx(tx)).at(now), gen.New(tx)
-		if _, err := svc.creditLots(q, mid.UUID()).ExpireLapsedBy(ctx, customer, currency, now); err != nil {
+		if _, err := svc.walletGrants(q, mid.UUID()).ExpireLapsedBy(ctx, customer, currency, now); err != nil {
 			return err
 		}
 		a, err := svc.lockUsage(ctx, q, mid.UUID(), customer, currency)
@@ -1107,11 +1107,11 @@ func (s *Service) BillUsageNow(ctx context.Context, customer uuid.UUID, currency
 // billUsageTx posts everything a customer's usage in a currency cost and its
 // running charges through end (no later than now), lets also add to the
 // draft (a chargeback's line), then issues the draft with its period ending
-// at end. Lots that lapsed by now expire first. Nil when no draft was open
+// at end. Grants that lapsed by now expire first. Nil when no draft was open
 // or mode left it a draft.
 func (s *Service) billUsageTx(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, end time.Time, mode billMode,
 	also func(a *usageAccount) error) (*gen.BillingInvoice, error) {
-	if _, err := s.creditLots(q, merchantID).ExpireLapsedBy(ctx, customer, currency, s.now()); err != nil {
+	if _, err := s.walletGrants(q, merchantID).ExpireLapsedBy(ctx, customer, currency, s.now()); err != nil {
 		return nil, err
 	}
 	a, err := s.lockUsage(ctx, q, merchantID, customer, currency)

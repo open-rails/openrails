@@ -126,7 +126,7 @@ func creditsAndUsageOnBothBases(t *testing.T) {
 		bought := a.clock.Now()
 		s.buy(t, s.pack(t, "bases-pack", 11_000_000, 10_000_000, 1), 10_000_000, "bases-pack")
 		s.spend(t, 1_000_000, "bases-one")
-		// A lot's money is dated when its movements happened.
+		// A grant's money is dated when its movements happened.
 		heldAt := a.clock.Now().Add(time.Hour)
 		held := billing.QueryMetricsParams{Measures: []string{"balance"}, By: []string{"account"},
 			Range:   &billing.MetricsRange{From: bought.Add(-time.Hour).Format(time.RFC3339), To: heldAt.Format(time.RFC3339)},
@@ -293,7 +293,7 @@ func cashOf(t *testing.T, w *world, zone *time.Location, from, to time.Time) map
 
 // Revenue, deferred revenue and credit figures are computed on read from the
 // billing record: each measure plans by index over the payments, invoices and
-// their lines, credit lots and balance transactions, and a past month reads
+// their lines, wallet grants and wallet transactions, and a past month reads
 // the same once later activity lands.
 func TestRevenueOnRead(t *testing.T) {
 	t.Run("OR-J53-S19/revenue-figures-plan-by-index-and-a-past-month-stays", revenueFiguresPlanByIndex)
@@ -314,7 +314,7 @@ func revenueFiguresPlanByIndex(t *testing.T) {
 	york, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
 	mid := a.alpha.MerchantID().UUID()
-	indexed := []string{"payments", "invoices", "invoice_lines", "credit_lots", "balance_transactions", "money_accounts"}
+	indexed := []string{"payments", "invoices", "invoice_lines", "wallet_grants", "wallet_transactions", "money_accounts"}
 	planned := 0
 	for _, zone := range []*time.Location{time.UTC, york} {
 		for _, name := range []string{"recognized_revenue", "balance", "credits_sold", "cash", "scheduled_revenue"} {

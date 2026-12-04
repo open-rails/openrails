@@ -417,7 +417,7 @@ func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, cha
 }
 
 // fulfil delivers one paid line: a subscription for a recurring line, a
-// credit lot for a credit product, product access otherwise. A subscription's
+// wallet grant for a credit product, product access otherwise. A subscription's
 // first period is the service its line's revenue is recognised over; own: it
 // keeps the charge's card as its own (adoptCard).
 func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]ledger.ServicePeriod, now time.Time) error {

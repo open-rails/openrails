@@ -41,7 +41,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `consumption_not_found` | 404 | `invalid_request_error` | No consumption has this id. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |
-| `credit_grant_not_found` | 404 | `invalid_request_error` | The credit grant does not exist. |
 | `csrf_origin_denied` | 403 | `authorization_error` | A cookie-authenticated request came from an origin that is not allowed. |
 | `currency_unsupported` | 400 | `invalid_request_error` | The currency is not in OpenRails' registry. |
 | `custodian_capture_unavailable` | 503 | `api_error` | The card custodian cannot capture cards right now. |
@@ -201,5 +200,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `usage_not_priced` | 422 | `invalid_request_error` | A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field. |
 | `usage_stream_not_found` | 404 | `invalid_request_error` | No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream. |
 | `usage_value_missing` | 422 | `invalid_request_error` | The usage event lacks the property its sum meter reads as its value (value_property, by default value). |
+| `wallet_grant_not_found` | 404 | `invalid_request_error` | The wallet grant does not exist. |
 | `webhook_account_mismatch` | 400 | `invalid_request_error` | The webhook's account does not match its payload. |
 | `webhook_invalid` | 400 | `invalid_request_error` | The outbound webhook is invalid. |

@@ -11,11 +11,11 @@ type OwnershipPrice struct {
 // DeriveOwnership is a product's rule: the declared one, else consumable for a
 // one-time credit product, unique for recurring credit, extend when every live price is one-time with an access
 // duration, unique otherwise.
-func DeriveOwnership(declared catalog.Ownership, creditGrant bool, prices []OwnershipPrice) catalog.Ownership {
+func DeriveOwnership(declared catalog.Ownership, walletGrant bool, prices []OwnershipPrice) catalog.Ownership {
 	if declared != "" {
 		return declared
 	}
-	if creditGrant {
+	if walletGrant {
 		for _, price := range prices {
 			if price.Recurring {
 				return catalog.OwnershipUnique
