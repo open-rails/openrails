@@ -73,10 +73,13 @@ for i = 1, #KEYS do
 end
 return 1`)
 
-// readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
-// now (ms), then each throttle's rate, window (s), bucket (s) and capacity.
+// readScript is Read. KEYS: the holds, then the throttles. ARGV: the
+// streams left out (comma separated), now (ms), then each throttle's rate,
+// window (s), bucket (s) and capacity.
 var readScript = redis.NewScript(luaCommon + `
-local except, now = ARGV[1], tonumber(ARGV[2])
+local now = tonumber(ARGV[2])
+local except = {}
+for s in string.gmatch(ARGV[1], '[^,]+') do except[s] = true end
 local out = {}
 local f = redis.call('HGETALL', KEYS[1])
 local h = {}
@@ -85,7 +88,7 @@ local held = {}
 for k, v in pairs(h) do
   if string.sub(k, 1, 2) == 'h|' then
     local stream = string.match(k, '|([^|]*)$')
-    if stream ~= except and tonumber(h['x|' .. stream] or '0') > now then
+    if not except[stream] and tonumber(h['x|' .. stream] or '0') > now then
       local hk = string.sub(k, 3, #k - #stream - 1)
       held[hk] = (held[hk] or 0) + tonumber(v)
     end
@@ -244,11 +247,14 @@ func decodeRead(r ReadRequest, got []any) (Read, error) {
 	return out, nil
 }
 
-func exceptOf(id uuid.UUID) string {
-	if id == uuid.Nil {
-		return ""
+func exceptOf(ids []uuid.UUID) string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != uuid.Nil {
+			out = append(out, id.String())
+		}
 	}
-	return id.String()
+	return strings.Join(out, ",")
 }
 
 func (s *Store) redisReplace(ctx context.Context, merchant, stream uuid.UUID, now time.Time, holds []Hold) error {

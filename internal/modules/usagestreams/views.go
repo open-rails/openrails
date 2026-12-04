@@ -54,6 +54,16 @@ type viewBuild struct {
 	spendRates map[string]float64
 }
 
+// except are the streams whose holds the views leave out: the sync's own
+// and its peers', which share its view.
+func (r *syncRun) except() []uuid.UUID {
+	out := []uuid.UUID{r.stream.ID}
+	for _, p := range r.p.Peers {
+		out = append(out, p.UUID())
+	}
+	return out
+}
+
 // viewing is what one sync's views read, in their snapshot.
 type viewing struct {
 	run    *syncRun
@@ -70,6 +80,8 @@ type viewing struct {
 	rates  map[viewKey]int64
 	tiers  map[viewKey]billing.EffectiveTrustLevel
 	spends map[uuid.UUID]limits.SpendFunc
+	// asOf is when the views were read, after the sync committed.
+	asOf time.Time
 }
 
 // spend is how a viewed customer's rated-spend limits price its usage, one
@@ -103,6 +115,9 @@ func (r *syncRun) views(ctx context.Context) error {
 		code := money.NormalizeCurrency(string(vp.Currency))
 		r.viewable[code] = currencies.Supported(ctx, code)
 	}
+	// A view is as of its snapshot, which starts after this: it counts all
+	// committed before it, this sync's usage among them.
+	asOf := r.Now()
 	return r.DB.ReadSnapshot(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The snapshot is taken here, before any event store read.
 		q := gen.New(tx)
@@ -111,7 +126,7 @@ func (r *syncRun) views(ctx context.Context) error {
 		}
 		d := r.DB.NewWithPgxTx(tx)
 		v := &viewing{run: r, ctx: ctx, q: q, money: r.Money.WithDatabase(d),
-			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}}
+			builds: map[viewKey]*viewBuild{}, tiers: map[viewKey]billing.EffectiveTrustLevel{}, asOf: asOf}
 		v.usage = &storeUsage{v: v, admission: r.Money.Admission()}
 		return v.answer()
 	})
@@ -300,7 +315,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 	available, _, _ := admission.Balance(capacity)
 	held := v.usage.BalanceHeld(k.customer, k.currency)
 	b := &viewBuild{key: k, cap: capacity, tier: tier, lines: map[string]bool{}, spendRates: map[string]float64{}, view: billing.View{CustomerID: billing.CustomerID(k.customer),
-		Currency: catalog.Currency(k.currency), AsOf: r.now, Limits: []billing.ViewLimit{{Limit: catalog.BalanceLimit, Unit: k.currency,
+		Currency: catalog.Currency(k.currency), AsOf: v.asOf, Limits: []billing.ViewLimit{{Limit: catalog.BalanceLimit, Unit: k.currency,
 			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
 			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceLimit] = true
@@ -344,7 +359,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			return nil, err
 		}
 		reader := limits.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
+			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStreams: r.except(), Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.money.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)

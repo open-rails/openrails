@@ -130,7 +130,7 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // Customer reads and moves one customer's limits: its allowance balances in
 // PostgreSQL, its rate limits' counters and its streams' holds in the
 // admission store (Holds, when set, already read), and its rated spend
-// priced by Spend. ExceptStream leaves one stream's holds out of what it
+// priced by Spend. ExceptStreams leaves streams' holds out of what it
 // reads as held. Tiers are the customer's trust tiers in every currency, the
 // default always; CurrencyTiers each currency's.
 type Customer struct {
@@ -141,7 +141,7 @@ type Customer struct {
 	CurrencyTiers map[string]string
 	Period        PeriodFunc
 	Now           time.Time
-	ExceptStream  *uuid.UUID
+	ExceptStreams []uuid.UUID
 	// Spend prices a rated-spend limit's usage (Holder.Spend).
 	Spend SpendFunc
 	// Admission counts throttles and keeps synced holds (Holder.Admission).

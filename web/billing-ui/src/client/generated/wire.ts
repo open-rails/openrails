@@ -2747,6 +2747,7 @@ export type SyncUsageParams = {
   views?: ViewParams[]
   close?: boolean
   resend?: boolean
+  peers?: string[]
 }
 
 export type SyncUsageResult = {

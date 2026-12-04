@@ -440,6 +440,6 @@ func (c Customer) count(ctx context.Context, counts []admissionstate.Count) erro
 
 // holder is the customer's Holder.
 func (c Customer) holder() Holder {
-	return Holder{Q: c.Q, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptStream: c.ExceptStream,
+	return Holder{Q: c.Q, MerchantID: c.MerchantID, CustomerID: c.CustomerID, Now: c.Now, ExceptStreams: c.ExceptStreams,
 		Spend: c.Spend, Admission: c.Admission, Holds: c.Holds}
 }

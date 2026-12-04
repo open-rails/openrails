@@ -77,16 +77,16 @@ type SpendFunc func(ctx context.Context, unit string, edges []time.Time) ([]int6
 // Holder reads where one customer's rate limits and rated-spend limits
 // stand: a rate limit's count is its counter in Admission, a rated-spend
 // limit's is Spend's. Held is what live streams' usage holds claim of each
-// limit there (Holds, when set, already read), leaving out ExceptStream's.
+// limit there (Holds, when set, already read), leaving out ExceptStreams'.
 type Holder struct {
-	Q            *gen.Queries
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	Now          time.Time
-	ExceptStream *uuid.UUID
-	Spend        SpendFunc
-	Admission    *admissionstate.Store
-	Holds        map[string]int64
+	Q             *gen.Queries
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	Now           time.Time
+	ExceptStreams []uuid.UUID
+	Spend         SpendFunc
+	Admission     *admissionstate.Store
+	Holds         map[string]int64
 }
 
 // ResetsAt is when a refused claim's limit resets.
@@ -110,7 +110,7 @@ func (h Holder) holds(ctx context.Context) (map[string]int64, error) {
 	if h.Holds != nil || h.Admission == nil {
 		return h.Holds, nil
 	}
-	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID, Except: h.except()}})
+	read, err := h.Admission.Read(ctx, h.Now, []admissionstate.ReadRequest{{Merchant: h.MerchantID, Customer: h.CustomerID, Except: h.ExceptStreams}})
 	if err != nil {
 		return nil, err
 	}
@@ -124,13 +124,6 @@ func HoldsByLimit(r admissionstate.Read) map[string]int64 {
 		out[k.Limit] = addSat(out[k.Limit], v)
 	}
 	return out
-}
-
-func (h Holder) except() uuid.UUID {
-	if h.ExceptStream == nil {
-		return uuid.Nil
-	}
-	return *h.ExceptStream
 }
 
 // level is a throttle's level, read from the store.

@@ -115,6 +115,8 @@ func validate(p billing.SyncUsageParams) error {
 		return invalid("holds", "a sync carries at most %d usage holds", billing.MaxSyncHolds)
 	case len(p.Views) > billing.MaxSyncViews:
 		return invalid("views", "a sync asks for at most %d views", billing.MaxSyncViews)
+	case len(p.Peers) > billing.MaxSyncPeers:
+		return invalid("peers", "a sync names at most %d peers", billing.MaxSyncPeers)
 	}
 	for i, h := range p.Holds {
 		switch {

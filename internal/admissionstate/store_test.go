@@ -29,7 +29,7 @@ func holdsCase(t *testing.T, s *Store) {
 	m, c, stream, other := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	read := func(at time.Time, except uuid.UUID) Read {
 		t.Helper()
-		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Except: except}}))[0]
+		return must(s.Read(ctx, at, []ReadRequest{{Merchant: m, Customer: c, Except: []uuid.UUID{except}}}))[0]
 	}
 	holds := []Hold{{Customer: c, Limit: "votes", Unit: "votes", Amount: 3}, {Customer: c, Limit: "votes", Unit: "votes", Amount: 2},
 		{Customer: c, Limit: "balance", Unit: "USD", Amount: 100}}

@@ -2,6 +2,7 @@ package admissionstate
 
 import (
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -126,7 +127,7 @@ func (m *memory) read(now time.Time, reqs []ReadRequest) []Read {
 		c := m.customer(r.Merchant, r.Customer, now, false)
 		if c != nil {
 			for h, amount := range c.holds {
-				if h.stream != r.Except && c.leases[h.stream].After(now) {
+				if !slices.Contains(r.Except, h.stream) && c.leases[h.stream].After(now) {
 					rd.Held[h.key] = addSat(rd.Held[h.key], amount)
 				}
 			}

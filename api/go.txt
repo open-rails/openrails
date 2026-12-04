@@ -773,6 +773,7 @@ pkg openrails/billing, const MaxRunningChargeRatePerHour untyped int = 100000000
 pkg openrails/billing, const MaxSharedCardCustomers untyped int = 25
 pkg openrails/billing, const MaxSyncBodyBytes untyped int = 8388608
 pkg openrails/billing, const MaxSyncHolds untyped int = 10000
+pkg openrails/billing, const MaxSyncPeers untyped int = 256
 pkg openrails/billing, const MaxSyncUsageBytes untyped int = 4194304
 pkg openrails/billing, const MaxSyncUsageItems untyped int = 10000
 pkg openrails/billing, const MaxSyncViews untyped int = 1000
@@ -3966,6 +3967,7 @@ pkg openrails/billing, type SyncStatus string
 pkg openrails/billing, type SyncUsageParams struct
 pkg openrails/billing, type SyncUsageParams struct, Close bool `json:"close,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, Holds []UsageHold `json:"holds"`
+pkg openrails/billing, type SyncUsageParams struct, Peers []UsageStreamID `json:"peers,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, Resend bool `json:"resend,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, StreamID UsageStreamID `json:"stream_id"`
 pkg openrails/billing, type SyncUsageParams struct, Usage []UsageItem `json:"usage"`
