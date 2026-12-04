@@ -19,61 +19,93 @@ import (
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// A period's usage is priced from its total: each meter cell is priced price
-// version by version, in version order, each version pricing its own
-// quantity on top of the earlier versions' (R_v(Q_<v + q_v) - R_v(Q_<v)), so a
-// change mid-period bills each side at its own price and never grants an
+// A period's usage is priced from its total: in each meter cell, each price
+// (a product's price key) rates its own usage from zero, so a plan change
+// mid-period bills the old plan's usage on its terms and the new plan's from
+// the change, each with its own included units and tiers. A price's versions
+// price version by version, in version order, each version its own quantity
+// on top of the earlier versions' (R_v(Q_<v + q_v) - R_v(Q_<v)), so a new
+// version mid-period bills each side at its own price and never grants an
 // allowance or tier twice; a dynamic price charges what was stated. Within one
 // version the order usage arrived in changes nothing, so late usage and
 // concurrent gates price exactly and per-unit rounding happens once per
 // total. A posting bills the price less what the period's earlier postings
 // billed.
 
-// versionCard is a price version's terms and when it was made.
+// versionCard is a price version's terms, the price it is a version of and
+// when it was made.
 type versionCard struct {
 	card  ratingCard
+	price priceChain
 	order time.Time
+}
+
+// priceChain is a price: the versions of one product's price key.
+type priceChain struct {
+	product uuid.UUID
+	key     string
 }
 
 // priceVersions are the price versions usage was priced under, by price row.
 type priceVersions map[uuid.UUID]versionCard
 
-// CardsInForce are the rate cards in force for an event type in a currency,
-// as a gate's view prices with them; nil when none prices it.
-func (s *Service) CardsInForce(ctx context.Context, q *gen.Queries, eventType, currency string) ([]byte, error) {
+// PricesInForce are the metered prices in force now for customers' usage of
+// eventTypes, as a gate's views price with them.
+type PricesInForce struct {
+	pricing *usagePricing
+	metered map[string]bool
+	at      time.Time
+}
+
+// PricesInForce reads what prices customers' usage of eventTypes now: the
+// live metered prices, the plans the customers hold and which event types a
+// declared meter reads.
+func (s *Service) PricesInForce(ctx context.Context, q *gen.Queries, customers []uuid.UUID, eventTypes []string) (*PricesInForce, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cards, err := usageCards(ctx, q, mid.UUID(), strings.TrimSpace(eventType), normalizeCurrency(currency))
+	now := s.now()
+	types := make([]string, 0, len(eventTypes))
+	out := &PricesInForce{metered: map[string]bool{}, at: now}
+	for _, eventType := range eventTypes {
+		eventType = strings.TrimSpace(eventType)
+		if slices.Contains(types, eventType) {
+			continue
+		}
+		types = append(types, eventType)
+		if out.metered[eventType], err = q.EventTypeMetered(ctx, gen.EventTypeMeteredParams{MerchantID: mid.UUID(), EventType: eventType}); err != nil {
+			return nil, err
+		}
+	}
+	if out.pricing, err = loadUsagePricing(ctx, q, mid.UUID(), types, customers, now, now); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Cards are the rate cards in force for the customer's usage of eventType in
+// currency, nil when none prices it, and whether that usage is unpriced: a
+// declared meter reads the event type and no metered price prices it in any
+// currency, so it costs nothing. Usage the customer's prices refuse (a meter
+// only plans it does not hold price, or prices only in other currencies) is
+// neither priced nor unpriced: a gate refuses it (usage_not_priced), as it
+// refuses an event type no meter reads.
+func (p *PricesInForce) Cards(customer uuid.UUID, eventType, currency string) (cards []byte, unpriced bool, err error) {
+	eventType = strings.TrimSpace(eventType)
+	priced, err := p.pricing.cardsFor(customer, eventType, normalizeCurrency(currency), p.at)
 	var coded *apperr.Error
 	switch {
 	case errors.As(err, &coded):
-		return nil, nil
+		return nil, false, nil
 	case err != nil:
-		return nil, err
-	case len(cards) == 0:
-		return nil, nil
+		return nil, false, err
+	case len(priced) == 0:
+		// No meter of the event type is priced.
+		return nil, p.metered[eventType], nil
 	}
-	return json.Marshal(cards)
-}
-
-// Unpriced reports an event type a declared meter reads and no metered
-// price prices in any currency: its usage costs nothing. One no meter reads
-// is not: a gate refuses it (usage_not_priced), so a mistyped event type is
-// never free.
-func (s *Service) Unpriced(ctx context.Context, q *gen.Queries, eventType string) (bool, error) {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return false, err
-	}
-	eventType = strings.TrimSpace(eventType)
-	metered, err := q.EventTypeMetered(ctx, gen.EventTypeMeteredParams{MerchantID: mid.UUID(), EventType: eventType})
-	if err != nil || !metered {
-		return false, err
-	}
-	rows, err := q.ListUsageRatingCards(ctx, gen.ListUsageRatingCardsParams{MerchantID: mid.UUID(), EventType: eventType})
-	return len(rows) == 0, err
+	cards, err = json.Marshal(priced)
+	return cards, false, err
 }
 
 // loadVersions reads the terms of price versions.
@@ -97,7 +129,7 @@ func loadVersions(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
 		}
-		out[r.ID] = versionCard{card: card, order: r.CreatedAt}
+		out[r.ID] = versionCard{card: card, price: priceChain{r.ProductID, r.Key}, order: r.CreatedAt}
 	}
 	return out, nil
 }
@@ -115,11 +147,14 @@ func (p priceVersions) dynamic(version uuid.UUID) bool {
 }
 
 // cellPrice prices a period's quantities of one meter cell, by version, in
-// place: qs is sorted into version order and the amounts are aligned with it.
-// A version not loaded is an error.
+// place: qs is sorted by price, then into version order, and the amounts are
+// aligned with it. Each price starts from zero. A version not loaded is an
+// error.
 func (p priceVersions) cellPrice(cell string, qs []versionQuantity) ([]int64, error) {
 	slices.SortFunc(qs, func(a, b versionQuantity) int {
-		return cmp.Or(p[a.version].order.Compare(p[b.version].order), compareUUID(a.version, b.version))
+		x, y := p[a.version], p[b.version]
+		return cmp.Or(compareUUID(x.price.product, y.price.product), strings.Compare(x.price.key, y.price.key),
+			x.order.Compare(y.order), compareUUID(a.version, b.version))
 	})
 	out := make([]int64, len(qs))
 	var before int64
@@ -127,6 +162,9 @@ func (p priceVersions) cellPrice(cell string, qs []versionQuantity) ([]int64, er
 		pc, ok := p[q.version]
 		if !ok {
 			return nil, fmt.Errorf("price version %s is not metered", q.version)
+		}
+		if i > 0 && p[qs[i-1].version].price != pc.price {
+			before = 0
 		}
 		if before > maxQuantity-q.quantity || q.quantity < 0 {
 			return nil, fmt.Errorf("meter %q: period quantity out of range", pc.card.MeterKey)

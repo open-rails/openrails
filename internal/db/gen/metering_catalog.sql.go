@@ -64,11 +64,18 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       price.public_id AS price_id
+       price.public_id AS price_id,
+       ARRAY(SELECT plan.public_id FROM billing.prices plan
+        JOIN billing.products product ON product.merchant_id = plan.merchant_id AND product.id = plan.product_id
+        WHERE plan.merchant_id = meter.merchant_id AND plan.meter_key = meter.key
+          AND plan.kind = 'metered' AND NOT plan.archived AND product.tier_group IS NOT NULL
+        ORDER BY product.tier_group COLLATE "C", product.tier_rank, product.key COLLATE "C")::text[] AS plan_price_ids
 FROM billing.catalog_meters meter
 LEFT JOIN billing.prices price
   ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
  AND price.kind = 'metered' AND NOT price.archived
+ AND EXISTS (SELECT 1 FROM billing.products product
+     WHERE product.merchant_id = price.merchant_id AND product.id = price.product_id AND product.tier_group IS NULL)
 WHERE meter.merchant_id = $1
   AND meter.key = $2
 `
@@ -90,6 +97,7 @@ type GetUsageMeterWithCatalogRow struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	PriceID            *string
+	PlanPriceIds       []string
 }
 
 func (q *Queries) GetUsageMeterWithCatalog(ctx context.Context, arg GetUsageMeterWithCatalogParams) (GetUsageMeterWithCatalogRow, error) {
@@ -107,6 +115,7 @@ func (q *Queries) GetUsageMeterWithCatalog(ctx context.Context, arg GetUsageMete
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.PriceID,
+		&i.PlanPriceIds,
 	)
 	return i, err
 }
@@ -122,11 +131,18 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       price.public_id AS price_id
+       price.public_id AS price_id,
+       ARRAY(SELECT plan.public_id FROM billing.prices plan
+        JOIN billing.products product ON product.merchant_id = plan.merchant_id AND product.id = plan.product_id
+        WHERE plan.merchant_id = meter.merchant_id AND plan.meter_key = meter.key
+          AND plan.kind = 'metered' AND NOT plan.archived AND product.tier_group IS NOT NULL
+        ORDER BY product.tier_group COLLATE "C", product.tier_rank, product.key COLLATE "C")::text[] AS plan_price_ids
 FROM billing.catalog_meters meter
 LEFT JOIN billing.prices price
   ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
  AND price.kind = 'metered' AND NOT price.archived
+ AND EXISTS (SELECT 1 FROM billing.products product
+     WHERE product.merchant_id = price.merchant_id AND product.id = price.product_id AND product.tier_group IS NULL)
 WHERE meter.merchant_id = $1
   AND ($2::text IS NULL OR meter.key > $2::text)
 ORDER BY meter.key
@@ -151,6 +167,7 @@ type ListUsageMetersWithCatalogRow struct {
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 	PriceID            *string
+	PlanPriceIds       []string
 }
 
 func (q *Queries) ListUsageMetersWithCatalog(ctx context.Context, arg ListUsageMetersWithCatalogParams) ([]ListUsageMetersWithCatalogRow, error) {
@@ -174,6 +191,7 @@ func (q *Queries) ListUsageMetersWithCatalog(ctx context.Context, arg ListUsageM
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.PriceID,
+			&i.PlanPriceIds,
 		); err != nil {
 			return nil, err
 		}
