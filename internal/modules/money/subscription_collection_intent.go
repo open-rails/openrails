@@ -13,6 +13,7 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/controls"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -98,7 +99,7 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 	if in.Rail == "stripe" {
 		return h.executeStripeEngine(ctx, in, p)
 	}
-	charger, err := prepareEngineNMICharge(ctx, h.Resolver, method, p.Instrument.PSPID, p.HyperSwitch)
+	charger, err := prepareEngineNMICharge(ctx, h.Resolver, method, p.Instrument.PSPID, p.CustodianBinding)
 	if err != nil {
 		if errors.Is(err, nmi.ErrV5Missing) {
 			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
@@ -333,12 +334,16 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		} else if err := mandates.Recheck(ctx, q, in.MerchantID, p.Instrument.Mandate); err != nil {
 			return errors.Join(charge.ErrInstrumentChanged, err)
 		}
-		binding, err := engineCollectionBinding(ctx, q, charge.CustodyOf(h.DB), method, p.Instrument.PSPID, p.HyperSwitch.APIBaseURL)
-		if err != nil {
-			return err
+		var reg *custodians.Registry
+		var deploymentURL string
+		if h.Resolver != nil {
+			reg = h.Resolver.Custodians
+			if h.Resolver.Config != nil {
+				deploymentURL = h.Resolver.Config.HyperSwitch.APIBaseURL
+			}
 		}
-		if binding != p.HyperSwitch {
-			return charge.ErrInstrumentChanged
+		if err := charge.RecheckCustodianBinding(ctx, reg, q, charge.CustodyOf(h.DB), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
+			return err
 		}
 		if fence != nil {
 			proof, first, err = fence(ctx, intents.NewStore(d))

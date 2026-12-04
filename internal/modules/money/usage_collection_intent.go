@@ -219,7 +219,7 @@ func (h *InvoiceCollectionHandler) chargeRequest(intent gen.BillingProviderInten
 		IdempotencyKey:      intent.ID.String(),
 		Description:         p.Description,
 		Instrument:          p.Instrument,
-		HyperSwitch:         p.HyperSwitch,
+		CustodianBinding:    p.CustodianBinding,
 		Initiator:           p.Initiator,
 		ProviderCustomerRef: p.ProviderCustomerRef,
 	}

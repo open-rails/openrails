@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"reflect"
 	"slices"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/incidents"
@@ -34,7 +34,7 @@ import (
 // Vault when a KV mount is named, else from files) and the merchants service
 // over it, and binds the settings reader every database handle reads through.
 // Login and loads run later: nothing here waits on Vault.
-func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Client, custodianTransport http.RoundTripper) error {
+func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Client, custodianTransports custodians.Transports) error {
 	conn, err := vaultconn.Open(ctx, r.Log, r.Config, borrowed)
 	if err != nil {
 		return err
@@ -55,11 +55,11 @@ func (r *Runtime) wireMerchantConfig(ctx context.Context, borrowed *vaultapi.Cli
 		return err
 	}
 	svc.WithPlatformVaultStore(conn.PlatformKV)
-	svc.WithBasisTheoryTransport(custodianTransport)
+	svc.WithCustodianTransports(custodianTransports)
 	// The merchant purge answers to the merchant's destructive arming, which
 	// holds a mass cancellation, and queues its Vault cleanup with itself.
 	svc.WithDestructivePolicy(destructive.New(r.DB)).WithJobs(r.DB)
-	svc.WithClock(r.Clock).WithRails(r.Rails)
+	svc.WithClock(r.Clock).WithRails(r.Rails).WithCustodians(r.Custodians)
 	cache.SetSync(func(ctx context.Context, id billing.MerchantID, previous, loaded merchantdocs.Set) (merchantdocs.Set, error) {
 		set, err := r.syncMerchantConfig(ctx, id, previous, loaded)
 		if err == nil {
@@ -433,6 +433,9 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	svc.Changed = r.MerchantChanged
 	if r.Rails != nil {
 		svc.WithRails(r.Rails)
+	}
+	if r.Custodians != nil {
+		svc.WithCustodians(r.Custodians)
 	}
 	r.Merchants = svc
 	store := svc.Secrets()

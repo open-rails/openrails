@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -148,7 +149,7 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 		return intents.Parked("native enrollment account is read-only")
 	}
 	var proxy *hscharge.Charger
-	if p.HyperSwitch != nil {
+	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolHyperSwitch {
 		proxy, err = h.hyperSwitchCharger(ctx, in, p, client)
 		if err != nil {
 			return intents.Parked(err.Error())
@@ -713,14 +714,16 @@ func (h *InitialMembershipIntentHandler) fenceInitialMembership(ctx context.Cont
 		if err = mandates.Recheck(ctx, d.Gen(ctx), in.MerchantID, p.Instrument.Mandate); err != nil {
 			return errors.Join(charge.ErrInstrumentChanged, err)
 		}
-		if p.HyperSwitch != nil {
-			binding, err := charge.FreezeHyperSwitchBinding(ctx, d.Gen(ctx), charge.CustodyOf(d), method, p.Instrument.PSPID, h.Purchases.Config.HyperSwitch.APIBaseURL)
-			if err != nil {
-				return err
-			}
-			if binding != *p.HyperSwitch {
-				return charge.ErrInstrumentChanged
-			}
+		var deploymentURL string
+		if h.Purchases != nil && h.Purchases.Config != nil {
+			deploymentURL = h.Purchases.Config.HyperSwitch.APIBaseURL
+		}
+		var reg *custodians.Registry
+		if h.Purchases != nil {
+			reg = h.Purchases.Custodians
+		}
+		if err := charge.RecheckCustodianBinding(ctx, reg, d.Gen(ctx), charge.CustodyOf(d), method, p.Instrument.PSPID, deploymentURL, p.CustodianBinding); err != nil {
+			return err
 		}
 		proof, submitted, err = intents.NewStore(d).BeginInitialMembershipPayment(ctx, in)
 		return err

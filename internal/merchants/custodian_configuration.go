@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -45,9 +44,10 @@ func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.
 }
 
 // WithBasisTheoryTransport replaces only the read-only vendor account
-// verification wire. A supplied wire is refused for live custodian claims.
+// verification wire for Basis Theory. A supplied wire is refused for live
+// custodian claims.
 func (s *Service) WithBasisTheoryTransport(transport http.RoundTripper) {
-	s.basisTheoryTransport = transport
+	s.WithCustodianTransport(models.CustodianBasisTheory, transport)
 }
 
 func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.MerchantID, rail, environment, key string) error {
@@ -58,7 +58,7 @@ func (s *Service) validatePSPCustodian(ctx context.Context, mid billing.Merchant
 		return apperr.Invalidf("a %s PSP stores no cards", rail).WithParam("custodian")
 	}
 	if key == config.PlatformCustodianKey {
-		proxy, _ := custodians.Get(models.CustodianBasisTheory)
+		proxy, _ := custodians.DescriptorOf(models.CustodianPlatform)
 		if s.platformVault == nil {
 			return ErrPlatformVaultUnavailable
 		}
@@ -95,8 +95,13 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 	if request.ExpectedRevision < 0 {
 		return zero, apperr.Invalidf("expected_revision must not be negative").WithParam("expected_revision")
 	}
-	if request.Kind != models.CustodianBasisTheory {
-		return zero, apperr.Invalidf("self-service custody requires a supported Basis Theory account").WithParam("kind")
+	descriptor, ok := custodians.Get(string(request.Kind))
+	if !ok {
+		return zero, apperr.Invalidf("self-service custody requires a supported custodian").WithParam("kind")
+	}
+	verifier, ok := custodians.As[custodians.CredentialVerifier](s.custodiansRegistry(), descriptor.Kind)
+	if !ok {
+		return zero, apperr.Invalidf("self-service custody requires a custodian that supports credential verification").WithParam("kind")
 	}
 	if request.Environment != config.ClassLive && request.Environment != config.ClassTest {
 		return zero, apperr.Invalidf("environment must be live or test").WithParam("environment")
@@ -117,7 +122,7 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 	} else if found && (scope.Kind != string(request.Kind) || scope.Environment != string(request.Environment) || scope.AccountID != request.AccountID) {
 		return zero, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "custodian identity is immutable; configure another key")
 	}
-	next := merchantdocs.Custodian{Kind: string(request.Kind), Environment: string(request.Environment), AccountID: request.AccountID, Settings: maps.Clone(held.Value.Settings), Secrets: maps.Clone(held.Value.Secrets), Archived: held.Value.Archived}
+	next := merchantdocs.Custodian{Kind: descriptor.Kind, Environment: string(request.Environment), AccountID: request.AccountID, Settings: maps.Clone(held.Value.Settings), Secrets: maps.Clone(held.Value.Secrets), Archived: held.Value.Archived}
 	if next.Archived {
 		return zero, apperr.Invalidf("an archived custodian cannot be changed")
 	}
@@ -127,7 +132,6 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 	if next.Secrets == nil {
 		next.Secrets = map[string]string{}
 	}
-	descriptor, _ := custodians.Get(next.Kind)
 	for name, value := range request.Credentials {
 		slot, ok := descriptor.Secret(name)
 		if !ok || !slot.MerchantWritable || strings.TrimSpace(value) == "" {
@@ -139,30 +143,29 @@ func (s *Service) SetCustodianConfiguration(ctx context.Context, mid billing.Mer
 		return zero, apperr.Invalidf("custodian settings and required credentials must be complete").WithParam("settings")
 	}
 	public, _ := next.Settings[custodians.SettingPublicAPIKey].(string)
-	if public == next.Secrets[custodians.SecretAPIKey] || public != "" && public == held.Value.Secrets[custodians.SecretAPIKey] {
+	if public != "" && (public == next.Secrets[custodians.SecretAPIKey] || public == held.Value.Secrets[custodians.SecretAPIKey]) {
 		return zero, apperr.Invalidf("the public collection key must differ from the private credential").WithParam("settings.public_api_key")
 	}
-	if s.basisTheoryTransport != nil && next.Environment != config.ClassTest {
-		return zero, apperr.Invalidf("a live custodian cannot use a test credential wire").WithParam("environment")
-	}
-	baseURL := basistheory.DefaultBaseURL
-	if next.Environment == config.ClassTest {
-		baseURL = "https://api.test.basistheory.com"
-	}
-	client, err := basistheory.New(basistheory.Config{APIKey: next.Secrets[custodians.SecretAPIKey], BaseURL: baseURL, ReadOnly: true, Transport: s.basisTheoryTransport})
+	err = verifier.VerifyCredentials(ctx, custodians.Credentials{
+		Kind:        next.Kind,
+		Environment: next.Environment,
+		AccountID:   next.AccountID,
+		Settings:    next.Settings,
+		Secrets:     next.Secrets,
+		Transport:   s.custodianTransport(next.Kind),
+		ReadOnly:    true,
+	})
 	if err != nil {
-		return zero, apperr.Invalidf("custodian credential required").WithParam("credentials")
-	}
-	tenant, err := client.TenantID(ctx)
-	if err != nil {
-		var refusal *basistheory.APIError
-		if errors.As(err, &refusal) && (refusal.Status == http.StatusUnauthorized || refusal.Status == http.StatusForbidden) {
+		switch {
+		case errors.Is(err, custodians.ErrTestWireLiveRefused):
+			return zero, apperr.Invalidf("a live custodian cannot use a test credential wire").WithParam("environment")
+		case errors.Is(err, custodians.ErrAccountMismatch):
+			return zero, apperr.Invalidf("the custodian credential belongs to another account").WithParam("account_id")
+		case errors.Is(err, custodians.ErrCredentialRefused):
 			return zero, apperr.Invalidf("the custodian credential cannot prove control of its account").WithParam("credentials")
+		default:
+			return zero, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "custodian account verification unavailable")
 		}
-		return zero, apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "custodian account verification unavailable")
-	}
-	if tenant != next.AccountID {
-		return zero, apperr.Invalidf("the custodian credential belongs to another account").WithParam("account_id")
 	}
 	err = s.database.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
 		return s.AssertCustodianUnowned(ctx, s.database.Gen(ctx), mid.UUID(), next.Kind, next.Environment, next.AccountID)

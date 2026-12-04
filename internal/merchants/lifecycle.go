@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/config"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -65,10 +66,10 @@ var ErrMerchantDeleted = errors.New("merchants: billing identity deleted")
 // secrets. Control-plane callers create/resolve the AuthKit permission-group and
 // pass its id explicitly; this service never creates AuthKit authority itself.
 type Service struct {
-	basisTheoryTransport http.RoundTripper
-	StripeClients        *stripeapi.Factory
-	pool                 *db.Pool
-	database             *db.DB
+	custodianTransports custodians.Transports
+	StripeClients       *stripeapi.Factory
+	pool                *db.Pool
+	database            *db.DB
 	// Changed hears each committed change to a merchant's directory entry.
 	Changed func(billing.MerchantID)
 	// config is the merchants' configuration: their documents in a file or
@@ -80,6 +81,9 @@ type Service struct {
 	// rails is the runtime-wired rail capability registry; nil falls back to
 	// rails.DefaultStatic() for static descriptor capabilities.
 	rails *rails.Registry
+	// custodians is the runtime-wired custodian capability registry; nil falls
+	// back to custodians.DefaultStatic() for static descriptor capabilities.
+	custodians *custodians.Registry
 	// destructive gates the merchant purge; nil denies (the gate fails closed).
 	destructive *destructive.Gate
 	// jobs queues a purge's secret cleanup and event store deletion with the
@@ -291,4 +295,57 @@ func (s *Service) railsRegistry() (*rails.Registry, error) {
 		return nil, errRailsNotWired
 	}
 	return s.rails, nil
+}
+
+// WithCustodians wires the runtime custodian capability registry used for
+// read-only credential probes and custodian-specific metadata.
+func (s *Service) WithCustodians(reg *custodians.Registry) *Service {
+	if s != nil {
+		s.custodians = reg
+	}
+	return s
+}
+
+// Custodians returns the wired runtime custodian capability registry, or nil if
+// none was installed.
+func (s *Service) Custodians() *custodians.Registry {
+	if s == nil {
+		return nil
+	}
+	return s.custodians
+}
+
+func (s *Service) custodiansRegistry() *custodians.Registry {
+	if s != nil && s.custodians != nil {
+		return s.custodians
+	}
+	return custodians.DefaultStatic()
+}
+
+// WithCustodianTransport replaces the read-only vendor account verification
+// wire for custodian kind. A supplied wire is refused for live custodian claims.
+func (s *Service) WithCustodianTransport(kind string, transport http.RoundTripper) *Service {
+	if s != nil {
+		s.custodianTransports = s.custodianTransports.With(kind, transport)
+	}
+	return s
+}
+
+// WithCustodianTransports installs the map of test HTTP transports keyed by
+// custodian kind.
+func (s *Service) WithCustodianTransports(transports map[string]http.RoundTripper) *Service {
+	if s == nil {
+		return nil
+	}
+	for kind, transport := range transports {
+		s.custodianTransports = s.custodianTransports.With(kind, transport)
+	}
+	return s
+}
+
+func (s *Service) custodianTransport(kind string) http.RoundTripper {
+	if s == nil {
+		return nil
+	}
+	return s.custodianTransports.TransportFor(kind)
 }

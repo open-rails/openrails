@@ -1,7 +1,7 @@
 -- name: CreateCapturedPaymentMethod :execrows
 INSERT INTO billing.payment_methods
 (id,merchant_id,customer_id,rail,custodian,custodian_id,charge_via,status,setup_ref,capture,billing_details,created_at,updated_at)
-VALUES(sqlc.arg(id)::uuid,sqlc.arg(merchant_id)::uuid,sqlc.arg(customer_id)::uuid,'nmi','hyperswitch',sqlc.arg(custodian_id)::uuid,'pan_proxy','requires_action',sqlc.arg(setup_ref)::text,sqlc.arg(capture)::jsonb,sqlc.narg(billing_details)::jsonb,sqlc.arg(now)::timestamptz,sqlc.arg(now)::timestamptz)
+VALUES(sqlc.arg(id)::uuid,sqlc.arg(merchant_id)::uuid,sqlc.arg(customer_id)::uuid,'nmi',sqlc.arg(custodian)::text,sqlc.arg(custodian_id)::uuid,'pan_proxy','requires_action',sqlc.arg(setup_ref)::text,sqlc.arg(capture)::jsonb,sqlc.narg(billing_details)::jsonb,sqlc.arg(now)::timestamptz,sqlc.arg(now)::timestamptz)
 ON CONFLICT (merchant_id,id) DO NOTHING;
 
 -- name: GetCapturedPaymentMethodForUpdate :one
@@ -13,7 +13,7 @@ FOR UPDATE;
 SELECT * FROM billing.payment_methods
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND custodian_id=sqlc.arg(custodian_id)::uuid
 AND rail_customer_ref=sqlc.arg(vendor_customer_id)::text AND rail_method_ref=sqlc.arg(vendor_method_id)::text
-AND custodian='hyperswitch' AND psp_id IS NULL;
+AND custodian=sqlc.arg(custodian)::text AND psp_id IS NULL;
 
 -- name: CompleteCapturedPaymentMethod :execrows
 -- The pending resource becomes the instrument, or points at the same customer's
