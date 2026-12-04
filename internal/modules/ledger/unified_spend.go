@@ -10,9 +10,10 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// spendBalanceThenOwedTx takes an admitted charge within an existing tx: the
-// wallet first (its grants in spending order, one spend transaction each),
-// and returns the rest as what the caller bills as owed on a usage invoice
+// spendBalanceThenOwedTx takes an admitted charge within an existing tx: in a
+// merchant's unit the wallet (its grants in spending order, one spend
+// transaction each), in a real currency nothing, and returns the rest as
+// what the caller bills as owed on a usage invoice
 // (usage.AddDraftAmounts), which moves the customer's receivable. It never
 // re-gates: admission was the gate, and capture records reality, so the
 // rest is owed even without a credit line. The caller has handled
@@ -38,14 +39,23 @@ func (s *Service) spendBalanceThenOwedTx(
 	}
 	tenantID := tid.UUID()
 	customerID := customer.UUID()
+	// No wallet holds a real currency: all of it is owed.
+	if !IsMerchantUnit(cur) {
+		if _, err := lockCustomer(ctx, q, customer); err != nil {
+			return 0, 0, false, err
+		}
+		if err := s.ensureSettingsRowTx(ctx, q, tenantID, customerID, cur, BillingModePrepaid, now); err != nil {
+			return 0, 0, false, err
+		}
+		return 0, amount, false, nil
+	}
 
-	bal, err := s.lockBalance(ctx, q, customer, userID, cur)
-	if err != nil {
+	if _, err := s.lockBalance(ctx, q, customer, userID, cur); err != nil {
 		return 0, 0, false, err
 	}
-	available := max(s.spendable(bal), 0)
 	// The wallet holds a lapsed grant until its expiry posts, and a spend
-	// never draws it: cap the wallet leg at the live grants.
+	// never draws it: the live grants are what it takes, whatever else is
+	// pending.
 	grants, lerr := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
 		MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now, LiveAt: s.grantsLiveAt(),
 	})
@@ -56,25 +66,11 @@ func (s *Service) spendBalanceThenOwedTx(
 	for _, grant := range grants {
 		spendable += grant.Available
 	}
-	// Admitted usage in a merchant's unit takes what the grants hold, whatever
-	// else is pending: it is never owed.
-	if available > spendable || IsMerchantUnit(cur) {
-		available = spendable
-	}
-	fromBalance := min(amount, available)
-	owed = amount - fromBalance
-
-	// A merchant's units are prepaid, never owed: a caller forgives what the
-	// grants cannot take before it charges (spendableUnits).
-	if owed > 0 && IsMerchantUnit(cur) {
+	fromBalance := min(amount, spendable)
+	// A merchant's units are never owed: a caller buys on account or
+	// forgives what the grants cannot take before it charges.
+	if fromBalance < amount {
 		return 0, 0, false, ErrInsufficientCredits
-	}
-	if owed > 0 {
-		// An involuntary overdraft leaves a prepaid customer prepaid: what it
-		// owes blocks new holds until it is paid.
-		if err := s.ensureSettingsRowTx(ctx, q, tenantID, customerID, cur, BillingModePrepaid, now); err != nil {
-			return 0, 0, false, err
-		}
 	}
 	if fromBalance > 0 {
 		_, balanceApplied, werr := s.withdrawBalanceAndBlocks(ctx, q, customer, userID, cur, key, fromBalance)
