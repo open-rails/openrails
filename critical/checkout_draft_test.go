@@ -4,12 +4,14 @@ package critical_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -70,29 +72,14 @@ func TestCheckoutDraft(t *testing.T) {
 		require.False(t, found, "no draft before the first edit")
 
 		// Both devices add a line at once: one draft holds both.
-		type answer struct {
-			status int
-			raw    []byte
-			err    error
+		edit := func(token string, price billing.PriceID, quantity int) func() (int, []byte, error) {
+			return func() (int, []byte, error) {
+				return a.do(t.Context(), http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+price.String(), token, billing.SetDraftLineParams{Quantity: ptr(quantity)})
+			}
 		}
-		start, done := make(chan struct{}), make(chan answer, 2)
-		for _, edit := range []struct {
-			token    string
-			price    billing.PriceID
-			quantity int
-		}{{phone, book.ID, 3}, {laptop, film.ID, 2}} {
-			go func() {
-				<-start
-				status, raw, err := a.do(t.Context(), http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+edit.price.String(), edit.token, billing.SetDraftLineParams{Quantity: ptr(edit.quantity)})
-				done <- answer{status, raw, err}
-			}()
-		}
-		close(start)
-		for range 2 {
-			got := <-done
-			require.NoError(t, got.err)
-			require.Equal(t, http.StatusOK, got.status, string(got.raw))
-		}
+		statuses, ids := race(t, edit(phone, book.ID, 3), edit(laptop, film.ID, 2))
+		require.Equal(t, []int{http.StatusOK, http.StatusOK}, statuses)
+		require.Equal(t, ids[0], ids[1], "both edits reached one draft")
 		onPhone, found := myDraft(t, a, phone)
 		require.True(t, found)
 		onLaptop, _ := myDraft(t, a, laptop)
@@ -140,6 +127,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.True(t, found, "a refused start leaves the draft")
 		require.Equal(t, draft.ID, still.ID)
 
+		a.clock.Advance(2 * time.Hour)
 		status, raw = freezeDraft(t, a, draft.ID, 29_970_000, "freeze")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		frozen := readCheckout(t, raw)
@@ -153,6 +141,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.EqualValues(t, 9_990_000, line.UnitAmount)
 		require.EqualValues(t, 29_970_000, line.Amount)
 		require.Equal(t, "Public contract draft-paid", line.Description)
+		sameInstant(t, draft.CreatedAt.Add(2*time.Hour), frozen.CreatedAt, "a checkout is created when its draft freezes")
 		sameInstant(t, frozen.CreatedAt.Add(24*time.Hour), frozen.ExpiresAt, "an open checkout's window from its freeze")
 		require.Nil(t, frozen.InvoiceID)
 		status, raw = freezeDraft(t, a, draft.ID, 29_970_000, "freeze")
@@ -280,6 +269,15 @@ func TestCheckoutDraft(t *testing.T) {
 		current := setDraftLine(t, a, a.aliceToken, repriced.ID, ptr(2))
 		require.NotEqual(t, frozen.ID, current.ID)
 		require.EqualValues(t, 24_000_000, current.Total)
+		// The draft's own id reads its frozen terms, not the catalog's.
+		mid := myCheckoutSession(t, a, frozen.ID)
+		require.Equal(t, billing.CheckoutSessionOpen, mid.Status)
+		require.Equal(t, billing.PaymentIntentRequiresAction, mid.Payment.Status)
+		require.EqualValues(t, 19_980_000, mid.Total)
+		require.Len(t, mid.Lines, 1)
+		require.Equal(t, price.ID, mid.Lines[0].PriceID)
+		require.EqualValues(t, 9_990_000, mid.Lines[0].UnitAmount)
+		require.Nil(t, mid.Lines[0].Refusal, "a frozen line is not priced again")
 
 		intent, _, ok := strings.Cut(waiting.Payment.NextAction.Payload["client_secret"], "_secret_")
 		require.True(t, ok)
@@ -297,4 +295,114 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Len(t, p.effects(t), 1)
 		require.EqualValues(t, 1998, p.effects(t)[0].Amount)
 	})
+
+	t.Run("OR-J08-S109/drafts-are-not-checkouts-in-the-archive-metrics-or-dashboard", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		_, price := publicSale(t, a, "draft-left-out", 9_990_000, nil)
+		draft := setDraftLine(t, a, a.aliceToken, price.ID, nil)
+		window := &billing.MetricsRange{Last: "7d"}
+		checkouts := func() map[string]int64 {
+			out := map[string]int64{}
+			for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"checkouts"}, By: []string{"step", "outcome"}, Range: window}) {
+				if n := whole(t, row["checkouts"]); n != 0 {
+					out[fmt.Sprint(row["step"])+"/"+fmt.Sprint(row["outcome"])] = n
+				}
+			}
+			return out
+		}
+		board, err := invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		require.NoError(t, err)
+		require.NotNil(t, board.Profile)
+		require.False(t, board.Profile.Checkouts, "a draft is no checkout")
+		require.Empty(t, checkouts())
+
+		paid := publicPurchase(t, a, p, price.ID, 1, 9_990_000, "left-out-sale")
+		require.NotNil(t, paid.CheckoutSessionID)
+		board, err = invoke[*billing.Dashboard](t.Context(), a.alpha, "GetDashboard")
+		require.NoError(t, err)
+		require.True(t, board.Profile.Checkouts)
+		require.Equal(t, map[string]int64{"paid/paid": 1}, checkouts(), "the purchase counts; the draft beside it does not")
+		_, found := myDraft(t, a, a.aliceToken)
+		require.True(t, found)
+
+		archive := string(archiveBytes(t, a.alpha))
+		require.Contains(t, archive, paid.CheckoutSessionID.UUID().String(), "the archive carries the purchase")
+		require.NotContains(t, archive, draft.ID.UUID().String(), "and leaves the draft behind")
+	})
+
+	t.Run("OR-J08-S110/zero-total-and-unit-drafts-complete-as-they-freeze", func(t *testing.T) {
+		s, p := unitPaymentWorld(t)
+		a := s.a
+		_, free := publicSale(t, a, "draft-free", 0, nil)
+		draft := setDraftLine(t, a, a.aliceToken, free.ID, nil)
+		require.Zero(t, draft.Total)
+		require.Empty(t, draft.PaymentOptions)
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedTotal: ptr(int64(0))})
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		invoice := paidCheckoutInvoice(t, a, raw)
+		require.Equal(t, &draft.ID, invoice.CheckoutSessionID)
+		require.Zero(t, invoice.Total)
+		require.Nil(t, invoice.Payment.PaymentID)
+		_, found := myDraft(t, a, a.aliceToken)
+		require.False(t, found)
+
+		gold := s.pack(t, "draft-gold", "GOLD", 400, 365, unitPrice{"usd", 20_000_000, "USD"})
+		sword := s.item(t, "draft-sword", catalog.OwnershipUnique, 50, "GOLD", "shop:draft-sword")
+		s.buy(t, gold["usd"], 20_000_000, "buy-gold")
+		draft = setDraftLine(t, a, a.aliceToken, sword, nil)
+		require.Equal(t, catalog.Currency("GOLD"), draft.Currency)
+		require.EqualValues(t, 50, draft.Total)
+		require.Empty(t, draft.PaymentOptions, "no provider takes a unit")
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedTotal: ptr(int64(50))})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"code":"idempotency_key_required"`)
+		still, found := myDraft(t, a, a.aliceToken)
+		require.True(t, found, "a refused freeze spends nothing and keeps the draft")
+		require.Equal(t, draft.ID, still.ID)
+		unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
+		status, raw = freezeDraft(t, a, draft.ID, 50, "spend-draft")
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		spent := paidCheckoutInvoice(t, a, raw)
+		require.Equal(t, &draft.ID, spent.CheckoutSessionID)
+		require.Equal(t, catalog.Currency("GOLD"), spent.Currency)
+		require.EqualValues(t, 50, spent.Total)
+		unitBalance(t, a.alpha, s.alice, "GOLD", 350, 0, 350)
+		_, found = myDraft(t, a, a.aliceToken)
+		require.False(t, found)
+		require.Len(t, p.effects(t), 1, "only the pack's card charge")
+	})
+}
+
+// raced is one request's reply in a race.
+type raced struct {
+	status int
+	raw    []byte
+	err    error
+}
+
+// race sends requests at once and answers their statuses and checkout ids
+// (zero for a refusal), in the order given.
+func race(t *testing.T, requests ...func() (int, []byte, error)) ([]int, []billing.CheckoutSessionID) {
+	t.Helper()
+	start := make(chan struct{})
+	answers := make([]chan raced, len(requests))
+	for i, send := range requests {
+		answers[i] = make(chan raced, 1)
+		go func() {
+			<-start
+			status, raw, err := send()
+			answers[i] <- raced{status, raw, err}
+		}()
+	}
+	close(start)
+	statuses, ids := make([]int, len(requests)), make([]billing.CheckoutSessionID, len(requests))
+	for i := range requests {
+		got := <-answers[i]
+		require.NoError(t, got.err)
+		statuses[i] = got.status
+		if got.status < 300 {
+			ids[i] = readCheckout(t, got.raw).ID
+		}
+	}
+	return statuses, ids
 }
