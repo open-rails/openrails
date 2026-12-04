@@ -506,7 +506,9 @@ func runningLines(charges []gen.BillingRunningCharge) runningChargeLines {
 }
 
 // capacityFloor is the available balance at which a customer's capacity is
-// zero, and what it owes (capacityFloors).
+// zero, and what it owes (capacityFloors), on the terms admission reads
+// (usageAdmissionCapacity): a credit line its policy or the merchant's usage
+// terms give it, none where usage cannot be collected.
 func (s *MoneyService) capacityFloor(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, overdraft int64) (floor, owed int64, err error) {
 	if owed, err = amountDue(ctx, q, merchantID, customer, currency); err != nil {
 		return 0, 0, err
@@ -515,15 +517,12 @@ func (s *MoneyService) capacityFloor(ctx context.Context, q *gen.Queries, mercha
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, err
 	}
-	arrears := err == nil && billingMode(settings) == BillingModeArrears
-	if arrears {
-		c, err := readCollection(ctx, q, merchantID, customer)
-		if err != nil {
-			return 0, 0, err
-		}
-		arrears = !c.revoked
+	capacity, err := s.usageAdmissionCapacity(ctx, q, billing.CustomerID(customer), currency,
+		AdmissionCapacity{BillingMode: billingMode(settings), CreditLimit: ownCreditLimit(settings), OutstandingOwed: owed})
+	if err != nil {
+		return 0, 0, err
 	}
-	floor, _ = capacityFloors(arrears, ownCreditLimit(settings), owed, overdraft)
+	floor, _ = capacityFloors(capacity.BillingMode == BillingModeArrears, capacity.CreditLimit, owed, overdraft)
 	return floor, owed, nil
 }
 

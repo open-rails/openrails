@@ -31,6 +31,8 @@ func TestWallets(t *testing.T) {
 	t.Run("OR-J40-S71/credits-bought-below-face-earn-and-refund-what-was-paid-pro-rata", creditsBelowFace)
 	t.Run("OR-J25-S304/the-amount-due-alert-is-told-once-per-crossing-and-re-arms", amountDueAlert)
 	t.Run("OR-J48-S21/a-live-gate-hold-keeps-its-units-from-an-invoice-paid-from-the-wallet", heldUnitsPayNoInvoice)
+	t.Run("OR-J25-S305/a-merchants-default-credit-line-lets-a-running-charge-start", runningChargeOnDefaultLine)
+	t.Run("OR-J25-S306/a-customer-whose-usage-cannot-be-collected-starts-no-running-charge-on-credit", runningChargeUncollectible)
 }
 
 // A paid pack expiring in five days, a staff grant expiring in three hundred
@@ -251,4 +253,28 @@ func heldUnitsPayNoInvoice(t *testing.T) {
 	require.False(t, runPass(t, fleet))
 	unitBalance(t, a.alpha, s.alice, "GOLD", 20, 0, 20)
 	require.Equal(t, [][]lineForgiveness{{{"images", 80, 0}}}, invoiceForgiveness(t, a, s.alice), "the hold's usage posted in full")
+}
+
+// Alice's $30 credit line is the merchant's usage terms' own, not hers: a
+// running charge that needs $1 of capacity starts on it.
+func runningChargeOnDefaultLine(t *testing.T) {
+	a, _, customer := usageBillingAccount(t, false)
+	charge, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s305-on-credit", CustomerID: customer, Currency: "USD",
+		RatePerHour: 360_000, MinimumAmount: 1_000_000})
+	require.NoError(t, err, "the merchant's default line is capacity")
+	require.Equal(t, "s305-on-credit", charge.Reference)
+}
+
+// Bob has his own $20 credit line, but no card to collect usage on: a
+// running charge that needs $1 of capacity is refused, as admission refuses
+// his usage on credit.
+func runningChargeUncollectible(t *testing.T) {
+	a, _, _ := usageBillingAccount(t, false)
+	bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
+	require.NoError(t, a.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{bob}))
+	_, err := a.alpha.Customers().Update(t.Context(), bob, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 20_000_000}}})
+	require.NoError(t, err)
+	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s306-on-credit", CustomerID: bob, Currency: "USD",
+		RatePerHour: 360_000, MinimumAmount: 1_000_000})
+	requireCode(t, err, billing.CodeInsufficientCredits)
 }
