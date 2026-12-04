@@ -6,9 +6,9 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-// stripeBillFact is the invoice obligation, separate from its real captures.
+// StripeBillFact is the invoice obligation, separate from its real captures.
 // A retry counter or paid flag without a verified invoice is not this fact.
-func stripeBillFact(bill subscriptions.StripeBill) RemoteTransaction {
+func StripeBillFact(bill subscriptions.StripeBill) RemoteTransaction {
 	var start, end time.Time
 	for _, line := range bill.Lines {
 		if !line.PeriodStart.IsZero() && line.PeriodEnd.After(line.PeriodStart) {

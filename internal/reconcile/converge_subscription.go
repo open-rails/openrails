@@ -64,6 +64,11 @@ func withCase(state SubscriptionState, c collection.Case, ok bool) SubscriptionS
 }
 
 // stateOf is SubscriptionStateOf with sub's dunning case.
+// StateOf builds the decider's SubscriptionState for sub.
+func StateOf(ctx context.Context, database *db.DB, sub *models.Subscription) (SubscriptionState, error) {
+	return stateOf(ctx, database, sub)
+}
+
 func stateOf(ctx context.Context, database *db.DB, sub *models.Subscription) (SubscriptionState, error) {
 	c, ok, err := subscriptions.CaseFor(ctx, database, sub)
 	return withCase(SubscriptionStateOf(sub), c, ok), err
@@ -100,6 +105,11 @@ func subscriptionStateFor(ctx context.Context, database *db.DB, sub *models.Subs
 // dunningWindowOf is how long past its period end a failed renewal of sub stays
 // recoverable: its dunning case's schedule when OpenRails runs its dunning,
 // the built-in one when the provider retries on its own, for its cycle.
+// DunningWindowOf returns the merchant's dunning window for sub.
+func DunningWindowOf(ctx context.Context, database *db.DB, sub *models.Subscription) (time.Duration, error) {
+	return dunningWindowOf(ctx, database, sub)
+}
+
 func dunningWindowOf(ctx context.Context, database *db.DB, sub *models.Subscription) (time.Duration, error) {
 	policy := collection.DefaultPolicy
 	if sub.CollectionPolicy != models.CollectionPolicyProvider {

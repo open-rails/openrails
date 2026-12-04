@@ -1,19 +1,22 @@
-package reconcile
+package stripe
 
-import "strings"
+import (
+	"strings"
 
-// Stripe checkout.session.completed records the PaymentIntent, while native
-// renewal collection records its charge. Alias only Stripe's explicit relation
-// within this account's snapshot, with consistent financial terms. A customer's
-// identity alone never turns a native payment into a subscription backfill.
-func stripePaymentAliases(snapshot *RemoteSnapshot, payments map[string]*LocalPayment) map[string]bool {
+	"github.com/open-rails/openrails/internal/reconcile"
+)
+
+// ResolvePaymentAliases links local PaymentIntent records to pulled Stripe
+// charges within this account's snapshot when financial terms agree, and
+// returns any conflicting transaction/intent IDs.
+func (f *Fetcher) ResolvePaymentAliases(snapshot *reconcile.RemoteSnapshot, payments map[string]*reconcile.LocalPayment) map[string]bool {
 	conflicts := map[string]bool{}
 	charges := map[string]string{}
 	for _, transaction := range snapshot.Transactions {
-		if transaction.Type != TransactionTypeSale || !transaction.Success {
+		if transaction.Type != reconcile.TransactionTypeSale || !transaction.Success {
 			continue
 		}
-		intent := decodeBreadcrumbs(transaction.Raw).PaymentIntent
+		intent := reconcile.DecodeBreadcrumbs(transaction.Raw).PaymentIntent
 		if intent == "" {
 			continue
 		}
@@ -23,10 +26,10 @@ func stripePaymentAliases(snapshot *RemoteSnapshot, payments map[string]*LocalPa
 		charges[intent] = transaction.TransactionID
 	}
 	for _, transaction := range snapshot.Transactions {
-		if transaction.Type != TransactionTypeSale || !transaction.Success {
+		if transaction.Type != reconcile.TransactionTypeSale || !transaction.Success {
 			continue
 		}
-		intent := decodeBreadcrumbs(transaction.Raw).PaymentIntent
+		intent := reconcile.DecodeBreadcrumbs(transaction.Raw).PaymentIntent
 		payment := payments[intent]
 		if payment == nil {
 			continue

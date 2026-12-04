@@ -2,6 +2,7 @@ package ccbill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -13,6 +14,12 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/reconcile"
 )
+
+func init() {
+	reconcile.RegisterCredentialsRefusedMatcher(func(err error) bool {
+		return errors.Is(err, ccbillint.ErrDataLinkAuth)
+	})
+}
 
 // ArmPull builds the read-only CCBill DataLink fetcher and subscription prober
 // for scope.
@@ -63,22 +70,24 @@ func (r *Rail) ArmPull(ctx context.Context, mid billing.MerchantID, scope mercha
 		}
 	}
 	return reconcile.ArmedRail{
-		Fetcher:       reconcile.NewCCBillFetcher(dl),
-		Prober:        &reconcile.CCBillSubscriptionProber{Client: dl},
+		Fetcher:       NewFetcher(dl),
+		Prober:        &SubscriptionProber{Client: dl},
 		ClearWarnKeys: []string{"ccbill-account"},
 	}
 }
 
 // StepHistory reads the PSP's next days of CCBill DataLink history backward.
 func (r *Rail) StepHistory(ctx context.Context, req reconcile.HistoryStepRequest) (time.Duration, error) {
-	prober, ok := req.Armed.Probers[reconcile.ProviderCCBill].(*reconcile.CCBillSubscriptionProber)
+	prober, ok := req.Armed.Probers[reconcile.ProviderCCBill].(*SubscriptionProber)
 	if !ok || prober.Client == nil {
 		return 0, nil
 	}
-	return reconcile.CCBillHistoryStep(ctx, req.DB, req.MerchantID, req.PSPID, prober.Client, req.Now)
+	return StepHistory(ctx, req.DB, req.MerchantID, req.PSPID, prober.Client, req.Now)
 }
 
 var (
-	_ reconcile.FetcherProvider = (*Rail)(nil)
-	_ reconcile.HistoryProvider = (*Rail)(nil)
+	_ reconcile.FetcherProvider         = (*Rail)(nil)
+	_ reconcile.HistoryProvider         = (*Rail)(nil)
+	_ reconcile.CallbackRebillConfirmer = (*Fetcher)(nil)
+	_ reconcile.SnapshotHistoryApplier  = (*Fetcher)(nil)
 )

@@ -24,6 +24,12 @@ const customerPaymentSource = "import_payment"
 // payment, with no subscription and no access, in one transaction. of is the
 // subscription it belongs to when no cycle of it can hold it, kept as
 // evidence.
+// RecordCustomerPayment records an approved charge as its customer's
+// payment (no subscription).
+func RecordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp, customer uuid.UUID, transactionID string, sale *RemoteTransaction, of *uuid.UUID, now time.Time) error {
+	return recordCustomerPayment(ctx, database, merchantID, psp, customer, transactionID, sale, of, now)
+}
+
 func recordCustomerPayment(ctx context.Context, database *db.DB, merchantID, psp, customer uuid.UUID, transactionID string, sale *RemoteTransaction, of *uuid.UUID, now time.Time) error {
 	currency := moneyutil.NormalizeCurrency(sale.Currency)
 	amount, err := sale.nativeIn(currency)

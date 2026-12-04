@@ -24,7 +24,7 @@ func (r *Rail) NewImportSource(ctx context.Context, target rails.PSPTarget, _ ra
 	if err != nil {
 		return nil, fmt.Errorf("secret secret_key: %w", err)
 	}
-	fetcher := reconcile.NewStripeFetcher(key)
+	fetcher := NewFetcher(key)
 	fetcher.HTTPClient = r.stripeClients().ReadOnlyClient(30 * time.Second)
 	return &importSource{fetcher: fetcher}, nil
 }
@@ -34,7 +34,7 @@ func (r *Rail) RequiresPlausibleRoster() bool { return false }
 
 // IsCredentialsRejected reports whether err is a Stripe 401/403 API error.
 func (r *Rail) IsCredentialsRejected(err error) bool {
-	var stripeErr *reconcile.StripeAPIError
+	var stripeErr *APIError
 	return errors.As(err, &stripeErr) && (stripeErr.Status == 401 || stripeErr.Status == 403)
 }
 
@@ -42,7 +42,7 @@ func (r *Rail) IsCredentialsRejected(err error) bool {
 // subscriptions in every status, charges and refunds with the invoices they
 // paid. Every request goes through the write-blocked stripeapi client.
 type importSource struct {
-	fetcher *reconcile.StripeFetcher
+	fetcher *Fetcher
 	// billOf is each paid charge's invoice, read once per job run.
 	billOf map[string]subscriptions.StripeBill
 }
@@ -280,7 +280,7 @@ func (s *importSource) History(ctx context.Context, since, until time.Time, _ bo
 		customerOf[c.ID] = c.Customer
 	}
 	var out []rails.ImportRecord
-	for i, t := range reconcile.StripeCharges(charges, refunds) {
+	for i, t := range Charges(charges, refunds) {
 		var typ string
 		charge := t.TransactionID
 		switch t.Type {

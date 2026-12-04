@@ -1,18 +1,19 @@
-package reconcile
+package nmi
 
 import (
 	"strings"
 	"time"
 
 	"github.com/open-rails/openrails/internal/modules/payments"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // NMI refund transactions must identify both the receipt and its original payment.
-func makeNMIRefund(t *RemoteTransaction, local map[string]*LocalPayment, now time.Time) (Finding, bool) {
-	f := Finding{Provider: ProviderNMI, Type: FindingRefundUnrecorded, SubjectKey: t.TransactionID,
-		Severity: SeverityHigh, Status: FindingStatusRequiresReview, RequiresAdmin: true,
-		RemoteEvidence: remoteTxnEvidence(t)}
+func (*Fetcher) DiffRefund(t *reconcile.RemoteTransaction, local map[string]*reconcile.LocalPayment, now time.Time) (reconcile.Finding, bool) {
+	f := reconcile.Finding{Provider: reconcile.ProviderNMI, Type: reconcile.FindingRefundUnrecorded, SubjectKey: t.TransactionID,
+		Severity: reconcile.SeverityHigh, Status: reconcile.FindingStatusRequiresReview, RequiresAdmin: true,
+		RemoteEvidence: reconcile.RemoteTxnEvidence(t)}
 	if strings.TrimSpace(t.OriginalTransactionID) == "" || t.OriginalTransactionID == t.TransactionID {
 		f.RecommendedAction = "NMI refund needs a separate provider refund ID and an explicit original payment link; review the provider evidence"
 		return f, true
@@ -23,7 +24,7 @@ func makeNMIRefund(t *RemoteTransaction, local map[string]*LocalPayment, now tim
 		return f, true
 	}
 	f.LocalEvidence = map[string]any{"payment_id": original.ID.String(), "transaction_id": original.TransactionID}
-	minor, err := t.minorIn(t.Currency)
+	minor, err := t.MinorIn(t.Currency)
 	if minor < 0 {
 		minor = -minor
 	}
@@ -40,7 +41,7 @@ func makeNMIRefund(t *RemoteTransaction, local map[string]*LocalPayment, now tim
 			prior.CustomerID == original.CustomerID && prior.AmountNative == -amount &&
 			strings.EqualFold(prior.Currency, original.Currency) && prior.Status == "succeeded" &&
 			prior.ReversalKind == payments.ReversalRefund && prior.OccurredAt.Equal(t.OccurredAt.UTC().Truncate(time.Microsecond)) {
-			return Finding{}, false
+			return reconcile.Finding{}, false
 		}
 		f.RecommendedAction = "NMI refund ID is already recorded with different payment facts"
 		return f, true
@@ -49,9 +50,9 @@ func makeNMIRefund(t *RemoteTransaction, local map[string]*LocalPayment, now tim
 		f.RecommendedAction = "refund belongs to a usage invoice; reconcile its invoice and ledger"
 		return f, true
 	}
-	f.Status, f.RequiresAdmin = FindingStatusReconcileRequired, false
+	f.Status, f.RequiresAdmin = reconcile.FindingStatusReconcileRequired, false
 	f.RecommendedAction = "record the observed NMI refund against its original payment"
-	f.Apply = &ApplyAction{RecordRefund: &RecordRefundAction{
+	f.Apply = &reconcile.ApplyAction{RecordRefund: &reconcile.RecordRefundAction{
 		Rail: original.Rail, TransactionID: t.TransactionID, AmountCents: int64(minor),
 		Currency: original.Currency, PurchasedAt: t.OccurredAt, RefundedPaymentID: &original.ID,
 		SubscriptionID: original.SubscriptionID, CustomerID: original.CustomerID,

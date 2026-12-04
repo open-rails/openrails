@@ -1,0 +1,327 @@
+package ccbill
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
+	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/reconcile"
+)
+
+// Fetcher pulls CCBill via DataLink batch exports: the ACTIVEMEMBERS roster,
+// and REBILL/CANCELLATION/EXPIRE/REFUND/CHARGEBACK over [Since,Until), a day
+// per export. A live account is Paced: one read is the roster (an empty
+// window) or one day of transactions (TransactionsOnly).
+type Fetcher struct {
+	DataLink *ccbillint.DataLinkClient
+}
+
+// NewFetcher builds a fetcher over an existing DataLink client.
+func NewFetcher(dl *ccbillint.DataLinkClient) *Fetcher {
+	return &Fetcher{DataLink: dl}
+}
+
+func (f *Fetcher) Name() string { return string(reconcile.ProviderCCBill) }
+
+// Paced reports whether the account's DataLink answers once an hour.
+func (f *Fetcher) Paced() bool { return f.DataLink.Paced() }
+
+// PacingInterval reports the minimum interval between DataLink requests on a
+// paced account.
+func (f *Fetcher) PacingInterval() time.Duration { return ccbillint.DataLinkInterval }
+
+func (f *Fetcher) Capabilities() reconcile.Capabilities {
+	return reconcile.Capabilities{
+		Subscriptions: true,
+		Transactions:  true,
+		Refunds:       true,
+		Chargebacks:   true,
+		Vault:         false,
+	}
+}
+
+func (f *Fetcher) Fetch(ctx context.Context, params reconcile.FetchParams) (*reconcile.RemoteSnapshot, error) {
+	observedAt := reconcile.FetchObservedAt(params)
+	snap := &reconcile.RemoteSnapshot{
+		Provider:     reconcile.ProviderCCBill,
+		FetchedAt:    observedAt,
+		Capabilities: f.Capabilities(),
+	}
+
+	// Transaction-type exports need a window; default to the trailing 30 days
+	// when the caller didn't bound the fetch.
+	until := params.Until
+	if until.IsZero() {
+		until = observedAt
+	}
+	since := params.Since
+	if since.IsZero() {
+		since = until.Add(-30 * 24 * time.Hour)
+	}
+	if f.Paced() && !params.TransactionsOnly && since.Before(until) {
+		return nil, fmt.Errorf("ccbill: a live account's DataLink answers once an hour, so its roster and its transactions are separate reads")
+	}
+
+	if !params.TransactionsOnly {
+		active, err := f.DataLink.FetchActiveMembers(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("ccbill activemembers export: %w", err)
+		}
+		for _, rec := range active {
+			if params.SubscriptionID != "" && !rails.SameSubscription(string(reconcile.ProviderCCBill), rec.SubscriptionID, params.SubscriptionID) {
+				continue
+			}
+			snap.Subscriptions = append(snap.Subscriptions, RemoteSubscription(rec))
+		}
+	}
+
+	rows, err := f.DataLink.FetchTransactionExport(ctx, since, until, ccbillint.AllDataLinkTxnTypes)
+	if err != nil {
+		return nil, fmt.Errorf("ccbill transaction export: %w", err)
+	}
+	for _, row := range rows {
+		if params.SubscriptionID != "" && !rails.SameSubscription(string(reconcile.ProviderCCBill), row.SubscriptionID(), params.SubscriptionID) {
+			continue
+		}
+		switch row.TransactionType {
+		case ccbillint.DataLinkTxnCancellation, ccbillint.DataLinkTxnExpire:
+			snap.Subscriptions = append(snap.Subscriptions, normalizeTermination(row))
+		case ccbillint.DataLinkTxnRebill, ccbillint.DataLinkTxnRefund, ccbillint.DataLinkTxnChargeback:
+			snap.Transactions = append(snap.Transactions, RemoteTransaction(row))
+		default:
+			// Unknown events remain raw evidence, not evidence of a failed charge.
+			snap.Transactions = append(snap.Transactions, reconcile.RemoteTransaction{
+				SubscriptionID: row.SubscriptionID(),
+				Type:           reconcile.TransactionTypeUnknown,
+				Success:        false,
+				Raw:            rowRaw(row),
+			})
+		}
+	}
+
+	return snap, nil
+}
+
+// Callback rebills are checked once DataLink has had this long to list them,
+// and for this long after.
+const (
+	listingGrace  = 36 * time.Hour
+	listingWindow = 30 * 24 * time.Hour
+)
+
+// ConfirmCallbackRebills stamps the callback rebills snap lists under their
+// subscription, resolves the unconfirmed-charge findings they confirm, and
+// answers a finding for each callback rebill received between 30 days and 36
+// hours ago, before the read reached 36 hours past it, that no read has listed.
+func (f *Fetcher) ConfirmCallbackRebills(ctx context.Context, database *db.DB, store *reconcile.PGStore, pspID uuid.UUID, snap *reconcile.RemoteSnapshot, readThrough, now time.Time) ([]reconcile.Finding, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := database.Gen(ctx)
+	var keys, listings []string
+	for _, t := range snap.Transactions {
+		key, sub := ccbillint.TransactionID(t.TransactionID), rails.SubscriptionKey(string(reconcile.ProviderCCBill), strings.TrimSpace(t.SubscriptionID))
+		if t.Type == reconcile.TransactionTypeSale && key != "" && sub != "" {
+			keys, listings = append(keys, key), append(listings, key+":"+sub)
+		}
+	}
+	if len(keys) > 0 {
+		if err := q.StampListedRebills(ctx, gen.StampListedRebillsParams{MerchantID: mid.UUID(), PspID: pspID, Keys: keys, Listings: listings, ListedAt: now}); err != nil {
+			return nil, fmt.Errorf("stamp listed rebills: %w", err)
+		}
+	}
+	confirmed, err := q.ReconcileListConfirmedUnconfirmedCharges(ctx, gen.ReconcileListConfirmedUnconfirmedChargesParams{MerchantID: mid.UUID(), PspID: pspID})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range confirmed {
+		if err := store.MarkFindingVanished(ctx, id); err != nil {
+			return nil, fmt.Errorf("resolve confirmed charge %s: %w", id, err)
+		}
+	}
+	if readThrough.IsZero() || readThrough.After(now) {
+		readThrough = now
+	}
+	rows, err := q.ReconcileListUnconfirmedCallbackRebills(ctx, gen.ReconcileListUnconfirmedCallbackRebillsParams{MerchantID: mid.UUID(), PspID: pspID,
+		ReceivedFrom: now.Add(-listingWindow), ReceivedBefore: readThrough.Add(-listingGrace)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]reconcile.Finding, 0, len(rows))
+	for _, p := range rows {
+		local := map[string]any{"payment_id": p.ID.String(), "customer_id": p.CustomerID.String(), "transaction_id": p.TransactionID,
+			"amount": strconv.FormatInt(p.Amount, 10), "currency": p.Currency, "received_at": p.CreatedAt.UTC(), "callback_timestamp": p.OccurredAt.UTC()}
+		if p.SubscriptionID != nil {
+			local["subscription_id"] = p.SubscriptionID.String()
+		}
+		if p.RailSubscriptionID != nil {
+			local["rail_subscription_id"] = *p.RailSubscriptionID
+		}
+		remote := map[string]any{"source": "ccbill_datalink_export", "read_through": readThrough.UTC()}
+		out = append(out, reconcile.Finding{
+			Provider:          reconcile.ProviderCCBill,
+			Type:              reconcile.FindingChargeUnconfirmed,
+			SubjectKey:        p.TransactionID,
+			Severity:          reconcile.SeverityHigh,
+			Status:            reconcile.FindingStatusRequiresReview,
+			RequiresAdmin:     true,
+			RecommendedAction: "no CCBill DataLink read lists this rebill under its subscription, recorded from an unsigned callback; check the transaction, its subscription and amount in CCBill's admin before trusting the payment and the period it paid for",
+			LocalEvidence:     local,
+			RemoteEvidence:    remote,
+		})
+	}
+	return out, nil
+}
+
+// ApplySnapshotHistory applies what the read's DataLink export rows state of
+// subscriptions an import left without a price, a start or an end's reason.
+func (f *Fetcher) ApplySnapshotHistory(ctx context.Context, database *db.DB, merchantID, pspID uuid.UUID, snap *reconcile.RemoteSnapshot, now time.Time) error {
+	return ApplyHistory(ctx, database, merchantID, pspID, snapshotRows(snap), now)
+}
+
+// RemoteSubscription is one ACTIVEMEMBERS row as a pull reads it.
+func RemoteSubscription(rec ccbillint.CCBillRecord) reconcile.RemoteSubscription {
+	sub := reconcile.RemoteSubscription{
+		RailSubscriptionID: rec.SubscriptionID,
+		Status:             reconcile.SubscriptionStatusActive,
+		RawStatus:          strings.TrimSpace(rec.Status),
+		Email:              strings.TrimSpace(rec.Email),
+		Username:           strings.TrimSpace(rec.Username),
+		PlanID:             rec.Subaccount,
+		NextBillingAt:      rec.NextBillingAt,
+		Raw: reconcile.RawJSON(map[string]any{
+			"source": "ccbill_activemembers",
+			"record": rec,
+		}),
+	}
+	if !ccbillint.IsDataLinkActiveStatus(rec.Status) {
+		sub.Status = reconcile.SubscriptionStatusUnknown
+	}
+	return sub
+}
+
+// normalizeTermination is a CANCELLATION or EXPIRE export row.
+func normalizeTermination(row ccbillint.DataLinkExportRow) reconcile.RemoteSubscription {
+	sub := reconcile.RemoteSubscription{
+		RailSubscriptionID: row.SubscriptionID(),
+		Status:             reconcile.SubscriptionStatusCanceled,
+		RawStatus:          string(row.TransactionType),
+		Raw:                rowRaw(row),
+		CancelKind:         string(models.CancelTypeUnknown),
+	}
+	if _, member := rowMemberCancel(row); member {
+		sub.CancelKind = string(models.CancelTypeUser)
+	}
+	if canceled, err := ccbillint.ParseTime(row.CancelDate()); err == nil {
+		sub.CanceledAt = &canceled
+	}
+	if row.TransactionType == ccbillint.DataLinkTxnExpire {
+		sub.Status = reconcile.SubscriptionStatusExpired
+		return sub
+	}
+	if expires, err := ccbillint.ParseDate(row.ExpireDate()); err == nil {
+		paid := ccbillint.DayEnd(expires)
+		sub.NextBillingAt = &paid
+	} else if expires, err := ccbillint.ParseInstant(row.ExpireDate()); err == nil {
+		sub.NextBillingAt = &expires
+	}
+	return sub
+}
+
+// rowMemberCancel is the day a CANCELLATION or EXPIRE row's member canceled.
+func rowMemberCancel(row ccbillint.DataLinkExportRow) (time.Time, bool) {
+	canceled, err1 := ccbillint.ParseDate(row.CancelDate())
+	expires, err2 := ccbillint.ParseDate(row.ExpireDate())
+	return canceled, err1 == nil && err2 == nil && canceled.Before(expires)
+}
+
+// statusMemberCancel is the member's cancel a status read states.
+func statusMemberCancel(status ccbillint.SubscriptionStatusResult) (*time.Time, bool) {
+	canceled, dated := status.CanceledOn()
+	var on *time.Time
+	if dated {
+		on = &canceled
+	}
+	switch status.RawStatus {
+	case statusNotRebilling:
+		return on, true
+	case "0":
+		refunds, _ := status.Count(ccbillint.StatusRefunds)
+		voids, _ := status.Count(ccbillint.StatusVoids)
+		expires, ok := status.ExpiresOn()
+		return on, ok && dated && canceled.Before(expires) && refunds == 0 && voids == 0
+	}
+	return nil, false
+}
+
+// statusNotRebilling is a status read's subscriptionStatus for an active
+// subscription with no further rebill.
+const statusNotRebilling = "1"
+
+// RemoteTransaction is one rebill, refund or chargeback export row.
+func RemoteTransaction(row ccbillint.DataLinkExportRow) reconcile.RemoteTransaction {
+	txn := reconcile.RemoteTransaction{
+		TransactionID:  row.TransactionID(),
+		SubscriptionID: row.SubscriptionID(),
+		Success:        true,
+		Raw:            rowRaw(row),
+	}
+	switch row.TransactionType {
+	case ccbillint.DataLinkTxnRefund:
+		txn.Type = reconcile.TransactionTypeRefund
+	case ccbillint.DataLinkTxnChargeback:
+		txn.Type = reconcile.TransactionTypeChargeback
+	default:
+		txn.Type = reconcile.TransactionTypeSale
+	}
+	if amount := row.Amount(); amount != "" {
+		txn.SetAmount(amount)
+		txn.AccountingCurrency = ccbillint.DataLinkAccountingCurrency
+	}
+	if ts, err := ccbillint.ParseTime(row.Timestamp()); err == nil {
+		txn.OccurredAt = ts
+	}
+	return txn
+}
+
+// snapshotRows are the DataLink export rows a CCBill read holds.
+func snapshotRows(snap *reconcile.RemoteSnapshot) []ccbillint.DataLinkExportRow {
+	var out []ccbillint.DataLinkExportRow
+	add := func(raw []byte) {
+		var r struct {
+			Source string   `json:"source"`
+			Type   string   `json:"type"`
+			Fields []string `json:"fields"`
+		}
+		if json.Unmarshal(raw, &r) == nil && r.Source == "ccbill_datalink_export" && len(r.Fields) > 0 {
+			out = append(out, ccbillint.DataLinkExportRow{TransactionType: ccbillint.DataLinkTxnType(r.Type), Fields: r.Fields})
+		}
+	}
+	for _, t := range snap.Transactions {
+		add(t.Raw)
+	}
+	for _, s := range snap.Subscriptions {
+		add(s.Raw)
+	}
+	return out
+}
+
+func rowRaw(row ccbillint.DataLinkExportRow) []byte {
+	return reconcile.RawJSON(map[string]any{
+		"source": "ccbill_datalink_export",
+		"type":   string(row.TransactionType),
+		"fields": row.Fields,
+	})
+}

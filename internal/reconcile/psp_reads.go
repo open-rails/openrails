@@ -585,7 +585,7 @@ func (v *Verifier) readBatch(ctx context.Context, lc *subscriptions.Subscription
 					read.Err = subscriptions.StampProviderRead(ctx, q, sub.MerchantID, sub.ID, now)
 				}
 			}
-		case provider == ProviderNMI:
+		case TraitsFor(provider).SettlesFullRead:
 			if read.Unheld && unverified[sub.ID] {
 				read.Err = recordProviderRecordAbsent(ctx, q, sub)
 			}

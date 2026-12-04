@@ -1,4 +1,4 @@
-package reconcile
+package nmi
 
 import (
 	"context"
@@ -8,20 +8,21 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
+	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
+	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // verifyLookback is how far back a decision read looks for the attempts of a
 // row no source dated: past a year's cycle, so its last attempt is seen.
 const verifyLookback = 400 * 24 * time.Hour
 
-// Verify reads up to nmi.MaxQueryIDs schedules in two requests: the recurring
+// Verify reads up to nmiint.MaxQueryIDs schedules in two requests: the recurring
 // report and one transaction search from the batch's earliest period end.
 // Only a schedule the report omits has its own record read (v5), and only one
 // whose sales the batch cannot place has them searched alone. A failure of
 // either batch request reads nothing; anything else fails its row alone.
-func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, now time.Time) (map[uuid.UUID]*PSPRead, error) {
-	out := make(map[uuid.UUID]*PSPRead, len(subs))
+func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, now time.Time) (map[uuid.UUID]*reconcile.PSPRead, error) {
+	out := make(map[uuid.UUID]*reconcile.PSPRead, len(subs))
 	if len(subs) == 0 {
 		return out, nil
 	}
@@ -31,7 +32,7 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 		ids = append(ids, s.RailSubscriptionID)
 		at := now.Add(-verifyLookback)
 		if s.CurrentPeriodEndsAt != nil {
-			at = s.CurrentPeriodEndsAt.UTC().Add(-AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
+			at = s.CurrentPeriodEndsAt.UTC().Add(-reconcile.AlignmentSlack(s.CurrentPeriodStartsAt, s.CurrentPeriodEndsAt))
 		}
 		if since.IsZero() || at.Before(since) {
 			since = at
@@ -40,7 +41,7 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 	vaults, vaultErr := vaultsOf(ctx, n.db, subs)
 	if vaultErr != nil {
 		for _, s := range subs {
-			out[s.ID] = &PSPRead{Err: vaultErr}
+			out[s.ID] = &reconcile.PSPRead{Err: vaultErr}
 		}
 		return out, nil
 	}
@@ -57,7 +58,7 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 		a.add(sale)
 	}
 	for _, sub := range subs {
-		read := &PSPRead{}
+		read := &reconcile.PSPRead{}
 		out[sub.ID] = read
 		if read.Err = a.failed[sub.ID]; read.Err != nil {
 			continue
@@ -70,10 +71,10 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 				continue
 			}
 		}
-		snap := &RemoteSnapshot{Provider: ProviderNMI, FetchedAt: now, Transactions: txns,
-			Coverage: SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: Capabilities{Subscriptions: true, Transactions: true}}
+		snap := &reconcile.RemoteSnapshot{Provider: reconcile.ProviderNMI, FetchedAt: now, Transactions: txns,
+			Coverage: reconcile.SnapshotCoverage{SubscriptionsExhaustive: true}, Capabilities: reconcile.Capabilities{Subscriptions: true, Transactions: true}}
 		if rec, ok := records[sub.RailSubscriptionID]; ok {
-			snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, rec.NextChargeDate, now)}
+			snap.Subscriptions = []reconcile.RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, rec.NextChargeDate, now)}
 		} else {
 			// Only a deletion tombstone proves NMI ended it; E_NOT_FOUND says
 			// NMI never held it under this key, which proves nothing.
@@ -83,7 +84,7 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 				read.Err = fmt.Errorf("nmi schedule read: %w", err)
 				continue
 			case live.Found:
-				snap.Subscriptions = []RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, live.NextChargeDate, now)}
+				snap.Subscriptions = []reconcile.RemoteSubscription{nmiRosterEntry(sub.RailSubscriptionID, live.NextChargeDate, now)}
 			case !live.Deleted:
 				read.Unheld = true
 				continue
@@ -101,7 +102,7 @@ func (n *nmiPSPReader) Verify(ctx context.Context, subs []*models.Subscription, 
 }
 
 // scheduleSales are one schedule's sales since, read by its own id.
-func scheduleSales(ctx context.Context, client *nmi.NMIClient, sub *models.Subscription, vaults map[uuid.UUID]string, records map[string]nmi.ScheduleRecord, since time.Time) ([]RemoteTransaction, error) {
+func scheduleSales(ctx context.Context, client *nmiint.NMIClient, sub *models.Subscription, vaults map[uuid.UUID]string, records map[string]nmiint.ScheduleRecord, since time.Time) ([]reconcile.RemoteTransaction, error) {
 	sales, err := client.SalesForSchedules(ctx, []string{sub.RailSubscriptionID}, since)
 	if err != nil {
 		return nil, fmt.Errorf("nmi transaction query of %s: %w", sub.RailSubscriptionID, err)
@@ -120,16 +121,16 @@ type attribution struct {
 	byRail    map[string]*models.Subscription
 	byVault   map[string][]*models.Subscription
 	byOrder   map[string][]*models.Subscription
-	txns      map[uuid.UUID][]RemoteTransaction
+	txns      map[uuid.UUID][]reconcile.RemoteTransaction
 	ambiguous map[uuid.UUID]bool
 	// failed is a row whose sale cannot be read: it fails alone.
 	failed map[uuid.UUID]error
 	only   *models.Subscription
 }
 
-func newAttribution(subs []*models.Subscription, vaults map[uuid.UUID]string, records map[string]nmi.ScheduleRecord) *attribution {
+func newAttribution(subs []*models.Subscription, vaults map[uuid.UUID]string, records map[string]nmiint.ScheduleRecord) *attribution {
 	a := &attribution{byRail: map[string]*models.Subscription{}, byVault: map[string][]*models.Subscription{}, byOrder: map[string][]*models.Subscription{},
-		txns: map[uuid.UUID][]RemoteTransaction{}, ambiguous: map[uuid.UUID]bool{}, failed: map[uuid.UUID]error{}}
+		txns: map[uuid.UUID][]reconcile.RemoteTransaction{}, ambiguous: map[uuid.UUID]bool{}, failed: map[uuid.UUID]error{}}
 	for _, s := range subs {
 		a.byRail[s.RailSubscriptionID] = s
 		if v := vaults[s.ID]; v != "" {
@@ -148,7 +149,7 @@ func newAttribution(subs []*models.Subscription, vaults map[uuid.UUID]string, re
 	return a
 }
 
-func (a *attribution) add(sale nmi.ScheduleSale) {
+func (a *attribution) add(sale nmiint.ScheduleSale) {
 	var target *models.Subscription
 	switch vault := a.byVault[sale.VaultID]; {
 	case a.byRail[sale.SubscriptionID] != nil:

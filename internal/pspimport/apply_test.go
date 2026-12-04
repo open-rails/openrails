@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/stretchr/testify/require"
@@ -17,7 +16,6 @@ import (
 func TestCCBillAccountingAmountBoundsImportPrice(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	const subRef = "0123"
-	rebill := ccbill.DataLinkExportRow{TransactionType: ccbill.DataLinkTxnRebill, Fields: []string{"REBILL", "999999", "0001", subRef, "2026-11-28", "0425", "10.00"}}
 	us, eu := uuid.New(), uuid.New()
 	usd := priceTerms{id: "fixture-usd-month", amount: 10_000_000, currency: "USD", hours: 720}
 	eur := priceTerms{id: "fixture-eur-month", amount: 10_000_000, currency: "EUR", hours: 720}
@@ -32,7 +30,15 @@ func TestCCBillAccountingAmountBoundsImportPrice(t *testing.T) {
 		Stated:    &StatedTerms{Decimal: "10.00", IntervalHours: 720},
 	}
 
-	remote := reconcile.CCBillRemoteTransaction(rebill)
+	remote := reconcile.RemoteTransaction{
+		TransactionID:      "0425",
+		SubscriptionID:     subRef,
+		Type:               reconcile.TransactionTypeSale,
+		Success:            true,
+		Amount:             "10.00",
+		AccountingCurrency: reconcile.CCBillAccountingCurrency,
+		OccurredAt:         time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC),
+	}
 	require.Equal(t, "USD", remote.AccountingCurrency)
 	receipt := TransactionData{TransactionID: remote.TransactionID, Type: "sale", Success: true, Decimal: remote.Amount, OccurredAt: remote.OccurredAt, Remote: &remote}
 	sub := gen.BillingImportRecord{
