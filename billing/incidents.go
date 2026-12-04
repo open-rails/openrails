@@ -144,13 +144,14 @@ type IncidentItem struct {
 	ActedAt    *time.Time         `json:"acted_at"`
 	Operations []ProviderIntentID `json:"operation_ids"`
 	// ActionFailed: every operation Action queued ended without succeeding
-	// (failed, superseded or expired). A refund_charge is offered again, its
-	// retry keyed to the attempt; any other is dismissed.
+	// (failed, superseded or expired). A refund_charge, cancel_and_refund or
+	// cancel_provider_schedule is offered again, its retry keyed to the
+	// attempt; any other is dismissed.
 	ActionFailed bool `json:"action_failed"`
 	// Actions are the incident's actions a person may approve on it now (an
-	// open item of a merchant's open incident, not acted on, or a refund whose
-	// approval failed): those its own recommendation names, and those that
-	// take none.
+	// open item of a merchant's open incident, not acted on, or a refund or
+	// cancel whose approval failed): those its own recommendation names, and
+	// those that take none.
 	Actions []string `json:"actions"`
 }
 
@@ -185,8 +186,8 @@ type ResolveIncidentParams struct {
 // IncidentActionParams approves one of an incident's actions, saying why.
 // Items names the items it acts on (none: the incident's one open item);
 // Operations the operations a hold holds, for release_held and discard_held.
-// A release_held naming none releases every operation the hold holds, which
-// must number Expect (the incident's evidence counts them as operations).
+// Naming none, either acts on every operation the hold holds, which must
+// number Expect (the incident's evidence counts them as operations).
 type IncidentActionParams struct {
 	Reason     string             `json:"reason"`
 	Items      []string           `json:"items,omitzero"`
@@ -228,6 +229,6 @@ const (
 // already stopped); nothing was sent.
 const CodeIncidentFactsMoved ErrorCode = "incident_facts_moved"
 
-// CodeExpectedCountMismatch: a release naming no operations found another
-// number held than its expect; nothing was released.
+// CodeExpectedCountMismatch: a release or discard naming no operations found
+// another number held than its expect; it acted on none.
 const CodeExpectedCountMismatch ErrorCode = "expected_count_mismatch"

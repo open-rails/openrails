@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -188,6 +190,85 @@ func TestIncidentItemActions(t *testing.T) {
 		require.Empty(t, itemOf(t, a, a.aliceToken, billing.IncidentID(row.ID)).Actions)
 	})
 
+	t.Run("OR-J06-S179/a-failed-schedule-stop-is-offered-again-and-its-retry-stops-the-schedule-once", func(t *testing.T) {
+		a, p := newNMIWorld(t)
+		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
+		schedule := *sub.RailSubscriptionID
+		armDestructive(t, a, true)
+		stops := func() []billing.ProviderIntentID {
+			t.Helper()
+			rows, err := a.pool.Query(t.Context(), "SELECT id FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+
+				" WHERE merchant_id = $1 AND subscription_id = $2 AND intent_type = 'provider_cancel' ORDER BY id", a.alpha.MerchantID().UUID(), sub.ID.UUID())
+			require.NoError(t, err)
+			out, err := pgx.CollectRows(rows, pgx.RowTo[billing.ProviderIntentID])
+			require.NoError(t, err)
+			return out
+		}
+		cancel := func(ops []billing.ProviderIntentID) {
+			t.Helper()
+			status, raw := a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", a.aliceToken, billing.CancelProviderIntentsParams{IDs: ops, Reason: "not now"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+		}
+		// Canceled here, its stop at NMI is canceled before it runs: the
+		// schedule outlives its subscription, raised as a provider read does.
+		status, raw := a.request(t, http.MethodPost, "/v1/admin/subscriptions/"+sub.ID.String()+"/cancel", a.alphaKey.Secret, map[string]any{"reason": "Customer left", "revoke_access": true})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Len(t, stops(), 1)
+		cancel(stops())
+		require.True(t, p.core.ScheduleLive(schedule))
+		setWritePosture(t, a.world, "readonly", a.alpha.MerchantID())
+		psp := sub.PSPID.UUID()
+		incident := raised(t, a, incidents.Incident{Type: incidents.PullOrphanedSchedule, PSP: &psp, Subject: sub.ID.UUID().String()})
+		stop := []string{string(incidents.ActionCancelProviderSchedule)}
+		require.Equal(t, stop, itemOf(t, a, a.aliceToken, incident).Actions)
+		approve := func() billing.IncidentActionDone {
+			t.Helper()
+			status, raw := actOn(t, a, a.aliceToken, incident, incidents.ActionCancelProviderSchedule, billing.IncidentActionParams{Reason: "it still bills"})
+			require.Equal(t, http.StatusOK, status, string(raw))
+			var out billing.IncidentActionResult
+			require.NoError(t, json.Unmarshal(raw, &out))
+			require.Len(t, out.Done, 1)
+			return out.Done[0]
+		}
+
+		// Approved while writes are read-only, its stop waits; canceled, the
+		// approval failed and the record is offered again.
+		first := approve()
+		require.Equal(t, billing.IncidentActionQueued, first.Outcome)
+		require.Len(t, first.Operations, 1)
+		require.Empty(t, itemOf(t, a, a.aliceToken, incident).Actions, "its stop may still run")
+		cancel(first.Operations)
+		failed := itemOf(t, a, a.aliceToken, incident)
+		require.True(t, failed.ActionFailed)
+		require.Equal(t, stop, failed.Actions)
+		// Approved again it queues a stop of its own; approved a third time
+		// while that one waits, it answers it and queues nothing.
+		retry := approve()
+		require.Equal(t, billing.IncidentActionQueued, retry.Outcome)
+		require.Len(t, retry.Operations, 1)
+		require.NotEqual(t, first.Operations, retry.Operations, "a new stop, not the canceled one")
+		again := approve()
+		require.Equal(t, retry.Operations, again.Operations)
+		require.Len(t, stops(), 3, "the cancel's, the approval's and its retry's")
+		require.Empty(t, itemOf(t, a, a.aliceToken, incident).Actions)
+
+		// Writes on: NMI deletes the schedule once, and the record clears as
+		// its approver's.
+		setWritePosture(t, a.world, "full", a.alpha.MerchantID())
+		fleet := startFleet(t, a.world)
+		eventually(t, func() bool {
+			wakeJobs(t, fleet, "openrails.provider_operation")
+			return !p.core.ScheduleLive(schedule)
+		}, time.Minute, 50*time.Millisecond, "NMI deletes the schedule")
+		settleOperations(t, fleet)
+		require.Equal(t, 1, p.core.ScheduleDeletes(schedule), "the schedule is deleted once")
+		done := itemOf(t, a, a.aliceToken, incident)
+		require.NotNil(t, done.ClearedAt, "its stop succeeded")
+		f := incidentByID(t, a.alpha, incident)
+		require.Equal(t, billing.IncidentResolved, f.State)
+		require.NotNil(t, f.ResolvedBy, "as its approver's")
+	})
+
 	t.Run("OR-J06-S174/a-record-raised-again-after-its-approval-cleared-is-approved-afresh", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "regranted", DisplayName: "Regranted"})
@@ -297,6 +378,25 @@ func TestIncidentConsole(t *testing.T) {
 			require.True(t, strings.HasPrefix(by, "staff:"), by)
 			require.Equal(t, "reviewed: they renew", why, "each records who released it and why")
 		}
+	})
+
+	t.Run("OR-J38-S161/console-hold-discards-the-count-it-holds", func(t *testing.T) {
+		w := newPendingWorld(t)
+		waiting := w.held(t, w.a.aliceToken)
+		require.Len(t, waiting, 3, "the two renewals and the schedule's recovery wait")
+		hold := incidentsOf(t, w.a.alpha, incidents.HoldControls, incidents.ControlLimited, "")
+		require.Len(t, hold, 1)
+		counts := consoleBrowser(t, w.a, map[string]any{"tokens": map[string]string{"staff": w.a.aliceToken}, "hold": hold[0].ID.String(), "operations": len(waiting)},
+			nil, "console-hold-discards-the-count-it-holds")
+		require.Equal(t, 1, counts["POST /v1/merchant/incidents/"+hold[0].ID.String()+"/actions/discard_held"])
+		recovery := waiting[w.schedule.ID]
+		require.Equal(t, "superseded", merchantIntents(t, w.a)[recovery.Intent.UUID()].Status, "discarded, the recovery never runs")
+		_, _, reason := pendingDecision(t, w.a, *recovery.Intent)
+		require.True(t, strings.HasSuffix(reason, ": legacy schedule"), "the discard names why: %s", reason)
+		left := w.held(t, w.a.aliceToken)
+		require.Len(t, left, 2, "the renewals are owed and still wait")
+		require.Contains(t, left, w.alice.ID)
+		require.Contains(t, left, w.bob.ID)
 	})
 
 	t.Run("OR-J38-S158/console-incident-dismissed-with-a-reason", func(t *testing.T) {
