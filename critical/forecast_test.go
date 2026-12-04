@@ -408,10 +408,11 @@ func TestPendingActions(t *testing.T) {
 		_, why, _ = pendingDecision(t, w.a, *alice.Intent)
 		require.Equal(t, "reviewed: the customer renews", why, "nor is its reason replaced")
 
-		// Discarding names what it discards; a renewal is an obligation and is
-		// left.
+		// A discard names what it discards, or how many the hold holds; a
+		// renewal is an obligation and is left.
 		status, _, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Reason: "legacy schedule"})
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"param":"expect"`)
 		status, out, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Operations: []billing.ProviderIntentID{*bob.Intent, *recovery.Intent}, Reason: "legacy schedule"})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Len(t, out.Done, 2)
@@ -471,6 +472,55 @@ func TestPendingActions(t *testing.T) {
 		for id, item := range w.held(t, w.a.aliceToken) {
 			require.Empty(t, item.Blockers, "%s is released", id)
 		}
+	})
+
+	t.Run("OR-J06-S178/discarding-every-held-operation-takes-the-count-the-person-read-and-discards-none-on-another", func(t *testing.T) {
+		w := newPendingWorld(t)
+		waiting := w.held(t, w.a.aliceToken)
+		require.Len(t, waiting, 3, "the two renewals and the schedule's recovery wait")
+		recovery := waiting[w.schedule.ID]
+		statuses := func() map[billing.ProviderIntentID]string {
+			t.Helper()
+			all := merchantIntents(t, w.a)
+			out := map[billing.ProviderIntentID]string{}
+			for _, item := range waiting {
+				out[*item.Intent] = all[item.Intent.UUID()].Status
+			}
+			return out
+		}
+		before := statuses()
+
+		// Naming none, a discard says how many it discards.
+		status, _, raw := w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Reason: "legacy schedule"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"param":"expect"`)
+		// Read when two waited, it discards none of the three.
+		status, _, raw = w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Reason: "legacy schedule", Expect: ptr(2)})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"expected_count_mismatch"`)
+		require.Equal(t, before, statuses(), "nothing is discarded")
+		require.Len(t, w.held(t, w.a.aliceToken), 3)
+
+		// The count it holds discards every one that never reached its
+		// provider: the renewals are obligations and are left.
+		status, out, raw := w.act(t, incidents.ControlLimited, incidents.ActionDiscardHeld, billing.IncidentActionParams{Reason: "legacy schedule", Expect: ptr(3)})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Len(t, out.Done, 3)
+		for _, d := range out.Done {
+			want := billing.IncidentActionSkipped
+			if d.Key == recovery.Intent.String() {
+				want = billing.IncidentActionCompleted
+			}
+			require.Equal(t, want, d.Outcome, "%s: %v", d.Key, d.Detail)
+		}
+		require.Equal(t, "superseded", statuses()[*recovery.Intent], "discarded, it never runs")
+		by, why, reason := pendingDecision(t, w.a, *recovery.Intent)
+		require.Empty(t, by+why, "a discard is no release")
+		require.True(t, strings.HasPrefix(reason, "canceled by ") && strings.HasSuffix(reason, ": legacy schedule"), "the discard names who and why: %s", reason)
+		left := w.held(t, w.a.aliceToken)
+		require.Len(t, left, 2, "the renewals still wait")
+		require.Contains(t, left, w.alice.ID)
+		require.Contains(t, left, w.bob.ID)
 	})
 
 	t.Run("OR-J06-S95/releasing-or-discarding-what-a-hold-holds-needs-the-permission-and-a-person", func(t *testing.T) {

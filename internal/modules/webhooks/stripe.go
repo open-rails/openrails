@@ -177,7 +177,6 @@ type stripeCharge struct {
 	ID             string            `json:"id"`
 	PaymentIntent  string            `json:"payment_intent"`
 	Customer       string            `json:"customer"`
-	Invoice        string            `json:"invoice"`
 	PaymentMethod  string            `json:"payment_method"`
 	Amount         int64             `json:"amount"`
 	AmountRefunded int64             `json:"amount_refunded"`
@@ -191,16 +190,6 @@ type stripeCharge struct {
 	Refunds struct {
 		Data []stripeRefund `json:"data"`
 	} `json:"refunds"`
-}
-
-type stripeInvoicePayment struct {
-	ID      string `json:"id"`
-	Invoice string `json:"invoice"`
-	Payment struct {
-		Type          string `json:"type"`
-		Charge        string `json:"charge"`
-		PaymentIntent string `json:"payment_intent"`
-	} `json:"payment"`
 }
 
 // stripePaymentMethod is the identity carried by payment_method events.
@@ -281,7 +270,6 @@ var HandledStripeEventTypes = []string{
 	"payment_intent.requires_action",
 	"invoice.paid",
 	"invoice.payment_failed",
-	"invoice_payment.paid",
 	"checkout.session.completed",
 	"checkout.session.async_payment_succeeded",
 	"checkout.session.async_payment_failed",
@@ -327,8 +315,6 @@ func (s *StripeWebhookService) handleEvent(ctx context.Context, eventType string
 		}
 		return s.reconcileStripePaymentStateFromSubscription(ctx, obj)
 
-	case "invoice_payment.paid":
-		return s.handleInvoicePaymentPaid(ctx, obj)
 	case "checkout.session.completed":
 		return s.handleCheckoutSessionCompleted(ctx, obj)
 	case "checkout.session.async_payment_succeeded":
@@ -418,31 +404,17 @@ func (s *StripeWebhookService) handleChargeSucceeded(ctx context.Context, obj js
 	return s.reconcileStripeCustomerPaymentStateInTx(ctx, charge.Customer)
 }
 
+// stripeChargeSnapshotTransactionIDs are the ids a charge's payment is
+// recorded under: the charge's, or its payment intent's.
 func stripeChargeSnapshotTransactionIDs(charge stripeCharge) []string {
-	// Per-payment snapshot: match by charge id, payment_intent, or invoice id.
-	// Preview invoice.paid events can create the payment row keyed by invoice.id.
-	txnIDs := make([]string, 0, 3)
+	txnIDs := make([]string, 0, 2)
 	if id := strings.TrimSpace(charge.ID); id != "" {
 		txnIDs = append(txnIDs, id)
 	}
 	if pi := strings.TrimSpace(charge.PaymentIntent); pi != "" {
 		txnIDs = append(txnIDs, pi)
 	}
-	if invoiceID := strings.TrimSpace(charge.Invoice); invoiceID != "" {
-		txnIDs = append(txnIDs, invoiceID)
-	}
 	return txnIDs
-}
-
-func (s *StripeWebhookService) handleInvoicePaymentPaid(ctx context.Context, obj json.RawMessage) error {
-	var invoicePayment stripeInvoicePayment
-	if err := json.Unmarshal(obj, &invoicePayment); err != nil {
-		return fmt.Errorf("parse stripe invoice_payment: %w", err)
-	}
-	if err := payments.LinkStripeInvoicePayment(ctx, s.DB, invoicePayment.Invoice, invoicePayment.Payment.Charge, invoicePayment.Payment.PaymentIntent); err != nil {
-		return err
-	}
-	return nil
 }
 
 // handlePaymentMethodAttached mirrors an attached method only after fetching

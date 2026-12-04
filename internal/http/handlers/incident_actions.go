@@ -76,7 +76,7 @@ func ActOnIncident(root RootCan, can PermCan, staff StaffCan) func(r *httpreques
 		}
 		var done []billing.IncidentActionDone
 		if spec.On == incidents.OnOperations {
-			done, ok = actOnHeld(r, row, mid, action, spec, req, reason)
+			done, ok = actOnHeld(r, row, mid, action, req, reason)
 		} else {
 			done, ok = actOnItems(r, row, mid, action, req, reason)
 		}
@@ -303,7 +303,7 @@ func namedItems(r *httprequest.Request, row gen.BillingIncident, keys []string) 
 // records it: completed, queued while an operation it queued may still run,
 // or skipped once its work ended otherwise. False when none did, or when a
 // retryable action's every operation ended without succeeding (failedApproval):
-// it then runs again, keyed to this attempt (refundAttempt).
+// it then runs again, keyed to this attempt (approvalAttempt).
 func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.BillingIncidentItem, action incidents.Action) (billing.IncidentActionDone, bool, error) {
 	d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Operations: incidents.Operations(item.IntentIds), Execution: map[string]any{}}
 	if item.Action == nil || *item.Action != string(action) {
@@ -333,11 +333,12 @@ func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.Billi
 }
 
 // retryable are the actions approved again once their every operation
-// failed: each operation is a refund keyed by its incident and attempt
-// (incidentRefundKey), so the retry reserves and sends a new one. Others'
-// operations keep keys of their own (a provider cancel's is its
-// subscription's): a failed one is dismissed, never retried.
-var retryable = map[incidents.Action]bool{incidents.ActionRefundCharge: true}
+// failed: each keys its operations to the attempt (approvalAttempt), a refund
+// by its incident and attempt (incidentRefundKey), a provider stop by its
+// admission (providerStop), so a retry reserves and sends operations of its
+// own. Any other's failed item is dismissed, never retried.
+var retryable = map[incidents.Action]bool{incidents.ActionRefundCharge: true, incidents.ActionCancelAndRefund: true,
+	incidents.ActionCancelProviderSchedule: true}
 
 // failedWork reports an operation that ended without succeeding: final, and
 // never reached its provider to effect.
@@ -459,7 +460,7 @@ func refundCharge(r *httprequest.Request, row gen.BillingIncident, item gen.Bill
 	if err := rereadCharge(r, payID.UUID()); err != nil {
 		return nil, err
 	}
-	attempt := refundAttempt(item)
+	attempt := approvalAttempt(item)
 	return func() (actionDone, error) {
 		result := map[string]any{}
 		if err := admitRefunds(r, row, []uuid.UUID{payID.UUID()}, attempt, params, reason); err != nil {
@@ -620,54 +621,32 @@ func queuedCancel(r *httprequest.Request, subscription string, result map[string
 	return []uuid.UUID{in}
 }
 
-// cancelAndRefund cancels a subscription and refunds: a duplicate of the
-// kept subscription its params name and its charges since that began, else
-// the payment they name. Each charge is re-read at its PSP first, and what
-// the duplicate keeps re-checked.
-func cancelAndRefund(r *httprequest.Request, row gen.BillingIncident, _ gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
-	if _, kept := params["kept_subscription_id"]; kept {
-		plan, err := checkDuplicate(r, params)
-		if err != nil {
-			return nil, err
-		}
-		return func() (actionDone, error) {
-			result := map[string]any{}
-			err := executeCancelDuplicate(r, row, plan, reason, result)
-			return actionDone{execution: result, intents: queuedDuplicate(r, row, result)}, err
-		}, nil
-	}
-	pay, hasRefund, err := paramOptionalTypedID(params, "refund_payment_id", billing.ParsePaymentID)
+// cancelAndRefund cancels a duplicate of the kept subscription its params
+// name and refunds its charges since that began, each re-read at its PSP
+// first and what the duplicate keeps re-checked (checkDuplicate). A retry
+// keys its refunds and its provider stop to the attempt.
+func cancelAndRefund(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, params map[string]any, reason string) (itemWork, error) {
+	plan, err := checkDuplicate(r, row, item, params)
 	if err != nil {
 		return nil, err
 	}
-	if err := keptPurchaseStands(r, params); err != nil {
-		return nil, err
-	}
-	if hasRefund {
-		if err := rereadCharge(r, pay.UUID()); err != nil {
-			return nil, err
-		}
-	}
 	return func() (actionDone, error) {
 		result := map[string]any{}
-		if err := executeCancelAndRefund(r, row, params, reason, result); err != nil {
-			return actionDone{execution: result}, err
-		}
-		subscription, _ := result["subscription_id"].(string)
-		return actionDone{execution: result, intents: append(queuedRefund(r, row, pay.UUID(), "", result), queuedCancel(r, subscription, result)...)}, nil
+		err := executeCancelDuplicate(r, row, plan, reason, result)
+		return actionDone{execution: result, intents: queuedDuplicate(r, row, plan.attempt, result)}, err
 	}, nil
 }
 
 // queuedDuplicate is every operation a duplicate's cancel queued: its
-// refunds and its provider cancel.
-func queuedDuplicate(r *httprequest.Request, row gen.BillingIncident, result map[string]any) []uuid.UUID {
+// refunds, keyed to attempt, and its provider cancel.
+func queuedDuplicate(r *httprequest.Request, row gen.BillingIncident, attempt string, result map[string]any) []uuid.UUID {
 	subscription, _ := result["subscription_id"].(string)
 	out := queuedCancel(r, subscription, result)
 	refunds, _ := result["refunds"].([]map[string]any)
 	for _, o := range refunds {
 		id, _ := o["payment_id"].(string)
 		if pay, err := billing.ParsePaymentID(id); err == nil {
-			out = append(out, queuedRefund(r, row, pay.UUID(), "", o)...)
+			out = append(out, queuedRefund(r, row, pay.UUID(), attempt, o)...)
 		}
 	}
 	return out
@@ -695,37 +674,67 @@ func cancelProviderSchedule(r *httprequest.Request, row gen.BillingIncident, ite
 	if _, ok := intents.ProviderCancelType(sub); !ok {
 		return nil, paramErrorf("no provider schedule bills subscription %s", billing.SubscriptionID(subID))
 	}
-	live, err := r.State.PullClients().ScheduleLive(ctx, mid, sub)
-	switch {
-	case errors.Is(err, reconcile.ErrUnreadable):
-		return nil, paramErrorf("its PSP cannot be read back: stop schedule %s at the provider, then dismiss the item", sub.RailSubscriptionID)
-	case err != nil:
-		return nil, fmt.Errorf("re-read schedule %s at its provider: %w", sub.RailSubscriptionID, err)
-	case !live:
+	live, err := scheduleBills(r, mid, sub)
+	if err != nil {
+		return nil, err
+	}
+	if !live {
 		return nil, factsMovedf("the provider no longer bills schedule %s", sub.RailSubscriptionID)
 	}
 	if r.State.DestructiveAdmissions == nil {
 		return nil, errors.New("destructive incident admission is not wired")
 	}
-	return func() (actionDone, error) { return stopProviderSchedule(r, row, item, mid, sub, reason) }, nil
+	command, err := providerStop(ctx, row, item, incidents.ActionCancelProviderSchedule, mid, sub, approvalAttempt(item))
+	if err != nil {
+		return nil, err
+	}
+	return func() (actionDone, error) {
+		intent, err := stopProviderSchedule(r, row, command, sub, reason)
+		if err != nil {
+			return actionDone{}, err
+		}
+		return actionDone{execution: map[string]any{"subscription_id": command.Target, "provider_cancel": "queued"}, intents: []uuid.UUID{intent}}, nil
+	}, nil
 }
 
-// stopProviderSchedule queues the stop of sub's provider schedule, admitted
-// as the person's cancel, unless its subscription is live again. It is keyed
-// on the incident's item and its target: a retry replays the stop it queued,
-// and another person's approval of it answers resource_conflict.
-func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, item gen.BillingIncidentItem, mid billing.MerchantID, sub *models.Subscription, reason string) (actionDone, error) {
-	ctx := r.Request.Context()
+// scheduleBills re-reads at its provider whether sub's schedule still bills;
+// a PSP that cannot be read back refuses.
+func scheduleBills(r *httprequest.Request, mid billing.MerchantID, sub *models.Subscription) (bool, error) {
+	live, err := r.State.PullClients().ScheduleLive(r.Request.Context(), mid, sub)
+	switch {
+	case errors.Is(err, reconcile.ErrUnreadable):
+		return false, paramErrorf("its PSP cannot be read back: stop schedule %s at the provider, then dismiss the item", sub.RailSubscriptionID)
+	case err != nil:
+		return false, fmt.Errorf("re-read schedule %s at its provider: %w", sub.RailSubscriptionID, err)
+	}
+	return live, nil
+}
+
+// providerStop is the person's admitted stop of sub's provider schedule for
+// an item of the incident, by action: keyed on the item and its target, and
+// on attempt for a retry. A replay finds the stop it queued; a retry is a
+// new admission, whose id keys a stop of its own (intents.ProviderCancelKey).
+func providerStop(ctx context.Context, row gen.BillingIncident, item gen.BillingIncidentItem, action incidents.Action, mid billing.MerchantID, sub *models.Subscription, attempt string) (destructive.Command, error) {
 	actor, err := destructive.ActorFromContext(ctx)
 	if err != nil {
-		return actionDone{}, err
+		return destructive.Command{}, err
 	}
 	target := billing.SubscriptionID(sub.ID).String()
 	digest := destructive.Digest([]any{row.ID, item.Key, target})
-	command := destructive.Command{MerchantID: mid.UUID(), Kind: destructive.CancelSubscription, Target: target, Units: 1, Actor: actor, Digest: digest,
-		Key: "incident:cancel_provider_schedule:" + digest}
+	key := "incident:" + string(action) + ":" + digest
+	if attempt != "" {
+		key += ":after:" + attempt
+	}
+	return destructive.Command{MerchantID: mid.UUID(), Kind: destructive.CancelSubscription, Target: target, Units: 1, Actor: actor, Digest: digest, Key: key}, nil
+}
+
+// stopProviderSchedule queues the stop of sub's provider schedule under
+// command, unless its subscription is live again, and answers the operation:
+// the one command queued before, on a replay. Another person's approval of
+// the same stop answers resource_conflict.
+func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, command destructive.Command, sub *models.Subscription, reason string) (uuid.UUID, error) {
 	var intent uuid.UUID
-	err = destructive.RunLocal(ctx, r.State.DB, r.State.DestructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txdb *db.DB) (bool, error) {
+	err := destructive.RunLocal(r.Request.Context(), r.State.DB, r.State.DestructiveAdmissions, command, func(ctx context.Context, _ pgx.Tx, txdb *db.DB) (bool, error) {
 		locked, err := subscriptions.NewSubscriptionRepo(txdb).GetByIDForUpdate(ctx, sub.ID)
 		if err != nil {
 			return false, err
@@ -735,7 +744,7 @@ func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, item 
 		}
 		// The stop this admission queued before: a replay.
 		if key, ok := intents.ProviderCancelKey(ctx, locked); ok {
-			in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key})
+			in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
 			if err == nil {
 				intent = in.ID
 				return false, nil
@@ -749,7 +758,7 @@ func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, item 
 			return false, err
 		}
 		key, _ := intents.ProviderCancelKey(ctx, locked)
-		in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key})
+		in, err := txdb.Gen(ctx).GetProviderIntentByIdempotencyKey(ctx, gen.GetProviderIntentByIdempotencyKeyParams{MerchantID: command.MerchantID, IdempotencyKey: key})
 		if err != nil {
 			return false, fmt.Errorf("read the queued provider cancel: %w", err)
 		}
@@ -757,12 +766,9 @@ func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, item 
 		return true, nil
 	})
 	if errors.Is(err, destructive.ErrConflict) {
-		return actionDone{}, api.Coded(billing.CodeResourceConflict, "another person approved this item's stop: read the incident again")
+		return uuid.Nil, api.Coded(billing.CodeResourceConflict, "another person approved this item's stop: read the incident again")
 	}
-	if err != nil {
-		return actionDone{}, err
-	}
-	return actionDone{execution: map[string]any{"subscription_id": target, "provider_cancel": "queued"}, intents: []uuid.UUID{intent}}, nil
+	return intent, err
 }
 
 // itemSubscription is the subscription an item names: its params', else its
@@ -851,26 +857,23 @@ func cancelOperation(r *httprequest.Request, _ gen.BillingIncident, item gen.Bil
 }
 
 // actOnHeld releases (approves) or discards (cancels) the operations a hold
-// holds: those named, else, to release, every one parked on it, which must
-// number the person's expect. It has answered when it returns false.
-func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, action incidents.Action, spec incidents.ActionSpec, req billing.IncidentActionParams, reason string) ([]billing.IncidentActionDone, bool) {
+// holds: those named, else every one parked on it, which must number the
+// person's expect. It has answered when it returns false.
+func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, action incidents.Action, req billing.IncidentActionParams, reason string) ([]billing.IncidentActionDone, bool) {
 	ctx := destructive.BindAdmissions(r.Request.Context(), r.State.DestructiveAdmissions)
 	q := r.State.DB.Gen(ctx)
 	switch {
 	case len(req.Items) > 0:
 		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" acts on the operations the hold holds, not items").WithParam("items"))
 		return nil, false
-	case spec.Named && len(req.Operations) == 0:
-		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" names the operations it acts on").WithParam("operations"))
-		return nil, false
 	case len(req.Operations) > billing.MaxBatchItems:
 		r.APIError(api.Coded(billing.CodeInvalidParam, fmt.Sprintf("operations names 1 to %d operations", billing.MaxBatchItems)).WithParam("operations"))
 		return nil, false
 	case len(req.Operations) > 0 && req.Expect != nil:
-		r.APIError(api.Coded(billing.CodeInvalidParam, "a release names its operations or expects every one held, not both").WithParam("expect"))
+		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" names its operations or expects every one held, not both").WithParam("expect"))
 		return nil, false
 	case len(req.Operations) == 0 && req.Expect == nil:
-		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" names its operations, or expects how many the hold holds to release every one").WithParam("expect"))
+		r.APIError(api.Coded(billing.CodeInvalidParam, string(action)+" names its operations, or expects how many the hold holds to act on every one").WithParam("expect"))
 		return nil, false
 	}
 	var ids []uuid.UUID
@@ -893,7 +896,7 @@ func actOnHeld(r *httprequest.Request, row gen.BillingIncident, mid uuid.UUID, a
 				r.InternalError("count held operations failed", err)
 				return nil, false
 			}
-			r.APIError(api.Coded(billing.CodeExpectedCountMismatch, fmt.Sprintf("the hold holds %d operations, not %d; nothing was released", waiting.Operations, expect)).
+			r.APIError(api.Coded(billing.CodeExpectedCountMismatch, fmt.Sprintf("the hold holds %d operations, not %d; %s acted on none", waiting.Operations, expect, action)).
 				WithParam("expect").WithMetadata(map[string]any{"count": waiting.Operations}))
 			return nil, false
 		}
@@ -1144,124 +1147,9 @@ func executeGrantProduct(r *httprequest.Request, incident gen.BillingIncident, i
 	return nil
 }
 
-// executeCancelAndRefund cancels first (idempotent), then refunds; a refund
-// failure after the cancel is a partial failure that carries the completed
-// cancel. Either id may be absent (a one-off duplicate has no subscription),
-// not both.
-func executeCancelAndRefund(r *httprequest.Request, incident gen.BillingIncident, params map[string]any, notes string, result map[string]any) error {
-	typedSubID, hasCancel, err := paramOptionalTypedID(params, "subscription_id", billing.ParseSubscriptionID)
-	if err != nil {
-		return err
-	}
-	typedPaymentID, hasRefund, err := paramOptionalTypedID(params, "refund_payment_id", billing.ParsePaymentID)
-	if err != nil {
-		return err
-	}
-	subID, paymentID := typedSubID.UUID(), typedPaymentID.UUID()
-	if !hasCancel && !hasRefund {
-		return paramErrorf("cancel_and_refund needs at least one of \"subscription_id\", \"refund_payment_id\"")
-	}
-	reason := "incident approve (incident " + incident.ID.String() + ")"
-	if notes != "" {
-		reason += ": " + notes
-	}
-
-	// Reject unsupported refund semantics before the independent cancel leg can
-	// change local access or enqueue a provider mutation.
-	if hasRefund {
-		if r.State.PaymentService == nil {
-			return errors.New("payment service unavailable")
-		}
-		if _, err := r.State.PaymentService.GetByID(r.Request.Context(), paymentID); err != nil {
-			return paramErrorf("refund payment %s not found", paymentID)
-		}
-	}
-
-	var commands []destructive.Command
-	// The cancel runs on the read its command is admitted for.
-	var sub *models.Subscription
-	if hasCancel {
-		var err error
-		if sub, err = r.State.SubscriptionRepo.GetByID(r.Request.Context(), subID); err != nil {
-			return err
-		}
-		if sub.Status != models.StatusCanceled {
-			command, err := subscriptions.CancellationCommand(r.Request.Context(), sub, reason, true, false, false)
-			if err != nil {
-				return err
-			}
-			commands = append(commands, command)
-		}
-	}
-	if hasRefund {
-		billingSvc, err := billingservice.New(r.Log, r.State)
-		if err != nil {
-			return err
-		}
-		request, err := incidentRefundRequest(params, reason)
-		if err != nil {
-			return err
-		}
-		command, err := billingSvc.RefundCommand(r.Request.Context(), paymentID, request, incidentRefundKey(incident.ID, paymentID, ""))
-		if err != nil {
-			return err
-		}
-		if found, err := billingSvc.RefundReplayed(r.Request.Context(), paymentID, incidentRefundKey(incident.ID, paymentID, "")); err != nil {
-			return err
-		} else if !found {
-			commands = append(commands, command)
-		}
-	}
-	if len(commands) > 0 {
-		if r.State.DestructiveAdmissions == nil {
-			return errors.New("destructive incident admission is not wired")
-		}
-		actions, err := r.State.DestructiveAdmissions.AdmitBatch(r.Request.Context(), commands)
-		if err != nil {
-			return err
-		}
-		original := r.Request
-		r.Request = original.WithContext(destructive.BindPreparedActions(original.Context(), actions))
-		defer func() { r.Request = original }()
-	}
-
-	if hasCancel {
-		if err := cancelSubscriptionForIncident(r, sub, reason, result); err != nil {
-			return err
-		}
-	}
-	if !hasRefund {
-		return nil
-	}
-	return refundPaymentForIncident(r, incident, paymentID, "", params, reason, result)
-}
-
-// cancelSubscriptionForIncident cancels one local subscription through the
-// lifecycle chokepoint and schedules its provider cancel in the same
-// transaction; the breaker gates the intent's execution, never its enqueue.
-func cancelSubscriptionForIncident(r *httprequest.Request, sub *models.Subscription, reason string, result map[string]any) error {
-	if r.State.AdminSubscriptionService == nil {
-		return errors.New("subscription services unavailable")
-	}
-	ctx := r.Request.Context()
-	if sub.Status == models.StatusCanceled {
-		result["cancel"] = "noop_already_canceled"
-		return nil
-	}
-	if err := r.State.AdminSubscriptionService.CancelSubscription(ctx, sub, reason, true, false); err != nil {
-		return err
-	}
-	result["cancel"] = "canceled"
-	result["subscription_id"] = billing.SubscriptionID(sub.ID).String()
-	if sub.RailSubscriptionID != "" {
-		result["provider_cancel"] = "queued"
-	}
-	return nil
-}
-
 // refundPaymentForIncident refunds through the admin refund producer, as POST
-// /v1/admin/payments/{id}/refunds does. The idempotency key derives from the
-// incident, so a re-approve retries the same refund.
+// /v1/admin/payments/{id}/refunds does, keyed by the incident and attempt
+// (incidentRefundKey).
 func refundPaymentForIncident(r *httprequest.Request, incident gen.BillingIncident, paymentID uuid.UUID, attempt string, params map[string]any, reason string, result map[string]any) error {
 	if r.State.PaymentService == nil {
 		return errors.New("payment service unavailable")
@@ -1312,10 +1200,10 @@ func incidentRefundKey(incident, payment uuid.UUID, attempt string) string {
 	return key
 }
 
-// refundAttempt is the attempt an approval of item is: none for its first,
+// approvalAttempt is the attempt an approval of item is: none for its first,
 // else its failed approval's last operation (a retry runs only once every
 // one failed: recorded).
-func refundAttempt(item gen.BillingIncidentItem) string {
+func approvalAttempt(item gen.BillingIncidentItem) string {
 	if item.Action == nil || len(item.IntentIds) == 0 {
 		return ""
 	}

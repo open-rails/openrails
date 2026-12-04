@@ -245,16 +245,27 @@ func (q *Queries) ClearItemsElsewhere(ctx context.Context, arg ClearItemsElsewhe
 const clearSelectedItems = `-- name: ClearSelectedItems :many
 UPDATE billing.incident_items s
 SET cleared_at = now(), updated_at = now()
-FROM jsonb_to_recordset($1::jsonb) AS selected (incident_id uuid, key text, last_seen_at timestamptz)
+FROM jsonb_to_recordset($2::jsonb) AS selected (incident_id uuid, key text, last_seen_at timestamptz)
 WHERE s.incident_id = selected.incident_id AND s.key = selected.key AND s.last_seen_at = selected.last_seen_at
   AND s.cleared_at IS NULL
+  AND (NOT $1::boolean OR s.acted_by IS NULL OR NOT EXISTS (
+      SELECT 1 FROM billing.provider_intents p
+      WHERE p.merchant_id = s.merchant_id AND p.id = ANY(s.intent_ids) AND p.status <> 'succeeded'))
 RETURNING s.incident_id, s.merchant_id, s.type, s.key, s.body, s.last_seen_at, s.cleared_at, s.dismissed_at, s.dismissed_by, s.action, s.acted_by, s.acted_at, s.intent_ids, s.created_at, s.updated_at
 `
 
+type ClearSelectedItemsParams struct {
+	ApprovedWait bool
+	Selected     []byte
+}
+
 // Clears only items still open and unchanged after their incidents were
-// locked: selected is each item's incident, key and last sighting.
-func (q *Queries) ClearSelectedItems(ctx context.Context, selected []byte) ([]BillingIncidentItem, error) {
-	rows, err := q.db.Query(ctx, clearSelectedItems, selected)
+// locked: selected is each item's incident, key and last sighting. With
+// approved_wait, an item a person approved stays open until every operation
+// its action queued succeeded (one gone counts as done): its work clears it,
+// or a person does.
+func (q *Queries) ClearSelectedItems(ctx context.Context, arg ClearSelectedItemsParams) ([]BillingIncidentItem, error) {
+	rows, err := q.db.Query(ctx, clearSelectedItems, arg.ApprovedWait, arg.Selected)
 	if err != nil {
 		return nil, err
 	}

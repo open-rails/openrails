@@ -87,7 +87,7 @@ const succeeded = "succeeded"
 // clearActed clears acted items, an incident whose last item one was
 // resolving as actor's.
 func clearActed(ctx context.Context, q *gen.Queries, merchant uuid.UUID, rows []gen.BillingIncidentItem, actor, reason string) error {
-	cleared, err := clearItems(ctx, q, &merchant, rows)
+	cleared, err := clearItems(ctx, q, &merchant, rows, false)
 	if err != nil || len(cleared) == 0 {
 		return err
 	}

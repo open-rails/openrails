@@ -350,7 +350,8 @@ func previous(f gen.BillingIncident, state string) gen.BillingIncident {
 
 // Clear clears the merchant's open items of a type with these keys,
 // whatever incident holds them; an incident whose last item cleared
-// resolves. It answers how many cleared.
+// resolves. An item a person approved waits for its work (Acted). It answers
+// how many cleared.
 func Clear(ctx context.Context, q *gen.Queries, merchant uuid.UUID, typ string, keys ...string) (int64, error) {
 	return clear(ctx, q, merchant, typ, nil, "", keys)
 }
@@ -376,7 +377,7 @@ func clear(ctx context.Context, q *gen.Queries, merchant uuid.UUID, typ string, 
 		if err != nil {
 			return err
 		}
-		cleared, err := clearItems(ctx, q, m, rows)
+		cleared, err := clearItems(ctx, q, m, rows, true)
 		n = int64(len(cleared))
 		return err
 	})
@@ -384,18 +385,21 @@ func clear(ctx context.Context, q *gen.Queries, merchant uuid.UUID, typ string, 
 }
 
 // ClearItems clears items a caller selected (an index read), locking their
-// incidents first; those still open and unchanged clear, and an incident
-// whose last item cleared resolves.
+// incidents first; those still open and unchanged clear, but for one whose
+// approved work has not all succeeded, and an incident whose last item
+// cleared resolves.
 func ClearItems(ctx context.Context, q *gen.Queries, merchant uuid.UUID, rows []gen.BillingIncidentItem) (n int64, err error) {
 	err = db.Atomic(ctx, q, func(q *gen.Queries) error {
-		cleared, err := clearItems(ctx, q, scope(merchant), rows)
+		cleared, err := clearItems(ctx, q, scope(merchant), rows, true)
 		n = int64(len(cleared))
 		return err
 	})
 	return n, err
 }
 
-func clearItems(ctx context.Context, q *gen.Queries, m *uuid.UUID, rows []gen.BillingIncidentItem) ([]gen.BillingIncidentItem, error) {
+// clearItems clears rows still open and unchanged; approvedWait leaves an
+// item a person approved open until its work succeeded.
+func clearItems(ctx context.Context, q *gen.Queries, m *uuid.UUID, rows []gen.BillingIncidentItem, approvedWait bool) ([]gen.BillingIncidentItem, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -416,7 +420,7 @@ func clearItems(ctx context.Context, q *gen.Queries, m *uuid.UUID, rows []gen.Bi
 	if err != nil {
 		return nil, err
 	}
-	cleared, err := q.ClearSelectedItems(ctx, picked)
+	cleared, err := q.ClearSelectedItems(ctx, gen.ClearSelectedItemsParams{Selected: picked, ApprovedWait: approvedWait})
 	if err != nil {
 		return nil, fmt.Errorf("clear incident items: %w", err)
 	}
@@ -539,7 +543,7 @@ func ClearByPerson(ctx context.Context, q *gen.Queries, merchant uuid.UUID, typ,
 		if err != nil {
 			return err
 		}
-		cleared, err := clearItems(ctx, q, m, rows)
+		cleared, err := clearItems(ctx, q, m, rows, false)
 		if err != nil || len(cleared) == 0 {
 			return err
 		}
@@ -561,7 +565,7 @@ func ClearItemByPerson(ctx context.Context, q *gen.Queries, merchant, id uuid.UU
 		if err != nil {
 			return err
 		}
-		cleared, err := clearItems(ctx, q, scope(merchant), []gen.BillingIncidentItem{item})
+		cleared, err := clearItems(ctx, q, scope(merchant), []gen.BillingIncidentItem{item}, false)
 		if err != nil || len(cleared) == 0 {
 			return err
 		}

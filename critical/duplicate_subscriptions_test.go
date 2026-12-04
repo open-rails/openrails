@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -280,6 +281,89 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.Equal(t, []int64{0, 0}, refundedCents(w.p.core, w.secondSales), "no refund reaches NMI")
 		require.Equal(t, len(w.secondSales)+1, w.count(t, "provider_intents", "intent_type IN ('refund', 'provider_cancel') AND status <> 'succeeded'"),
 			"each refund and the delete wait on the ledger")
+	})
+
+	t.Run("OR-J15-S303/a-failed-cancel-and-refund-is-offered-again-and-its-retry-stops-and-refunds-once", func(t *testing.T) {
+		w := newDupWorld(t)
+		armDestructive(t, w.a, true)
+		setWritePosture(t, w.a.world, "readonly", w.a.alpha.MerchantID())
+		found, records := w.duplicates(t, "")
+		require.Len(t, records, 1)
+		approve := func() billing.IncidentActionDone {
+			t.Helper()
+			res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund,
+				billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "billed twice"})
+			require.NoError(t, err)
+			require.Len(t, res.Done, 1)
+			return res.Done[0]
+		}
+		record := func() billing.IncidentItem {
+			t.Helper()
+			open, items := w.duplicates(t, "")
+			require.Len(t, open, 1, "the record stays open")
+			require.Len(t, items, 1)
+			return items[0]
+		}
+		operations := func() int { return w.count(t, "provider_intents", "intent_type IN ('refund', 'provider_cancel')") }
+
+		// Approved while writes are read-only: canceled here, its delete and
+		// refunds wait.
+		first := approve()
+		require.Equal(t, billing.IncidentActionQueued, first.Outcome)
+		require.Equal(t, "canceled", first.Execution["cancel"])
+		require.Len(t, first.Operations, len(w.secondSales)+1, "each refund and the delete")
+		require.Empty(t, record().Actions, "its work may still run")
+		// A person cancels the waiting work: the approval failed, and it is
+		// offered again. A converge meanwhile leaves the record to a person.
+		status, raw := w.a.request(t, http.MethodPost, "/v1/merchant/provider-intents/cancel", w.a.aliceToken,
+			billing.CancelProviderIntentsParams{IDs: first.Operations, Reason: "not now"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		w.converge(t)
+		failed := record()
+		require.True(t, failed.ActionFailed)
+		require.Equal(t, []string{string(incidents.ActionCancelAndRefund)}, failed.Actions)
+
+		// Approved again: the duplicate is canceled already, so the retry
+		// stops the schedule NMI still bills and refunds its charges anew,
+		// each an operation of its own.
+		retry := approve()
+		require.Equal(t, billing.IncidentActionQueued, retry.Outcome)
+		require.Equal(t, "noop_already_canceled", retry.Execution["cancel"])
+		require.Equal(t, "queued", retry.Execution["provider_cancel"])
+		require.Len(t, retry.Operations, len(w.secondSales)+1)
+		for _, op := range retry.Operations {
+			require.NotContains(t, first.Operations, op, "a new operation, not a canceled one")
+		}
+		queued := operations()
+		require.Equal(t, 2*(len(w.secondSales)+1), queued)
+		// A second retry while the first waits is refused: it answers the
+		// waiting operations and queues nothing.
+		again := approve()
+		require.Equal(t, billing.IncidentActionQueued, again.Outcome)
+		require.Equal(t, retry.Operations, again.Operations)
+		require.Equal(t, queued, operations())
+		require.Empty(t, record().Actions)
+
+		// Writes on: NMI deletes the schedule once and refunds each charge
+		// once, and the record clears as its approver's.
+		setWritePosture(t, w.a.world, "full", w.a.alpha.MerchantID())
+		eventually(t, func() bool {
+			wakeJobs(t, w.fleet, "openrails.provider_operation")
+			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
+		}, time.Minute, 200*time.Millisecond, "NMI refunds both duplicate charges and deletes the schedule")
+		settleOperations(t, w.fleet)
+		require.Equal(t, 1, w.p.core.ScheduleDeletes(w.second), "the schedule is deleted once")
+		require.Equal(t, []int64{1000, 1000}, refundedCents(w.p.core, w.secondSales), "each charge is refunded once")
+		require.Equal(t, make([]int64, len(w.keptSales)), refundedCents(w.p.core, w.keptSales), "the kept schedule's charges stand")
+		eventually(t, func() bool {
+			open, _ := w.duplicates(t, "")
+			return len(open) == 0
+		}, time.Minute, 200*time.Millisecond, "its work ran: the record clears")
+		resolved, items := w.duplicates(t, billing.IncidentResolved)
+		require.Len(t, resolved, 1)
+		require.NotNil(t, resolved[0].ResolvedBy, "as its approver's")
+		require.Len(t, items, 1)
+		require.NotNil(t, items[0].ClearedAt)
 	})
 
 	t.Run("OR-J15-S25/a-dismissed-item-closes-as-the-persons-and-is-not-raised-again", func(t *testing.T) {

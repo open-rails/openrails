@@ -40,10 +40,11 @@ import {
   ACTIONS,
   actionGrant,
   actionLabel,
+  holdAction,
+  holdActions,
   kept,
   personReset,
   recordPath,
-  releasable,
   severityTone,
   unmappedPrice,
   type ActionGrant,
@@ -198,7 +199,8 @@ type Asked =
   | { kind: "resolve" }
 
 // IncidentControls is what a person does with the incident as a whole:
-// acknowledge, snooze, a hold's release, dismiss with why, or resolve. Kept
+// acknowledge, snooze, a hold's release or discard, dismiss with why, or
+// resolve. Kept
 // provider facts are decided item by item, or placed by fixing their cause
 // (an unmapped price is mapped in the catalog). A hold lifts when its cause
 // clears, but for a breaker trip or an erasure hold, which a person resolves.
@@ -229,7 +231,7 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
     }
   }
   const price = unmappedPrice(f)
-  const release = releasable(f) && may("release_held")
+  const held = holdActions(f).filter(may)
   const hold = Boolean(f.hold) && !personReset(f)
   const resolvable = canUpdate && !kept(f) && !hold && f.state !== "resolved"
   const dismissible = canUpdate && open && !kept(f) && !f.hold
@@ -290,14 +292,16 @@ function IncidentControls({ incident: f }: { incident: Incident }) {
           <AdminMessage id={"Lifts when its cause clears"} />
         </span>
       )}
-      {release && (
+      {held.map((action) => (
         <Button
+          key={action}
           size="sm"
-          onClick={() => setAsked({ kind: "action", action: "release_held" })}
+          variant={action === "release_held" ? "default" : "outline"}
+          onClick={() => setAsked({ kind: "action", action })}
         >
-          {text(actionLabel("release_held"))}
+          {text(actionLabel(action))}
         </Button>
-      )}
+      ))}
       {dismissible && (
         <Button
           variant="outline"
@@ -478,8 +482,8 @@ const REASON_BYTES = 1024
 
 // AskedDialog asks a person why before they approve an action, dismiss the
 // incident or a record of it, or resolve it; an action first says what it
-// does and shows the record it acts on, a hold's release how many
-// operations it releases.
+// does and shows the record it acts on, a hold's release or discard how many
+// operations it holds.
 function AskedDialog({
   incident: f,
   asked,
@@ -505,7 +509,8 @@ function AskedDialog({
   const [reason, setReason] = React.useState("")
   const trimmed = reason.trim()
   const busy = acting.isPending || dismissal.isPending || resolution.isPending
-  // A release takes the count the person read.
+  // A hold's release or discard takes the count the person read.
+  const holding = asked.kind === "action" && holdAction(asked.action)
   const count = Number(f.evidence?.operations ?? 0)
   const required = asked.kind !== "resolve" || Boolean(f.hold)
 
@@ -544,7 +549,7 @@ function AskedDialog({
           action: asked.action,
           reason: trimmed,
           items: asked.item ? [asked.item.key] : undefined,
-          expect: asked.action === "release_held" ? count : undefined,
+          expect: holding ? count : undefined,
         })
         const outcome = outcomeText(result.done)
         const heading = `${text(actionLabel(asked.action))}: ${text(outcome.title)}`
@@ -587,8 +592,8 @@ function AskedDialog({
         </DialogHeader>
         <div className="grid gap-2 text-sm">
           <p>{description}</p>
-          {asked.kind === "action" && asked.action === "release_held" && (
-            <p className="font-medium" data-testid="release-count">
+          {holding && (
+            <p className="font-medium" data-testid="held-count">
               {text("It holds ")}
               {count}
               {text(count === 1 ? " operation." : " operations.")}
