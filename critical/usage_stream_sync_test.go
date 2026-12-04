@@ -54,24 +54,20 @@ func lineOf(t *testing.T, v billing.View, limit string) billing.ViewAllowance {
 	return billing.ViewAllowance{}
 }
 
-// quotaPlan is a lifetime quota of work units: a gate's usage holds on it
-// count while its stream is live.
+// quotaPlan is a quota of work units at plan's level that never resets: a
+// gate's usage holds on it count while its stream is live.
 const quotaPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  quota:
-    issue_after_reset: {amount: '1000'}
-    meter: work
-    unit: units
-    usage_period: {kind: lifetime}
+  quota: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "1000"}]}
 products:
-  plan: {display_name: Plan, entitlements: [quota]}
+  plan: {display_name: Plan, entitlements: [plan]}
 `
 
 // quotaHold is a usage hold of amount on the customer's quota.
 func quotaHold(customer billing.CustomerID, amount int64) []billing.UsageHold {
-	return []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: amount}}
+	return []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "work", Amount: amount}}
 }
 
 // grantQuota declares quotaPlan and gives the customer its quota.
@@ -373,9 +369,9 @@ func TestUsageStreamSyncs(t *testing.T) {
 			Views: []billing.ViewParams{computeView(customer), attributed},
 		})
 		require.Empty(t, out.Usage.Refused)
-		require.Equal(t, []string{"balance", "gold-month"}, out.AllowanceSets[0].Allowances)
+		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
 		require.Equal(t, out.AllowanceSets[0].Allowances, out.AllowanceSets[1].Allowances)
-		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), "gold-month").Used)
+		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), "monthly").Used)
 	})
 
 	t.Run("OR-J24-S42/missing-fx-refuses-only-the-affected-view-and-capture-needs-none", func(t *testing.T) {
@@ -383,9 +379,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		fx.down.Store(true)
 		w := newWorld(t, goldTrust, func(w *world) { w.deps.FXTransport = fx })
 		usageMeter(t, w.alpha, 100)
-		setTierSpendAllowance(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.UsagePeriod{
-			Kind: catalog.PeriodRolling, WindowSeconds: 3600,
-		})
+		setTierSpendAllowance(t, w.alpha, "hourly", "gold", "JPY", 1_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		plain, _ := fundedCustomer(t, w)
 		gold, _ := fundedCustomer(t, w)
 		setCustomerTier(t, w, gold, "JPY", "gold")
@@ -428,7 +422,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S43/rated-spend-counts-usage-on-the-correct-side-of-a-millisecond-week-boundary", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		setTierSpendAllowance(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.UsagePeriod{Kind: catalog.PeriodWeek})
+		setTierSpendAllowance(t, w.alpha, "weekly", "free", "USD", 1_000_000, catalog.UsagePeriod{Interval: "1 week"})
 		customer, _ := fundedCustomer(t, w)
 		today := w.clock.Now().UTC().Truncate(24 * time.Hour)
 		boundary := today.AddDate(0, 0, 7-(int(today.Weekday())+6)%7)

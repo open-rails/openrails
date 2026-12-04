@@ -134,14 +134,14 @@ meters:
 allowances:
   daily:
     meter: tokens
-    issue_after_reset: {amount: "100"}
-    unit: usage_units
-    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    amount: "0"
+    levels: [{entitlement: basic, amount: "100"}]
+    usage_period: {interval: "1 day", anchor: first_use}
     overrun: admit_while_positive
 products:
   basic:
     display_name: Basic
-    entitlements: [daily, ` + basicKeys + `]
+    entitlements: [basic, ` + basicKeys + `]
     prices:
       monthly: {kind: fixed, fixed: {amount: 5 USD, billing_interval: 1 month}}
   plus: ` + plus + `
@@ -183,7 +183,7 @@ products:
 		plusChange, basicChange := next.Products["plus"], next.Products["basic"]
 		plusChange.DisplayName = catalog.Value("Plus HD")
 		plusChange.Entitlements = catalog.Value([]string{"hd", "uhd"})
-		basicChange.Entitlements = catalog.Value([]string{"daily"})
+		basicChange.Entitlements = catalog.Value([]string{"basic"})
 		next.Products["plus"], next.Products["basic"] = plusChange, basicChange
 		_, err = a.alphaRemote.Catalog().Apply(t.Context(), next)
 		require.NoError(t, err)

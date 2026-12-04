@@ -22,26 +22,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// gatePlan counts work units toward an hourly and a daily cap, each on a
-// meter of its own (on one meter only the larger would apply); usage is
-// money at a host-stated price.
+// gatePlan counts work units toward an hourly and a daily cap its first use
+// opens, plan's levels, each balance on a meter of its own (two never share
+// one); usage is money at a host-stated price.
 const gatePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
   work-day: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  hourly:
-    issue_after_reset: {amount: '100'}
-    meter: work
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 3600, anchor: first_use}
-  daily:
-    issue_after_reset: {amount: '60'}
-    meter: work-day
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
+  hourly: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  daily: {meter: work-day, amount: "0", levels: [{entitlement: plan, amount: "60"}], usage_period: {interval: "1 day", anchor: first_use}}
 products:
-  plan: {display_name: Plan, entitlements: [hourly, daily]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -53,27 +45,17 @@ products:
           pricing: {model: dynamic}
 `
 
-// sessionPlan is tokenPlan with a session of 8 seconds, which ends within
-// one stream's life.
+// sessionPlan is tokenPlan with a first-use window of a minute, the
+// shortest, which the server's clock passes within one test.
 const sessionPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
   week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
 allowances:
-  session:
-    issue_after_reset: {amount: '1000'}
-    meter: input-tokens
-    unit: usage_units
-    usage_period: {kind: session, window_seconds: 8}
-    overrun: admit_while_positive
-  weekly:
-    issue_after_reset: {amount: '1500'}
-    meter: week-tokens
-    unit: usage_units
-    usage_period: {kind: fixed, window_seconds: 604800, anchor: first_use}
-    overrun: admit_while_positive
+  session: {meter: input-tokens, amount: "0", levels: [{entitlement: pro, amount: "1000"}], usage_period: {interval: "1 minute", anchor: first_use}, overrun: admit_while_positive}
+  weekly: {meter: week-tokens, amount: "0", levels: [{entitlement: pro, amount: "1500"}], usage_period: {interval: "1 week", anchor: first_use}, overrun: admit_while_positive}
 products:
-  pro: {display_name: Pro, entitlements: [session, weekly]}
+  pro: {display_name: Pro, entitlements: [pro]}
   chat:
     display_name: Chat
     prices:
@@ -85,18 +67,16 @@ products:
           pricing: {model: dynamic}
 `
 
-// tickPlan counts work units toward ten-second windows tiled from the epoch.
+// tickPlan counts work units toward one-minute windows tiled from the
+// subscription, here none: the calendar's minutes. A balance, which a view
+// carries to the next window.
 const tickPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  tick:
-    issue_after_reset: {amount: '5'}
-    meter: work
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 10, anchor: subscription}
+  tick: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "5"}], usage_period: {interval: "1 minute", anchor: subscription}}
 products:
-  plan: {display_name: Plan, entitlements: [tick]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -501,9 +481,9 @@ func TestGate(t *testing.T) {
 		gateFlush(t, g)
 		require.EqualValues(t, 200, customerAllowance(t, a.alpha, customer, "session").Used)
 
-		// The session (8 s) ends before the capture settles.
+		// The first-use minute ends before the capture settles.
 		late := gateAdmit(t, g, chat("late", 100))
-		a.clock.Advance(9 * time.Second)
+		a.clock.Advance(61 * time.Second)
 		require.NoError(t, late.Capture(t.Context(), new(capture(100))))
 		gateFlush(t, g)
 		require.Nil(t, customerAllowance(t, a.alpha, customer, "session").WindowStartsAt, "the capture settles in its ended session and opens none")

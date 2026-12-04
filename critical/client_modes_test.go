@@ -117,8 +117,7 @@ const modesCatalog = `schema_version: 1
 meters:
   mode-votes: {event_type: mode-vote, aggregation: count}
 allowances:
-  mode-votes-weekly: {meter: mode-votes, issue_after_reset: {amount: 3}, usage_period: {kind: week}}
-default_entitlements: [mode-votes-weekly]
+  mode-votes-weekly: {meter: mode-votes, amount: "3", usage_period: {interval: "1 week"}}
 products:
   modes-plan:
     display_name: Plan

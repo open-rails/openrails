@@ -316,10 +316,9 @@ func TestUsageSeries(t *testing.T) {
 	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 100)
-		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", billing.SetAllowanceParams{Meter: "compute", IssueAfterReset: catalog.IssueAfterReset{Amount: 1_000_000},
-			UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodWeek}})
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", billing.SetAllowanceParams{Meter: "compute", Amount: "1000000",
+			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
 		require.NoError(t, err)
-		grantTierKeys(t, w.alpha, "free", "weekly")
 		customer, _ := fundedCustomer(t, w)
 		store, ctx := usageStore(t, w)
 		limitRows := func() int {

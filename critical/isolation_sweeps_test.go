@@ -498,7 +498,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("UsageStreamID", stream.String())
 	p.add("ConsumptionID", vote(t, a.alpha, alice, "isolation-vote").ID.String())
 	p.add("meter", "translation-votes", "compute")
-	p.add("allowance", "votes-free")
+	p.add("allowance", "votes")
 	_, err = a.alpha.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "isolation-running", CustomerID: alice, Currency: "USD", RatePerHour: 3600})
 	require.NoError(t, err)
 	p.add("reference", "isolation-running")

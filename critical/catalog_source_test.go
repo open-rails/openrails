@@ -275,7 +275,7 @@ products:
 			"CreatePrice":   {billing.CreatePriceParams{ProductID: gold.ID, Key: "weekly", Currency: "USD", Kind: catalog.PriceFixed, FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 5 * usd, BillingIntervalHours: ptr(168)}}},
 			"UpdatePrice":   {monthly.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)}},
 			"SetMeter":      {"calls", billing.SetMeterParams{EventType: "edited", Aggregation: catalog.AggregationCount}},
-			"SetAllowance":  {"cap", billing.SetAllowanceParams{Meter: "calls", IssueAfterReset: catalog.IssueAfterReset{Amount: 100}, Unit: "usage_units", UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodMonth}}},
+			"SetAllowance":  {"cap", billing.SetAllowanceParams{Meter: "calls", Amount: "100", UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}}},
 		} {
 			err := invokeErr(ctx, a.alphaRemote, name, args...)
 			failure := requireCode(t, err, billing.CodeCatalogManagedByFile)

@@ -26,20 +26,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// crossingQuota counts work units toward a daily quota that admits the
-// request that crosses it.
+// crossingQuota counts work units toward a first-use daily quota, plan's
+// level, that admits the request that crosses it.
 const crossingQuota = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 allowances:
   quota:
-    issue_after_reset: {amount: '10'}
+    amount: "0"
+    levels: [{entitlement: plan, amount: "10"}]
     meter: work
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    usage_period: {interval: "1 day", anchor: first_use}
     overrun: admit_while_positive
 products:
-  plan: {display_name: Plan, entitlements: [quota]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -51,18 +51,19 @@ products:
           pricing: {model: dynamic}
 `
 
-// burstSession counts work units toward a twenty-second session.
+// burstSession counts work units toward a one-minute window its first use
+// opens.
 const burstSession = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 allowances:
   burst:
-    issue_after_reset: {amount: '100'}
+    amount: "0"
+    levels: [{entitlement: plan, amount: "100"}]
     meter: work
-    unit: units
-    usage_period: {kind: session, window_seconds: 20}
+    usage_period: {interval: "1 minute", anchor: first_use}
 products:
-  plan: {display_name: Plan, entitlements: [burst]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -74,34 +75,11 @@ products:
           pricing: {model: dynamic}
 `
 
-// minuteQuota counts work units toward one-minute windows on the epoch's
-// tiles: every customer's window closes at the same instant.
-const minuteQuota = `schema_version: 1
-meters:
-  work: {event_type: work, value_property: units, aggregation: sum}
-allowances:
-  minute:
-    issue_after_reset: {amount: '0'}
-    meter: work
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 60, anchor: subscription}
-products:
-  metered:
-    entitlements: [minute]
-    display_name: Metered
-    prices:
-      work:
-        kind: metered
-        currency: USD
-        metered:
-          meter: work
-          pricing: {model: dynamic}
-`
-
-// lapsePlan meters work for a metered entitlement of several kinds, each on
-// a meter of its own (on one meter only the largest would apply): a daily
-// first-use quota, a week tiled from the epoch, an hour's session and a
-// lifetime allowance; and a rolling hour, a rate allowance.
+// lapsePlan meters work for allowances of several kinds at plan's level,
+// each balance on a meter of its own (two never share one): a daily
+// first-use quota, a week tiled from the subscription (none: the calendar's),
+// an hour its first use opens and one that never resets; and a rolling
+// hour, a counter.
 const lapsePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -109,33 +87,13 @@ meters:
   work-visit: {event_type: work, value_property: units, aggregation: sum}
   work-ever: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  quota:
-    issue_after_reset: {amount: '100'}
-    meter: work
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
-  weekly:
-    issue_after_reset: {amount: '500'}
-    meter: work-week
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 604800, anchor: subscription}
-  recent:
-    issue_after_reset: {amount: '100'}
-    meter: work
-    unit: units
-    usage_period: {kind: rolling, window_seconds: 3600}
-  visit:
-    issue_after_reset: {amount: '100'}
-    meter: work-visit
-    unit: units
-    usage_period: {kind: session, window_seconds: 3600}
-  ever:
-    issue_after_reset: {amount: '1000'}
-    meter: work-ever
-    unit: units
-    usage_period: {kind: lifetime}
+  quota: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 day", anchor: first_use}}
+  weekly: {meter: work-week, amount: "0", levels: [{entitlement: plan, amount: "500"}], usage_period: {interval: "1 week", anchor: subscription}}
+  recent: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", kind: rolling}}
+  visit: {meter: work-visit, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  ever: {meter: work-ever, amount: "0", levels: [{entitlement: plan, amount: "1000"}]}
 products:
-  plan: {display_name: Plan, entitlements: [quota, weekly, recent, visit, ever]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -147,8 +105,8 @@ products:
           pricing: {model: dynamic}
 `
 
-// everyKindPlan meters work for an allowance of every reset kind: each metered
-// entitlement on a meter of its own, the rate allowances on work.
+// everyKindPlan meters work for an allowance of every usage period at
+// plan's level: each balance on a meter of its own, the counters on work.
 const everyKindPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
@@ -160,17 +118,17 @@ meters:
   work-week: {event_type: work, value_property: units, aggregation: sum}
   work-month: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  quota: {issue_after_reset: {amount: '100'}, meter: work-quota, unit: units, usage_period: {kind: fixed, window_seconds: 3600, anchor: first_use}}
-  tiles: {issue_after_reset: {amount: '100'}, meter: work-tiles, unit: units, usage_period: {kind: fixed, window_seconds: 604800, anchor: subscription}}
-  visit: {issue_after_reset: {amount: '100'}, meter: work-visit, unit: units, usage_period: {kind: session, window_seconds: 3600}}
-  recent: {issue_after_reset: {amount: '100'}, meter: work, unit: units, usage_period: {kind: rolling, window_seconds: 3600}}
-  pace: {issue_after_reset: {amount: '600'}, meter: work, unit: units, usage_period: {kind: rate, window_seconds: 600}}
-  period: {issue_after_reset: {amount: '100'}, meter: work-period, unit: units, usage_period: {kind: billing_period}}
-  ever: {issue_after_reset: {amount: '100'}, meter: work-ever, unit: units, usage_period: {kind: lifetime}}
-  week: {issue_after_reset: {amount: '100'}, meter: work-week, unit: units, usage_period: {kind: week}}
-  month: {issue_after_reset: {amount: '100'}, meter: work-month, unit: units, usage_period: {kind: month}}
+  quota: {meter: work-quota, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "60 minutes", anchor: first_use}}
+  tiles: {meter: work-tiles, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 week", anchor: subscription}}
+  visit: {meter: work-visit, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  recent: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", kind: rolling}}
+  pace: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "600"}], usage_period: {interval: "10 minutes", kind: rate}}
+  period: {meter: work-period, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: billing_period}}
+  ever: {meter: work-ever, amount: "0", levels: [{entitlement: plan, amount: "100"}]}
+  week: {meter: work-week, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 week"}}
+  month: {meter: work-month, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 month"}}
 products:
-  plan: {display_name: Plan, entitlements: [quota, tiles, visit, recent, pace, period, ever, week, month]}
+  plan: {display_name: Plan, entitlements: [plan]}
 `
 
 // nextWeekday is noon of the next given weekday after the clock's day.
@@ -225,11 +183,13 @@ func goldTrust(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
+// setGoldSpendAllowances caps every customer's monthly rated spend at 1000
+// native USD, and a gold customer's, by its level, at 5000.
 func setGoldSpendAllowances(t *testing.T, w *world) {
 	t.Helper()
-	month := catalog.UsagePeriod{Kind: catalog.PeriodMonth}
-	setTierSpendAllowance(t, w.alpha, "free-month", "free", "USD", 1000, month)
-	setTierSpendAllowance(t, w.alpha, "gold-month", "gold", "USD", 5000, month)
+	_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "monthly", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter,
+		Amount: "0.001 USD", Levels: []catalog.AllowanceLevel{{Tier: ptr("gold"), Amount: "0.005 USD"}}, UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}})
+	require.NoError(t, err)
 }
 
 func setCustomerTier(t *testing.T, w *world, customer billing.CustomerID, currency catalog.Currency, tier string) {
@@ -466,14 +426,16 @@ func TestUsageStreamVersions(t *testing.T) {
 			StreamID: stream, Usage: numbered(1, usageInput(customer, "before-promotion", 3)), Views: []billing.ViewParams{req},
 		})
 		require.Empty(t, out.Usage.Refused)
-		require.Equal(t, []string{"balance", "free-month"}, out.AllowanceSets[0].Allowances)
-		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "free-month").Used)
+		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
+		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "monthly").Used)
+		require.EqualValues(t, 1000, lineOf(t, viewOf(t, out, customer), "monthly").Capacity)
 
 		setCustomerTier(t, w, customer, "USD", "gold")
 		req.Invoker = "apiKey:gold"
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{req}})
-		require.Equal(t, []string{"balance", "gold-month"}, out.AllowanceSets[0].Allowances)
-		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "gold-month").Used,
+		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
+		require.EqualValues(t, 5000, lineOf(t, viewOf(t, out, customer), "monthly").Capacity, "gold's level")
+		require.EqualValues(t, 300, lineOf(t, viewOf(t, out, customer), "monthly").Used,
 			"metered usage earlier in the month still counts after promotion")
 	})
 	t.Run("OR-J24-S26/a-view-never-opens-a-session-and-the-first-use-opens-it-at-its-admission", func(t *testing.T) {
@@ -503,7 +465,7 @@ func TestUsageStreamVersions(t *testing.T) {
 
 		// Usage admitted in it and settled after it ended counts there, and
 		// opens no other.
-		w.clock.Advance(20 * time.Second)
+		w.clock.Advance(time.Minute)
 		late := workReport(customer, "late", 1)
 		late.AdmittedAt = ptr(admitted.Add(10 * time.Second))
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, late)})
@@ -555,7 +517,7 @@ func TestUsageStreamVersions(t *testing.T) {
 					for i := range customers {
 						c := customers[(g+i+round)%len(customers)]
 						params.Views = append(params.Views, workView(c))
-						params.Holds = append(params.Holds, billing.UsageHold{CustomerID: c, Allowance: "quota", Unit: "units", Amount: 1})
+						params.Holds = append(params.Holds, billing.UsageHold{CustomerID: c, Allowance: "quota", Unit: "work", Amount: 1})
 						params.Usage = append(params.Usage, workReport(c, fmt.Sprintf("use-%d-%d-%d", g, round, i), 1))
 					}
 					params.Usage = numbered(int64(round*len(customers))+1, params.Usage...)
@@ -631,13 +593,13 @@ func TestUsageStreamVersions(t *testing.T) {
 		setCustomerTier(t, w, gold, "USD", "gold")
 
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(free), computeView(gold)}})
-		require.Equal(t, []string{"balance", "free-month"}, out.AllowanceSets[0].Allowances)
-		require.Equal(t, []string{"balance", "gold-month"}, out.AllowanceSets[1].Allowances)
-		require.EqualValues(t, 1000, lineOf(t, viewOf(t, out, free), "free-month").Capacity)
-		require.EqualValues(t, 5000, lineOf(t, viewOf(t, out, gold), "gold-month").Capacity)
+		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[0].Allowances)
+		require.Equal(t, []string{"balance", "monthly"}, out.AllowanceSets[1].Allowances)
+		require.EqualValues(t, 1000, lineOf(t, viewOf(t, out, free), "monthly").Capacity)
+		require.EqualValues(t, 5000, lineOf(t, viewOf(t, out, gold), "monthly").Capacity, "gold's level, never the base's too")
 
 		freeWork := usageAdmission(free, "free-15", "compute", map[string]int64{"units": 15}, nil)
-		requireAllowanceExhausted(t, admitOne(t, w.alpha, freeWork), "free-month")
+		requireAllowanceExhausted(t, admitOne(t, w.alpha, freeWork), "monthly")
 		goldWork := usageAdmission(gold, "gold-15", "compute", map[string]int64{"units": 15}, nil)
 		require.True(t, admitOne(t, w.alpha, goldWork).Allowed())
 	})
@@ -673,9 +635,11 @@ func TestUsageStreamVersions(t *testing.T) {
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
 		require.NotContains(t, out.AllowanceSets[0].Allowances, "quota", "a lapsed grant's limits bind nothing")
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "lapsed", 30))...)
+		// The lapsed level gives none: each balance reads its use against
+		// that, and the grant back reads it against its amount again.
 		stored := storedBalances(t, w, customer)
-		require.Equal(t, [2]any{"quota", int64(60)}, [2]any{stored["work"].Key, stored["work"].Balance}, "the day's balance took the lapsed use")
-		require.Equal(t, [2]any{"ever", int64(960)}, [2]any{stored["work-ever"].Key, stored["work-ever"].Balance})
+		require.Equal(t, "quota", stored["work"].Key, "the day's balance took the lapsed use")
+		require.Equal(t, "ever", stored["work-ever"].Key)
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		quota := customerAllowance(t, w.alpha, customer, "quota")
 		require.EqualValues(t, 100, quota.Capacity)
@@ -699,12 +663,11 @@ func TestUsageStreamVersions(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "first", 10))...)
 
 		// Every kind places its window where it did: the clock, the
-		// subscription (none: tiles from the epoch) or the first use.
+		// subscription (none: the calendar's) or the first use.
 		second := start.Truncate(time.Second)
 		week := 7 * 24 * time.Hour
-		epoch := time.Unix(0, 0).UTC()
-		tile := epoch.Add(start.Sub(epoch) / week * week)
 		monday := start.Truncate(24*time.Hour).AddDate(0, 0, -2)
+		tile := monday
 		firstOfMonth := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
 		for key, want := range map[string][2]*time.Time{
 			"quota":  {ptr(second), ptr(second.Add(time.Hour))},
@@ -751,7 +714,8 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.EqualValues(t, 5, customerAllowance(t, w.alpha, customer, "week").Used)
 		require.EqualValues(t, 15, customerAllowance(t, w.alpha, customer, "month").Used)
 
-		// A first-use allowance refills at its next tile; a session opens anew.
+		// A first-use window, sixty minutes or an hour, opens anew at the next
+		// use after it closed.
 		w.clock.advanceTo(start.Add(time.Hour))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "next-hour", 3))...)
 		for _, key := range []string{"quota", "visit"} {
@@ -905,18 +869,10 @@ meters:
   work: {event_type: work, value_property: units, aggregation: sum}
   work-month: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  ever:
-    issue_after_reset: {amount: '1000'}
-    meter: work
-    unit: requests
-    usage_period: {kind: lifetime}
-  monthly:
-    issue_after_reset: {amount: '100'}
-    meter: work-month
-    unit: requests
-    usage_period: {kind: month}
+  ever: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "1000"}]}
+  monthly: {meter: work-month, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 month"}}
 products:
-  plan: {display_name: Plan, entitlements: [ever, monthly]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered: {display_name: Metered, prices: {work: {kind: metered, currency: USD, metered: {meter: work, pricing: {model: dynamic}}}}}
 `)
 		customer := billing.CustomerID(uuid.New())

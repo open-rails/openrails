@@ -54,15 +54,14 @@ func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusin
 // quotaCapacity is computeQuota's.
 const quotaCapacity = 1_000_000
 
-// computeQuota grants the free tier a lifetime metered entitlement of
-// compute units: a sync takes its usage from the balance in the transaction
+// computeQuota gives every customer an allowance of compute units that
+// never resets: a sync takes its usage from the balance in the transaction
 // that settles it, and the event store keeps no units of it.
 func computeQuota(t *testing.T, client *openrails.Client) {
 	t.Helper()
-	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", "compute-quota", billing.SetAllowanceParams{Meter: "compute", IssueAfterReset: catalog.IssueAfterReset{Amount: catalog.AllowanceAmount(quotaCapacity)},
-		UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodLifetime}})
+	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", "compute-quota", billing.SetAllowanceParams{Meter: "compute",
+		Amount: catalog.AllowanceAmount(fmt.Sprint(quotaCapacity))})
 	require.NoError(t, err)
-	grantTierKeys(t, client, "free", "compute-quota")
 }
 
 // quotaTaken is what syncs took of alpha's customers' compute quotas.
