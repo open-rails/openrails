@@ -195,8 +195,9 @@ func TestAllowanceOverage(t *testing.T) {
 	})
 
 	t.Run("OR-J24-S204/a-prepaid-customer-is-admitted-free-within-the-allowance-and-refused-once-its-credits-run-out-past-it", func(t *testing.T) {
+		// A gate admits on the wall clock: the world's stays at it, so Pro is
+		// held when the gate's usage counts.
 		w := newWorld(t)
-		w.clock.advanceTo(overageMonday(w))
 		applyAllowances(t, w.alpha, claudeCode)
 		customer := proCustomer(t, w, 300)
 
