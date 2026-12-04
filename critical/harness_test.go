@@ -433,6 +433,15 @@ func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID
 	balanceIn(t, client, customer, "USD", available, pending, posted)
 }
 
+// dollars asserts a dollar customer's reads: no wallet holds dollars, so
+// what it may spend is minus its pending usage, nothing is posted, and what
+// it was charged is owed on its receivable.
+func dollars(t *testing.T, client *openrails.Client, customer billing.CustomerID, pending, owes int64) {
+	t.Helper()
+	balance(t, client, customer, -pending, pending, 0)
+	require.Equal(t, owes, owed(t, client, customer), "owed")
+}
+
 // walletBalance is balance in walletUnit: a wallet-funded customer's.
 func walletBalance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()

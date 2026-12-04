@@ -145,7 +145,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, -3, 0, 0)
+		dollars(t, w.alpha, customer, 0, 3)
 		invoices := periodUsageInvoices(t, w.alpha, customer)
 		require.Len(t, invoices, 1)
 		require.EqualValues(t, 3, invoices[0].Total)
@@ -273,7 +273,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, -4, 0, 0)
+		dollars(t, w.alpha, customer, 0, 4)
 		require.EqualValues(t, 4, invoicedByMeter(t, w.alpha, customer)["compute"], "each item posted once")
 	})
 }

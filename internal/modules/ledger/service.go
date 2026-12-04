@@ -665,17 +665,17 @@ func (s *Service) deriveBalance(ctx context.Context, q *gen.Queries, tenantID, c
 	if err != nil {
 		return nil, err
 	}
-	// A balance read never opens one: none is a zero balance.
+	// A balance read never opens a wallet: none is a zero balance, its
+	// unposted usage pending all the same (a real currency has no wallet).
 	row, found, err := s.balances(q, tenantID).Get(ctx, customerID, cur)
 	if err != nil {
 		return nil, err
 	}
-	out := &models.MoneyBalance{MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now}
-	if !found {
-		return out, nil
+	out := &models.MoneyBalance{MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now,
+		Pending: unposted.Pending, Accrued: unposted.Accrued}
+	if found {
+		out.Balance = row.Balance
 	}
-	out.Balance = row.Balance
-	out.Pending, out.Accrued = unposted.Pending, unposted.Accrued
 	return out, nil
 }
 

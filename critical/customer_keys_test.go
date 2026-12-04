@@ -149,14 +149,14 @@ func TestUsageByCustomerKey(t *testing.T) {
 		failed := byKey(usageInput(customer, "failed-by-key", 0), "acct-billed")
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
 		settleUsage(t, w.alpha, newStream(), failed)
-		balance(t, w.alpha, customer, -500, 200, 0)
+		dollars(t, w.alpha, customer, 200, 300)
 		require.EqualValues(t, 300, owed(t, w.alpha, customer))
 
 		// The period's end posts its usage to the customer.
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, -500, 0, 0)
+		dollars(t, w.alpha, customer, 0, 500)
 		require.EqualValues(t, 500, owed(t, w.alpha, customer))
 	})
 

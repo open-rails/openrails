@@ -94,7 +94,7 @@ func TestUsageEvents(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, -2, 0, 0)
+		dollars(t, w.alpha, customer, 0, 2)
 		require.EqualValues(t, 2, owed(t, w.alpha, customer), "it bills once")
 	})
 
@@ -393,10 +393,10 @@ products:
 			require.Error(t, send(false))
 			// 5 units of quota and 300 of the failure past its grace, owed.
 			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer))
-			balance(t, w.alpha, customer, -305, 5, 0)
+			dollars(t, w.alpha, customer, 5, 300)
 			require.NoError(t, send(true))
 			require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
-			balance(t, w.alpha, customer, -305, 5, 0)
+			dollars(t, w.alpha, customer, 5, 300)
 		}
 		t.Run("gate-sync", func(t *testing.T) { lostAnswer(t, "gate-sync") })
 		t.Run("events-route", func(t *testing.T) { lostAnswer(t, "events-route") })
@@ -613,7 +613,7 @@ products:
 		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "each event counts once")
 		require.EqualValues(t, 5*catalog.Unit, quotaUsed(t, w, customer), "the customer's quota is taken once")
 		// 300 of the failure past its hour's grace of 100, once.
-		balance(t, w.alpha, customer, -305, 5, 0)
+		dollars(t, w.alpha, customer, 5, 300)
 	})
 
 	t.Run("OR-J24-S186/an-event-that-does-not-decode-is-refused-alone-not-its-batch", func(t *testing.T) {
@@ -677,7 +677,7 @@ products:
 			now[i].Outcome, now[i].Amount = billing.UsageFailed, ptr(int64(100))
 		}
 		require.Empty(t, createEvents(t, w.alpha, now...).Refused)
-		balance(t, w.alpha, customer, -100, 0, 0)
+		dollars(t, w.alpha, customer, 0, 100)
 	})
 
 	t.Run("OR-J24-S169/a-meters-group-by-is-refused-naming-dimensions", func(t *testing.T) {

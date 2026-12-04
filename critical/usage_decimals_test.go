@@ -94,7 +94,7 @@ func TestUsageDecimals(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, -55_000, 0, 0)
+		dollars(t, w.alpha, customer, 0, 55_000)
 		invoices := periodUsageInvoices(t, w.alpha, customer)
 		require.Len(t, invoices, 1)
 		same(t, []meteredLine{{meter: "storage", quantity: 550_000, amount: 55_000}}, periodless(t, at, &invoices[0]))
@@ -145,7 +145,7 @@ func TestUsageDecimals(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {
-			balance(t, w.alpha, customer, -11, 0, 0)
+			dollars(t, w.alpha, customer, 0, 11)
 			invoices := periodUsageInvoices(t, w.alpha, customer)
 			require.Len(t, invoices, 1)
 			same(t, []meteredLine{{meter: "storage", quantity: 1_500_000, amount: 11}}, periodless(t, at, &invoices[0]))

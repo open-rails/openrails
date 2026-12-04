@@ -228,7 +228,7 @@ func TestUsageContracts(t *testing.T) {
 		first[0].Timestamp = w.clock.Now()
 		settleUsage(t, w.alpha, stream, first...)
 		// A charged failure is owed at once: 300 past the 100 of grace.
-		balance(t, w.alpha, customer, -300, 0, 0)
+		dollars(t, w.alpha, customer, 0, 300)
 		require.EqualValues(t, 300, owed(t, w.alpha, customer))
 
 		// Past raw retention the gate's resend, marked so, could repeat a
