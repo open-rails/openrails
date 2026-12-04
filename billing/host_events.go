@@ -198,6 +198,6 @@ type HostEvent struct {
 	PSP *PSPHostEvent `json:"psp"`
 	// Incident is set for the incident.* events.
 	Incident *IncidentHostEvent `json:"incident"`
-	// Customer is set for customer.erased.
-	Customer *CustomerErasedHostEvent `json:"customer"`
+	// CustomerErased is set for customer.erased.
+	CustomerErased *CustomerErasedHostEvent `json:"customer_erased"`
 }

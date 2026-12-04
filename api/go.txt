@@ -2252,7 +2252,7 @@ pkg openrails/billing, type HeldEntitlements struct, Keys []string `json:"keys"`
 pkg openrails/billing, type HeldEntitlements struct, Truncated bool `json:"truncated"`
 pkg openrails/billing, type HostEvent struct
 pkg openrails/billing, type HostEvent struct, Balance *BalanceHostEvent `json:"balance"`
-pkg openrails/billing, type HostEvent struct, Customer *CustomerErasedHostEvent `json:"customer"`
+pkg openrails/billing, type HostEvent struct, CustomerErased *CustomerErasedHostEvent `json:"customer_erased"`
 pkg openrails/billing, type HostEvent struct, Delinquency *DelinquencyHostEvent `json:"delinquency"`
 pkg openrails/billing, type HostEvent struct, ID HostEventID `json:"id"`
 pkg openrails/billing, type HostEvent struct, Incident *IncidentHostEvent `json:"incident"`
