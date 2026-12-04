@@ -278,7 +278,7 @@ type ViewMeteredPrice struct {
 	EventType     string              `json:"event_type"`
 	ValueProperty string              `json:"value_property"`
 	Aggregation   catalog.Aggregation `json:"aggregation"`
-	GroupBy       map[string]string   `json:"group_by"`
+	Dimensions    map[string]string   `json:"dimensions"`
 	Filter        map[string][]string `json:"filter"`
 	Included      int64               `json:"included"`
 	Price         catalog.RatePrice   `json:"price"`

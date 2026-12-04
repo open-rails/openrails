@@ -7,7 +7,7 @@ SELECT key,
        COALESCE(value_property, '')::text AS value_property,
        COALESCE(aggregation, '')::text AS aggregation,
        COALESCE(unit, '')::text AS unit,
-       group_by
+       dimensions
 FROM billing.catalog_meters
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY key;

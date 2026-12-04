@@ -407,7 +407,7 @@ export function MeterDetailPage() {
             label={adminText("Billing support")}
             value={meter.billing_supported ? "Supported" : "Read only"}
           />
-          {Object.entries(meter.group_by ?? {}).map(([name, property]) => (
+          {Object.entries(meter.dimensions ?? {}).map(([name, property]) => (
             <ContractFact
               key={name}
               label={`Dimension: ${name}`}

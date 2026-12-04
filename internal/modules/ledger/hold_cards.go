@@ -23,8 +23,8 @@ func ViewCards(pinned []byte) ([]billing.ViewMeteredPrice, []billing.PriceBound,
 		return nil, nil, fmt.Errorf("decode pinned rate cards: %w", err)
 	}
 	for _, c := range rating {
-		cards = append(cards, billing.ViewMeteredPrice{Currency: c.Currency, PriceID: c.PriceID, Meter: c.MeterKey, EventType: c.EventType, ValueProperty: c.ValueKey, Aggregation: c.Aggregation,
-			GroupBy: c.GroupBy, Filter: c.Filter, Included: c.Included, Price: c.Price})
+		cards = append(cards, billing.ViewMeteredPrice{Currency: c.Currency, PriceID: c.PriceID, Meter: c.MeterKey, EventType: c.EventType, ValueProperty: c.ValueProperty, Aggregation: c.Aggregation,
+			Dimensions: c.Dimensions, Filter: c.Filter, Included: c.Included, Price: c.Price})
 		bounds = append(bounds, priceBounds(c)...)
 	}
 	return cards, bounds, nil

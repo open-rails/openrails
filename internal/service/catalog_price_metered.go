@@ -107,7 +107,7 @@ func (s *Service) checkMeteredPrice(ctx context.Context, q *gen.Queries, mid uui
 		return apperr.Invalidf("%v", err)
 	}
 	var dimensions map[string]string
-	if err := json.Unmarshal(row.GroupBy, &dimensions); err != nil {
+	if err := json.Unmarshal(row.Dimensions, &dimensions); err != nil {
 		return err
 	}
 	if err := catalogrules.ValidateDimensions("metered price", dimensions, req.Metered.Filter, &req.Metered.Pricing); err != nil {
