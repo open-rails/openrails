@@ -99,7 +99,7 @@ func (s *Service) CreateWalletGrants(ctx context.Context, items []billing.Create
 		deposits[i] = ledger.DepositParams{
 			CustomerID: &customer, Invoker: invoker, Currency: currency, Amount: item.Amount,
 			Source: key.Source(), SourceID: &sourceID, ExpiresAt: expiresAt, Description: item.Description,
-			Funding: funding, Priority: item.Priority, RepayOwed: true,
+			Funding: funding, Priority: item.Priority,
 		}
 	}
 	trxs, err := s.ledgerService().DepositBatch(ctx, deposits)

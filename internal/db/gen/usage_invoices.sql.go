@@ -1344,50 +1344,6 @@ func (q *Queries) ListOpenUsageInvoices(ctx context.Context, arg ListOpenUsageIn
 	return items, nil
 }
 
-const listOwedInvoiceClaims = `-- name: ListOwedInvoiceClaims :many
-SELECT id, total - amount_paid AS amount_due, payment_status
-FROM billing.invoices
-WHERE merchant_id = $1::uuid AND customer_id = $2::uuid AND currency = $3::text
-  AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible') AND amount_paid < total
-ORDER BY due_at, created_at, id
-FOR UPDATE
-`
-
-type ListOwedInvoiceClaimsParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Currency   string
-}
-
-type ListOwedInvoiceClaimsRow struct {
-	ID            uuid.UUID
-	AmountDue     int64
-	PaymentStatus string
-}
-
-// Usage invoices that still claim a customer's owed money, oldest first (the
-// draft last), locked so a collection cannot start on one while funding
-// repays it. A processing one has a collection in flight.
-func (q *Queries) ListOwedInvoiceClaims(ctx context.Context, arg ListOwedInvoiceClaimsParams) ([]ListOwedInvoiceClaimsRow, error) {
-	rows, err := q.db.Query(ctx, listOwedInvoiceClaims, arg.MerchantID, arg.CustomerID, arg.Currency)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListOwedInvoiceClaimsRow
-	for rows.Next() {
-		var i ListOwedInvoiceClaimsRow
-		if err := rows.Scan(&i.ID, &i.AmountDue, &i.PaymentStatus); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUsageLineDrifts = `-- name: ListUsageLineDrifts :many
 SELECT l.id, l.invoice_id, l.amount::bigint AS stored, COALESCE(p.amount, 0)::bigint AS posted
 FROM billing.invoice_lines l

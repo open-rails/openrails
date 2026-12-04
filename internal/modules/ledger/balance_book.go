@@ -307,13 +307,3 @@ func (b *Book) Get(ctx context.Context, customer uuid.UUID, currency string) (ro
 	return row, row.OpenedAt != nil, nil
 }
 
-// PayDue spends amount from one grant toward what a usage invoice has due:
-// a spend naming the invoice, at coord. applied is false when the key
-// replayed; the caller moves the invoice only when it is true.
-func (b *Book) PayDue(ctx context.Context, customer uuid.UUID, currency string, amount int64, coord Coord, grant, invoice uuid.UUID) (bool, error) {
-	if amount <= 0 {
-		return false, fmt.Errorf("balance: a payment of what is due is positive, got %d", amount)
-	}
-	_, applied, err := b.Post(ctx, Transaction{Customer: customer, Currency: currency, Type: Spend, Grant: grant, Amount: -amount, Coord: coord, Invoice: &invoice})
-	return applied, err
-}

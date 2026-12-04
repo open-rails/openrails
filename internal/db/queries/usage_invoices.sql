@@ -339,17 +339,6 @@ SET status = 'uncollectible', uncollectible_at = sqlc.arg(now)::timestamptz, nex
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND origin = 'usage'
   AND status = 'open' AND payment_status <> 'processing' AND amount_paid < total;
 
--- name: ListOwedInvoiceClaims :many
--- Usage invoices that still claim a customer's owed money, oldest first (the
--- draft last), locked so a collection cannot start on one while funding
--- repays it. A processing one has a collection in flight.
-SELECT id, total - amount_paid AS amount_due, payment_status
-FROM billing.invoices
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
-  AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible') AND amount_paid < total
-ORDER BY due_at, created_at, id
-FOR UPDATE;
-
 -- name: CountInvoiceCollections :one
 -- An invoice's collections so far: a scheduled collection's ordinal.
 SELECT count(*)::bigint FROM billing.provider_intents

@@ -103,10 +103,8 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		if err != nil {
 			return fmt.Errorf("load credit funding payment: %w", err)
 		}
-		// A grant is in its payment's currency, or is a pack of a merchant's
-		// unit that payment bought.
-		inUnit := payment.Currency != p.Currency
-		if payment.CustomerID != p.CustomerID.UUID() || inUnit && !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
+		// A grant is of a merchant's unit its payment bought.
+		if payment.CustomerID != p.CustomerID.UUID() || !currency.IsUnitCode(p.Currency) || payment.ReversalKind != nil {
 			return fmt.Errorf("credit funding does not match its charge")
 		}
 		line, err := q.GetInvoiceLine(ctx, gen.GetInvoiceLineParams{MerchantID: mid.UUID(), ID: p.InvoiceLineID})
@@ -144,13 +142,6 @@ func fundPurchasedCredit(ctx context.Context, d *db.DB, clock clockwork.Clock, p
 		})
 		if err != nil {
 			return err
-		}
-		// Only the paid part repays debt; promotional value never does. Nothing
-		// is owed in a merchant's unit.
-		if !inUnit {
-			if _, err := ledger.RepayOwed(ctx, d.NewWithPgxTx(tx), mid.UUID(), grant, min(p.Amount, p.PaidAmount), now()); err != nil {
-				return err
-			}
 		}
 		result = grant.ID
 		return nil

@@ -296,8 +296,6 @@ type DepositParams struct {
 	// funding (a free grant's before a paid one's), and a replay that leaves
 	// it nil matches whatever the grant recorded.
 	Priority *int
-	// RepayOwed applies the new credit to outstanding owed first.
-	RepayOwed bool
 	// Internal fulfillment terms: duration is anchored to the first grant, including on replay.
 	expiryHours int
 }
@@ -524,11 +522,6 @@ func (s *Service) DepositTx(ctx context.Context, d *db.DB, params DepositParams)
 			return nil, apperr.Invalidf("amount exceeds what a balance can hold").WithParam("amount")
 		}
 		return nil, err
-	}
-	if params.RepayOwed {
-		if _, err := RepayOwed(ctx, d, tenantID, grant, params.Amount, now); err != nil {
-			return nil, err
-		}
 	}
 	return walletGrantTxn(grant), nil
 }
