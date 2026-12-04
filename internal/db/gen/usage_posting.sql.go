@@ -52,35 +52,34 @@ func (q *Queries) GetUsagePosting(ctx context.Context, arg GetUsagePostingParams
 	return due_at, err
 }
 
-const listCustomersUsageAccountsIn = `-- name: ListCustomersUsageAccountsIn :many
+const listCustomersUsageAccounts = `-- name: ListCustomersUsageAccounts :many
 SELECT customer_id, currency FROM billing.usage_accounts
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-  AND currency = ANY($3::text[])
-ORDER BY currency, customer_id
+ORDER BY customer_id, currency
 `
 
-type ListCustomersUsageAccountsInParams struct {
+type ListCustomersUsageAccountsParams struct {
 	MerchantID  uuid.UUID
 	CustomerIds []uuid.UUID
-	Currencies  []string
 }
 
-type ListCustomersUsageAccountsInRow struct {
+type ListCustomersUsageAccountsRow struct {
 	CustomerID uuid.UUID
 	Currency   string
 }
 
-// The customers' usage accounts in the given units: the units whose
-// shortfalls a line in a real currency is shared with.
-func (q *Queries) ListCustomersUsageAccountsIn(ctx context.Context, arg ListCustomersUsageAccountsInParams) ([]ListCustomersUsageAccountsInRow, error) {
-	rows, err := q.db.Query(ctx, listCustomersUsageAccountsIn, arg.MerchantID, arg.CustomerIds, arg.Currencies)
+// The customers' usage accounts in every currency: the units whose
+// shortfalls a real currency's line is shared with, and those a customer has
+// a balance line in without a wallet.
+func (q *Queries) ListCustomersUsageAccounts(ctx context.Context, arg ListCustomersUsageAccountsParams) ([]ListCustomersUsageAccountsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersUsageAccounts, arg.MerchantID, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListCustomersUsageAccountsInRow
+	var items []ListCustomersUsageAccountsRow
 	for rows.Next() {
-		var i ListCustomersUsageAccountsInRow
+		var i ListCustomersUsageAccountsRow
 		if err := rows.Scan(&i.CustomerID, &i.Currency); err != nil {
 			return nil, err
 		}

@@ -248,7 +248,25 @@ type lineReads struct {
 	merchant  uuid.UUID
 	customers []uuid.UUID
 	prices    unitPrices
+	accounts  map[uuid.UUID][]string
 	holds     map[string]unitHolds
+}
+
+// usageAccounts are the currencies each customer has a usage account in,
+// read once.
+func (r *lineReads) usageAccounts(ctx context.Context, q *gen.Queries) (map[uuid.UUID][]string, error) {
+	if r.accounts != nil {
+		return r.accounts, nil
+	}
+	rows, err := q.ListCustomersUsageAccounts(ctx, gen.ListCustomersUsageAccountsParams{MerchantID: r.merchant, CustomerIds: r.customers})
+	if err != nil {
+		return nil, err
+	}
+	r.accounts = map[uuid.UUID][]string{}
+	for _, row := range rows {
+		r.accounts[row.CustomerID] = append(r.accounts[row.CustomerID], row.Currency)
+	}
+	return r.accounts, nil
 }
 
 // newLineReads reads the merchant's list prices for a sync of customers.
@@ -261,8 +279,8 @@ func (s *Service) newLineReads(ctx context.Context, q *gen.Queries, merchantID u
 }
 
 // in is what the customers' units hold of currency's line: for each unit
-// listed in currency, the customers with its usage queued, their unposted
-// usage and their spendable grants, each in one read.
+// listed in currency, the customers with a usage account in it, their
+// unposted usage and their spendable grants, each in one read.
 func (r *lineReads) in(ctx context.Context, s *Service, q *gen.Queries, currency string) (unitHolds, error) {
 	currency = strings.ToUpper(currency)
 	if holds, ok := r.holds[currency]; ok {
@@ -280,13 +298,17 @@ func (r *lineReads) in(ctx context.Context, s *Service, q *gen.Queries, currency
 		return out, nil
 	}
 	slices.Sort(units)
-	rows, err := q.ListCustomersUsageAccountsIn(ctx, gen.ListCustomersUsageAccountsInParams{MerchantID: r.merchant, CustomerIds: r.customers, Currencies: units})
+	accounts, err := r.usageAccounts(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	using := map[string][]uuid.UUID{}
-	for _, row := range rows {
-		using[row.Currency] = append(using[row.Currency], row.CustomerID)
+	for _, c := range r.customers {
+		for _, unit := range accounts[c] {
+			if slices.Contains(units, unit) {
+				using[unit] = append(using[unit], c)
+			}
+		}
 	}
 	for _, unit := range units {
 		customers := using[unit]

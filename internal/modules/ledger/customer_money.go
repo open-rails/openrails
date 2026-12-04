@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -129,25 +130,45 @@ func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, custome
 	if err != nil {
 		return nil, err
 	}
-	currencies := make([]string, 0, len(wallets)+len(receivables))
+	reads, err := s.newLineReads(ctx, q, mid.UUID(), []uuid.UUID{customer})
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := reads.usageAccounts(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	currencies := make([]string, 0, len(wallets)+len(receivables)+len(accounts[customer]))
 	for _, w := range wallets {
 		currencies = append(currencies, w.Currency)
 	}
 	for _, r := range receivables {
 		currencies = append(currencies, r.Currency)
 	}
+	// A unit it uses has a line without a wallet, and so does one it can buy
+	// on account (shown only while the line buys some).
+	for _, c := range accounts[customer] {
+		if IsMerchantUnit(c) {
+			currencies = append(currencies, c)
+		}
+	}
+	buyable := map[string]bool{}
+	for unit := range reads.prices {
+		if IsMerchantUnit(unit) && !slices.Contains(currencies, unit) {
+			buyable[unit] = true
+			currencies = append(currencies, unit)
+		}
+	}
 	slices.Sort(currencies)
 	currencies = slices.Compact(currencies)
-	reads, err := s.newLineReads(ctx, q, mid.UUID(), []uuid.UUID{customer})
-	if err != nil {
-		return nil, err
-	}
 	now := s.now()
 	held := s.balanceHeld(ctx, mid.UUID(), customer)
 	out := []billing.CustomerAllowance{}
 	for _, currency := range currencies {
 		row, err := q.GetAdmissionCapacity(ctx, gen.GetAdmissionCapacityParams{MerchantID: mid.UUID(), CustomerID: customer, Currency: currency})
-		if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			row = gen.GetAdmissionCapacityRow{BillingMode: BillingModePrepaid}
+		} else if err != nil {
 			return nil, err
 		}
 		accrued, err := Accrued(ctx, q, mid.UUID(), currency, []uuid.UUID{customer}, now)
@@ -161,6 +182,9 @@ func (s *Service) BalanceAllowances(ctx context.Context, q *gen.Queries, custome
 		capacity, err := s.admissionCapacity(ctx, q, reads, billing.CustomerID(customer), currency, admissionCapacityFromRow(row, pending, accrued[customer]), "")
 		if err != nil {
 			return nil, err
+		}
+		if buyable[currency] && capacity.CreditLimit <= 0 {
+			continue
 		}
 		line := billing.CustomerAllowance{CustomerID: billing.CustomerID(customer), Allowance: catalog.BalanceAllowance, Unit: currency,
 			Capacity: capacity.Balance, Used: satAdd(capacity.OutstandingOwed, capacity.Unposted()), Held: held[currency]}

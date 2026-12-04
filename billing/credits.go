@@ -229,7 +229,10 @@ type GetWalletParams struct {
 
 // Wallet is a customer's wallet in one currency or merchant unit, as of AsOf.
 // Balance is what its grants hold; AvailableAmount is Balance less
-// PendingAmount and AccruedAmount.
+// PendingAmount and AccruedAmount. No wallet holds a real currency: there
+// Balance is 0, AvailableAmount is minus what is pending and accrued, and it
+// returns to 0 when a posting moves that usage onto a usage invoice, owed in
+// Receivable.
 //
 // PendingAmount is usage the wallet has not taken yet, at the prices intake
 // gave it: it posts at the end of the merchant's accounting day, before a
