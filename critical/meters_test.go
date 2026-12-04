@@ -21,7 +21,7 @@ import (
 // it, and the USD metered price on it, priced as pricing writes it.
 func declareMetered(t *testing.T, client *openrails.Client, meter, pricing string) {
 	t.Helper()
-	applyLimits(t, client, fmt.Sprintf(`schema_version: 1
+	applyAllowances(t, client, fmt.Sprintf(`schema_version: 1
 meters:
   %s
 products:
