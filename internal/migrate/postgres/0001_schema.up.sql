@@ -469,7 +469,7 @@ CREATE TABLE billing.destructive_actions (
     import_record_ids uuid[],
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT destructive_actions_admission_sequence_key UNIQUE (admission_sequence),
-    CONSTRAINT destructive_actions_import_record_ids_check CHECK (kind = 'erase_contact' AND cardinality(import_record_ids) > 0),
+    CONSTRAINT destructive_actions_import_record_ids_check CHECK (import_record_ids IS NULL OR (kind = 'erase_contact' AND cardinality(import_record_ids) > 0)),
     CONSTRAINT destructive_actions_lifecycle_check CHECK (
         (state = 'reserved' AND started_at IS NULL AND finished_at IS NULL)
         OR (state IN ('started', 'uncertain') AND started_at IS NOT NULL AND finished_at IS NULL)
