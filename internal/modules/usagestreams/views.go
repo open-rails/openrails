@@ -362,13 +362,13 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 		eligible = append(eligible, def)
 	}
 	if len(eligible) > 0 {
-		balances, err := v.usage.allowances(ctx, k.customer)
+		balances, uses, err := v.usage.allowances(ctx, k.customer)
 		if err != nil {
 			return nil, err
 		}
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
 			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
-			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances,
+			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances, Uses: uses,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.ledger.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
 			}}

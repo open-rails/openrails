@@ -11,24 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A customer's balance of the metered entitlement that applies to it on one meter, as of refilled_at: refills since are computed when it is read or spent, so a customer who never spends one has no row. Exact consumptions and synced usage take from it under the customer lock.
+// A customer's grant of the metered entitlement that applies to it on one meter, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume, reversal or staff refill) burns closed windows into it under the customer lock; a customer whose usage is never folded and who never consumes exactly has no row.
 type BillingAllowanceBalance struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	MeterKey   string
-	// The catalog allowance that last refilled it; when another applies, the balance settles under this one first.
+	// The catalog allowance that issued the window; when another applies, the grant settles under this one first.
 	AllowanceKey string
-	// Units held at refilled_at less what was taken since; below zero when synced usage overran it.
-	Balance int64
-	// The issue_after_reset amount balance was counted against: a changed amount moves an unrefilled balance by the difference.
+	// Units held at window_starts_at less the exact consumptions since; the event store's usage of the window is not in it.
+	Remaining int64
+	// The issue_after_reset amount the window was issued with: a changed amount moves an unrefreshed window by the difference.
 	IssueAfterResetAmount int64
-	// The start of the window it was last refilled for: a calendar or billing period's start, a first-use tile's or a session's first use.
-	RefilledAt time.Time
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// The start of the window remaining is held in: every window before it is folded, and usage the event store places before it is not counted.
+	WindowStartsAt time.Time
+	// The window's end, when it refreshes; NULL for a lifetime allowance, equal to window_starts_at when a session or first-use window closed and none is open.
+	WindowEndsAt *time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
-// Exact changes to allowance balances, append-only: a Consume's take of each meter (one row per meter, sharing the consumption's id), its reversal (the same id), and a staff refill. Synced usage is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.
+// Changes to allowance balances, append-only: a Consume's take of each meter (one row per meter, sharing the consumption's id), its reversal (the same id), a staff refill, and a fold of closed windows' synced usage and refreshes. Synced usage itself is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.
 type BillingAllowanceLog struct {
 	MerchantID uuid.UUID
 	// The consumption (csm_ on the wire), shared by its rows and their reversal; a refill's own id.
@@ -38,7 +40,7 @@ type BillingAllowanceLog struct {
 	Type       string
 	// The catalog allowance that applied when it was written.
 	AllowanceKey string
-	// The change to the balance: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added.
+	// The change to remaining: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added, what a fold moved (the closed windows' usage burnt, then their refreshes).
 	Units int64
 	// The Idempotency-Key that took a consume: a retry with it for the customer replays it.
 	IdempotencyKey *string

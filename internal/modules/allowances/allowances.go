@@ -154,9 +154,14 @@ type Customer struct {
 	Grants []Grant
 	// granted are the grants an operation read once for its reads.
 	granted *grants
-	// Balances are the customer's stored allowance balances by meter, when
+	// Balances are the customer's stored allowance grants by meter, when
 	// already read.
 	Balances map[string]Stored
+	// Uses are the event store's usage their grants have not folded, by
+	// meter, when already read (LoadUses); else Store reads it, and a nil
+	// Store has none.
+	Uses  map[string][]Use
+	Store UsageStore
 	// Subscriptions are the customer's live subscriptions that grant a
 	// allowance, when already read (LoadSubscriptions).
 	Subscriptions []Subscription
@@ -478,9 +483,10 @@ func (c Customer) read(ctx context.Context, defs, lines []Definition) ([]Line, e
 	var stored map[string]Stored
 	if slices.ContainsFunc(lines, Definition.Balanced) {
 		var err error
-		if stored, err = c.balances(ctx); err != nil {
+		if c, err = c.loaded(ctx, defs); err != nil {
 			return nil, err
 		}
+		stored = c.Balances
 	}
 	out := make([]Line, 0, len(lines))
 	for _, def := range lines {

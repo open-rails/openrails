@@ -2915,20 +2915,22 @@ CREATE TABLE billing.allowance_balances (
     customer_id uuid NOT NULL,
     meter_key text NOT NULL,
     allowance_key text NOT NULL CHECK (allowance_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
-    balance bigint NOT NULL,
+    remaining bigint NOT NULL,
     issue_after_reset_amount bigint NOT NULL CHECK (issue_after_reset_amount >= 0),
-    refilled_at timestamptz NOT NULL,
+    window_starts_at timestamptz NOT NULL,
+    window_ends_at timestamptz CHECK (window_ends_at >= window_starts_at),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, customer_id, meter_key),
     CONSTRAINT allowance_balances_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT allowance_balances_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT
 );
-COMMENT ON TABLE billing.allowance_balances IS 'A customer''s balance of the metered entitlement that applies to it on one meter, as of refilled_at: refills since are computed when it is read or spent, so a customer who never spends one has no row. Exact consumptions and synced usage take from it under the customer lock.';
-COMMENT ON COLUMN billing.allowance_balances.allowance_key IS 'The catalog allowance that last refilled it; when another applies, the balance settles under this one first.';
-COMMENT ON COLUMN billing.allowance_balances.balance IS 'Units held at refilled_at less what was taken since; below zero when synced usage overran it.';
-COMMENT ON COLUMN billing.allowance_balances.issue_after_reset_amount IS 'The issue_after_reset amount balance was counted against: a changed amount moves an unrefilled balance by the difference.';
-COMMENT ON COLUMN billing.allowance_balances.refilled_at IS 'The start of the window it was last refilled for: a calendar or billing period''s start, a first-use tile''s or a session''s first use.';
+COMMENT ON TABLE billing.allowance_balances IS 'A customer''s grant of the metered entitlement that applies to it on one meter, folded through the start of its window: the balance is remaining less the event store''s usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume, reversal or staff refill) burns closed windows into it under the customer lock; a customer whose usage is never folded and who never consumes exactly has no row.';
+COMMENT ON COLUMN billing.allowance_balances.allowance_key IS 'The catalog allowance that issued the window; when another applies, the grant settles under this one first.';
+COMMENT ON COLUMN billing.allowance_balances.remaining IS 'Units held at window_starts_at less the exact consumptions since; the event store''s usage of the window is not in it.';
+COMMENT ON COLUMN billing.allowance_balances.issue_after_reset_amount IS 'The issue_after_reset amount the window was issued with: a changed amount moves an unrefreshed window by the difference.';
+COMMENT ON COLUMN billing.allowance_balances.window_starts_at IS 'The start of the window remaining is held in: every window before it is folded, and usage the event store places before it is not counted.';
+COMMENT ON COLUMN billing.allowance_balances.window_ends_at IS 'The window''s end, when it refreshes; NULL for a lifetime allowance, equal to window_starts_at when a session or first-use window closed and none is open.';
 
 CREATE INDEX allowance_balances_allowance_key_idx ON billing.allowance_balances (merchant_id, allowance_key);
 COMMENT ON INDEX billing.allowance_balances_allowance_key_idx IS 'Whether an allowance has balances, before its meter or usage period may change.';
@@ -2950,11 +2952,12 @@ CREATE TABLE billing.allowance_log (
     CONSTRAINT allowance_log_type_check CHECK (
         type = 'consume' AND units <= 0 AND idempotency_key IS NOT NULL AND source_id IS NULL
         OR type = 'reversal' AND units >= 0 AND idempotency_key IS NULL AND source_id IS NULL
-        OR type = 'refill' AND units >= 0 AND idempotency_key IS NULL AND source_id IS NOT NULL)
+        OR type = 'refill' AND units >= 0 AND idempotency_key IS NULL AND source_id IS NOT NULL
+        OR type = 'fold' AND idempotency_key IS NULL AND source_id IS NULL)
 );
-COMMENT ON TABLE billing.allowance_log IS 'Exact changes to allowance balances, append-only: a Consume''s take of each meter (one row per meter, sharing the consumption''s id), its reversal (the same id), and a staff refill. Synced usage is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.';
+COMMENT ON TABLE billing.allowance_log IS 'Changes to allowance balances, append-only: a Consume''s take of each meter (one row per meter, sharing the consumption''s id), its reversal (the same id), a staff refill, and a fold of closed windows'' synced usage and refreshes. Synced usage itself is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.';
 COMMENT ON COLUMN billing.allowance_log.id IS 'The consumption (csm_ on the wire), shared by its rows and their reversal; a refill''s own id.';
-COMMENT ON COLUMN billing.allowance_log.units IS 'The change to the balance: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added.';
+COMMENT ON COLUMN billing.allowance_log.units IS 'The change to remaining: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added, what a fold moved (the closed windows'' usage burnt, then their refreshes).';
 COMMENT ON COLUMN billing.allowance_log.allowance_key IS 'The catalog allowance that applied when it was written.';
 COMMENT ON COLUMN billing.allowance_log.idempotency_key IS 'The Idempotency-Key that took a consume: a retry with it for the customer replays it.';
 COMMENT ON COLUMN billing.allowance_log.source_id IS 'A staff refill''s source_id: a retry with it replays the refill.';

@@ -1,0 +1,89 @@
+package eventstore
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/open-rails/openrails/billing"
+)
+
+// An allowance's usage is the limit_usage rows of its key: each window of
+// its usage period, or each bucket of a window its first use opens. Its
+// balance is read from them until a fold burns a closed window into the
+// customer's grant in PostgreSQL.
+
+// AllowancePrefix leads an allowance's limit_usage key.
+const AllowancePrefix = "allowance:"
+
+// AllowanceRowsKept is how long an allowance window's units are kept after
+// it ends (limit_usage's TTL); the fold job burns them in minutes.
+const AllowanceRowsKept = 40 * 24 * time.Hour
+
+// allowanceChunk bounds the customers one allowance read names: each is
+// named four times in its raw tail's query, with its floor.
+const allowanceChunk = 400
+
+// AllowanceUsage are the customers' allowance rows of windows that start at
+// or after each one's floor, and of every window without an end: what their
+// grants have not folded.
+func (s *Store) AllowanceUsage(ctx context.Context, floors map[billing.CustomerID]time.Time) ([]LimitRow, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	customers := make([]billing.CustomerID, 0, len(floors))
+	for c := range floors {
+		customers = append(customers, c)
+	}
+	slices.SortFunc(customers, func(a, b billing.CustomerID) int { return strings.Compare(a.String(), b.String()) })
+	var out []LimitRow
+	for chunk := range slices.Chunk(customers, allowanceChunk) {
+		ids := make([]string, len(chunk))
+		micros := make([]string, len(chunk))
+		for i, c := range chunk {
+			ids[i] = stringLiteral(uuid.UUID(c).String())
+			micros[i] = "toInt64(" + strconv.FormatInt(floors[c].UTC().UnixMicro(), 10) + ")"
+		}
+		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
+		filter := fmt.Sprintf("%s AND startsWith(limit_key, %s) AND (window_ends_at IS NULL OR toUnixTimestamp64Micro(window_starts_at) >= transform(toString(customer_id), [%s], [%s], toInt64(0)))",
+			who, stringLiteral(AllowancePrefix), strings.Join(ids, ", "), strings.Join(micros, ", "))
+		rows, err := s.limitRows(ctx, who, filter)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	return out, nil
+}
+
+// AllowanceWindowsEnded are the customers with an allowance window that
+// ended in (from, to]: those whose grants a fold may move. A bucket of a
+// window its first use opens ends where that window would, from the
+// bucket's start.
+func (s *Store) AllowanceWindowsEnded(ctx context.Context, from, to time.Time) ([]billing.CustomerID, error) {
+	mid, err := s.merchant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	who := "merchant_id = " + mid
+	filter := fmt.Sprintf("%s AND startsWith(limit_key, %s) AND window_ends_at > %s AND window_ends_at <= %s",
+		who, stringLiteral(AllowancePrefix), timeLiteral(from), timeLiteral(to))
+	var customer uuid.UUID
+	seen := map[uuid.UUID]bool{}
+	var out []billing.CustomerID
+	err = s.readRollup(ctx, "read ended allowance windows", rollupOf("limit_usage"), who, func(src string) string {
+		return `SELECT merchant_id, customer_id, max(rolled_through) FROM (` + src + `) WHERE ` + orMark(filter) + ` GROUP BY merchant_id, customer_id`
+	}, []any{&customer}, func() {
+		if !seen[customer] {
+			seen[customer] = true
+			out = append(out, billing.CustomerID(customer))
+		}
+	})
+	return out, err
+}

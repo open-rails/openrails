@@ -66,6 +66,7 @@ var kinds = map[string]time.Duration{
 	KindHoldRecheck:                      DefaultTimeout,
 	KindReplicaSet:                       DefaultTimeout,
 	KindUsageRollup:                      DefaultTimeout,
+	KindAllowanceFolds:                   DefaultTimeout,
 	controls.DueKind:                     DefaultTimeout,
 	blocks.PlaceKind:                     DefaultTimeout,
 	reconcile.KindCCBillHistory:          time.Hour,

@@ -24,7 +24,7 @@ import (
 )
 
 // allowanceReader reads the stored tiers and product allowances from the same
-// connection as the allowance balances.
+// connection as the allowance grants, and the event store's usage of them.
 func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Queries, merchantID, customerID uuid.UUID, now time.Time) (allowances.Customer, error) {
 	l := s.ledgerService().WithDatabase(database)
 	levels, err := l.CustomersTrustLevels(ctx, []uuid.UUID{customerID})
@@ -39,11 +39,15 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 		}
 		currencies[string(level.Currency)] = level.TrustLevel
 	}
-	return allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
+	reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
 		Tiers: tiers, CurrencyTiers: currencies, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
-		}}, nil
+		}}
+	if store := s.rt.DB.EventStore(); store != nil {
+		reader.Store = store
+	}
+	return reader, nil
 }
 
 // ListCustomerAllowances is where the customer stands on every declared allowance
@@ -199,7 +203,9 @@ func lockCustomer(ctx context.Context, q *gen.Queries, merchantID, customerID uu
 
 // Consume decides a strict admission exactly, under the customer's lock:
 // p.Usage takes its units of each meter reading its event type from the
-// customer's metered entitlement balances and rate allowances, all or none. A retry with idempotencyKey for the
+// customer's metered entitlement grants and rate allowances, all or none.
+// Each grant is folded through now and its balance read with the event
+// store's usage of it; with the store out of reach it answers 503. A retry with idempotencyKey for the
 // customer answers the consumption it took (created false); with other units
 // it is idempotency_key_reused. A refusal takes nothing; a request taking no
 // units is admitted with nothing recorded.
@@ -322,8 +328,8 @@ func (s *Service) Consume(ctx context.Context, idempotencyKey string, p billing.
 	return out, created, nil
 }
 
-// ReverseConsumption gives a consumption's units back: to each balance
-// whose window it was taken in still lasts. Reversing it again answers it
+// ReverseConsumption gives a consumption's units back: to each grant
+// whose window it was taken in still lasts. It needs no event store. Reversing it again answers it
 // as reversed. The reversal commits on its own; the customer's lines are
 // then read best effort, empty when they cannot be.
 func (s *Service) ReverseConsumption(ctx context.Context, id billing.ConsumptionID) (*billing.Consumption, error) {
