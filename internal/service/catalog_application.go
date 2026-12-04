@@ -215,8 +215,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 
 // applyCatalogObject writes one object of a document in a savepoint of the
 // application's transaction. A write that refuses it (or would let two
-// recurring products grant one key, or a customer hold two metered prices on
-// one meter) rolls back that object alone and fails
+// recurring products grant one key) rolls back that object alone and fails
 // it in the receipt; the others apply. Any other error aborts the whole.
 func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.CatalogApplicationReceipt, obj catalogObject, write func(context.Context, *Service) error) (bool, error) {
 	mid, err := merchant.Require(ctx)
@@ -228,7 +227,7 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 	err = s.catalog.tx.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		inner.catalog.tx = s.catalog.tx.NewWithPgxTx(tx)
 		q := inner.catalog.tx.Gen(ctx)
-		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID())
+		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID(), false)
 		if err != nil {
 			return err
 		}

@@ -23,10 +23,11 @@ var catalogRoutes = []Route{
 		Doc: "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole " +
 			"(an omitted field is its default), and each product and price key it does not declare is archived. " +
 			"Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, " +
-			"its error's catalog_receipt naming it in Failed beside what applied. A merchant whose catalog source is the " +
+			"its error's catalog_receipt naming it in Failed beside what applied. A catalog it would leave letting a customer " +
+			"hold two metered prices on one meter is refused whole (metered_price_overlap). A merchant whose catalog source is the " +
 			"dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's " +
 			"Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
-		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "meter_price_conflict", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog)},
+		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "meter_price_conflict", "metered_price_overlap", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog)},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
 		Doc: "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it " +
 			"changes nothing: a file. Archived products and price keys are left out, as a file leaves them out. Each " +

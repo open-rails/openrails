@@ -2563,7 +2563,7 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole (an omitted field is its default), and each product and price key it does not declare is archived. Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, its error's catalog_receipt naming it in Failed beside what applied. A merchant whose catalog source is the dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
+        "description": "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole (an omitted field is its default), and each product and price key it does not declare is archived. Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, its error's catalog_receipt naming it in Failed beside what applied. A catalog it would leave letting a customer hold two metered prices on one meter is refused whole (metered_price_overlap). A merchant whose catalog source is the dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2626,6 +2626,7 @@
           "idempotency_key_in_use",
           "idempotency_key_reused",
           "meter_price_conflict",
+          "metered_price_overlap",
           "resource_conflict",
           "service_unavailable"
         ],

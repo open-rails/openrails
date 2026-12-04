@@ -186,8 +186,8 @@ func planDefault(t *testing.T) {
 // The catalog refuses what would let one customer hold two metered prices of
 // compute: a second product outside any tier group, a plan of another tier
 // group, a plan at a rank its group already prices compute at, a product
-// moved out of its group beside the default, and a document declaring two
-// defaults. A plan at its own rank of the one group applies.
+// moved out of its group beside the default, and a document leaving two
+// defaults, refused whole. A plan at its own rank of the one group applies.
 func planOverlapRefused(t *testing.T) {
 	w := newWorld(t)
 	computeMeter(t, w.alpha)
@@ -210,7 +210,7 @@ func planOverlapRefused(t *testing.T) {
 	requireCode(t, err, billing.CodeMeteredPriceOverlap)
 	require.Equal(t, ptr("plans"), productByKey(t, w.alpha, "pro").TierGroup)
 
-	// A document declaring a second default fails that price alone.
+	// A document leaving a second default is refused whole: nothing applies.
 	doc := catalogFile(t, `schema_version: 1
 products:
   team:
@@ -218,13 +218,12 @@ products:
     prices:
       compute: {kind: metered, currency: USD, metered: {meter: compute, pricing: {model: per_unit, per_unit: {unit_amount: '70'}}}}
 `)
-	receipt, err := declare(t, w.alpha, doc)
-	requireCode(t, err, billing.CodeCatalogApplyFailed)
-	require.Len(t, receipt.Failed, 1, fmt.Sprintf("%+v", receipt.Failed))
-	require.Equal(t, billing.CatalogObjectPrice, receipt.Failed[0].Object)
-	require.Equal(t, "compute", receipt.Failed[0].Key)
-	require.Equal(t, ptr("team"), receipt.Failed[0].ProductKey)
-	require.Contains(t, receipt.Failed[0].Message, `both price meter "compute"`)
+	_, err = declare(t, w.alpha, doc)
+	refusal := requireCode(t, err, billing.CodeMeteredPriceOverlap)
+	require.Contains(t, refusal.Message, `both price meter "compute"`)
+	for _, price := range collect(t, w.alpha.Catalog().ListPrices(t.Context(), billing.PriceListParams{ProductKey: "team", Key: "compute"})) {
+		require.True(t, price.Archived, "the refused document applied nothing: %s", price.ID)
+	}
 }
 
 // Basic includes 100 units, then 100 a unit; Pro includes 1000, then 60 a

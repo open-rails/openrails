@@ -82,7 +82,7 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 			out, callErr = fn(ctx, &scoped)
 			return callErr
 		}
-		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID())
+		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID(), true)
 		if err != nil {
 			return err
 		}
@@ -152,17 +152,20 @@ func catalogLocked[T any](ctx context.Context, s *Service, writes bool, fn func(
 
 // catalogOverlaps are what a catalog change must not add to: recurring
 // products granting one entitlement outside a shared tier group, which a
-// customer could pay for twice, and metered prices on one meter a customer
-// could hold two of at once.
+// customer could pay for twice, and, read only over a whole change, metered
+// prices on one meter a customer could hold two of at once. A document's
+// objects write one by one, so a tier group renamed or ranks swapped pass
+// through states that overlap: only the state it leaves counts.
 type catalogOverlaps struct {
 	benefits []gen.ListRecurringBenefitOverlapsRow
 	metered  []gen.ListMeteredPriceOverlapsRow
+	whole    bool
 }
 
-func readCatalogOverlaps(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) (catalogOverlaps, error) {
-	var out catalogOverlaps
+func readCatalogOverlaps(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, whole bool) (catalogOverlaps, error) {
+	out := catalogOverlaps{whole: whole}
 	var err error
-	if out.benefits, err = q.ListRecurringBenefitOverlaps(ctx, merchantID); err != nil {
+	if out.benefits, err = q.ListRecurringBenefitOverlaps(ctx, merchantID); err != nil || !whole {
 		return out, err
 	}
 	out.metered, err = q.ListMeteredPriceOverlaps(ctx, merchantID)
@@ -172,7 +175,7 @@ func readCatalogOverlaps(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 // refuseNew refuses an overlap the change created. An overlap the catalog
 // already held does not block unrelated edits.
 func (before catalogOverlaps) refuseNew(ctx context.Context, q *gen.Queries, merchantID uuid.UUID) error {
-	after, err := readCatalogOverlaps(ctx, q, merchantID)
+	after, err := readCatalogOverlaps(ctx, q, merchantID, before.whole)
 	if err != nil {
 		return err
 	}
