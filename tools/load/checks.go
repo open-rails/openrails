@@ -98,7 +98,8 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 	final := map[string]map[string]storedEvents{}
 	// Raw events keep their priced quantities: at a per-unit price, the
 	// amount a gate captured is the quantity times it.
-	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toString(customer_id), count(), toInt64(sum(arraySum(charges.quantity))) FROM `"+schema+"`.usage_events FINAL GROUP BY merchant_id, customer_id")
+	// Refused items are stored too, with their code; no capture is one.
+	rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toString(customer_id), count(), toInt64(sum(arraySum(charges.quantity))) FROM `"+schema+"`.usage_events FINAL WHERE outcome != 'refused' GROUP BY merchant_id, customer_id")
 	if err != nil {
 		w.fail("final counts: %v", err)
 	} else {
@@ -119,7 +120,7 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 		_ = rows.Close()
 	}
 	raw := map[string]int64{}
-	if rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), count() FROM `"+schema+"`.usage_events GROUP BY merchant_id"); err == nil {
+	if rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), count() FROM `"+schema+"`.usage_events WHERE outcome != 'refused' GROUP BY merchant_id"); err == nil {
 		for rows.Next() {
 			var m string
 			var n uint64
@@ -176,12 +177,14 @@ func (e *env) checkWorld(ctx context.Context, w *WorldResult, schema string, see
 // charged quantity and its amount at the plan's unit price.
 type storedEvents struct{ n, quantity, amount int64 }
 
-// checkRollups compares each merchant's summing rollups, read as stored (no
-// FINAL: they sum and keep no event id), with its raw events under FINAL:
+// checkRollups compares each merchant's running totals in the rollups,
+// read as stored (no FINAL: they sum), with its raw events under FINAL, once
+// the rollup job has rolled up the window of the last raw event:
 // usage_periods and usage_history each count every event once (their
-// no-meter rows) and sum the charges' quantities. A delivery a table took
-// twice stays in its sums whatever merges did to the raw copy.
+// no-meter rows) and sum the charges' quantities.
 func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, bySlug map[string]string, final map[string]map[string]storedEvents) {
+	lag, err := e.awaitRollups(ctx, schema)
+	w.check("rollups-caught-up", err == nil, "%s after the checks began; %v", lag.Round(time.Second), err)
 	type sums struct{ requests, quantity int64 }
 	want := map[string]sums{}
 	for _, slug := range bySlug {
@@ -193,7 +196,8 @@ func (e *env) checkRollups(ctx context.Context, w *WorldResult, schema string, b
 		want[slug] = s
 	}
 	for _, table := range []string{"usage_periods", "usage_history"} {
-		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), toInt64(sumIf(quantity, meter != '')) FROM `"+schema+"`."+table+" GROUP BY merchant_id")
+		rows, err := e.ch.Query(ctx, "SELECT toString(merchant_id), toInt64(sumIf(requests, meter = '')), toInt64(sumIf(quantity, meter != '')) FROM `"+schema+"`."+table+
+			" WHERE "+runningTotal+" GROUP BY merchant_id")
 		if err != nil {
 			w.fail("rollups: %s: %v", table, err)
 			continue
@@ -403,7 +407,8 @@ type QueryStats struct {
 }
 
 const queryKinds = `multiIf(
-  query_kind = 'Insert' AND query ILIKE '%usage_intake%', 'insert_usage',
+  query_kind = 'Insert' AND match(query, '(?i)^\\s*INSERT INTO \\S*usage_events'), 'insert_usage',
+  query_kind = 'Insert', 'insert_rollups',
   query ILIKE '%usage_events FINAL ARRAY JOIN%', 'forgiveness_shares',
   query ILIKE '%usage_events%', 'usage_events',
   query ILIKE '%limit_usage%', 'view_limit_usage',
@@ -595,6 +600,9 @@ const (
 	maxWarmP99US    = 100
 	backlogSeconds  = 2
 	backlogFloorSec = 3
+	// maxUnserved is the share of a step's decisions that may answer
+	// unavailable or fail: one refused for want of capacity was not served.
+	maxUnserved = 0.01
 )
 
 // pgWrite is one measure of Postgres's writes; growth under slack a second
@@ -617,6 +625,9 @@ func (st Step) backlogGrew() bool {
 	return st.BacklogEnd-st.BacklogStart > backlogSeconds*int64(st.Rate) && st.BacklogEnd > backlogFloorSec*int64(st.Rate)
 }
 
+// settles reports a step whose hot backlog was measured and did not grow.
+func (st Step) settles() bool { return !st.BacklogUnmeasured && !st.backlogGrew() }
+
 // checkScale holds every step of the scale world's ramp to the load gate;
 // stopped is why the ramp ended early, if it did.
 func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
@@ -630,9 +641,11 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 	for _, st := range w.Steps {
 		ran[st.Rate] = true
 		name := func(check string) string { return fmt.Sprintf("step-%d/%s", st.Rate, check) }
-		w.check(name("settles"), st.BacklogStart >= 0 && st.BacklogEnd >= 0 && !st.backlogGrew(),
+		w.check(name("settles"), st.settles(),
 			"hot backlog %d → %d events over %.0f s; hot stored %.0f events/s (every merchant %.0f) of %.0f decided", st.BacklogStart, st.BacklogEnd, st.Seconds, st.HotStored, loadOf(st).Stored, st.Achieved)
 		w.check(name("warm-p99"), st.Warm > 0 && st.WarmP99US <= maxWarmP99US, "%d warm hot decisions, p99 %s ms (at most %s)", st.Warm, ms(st.WarmP99US), ms(maxWarmP99US))
+		ok, detail := st.served()
+		w.check(name("available"), ok, "%s", detail)
 		l := st.Load
 		if l == nil {
 			w.check(name("measured"), false, "no load measured")
@@ -666,6 +679,15 @@ func checkScale(w *WorldResult, sp ScalePlan, stopped string) {
 		detail = fmt.Sprintf("steps %s did not run: %s", strings.Join(missing, ", "), stopped)
 	}
 	w.check("ramp-complete", len(missing) == 0, "%s", detail)
+}
+
+// served reports whether at most maxUnserved of the step's decisions
+// answered unavailable or failed.
+func (st Step) served() (bool, string) {
+	decided := st.Achieved * st.Seconds
+	unserved := float64(st.Unavailable + st.Errors)
+	ok := decided > 0 && unserved <= maxUnserved*decided
+	return ok, fmt.Sprintf("%d unavailable and %d failed of %.0f decisions (at most %.0f%%)", st.Unavailable, st.Errors, decided, 100*maxUnserved)
 }
 
 func loadOf(st Step) *StepLoad {
