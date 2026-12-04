@@ -5,13 +5,13 @@ configuration (display name, settings, notices, PSPs and custodians with
 credentials) from a file or Vault, never PostgreSQL; records the identities history
 points at; routes callbacks to their PSP; and moves a book between deployments. Guides:
 [merchant configuration](../client.md#merchant-configuration-and-psps), [Vault](../standalone.md#vault),
-[portability](../client.md#imports-and-archives), [tenant binding](../embedded.md#merchants).
+[portability](../client.md#imports-and-archives), [issuers and tenants](../embedded.md#merchants).
 
 ## Concepts
 
 - **Merchant**: a `billing.merchants` row: `id` (the identity), `slug` (a renamable
-  name), `status` (`active`, `deleted`), optional `permission_group_id` (its AuthKit
-  group, equal to `id`) and `tenant_id`. Global by design.
+  name), `status` (`active`, `deleted`) and optional `permission_group_id` (its AuthKit
+  group, equal to `id`). Global by design.
 - **Declaration**: `billing.MerchantDeclaration`, an entry of `Config.Merchants` or of the standalone manifest.
 - **Documents**: `merchantdocs.Merchant`, `merchantdocs.PSP`, `merchantdocs.Custodian`;
   a `merchantdocs.Set` is one merchant's, with revisions and those it does not serve
@@ -28,8 +28,9 @@ points at; routes callbacks to their PSP; and moves a book between deployments. 
 
 - **Embedded.** `openrails.New` provisions each declaration (`upsertMerchantConfig`
   → `merchantbootstrap.ProvisionMerchant`): found by slug, else registered without a
-  group (`db.RegisterUnboundMerchant`). A `Binding` is verified first
-  (`merchantbinding.Verify` over `Deps.MerchantGroups`) and never inserted.
+  group (`db.RegisterUnboundMerchant`); one a control plane's group owns is
+  refused. `config.ValidateIssuers` first refuses declared issuers that do not
+  pick one merchant each (`Issuer`, with `Tenants` where merchants share it).
 - **Standalone.** The control plane creates the row and its AuthKit group in one
   transaction (`merchants.Service.Provision`): [standalone server](standalone-server.md).
 - **Names.** `Service.Rename` applies `config.NamingPolicy` and changes the slug;
@@ -128,7 +129,7 @@ answers `503`, so the provider retries.
   (`CheckBillingRestoreBalances`) and streams each discovered table via PostgreSQL `COPY TO STDOUT`.
   The header carries `schema_digest` and the footer holds the row count and SHA-256 (`internal/archivewire`). A failed export
   puts back the writes it found unless the controls changed since.
-- **Restore** (`merchantarchive.Restore`). The header's merchant and tenant must be
+- **Restore** (`merchantarchive.Restore`). The header's merchant must be
   the target's. In one merchant transaction: `destructiveArchiveBarrier`, a
   `billing_restore` receipt (`beginRestore`; a landed one replays), the archive's
   `schema_digest` checked against the target's, each table streamed via PostgreSQL
@@ -146,7 +147,7 @@ answers `503`, so the provider retries.
 
 ## Interfaces
 
-- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`, `billing.MerchantBinding`.
+- Go: `Merchant.Get`, `Merchant.Update`, `Merchant.Import`; HTTP: the PSP and custodian routes, `GET /v1/merchant/billing-archive`, `POST /v1/merchant/billing-archive`; Go types `billing.MerchantDeclaration`, `billing.PSPConfig`.
 - HTTP (`RouteGroups.MerchantConfig`): `/v1/merchant/configuration`,
   `/v1/merchant/psps`, `/v1/merchant/custodians`,
   `/v1/merchant/billing-archive`. No route creates or deletes a merchant.
@@ -203,8 +204,9 @@ Checks:
 - `merchantRoutes` and `pspsRoutes` declare `Group: MerchantConfig`; both
   `/v1/merchant/billing-archive` routes are `LevelUpdate`.
 - `VaultSource.MerchantPath` is the only builder of a merchant's Vault path.
-- `Restore` compares `header.MerchantID` and `header.TenantID` with the target.
+- `Restore` compares `header.MerchantID` with the target.
 - OR-J06-S04 (secrets redacted), OR-J06-S06 (custody ownership), OR-J31-S02.
+- OR-J01-S68: merchants sharing an issuer each admit only the users of the tenants they name; another tenant is `merchant_unresolved`. OR-J01-S69: an issuer that does not pick one merchant per tenant refuses `New`.
 
 ### 5. Contracts match the code
 The client methods are in `api/go.txt`. Declarations and documents parse strictly.

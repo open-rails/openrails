@@ -404,3 +404,89 @@ type RefNormalizer interface {
 type BillingPortalProvider interface {
 	CreateBillingPortalSession(ctx context.Context, customerID, returnURL string) (string, error)
 }
+
+// SubscriptionConvergeRequest identifies one provider subscription to fetch
+// and converge locally.
+type SubscriptionConvergeRequest struct {
+	MerchantID            uuid.UUID
+	PSPID                 uuid.UUID
+	Rail                  string
+	SubscriptionReference string
+	EventType             string
+	EventCreated          int64
+}
+
+// SubscriptionConverger fetches current provider truth for one subscription
+// and converges local state. env carries the caller's domain collaborators
+// (typed as any to keep Layer 0 free of domain module imports).
+type SubscriptionConverger interface {
+	ConvergeSubscription(ctx context.Context, env any, req SubscriptionConvergeRequest) (uuid.UUID, error)
+}
+
+// ChargebackAttacher attaches an unmatched provider chargeback case to the
+// operator-identified charge and applies its ledger and lifecycle effects.
+type ChargebackAttacher interface {
+	AttachChargeback(ctx context.Context, dispatcher any, disputeID, paymentID uuid.UUID, actor, reason string) error
+}
+
+// ManagedWebhookParams carries the inputs for reconciling a rail's managed
+// webhook endpoint on one PSP.
+type ManagedWebhookParams struct {
+	Config              *billing.Config
+	MerchantID          billing.MerchantID
+	PSPID               uuid.UUID
+	ProviderEnvironment string
+	AccountID           string
+	Database            string
+	// WritesLimited reports whether the merchant's write posture is below full.
+	WritesLimited bool
+	// WritesLimitedReason explains why writes are held when WritesLimited is true.
+	WritesLimitedReason string
+	Now                 time.Time
+	AllowRetire         bool
+	RetireOverlap       time.Duration
+	ReplicaPublicURLs   []string
+}
+
+// ForeignWebhookEndpoint identifies a managed endpoint belonging to another
+// OpenRails database on the same provider account.
+type ForeignWebhookEndpoint struct {
+	ID       string `json:"id"`
+	URL      string `json:"url"`
+	Database string `json:"database"`
+}
+
+// SupersededWebhookEndpoint is a managed endpoint that a newer one replaced.
+type SupersededWebhookEndpoint struct {
+	ID          string
+	APIVersion  string
+	Since       time.Time
+	RetireAfter time.Time
+}
+
+// ManagedWebhookResult reports the outcome of reconciling one PSP's managed
+// webhook endpoint.
+type ManagedWebhookResult struct {
+	Action           string
+	EndpointID       string
+	Foreign          []ForeignWebhookEndpoint
+	Skipped          bool
+	SkipReason       string
+	SecretName       string
+	WebhookURL       string
+	Retired          []string
+	RetirePending    []SupersededWebhookEndpoint
+	OperatorAction   string
+	DocumentRevision int64
+	DocumentLoaded   bool
+}
+
+// WebhookRegistrationManager registers, reconciles, and digests a rail's
+// managed webhook endpoints.
+type WebhookRegistrationManager interface {
+	// WebhookDigest returns the settlement digest for a PSP's managed endpoint.
+	WebhookDigest(cfg *billing.Config, database, accountID, environment string, revision int64) string
+	// ReconcileManagedWebhook ensures one PSP's managed webhook endpoint matches
+	// the desired configuration and retires superseded endpoints when allowed.
+	ReconcileManagedWebhook(ctx context.Context, params ManagedWebhookParams) (ManagedWebhookResult, error)
+}

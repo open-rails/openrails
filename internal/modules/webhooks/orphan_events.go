@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/rails"
 )
 
-// keepEvent keeps a provider event about an object OpenRails has no record
+// KeepEvent keeps a provider event about an object OpenRails has no record
 // of as an orphan of cause (blocks.ChargeUnknown, blocks.SubscriptionUnknown),
 // racing its object: it applies again once the object is recorded
 // (blocks.Charged, blocks.Landed), and a person is asked to find the object
@@ -28,7 +27,7 @@ import (
 // body is what the event's handler reads of it, never a person's details. An
 // object recorded meanwhile is a retryable error, so the redelivery applies
 // the event.
-func keepEvent(ctx context.Context, database *db.DB, cause blocks.Cause, rail, eventType, key string, body any, now time.Time) error {
+func KeepEvent(ctx context.Context, database *db.DB, cause blocks.Cause, rail, eventType, key string, body any, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -58,41 +57,9 @@ func (d *WebhookDispatcher) Replay(ctx context.Context, rail, eventType, key str
 	return replayer.ReplayOrphan(ctx, d, eventType, key, body)
 }
 
-// ReplayStripeOrphan replays a kept Stripe dispute or early-fraud-warning event.
-func (d *WebhookDispatcher) ReplayStripeOrphan(ctx context.Context, eventType string, body json.RawMessage) error {
-	service := d.stripeService(nil, d.Log)
-	switch {
-	case strings.HasPrefix(eventType, "charge.dispute."):
-		return service.handleDispute(ctx, eventType, body)
-	case strings.HasPrefix(eventType, "radar.early_fraud_warning."):
-		return service.handleEarlyFraudWarning(ctx, body)
-	}
-	return fmt.Errorf("replay stripe %s: no such kept event", eventType)
-}
-
-// ReplayCCBillOrphan replays a kept CCBill webhook event.
-func (d *WebhookDispatcher) ReplayCCBillOrphan(ctx context.Context, eventType string, body json.RawMessage) error {
-	account, err := d.pspAccount(ctx)
-	if err != nil {
-		return err
-	}
-	service, err := d.ccbillService(ctx, account, CCBillWebhookEvent{EventType: CCBillWebhookEventType(eventType), EventBody: body}, d.Log)
-	if err != nil {
-		return err
-	}
-	return service.handleCCBillWebhookDispatch(ctx)
-}
-
-// ReplayNMIOrphan replays a kept NMI webhook event.
-func (d *WebhookDispatcher) ReplayNMIOrphan(ctx context.Context, eventType, key string, body json.RawMessage) error {
-	service := d.nmiWebhookService()
-	service.Data = NMIWebhookEvent{EventID: key, EventType: NMIWebhookEventType(eventType), EventBody: body}
-	return service.handleWebhook(ctx)
-}
-
-// picked is the fields of a provider's JSON object an event's handler reads:
-// what a kept event stores of it.
-func picked(raw json.RawMessage, fields ...string) map[string]json.RawMessage {
+// PickedFields is the fields of a provider's JSON object an event's handler
+// reads: what a kept event stores of it.
+func PickedFields(raw json.RawMessage, fields ...string) map[string]json.RawMessage {
 	var all map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &all)
 	out := make(map[string]json.RawMessage, len(fields))
@@ -104,8 +71,8 @@ func picked(raw json.RawMessage, fields ...string) map[string]json.RawMessage {
 	return out
 }
 
-// pspAccount is the account id of the PSP on ctx, as its webhooks route.
-func (d *WebhookDispatcher) pspAccount(ctx context.Context) (string, error) {
+// PSPAccount is the account id of the PSP on ctx, as its webhooks route.
+func (d *WebhookDispatcher) PSPAccount(ctx context.Context) (string, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return "", err

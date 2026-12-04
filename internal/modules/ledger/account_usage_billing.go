@@ -466,35 +466,38 @@ func (s *Service) BillDueUsageAccount(ctx context.Context, customer uuid.UUID, c
 	return billed, err
 }
 
-// customerCollection is a customer's collection agreement: its default card,
+// CustomerCollection is a customer's collection agreement: its default card,
 // and whether it revoked collection.
-type customerCollection struct {
-	card    *uuid.UUID
-	revoked bool
+type CustomerCollection struct {
+	Card    *uuid.UUID
+	Revoked bool
 }
 
-// readCollection reads the customer's collection agreement; a customer with
-// no row has none.
-func readCollection(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID) (customerCollection, error) {
+// ReadCustomerCollection reads the customer's collection agreement; a
+// customer with no row has none.
+func ReadCustomerCollection(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID) (CustomerCollection, error) {
 	row, err := q.GetCustomerCollection(ctx, gen.GetCustomerCollectionParams{MerchantID: merchantID, CustomerID: customer})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return customerCollection{}, nil
+		return CustomerCollection{}, nil
 	}
 	if err != nil {
-		return customerCollection{}, err
+		return CustomerCollection{}, err
 	}
-	return customerCollection{card: row.DefaultPaymentMethodID, revoked: row.CollectionRevokedAt != nil}, nil
+	return CustomerCollection{Card: row.DefaultPaymentMethodID, Revoked: row.CollectionRevokedAt != nil}, nil
 }
 
 // canCollectUsage reports whether row's usage can be collected from its
 // customer (c): collection is not revoked, the currency is fiat and the
 // default card is chargeable, through one PSP, under a live unscheduled
 // mandate.
-func (s *Service) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, c customerCollection) (bool, error) {
-	if c.revoked || c.card == nil || moneyutil.RequireFiatCurrency(row.Currency) != nil || s.usageCollectible == nil {
+func (s *Service) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, c CustomerCollection) (bool, error) {
+	if s.usageCollectible == nil {
+		return false, errNoUsageCollectibility
+	}
+	if c.Revoked || c.Card == nil || moneyutil.RequireFiatCurrency(row.Currency) != nil {
 		return false, nil
 	}
-	return s.usageCollectible(ctx, q, row.MerchantID, row.CustomerID, row.Currency, c.card)
+	return s.usageCollectible(ctx, q, row.MerchantID, row.CustomerID, row.Currency, c.Card)
 }
 
 // usageAdmissionBillingMode is the billing mode usageAdmissionCapacity admits
@@ -502,8 +505,8 @@ func (s *Service) canCollectUsage(ctx context.Context, q *gen.Queries, row gen.B
 // collected, even on a credit line of 0; revoked collection is prepaid.
 func (s *Service) usageAdmissionBillingMode(ctx context.Context, row gen.BillingMoneyAccount) (string, error) {
 	q := s.db.Gen(ctx)
-	c, err := readCollection(ctx, q, row.MerchantID, row.CustomerID)
-	if err != nil || c.revoked {
+	c, err := ReadCustomerCollection(ctx, q, row.MerchantID, row.CustomerID)
+	if err != nil || c.Revoked {
 		return BillingModePrepaid, err
 	}
 	cfg, cur, err := s.usageBillingConfig(ctx, row.Currency)
@@ -575,11 +578,11 @@ func (s *Service) usageAdmissionCapacity(ctx context.Context, q *gen.Queries, cu
 	if err != nil {
 		return capacity, err
 	}
-	c, err := readCollection(ctx, q, mid.UUID(), customer.UUID())
+	c, err := ReadCustomerCollection(ctx, q, mid.UUID(), customer.UUID())
 	if err != nil {
 		return capacity, err
 	}
-	if c.revoked {
+	if c.Revoked {
 		return prepaid()
 	}
 	row, err := q.GetMoneyAccount(ctx, gen.GetMoneyAccountParams{MerchantID: mid.UUID(), CustomerID: customer.UUID(), Currency: currency})
@@ -644,7 +647,7 @@ type usageTerms struct{ creditLimit, minimum, threshold int64 }
 // resolveUsageTerms resolves the customer's credit line (creditLimit) under
 // its bound policy (its own, else its trust tier's, else the merchant's
 // default), its minimum invoice and its collection threshold once. A
-// collection threshold changes when to invoice, never how much is  cur
+// collection threshold changes when to invoice, never how much is owed. cur
 // is nil without usage terms.
 func (s *Service) resolveUsageTerms(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, cur *billing.UsageBillingCurrency) (usageTerms, error) {
 	terms := usageTerms{minimum: usageMinimumInvoice(row, cur)}

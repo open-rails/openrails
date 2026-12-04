@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -42,9 +41,9 @@ type Importer struct {
 	Rails     *rails.Registry
 	// Catalogs reads the plans and prices the PSP's provider prices bind.
 	Catalogs *providercatalog.Catalogs
-	// WireDataLink adjusts each DataLink client a pull builds (test seam).
-	WireDataLink func(*ccbill.DataLinkClient)
-	Directory    identity.Directory
+	// WireClient adjusts each rail client a pull builds (test seam).
+	WireClient any
+	Directory  identity.Directory
 	// Disputes records the disputes a pull reads, as their webhooks would.
 	Disputes reconcile.DisputeRecorder
 	Clock    clockwork.Clock
@@ -94,7 +93,7 @@ func Transient(err error) bool {
 // Paced reports how long a step waits for its PSP's next request slot (a live
 // CCBill account's DataLink answers once an hour): not a failure, and the
 // step resumes where it stopped.
-func Paced(err error) (time.Duration, bool) { return ccbill.PacedFor(err) }
+func Paced(err error) (time.Duration, bool) { return reconcile.PacedWait(err) }
 
 // RetryCap is the longest wait between two attempts of a step.
 const RetryCap = time.Hour

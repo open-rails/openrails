@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -246,7 +247,7 @@ func storedCardCheck(ctx context.Context, q *gen.Queries, old, s *gen.BillingSub
 	if err != nil || card == nil {
 		return err
 	}
-	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: s.MerchantID, PaymentMethodID: *card})
+	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: s.MerchantID, PaymentMethodID: *card, Custodians: custodians.KindsAskingForUpdates()})
 }
 
 // Card is the card a subscription renews on: its own, else, a priced card
@@ -353,7 +354,7 @@ func DefaultCardChanged(ctx context.Context, q *gen.Queries, merchantID, custome
 	if to == nil {
 		return nil
 	}
-	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: merchantID, PaymentMethodID: *to})
+	return q.MarkStoredCardCheck(ctx, gen.MarkStoredCardCheckParams{MerchantID: merchantID, PaymentMethodID: *to, Custodians: custodians.KindsAskingForUpdates()})
 }
 
 // ReleaseInactiveDefault clears the card as its customer's default once it is

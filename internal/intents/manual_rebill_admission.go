@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -21,14 +22,15 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-// EnqueueScheduled accepts one immutable dunning attempt while holding the
-// subscription lock, for its operation's own job to run. The same operation
-// owns preparation, submission, recovery and lifecycle effects; there is no
-// second dunning lease to infer ownership.
-func (h *ManualRebillHandler) EnqueueScheduled(ctx context.Context, subscriptionID uuid.UUID) (gen.BillingProviderIntent, error) {
-	row, _, err := h.enqueueRebill(ctx, subscriptionID, uuid.Nil, "", nil)
+// EnqueueScheduledManualRebill accepts one immutable dunning attempt while
+// holding the subscription lock, for its operation's own job to run. The same
+// operation owns preparation, submission, recovery and lifecycle effects;
+// there is no second dunning lease to infer ownership.
+func EnqueueScheduledManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID uuid.UUID) (gen.BillingProviderIntent, error) {
+	row, _, err := enqueueManualRebill(ctx, database, clock, subscriptionID, uuid.Nil, "", nil)
 	return row, err
 }
 
@@ -46,29 +48,30 @@ var (
 	ErrRebillUnsupported  = errors.New("customer-present retry is unsupported for this subscription")
 )
 
-// EnqueueCustomer shares the scheduled admission lock and ownership. The HTTP
-// command supplies customerID only after verifying the customer's own action.
-func (h *ManualRebillHandler) EnqueueCustomer(ctx context.Context, subscriptionID, customerID uuid.UUID, clientKey string, method *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
+// EnqueueCustomerManualRebill shares the scheduled admission lock and
+// ownership. The HTTP command supplies customerID only after verifying the
+// customer's own action.
+func EnqueueCustomerManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, clientKey string, method *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
 	if customerID == uuid.Nil || strings.TrimSpace(clientKey) == "" || len(clientKey) > 255 {
 		return gen.BillingProviderIntent{}, false, errors.New("customer and a 1-255 byte idempotency key required")
 	}
 	if method != nil && *method == uuid.Nil {
 		return gen.BillingProviderIntent{}, false, errors.New("payment method is invalid")
 	}
-	return h.enqueueRebill(ctx, subscriptionID, customerID, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customerID, strings.TrimSpace(clientKey)), method)
+	return enqueueManualRebill(ctx, database, clock, subscriptionID, customerID, payments.CustomerPaymentKey(subscriptions.TypeManualRebill, customerID, strings.TrimSpace(clientKey)), method)
 }
 
-func (h *ManualRebillHandler) enqueueRebill(ctx context.Context, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
+func enqueueManualRebill(ctx context.Context, database *db.DB, clock clockwork.Clock, subscriptionID, customerID uuid.UUID, customerKey string, requestedMethod *uuid.UUID) (gen.BillingProviderIntent, bool, error) {
 	var accepted gen.BillingProviderIntent
 	replayed := false
 	customer := customerKey != ""
-	now := h.now()
+	now := timeutil.FirstClock(clock).Now()
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return accepted, replayed, err
 	}
-	err = h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := h.DB.NewWithPgxTx(tx)
+	err = database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := database.NewWithPgxTx(tx)
 		sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subscriptionID)
 		if err != nil {
 			return err

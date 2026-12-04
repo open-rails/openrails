@@ -105,12 +105,11 @@ func TestLedgerMaintenance(t *testing.T) {
 		require.Len(t, ledger.Items, 1)
 		meterForCapture(t, w)
 		stream := newStream()
-		deplete := numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-			EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(int64(1000)), Source: "critical", SourceID: "deplete"})
+		deplete := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1000)), Source: "critical", ID: "deplete"}}
 		settleUsage(t, w.alpha, stream, deplete...)
 		balance(t, w.alpha, customer, 0, 1000, 1000)
-		replay := settleUsage(t, w.alpha, stream, deplete...)
-		require.EqualValues(t, 1, replay.Usage.ThroughN, "a resend answers its receipt")
+		resendUsage(t, w.alpha, stream, deplete...)
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{computeView(customer)}})
 		require.Zero(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining, "pending usage is off the balance as if posted")
 		balance(t, w.alpha, customer, 0, 1000, 1000)

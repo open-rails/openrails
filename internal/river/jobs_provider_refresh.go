@@ -21,7 +21,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/identity"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
@@ -100,7 +99,7 @@ type ProviderRefreshWorker struct {
 	Contacts identity.Directory
 
 	// WireDataLink adjusts each DataLink client a pass arms (test seam).
-	WireDataLink func(*ccbill.DataLinkClient)
+	WireDataLink any
 	// Verifier reads the unverified rows, every rail's; nil reads none.
 	Verifier *reconcile.Verifier
 	// Positive usage-invoice recovery does not authorize provider or lifecycle writes.

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const shards = 12 // ci.yaml's CRITICAL_SHARDS
+const shards = 28 // ci.yaml's CRITICAL_SHARDS
 
 func repo(t *testing.T) *suite {
 	t.Helper()
@@ -329,8 +329,14 @@ func TestADuplicatedKeyIsRefused(t *testing.T) {
 }
 
 // A test past its limit is stopped with every goroutine's stack and fails;
-// the tests after it still run, and none runs twice.
+// the tests after it still run, and none runs twice: under go test, and with
+// a test binary built beforehand, run through test2json.
 func TestTheWatchdogStopsAStuckTestAndRunsTheRest(t *testing.T) {
+	t.Run("go-test", func(t *testing.T) { watchdogStopsAStuckTest(t, false) })
+	t.Run("test-binary", func(t *testing.T) { watchdogStopsAStuckTest(t, true) })
+}
+
+func watchdogStopsAStuckTest(t *testing.T, prebuilt bool) {
 	dir := t.TempDir()
 	for name, body := range map[string]string{
 		"go.mod": "module " + pkg + "\n\ngo 1.24\n",
@@ -352,12 +358,23 @@ func TestAfter(t *testing.T) {}
 			t.Fatal(err)
 		}
 	}
+	binary := filepath.Join(dir, "critical.test")
+	if prebuilt {
+		build := exec.Command("go", "test", "-c", "-o", binary, ".")
+		build.Dir, build.Env = dir, append(os.Environ(), "GOWORK=off")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
 	var report, log strings.Builder
 	w := &watch{dir: dir, report: &report, out: io.Discard, log: &log, limit: func(test string) time.Duration {
 		return map[bool]time.Duration{true: 2 * time.Second, false: time.Minute}[test == "TestStuck"]
 	}}
 	stopped, err := w.run(func(timeout time.Duration, done map[string]bool) []string {
-		return append(append([]string{"test", "-json", "-count=1", "-timeout", timeout.String()}, selection{skip: map[string]bool{}}.testArgs(done)...), ".")
+		if prebuilt {
+			return testBinary(binary, timeout, selection{skip: map[string]bool{}}.testArgs(done))
+		}
+		return append(append([]string{"go", "test", "-json", "-count=1", "-timeout", timeout.String()}, selection{skip: map[string]bool{}}.testArgs(done)...), ".")
 	}, time.Now().Add(5*time.Minute))
 	if !slices.Equal(stopped, []string{"TestStuck"}) || err == nil {
 		t.Fatalf("stopped %v, err %v; want TestStuck stopped and an error", stopped, err)
@@ -369,10 +386,18 @@ func TestAfter(t *testing.T) {}
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
 			t.Fatalf("%q: %v", line, err)
 		}
+		if e.Package != pkg {
+			t.Fatalf("an event of package %q: %s", e.Package, line)
+		}
 		if e.Action == "pass" || e.Action == "fail" {
 			results[e.Test] = append(results[e.Test], e.Action)
 		}
 		dump = dump || strings.Contains(e.Output, "critical.TestStuck(")
+	}
+	// The rerun's package result passes, as check requires (test2json reports
+	// none for the stopped run; go test a fail).
+	if n := len(results[""]); n == 0 || results[""][n-1] != "pass" {
+		t.Errorf("package results %v; want the last to pass", results[""])
 	}
 	for test, want := range map[string][]string{"TestBefore": {"pass"}, "TestStuck": {"fail"}, "TestAfter": {"pass"}} {
 		if !slices.Equal(results[test], want) {

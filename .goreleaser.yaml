@@ -9,7 +9,6 @@ project_name: openrails
 git:
   ignore_tags:
     - "server/*"
-    - "adapters/authkit/*"
 
 before:
   hooks:

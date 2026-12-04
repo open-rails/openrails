@@ -5,7 +5,9 @@ description: >-
   module cache is kept, one entry per go.sum for every family. Only a push to
   rc/** or master saves, in that branch's scope, and then deletes the family's
   older entries there. Pull requests restore their base's; dispatches on the
-  RC its own; everything else master's.
+  RC its own; everything else master's. A saving job restores with prune, so
+  it saves only the build entries it used: the entry stays the size of one
+  build instead of growing with every push.
 
 inputs:
   family:
@@ -13,6 +15,9 @@ inputs:
     required: true
   save:
     description: "'true' saves (end of job, pushes only; the job needs actions: write); otherwise restores (after setup-go, before any other go command)."
+    default: "false"
+  prune:
+    description: "'true' on the restore of a job that saves: the save then drops the build entries the job did not use."
     default: "false"
 runs:
   using: composite
@@ -41,6 +46,7 @@ runs:
           exit 0
         fi
         printf 'paths<<EOF\n%s\n%s\nEOF\n' "$(go env GOCACHE)" "$modules" >> "$GITHUB_OUTPUT"
+        echo "gocache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
         # cgo objects differ between runner images, and so does everything built on them.
         family="go-v5-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-unknown}-$FAMILY-"
         prefix="$family$(go env GOVERSION)-"
@@ -63,6 +69,28 @@ runs:
       run: |
         echo "GO_CACHE_RESTORED=${MATCHED:-none}" >> "$GITHUB_ENV"
         echo "Restored ${MATCHED:-no Go cache}"
+    # Go refreshes a used entry's mtime only when it is over an hour old: aged
+    # entries the job uses get a new one, so the save keeps exactly those.
+    - name: Age the restored build cache
+      if: ${{ inputs.save != 'true' && inputs.prune == 'true' && steps.name.outputs.gocache != '' }}
+      shell: bash
+      env:
+        GOCACHE_DIR: ${{ steps.name.outputs.gocache }}
+      run: |
+        mkdir -p "$GOCACHE_DIR"
+        find "$GOCACHE_DIR" -mindepth 2 -type f -exec touch -m -d '2 hours ago' {} +
+        touch "$RUNNER_TEMP/go-cache-aged"
+    - name: Drop the build entries the job did not use
+      if: ${{ !cancelled() && inputs.save == 'true' && github.event_name == 'push' && steps.name.outputs.gocache != '' }}
+      shell: bash
+      env:
+        GOCACHE_DIR: ${{ steps.name.outputs.gocache }}
+      run: |
+        # Only a restore with prune aged the entries.
+        [[ -e "$RUNNER_TEMP/go-cache-aged" ]] || exit 0
+        before=$(du -sm "$GOCACHE_DIR" | cut -f1)
+        find "$GOCACHE_DIR" -mindepth 2 -type f ! -newer "$RUNNER_TEMP/go-cache-aged" -delete
+        echo "Build cache: ${before} MB restored and built, $(du -sm "$GOCACHE_DIR" | cut -f1) MB used by this job"
     - name: Save Go caches
       id: save
       if: ${{ !cancelled() && inputs.save == 'true' && github.event_name == 'push' && env.GO_CACHE_RESTORED != steps.name.outputs.key }}

@@ -39,15 +39,13 @@ func TestCredits(t *testing.T) {
 		require.Equal(t, "holds[0].unit", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: balanceHold(customer, 600)})
 		balance(t, w.alpha, customer, 1000, 0, 1000)
-		item := numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-			EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(int64(450)), Source: "critical", SourceID: "reserved-work"})
-		out := settleUsage(t, w.alpha, stream, item...)
-		require.EqualValues(t, 1, out.Usage.ThroughN)
+		item := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(450)), Source: "critical", ID: "reserved-work"}}
+		settleUsage(t, w.alpha, stream, item...)
 		// The 450 is pending, off what the customer may spend at once; the
 		// ledger has not moved.
 		balance(t, w.alpha, customer, 550, 450, 1000)
-		out = settleUsage(t, w.alpha, stream, item...)
-		require.EqualValues(t, 1, out.Usage.ThroughN)
+		resendUsage(t, w.alpha, stream, item...)
 		balance(t, w.alpha, customer, 550, 450, 1000)
 		// A billing pass within the period posts nothing; the one past its
 		// end posts it.

@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -153,4 +154,64 @@ type TransactionsProvider interface {
 type ChargeReader interface {
 	rails.Rail
 	ReadCharge(ctx context.Context, armed MerchantPullClients, transactionID string, paidAt time.Time) (ChargeStanding, error)
+}
+
+// PlaceTransactionsRequest carries kept orphan provider charges to be placed
+// again once their blocking cause is released.
+type PlaceTransactionsRequest struct {
+	Armed      MerchantPullClients
+	DB         *db.DB
+	Lifecycle  *subscriptions.SubscriptionLifecycleService
+	MerchantID uuid.UUID
+	PSPID      uuid.UUID
+	Raw        []json.RawMessage
+	Now        time.Time
+}
+
+// TransactionPlacer places kept orphan provider charges onto local
+// subscriptions once their blocking cause is released.
+type TransactionPlacer interface {
+	rails.Rail
+	PlaceTransactions(ctx context.Context, req PlaceTransactionsRequest) error
+}
+
+// RosterAbsenceConfirmer re-reads one subscription omitted from an exhaustive
+// roster to distinguish provider-confirmed deletion from an unheld key.
+type RosterAbsenceConfirmer interface {
+	ConfirmRosterAbsence(ctx context.Context, railSubscriptionID string) (found, deleted bool, err error)
+}
+
+// PaymentMethodConfirmer re-reads one customer vault to confirm payment-method
+// drift before raising a finding.
+type PaymentMethodConfirmer interface {
+	ConfirmPaymentMethods(ctx context.Context, railCustomerRef string) ([]RemotePaymentMethod, error)
+}
+
+// TransactionByIDReader reads specific provider transactions by ID for receipt
+// replay.
+type TransactionByIDReader interface {
+	TransactionsByID(ctx context.Context, ids []string) (map[string]RemoteTransaction, error)
+}
+
+// RefundDiffer applies rail-specific refund matching and validation rules.
+type RefundDiffer interface {
+	DiffRefund(t *RemoteTransaction, local map[string]*LocalPayment, now time.Time) (Finding, bool)
+}
+
+// PaymentAliasResolver links local PaymentIntent records to pulled charges and
+// flags conflicting allocations.
+type PaymentAliasResolver interface {
+	ResolvePaymentAliases(snap *RemoteSnapshot, local map[string]*LocalPayment) map[string]bool
+}
+
+// CallbackRebillConfirmer confirms unsigned callback rebills against pulled
+// provider exports and reports unconfirmed callbacks.
+type CallbackRebillConfirmer interface {
+	ConfirmCallbackRebills(ctx context.Context, database *db.DB, store *PGStore, pspID uuid.UUID, snap *RemoteSnapshot, readThrough, now time.Time) ([]Finding, error)
+}
+
+// SnapshotHistoryApplier recovers unknown subscription facts from a pulled
+// snapshot's export rows after an enforcing pass completes.
+type SnapshotHistoryApplier interface {
+	ApplySnapshotHistory(ctx context.Context, database *db.DB, merchantID, pspID uuid.UUID, snap *RemoteSnapshot, now time.Time) error
 }

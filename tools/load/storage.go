@@ -130,14 +130,14 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 		if end.After(to) {
 			end = to
 		}
-		shares := make([][]billing.UsageItem, reporters)
+		shares := make([][]billing.UsageEvent, reporters)
 		for ci, cu := range s.customers {
 			for range plan.StoragePerDay {
 				invoker := invokers[ci][rng.IntN(len(invokers[ci]))]
 				units := plan.Units[0] + rng.Int64N(plan.Units[1]-plan.Units[0]+1)
-				shares[ci%reporters] = append(shares[ci%reporters], billing.UsageItem{CustomerID: cu, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-					EventType: "compute", Dimensions: map[string]int64{"units": units}, Metadata: map[string]any{"model": models[rng.IntN(len(models))], "region": regions[rng.IntN(len(regions))]},
-					Source: "api", SourceID: uuid.NewString(), OccurredAt: day.Add(time.Duration(rng.Int64N(int64(end.Sub(day)))))})
+				shares[ci%reporters] = append(shares[ci%reporters], billing.UsageEvent{CustomerID: cu, Invoker: invoker, InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+					EventType: "compute", Properties: billing.UsageProperties{"units": units, "model": models[rng.IntN(len(models))], "region": regions[rng.IntN(len(regions))]},
+					Source: "api", ID: uuid.NewString(), Timestamp: day.Add(time.Duration(rng.Int64N(int64(end.Sub(day)))))})
 			}
 		}
 		// The day's usage is reported as it ends.
@@ -146,15 +146,11 @@ func (e *env) storageWorld(ctx context.Context, name string, from, to time.Time)
 		var mu sync.Mutex
 		var errs []error
 		for _, items := range shares {
-			slices.SortFunc(items, func(a, b billing.UsageItem) int { return a.OccurredAt.Compare(b.OccurredAt) })
-			for i := range items {
-				items[i].N = int64(i + 1)
-			}
+			slices.SortFunc(items, func(a, b billing.UsageEvent) int { return a.Timestamp.Compare(b.Timestamp) })
 			w.Sent += int64(len(items))
-			stream := streamMintedAt(day)
 			wg.Go(func() {
 				h := newHist()
-				err := e.syncAll(ctx, c, stream, items, h)
+				err := e.sendAll(ctx, c, items, h)
 				mu.Lock()
 				defer mu.Unlock()
 				w.Syncs.Merge(h)
@@ -260,15 +256,4 @@ func (e *env) columns(ctx context.Context, database, table string) ([]ColumnStor
 		out = append(out, c)
 	}
 	return out, rows.Err()
-}
-
-// streamMintedAt is a UUIDv7 stream id minted at an instant, as a reporter
-// would mint it then.
-func streamMintedAt(at time.Time) billing.UsageStreamID {
-	id := uuid.Must(uuid.NewV7())
-	ms := uint64(at.UnixMilli())
-	for i := range 6 {
-		id[i] = byte(ms >> (40 - 8*i))
-	}
-	return billing.UsageStreamID(id)
 }

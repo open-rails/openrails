@@ -90,7 +90,7 @@ func gate(results map[string]need, e gateEvent, summary *strings.Builder) error 
 	expected := map[string]bool{
 		"source":         e.name == "pull_request" && e.baseRef == "master",
 		"injection-scan": true, "guards": true, "go": on["core"], "lint": on["core"], "chart": on["chart"],
-		"sql": on["runtime"], "browser": on["browser"], "security": on["security"],
+		"sql": on["runtime"], "browser": on["browser"], "security": on["security"], "sast": on["security"] && tier == "full",
 		"artifact-release": on["artifacts"], "artifact-image": on["artifacts"],
 		"critical": critical == "all", "critical-coverage": critical == "all",
 		"critical-cache": tier == "push" && (on["core"] || on["runtime"]),

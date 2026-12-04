@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/vaulttest"
 	"github.com/stretchr/testify/require"
 )
@@ -769,7 +770,7 @@ products:
 		// A failed item counts in its grace window: limit usage to delete.
 		failed := usageInput(customer, "purged-failure", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
-		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2), failed)...)
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2), failed)
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)
@@ -819,7 +820,42 @@ products:
 			return rows("usage_events", "usage_periods", "usage_history", "limit_usage") == 0
 		}, 60*time.Second, 200*time.Millisecond, "the job queued with the purge deletes the merchant's usage from the store")
 	})
-	t.Run("OR-J32-S06/purge-removes-the-kept-contacts", func(t *testing.T) {
+	t.Run("OR-J32-S25/a-purge-posts-an-arrears-customers-usage-on-her-credit-line-and-raises-no-balance-alert", func(t *testing.T) {
+		a, alice := vaultUsageBillingAccount(t, behindWall(time.Second, "the host CLI's purge posts usage through its own wall clock"))
+		balance := func() *billing.Balance {
+			t.Helper()
+			b, err := invoke[*billing.Balance](t.Context(), a.alphaRemote, "GetBalance", alice, billing.GetBalanceParams{Currency: "USD"})
+			require.NoError(t, err)
+			return b
+		}
+		settleUsage(t, a.alpha, newStream(), usageInput(alice, "purge-arrears", 1))
+		require.Equal(t, billing.BillingModeArrears, balance().BillingMode, "her default card collects her usage on a credit line")
+		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"))
+
+		enableLifecycleMaintenance(t, a)
+		overlay := map[string]any{
+			"vault":      map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount},
+			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + a.schema},
+		}
+		purge := func(args ...string) *exec.Cmd {
+			return hostCLICommand(t, a.world, overlay, append([]string{"merchant", "purge", "--merchant", "alpha", "--by", "critical operator"}, args...)...)
+		}
+		out, err := purge().Output()
+		require.NoError(t, err)
+		var inventory billing.MerchantPurgeInventory
+		require.NoError(t, json.Unmarshal(out, &inventory))
+		// The purge's own ledger posts her usage and issues its invoice, whose
+		// notice changes the rows counted: the purge refuses and her account
+		// stays to read.
+		raw, err := purge("--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)).CombinedOutput()
+		require.Error(t, err, "%s", raw)
+		require.Contains(t, string(raw), "Take a fresh purge inventory")
+		require.EqualValues(t, 10_000_000, oneUsageInvoice(t, a, alice).Total, "the purge posted her usage and issued it")
+		require.Equal(t, billing.BillingModeArrears, balance().BillingMode)
+		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"), "the purge judged her owed against her credit line, not as a prepaid overdraft")
+		require.Empty(t, balanceFacts(t, a.world, alice, "balance.low"))
+	})
+	t.Run("OR-J32-S06/purge-removes-the-kept-contacts-and-customer-keys", func(t *testing.T) {
 		a, _ := newPSPWorld(t, func(w *world) { w.deps.UserInfo, w.deps.Contacts = nil, nil })
 		kept := keptCustomer(t, a, "purged-contact")
 		linked, unmatched, other := importedCopies(t, a.world, kept.UUID(), "purged-contact@directory.invalid")
@@ -837,6 +873,17 @@ products:
 			return n
 		}
 		require.Equal(t, 1, contacts())
+		require.NoError(t, a.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{kept}))
+		_, err := a.alpha.Customers().Update(t.Context(), kept, billing.UpdateCustomerParams{Key: catalog.Value("purged-contact@example.invalid")})
+		require.NoError(t, err)
+		keys := func() int {
+			t.Helper()
+			var n int
+			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "customers"}.Sanitize()+
+				" WHERE merchant_id = $1 AND key IS NOT NULL", a.alpha.MerchantID().UUID()).Scan(&n))
+			return n
+		}
+		require.Equal(t, 1, keys())
 		customers := rows("customers")
 		enableLifecycleMaintenance(t, a)
 		vault := map[string]any{"vault": map[string]any{"address": a.deps.Vault.Address(), "token": a.deps.Vault.Token(), "kv_mount": a.cfg.Vault.KVMount}}
@@ -855,9 +902,11 @@ products:
 		require.NoError(t, purge(&inventory))
 		require.Equal(t, 1, inventory.RowCounts["notifier_contacts"], "the inventory counts the notifier's contacts")
 		require.Equal(t, 3, inventory.RowCounts["import_record_contacts"], "and the imported records holding personal data")
+		require.Equal(t, 1, inventory.RowCounts["customer_keys"], "and the customers' keys")
 		var purged billing.MerchantPurge
 		require.NoError(t, purge(&purged, "--inventory", inventory.ID.String(), "--confirm", inventory.ConfirmPhrase, "--expect-rows", strconv.Itoa(inventory.TotalRows)))
 		require.Zero(t, contacts(), "the merchant's kept contacts go with it")
+		require.Zero(t, keys(), "and its customers' keys")
 		requireRefsOnly(t, a.world, linked, unmatched)
 		facts, data := importedCopy(t, a.world, other)
 		require.Equal(t, map[string]any{"subscription_ref": []any{"s2"}}, facts, "every imported record keeps only its refs")

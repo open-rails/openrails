@@ -1924,6 +1924,10 @@ FROM (
       AND f.state <> 'resolved'
       AND f.last_seen_run IS DISTINCT FROM $3
       AND f.type = ANY ($4::text[])
+      AND NOT EXISTS (
+          SELECT 1 FROM billing.incident_items i
+          JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+          WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
     ORDER BY f.id
     LIMIT $5::int
     FOR UPDATE
@@ -1947,7 +1951,8 @@ type ResolveVanishedPullIncidentsRow struct {
 
 // pull.* incidents of the given state-roster types absent from the
 // just-completed run covering their PSP vanished on their own, a dismissed
-// one too. Batched by row_limit; each with its state before.
+// one too, but for one holding an item a person approved whose work has not
+// all succeeded. Batched by row_limit; each with its state before.
 func (q *Queries) ResolveVanishedPullIncidents(ctx context.Context, arg ResolveVanishedPullIncidentsParams) ([]ResolveVanishedPullIncidentsRow, error) {
 	rows, err := q.db.Query(ctx, resolveVanishedPullIncidents,
 		arg.MerchantID,

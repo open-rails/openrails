@@ -3,6 +3,7 @@ package checkout
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -15,24 +16,21 @@ import (
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
-	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/railresolve"
-	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
-// Custodian-held cards: the custodian (Basis Theory) holds the card and the
-// NMI PSP's own gateway charges it through the custodian's proxy. Invoice pay,
-// the NMI sale and platform card setup charge through this service.
-// Network-token provisioning rides behind the merchant flag and is never
-// load-bearing.
+// Custodian-held cards: a neutral vault holds the card and the NMI PSP's own
+// gateway charges it through the custodian's proxy. Invoice pay, the NMI sale,
+// and token-vault card setup charge through this service. Network-token
+// provisioning rides behind the merchant flag and is never load-bearing.
 
 // CustodianSaleService charges custodian-held cards.
 type CustodianSaleService struct {
+	Custodians          *custodians.Registry
 	CustodianTransports custodians.Transports
 	NMIClients          *railresolve.NMIFactory
 	DB                  *db.DB
@@ -50,6 +48,13 @@ type custodialPSP struct {
 	MerchantID billing.MerchantID
 	Scope      merchants.PSPScope
 	Settings   *config.NMIProviderSettings
+}
+
+func (s *CustodianSaleService) custodiansRegistry() *custodians.Registry {
+	if s != nil && s.Custodians != nil {
+		return s.Custodians
+	}
+	return custodians.Default()
 }
 
 // resolveConfig arms the ctx merchant's custodian-held-card credentials: the
@@ -86,58 +91,88 @@ func (s *CustodianSaleService) nmiFactory() *railresolve.NMIFactory {
 	return nmiFactoryOrDefault(s.NMIClients, s.DB, s.Log)
 }
 
-func (s *CustodianSaleService) btClient(ctx context.Context, cfg *custodialPSP) (*basistheory.Client, error) {
-	if cfg == nil || cfg.Custody == nil || (cfg.Custody.Custodian != models.CustodianBasisTheory && cfg.Custody.Custodian != models.CustodianPlatform) {
-		return nil, errors.New("this custodian does not support the Basis Theory sale transport")
-	}
-	return armBasisTheoryClient(ctx, s.DB, s.CustodianTransports, cfg.MerchantID, cfg.Custody)
-}
-
-func (s *CustodianSaleService) charger(ctx context.Context, cfg *custodialPSP) (*nmiproxy.Charger, error) {
-	bt, err := s.btClient(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	posture, err := s.nmiFactory().ProxyPosture(cfg.MerchantID, cfg.Scope, cfg.Settings)
-	if err != nil {
-		return nil, err
-	}
-	return armBasisTheoryNMIProxy(s.Log, bt, posture, cfg.GatewaySecurityKey), nil
-}
-
-// basisTheory is the Basis Theory custody of the NMI PSP psp: its proxy
-// charger and the custodian's API.
-func (s *CustodianSaleService) basisTheory(ctx context.Context, psp uuid.UUID) (*custodialPSP, *nmiproxy.Charger, *basistheory.Client, error) {
+func (s *CustodianSaleService) resolveCustody(ctx context.Context, psp uuid.UUID) (*custodialPSP, custodians.Credentials, error) {
 	if s == nil {
-		return nil, nil, nil, errors.New("custodian purchase is not configured")
+		return nil, custodians.Credentials{}, errors.New("custodian purchase is not configured")
 	}
 	cfg, err := s.resolveConfig(db.WithPSPID(ctx, psp))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, custodians.Credentials{}, err
 	}
 	if cfg.Scope.ID != psp {
-		return nil, nil, nil, errors.New("the custodian's PSP resolved as another account")
+		return nil, custodians.Credentials{}, errors.New("the custodian's PSP resolved as another account")
 	}
-	bt, err := s.btClient(ctx, cfg)
+	creds, err := credentialsFromResolvedCustodian(ctx, s.DB, s.CustodianTransports, cfg.MerchantID, cfg.Custody)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, custodians.Credentials{}, err
 	}
-	proxy, err := s.charger(ctx, cfg)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return cfg, proxy, bt, nil
+	return cfg, creds, nil
 }
 
-// provisionNetworkToken creates (or dedups onto) the card's network token and
-// persists id/status/PAR. Failures warn — NT is never load-bearing on NMI.
-func (s *CustodianSaleService) provisionNetworkToken(ctx context.Context, bt *basistheory.Client, merchantID, instrumentID uuid.UUID, tokenID, invoiceID string) {
-	nt, err := bt.CreateNetworkToken(ctx, basistheory.NetworkTokenRequest{
-		TokenID:        tokenID,
-		IdempotencyKey: "btnt:" + invoiceID,
+func (s *CustodianSaleService) tokenCapture(ctx context.Context, psp uuid.UUID) (*custodialPSP, custodians.Credentials, custodians.TokenCaptureAdapter, error) {
+	cfg, creds, err := s.resolveCustody(ctx, psp)
+	if err != nil {
+		return nil, custodians.Credentials{}, nil, err
+	}
+	adapter, ok := custodians.As[custodians.TokenCaptureAdapter](s.custodiansRegistry(), cfg.Custody.Custodian)
+	if !ok {
+		return nil, custodians.Credentials{}, nil, fmt.Errorf("custodian %s does not support token-intent capture", cfg.Custody.Custodian)
+	}
+	return cfg, creds, adapter, nil
+}
+
+func (s *CustodianSaleService) gatewayTarget(cfg *custodialPSP) (custodians.GatewayTarget, error) {
+	posture, err := s.nmiFactory().ProxyPosture(cfg.MerchantID, cfg.Scope, cfg.Settings)
+	if err != nil {
+		return custodians.GatewayTarget{}, err
+	}
+	secKey := cfg.GatewaySecurityKey
+	if secKey == "" {
+		secKey = posture.SecurityKey
+	}
+	return custodians.GatewayTarget{
+		Rail:        models.RailNMI,
+		Destination: posture.DirectPostURL,
+		Secret:      secKey,
+		Gateway:     posture,
+	}, nil
+}
+
+func (s *CustodianSaleService) proxyCharger(ctx context.Context, cfg *custodialPSP, creds custodians.Credentials, src custodians.ProxyChargeSource) (*proxyChargeBridge, error) {
+	provider, ok := custodians.As[custodians.ProxyChargerProvider](s.custodiansRegistry(), cfg.Custody.Custodian)
+	if !ok {
+		return nil, fmt.Errorf("custodian %s does not support proxy charging", cfg.Custody.Custodian)
+	}
+	target, err := s.gatewayTarget(cfg)
+	if err != nil {
+		return nil, err
+	}
+	charger, err := provider.NewProxyCharger(ctx, custodians.ProxyChargerOptions{
+		Credentials: creds,
+		Target:      target,
+		Source:      src,
 	})
 	if err != nil {
-		s.Log.WarnContext(ctx, "custodian sale: network token provisioning failed; instrument stays pan_proxy (never load-bearing)", logx.Err(err), "bt_token_id", tokenID)
+		return nil, err
+	}
+	return &proxyChargeBridge{charger: charger}, nil
+}
+
+// provisionNetworkToken creates (or dedups onto) the card's network token via
+// the custodian's NetworkTokenProvider capability and persists id/status/PAR.
+// Failures warn — NT is never load-bearing on NMI.
+func (s *CustodianSaleService) provisionNetworkToken(ctx context.Context, psp uuid.UUID, merchantID, instrumentID uuid.UUID, methodRef, reference string) {
+	cfg, creds, err := s.resolveCustody(ctx, psp)
+	if err != nil || !cfg.Custody.NetworkTokens {
+		return
+	}
+	provider, ok := custodians.As[custodians.NetworkTokenProvider](s.custodiansRegistry(), cfg.Custody.Custodian)
+	if !ok {
+		return
+	}
+	nt, err := provider.ProvisionNetworkToken(ctx, creds, methodRef, "btnt:"+reference)
+	if err != nil {
+		s.Log.WarnContext(ctx, "custodian sale: network token provisioning failed; instrument stays pan_proxy (never load-bearing)", logx.Err(err), "method_ref", methodRef)
 		return
 	}
 	if s.DB == nil {
@@ -153,22 +188,4 @@ func (s *CustodianSaleService) provisionNetworkToken(ctx context.Context, bt *ba
 	if err != nil {
 		s.Log.WarnContext(ctx, "custodian sale: failed to persist network token on instrument", logx.Err(err))
 	}
-}
-
-// validatePlatformCollection trusts vendor-reported identity, never browser
-// metadata. A shared tenant alone cannot establish which merchant collected it.
-func validatePlatformCollection(c *config.ResolvedCustodian, intent *basistheory.TokenIntent) error {
-	if c.Custodian == models.CustodianBasisTheory {
-		if intent == nil || intent.Type != "card" || intent.TenantID != c.AccountID {
-			return apperr.Invalidf("payment.token was not collected in this merchant's vault").WithParam("payment.token")
-		}
-		return nil
-	}
-	if c.Custodian != models.CustodianPlatform {
-		return nil
-	}
-	if intent == nil || intent.Type != "card" || intent.TenantID != c.AccountID || intent.CreatedBy != c.CollectionApplicationID {
-		return apperr.Invalidf("payment.token was not collected by this merchant's platform vault application").WithParam("payment.token")
-	}
-	return nil
 }

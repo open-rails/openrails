@@ -77,7 +77,7 @@ func TestBalanceActions(t *testing.T) {
 	usage := func(customer billing.CustomerID, key string, amount int64) billing.SyncUsageParams {
 		item := usageInput(customer, key, 1)
 		item.Amount = ptr(amount)
-		return billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, item)}
+		return billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{item}}
 	}
 	t.Run("OR-J25-S40", func(t *testing.T) {
 		t.Run("a-sync-whose-answer-was-lost-alerts-once-and-its-resend-not-again", func(t *testing.T) {
@@ -91,7 +91,7 @@ func TestBalanceActions(t *testing.T) {
 			// the check after its commit records the crossing.
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
-			settleUsage(t, w.alpha, request.StreamID, request.Usage...)
+			settleUsage(t, w.alpha, request.StreamID, request.Events...)
 			balance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
 		})
@@ -150,7 +150,7 @@ func TestBalanceActions(t *testing.T) {
 		// The usage settles; its balance is checked after it committed, and
 		// that check fails.
 		request := usage(customer, "crossing-while-failing", 500)
-		settleUsage(t, w.alpha, request.StreamID, request.Usage...)
+		settleUsage(t, w.alpha, request.StreamID, request.Events...)
 		balance(t, w.alpha, customer, 500, 500, 1000)
 		checkLowActions(t, w, customer, 0)
 		// The check is a job queued with the usage, which runs once the

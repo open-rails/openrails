@@ -8,9 +8,16 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/rails"
 )
+
+// TransactionIDNormalizer is optionally implemented by rails whose provider
+// transaction IDs have a canonical spelling (such as CCBill stripping leading
+// zeros).
+type TransactionIDNormalizer interface {
+	NormalizeTransactionID(id string) string
+}
 
 // providerTransactionID: NMI and CCBill issue digits-only transaction ids, so
 // anything else (a host's synthetic id) is not the provider's record.
@@ -89,8 +96,8 @@ func (l *landing) purchases(ctx context.Context) error {
 		}
 		seen[p.SourceID] = true
 		ref := p.TransactionID
-		if l.psps.byID[psp].Rail == string(models.RailCCBill) {
-			ref = ccbill.TransactionID(ref)
+		if norm, ok := rails.As[TransactionIDNormalizer](l.rails, models.Rail(l.psps.byID[psp].Rail)); ok {
+			ref = norm.NormalizeTransactionID(ref)
 		}
 		o := outcome{kind: recordPurchase, source: p.SourceID, psp: psp, providerRef: ref, customer: p.Customer.UUID(), state: stateLanded}
 		if rec, ok := records[p.SourceID]; ok && rec.ObjectID != nil {

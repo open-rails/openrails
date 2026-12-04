@@ -1332,7 +1332,7 @@ func (s *Service) FinalizeUsage(ctx context.Context, customer billing.CustomerID
 // cost posts, the owed is a chargeback line on the usage invoice, and the
 // invoice is issued at once, whatever its minimum.
 func billReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, amount int64, coord Coord, now time.Time) error {
-	svc := NewService(d).at(now)
+	svc := NewService(d, nil).at(now)
 	q := d.Gen(ctx)
 	_, err := svc.billUsageTx(ctx, q, merchantID, customerID, currency, instant(now), billForced, func(a *usageAccount) error {
 		if err := svc.openDraft(ctx, q, a); err != nil {

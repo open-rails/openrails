@@ -127,7 +127,7 @@ func TestRegisteredWorkersPaceLiveDataLink(t *testing.T) {
 	if pacing.Now == nil || !pacing.Now().Equal(clock.Now()) {
 		t.Errorf("ccbill rail: pacing is not on the runtime's clock")
 	}
-	if refresh.WireDataLink != nil || r.PSPImporter().WireDataLink != nil {
+	if refresh.WireDataLink != nil || r.PSPImporter().WireClient != nil {
 		t.Error("a registered worker carries the test seam")
 	}
 	workers := &workerSet{river: river.NewWorkers()}

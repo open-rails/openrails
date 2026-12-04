@@ -115,8 +115,8 @@ type EffectiveTrustLevel struct {
 // amount 0 allows no arrears, an empty level clears that currency's, and a
 // low-balance line replaces that currency's (nulls inherit the merchant's).
 // A null BillingPolicy or InvoiceProfile clears it. Key is the merchant's own
-// identifier for the customer, which usage items (UsageItem.CustomerKey) and
-// the customer's usage reads may name it by in place of its id: 1 to
+// identifier for the customer, which usage events (UsageEvent.CustomerKey)
+// and the customer's usage reads may name it by in place of its id: 1 to
 // MaxCustomerKeyBytes bytes of printable text without surrounding spaces,
 // never a UUID, "." or ".." (invalid_param); a key another customer of the
 // merchant holds is customer_key_taken, and null clears it. A write needs the

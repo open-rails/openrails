@@ -201,8 +201,9 @@ func (s *Service) checkoutPaymentUsable(ctx context.Context, quote *invoices.Quo
 		return err
 	}
 	var refused error = invoices.ErrOptionMissing
+	pmDesc, _ := custodians.DescriptorOf(pm.Custodian)
 	for _, o := range options {
-		if custodians.ProtocolOf(pm.Custodian) == custodians.ProtocolBasisTheory {
+		if pmDesc.CaptureMode == custodians.CaptureTokenIntent {
 			if slices.Contains(o.SavedPaymentMethodIDs, pay.method) {
 				return nil
 			}

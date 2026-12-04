@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/rails"
 )
 
@@ -17,7 +16,7 @@ import (
 // and its answer at export/restore. It never turns unfinished work into a
 // portable success or discards evidence to make an archive pass.
 func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) error {
-	p, err := decodeConfirmation(in)
+	p, err := DecodeConfirmation(in)
 	if err != nil {
 		return err
 	}
@@ -30,7 +29,7 @@ func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) erro
 	if p.Instrument.Custodian != models.CustodianNMI || p.Instrument.Mandate != nil || strings.TrimSpace(p.Instrument.RailCustomerRef) == "" {
 		return errors.New("confirmation does not address a PSP-held card")
 	}
-	raw, err := json.Marshal(p.confirmationTerms)
+	raw, err := json.Marshal(p.ConfirmationTerms)
 	if err != nil {
 		return err
 	}
@@ -39,11 +38,14 @@ func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) erro
 		return errors.New("confirmation identity does not match accepted terms")
 	}
 	var evidence struct {
-		Submitted     string                    `json:"confirmation_submitted_at"`
-		Answer        *nmi.VerificationEvidence `json:"confirmation_answer"`
-		NotExecuted   bool                      `json:"not_executed"`
-		TransactionID string                    `json:"transaction_id"`
-		ResponseCode  int                       `json:"response_code"`
+		Submitted string `json:"confirmation_submitted_at"`
+		Answer    *struct {
+			TransactionID string `json:"transaction_id"`
+			ResponseCode  int    `json:"response_code"`
+		} `json:"confirmation_answer"`
+		NotExecuted   bool   `json:"not_executed"`
+		TransactionID string `json:"transaction_id"`
+		ResponseCode  int    `json:"response_code"`
 	}
 	if err := json.Unmarshal(in.ResultEvidence, &evidence); err != nil {
 		return err
@@ -76,6 +78,6 @@ func ValidateNMIRecurringConfirmationTerminal(in gen.BillingProviderIntent) erro
 // DecodeNMIRecurringConfirmation reads a confirmation's accepted terms
 // whatever became of it: one that expired or was set aside keeps only those.
 func DecodeNMIRecurringConfirmation(in gen.BillingProviderIntent) error {
-	_, err := decodeConfirmation(in)
+	_, err := DecodeConfirmation(in)
 	return err
 }

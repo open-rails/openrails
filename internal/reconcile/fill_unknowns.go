@@ -71,6 +71,11 @@ func FillSubscriptionUnknowns(ctx context.Context, d *db.DB, id uuid.UUID, price
 // unmappedPlanReason is why a subscription billed on a plan of its PSP that
 // maps to no price is not placed: one reason per (PSP, plan), so the plan's
 // subscriptions are counted together (import.plan.unmapped).
+// UnmappedPlanReason formats the standard reason for an unmapped provider plan.
+func UnmappedPlanReason(plan string, psp uuid.UUID) string {
+	return unmappedPlanReason(plan, psp)
+}
+
 func unmappedPlanReason(plan string, psp uuid.UUID) string {
 	return fmt.Sprintf("the provider's plan %s maps to no price of PSP %s: map it", plan, billing.PSPID(psp))
 }
@@ -79,6 +84,11 @@ func unmappedPlanReason(plan string, psp uuid.UUID) string {
 // the PSP's provider price bound to its plan, when the record bills that
 // price's amount for the subscription's product; the reason when it does
 // not.
+// ProviderPrice resolves the local price matching terms for sub.
+func ProviderPrice(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms *RemoteSubscription) (*models.Price, string, error) {
+	return providerPrice(ctx, q, sub, terms)
+}
+
 func providerPrice(ctx context.Context, q *gen.Queries, sub *models.Subscription, terms *RemoteSubscription) (*models.Price, string, error) {
 	plan := strings.TrimSpace(terms.PlanID)
 	if plan == "" {

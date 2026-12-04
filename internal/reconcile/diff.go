@@ -3,6 +3,8 @@ package reconcile
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -162,10 +164,10 @@ func buildRemoteIndex(snap *RemoteSnapshot) *remoteIndex {
 	return idx
 }
 
-// txnBreadcrumbs are the correlation hints fetchers preserve in
+// TxnBreadcrumbs are the correlation hints fetchers preserve in
 // RemoteTransaction.Raw: NMI keeps order_id / customer_vault_id / email,
 // Stripe objects carry customer / invoice / charge.
-type txnBreadcrumbs struct {
+type TxnBreadcrumbs struct {
 	OrderID         string `json:"order_id"`
 	CustomerVaultID string `json:"customer_vault_id"`
 	Email           string `json:"email"`
@@ -175,12 +177,17 @@ type txnBreadcrumbs struct {
 	PaymentIntent   string `json:"payment_intent"`
 }
 
-func decodeBreadcrumbs(raw json.RawMessage) txnBreadcrumbs {
-	var bc txnBreadcrumbs
+// DecodeBreadcrumbs extracts correlation hints from a raw transaction payload.
+func DecodeBreadcrumbs(raw json.RawMessage) TxnBreadcrumbs {
+	var bc TxnBreadcrumbs
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &bc)
 	}
 	return bc
+}
+
+func decodeBreadcrumbs(raw json.RawMessage) TxnBreadcrumbs {
+	return DecodeBreadcrumbs(raw)
 }
 
 // parseRebillOrderID extracts the local subscription uuid from the dunning
@@ -221,7 +228,7 @@ func (c *correlator) subForTxn(provider Provider, t *RemoteTransaction) (sub *Lo
 			return s, "verified_invoice", false
 		}
 	}
-	if provider == ProviderNMI {
+	if TraitsFor(provider).CorrelatesByScheduleVaultOrder {
 		return c.nmiSubForTxn(t)
 	}
 	// 1. Direct rail subscription id (CCBill, Solana).
@@ -429,6 +436,11 @@ func remoteSubEvidence(r *RemoteSubscription) map[string]any {
 	return ev
 }
 
+// RemoteTxnEvidence returns the structured evidence map for a remote transaction.
+func RemoteTxnEvidence(t *RemoteTransaction) map[string]any {
+	return remoteTxnEvidence(t)
+}
+
 func remoteTxnEvidence(t *RemoteTransaction) map[string]any {
 	ev := map[string]any{
 		"transaction_id": t.TransactionID,
@@ -494,6 +506,12 @@ type diffOptions struct {
 	// Dunning is the merchant's dunning policy, which decides the window of a
 	// subscription OpenRails duns; unset is the built-in one.
 	Dunning collection.Policy
+	// ResolvePaymentAliases links PaymentIntent local records to pulled charges
+	// when the rail implements PaymentAliasResolver.
+	ResolvePaymentAliases func(*RemoteSnapshot, map[string]*LocalPayment) map[string]bool
+	// DiffRefund applies rail-specific refund matching when the rail implements
+	// RefundDiffer.
+	DiffRefund func(*RemoteTransaction, map[string]*LocalPayment, time.Time) (Finding, bool)
 }
 
 // diffProvider runs every capability-gated pull-plane check for one provider
@@ -504,7 +522,7 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 	idx := buildLocalIndex(local)
 	ridx := buildRemoteIndex(snap)
 	corr := &correlator{local: idx, remote: ridx}
-	traits := traitsFor(provider)
+	traits := TraitsFor(provider)
 	caps := snap.Capabilities
 
 	paymentsByTxnID := map[string]*LocalPayment{}
@@ -520,7 +538,7 @@ func diffProvider(provider Provider, snap *RemoteSnapshot, local *LocalState, lo
 		findings = append(findings, diffDuplicates(provider, idx, ridx)...)
 	}
 	if caps.Transactions {
-		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, now, opts.Materialize)...)
+		findings = append(findings, diffTransactions(provider, snap, idx, corr, paymentsByTxnID, traits, now, opts)...)
 	}
 	if caps.Vault {
 		findings = append(findings, diffPaymentMethods(provider, local, ridx, traits)...)
@@ -567,7 +585,7 @@ func evidenceFlooredFindings(provider Provider, findings []Finding) []Finding {
 }
 
 // diffSubscriptions covers PS-1, PS-2 and PS-3.
-func diffSubscriptions(provider Provider, snap *RemoteSnapshot, idx *localIndex, ridx *remoteIndex, traits providerTraits, now time.Time, opts diffOptions) []Finding {
+func diffSubscriptions(provider Provider, snap *RemoteSnapshot, idx *localIndex, ridx *remoteIndex, traits ProviderTraits, now time.Time, opts diffOptions) []Finding {
 	var findings []Finding
 	planIdx := buildPlanIndex(provider, idx.prices)
 
@@ -596,7 +614,7 @@ func diffSubscriptions(provider Provider, snap *RemoteSnapshot, idx *localIndex,
 	// at the rail). Absence is proof only when the snapshot's own coverage
 	// says the roster covered everything; the circuit breaker and the
 	// cancellation cap guard it upstream.
-	if traits.absenceMeansCanceled && snap.Coverage.SubscriptionsExhaustive {
+	if traits.AbsenceMeansCanceled && snap.Coverage.SubscriptionsExhaustive {
 		for _, s := range idx.byPSID {
 			if !s.IsLive() {
 				continue
@@ -673,7 +691,7 @@ func makePS1(provider Provider, r *RemoteSubscription, idx *localIndex, planIdx 
 	subjectID, identityVia, identityNote := resolvePS1Identity(r, idx)
 	link, planNote := resolvePS1Plan(r, planIdx)
 	var blockers []string
-	if provider == ProviderSolana {
+	if TraitsFor(provider).BlocksRemoteMaterialization {
 		blockers = append(blockers, "Solana billing and access require the accepted purchase or pull agreement and its matching positive chain receipt; account dates and current catalog terms are not a settlement")
 	}
 	if identityNote != "" {
@@ -861,7 +879,7 @@ func chargesForRemoteSub(snap *RemoteSnapshot, r *RemoteSubscription) []*RemoteT
 		}
 		matched := t.SubscriptionID != "" && t.SubscriptionID == r.RailSubscriptionID
 		if !matched && r.CustomerID != "" {
-			if snap.Provider == ProviderNMI {
+			if TraitsFor(snap.Provider).VaultChargeRequiresRecurring {
 				if !nmiRecurringTransaction(t) {
 					continue
 				}
@@ -976,7 +994,7 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 		}
 		return []Finding{f}
 
-	case !localLive && remoteLive(r.Status) && traitsFor(provider).billsOnlyWhenPulled:
+	case !localLive && remoteLive(r.Status) && TraitsFor(provider).BillsOnlyWhenPulled:
 		return nil
 
 	case !localLive && remoteLive(r.Status):
@@ -1066,7 +1084,7 @@ func compareStatuses(provider Provider, snap *RemoteSnapshot, s *LocalSubscripti
 // schedule, so the finding asks for review and nothing is changed
 // automatically.
 func compareScheduleTerms(provider Provider, idx *localIndex, planIdx map[string][]planLink, s *LocalSubscription, r *RemoteSubscription) *Finding {
-	if provider != ProviderNMI || !s.IsLive() || (!remoteLive(r.Status) && !r.Paused) || s.TierChangePending {
+	if !TraitsFor(provider).ChecksScheduleTermsDrift || !s.IsLive() || (!remoteLive(r.Status) && !r.Paused) || s.TierChangePending {
 		return nil
 	}
 	drift := map[string]any{}
@@ -1232,18 +1250,18 @@ func diffDuplicates(provider Provider, idx *localIndex, ridx *remoteIndex) []Fin
 
 // diffTransactions covers PS-4 (missing charge), PS-5 (unrecorded refund) and
 // PS-6 (chargeback vs live subscription).
-func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time, materialize bool) []Finding {
+func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, corr *correlator, paymentsByTxnID map[string]*LocalPayment, traits ProviderTraits, now time.Time, opts diffOptions) []Finding {
 	caps := snap.Capabilities
 	var findings []Finding
 
 	var conflicts map[string]bool
-	if provider == ProviderStripe {
-		conflicts = stripePaymentAliases(snap, paymentsByTxnID)
+	if opts.ResolvePaymentAliases != nil {
+		conflicts = opts.ResolvePaymentAliases(snap, paymentsByTxnID)
 	}
 
 	for i := range snap.Transactions {
 		t := &snap.Transactions[i]
-		if provider == ProviderStripe {
+		if len(conflicts) > 0 {
 			bc := decodeBreadcrumbs(t.Raw)
 			if conflicts[t.TransactionID] || conflicts[bc.PaymentIntent] || conflicts[bc.Charge] {
 				kind := FindingChargeMissingLocal
@@ -1291,13 +1309,13 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 			if !t.positive() {
 				continue
 			}
-			findings = append(findings, makePS4(provider, t, corr, now, materialize)...)
+			findings = append(findings, makePS4(provider, t, corr, now, opts.Materialize)...)
 
 		case TransactionTypeRefund:
 			if !caps.Refunds || !t.Success || t.TransactionID == "" {
 				continue
 			}
-			if f, ok := makePS5(provider, t, corr, paymentsByTxnID, now); ok {
+			if f, ok := makePS5(provider, t, corr, paymentsByTxnID, traits, now, opts); ok {
 				findings = append(findings, f)
 			}
 
@@ -1305,7 +1323,7 @@ func diffTransactions(provider Provider, snap *RemoteSnapshot, idx *localIndex, 
 			if !caps.Chargebacks {
 				continue
 			}
-			if f, ok := makePS6(provider, t, corr, paymentsByTxnID); ok {
+			if f, ok := makePS6(provider, t, corr, paymentsByTxnID, traits); ok {
 				findings = append(findings, f)
 			}
 		}
@@ -1433,14 +1451,33 @@ func makePS4(provider Provider, t *RemoteTransaction, corr *correlator, now time
 	return []Finding{f}
 }
 
+// Wallet-scan discovery kinds — from tx shape, never from the memo.
+const (
+	SolanaDiscoveryKindOneOff = "one_off"
+	SolanaDiscoveryKindPull   = "pull"
+)
+
+// SolanaDiscovery is the wallet-scan verdict envelope carried in
+// RemoteTransaction.Raw under "solana_discovery".
+type SolanaDiscovery struct {
+	Verdict       string `json:"verdict"` // "clean" | "park"
+	ParkReason    string `json:"park_reason,omitempty"`
+	Kind          string `json:"kind"` // one_off | pull
+	MemoLocalID   string `json:"memo_local_id"`
+	LocalKind     string `json:"local_kind"` // pull_intent | none
+	CustomerID    string `json:"customer_id,omitempty"`
+	PriceID       string `json:"price_id,omitempty"`
+	PublicPriceID string `json:"public_price_id,omitempty"`
+}
+
 // decodeSolanaDiscovery extracts the wallet-scan verdict envelope from a
 // transaction's Raw; nil when the transaction is not a wallet-scan discovery.
-func decodeSolanaDiscovery(raw json.RawMessage) *solanaDiscovery {
+func decodeSolanaDiscovery(raw json.RawMessage) *SolanaDiscovery {
 	if len(raw) == 0 {
 		return nil
 	}
 	var wrap struct {
-		D *solanaDiscovery `json:"solana_discovery"`
+		D *SolanaDiscovery `json:"solana_discovery"`
 	}
 	if err := json.Unmarshal(raw, &wrap); err != nil {
 		return nil
@@ -1477,7 +1514,7 @@ func makeSolanaDiscoveryPS4(provider Provider, t *RemoteTransaction) (Finding, b
 	if d == nil {
 		return Finding{}, false
 	}
-	if d.Verdict == "clean" && d.Kind == solanaDiscoveryKindPull {
+	if d.Verdict == "clean" && d.Kind == SolanaDiscoveryKindPull {
 		return Finding{}, false
 	}
 
@@ -1525,7 +1562,7 @@ func makeSolanaDiscoveryPS4(provider Provider, t *RemoteTransaction) (Finding, b
 	}
 	f.RecommendedAction = "memo-recognized one-off purchase verified against its collection (recipient, mint and amount agree); enforce backfills the missing billing.payments row with money from the on-chain transfer"
 	f.Apply = &ApplyAction{BackfillPayment: &BackfillPaymentAction{
-		Rail:          string(ProviderSolana),
+		Rail:          string(provider),
 		TransactionID: t.TransactionID,
 		AmountCents:   t.AmountCents,
 		Currency:      moneyutil.NormalizeCurrency(t.Currency),
@@ -1543,9 +1580,9 @@ func makeSolanaDiscoveryPS4(provider Provider, t *RemoteTransaction) (Finding, b
 	return f, true
 }
 
-func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, paymentsByTxnID map[string]*LocalPayment, now time.Time) (Finding, bool) {
-	if provider == ProviderNMI {
-		return makeNMIRefund(t, paymentsByTxnID, now)
+func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, paymentsByTxnID map[string]*LocalPayment, traits ProviderTraits, now time.Time, opts diffOptions) (Finding, bool) {
+	if opts.DiffRefund != nil {
+		return opts.DiffRefund(t, paymentsByTxnID, now)
 	}
 	bc := decodeBreadcrumbs(t.Raw)
 
@@ -1554,7 +1591,7 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 	if bc.Charge != "" {
 		original = paymentsByTxnID[bc.Charge]
 	}
-	if original == nil && provider == ProviderStripe && bc.PaymentIntent != "" {
+	if original == nil && traits.UsesPaymentIntentAliases && bc.PaymentIntent != "" {
 		original = paymentsByTxnID[bc.PaymentIntent]
 	}
 
@@ -1638,8 +1675,8 @@ func makePS5(provider Provider, t *RemoteTransaction, corr *correlator, payments
 	return f, true
 }
 
-func makePS6(provider Provider, t *RemoteTransaction, corr *correlator, paymentsByTxnID map[string]*LocalPayment) (Finding, bool) {
-	if provider == ProviderStripe {
+func makePS6(provider Provider, t *RemoteTransaction, corr *correlator, paymentsByTxnID map[string]*LocalPayment, traits ProviderTraits) (Finding, bool) {
+	if traits.IgnoresWonDisputes {
 		var dispute struct {
 			Status string `json:"status"`
 		}
@@ -1680,7 +1717,7 @@ func makePS6(provider Provider, t *RemoteTransaction, corr *correlator, payments
 }
 
 // diffPaymentMethods covers PS-7.
-func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex, traits providerTraits) []Finding {
+func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex, traits ProviderTraits) []Finding {
 	var findings []Finding
 	for i := range local.PaymentMethods {
 		pm := &local.PaymentMethods[i]
@@ -1693,7 +1730,7 @@ func diffPaymentMethods(provider Provider, local *LocalState, ridx *remoteIndex,
 			remote, ok = ridx.remoteByMethod[pm.RailCustomerRef+"\x1f"+pm.RailMethodRef]
 		}
 		if !ok {
-			if !traits.paymentMethodsExhaustive {
+			if !traits.PaymentMethodsExhaustive {
 				continue // partial vault listing: absence proves nothing
 			}
 			findings = append(findings, Finding{
@@ -1763,4 +1800,87 @@ func mappedPrice(planIdx map[string][]planLink, plan string) *LocalPrice {
 		return links[0].price
 	}
 	return nil
+}
+
+// ccbillLapseInDoubt reports a local end, a lapse or its member's cancel,
+// the roster contradicts: it cut paid access short, or the roster still lists
+// the member 48 hours after it.
+func ccbillLapseInDoubt(provider Provider, s *LocalSubscription, now time.Time) bool {
+	if !TraitsFor(provider).ChecksLapseInDoubt || s.Status != string(models.StatusCanceled) || s.EndedAt == nil ||
+		s.CancelType != string(models.CancelTypeExpired) && s.CancelType != string(models.CancelTypeUser) && s.CancelType != string(models.CancelTypeUnknown) {
+		return false
+	}
+	cutShort := s.CurrentPeriodEndsAt != nil && s.EndedAt.Before(*s.CurrentPeriodEndsAt)
+	return cutShort || now.Sub(*s.EndedAt) > 48*time.Hour
+}
+
+// stoppedRebillingOnly reports a canceled remote whose provider only stopped
+// rebilling, its member keeping the time paid for.
+func stoppedRebillingOnly(provider Provider, r *RemoteSubscription) bool {
+	if r == nil || r.Status != SubscriptionStatusCanceled {
+		return false
+	}
+	return slices.Contains(TraitsFor(provider).StoppedRebillingOnlyRawStatuses, r.RawStatus)
+}
+
+// unreversedSales is txns less each sale a refund or chargeback among them
+// reverses.
+func unreversedSales(txns []RemoteTransaction) []RemoteTransaction {
+	reversed := map[int]bool{}
+	for _, r := range txns {
+		if !r.Success || r.Type != TransactionTypeRefund && r.Type != TransactionTypeChargeback {
+			continue
+		}
+		match := -1
+		for i, s := range txns {
+			if reversed[i] || !s.Success || s.Type != TransactionTypeSale && s.Type != TransactionTypeSettlement ||
+				s.OccurredAt.After(r.OccurredAt) || !sameAmount(s, r) {
+				continue
+			}
+			if match < 0 || s.OccurredAt.After(txns[match].OccurredAt) {
+				match = i
+			}
+		}
+		if match >= 0 {
+			reversed[match] = true
+		}
+	}
+	out := make([]RemoteTransaction, 0, len(txns))
+	for i, t := range txns {
+		if !reversed[i] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// sameAmount reports whether a reversal is of the sale's whole amount;
+// true when either names none.
+func sameAmount(sale, reversal RemoteTransaction) bool {
+	a, okA := new(big.Rat).SetString(strings.TrimSpace(sale.Amount))
+	b, okB := new(big.Rat).SetString(strings.TrimSpace(reversal.Amount))
+	switch {
+	case okA && okB:
+		return a.Abs(a).Cmp(b.Abs(b)) == 0
+	case sale.AmountCents != 0 && reversal.AmountCents != 0:
+		return abs(sale.AmountCents) == abs(reversal.AmountCents)
+	}
+	return true
+}
+
+func abs(n int64) int64 {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// renewedSince reports a successful sale at or after cutoff.
+func renewedSince(txns []RemoteTransaction, cutoff time.Time) bool {
+	for _, t := range txns {
+		if (t.Type == TransactionTypeSale || t.Type == TransactionTypeSettlement) && t.Success && !t.OccurredAt.Before(cutoff) {
+			return true
+		}
+	}
+	return false
 }

@@ -34,14 +34,15 @@ type mockSpreedlyAdapter struct {
 
 func newMockSpreedlyAdapter() *mockSpreedlyAdapter {
 	desc := custodians.Descriptor{
-		Kind:               spreedlyKind,
-		DisplayName:        "Spreedly",
-		MerchantDeclarable: true,
-		ProxyRails:         []models.Rail{models.RailNMI},
-		Protocol:           custodians.Protocol("spreedly"),
-		DeleteOperation:    "spreedly_method_delete",
-		AsksForUpdates:     true,
-		RequiresBinding:    true,
+		Kind:                spreedlyKind,
+		DisplayName:         "Spreedly",
+		MerchantDeclarable:  true,
+		ProxyRails:          []models.Rail{models.RailNMI},
+		CaptureMode:         custodians.CaptureTokenIntent,
+		RequiresCustomerRef: false,
+		DeleteOperation:     "spreedly_method_delete",
+		AsksForUpdates:      true,
+		RequiresBinding:     true,
 		Secrets: []custodians.SecretKey{
 			{Name: custodians.SecretAPIKey, Required: true, MerchantWritable: true},
 		},

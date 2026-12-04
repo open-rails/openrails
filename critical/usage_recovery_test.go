@@ -90,9 +90,9 @@ func TestUsageRecovery(t *testing.T) {
 			customer := billing.CustomerID(uuid.New())
 			grantID, lapse := lapsing(t, w, customer, 100)
 			stream := newStream()
-			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "before", 70))...)
+			settleUsage(t, w.alpha, stream, usageInput(customer, "before", 70))
 			w.clock.advanceTo(lapse.Add(10 * time.Minute))
-			settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "after", 50))...)
+			settleUsage(t, w.alpha, stream, usageInput(customer, "after", 50))
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
 			grant := expired(t, w, grantID)
@@ -114,9 +114,9 @@ func TestUsageRecovery(t *testing.T) {
 			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapsing", CustomerID: customer, Currency: "USD", RatePerHour: 30})
 			require.NoError(t, err)
 			stream := newStream()
-			settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "before", 50))...)
+			settleUsage(t, w.alpha, stream, usageInput(customer, "before", 50))
 			w.clock.advanceTo(lapse.Add(10 * time.Minute))
-			settleUsage(t, w.alpha, stream, numbered(2, usageInput(customer, "after", 40))...)
+			settleUsage(t, w.alpha, stream, usageInput(customer, "after", 40))
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
 			grant := expired(t, w, grantID)
@@ -139,10 +139,10 @@ func TestUsageRecovery(t *testing.T) {
 		// usage from either side of it.
 		w.clock.advanceTo(lapse.Add(30 * time.Minute))
 		before := usageInput(customer, "before", 60)
-		before.OccurredAt = lapse.Add(-30 * time.Minute)
+		before.Timestamp = lapse.Add(-30 * time.Minute)
 		after := usageInput(customer, "after", 25)
-		after.OccurredAt = lapse.Add(10 * time.Minute)
-		settleUsage(t, w.alpha, newStream(), numbered(1, before, after)...)
+		after.Timestamp = lapse.Add(10 * time.Minute)
+		settleUsage(t, w.alpha, newStream(), before, after)
 		fleet := quietFleet(t, w)
 		require.False(t, runPass(t, fleet))
 		eventually(t, func() bool { return grantExpired(t, w.alpha, grants[0].ID) > 0 }, 15*time.Second, 50*time.Millisecond, "the watch expires the grant")
@@ -163,7 +163,7 @@ func TestUsageRecovery(t *testing.T) {
 		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "before", 30))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "before", 30))
 		w.clock.advanceTo(lapse.Add(10 * time.Minute))
 		fleet := quietFleet(t, w)
 		// The process forgets the merchant's configuration, as one that has
@@ -183,7 +183,7 @@ func TestUsageRecovery(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "posted", 3))...)
+		settleUsage(t, w.alpha, stream, usageInput(customer, "posted", 3))
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
@@ -197,8 +197,8 @@ func TestUsageRecovery(t *testing.T) {
 		// period's total below what posted: nothing is pending, nothing
 		// posts, nothing is credited back.
 		after := usageInput(customer, "after-the-restore", 2)
-		after.OccurredAt = day.Add(time.Minute)
-		settleUsage(t, w.alpha, stream, numbered(2, after)...)
+		after.Timestamp = day.Add(time.Minute)
+		settleUsage(t, w.alpha, stream, after)
 		balance(t, w.alpha, customer, 700, 0, 700)
 		nextMonth(w)
 		postDays(t, fleet)
@@ -215,8 +215,8 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, 3, lines[0].(map[string]any)["posted_quantity"])
 		// Once the total passes what posted, the rest is pending and posts.
 		more := usageInput(customer, "past-what-posted", 2)
-		more.OccurredAt = day.Add(2 * time.Minute)
-		settleUsage(t, w.alpha, stream, numbered(3, more)...)
+		more.Timestamp = day.Add(2 * time.Minute)
+		settleUsage(t, w.alpha, stream, more)
 		balance(t, w.alpha, customer, 600, 100, 700)
 		nextMonth(w)
 		postDays(t, fleet)
@@ -237,7 +237,7 @@ func TestUsageRecovery(t *testing.T) {
 		usageMeter(t, a.alpha, 100)
 		customer := keptCustomer(t, a, "erased")
 		fund(t, a.alpha, customer, "erased-funds", 1000)
-		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "first", 2), usageInput(customer, "second", 3))...)
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "first", 2), usageInput(customer, "second", 3))
 		w := a.world
 
 		// The erasure's job stops at the events' update; River runs it again.
@@ -256,7 +256,7 @@ func TestUsageRecovery(t *testing.T) {
 		w.clock.Advance(time.Minute)
 		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events), "the next finishes")
 
-		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"))
+		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR properties != '')"))
 		require.Equal(t, before, history(), "history names no invoker: erasure leaves it as it was")
 		require.Equal(t, [2]int64{2, 5}, before, "each event once, quantities once")
 		balance(t, a.alpha, customer, 500, 500, 1000)
@@ -267,19 +267,18 @@ func TestUsageRecovery(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
-		items := numbered(1, usageInput(customer, "a", 1), usageInput(customer, "b", 2))
+		items := []billing.UsageEvent{usageInput(customer, "a", 1), usageInput(customer, "b", 2)}
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 
-		// The reply was lost: the gate resends, and the stream's settled number
-		// answers.
-		out := settleUsage(t, w.alpha, stream, items...)
-		require.EqualValues(t, 2, out.Usage.ThroughN)
+		// The reply was lost: the gate resends, marked so, and the stored
+		// copies answer.
+		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the resend inserts nothing")
 		balance(t, w.alpha, customer, 700, 300, 1000)
 
-		// Resent with the next item, only the next settles.
-		settleUsage(t, w.alpha, stream, append(items, numbered(3, usageInput(customer, "c", 1))...)...)
+		// Resent with the next event, only the next is taken.
+		resendUsage(t, w.alpha, stream, append(items, usageInput(customer, "c", 1))...)
 		balance(t, w.alpha, customer, 600, 400, 1000)
 	})
 
@@ -294,7 +293,7 @@ func TestUsageRecovery(t *testing.T) {
 		// The store refuses the sync's insert, its last step: the sync rolls
 		// back and answers 503.
 		conn.refuse.Store(1)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
 		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the store took nothing")
@@ -303,8 +302,7 @@ func TestUsageRecovery(t *testing.T) {
 		// The resend settles all of it at once: each item's price is pending
 		// once, priced from the period's start, as if the failed sync never
 		// ran, and the store counts each once.
-		out := resendUsage(t, w.alpha, stream, items...)
-		require.EqualValues(t, 251, out.Usage.ThroughN)
+		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 251, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.Equal(t, billedUsage{Requests: 251, Quantity: 251, PeriodQuantity: 251}, readUsage(t, w, w.alpha.MerchantID()))
 		balance(t, w.alpha, customer, 649, 351, 1000)
@@ -320,10 +318,10 @@ func TestUsageRecovery(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "settled", 10))...)
+		settleUsage(t, w.alpha, stream, usageInput(customer, "settled", 10))
 		items := unitItems(customer, 2, 251)
 		conn.refuse.Store(1)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
 		balance(t, w.alpha, customer, 990, 10, 1000)
@@ -351,7 +349,7 @@ func TestUsageRecovery(t *testing.T) {
 		w := newWorld(t, meteredPolicy)
 		usageMeter(t, w.alpha, 1)
 		customer, _ := fundedCustomer(t, w)
-		failed := func(id string, amount int64) billing.UsageItem {
+		failed := func(id string, amount int64) billing.UsageEvent {
 			v := usageInput(customer, id, 0)
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
@@ -361,27 +359,27 @@ func TestUsageRecovery(t *testing.T) {
 		// resend settles the same failure: the stored copy is that failure,
 		// not an earlier one, so all of it is within the 100 of grace.
 		stream := newStream()
-		items := numbered(1, failed("first", 80))
+		items := []billing.UsageEvent{failed("first", 80)}
 		failAfterStore(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		require.Error(t, err)
 		resendUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// One sync's two failures: the second's grace counts the first's. 80
 		// and 15 leave 5, so the last 15 is charged 10.
-		settleUsage(t, w.alpha, newStream(), numbered(1, failed("second", 15), failed("third", 15))...)
+		settleUsage(t, w.alpha, newStream(), failed("second", 15), failed("third", 15))
 		balance(t, w.alpha, customer, 990, 0, 990)
 	})
 }
 
-// unitItems are count one-unit reports for a customer, numbered from first.
-func unitItems(customer billing.CustomerID, first int64, count int) []billing.UsageItem {
-	items := make([]billing.UsageItem, count)
+// unitItems are count one-unit events for a customer, named from first on.
+func unitItems(customer billing.CustomerID, first int64, count int) []billing.UsageEvent {
+	items := make([]billing.UsageEvent, count)
 	for i := range items {
 		items[i] = usageInput(customer, fmt.Sprintf("unit-%d", first+int64(i)), 1)
 	}
-	return numbered(first, items...)
+	return items
 }
 
 // failAfterCommit stops the stream's next sync once it committed, before

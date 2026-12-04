@@ -221,7 +221,7 @@ Never infer access from subscription status. `subscription_canceled` means renew
 
 A credit limit of `"0"` allows no arrears and `Inherit: true` restores the merchant's default.
 
-**Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant, and an account deletion (`Delete`) clears the customer's.
+**Keys.** A customer's `key` is your own identifier for it, such as your account id, so usage and usage reads can name the customer without its UUID. Set it with `Update` (`Key: catalog.Value("acct-42")`; `catalog.Null[string]()` clears it). A key is 1 to 255 bytes of printable text without surrounding spaces, never a UUID in any spelling, `.` or `..` (`400 invalid_param`); one another of your customers holds is `409 customer_key_taken`. Keys are per merchant. Set a customer's key before sending usage by it: usage naming a key no customer holds is refused for good (`customer_not_found`), not held until one does. An account deletion (`Delete`) clears the customer's key with its other personal data; when the erasure is held past its budget, the key stays until the hold clears. A merchant purge clears every customer's key.
 
 ```go guide:customers
 c, err := shop.Customers().Get(ctx, customer) // settings, balances, contact; 404 if it never billed
@@ -507,7 +507,7 @@ if err != nil {
 ```go guide:gate-admit
 ticket, err := gate.Admit(r.Context(), billing.AdmitParams{
 	RequestID: uuid.Must(uuid.NewV7()).String(), CustomerID: customer, Invoker: customer.String(), Currency: "USD",
-	Usage: &billing.UsageEstimate{EventType: "work", Dimensions: map[string]int64{"units": estimate}},
+	Usage: &billing.UsageEstimate{EventType: "work", Properties: billing.UsageProperties{"units": estimate}},
 })
 if err != nil {
 	http.Error(w, err.Error(), status(err))
@@ -529,7 +529,7 @@ if err != nil {
 	http.Error(w, err.Error(), http.StatusInternalServerError)
 	return
 }
-if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Dimensions: map[string]int64{"units": used}}); err != nil {
+if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"units": used}}); err != nil {
 	log.Print(err)
 }
 ```
@@ -539,7 +539,7 @@ if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Dimensions: map[stri
 | Method | Use it to |
 |---|---|
 | `Admit` | decide a request: on the gate's view, or with `Strict` on OpenRails; returns a `*Ticket` |
-| `Record` | report usage no ticket admitted |
+| `Record` | report a usage event no ticket admitted; one with no id is given one before it is queued, so its resends count once |
 | `Limits` | a customer's lines less usage not yet sent, for display |
 | `Flush` | sync now and wait for settlement |
 | `Close` | send pending usage and close the usage stream, clearing its usage holds |
@@ -551,7 +551,7 @@ if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Dimensions: map[stri
 | Method | Use it to |
 |---|---|
 | `Allowed`, `Refusal` | the verdict, and the `billing.Refusal` with its deny code, limit and reset |
-| `Capture` | report what the request used, sent on the next sync and priced exactly; nil captures the usage it was admitted with |
+| `Capture` | report what the request used as one event (its id the request id, from `admit`), sent on the next sync and priced exactly; nil captures the usage it was admitted with |
 | `Release` | give the request's take back when the work failed |
 
 Usage is never refused for money: the work happened, and admission is the check before it. A Gate without an outbox keeps captured usage in memory until it is sent: a crash loses it, never billed. `GateDeps.Outbox` stores it before `Capture` returns, and a restarted process resends it. Each process is its own gate with its own usage stream.
@@ -562,17 +562,17 @@ Billing policies and trust tiers are merchant settings ([merchant configuration]
 
 ## Usage and running charges
 
-Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and usage syncs (and so the gate), `GET /v1/me/usage`, usage metrics and metered prices answer `409 event_store_required` (`billing.ErrEventStoreRequired`); meters, limits, grants, strict admissions, customer limits and their resets, running charges and usage invoices still work.
+Usage needs the deployment's event store (ClickHouse). Without one `GET /v1/config` reports `usage: false`, and usage events, usage syncs (and so the gate), `GET /v1/me/usage`, usage metrics and metered prices answer `409 event_store_required` (`billing.ErrEventStoreRequired`); meters, limits, grants, strict admissions, customer limits and their resets, running charges and usage invoices still work.
 
-`POST /v1/app/usage/sync` is the only usage intake; a gate sends it for you. A batch job picks one `ust_` id for its usage stream and sends up to 1,000 numbered items per sync, in order, and nothing else; the usage stream's highest settled number makes a resend harmless, a changed item is `422 idempotency_key_reused`, a gap `409 usage_out_of_order`. A sync settles as much as its time allows, at least its first chunk (up to 100 customers and 250 items); items past `usage.through_n` that it did not refuse are sent again. An item names its customer by `customer_id` or by `customer_key`, its [key](#customers), exactly one (`400 invalid_param` otherwise); a sync resolves its keys in one read, and an item naming a key none of your customers holds is refused alone (`404 customer_not_found`). An item may be up to 35 days old, and its `metadata` at most 1,024 bytes as compact JSON (`billing.MaxUsageMetadataBytes`; a longer one is refused alone, `400 invalid_param` naming `metadata`). Usage counts toward every limit that applies to it: in the windows current when its request was admitted (`admitted_at`, else when it arrives), and in the rated-spend limits of the invoker attributes it reports (`trust_level`, `roles`, `resource`; the customer's own trust level when absent; none while their billing policy cannot be resolved, as in an FX outage). Each meter prices it at the metered price of the plan its customer held when it occurred (`occurred_at`; the highest-ranked of two), else at the meter's default, the price on a product outside any tier group; with neither, a meter only plans price refuses the item (`422 usage_not_priced`), as an event type no meter reads is refused. Each price is in the version in force when the item arrives. The plans pricing one meter share one tier group at distinct ranks, beside at most one default: a catalog that would let a customer hold two prices on one meter is refused (`409 metered_price_overlap`). `GET /v1/catalog/meters/{key}` names the meter's default (`price_id`) and its plans' prices (`plan_price_ids`). A priced meter that cannot price an item refuses it alone (`422 usage_not_priced`). `outcome: failed` states its own cost: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
+Usage arrives as events (`billing.UsageEvent`): sent in batches with `Usage().Create` (`POST /v1/app/usage/events`), or by a gate, which sends one per captured request on its usage sync. [Sending usage events](usage-events.md) is the field-by-field guide, with what changes coming from Stripe meters or OpenMeter. An event is its `source` and `id`, one event of one customer: sent again, by either path, it counts once per customer while the deployment keeps raw events (7 days by default) and is answered as its first copy was, refused with that copy's code or not; the same id sent for two customers is a sender error and may count for both. An event that does not decode is refused alone. An event with no `id` is given one, so its retry counts again. It names its customer by `customer_id` or by `customer_key`, its [key](#customers), exactly one (`400 invalid_param` otherwise); a key none of your customers holds refuses it alone (`404 customer_not_found`). It may be dated up to 35 days back (`timestamp`; receipt when absent). Its `properties` are what its meters read, at most 4 KiB as compact JSON (`billing.MaxUsagePropertiesBytes`; strings, numbers, booleans and objects of them). Its `currency` is, when it names none, the one currency your metered prices price its event type in; when none does, several do or a price takes any currency, it is required. A batch is 1 to 10,000 events (`billing.MaxUsageEvents`) in at most 4 MiB, all taken or none: the answer lists the refused events by index, each kept with its code. Usage counts toward every limit that applies to it, in the windows current when its request was admitted (`admitted_at`, else its `timestamp`). Each meter prices it at the metered price of the plan its customer held when it occurred (the highest-ranked of two), else at the meter's default, the price on a product outside any tier group; with neither, a meter only plans price refuses the event (`422 usage_not_priced`), as an event type no meter reads is refused. Each price is in the version in force when the event arrives. The plans pricing one meter share one tier group at distinct ranks, beside at most one default: a catalog that would let a customer hold two prices on one meter is refused (`409 metered_price_overlap`). `GET /v1/catalog/meters/{key}` names the meter's default (`price_id`) and its plans' prices (`plan_price_ids`). `outcome: failed` states its own cost in `amount`: forgiven up to the policy's `bad_spend_windows`, never charged to a delegated invoker, and what grace leaves posts at once.
 
-Each item is one event in the event store, written once the sync commits and before it answers: once it answers, every view and limit reads it, and the balance holds its price as pending. A resend inserts nothing twice. While the store is out of reach a sync answers `503 service_unavailable` and settles nothing; resend it. Should the store fail after the commit, the usage is still charged but missing from history and limits.
+Each event is written to the event store before its call answers: once it answers, every view and limit reads it, and the balance holds its price as pending. While the store is out of reach a call answers `503 service_unavailable` and stores nothing; send it again.
 
-**Meters.** A meter (`meters` in a document, `PUT /v1/catalog/meters/{key}`) reads the items of its `event_type` in OpenMeter's terms: a `sum` adds the integer at its `value_property`, `value` when it names none (Stripe's default key), and a `count` counts items whatever they carry; only these two bill. Its `dimensions` name the property each dimension reads, which a metered price's `filter` and per-unit `matrix` compare as text. A property is a key or a JSONPath into nested objects (`$.usage.tokens`): a key reads the item's `dimensions`, then its `metadata`; a longer path reads its `metadata`. A sum bills the same whether a sender reports each action or one item holding a window's total; a count needs an item per action.
+**Meters.** A meter (`meters` in a document, `PUT /v1/catalog/meters/{key}`) reads the events of its `event_type` in OpenMeter's terms: a `sum` adds the integer at its `value_property`, `value` when it names none (Stripe's default key), and refuses an event that holds none (`422 usage_value_missing`); a `count` counts events whatever they carry; only these two bill. Its `dimensions` name the property each dimension reads, which a metered price's `filter` and per-unit `matrix` compare as text. A property is a key of the event's `properties` or a JSONPath into their nested objects (`$.usage.tokens`). A sum bills the same whether a sender reports each action or one event holding a window's total; a count needs an event per action.
 
 Until it posts, usage is pending: a balance's `PendingAmount` (`Customers.Get`) at the prices it was taken at, already off `AvailableAmount`, so gates refuse as if it had posted. Usage is billed on one usage invoice per customer, currency and pricing period (`origin: usage`), `draft` while the period runs. It posts at the period's end, and earlier into the draft before a wallet grant's expiry, revocation or refund and before an invoice is paid from the balance; a top-up or grant posts nothing. A posting adds, per pricing period, meter cell and price version, the price of the period's whole usage less what earlier invoices billed, and what running charges accrued since they last posted, to the invoice's lines (a line's `usage`), and moves the balance with every movement naming the invoice (`invoice_id`): the grants first, then owed for the rest. At the period's end the invoice is issued: paid when the balance paid it all, else open with what is owed due, collected as its `collection_method` says. A tiered price is the price of the period's total however its usage arrived; a new price version or plan mid-period bills its own line from then on: a new version counts on from the old one's quantity, a new plan from zero, with its own included units and tiers. Late usage of an issued period is billed on the next period's invoice, its line naming its period, negative where a volume price fell. Read what was used with `GET /v1/me/usage` (staff: `GET /v1/admin/customers/{customer_id}/usage`), the period's invoice on `GET /v1/admin/invoices?origin=usage`, or the metrics.
 
-**Usage over time.** `GET /v1/me/usage` totals a window by event type, invoker or meter (`group_by`), on the days of `timezone` (any IANA zone; the merchant's `accounting.timezone` when absent). `GET /v1/me/usage/series` answers the same groups per bucket: `interval` is `hour`, `day`, `week` (from Monday) or `month`, and the window widens to whole buckets of the zone, each named by its local start as a UTC instant (`starts_at`), empty ones included. Buckets start at each day's first instant, so a day the clocks change has 23 or 25 hours. A series of more than 1,000 buckets (`billing.MaxUsageBuckets`; a month by hour fits) is `400 too_many_buckets`. Staff read both under `/v1/admin/customers/{customer_id}/usage`, whose path names the customer by its id or its key: a UUID is an id, anything else a key, and a key none of your customers holds is `404 customer_not_found`. Each item counts at the price it was taken at, failed usage's charge included; where a volume tier's price falls as the period grows, the fall is the `discount` of the report and of its bucket, so amounts less discounts are what posts. History is kept by event type and meter for as long as the deployment runs; it does not keep the invoker, so `group_by=invoker` reads the raw events, kept as long as the deployment keeps them (7 days by default), and a window that starts before them is `400 usage_events_expired`.
+**Usage over time.** `GET /v1/me/usage` totals a window by event type, invoker or meter (`group_by`), on the days of `timezone` (any IANA zone; the merchant's `accounting.timezone` when absent). `GET /v1/me/usage/series` answers the same groups per bucket: `interval` is `hour`, `day`, `week` (from Monday) or `month`, and the window widens to whole buckets of the zone, each named by its local start as a UTC instant (`starts_at`), empty ones included. Buckets start at each day's first instant, so a day the clocks change has 23 or 25 hours. A series of more than 1,000 buckets (`billing.MaxUsageBuckets`; a month by hour fits) is `400 too_many_buckets`. Staff read both under `/v1/admin/customers/{customer_id}/usage`, whose path names the customer by its id or its key: a UUID is an id, anything else a key, and a key none of your customers holds is `404 customer_not_found`. Each event counts at the price it was taken at, failed usage's charge included; where a volume tier's price falls as the period grows, the fall is the `discount` of the report and of its bucket, so amounts less discounts are what posts. History is kept by event type and meter for as long as the deployment runs; it does not keep the invoker, so `group_by=invoker` reads the raw events, kept as long as the deployment keeps them (7 days by default), and a window that starts before them is `400 usage_events_expired`.
 
 **Usage billing** follows the merchant's `usage_billing` terms: a merchant with them turns owed usage and running charges into a usage invoice on the customer's monthly date, or when debt reaches the credit limit, and charges the default card; one without has none. No host setting turns it on or off, and it needs only PostgreSQL: metered prices need the event store, running charges do not. A customer spends on credit only with a valid default card and its agreement. Declined collection follows the renewal retry schedule; `send_invoice` invoices are never charged. An open usage invoice is collected the way the customer's invoice profile now says, from its next step.
 
@@ -587,7 +587,32 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | `Get` | what one has charged so far |
 | `List` | charges, newest first; `Depleted` finds those to stop |
 
-A batch job reports usage with `POST /v1/app/usage/sync`; a gate sends it for you.
+### Usage
+
+| Method | Use it to |
+|---|---|
+| `Create` | send a batch of usage events no gate admits; a retry of the batch counts each event once |
+
+```go guide:usage-events
+events := make([]billing.UsageEvent, 0, len(calls))
+for _, c := range calls {
+	events = append(events, billing.UsageEvent{
+		ID:          c.ID,          // with Source, the identity: sent again, it counts once
+		Source:      "api-gateway", // optional
+		CustomerKey: customerKey,   // your own key for the customer, or CustomerID
+		EventType:   "chat",        // the meters' event_type
+		Timestamp:   c.At,          // optional: receipt when zero
+		Properties:  billing.UsageProperties{"tokens": c.Tokens, "model": c.Model},
+	})
+}
+res, err := shop.Usage().Create(ctx, billing.CreateUsageEventsParams{Events: events})
+if err != nil {
+	return err // nothing was stored: send the same batch again
+}
+for _, r := range res.Refused { // kept with their codes: sent again, they answer the same
+	refused(r)
+}
+```
 
 ```go guide:running-charge
 _, err := shop.Charges().Start(ctx, billing.StartRunningChargeParams{
@@ -724,7 +749,7 @@ default: // no answer, or a 5xx: it may have committed; retry with the same key 
 
 ## Idempotency
 
-An operation that can move money or grant something takes a key as `idempotencyKey` after `ctx`: `Checkouts.Create`, `Invoices.Create`, `Payments.Refund`, `Access.Grant`; a strict admission's is its `RequestID`. A key is 1 to 255 bytes and never card data. The same key and terms recover the operation in either path, a key used in process replaying over HTTP; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, wallet grants by customer and `SourceID`, usage items by usage stream and item number.
+An operation that can move money or grant something takes a key as `idempotencyKey` after `ctx`: `Checkouts.Create`, `Invoices.Create`, `Payments.Refund`, `Access.Grant`; a strict admission's is its `RequestID`. A key is 1 to 255 bytes and never card data. The same key and terms recover the operation in either path, a key used in process replaying over HTTP; other terms are `422 idempotency_key_reused`. Make the key when the person decides, store it with what it is for, and reuse it until the operation resolves. Other operations own their replay by a durable id instead: running charges by `Reference`, wallet grants by customer and `SourceID`, usage events by source and id.
 
 ## Caching
 

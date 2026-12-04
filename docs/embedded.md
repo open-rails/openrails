@@ -148,7 +148,6 @@ and closes none.
 | `Notifications` | Your in-process notice destinations: each merchant's channel, the `notify.Publisher` its customer notices are published to for the customers it addresses ([customer notices](#customer-notices)). |
 | `DeploymentNotifications` | Where the deployment's own incidents are told: the inbox producer and its operators' user IDs ([customer notices](#customer-notices)). |
 | `Meter` | An OpenTelemetry `metric.MeterProvider` for the deployment's operator: `openrails.signals`, each counted signal's occurrences by `signal`, and `openrails.incidents.open`, open incidents by `type` and `severity` ([signals](architecture/incidents.md#signals-and-rules)). No instrument names a merchant, PSP or customer. Nil reports nothing. |
-| `MerchantGroups` | Live group metadata for tenant-bound merchants ([merchants](#merchants)). |
 | `CheckoutAssets` | The built payment page (`web/pay`) as an `fs.FS`. |
 | `StripeTransport`, `NMITransport`, `BasisTheoryTransport`, `FXTransport`, `Clock` | Test seams; refused beside a live PSP. |
 | `ProviderEndpoints` | Test seam: loopback fakes the provider clients reach instead of NMI, Stripe, Solana RPC and CCBill DataLink, and extra CCBill webhook source CIDRs for accounts that move no money. Each URL's host is a loopback IP literal; refused beside a live PSP. |
@@ -173,20 +172,21 @@ deps.Email = sender
 
 Usage needs an event store on ClickHouse: `Deps.ClickHouse`, with `Config.ClickHouse.Database` naming its database. Money stays in PostgreSQL. Whether `Deps.ClickHouse` is set decides what is served; no setting does.
 
-- **With ClickHouse:** usage reporting (`POST /v1/app/usage/sync` and the `Gate`), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
+- **With ClickHouse:** usage events (`Usage().Create`, `POST /v1/app/usage/events`, and the `Gate`'s syncs), metered prices, failed-usage grace and cutoffs, usage history and usage metrics.
 - **With PostgreSQL only:** subscriptions, one-time purchases, checkout with its draft (the cart), entitlements, meters, limits and strict admissions (`AdmitParams.Strict`), credit packs and balances, running charges, usage invoices (billing what running charges leave owed), customer messages and the books.
 
 Without ClickHouse every usage route stays mounted and answers 409 `event_store_required` once its caller is authenticated, and the `Client`'s methods return the same error (`billing.ErrEventStoreRequired`). `Catalog.Apply` refuses a document declaring metered prices, and `Merchant.Update` refuses the settings only usage reads. A `Gate` over the engine starts, since a strict admission needs no store, and its first sync answers `billing.ErrEventStoreRequired` to every other `Admit`. Metered prices already stored stay dormant: `New` names them in one log line and a `config.invalid` incident. Their configuration is preserved. `GET /v1/config` reports `usage: false`.
 
 `New` creates or upgrades the ClickHouse database as it does PostgreSQL's schemas, and records the store's identity in PostgreSQL when one first attaches. It refuses a ClickHouse with another identity, an empty or different one, under a database that has used one, and refuses to start without ClickHouse while PostgreSQL holds usage the balances have not taken (`billing.ErrEventStoreRequired`, naming the merchants): only the store can post it. You open and close the connection.
 
-A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the balance and is billed on the period's usage invoice at the end of its pricing period, in the billing pass, and earlier into that invoice before a wallet grant's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, usage syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's grants cannot expire, be revoked or refunded); balances read and move as before.
+A customer's balance holds its usage as pending, in PostgreSQL, at once; usage posts to the balance and is billed on the period's usage invoice at the end of its pricing period, in the billing pass, and earlier into that invoice before a wallet grant's expiry, revocation or refund ([usage](client.md#usage-and-running-charges)). The event store holds what usage was: back it up nightly as you back up PostgreSQL ([backups](standalone.md#backup-and-restore)). While ClickHouse is out of reach, usage events and syncs answer 503 `service_unavailable` and pending usage cannot post (so its customer's grants cannot expire, be revoked or refunded); balances read and move as before.
 
 ## Merchants
 
 `Config.Merchants` declares each merchant this engine serves, as
 `billing.MerchantDeclaration`: the merchant's document, the `Issuer` whose
-sign-ins are its customers and staff, and an optional tenant `Binding`.
+sign-ins are its customers and staff, and the `Tenants` of that issuer whose
+users they are, where merchants share it.
 
 - **The document** holds the slug, display name, settings, notices, PSPs, custodians and secrets, in the format [client: merchant configuration](client.md#merchant-configuration-and-psps) describes. `ParseMerchantDocument` reads one from YAML or JSON: a stale or retired field (`card_vault`, `charge_psps`) is dropped and returned for you to log, while a field that nearly spells a key ("did you mean") or a duplicate field refuses the document. Keep secret values out of the committed file.
 - **Slugs** are unique per engine; a duplicate is refused and reported. Each
@@ -207,15 +207,23 @@ sign-ins are its customers and staff, and an optional tenant `Binding`.
   return err
   ```
 - **`Issuer`** binds sign-ins: a request whose credential comes from that
-  issuer acts at that merchant (one merchant per issuer per engine). Several
-  merchants on one issuer bind through the credential's scope instead
+  issuer acts at that merchant ([Boot](#boot) declares one merchant
+  for every user of your issuer). Several merchants on one issuer each name
+  their `Tenants` (below), or bind through the credential's scope instead
   ([auth](#auth)).
 - **Vault.** With `Config.Vault.KVMount`, Vault holds each merchant's
   configuration and staff edit it over HTTP or in the console; the declaration
-  then names the slug, `Issuer` and `Binding` only, and a document beside Vault
+  then names the slug, `Issuer` and `Tenants` only, and a document beside Vault
   is refused. Without it the document is read at startup and the edit routes
   are not mounted.
-- **Tenant binding.** The `adapters/authkit` module's `BindMerchant` associates an existing merchant with one AuthKit tenant, once and immutably; declare the same `billing.MerchantBinding` as `Binding` and pass `MerchantGroups` (`MerchantGroups(authClient)` from the same module). Customer routes then also require the user's tenant (`customer_tenant_mismatch` otherwise). Billing archives carry the binding.
+- **`Tenants`.** One AuthKit with several user bases signs every tenant's users as one issuer, and its tokens carry the tenant (`auth.Identity.TenantID`). Declare each merchant with that issuer and the UUIDs of the tenants whose users are its customers and staff: a sign-in reaches the merchant that names its tenant, and one of a tenant no merchant names is `403 merchant_unresolved`. `New` refuses a tenant two merchants of one issuer name, and an issuer several merchants declare where one names no tenants. It is configuration, read at `New`: OpenRails stores no tenant and keeps no AuthKit groups. Your `Routes.Auth` keeps other tenants' users off routes bound some other way, as it guards every route.
+
+  ```go guide:embedded-tenants
+  merchants := []billing.MerchantDeclaration{
+  	{MerchantDocument: shop, Issuer: issuer, Tenants: []string{retail, wholesale}}, // two user bases buy from the shop
+  	{MerchantDocument: studio, Issuer: issuer, Tenants: []string{artists}},         // a third from the studio; any other tenant reaches neither
+  }
+  ```
 
 The catalog has its own lifecycle: `New` never applies one ([catalog](client.md#catalog)).
 
@@ -371,7 +379,7 @@ runs no AuthKit ([`examples/own-auth`](../examples/own-auth/auth.go)):
 
 **Merchant binding.** A request acts at the merchant its credential is bound to,
 never one the request names: its `BoundScope`, else the merchant whose `Issuer`
-signed it, else the OpenRails object it opens (a pay URL, a webhook signature).
+signed it (and names its tenant, when it names tenants), else the OpenRails object it opens (a pay URL, a webhook signature).
 A valid credential bound to no live merchant is `403 merchant_unresolved`. With
 one merchant, declare your issuer; with several, mint sessions bound to the store
 (AuthKit's `MintAccessToken` with `Group`, or your own `BoundScope`).

@@ -8,19 +8,26 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
+
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
 const TypeNMIRecurringConfirmation = "nmi_recurring_confirmation"
 
-// confirmationTerms identifies one missing-agreement episode. Request keys do
+const ConfirmationSubmittedKey = "confirmation_submitted_at"
+
+const confirmationSubmitted = ConfirmationSubmittedKey
+
+// ConfirmationTerms identifies one missing-agreement episode. Request keys do
 // not create new attempts for the same card and unpaid period.
-type confirmationTerms struct {
+type ConfirmationTerms struct {
 	SubscriptionID  uuid.UUID                 `json:"subscription_id"`
 	CustomerID      uuid.UUID                 `json:"customer_id"`
 	PaymentMethodID uuid.UUID                 `json:"payment_method_id"`
@@ -32,18 +39,34 @@ type confirmationTerms struct {
 	Schedule        string                    `json:"schedule"`
 	PeriodEnd       time.Time                 `json:"period_end"`
 }
-type recurringConfirmation struct {
-	confirmationTerms
+
+type RecurringConfirmation struct {
+	ConfirmationTerms
 	OrderReference string    `json:"order_reference"`
 	AcceptedAt     time.Time `json:"accepted_at"`
 }
 
-// EnqueueCustomer admits only an explicit confirmation of the effective current
-// card. A nil result leaves ordinary method selection with its existing owner.
-func (h *NMIRecurringConfirmationHandler) EnqueueCustomer(ctx context.Context, subID, customer uuid.UUID, requested *uuid.UUID) (*gen.BillingProviderIntent, error) {
+// DecodeConfirmation decodes and validates an NMI recurring confirmation
+// operation payload.
+func DecodeConfirmation(in gen.BillingProviderIntent) (RecurringConfirmation, error) {
+	var p RecurringConfirmation
+	if err := json.Unmarshal(in.Payload, &p); err != nil {
+		return p, err
+	}
+	if in.IntentType != TypeNMIRecurringConfirmation || in.SubscriptionID == nil || *in.SubscriptionID != p.SubscriptionID || in.PspID == nil || *in.PspID != p.Instrument.PSPID || in.Rail != p.Rail || p.OrderReference == "" || p.AcceptedAt.IsZero() || p.PeriodEnd.IsZero() {
+		return p, errors.New("invalid recurring confirmation binding")
+	}
+	return p, nil
+}
+
+// EnqueueNMIRecurringConfirmation admits only an explicit confirmation of the
+// effective current card. A nil result leaves ordinary method selection with
+// its existing owner.
+func EnqueueNMIRecurringConfirmation(ctx context.Context, database *db.DB, clock clockwork.Clock, subID, customer uuid.UUID, requested *uuid.UUID) (*gen.BillingProviderIntent, error) {
 	var accepted *gen.BillingProviderIntent
-	err := h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		d := h.DB.NewWithPgxTx(tx)
+	now := timeutil.FirstClock(clock).Now()
+	err := database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		d := database.NewWithPgxTx(tx)
 		sub, err := subscriptions.NewSubscriptionRepo(d).GetByIDForUpdate(ctx, subID)
 		if err != nil {
 			return err
@@ -51,7 +74,7 @@ func (h *NMIRecurringConfirmationHandler) EnqueueCustomer(ctx context.Context, s
 		if customer == uuid.Nil || sub.CustomerID != customer {
 			return pgx.ErrNoRows
 		}
-		p, eligible, err := confirmationSnapshot(ctx, d, sub)
+		p, eligible, err := ConfirmationSnapshot(ctx, d, sub)
 		if err != nil || !eligible {
 			return err
 		}
@@ -77,11 +100,10 @@ func (h *NMIRecurringConfirmationHandler) EnqueueCustomer(ctx context.Context, s
 		if err := subscriptions.RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 			return err
 		}
-		now := h.Clock.Now()
 		row, err := store.Enqueue(ctx, EnqueueParams{
 			MerchantID: sub.MerchantID, Provider: string(sub.Rail), IntentType: TypeNMIRecurringConfirmation,
 			SubscriptionID: &sub.ID, PspID: sub.PspID,
-			Payload: recurringConfirmation{p, "pmr-" + episode, now}, IdempotencyKey: key,
+			Payload: RecurringConfirmation{p, "pmr-" + episode, now}, IdempotencyKey: key,
 			NextAttemptAt: now, Origin: OriginUser, OriginReason: "customer confirmed current card for recurring recovery", Actor: customer.String(), Inline: true,
 		})
 		if err == nil {
@@ -92,10 +114,10 @@ func (h *NMIRecurringConfirmationHandler) EnqueueCustomer(ctx context.Context, s
 	return accepted, err
 }
 
-// confirmationSnapshot excludes revoked/reconsent agreements and unrelated
+// ConfirmationSnapshot excludes revoked/reconsent agreements and unrelated
 // holds. It is read while holding the subscription and card locks.
-func confirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscription) (confirmationTerms, bool, error) {
-	var p confirmationTerms
+func ConfirmationSnapshot(ctx context.Context, d *db.DB, sub *models.Subscription) (ConfirmationTerms, bool, error) {
+	var p ConfirmationTerms
 	if sub.CollectionPolicy != models.CollectionPolicyNMISchedule || !rails.IsNMI(sub.Rail) || sub.Status != models.StatusAwaitingMethod || sub.CanceledAt != nil || sub.CurrentPeriodEndsAt == nil || sub.RailSubscriptionID == "" {
 		return p, false, nil
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/blocks"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/limits"
@@ -34,6 +35,17 @@ func refuseFuturePayments(ctx context.Context, tx pgx.Tx, id billing.MerchantID,
 
 func refuseQuery(table, predicate string) string {
 	return "SELECT count(*) FROM billing." + table + " WHERE merchant_id=$1 AND (" + predicate + ")"
+}
+
+func sqlKindList(kinds []string) string {
+	if len(kinds) == 0 {
+		return "''"
+	}
+	quoted := make([]string, len(kinds))
+	for i, k := range kinds {
+		quoted[i] = "'" + strings.ReplaceAll(k, "'", "''") + "'"
+	}
+	return strings.Join(quoted, ",")
 }
 
 // refuseRows refuses the archive when any of the merchant's rows match
@@ -200,26 +212,26 @@ var referenceChecks = []rowCheck{
             AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text))`},
 	// A removal that ran names the card it removed; one set aside, expired or
 	// refused removed nothing.
-	{"provider_intents", `intent_type='method_delete' AND rail IN ('platform','basis_theory') AND status='succeeded' AND NOT EXISTS (
+	{"provider_intents", fmt.Sprintf(`intent_type='method_delete' AND rail IN (%s) AND status='succeeded' AND NOT EXISTS (
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
  AND m.id::text=provider_intents.payload->>'payment_method_id'
  AND m.customer_id::text=provider_intents.payload->>'customer_id'
  AND m.custodian=provider_intents.rail AND m.custodian_id=provider_intents.custodian_id
  AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
  AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text
- AND m.status IN ('removed','closed','replaced'))`},
-	{"provider_intents", `intent_type='method_delete' AND rail='hyperswitch' AND status='succeeded' AND
+ AND m.status IN ('removed','closed','replaced'))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureTokenIntent)))},
+	{"provider_intents", fmt.Sprintf(`intent_type='method_delete' AND rail IN (%s) AND status='succeeded' AND
           (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=provider_intents.payload->>'customer_id') OR
            EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
              (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
               (provider_intents.payload->>'detach_only'='false' AND m.custodian_id=provider_intents.custodian_id AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'))
              AND NOT (m.id::text=provider_intents.payload->>'payment_method_id'
                AND m.customer_id::text=provider_intents.payload->>'customer_id'
-               AND m.custodian='hyperswitch' AND m.custodian_id=provider_intents.custodian_id
+               AND m.custodian=provider_intents.rail AND m.custodian_id=provider_intents.custodian_id
                AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
                AND m.rail_customer_ref=provider_intents.payload->'instrument'->>'rail_customer_ref'
                AND m.status IN ('removed','closed','replaced')
-               AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`},
+               AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`, sqlKindList(custodians.KindsByCaptureMode(custodians.CaptureSession)))},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
 	{"wallet_transactions", `source_id LIKE 'invoice_collection:%' AND
@@ -256,16 +268,16 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 	if err := validateSaleReferences(ctx, tx, id); err != nil {
 		return err
 	}
-	// Stored platform cards require a custody export. A card leaves the vault
+	// Stored hosted-vault cards require a custody export. A card leaves the vault
 	// only by its removal's confirmed erasure, or as one the vault reported gone
 	// (removed with no removal at all). Erased cards retain their billing history.
-	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", `custodian='platform' AND NOT EXISTS (
+	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", fmt.Sprintf(`custodian IN (%s) AND NOT EXISTS (
  SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
  AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text
- AND d.intent_type='method_delete' AND d.rail='platform' AND d.status='succeeded')
+ AND d.intent_type='method_delete' AND d.rail=payment_methods.custodian AND d.status='succeeded')
  AND NOT (status='removed' AND NOT EXISTS (
  SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
- AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text))`); err != nil {
+ AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text))`, sqlKindList(custodians.HostedKinds()))); err != nil {
 		return err
 	}
 	cardCaptureInvalid, err := gen.New(tx).CountInvalidPaymentMethodCaptureReferences(ctx, id.UUID())

@@ -20,7 +20,7 @@ func ValidateEngineInstrument(rail string, instrument FrozenInstrument, binding 
 // ValidateEngineInstrumentWith checks an accepted engine operation's execution
 // binding against the registered custodians in reg (defaulting when reg is nil).
 func ValidateEngineInstrumentWith(reg *custodians.Registry, rail string, instrument FrozenInstrument, binding custodians.FrozenBinding) error {
-	r := custodiansOrStatic(reg)
+	r := custodiansOrDefault(reg)
 	if err := instrument.ValidateWith(r); err != nil {
 		return err
 	}
@@ -34,28 +34,24 @@ func ValidateEngineInstrumentWith(reg *custodians.Registry, rail string, instrum
 	if !adapter.Reaches(models.Rail(rail)) {
 		return errors.New("engine collection has an unsupported provider instrument")
 	}
-	protocol := adapter.Protocol()
-	if protocol != custodians.ProtocolBasisTheory && strings.TrimSpace(instrument.RailCustomerRef) == "" {
+	desc := adapter.Descriptor()
+	if desc.RequiresCustomerRef && strings.TrimSpace(instrument.RailCustomerRef) == "" {
 		return errors.New("engine collection requires an exact saved customer")
 	}
 	if err := ValidateCustodianBinding(reg, instrument.Custodian, binding); err != nil {
 		return err
 	}
-	switch protocol {
-	case custodians.ProtocolPSP:
+	if desc.Bound {
 		if instrument.Custodian != rail || (rail != string(models.RailNMI) && rail != string(models.RailStripe)) {
 			return errors.New("engine collection has an unsupported provider instrument")
 		}
-	case custodians.ProtocolBasisTheory:
-		if rail != string(models.RailNMI) || instrument.RailCustomerRef != "" {
-			return errors.New("platform engine collection requires an NMI proxy token")
-		}
-	case custodians.ProtocolHyperSwitch:
-		if rail != string(models.RailNMI) {
-			return errors.New("engine collection requires its accepted HyperSwitch binding")
-		}
-	default:
+		return nil
+	}
+	if desc.CaptureMode == custodians.CaptureNone {
 		return errors.New("custodian has no qualified engine collection transport")
+	}
+	if !desc.RequiresCustomerRef && instrument.RailCustomerRef != "" {
+		return errors.New("platform engine collection requires an NMI proxy token")
 	}
 	return nil
 }

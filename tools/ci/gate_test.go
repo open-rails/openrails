@@ -16,7 +16,7 @@ func plan(tier string, suites bool, critical string) map[string]need {
 	for _, job := range []string{"go", "lint", "chart", "sql", "browser", "security", "artifact-release", "artifact-image"} {
 		results[job] = need{Result: run[suites]}
 	}
-	for _, job := range []string{"source", "critical", "critical-coverage", "critical-cache"} {
+	for _, job := range []string{"source", "critical", "critical-coverage", "critical-cache", "sast"} {
 		results[job] = need{Result: "skipped"}
 	}
 	results["injection-scan"], results["guards"] = need{Result: "success"}, need{Result: "success"}
@@ -54,11 +54,18 @@ func TestTheGateRequiresTheSelectedSuites(t *testing.T) {
 func TestAFullRunRunsEverything(t *testing.T) {
 	master := gateEvent{name: "pull_request", baseRef: "master", baseSHA: "base"}
 	full := plan("full", true, "all")
-	for _, job := range []string{"source", "critical", "critical-coverage"} {
+	for _, job := range []string{"source", "critical", "critical-coverage", "sast"} {
 		full[job] = need{Result: "success"}
 	}
 	if err := gate(full, master, &strings.Builder{}); err != nil {
 		t.Fatal(err)
+	}
+	unscanned := plan("full", true, "all")
+	for _, job := range []string{"source", "critical", "critical-coverage"} {
+		unscanned[job] = need{Result: "success"}
+	}
+	if err := gate(unscanned, master, &strings.Builder{}); err == nil || !strings.Contains(err.Error(), "sast: skipped") {
+		t.Fatalf("a full run without gosec passed: %v", err)
 	}
 	partial := plan("full", true, "all")
 	partial["scope"].Outputs["chart"] = "false"
