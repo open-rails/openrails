@@ -71,7 +71,7 @@ func graduatedMeter(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usage-compute", DisplayName: "Usage compute"})
 	require.NoError(t, err)
-	one := int64(1)
+	one := catalog.Unit
 	price := billing.CreatePriceParams{ProductID: product.ID, Key: "compute", Kind: catalog.PriceMetered, Currency: "USD",
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
 			Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: &one, UnitAmount: 10_000_000}, {UnitAmount: 1_000_000}}}}}}}
@@ -285,7 +285,7 @@ func TestSettingsFollow(t *testing.T) {
 		a.clock.Advance(61 * time.Minute)
 		use("second")
 		line = sessionLine(t, a.alpha, customer)
-		require.EqualValues(t, 2, line.Used, "the same session")
+		require.EqualValues(t, 2*catalog.Unit, line.Used, "the same session")
 		same(t, opened, line.WindowStartsAt)
 
 		// Shortened past now: the open session has ended, and the next use
@@ -295,7 +295,7 @@ func TestSettingsFollow(t *testing.T) {
 		require.Nil(t, sessionLine(t, a.alpha, customer).WindowStartsAt, "shortened past now, the open session ended")
 		use("third")
 		line = sessionLine(t, a.alpha, customer)
-		require.EqualValues(t, 1, line.Used)
+		require.EqualValues(t, catalog.Unit, line.Used)
 		sameInstant(t, a.clock.Now().UTC().Truncate(time.Second), line.WindowStartsAt.UTC())
 		sameInstant(t, line.WindowStartsAt.Add(30*time.Minute), *line.ResetsAt)
 	})

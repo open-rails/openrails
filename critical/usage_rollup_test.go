@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
@@ -159,7 +160,7 @@ func TestUsageRollup(t *testing.T) {
 			seedUsage(t, w, []string{"alice", "bob"}[k%2], now.Add(time.Duration(k)*time.Second-time.Duration(k+1)*5*time.Minute), fmt.Sprintf("seed-%d", k))
 		}
 		want := billedAs(rawSums(t, w, everything))
-		require.Equal(t, billedUsage{Requests: 26, Quantity: 39, PeriodQuantity: 39}, want, "the quota's usage leaves no limit units in the store")
+		require.Equal(t, billedUsage{Requests: 26, Quantity: 39 * catalog.Unit, PeriodQuantity: 39 * catalog.Unit}, want, "the quota's usage leaves no limit units in the store")
 
 		// Every read while the job rolls them up is the raw events' sums: a
 		// window's totals and the mark past it land together.

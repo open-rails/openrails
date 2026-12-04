@@ -224,8 +224,8 @@ func TestLimitDecisions(t *testing.T) {
 		applyLimits(t, w.alpha, unitPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
-		const most, bound = int64(math.MaxInt64), int64(1) << 53 // limits.MaxUnits
-		// A usage hold past limits.MaxUnits claims that much, on a limit and
+		const most, bound = int64(math.MaxInt64), billing.MaxUsageValue
+		// A usage hold past the bound claims that much, on a limit and
 		// the balance alike: a hold lasts a moment, so the sync takes it rather
 		// than failing every customer the gate serves, and a view still answers.
 		for _, amount := range []int64{most, bound} {
@@ -236,7 +236,7 @@ func TestLimitDecisions(t *testing.T) {
 		require.LessOrEqual(t, lineOf(t, viewOf(t, out, customer), "quota").Remaining, int64(0), "the usage holds fill the limit")
 		require.EqualValues(t, 2*bound, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Held, "each balance hold claims at most the bound")
 
-		// A usage item counting more than limits.MaxUnits toward a limit is
+		// A usage item counting more than billing.MaxUsageValue toward a limit is
 		// refused alone; the next settles.
 		other := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, other, "plan", 24)
@@ -248,7 +248,7 @@ func TestLimitDecisions(t *testing.T) {
 		require.Len(t, out.Refused, 1)
 		require.Equal(t, 0, out.Refused[0].Index)
 		require.Equal(t, billing.CodeInvalidParam, out.Refused[0].Error.Code)
-		require.EqualValues(t, 1, customerLimit(t, w.alpha, other, "quota").Used, "only the item within the bound counts")
+		require.EqualValues(t, catalog.Unit, customerLimit(t, w.alpha, other, "quota").Used, "only the item within the bound counts")
 	})
 	t.Run("OR-J23-S53/a-rated-spend-window-reads-the-same-spend-however-often-the-store-has-run-the-read", func(t *testing.T) {
 		w := newWorld(t)
@@ -278,16 +278,16 @@ func TestLimitDecisions(t *testing.T) {
 		five := customerLimit(t, w.alpha, customer, "five_hour")
 		require.NotNil(t, five.WindowStartsAt, "first use opens the session")
 		require.True(t, five.WindowStartsAt.Add(5*time.Hour).Equal(*five.ResetsAt))
-		require.EqualValues(t, 500, five.Used)
-		require.EqualValues(t, 500, five.Remaining)
+		require.EqualValues(t, 500*catalog.Unit, five.Used)
+		require.EqualValues(t, 500*catalog.Unit, five.Remaining)
 		weekly := customerLimit(t, w.alpha, customer, "weekly")
 		require.NotNil(t, weekly.WindowStartsAt, "the weekly window is anchored at the first use")
-		require.EqualValues(t, 1000, weekly.Remaining)
+		require.EqualValues(t, 1000*catalog.Unit, weekly.Remaining)
 
 		second := admitOne(t, w.alpha, chatAdmission(customer, "second", "small", 400))
 		require.True(t, second.Allowed())
 		second.capture(t, chatUsage("small", 400))
-		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "five_hour").Remaining)
+		require.EqualValues(t, 100*catalog.Unit, customerLimit(t, w.alpha, customer, "five_hour").Remaining)
 
 		// The session has 100 left: the crossing request is admitted while
 		// any capacity remains and settles in full.
@@ -295,9 +295,9 @@ func TestLimitDecisions(t *testing.T) {
 		require.True(t, crossing.Allowed(), "admit_while_positive admits while any capacity remains")
 		crossing.capture(t, chatUsage("large", 500))
 		five = customerLimit(t, w.alpha, customer, "five_hour")
-		require.EqualValues(t, 1400, five.Used, "never clamped")
-		require.EqualValues(t, -400, five.Remaining)
-		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "weekly").Remaining)
+		require.EqualValues(t, 1400*catalog.Unit, five.Used, "never clamped")
+		require.EqualValues(t, -400*catalog.Unit, five.Remaining)
+		require.EqualValues(t, 100*catalog.Unit, customerLimit(t, w.alpha, customer, "weekly").Remaining)
 
 		next := admitOne(t, w.alpha, chatAdmission(customer, "next", "small", 10))
 		refusal := requireLimitReached(t, next, "five_hour")
@@ -305,7 +305,7 @@ func TestLimitDecisions(t *testing.T) {
 		require.True(t, five.ResetsAt.Equal(*refusal.ResetsAt), "the session resets five hours after its first use")
 		require.NotNil(t, refusal.RetryAfterSeconds)
 		require.Positive(t, *refusal.RetryAfterSeconds)
-		require.EqualValues(t, 1400, customerLimit(t, w.alpha, customer, "five_hour").Used, "a refusal takes nothing")
+		require.EqualValues(t, 1400*catalog.Unit, customerLimit(t, w.alpha, customer, "five_hour").Used, "a refusal takes nothing")
 	})
 
 	t.Run("OR-J23-S35/a-product-limit-counts-only-its-selected-meter", func(t *testing.T) {
@@ -326,8 +326,8 @@ func TestLimitDecisions(t *testing.T) {
 		require.NoError(t, first.Capture(t.Context(), new(billing.CaptureUsage{Properties: billing.UsageProperties{"input_tokens": 60, "output_tokens": 1000}})))
 		gateFlush(t, g)
 		line := customerLimit(t, w.alpha, customer, "tokens")
-		require.EqualValues(t, 60, line.Used)
-		require.EqualValues(t, 40, line.Remaining)
+		require.EqualValues(t, 60*catalog.Unit, line.Used)
+		require.EqualValues(t, 40*catalog.Unit, line.Remaining)
 		refused, err := g.Admit(t.Context(), request("too-many", 41, 0))
 		require.NoError(t, err)
 		require.False(t, refused.Allowed())
@@ -335,7 +335,7 @@ func TestLimitDecisions(t *testing.T) {
 		second := gateAdmit(t, g, request("exact", 40, 500))
 		require.NoError(t, second.Capture(t.Context(), new(billing.CaptureUsage{Properties: billing.UsageProperties{"input_tokens": 40, "output_tokens": 500}})))
 		gateFlush(t, g)
-		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "tokens").Used)
+		require.EqualValues(t, 100*catalog.Unit, customerLimit(t, w.alpha, customer, "tokens").Used)
 	})
 
 	t.Run("OR-J23-S14/a-request-past-the-balance-or-a-monthly-spend-cap-takes-from-neither", func(t *testing.T) {
@@ -402,8 +402,8 @@ func TestLimitDecisions(t *testing.T) {
 		require.True(t, estimate.Allowed())
 		estimate.capture(t, units(130))
 		quota := customerLimit(t, w.alpha, customer, "quota")
-		require.EqualValues(t, 130, quota.Used, "usage above its estimate settles in full")
-		require.EqualValues(t, -30, quota.Remaining)
+		require.EqualValues(t, 130*catalog.Unit, quota.Used, "usage above its estimate settles in full")
+		require.EqualValues(t, -30*catalog.Unit, quota.Remaining)
 		requireLimitReached(t, admitOne(t, w.alpha, work("refused", 1)), "quota")
 
 		// Increasing the product allowance makes room in the same window.
@@ -412,8 +412,8 @@ func TestLimitDecisions(t *testing.T) {
 		require.True(t, refilled.Allowed())
 		refilled.capture(t, units(40))
 		quota = customerLimit(t, w.alpha, customer, "quota")
-		require.EqualValues(t, 170, quota.Used)
-		require.EqualValues(t, 150, quota.Capacity)
+		require.EqualValues(t, 170*catalog.Unit, quota.Used)
+		require.EqualValues(t, 150*catalog.Unit, quota.Capacity)
 		requireLimitReached(t, admitOne(t, w.alpha, work("refused-again", 1)), "quota")
 
 		// Reaching capacity is recorded nowhere: no measure counts it.
@@ -491,7 +491,7 @@ func TestLimitDecisions(t *testing.T) {
 		setCustomerTier(t, w, customer, "EUR", "gold")
 		for tier, capacity := range map[string]int64{"free": 10, "gold": 20} {
 			_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "requests-"+tier, billing.SetLimitParams{
-				Meter: "euro-compute", Unit: "requests", Capacity: capacity,
+				Meter: "euro-compute", Unit: "requests", Capacity: capacity * catalog.Unit,
 				Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600},
 			})
 			require.NoError(t, err)
@@ -504,7 +504,7 @@ func TestLimitDecisions(t *testing.T) {
 			"50 USD and 40 EUR at 1.25 settle in the USD tier's limit")
 		// The EUR tier's grant counts the request; both tiers' limits on the
 		// meter and window count it alike, and the larger is the line.
-		require.EqualValues(t, 4, customerLimit(t, w.alpha, customer, "requests-gold").Used)
+		require.EqualValues(t, 4*catalog.Unit, customerLimit(t, w.alpha, customer, "requests-gold").Used)
 		require.NotContains(t, limitKeys(mustLimits(t, w.alpha, customer)), "requests-free")
 		more := reservation(customer, "over", 1)
 		requireLimitReached(t, admitOne(t, w.alpha, more), "hourly")

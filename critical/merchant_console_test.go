@@ -306,9 +306,9 @@ limits:
 		require.Equal(t, 1, counts["PUT /v1/catalog/limits/ai-weekly"])
 		limit, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "GetLimit", "ai-weekly")
 		require.NoError(t, err)
-		require.EqualValues(t, 12, limit.Capacity)
+		require.EqualValues(t, 12*catalog.Unit, limit.Capacity, "the console writes the unit")
 		require.True(t, limit.Rollover, "an edit keeps the rollover")
-		require.Equal(t, ptr(int64(30)), limit.MaxBalance)
+		require.Equal(t, ptr(30*catalog.Unit), limit.MaxBalance)
 	})
 
 	t.Run("OR-J38-S30/console-pull-link-map-apply-lands-once", func(t *testing.T) {

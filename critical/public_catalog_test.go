@@ -271,7 +271,7 @@ products:
 				_, err := invoke[*billing.Meter](t.Context(), a.alphaRemote, "SetMeter", "events", billing.SetMeterParams{EventType: "events", Aggregation: catalog.AggregationCount})
 				require.NoError(t, err)
 			case "catalog_limits":
-				_, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "cap", billing.SetLimitParams{Meter: "events", Capacity: 100, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
+				_, err := invoke[*billing.Limit](t.Context(), a.alphaRemote, "SetLimit", "cap", billing.SetLimitParams{Meter: "events", Capacity: 100 * catalog.Unit, Unit: "usage_units", Reset: catalog.LimitReset{Kind: catalog.ResetLifetime}})
 				require.NoError(t, err)
 			case "catalog_grants":
 				repeat, err := declare(t, a.alphaRemote, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion, DefaultEntitlements: catalog.Value([]string{"cap"})})

@@ -82,14 +82,14 @@ func TestUsageEvents(t *testing.T) {
 		event := usageInput(customer, "req-7f3a", 2)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
 		balance(t, w.alpha, customer, 998, 2, 1000)
-		require.EqualValues(t, 2, quotaTaken(t, w))
+		require.EqualValues(t, 2*catalog.Unit, quotaTaken(t, w))
 		w.clock.Advance(5 * time.Minute)
 		// The first send committed: its duplicate is answered as it was and
 		// takes nothing of the metered entitlement again.
 		require.Empty(t, createEvents(t, w.alpha, event).Refused, "the second copy is answered as the first was")
 		require.EqualValues(t, 1, storedCopies(t, w, "req-7f3a"), "the store keeps one copy")
 		balance(t, w.alpha, customer, 998, 2, 1000)
-		require.EqualValues(t, 2, quotaTaken(t, w), "the duplicate takes nothing again")
+		require.EqualValues(t, 2*catalog.Unit, quotaTaken(t, w), "the duplicate takes nothing again")
 
 		fleet := startFleet(t, w)
 		nextMonth(w)
@@ -112,7 +112,7 @@ func TestUsageEvents(t *testing.T) {
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
 		require.EqualValues(t, 1, storedCopies(t, w, "batch-row-1"))
 		rollUp(t, w)
-		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()))
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 3 * catalog.Unit, PeriodQuantity: 3 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()))
 		balance(t, w.alpha, customer, 700, 300, 1000)
 	})
 
@@ -126,13 +126,13 @@ func TestUsageEvents(t *testing.T) {
 		_, err := admitCaptured(t.Context(), g, gateWork(customer, "call-1", 4))
 		require.NoError(t, err)
 		gateFlush(t, g)
-		require.EqualValues(t, 4, customerLimit(t, a.alpha, customer, "daily").Used)
+		require.EqualValues(t, 4*catalog.Unit, customerLimit(t, a.alpha, customer, "daily").Used)
 		// The host's batch job reports the same call.
 		out := createEvents(t, a.alpha, billing.UsageEvent{ID: "call-1", Source: "admit", CustomerID: customer, Invoker: customer.String(),
 			EventType: "work", Currency: "USD", Properties: billing.UsageProperties{"units": 4}, Amount: ptr(int64(0))})
 		require.Empty(t, out.Refused)
 		require.EqualValues(t, 1, storedCopies(t, a.world, "call-1"))
-		require.EqualValues(t, 4, customerLimit(t, a.alpha, customer, "daily").Used, "it counts once")
+		require.EqualValues(t, 4*catalog.Unit, customerLimit(t, a.alpha, customer, "daily").Used, "it counts once")
 		require.EqualValues(t, 1, readUsage(t, a.world, a.alpha.MerchantID()).Requests)
 	})
 
@@ -158,8 +158,8 @@ func TestUsageEvents(t *testing.T) {
 		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		rollUp(t, w)
-		require.Equal(t, billedUsage{Requests: 1, Quantity: 5, PeriodQuantity: 5}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
-		require.EqualValues(t, 5, quotaTaken(t, w), "the metered entitlement is taken once")
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 5 * catalog.Unit, PeriodQuantity: 5 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "counted once in the rollups too")
+		require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the metered entitlement is taken once")
 	})
 
 	t.Run("OR-J24-S156/an-event-with-no-id-is-stored-and-its-retry-counts-again", func(t *testing.T) {
@@ -300,8 +300,8 @@ products:
 			}
 			return out
 		}
-		same(t, map[string]int64{"tokens": 100, "requests": 1}, byMeter(aggregated))
-		same(t, map[string]int64{"tokens": 100, "requests": 100}, byMeter(individual))
+		same(t, map[string]int64{"tokens": 100 * catalog.Unit, "requests": catalog.Unit}, byMeter(aggregated))
+		same(t, map[string]int64{"tokens": 100 * catalog.Unit, "requests": 100 * catalog.Unit}, byMeter(individual))
 	})
 
 	t.Run("OR-J24-S161/an-event-naming-its-customer-by-key-bills-that-customer", func(t *testing.T) {
@@ -393,10 +393,10 @@ products:
 			}))
 			require.Error(t, send(false))
 			// 5 units of quota and 300 of the failure past its grace.
-			require.EqualValues(t, 5, quotaTaken(t, w))
+			require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w))
 			balance(t, w.alpha, customer, 695, 5, 700)
 			require.NoError(t, send(true))
-			require.EqualValues(t, 5, quotaTaken(t, w), "the allowance is taken once")
+			require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the allowance is taken once")
 			balance(t, w.alpha, customer, 695, 5, 700)
 		}
 		t.Run("gate-sync", func(t *testing.T) { lostAnswer(t, "gate-sync") })
@@ -583,16 +583,16 @@ products:
 			require.NoError(t, ticket.Capture(t.Context(), nil))
 		}
 		gateFlush(t, g)
-		require.EqualValues(t, 50, customerLimit(t, a.alpha, customer, "daily-tokens").Used)
+		require.EqualValues(t, 50*catalog.Unit, customerLimit(t, a.alpha, customer, "daily-tokens").Used)
 		balance(t, a.alpha, customer, 970, 30, 1000)
 		// The events route counts the same reading toward the limit.
 		require.Empty(t, createEvents(t, a.alpha, billing.UsageEvent{ID: "batch-chat", CustomerID: customer, Currency: "USD", EventType: "chat", Properties: chat("gpt-y", 5)}).Refused)
-		require.EqualValues(t, 55, customerLimit(t, a.alpha, customer, "daily-tokens").Used)
+		require.EqualValues(t, 55*catalog.Unit, customerLimit(t, a.alpha, customer, "daily-tokens").Used)
 		// A strict admission takes the nested value from its allowance.
 		vote := gateAdmit(t, g, billing.AdmitParams{RequestID: "vote-1", CustomerID: customer, Invoker: customer.String(), Currency: "USD", Strict: true,
 			Usage: &billing.UsageEstimate{EventType: "vote", Properties: billing.UsageProperties{"cost": map[string]any{"votes": 4}}}})
 		require.NoError(t, vote.Capture(t.Context(), nil))
-		require.EqualValues(t, 4, customerLimit(t, a.alpha, customer, "weekly-votes").Used)
+		require.EqualValues(t, 4*catalog.Unit, customerLimit(t, a.alpha, customer, "weekly-votes").Used)
 	})
 
 	t.Run("OR-J24-S185/a-gates-first-send-retried-with-the-same-id-takes-an-allowance-and-a-failed-charge-once", func(t *testing.T) {
@@ -616,7 +616,7 @@ products:
 			cancel()
 		}
 		require.EqualValues(t, 2, readUsage(t, w, w.alpha.MerchantID()).Requests, "each event counts once")
-		require.EqualValues(t, 5, quotaTaken(t, w), "the metered entitlement is taken once")
+		require.EqualValues(t, 5*catalog.Unit, quotaTaken(t, w), "the metered entitlement is taken once")
 		// 300 of the failure past its hour's grace of 100, once.
 		balance(t, w.alpha, customer, 695, 5, 700)
 	})

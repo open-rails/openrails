@@ -61,7 +61,7 @@ func writtenRateBills(t *testing.T) {
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)
-	same(t, []meteredLine{{meter: "calls", price: price.ID, period: month, quantity: 7, amount: 7_000}}, meteredLines(t, invoices[0]))
+	same(t, []meteredLine{{meter: "calls", price: price.ID, period: month, quantity: 7 * catalog.Unit, amount: 7_000}}, meteredLines(t, invoices[0]))
 
 	// The live catalog reads back written, and applies back unchanged.
 	document, err := invoke[*catalog.Application](t.Context(), w.alpha, "GetCatalogDocument")
