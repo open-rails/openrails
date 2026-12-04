@@ -313,6 +313,8 @@ pkg openrails/billing, const CheckoutSessionExpired CheckoutSessionStatus = "exp
 pkg openrails/billing, const CheckoutSessionOpen CheckoutSessionStatus = "open"
 pkg openrails/billing, const CheckoutSessionOriginCustomer CheckoutSessionOrigin = "customer"
 pkg openrails/billing, const CheckoutSessionOriginMerchant CheckoutSessionOrigin = "merchant"
+pkg openrails/billing, const CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
+pkg openrails/billing, const CodeAllowanceResetMismatch ErrorCode = "allowance_reset_mismatch"
 pkg openrails/billing, const CodeAlreadyOwned ErrorCode = "already_owned"
 pkg openrails/billing, const CodeApplicationRequired ErrorCode = "application_required"
 pkg openrails/billing, const CodeAsOfRequired ErrorCode = "as_of_required"
@@ -2470,10 +2472,12 @@ pkg openrails/billing, type Limit struct
 pkg openrails/billing, type Limit struct, Capacity int64 `json:"capacity,string"`
 pkg openrails/billing, type Limit struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Limit struct, Key string `json:"key"`
+pkg openrails/billing, type Limit struct, MaxBalance *int64 `json:"max_balance,string"`
 pkg openrails/billing, type Limit struct, Meter string `json:"meter"`
 pkg openrails/billing, type Limit struct, Overrun catalog.Overrun `json:"overrun"`
 pkg openrails/billing, type Limit struct, Reset catalog.LimitReset `json:"reset"`
 pkg openrails/billing, type Limit struct, Revision int64 `json:"revision"`
+pkg openrails/billing, type Limit struct, Rollover bool `json:"rollover"`
 pkg openrails/billing, type Limit struct, Unit string `json:"unit"`
 pkg openrails/billing, type Limit struct, UpdatedAt time.Time `json:"updated_at"`
 pkg openrails/billing, type LimitSet struct
@@ -3684,9 +3688,11 @@ pkg openrails/billing, type SetDraftLineParams struct, Quantity *int `json:"quan
 pkg openrails/billing, type SetLimitParams struct
 pkg openrails/billing, type SetLimitParams struct, Capacity int64 `json:"capacity,string"`
 pkg openrails/billing, type SetLimitParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+pkg openrails/billing, type SetLimitParams struct, MaxBalance *int64 `json:"max_balance,omitempty,string"`
 pkg openrails/billing, type SetLimitParams struct, Meter string `json:"meter"`
 pkg openrails/billing, type SetLimitParams struct, Overrun catalog.Overrun `json:"overrun,omitempty"`
 pkg openrails/billing, type SetLimitParams struct, Reset catalog.LimitReset `json:"reset"`
+pkg openrails/billing, type SetLimitParams struct, Rollover bool `json:"rollover,omitempty"`
 pkg openrails/billing, type SetLimitParams struct, Unit string `json:"unit,omitempty"`
 pkg openrails/billing, type SetLowBalanceLineParams struct
 pkg openrails/billing, type SetLowBalanceLineParams struct, Amount *int64 `json:"amount,string"`
@@ -4369,9 +4375,11 @@ pkg openrails/catalog, type ApplyFixedPrice struct, SellVia Field[[]SellVia] `js
 pkg openrails/catalog, type ApplyFixedPrice struct, UnitAmount Field[int64] `json:"unit_amount,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct
 pkg openrails/catalog, type ApplyLimit struct, Capacity Field[Capacity] `json:"capacity,omitzero"`
+pkg openrails/catalog, type ApplyLimit struct, MaxBalance Field[Capacity] `json:"max_balance,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct, Meter Field[string] `json:"meter,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct, Overrun Field[Overrun] `json:"overrun,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct, Reset Field[LimitReset] `json:"reset,omitzero"`
+pkg openrails/catalog, type ApplyLimit struct, Rollover Field[bool] `json:"rollover,omitzero"`
 pkg openrails/catalog, type ApplyLimit struct, Unit Field[string] `json:"unit,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct
 pkg openrails/catalog, type ApplyMeter struct, Aggregation Field[Aggregation] `json:"aggregation,omitzero"`

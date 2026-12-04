@@ -11,6 +11,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+// A customer's balance of the metered entitlement that applies to it on one meter, as of refilled_at: refills since are computed when it is read or spent, so a customer who never spends one has no row. Exact consumptions and synced usage take from it under the customer lock.
+type BillingAllowanceBalance struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	MeterKey   string
+	// The catalog limit that last refilled it; when another applies, the balance settles under this one first.
+	LimitKey string
+	// Units held at refilled_at less what was taken since; below zero when synced usage overran it.
+	Balance int64
+	// The capacity balance was counted against: a changed capacity moves an unrefilled balance by the difference.
+	Capacity int64
+	// The start of the window it was last refilled for: a calendar or billing period's start, a first-use tile's or a session's first use.
+	RefilledAt time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// Exact changes to allowance balances, append-only: a Consume's take of each meter (one row per meter, sharing the consumption's id), its reversal (the same id), and a staff refill. Synced usage is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.
+type BillingAllowanceLog struct {
+	MerchantID uuid.UUID
+	// The consumption (csm_ on the wire), shared by its rows and their reversal; a refill's own id.
+	ID         uuid.UUID
+	CustomerID uuid.UUID
+	MeterKey   string
+	Type       string
+	// The catalog limit that applied when it was written.
+	LimitKey string
+	// The change to the balance: what a consume took (negative), what a reversal gave back (zero once the window it was taken in ended), what a refill added.
+	Units int64
+	// The Idempotency-Key that took a consume: a retry with it for the customer replays it.
+	IdempotencyKey *string
+	// A staff refill's source_id: a retry with it replays the refill.
+	SourceID *string
+	// When it happened, on the engine clock: a consume's consumed_at, a reversal's reversed_at.
+	CreatedAt time.Time
+}
+
 // Every movement of a customer's balance and of what it owes, single-entry and append-only: amount moves the balance (and the lot it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.
 type BillingBalanceTransaction struct {
 	MerchantID uuid.UUID
@@ -68,7 +105,7 @@ type BillingCatalogGrant struct {
 	UpdatedAt    time.Time
 }
 
-// A metered limit: what it counts, its capacity and window. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
+// A metered limit: what it counts, its capacity and window. On a named meter it is a metered entitlement whose balance refills (allowance_balances), or a rate limit (rolling and rate resets) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
 type BillingCatalogLimit struct {
 	MerchantID uuid.UUID
 	Key        string
@@ -80,9 +117,13 @@ type BillingCatalogLimit struct {
 	WindowSeconds *int32
 	ResetAnchor   *string
 	Overrun       string
-	Revision      int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// A metered entitlement's refill adds capacity to its balance up to max_balance; without, it resets the balance to capacity.
+	Rollover bool
+	// The most a rollover entitlement's own balance refills to; NULL without rollover.
+	MaxBalance *int64
+	Revision   int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // Usage meters a merchant bills on: which usage event type each counts and how it adds them up (sum, count, max...), for metered pricing.
@@ -172,26 +213,6 @@ type BillingCheckoutSessionLine struct {
 	AccessDurationHours   *int32
 	CreditGrant           []byte
 	ProviderAccessDefault bool
-}
-
-// Units an exact Consume took of a customer's limits: one row per limit counting it, sharing the consumption's id. Retention: rows are deleted a day after window_ends_at; a lifetime limit's go with the customer.
-type BillingConsumption struct {
-	MerchantID uuid.UUID
-	// The consumption; csm_ on the wire.
-	ID         uuid.UUID
-	LimitKey   string
-	CustomerID uuid.UUID
-	MeterKey   string
-	Units      int64
-	// The Idempotency-Key that took it: a retry with it for the customer replays it.
-	IdempotencyKey string
-	// The window the units count in: a rolling or rate limit's bucket.
-	WindowStartsAt time.Time
-	// When the row stops counting: its window's end, or the end of the last read of a rolling or rate bucket; NULL for a lifetime limit.
-	WindowEndsAt *time.Time
-	// When the host reversed the consumption: a reversed row counts nothing.
-	ReversedAt *time.Time
-	CreatedAt  time.Time
 }
 
 // Credit lots: prepaid money or units added to a customer's balance (bought, given, imported or usage given back), each with its own expiry; spending takes the soonest-expiring first. Its units move only by balance_transactions naming it. Retention: permanent, never pruned.
@@ -655,19 +676,6 @@ type BillingInvoiceLine struct {
 	// Of a metered line's amount, what a merchant's unit could not take (negative: forgiveness a fall took back); the invoice's total excludes it.
 	Forgiven        *int64
 	RunningChargeID *uuid.UUID
-}
-
-// Window starts the clock and subscription cannot place: a session or first-use window's, and a staff reset's inside a calendar week or month. Usage is counted in the event store and consumptions. Retention: rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at.
-type BillingLimitWindow struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	// A catalog limit's key.
-	LimitKey       string
-	WindowStartsAt time.Time
-	WindowEndsAt   time.Time
-	// A staff reset's source_id: a retry with it replays the reset. NULL for a first-use window.
-	SourceID  *string
-	CreatedAt time.Time
 }
 
 // Bulk maintenance runs on a merchant's data (prune, approval, merchant purge, billing restore, purge inventory): who ran each, when and what it touched. Retention: permanent, never pruned.

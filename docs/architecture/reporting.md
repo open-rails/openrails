@@ -111,7 +111,7 @@ The widget kinds are general, so adding a tile or chart is adding a widget to `D
 
 The engine owns no table and runs no job. It reads `payments`, `invoice_lines`,
 `prices`, `subscriptions`, `mrr_log`, `price_migrations`, `provider_intents` (a migration push a provider refused), `money_accounts`, `customers`, `payment_methods`, `credit_lots`,
-`limit_windows`, `product_access`, `products`,
+`product_access`, `products`,
 `invoice_lines`, `credit_lots`, `balance_transactions`, `signal_counts`,
 `psps`, `custodians`, `payment_attempts`,
 `provider_intents`, `subscription_changes`, `psp_sync_state`,

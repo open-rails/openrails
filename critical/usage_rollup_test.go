@@ -32,7 +32,8 @@ func seedUsage(t *testing.T, w *world, source string, at time.Time, sourceID str
 		"FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND source_id = '%s')", at.UTC().Format("2006-01-02 15:04:05.000000"), sourceID, source))
 }
 
-// usageSums are usage's requests, meter quantity and limit units.
+// usageSums are usage's requests, meter quantity and limit units (failed
+// usage's grace windows'; a metered entitlement leaves none).
 type usageSums struct{ Requests, Quantity, Units int64 }
 
 func storeInts(t *testing.T, w *world, query string) []int64 {
@@ -113,7 +114,7 @@ func TestUsageRollup(t *testing.T) {
 	t.Run("OR-J24-S113/an-event-taken-into-an-ingest-window-after-its-roll-up-is-counted-by-its-recheck", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 1)
-		hourlyComputeLimit(t, w.alpha)
+		computeQuota(t, w.alpha)
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "template", 1))...)
 		// The window whose recheck falls due 20 to 80 seconds from now, the
@@ -141,14 +142,14 @@ func TestUsageRollup(t *testing.T) {
 		mark = rollupMark(t, w)
 		require.Equal(t, rawSums(t, w, mark), rolledSums(t, w), "the recheck added the late copy to the running totals")
 		require.Equal(t, billedAs(rawSums(t, w, everything)), readUsage(t, w, w.alpha.MerchantID()))
-		require.Equal(t, usageSums{5, 5, 5}, all)
+		require.Equal(t, usageSums{5, 5, 0}, all, "the quota's usage leaves no limit units in the store")
 		balance(t, w.alpha, customer, 995, 5, 1000)
 	})
 
 	t.Run("OR-J24-S114/the-rollups-and-the-raw-events-after-them-read-as-the-raw-events-while-the-job-runs-and-a-pass-run-again-changes-nothing", func(t *testing.T) {
 		w := newWorld(t)
 		usageMeter(t, w.alpha, 1)
-		hourlyComputeLimit(t, w.alpha)
+		computeQuota(t, w.alpha)
 		alice, _ := fundedCustomer(t, w)
 		bob, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(alice, "alice", 1), usageInput(bob, "bob", 2))...)
@@ -158,7 +159,7 @@ func TestUsageRollup(t *testing.T) {
 			seedUsage(t, w, []string{"alice", "bob"}[k%2], now.Add(time.Duration(k)*time.Second-time.Duration(k+1)*5*time.Minute), fmt.Sprintf("seed-%d", k))
 		}
 		want := billedAs(rawSums(t, w, everything))
-		require.Equal(t, billedUsage{Requests: 26, Quantity: 39, PeriodQuantity: 39, Units: 39}, want)
+		require.Equal(t, billedUsage{Requests: 26, Quantity: 39, PeriodQuantity: 39}, want, "the quota's usage leaves no limit units in the store")
 
 		// Every read while the job rolls them up is the raw events' sums: a
 		// window's totals and the mark past it land together.

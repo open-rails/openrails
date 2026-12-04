@@ -16,6 +16,8 @@ interface LimitDraft {
   reset: LimitReset
   revision: number
   overrun?: SetLimitParams["overrun"]
+  rollover: boolean
+  maxBalance: string
 }
 
 const newLimit: LimitDraft = {
@@ -25,6 +27,8 @@ const newLimit: LimitDraft = {
   capacity: "",
   reset: { kind: "week" },
   revision: 0,
+  rollover: false,
+  maxBalance: "",
 }
 
 const ratedSpendMeter = "rated-spend"
@@ -51,6 +55,8 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
         capacity: value.capacity,
         reset: value.reset,
         overrun: value.overrun,
+        rollover: value.rollover || undefined,
+        max_balance: value.rollover ? value.maxBalance : undefined,
         expected_revision: value.revision,
       }
       return api<Limit>(`/catalog/limits/${encodeURIComponent(value.key)}`, { method: "PUT", body })
@@ -70,6 +76,8 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
       reset: limit.reset,
       revision: limit.revision,
       overrun: limit.overrun,
+      rollover: limit.rollover,
+      maxBalance: limit.max_balance ?? "",
     } : newLimit)
   }
 
@@ -87,7 +95,7 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
           <div>
             <div className="font-medium">{limit.key}</div>
             <div className="text-sm text-muted-foreground">
-              {limit.capacity} {limit.unit} · {limit.reset.kind} · {limit.meter}
+              {limit.capacity} {limit.unit} · {limit.reset.kind}{limit.rollover && ` · ${text("rolls over to")} ${limit.max_balance}`} · {limit.meter}
             </div>
           </div>
           {writesAllowed && <Button variant="ghost" onClick={() => edit(limit)}>{text("Edit")}</Button>}
@@ -126,6 +134,18 @@ export function CatalogLimits({ writesAllowed }: { writesAllowed: boolean }) {
               {draft.reset.kind !== "week" && draft.reset.kind !== "month" && <option value={draft.reset.kind}>{draft.reset.kind}</option>}
             </select>
           </label>
+          {draft.meter !== ratedSpendMeter && draft.reset.kind !== "rolling" && draft.reset.kind !== "rate" && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={draft.rollover} onChange={(e) => setDraft({ ...draft, rollover: e.target.checked })} />
+              {text("Unspent refills roll over")}
+            </label>
+          )}
+          {draft.rollover && (
+            <label className="grid gap-1 text-sm">
+              {text("Most it holds")}
+              <Input required pattern="[0-9]+" inputMode="numeric" value={draft.maxBalance} onChange={(e) => setDraft({ ...draft, maxBalance: e.target.value })} />
+            </label>
+          )}
           {save.error && <p className="text-destructive sm:col-span-2" role="alert">{save.error.message}</p>}
           <div className="flex justify-end gap-2 sm:col-span-2">
             <Button type="button" variant="outline" onClick={() => setDraft(undefined)}>{text("Cancel")}</Button>

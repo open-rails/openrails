@@ -98,12 +98,16 @@ products:
           pricing: {model: dynamic}
 `
 
-// lapsePlan counts work units toward a daily first-use quota, a week tiled
-// from the epoch, a rolling hour, an hour's session and a lifetime
-// allowance.
+// lapsePlan meters work for a metered entitlement of several kinds, each on
+// a meter of its own (on one meter only the largest would apply): a daily
+// first-use quota, a week tiled from the epoch, an hour's session and a
+// lifetime allowance; and a rolling hour, a rate limit.
 const lapsePlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
+  work-week: {event_type: work, value_property: units, aggregation: sum}
+  work-visit: {event_type: work, value_property: units, aggregation: sum}
+  work-ever: {event_type: work, value_property: units, aggregation: sum}
 limits:
   quota:
     capacity: '100'
@@ -112,7 +116,7 @@ limits:
     reset: {kind: fixed, window_seconds: 86400, anchor: first_use}
   weekly:
     capacity: '500'
-    meter: work
+    meter: work-week
     unit: units
     reset: {kind: fixed, window_seconds: 604800, anchor: subscription}
   recent:
@@ -122,12 +126,12 @@ limits:
     reset: {kind: rolling, window_seconds: 3600}
   visit:
     capacity: '100'
-    meter: work
+    meter: work-visit
     unit: units
     reset: {kind: session, window_seconds: 3600}
   ever:
     capacity: '1000'
-    meter: work
+    meter: work-ever
     unit: units
     reset: {kind: lifetime}
 products:
@@ -143,20 +147,28 @@ products:
           pricing: {model: dynamic}
 `
 
-// everyKindPlan counts work units toward a limit of every reset kind.
+// everyKindPlan meters work for a limit of every reset kind: each metered
+// entitlement on a meter of its own, the rate limits on work.
 const everyKindPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
+  work-quota: {event_type: work, value_property: units, aggregation: sum}
+  work-tiles: {event_type: work, value_property: units, aggregation: sum}
+  work-visit: {event_type: work, value_property: units, aggregation: sum}
+  work-period: {event_type: work, value_property: units, aggregation: sum}
+  work-ever: {event_type: work, value_property: units, aggregation: sum}
+  work-week: {event_type: work, value_property: units, aggregation: sum}
+  work-month: {event_type: work, value_property: units, aggregation: sum}
 limits:
-  quota: {capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 3600, anchor: first_use}}
-  tiles: {capacity: '100', meter: work, unit: units, reset: {kind: fixed, window_seconds: 604800, anchor: subscription}}
-  visit: {capacity: '100', meter: work, unit: units, reset: {kind: session, window_seconds: 3600}}
+  quota: {capacity: '100', meter: work-quota, unit: units, reset: {kind: fixed, window_seconds: 3600, anchor: first_use}}
+  tiles: {capacity: '100', meter: work-tiles, unit: units, reset: {kind: fixed, window_seconds: 604800, anchor: subscription}}
+  visit: {capacity: '100', meter: work-visit, unit: units, reset: {kind: session, window_seconds: 3600}}
   recent: {capacity: '100', meter: work, unit: units, reset: {kind: rolling, window_seconds: 3600}}
   pace: {capacity: '600', meter: work, unit: units, reset: {kind: rate, window_seconds: 600}}
-  period: {capacity: '100', meter: work, unit: units, reset: {kind: billing_period}}
-  ever: {capacity: '100', meter: work, unit: units, reset: {kind: lifetime}}
-  week: {capacity: '100', meter: work, unit: units, reset: {kind: week}}
-  month: {capacity: '100', meter: work, unit: units, reset: {kind: month}}
+  period: {capacity: '100', meter: work-period, unit: units, reset: {kind: billing_period}}
+  ever: {capacity: '100', meter: work-ever, unit: units, reset: {kind: lifetime}}
+  week: {capacity: '100', meter: work-week, unit: units, reset: {kind: week}}
+  month: {capacity: '100', meter: work-month, unit: units, reset: {kind: month}}
 products:
   plan: {display_name: Plan, entitlements: [quota, tiles, visit, recent, pace, period, ever, week, month]}
 `
@@ -171,20 +183,35 @@ func nextWeekday(w *world, day time.Weekday) time.Time {
 	return today.AddDate(0, 0, ahead).Add(12 * time.Hour)
 }
 
-// storedStarts are the customer's stored window starts by limit, oldest
-// first.
-func storedStarts(t *testing.T, w *world, customer billing.CustomerID) map[string][]time.Time {
+// storedBalance is an allowance balance as stored: the limit that last
+// refilled it, what it held then less what was taken, and its window's start.
+type storedBalance struct {
+	Key        string
+	Balance    int64
+	RefilledAt time.Time
+}
+
+// storedBalances are alpha's customer's stored allowance balances by meter.
+func storedBalances(t *testing.T, w *world, customer billing.CustomerID) map[string]storedBalance {
 	t.Helper()
-	rows, err := w.pool.Query(t.Context(), "SELECT limit_key, window_starts_at FROM "+pgx.Identifier{w.schema, "limit_windows"}.Sanitize()+
-		" WHERE merchant_id = $1 AND customer_id = $2 ORDER BY limit_key, window_starts_at", w.alpha.MerchantID().UUID(), customer.UUID())
+	return storedBalancesOf(t, w, w.alpha.MerchantID(), customer)
+}
+
+// storedBalancesOf are a merchant's customer's stored allowance balances by
+// meter.
+func storedBalancesOf(t *testing.T, w *world, merchant billing.MerchantID, customer billing.CustomerID) map[string]storedBalance {
+	t.Helper()
+	rows, err := w.pool.Query(t.Context(), "SELECT meter_key, limit_key, balance, refilled_at FROM "+booksTable(w, "allowance_balances")+
+		" WHERE merchant_id = $1 AND customer_id = $2 ORDER BY meter_key", merchant.UUID(), customer.UUID())
 	require.NoError(t, err)
 	defer rows.Close()
-	out := map[string][]time.Time{}
+	out := map[string]storedBalance{}
 	for rows.Next() {
-		var key string
-		var start time.Time
-		require.NoError(t, rows.Scan(&key, &start))
-		out[key] = append(out[key], start.UTC())
+		var meter string
+		var b storedBalance
+		require.NoError(t, rows.Scan(&meter, &b.Key, &b.Balance, &b.RefilledAt))
+		b.RefilledAt = b.RefilledAt.UTC()
+		out[meter] = b
 	}
 	require.NoError(t, rows.Err())
 	return out
@@ -614,15 +641,16 @@ func TestUsageStreamVersions(t *testing.T) {
 		goldWork := usageAdmission(gold, "gold-15", "compute", map[string]int64{"units": 15}, nil)
 		require.True(t, admitOne(t, w.alpha, goldWork).Allowed())
 	})
-	t.Run("OR-J24-S33/usage-without-a-grant-opens-no-window-and-a-lapsed-grants-windows-keep-counting", func(t *testing.T) {
+	t.Run("OR-J24-S33/usage-without-a-grant-takes-from-no-balance-and-a-lapsed-grants-balances-keep-taking", func(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, lapsePlan)
 		customer := billing.CustomerID(uuid.New())
 		every := []string{"quota", "weekly", "recent", "visit", "ever"}
-		// A free customer's heavy use opens no window of any kind: buying the
-		// plan mid-week gives its whole capacity, and unpaid use starts no
-		// session.
+		// A free customer's heavy use takes from no balance and stores none:
+		// buying the plan mid-week gives its whole capacity, and unpaid use
+		// starts no session.
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "free", 500))...)
+		require.Empty(t, storedBalances(t, w, customer), "usage without a grant stores no balance")
 		grantLimitProduct(t, w.alpha, customer, "plan", 1)
 		for _, key := range every {
 			line := customerLimit(t, w.alpha, customer, key)
@@ -632,35 +660,42 @@ func TestUsageStreamVersions(t *testing.T) {
 		require.Nil(t, customerLimit(t, w.alpha, customer, "visit").WindowStartsAt, "unpaid use started no session")
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "granted", 10))...)
 		for _, key := range every {
-			require.EqualValues(t, 10, customerLimit(t, w.alpha, customer, key).Used, "granted usage opens and counts in %s", key)
+			require.EqualValues(t, 10, customerLimit(t, w.alpha, customer, key).Used, "granted usage takes from %s", key)
 		}
 		w.clock.Advance(2 * time.Hour)
 		page, err := invoke[*billing.ListPage[billing.CustomerLimit]](t.Context(), w.alpha, "ListCustomerLimits", billing.CustomerLimitListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.NotContains(t, limitKeys(page.Items), "quota", "a customer reads only the limits it is granted")
 		require.NotContains(t, limitKeys(page.Items), "ever")
-		// While the grant has lapsed nothing enforces the limits; usage counts
-		// in the windows the grant opened while they last, and opens none.
+		// While the grant has lapsed nothing enforces the limits, yet usage is
+		// taken from the balances the grant stored, under the entitlement that
+		// refilled them; a rate limit counts only while held.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
 		require.NotContains(t, out.LimitSets[0].Limits, "quota", "a lapsed grant's limits bind nothing")
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "lapsed", 30))...)
+		stored := storedBalances(t, w, customer)
+		require.Equal(t, [2]any{"quota", int64(60)}, [2]any{stored["work"].Key, stored["work"].Balance}, "the day's balance took the lapsed use")
+		require.Equal(t, [2]any{"ever", int64(960)}, [2]any{stored["work-ever"].Key, stored["work-ever"].Balance})
 		grantLimitProduct(t, w.alpha, customer, "plan", 24)
 		quota := customerLimit(t, w.alpha, customer, "quota")
 		require.EqualValues(t, 100, quota.Capacity)
-		require.EqualValues(t, 40, quota.Used, "the day's window kept counting while the grant lapsed")
-		require.EqualValues(t, 40, customerLimit(t, w.alpha, customer, "ever").Used, "so did the lifetime window the first grant reached")
-		visit := customerLimit(t, w.alpha, customer, "visit")
-		require.Zero(t, visit.Used, "the session ended with its hour, and lapsed use started none")
-		require.Nil(t, visit.WindowStartsAt)
+		require.EqualValues(t, 40, quota.Used, "the day's balance kept taking while the grant lapsed")
+		require.EqualValues(t, 40, customerLimit(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, 40, customerLimit(t, w.alpha, customer, "ever").Used, "so did the lifetime balance")
+		require.Zero(t, customerLimit(t, w.alpha, customer, "recent").Used, "the granted hour left the rolling window and the lapsed use counted in none")
 	})
 
-	t.Run("OR-J24-S91/only-window-starts-the-clock-cannot-place-are-stored", func(t *testing.T) {
+	t.Run("OR-J24-S91/a-read-stores-nothing-and-a-use-stores-one-balance-per-metered-entitlement", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Wednesday).Add(250 * time.Millisecond)
 		w.clock.advanceTo(start)
 		applyLimits(t, w.alpha, everyKindPlan)
 		customer := billing.CustomerID(uuid.New())
 		grantLimitProduct(t, w.alpha, customer, "plan", 24*30)
+		// Reads compute every refill and write nothing: an idle customer has
+		// no balance.
+		require.Len(t, mustLimits(t, w.alpha, customer), 9)
+		require.Empty(t, storedBalances(t, w, customer), "an idle customer stores no balance")
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "first", 10))...)
 
 		// Every kind places its window where it did: the clock, the
@@ -677,7 +712,6 @@ func TestUsageStreamVersions(t *testing.T) {
 			"tiles":  {ptr(tile), ptr(tile.Add(week))},
 			"recent": {ptr(start.Add(-time.Hour).Truncate(time.Minute)), ptr(start.Truncate(time.Minute).Add(time.Minute + time.Hour))},
 			"pace":   {nil, ptr(second.Add(10 * time.Second))},
-			"ever":   {nil, nil},
 			"week":   {ptr(monday), ptr(monday.Add(week))},
 			"month":  {ptr(firstOfMonth), ptr(firstOfMonth.AddDate(0, 1, 0))},
 		} {
@@ -686,26 +720,38 @@ func TestUsageStreamVersions(t *testing.T) {
 			same(t, want[0], line.WindowStartsAt, key)
 			same(t, want[1], line.ResetsAt, key)
 		}
+		ever := customerLimit(t, w.alpha, customer, "ever")
+		require.EqualValues(t, 10, ever.Used)
+		require.Nil(t, ever.ResetsAt, "a lifetime allowance never refills")
 		period := customerLimit(t, w.alpha, customer, "period")
 		require.EqualValues(t, 10, period.Used)
 		require.False(t, period.WindowStartsAt.After(start))
 		require.True(t, period.ResetsAt.After(start))
-		same(t, map[string][]time.Time{"quota": {second}, "visit": {second}}, storedStarts(t, w, customer),
-			"only the first-use windows store their start")
+		// One balance per metered entitlement's meter, as of its window's
+		// start; the rate limits keep theirs in Redis.
+		same(t, map[string]storedBalance{
+			"work-quota":  {Key: "quota", Balance: 90, RefilledAt: second},
+			"work-visit":  {Key: "visit", Balance: 90, RefilledAt: second},
+			"work-tiles":  {Key: "tiles", Balance: 90, RefilledAt: tile},
+			"work-week":   {Key: "week", Balance: 90, RefilledAt: monday},
+			"work-month":  {Key: "month", Balance: 90, RefilledAt: firstOfMonth},
+			"work-ever":   {Key: "ever", Balance: 90, RefilledAt: second},
+			"work-period": {Key: "period", Balance: 90, RefilledAt: *period.WindowStartsAt},
+		}, storedBalances(t, w, customer))
 
-		// A staff reset stores its start, and the next admission counts from it.
+		// A staff refill fills the week and keeps its calendar window: the
+		// next use takes from the refilled balance.
 		w.clock.Advance(time.Second)
-		resetAt := w.clock.Now().UTC().Truncate(time.Microsecond)
 		reset, err := invoke[*billing.CustomerLimit](t.Context(), w.alpha, "ResetCustomerLimit", customer, billing.ResetCustomerLimitParams{Limit: "week", SourceID: "restart-week", Reason: "support ticket"})
 		require.NoError(t, err)
-		same(t, ptr(resetAt), reset.WindowStartsAt)
+		same(t, ptr(monday), reset.WindowStartsAt, "a refill keeps the calendar week")
 		same(t, ptr(monday.Add(week)), reset.ResetsAt)
 		require.Zero(t, reset.Used)
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "after-reset", 5))...)
 		require.EqualValues(t, 5, customerLimit(t, w.alpha, customer, "week").Used)
 		require.EqualValues(t, 15, customerLimit(t, w.alpha, customer, "month").Used)
 
-		// A first-use window's next tile stores its start; a session opens anew.
+		// A first-use allowance refills at its next tile; a session opens anew.
 		w.clock.advanceTo(start.Add(time.Hour))
 		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "next-hour", 3))...)
 		for _, key := range []string{"quota", "visit"} {
@@ -714,43 +760,59 @@ func TestUsageStreamVersions(t *testing.T) {
 			same(t, ptr(second.Add(time.Hour)), line.WindowStartsAt, key)
 			same(t, ptr(second.Add(2*time.Hour)), line.ResetsAt, key)
 		}
-		same(t, map[string][]time.Time{
-			"quota": {second, second.Add(time.Hour)},
-			"visit": {second, second.Add(time.Hour)},
-			"week":  {resetAt},
-		}, storedStarts(t, w, customer))
+		stored := storedBalances(t, w, customer)
+		same(t, storedBalance{Key: "quota", Balance: 97, RefilledAt: second.Add(time.Hour)}, stored["work-quota"])
+		same(t, storedBalance{Key: "visit", Balance: 97, RefilledAt: second.Add(time.Hour)}, stored["work-visit"])
+		same(t, storedBalance{Key: "week", Balance: 92, RefilledAt: monday}, stored["work-week"])
 	})
 
-	t.Run("OR-J24-S92/a-lapsed-grant-counts-usage-in-the-windows-its-access-reached-used-or-not", func(t *testing.T) {
+	t.Run("OR-J24-S121/a-sync-locks-only-customers-whose-metered-entitlements-take-their-usage", func(t *testing.T) {
+		w := newWorld(t)
+		applyLimits(t, w.alpha, crossingQuota)
+		customer := billing.CustomerID(uuid.New())
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, numbered(1, workReport(customer, "first", 5))...)
+		// Another transaction holds the customer's lock. The customer holds
+		// no plan and stores no balance: its sync waits on no lock.
+		tx, err := w.pool.Begin(t.Context())
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		var locked uuid.UUID
+		require.NoError(t, tx.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+
+			" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&locked))
+		settleUsage(t, w.alpha, stream, numbered(2, workReport(customer, "second", 5))...)
+		require.Empty(t, storedBalances(t, w, customer), "no entitlement took it")
+		require.NoError(t, tx.Rollback(t.Context()))
+
+		// A customer holding the plan is locked, and its use taken.
+		holder := billing.CustomerID(uuid.New())
+		grantLimitProduct(t, w.alpha, holder, "plan", 24)
+		settleUsage(t, w.alpha, stream, numbered(3, workReport(holder, "held", 4))...)
+		require.EqualValues(t, 6, storedBalances(t, w, holder)["work"].Balance)
+	})
+
+	t.Run("OR-J24-S92/a-grant-that-lapsed-unused-takes-nothing-of-the-use-after-it", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Monday)
 		w.clock.advanceTo(start)
 		applyLimits(t, w.alpha, lapsePlan)
-		soon, late := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		// Neither uses the plan in the hour it holds it.
-		grantLimitProduct(t, w.alpha, soon, "plan", 1)
-		grantLimitProduct(t, w.alpha, late, "plan", 1)
+		customer := billing.CustomerID(uuid.New())
+		// The customer does not use the plan in the hour it holds it.
+		grantLimitProduct(t, w.alpha, customer, "plan", 1)
 
-		// A minute after the grant ends, its week, rolling hour and lifetime
-		// still reach back to it: they count the use. It opens no first-use
-		// window or session.
+		// A minute after the grant ends nothing holds a balance for it: the
+		// use counts toward no week, rolling hour or lifetime, and opens no
+		// first-use window or session.
 		w.clock.advanceTo(start.Add(61 * time.Minute))
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(soon, "a-minute-after", 30))...)
-		grantLimitProduct(t, w.alpha, soon, "plan", 24)
-		for key, used := range map[string]int64{"weekly": 30, "recent": 30, "ever": 30, "quota": 0, "visit": 0} {
-			require.EqualValues(t, used, customerLimit(t, w.alpha, soon, key).Used, key)
+		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(customer, "a-minute-after", 30))...)
+		require.Empty(t, storedBalances(t, w, customer))
+		grantLimitProduct(t, w.alpha, customer, "plan", 24)
+		for _, key := range []string{"weekly", "recent", "ever", "quota", "visit"} {
+			require.Zero(t, customerLimit(t, w.alpha, customer, key).Used, key)
 		}
-		require.Nil(t, customerLimit(t, w.alpha, soon, "quota").WindowStartsAt)
-		require.Nil(t, customerLimit(t, w.alpha, soon, "visit").WindowStartsAt)
-
-		// Two hours after it ended, the rolling hour no longer does.
-		w.clock.advanceTo(start.Add(3 * time.Hour))
-		settleUsage(t, w.alpha, newStream(), numbered(1, workReport(late, "hours-after", 30))...)
-		grantLimitProduct(t, w.alpha, late, "plan", 24)
-		for key, used := range map[string]int64{"weekly": 30, "recent": 0, "ever": 30, "quota": 0, "visit": 0} {
-			require.EqualValues(t, used, customerLimit(t, w.alpha, late, key).Used, key)
-		}
-		require.Empty(t, storedStarts(t, w, late))
+		require.Nil(t, customerLimit(t, w.alpha, customer, "quota").WindowStartsAt)
+		require.Nil(t, customerLimit(t, w.alpha, customer, "visit").WindowStartsAt)
+		require.Empty(t, storedBalances(t, w, customer), "reading the lines stored nothing")
 	})
 
 	t.Run("OR-J24-S34/a-full-sync-across-a-thousand-customers-settles-whole-at-once", func(t *testing.T) {
@@ -835,12 +897,13 @@ func TestUsageStreamVersions(t *testing.T) {
 }
 
 func TestLimitArchive(t *testing.T) {
-	t.Run("OR-J31-S14/open-limit-windows-and-staff-resets-move-with-the-book", func(t *testing.T) {
+	t.Run("OR-J31-S14/allowance-balances-and-staff-refills-move-with-the-book", func(t *testing.T) {
 		source := newWorld(t)
 		source.clock.advanceTo(dayOfMonth(source.clock.Now(), 15).Add(12 * time.Hour))
 		applyLimits(t, source.alpha, `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
+  work-month: {event_type: work, value_property: units, aggregation: sum}
 limits:
   ever:
     capacity: '1000'
@@ -849,7 +912,7 @@ limits:
     reset: {kind: lifetime}
   monthly:
     capacity: '100'
-    meter: work
+    meter: work-month
     unit: requests
     reset: {kind: month}
 products:
@@ -872,6 +935,8 @@ products:
 		reset, err := invoke[*billing.CustomerLimit](t.Context(), source.alpha, "ResetCustomerLimit", customer, params)
 		require.NoError(t, err)
 		require.EqualValues(t, 100, reset.Remaining)
+		now := source.clock.Now().UTC()
+		same(t, ptr(time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)), reset.WindowStartsAt, "a refill keeps the calendar month")
 		use("after-reset", 20)
 		ever, monthly := customerLimit(t, source.alpha, customer, "ever"), customerLimit(t, source.alpha, customer, "monthly")
 		require.EqualValues(t, 120, ever.Used)
@@ -885,6 +950,9 @@ products:
 		require.NoError(t, err)
 		same(t, ever, customerLimit(t, target, customer, "ever"))
 		same(t, monthly, customerLimit(t, target, customer, "monthly"))
+		moved := storedBalancesOf(t, restored, source.alpha.MerchantID(), customer)
+		require.Len(t, moved, 2)
+		same(t, storedBalances(t, source, customer), moved, "the balances moved as stored")
 		restored.clock.Advance(time.Second)
 		retried, err := invoke[*billing.CustomerLimit](t.Context(), target, "ResetCustomerLimit", customer, params)
 		require.NoError(t, err)

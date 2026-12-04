@@ -167,7 +167,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [ccbill_recovery.sql](../internal/db/queries/ccbill_recovery.sql) | 2 | `psp_refresh_watermarks`, `subscriptions` |
 | [merchant_config_changes.sql](../internal/db/queries/merchant_config_changes.sql) | 1 | `merchant_config_changes` |
 | [collections.sql](../internal/db/queries/collections.sql) | 9 | `provider_intents` |
-| [consumptions.sql](../internal/db/queries/consumptions.sql) | 2 | `consumptions` |
+| [allowances.sql](../internal/db/queries/allowances.sql) | 2 | `allowance_balances`, `allowance_log` |
 | [credit_lots.sql](../internal/db/queries/credit_lots.sql) | 1 | `credit_lots` |
 | [custodian_capture.sql](../internal/db/queries/custodian_capture.sql) | 3 | `payment_methods` |
 | [custodian_method_delete.sql](../internal/db/queries/custodian_method_delete.sql) | 4 | `payment_methods`, `provider_intents` |
@@ -191,14 +191,14 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [invoice_profiles.sql](../internal/db/queries/invoice_profiles.sql) | 1 | `customers` |
 | [invoices.sql](../internal/db/queries/invoices.sql) | 24 | `invoice_lines`, `invoices`, `payments`, `subscriptions` |
 | [usage_streams.sql](../internal/db/queries/usage_streams.sql) | 4 | `usage_streams` |
-| [limits.sql](../internal/db/queries/limits.sql) | 5 | `catalog_grants`, `catalog_limits`, `consumptions`, `limit_windows` |
+| [limits.sql](../internal/db/queries/limits.sql) | 2 | `catalog_grants`, `catalog_limits` |
 | [mandates.sql](../internal/db/queries/mandates.sql) | 7 | `mandates` |
 | [merchant_archive.sql](../internal/db/queries/merchant_archive.sql) | 3 | `maintenance_runs`, `merchants` |
 | [merchant_binding.sql](../internal/db/queries/merchant_binding.sql) | 1 | `merchants` |
 | [merchant_config.sql](../internal/db/queries/merchant_config.sql) | 1 | none (`pg_timezone_names`) |
 | [merchant_controls.sql](../internal/db/queries/merchant_controls.sql) | 3 | `book_identity`, `merchants` |
 | [merchant_deletion.sql](../internal/db/queries/merchant_deletion.sql) | 1 | `merchants` |
-| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 18 | `checkout_session_lines`, `checkout_sessions`, `consumptions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `subscriptions` |
+| [merchant_lifecycle.sql](../internal/db/queries/merchant_lifecycle.sql) | 19 | `allowance_balances`, `allowance_log`, `checkout_session_lines`, `checkout_sessions`, `customers`, `disputes`, `import_records`, `incident_items`, `invoices`, `mandates`, `money_accounts`, `payment_attempts`, `payment_methods`, `payments`, `product_access`, `provider_intents`, `psp_customers`, `subscriptions` |
 | [merchant_secret_cleanup.sql](../internal/db/queries/merchant_secret_cleanup.sql) | 2 | `maintenance_runs` |
 | [merchants.sql](../internal/db/queries/merchants.sql) | 4 | `maintenance_runs`, `merchants` |
 | [merchants_platform.sql](../internal/db/queries/merchants_platform.sql) | 2 | `merchants` |
@@ -230,7 +230,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `incident_items`, `incidents`, `payment_attempts`, `payment_methods`, `psp_refresh_watermarks`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
 | [replicas.sql](../internal/db/queries/replicas.sql) | 3 | `replicas` |
-| [retention.sql](../internal/db/queries/retention.sql) | 12 | `consumptions`, `usage_streams`, `limit_windows`, `incident_items`, `incidents`, `provider_intents`, `subscription_changes`, `usage_totals` |
+| [retention.sql](../internal/db/queries/retention.sql) | 10 | `allowance_log`, `usage_streams`, `incident_items`, `incidents`, `provider_intents`, `subscription_changes`, `usage_totals` |
 | [revenue.sql](../internal/db/queries/revenue.sql) | 4 | `invoice_lines` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
 | [signals.sql](../internal/db/queries/signals.sql) | 3 | `signal_counts` |
@@ -249,12 +249,12 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
 - `balance_transactions`, `book_identity`
-- `catalog_meters`, `catalog_limits`, `catalog_grants`, `consumptions`, `merchant_config_changes`, `credit_lots`
+- `allowance_balances`, `allowance_log`, `catalog_meters`, `catalog_limits`, `catalog_grants`, `merchant_config_changes`, `credit_lots`
 - `customers`, `dashboard_configs`, `destructive_actions`
 - `disputes`, `eventlog_events`, `eventlog_streams`, `incident_items`, `incidents`
 - `idempotency_keys`, `import_records`, `imports`
 - `invoice_lines`, `invoices`, `usage_streams`
-- `limit_windows`, `maintenance_runs`, `mandates`
+- `maintenance_runs`, `mandates`
 - `merchants`, `money_accounts`, `mrr_log`
 - `payment_attempts`, `payment_methods`, `payments`
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
