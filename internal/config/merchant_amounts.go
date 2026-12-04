@@ -32,6 +32,7 @@ var merchantAmounts = []struct {
 }{
 	{"usage_billing.currencies[]", "currency", []string{"credit_limit", "minimum_invoice_amount", "collection_threshold", "delinquency_floor"}, false, ""},
 	{"balance_notices.low_amounts[]", "currency", []string{"amount"}, false, ""},
+	{"balance_notices.due_amounts[]", "currency", []string{"amount"}, false, ""},
 	{"billing_policy", "policy_currency", policyAmounts, false, ""},
 	{"billing_policy.levels[]", "policy_currency", policyAmounts, false, "billing_policy"},
 	{"billing_policy.bad_spend_windows[]", "currency", []string{"limit"}, false, ""},
