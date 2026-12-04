@@ -145,6 +145,14 @@ SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND invoice_billin
 -- name: PurgeMerchantRowsCustomerBillingContacts :exec
 UPDATE billing.customers SET invoice_billing_contacts = NULL WHERE merchant_id = $1 AND invoice_billing_contacts IS NOT NULL;
 
+-- name: CountMerchantRowsCustomerKeys :one
+SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND key IS NOT NULL;
+
+-- name: PurgeMerchantRowsCustomerKeys :exec
+-- A key is the merchant's own name for a customer, often an email or account
+-- id: it goes with the merchant's personal data.
+UPDATE billing.customers SET key = NULL WHERE merchant_id = $1 AND key IS NOT NULL;
+
 -- name: CountMerchantRowsInvoiceBillingContacts :one
 SELECT count(*) FROM billing.invoices
 WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
