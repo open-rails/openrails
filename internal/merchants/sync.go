@@ -364,7 +364,8 @@ func inSavepoint(ctx context.Context, tx pgx.Tx, fn func(*gen.Queries) error) er
 }
 
 // registerPSP records a PSP document's identity, current under its key, with
-// its own card vault.
+// its own card vault. A replica declaring it at the same time may register it
+// first: what that one registered serves when it is this declaration.
 func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.MerchantID, key string, p merchantdocs.PSP) (gen.BillingPsp, string, error) {
 	pspID, rail, environment, account := PSPNaturalKey(p.Rail, p.Environment, p.AccountID)
 	var row gen.BillingPsp
@@ -392,6 +393,15 @@ func (s *Service) registerPSP(ctx context.Context, tx pgx.Tx, id billing.Merchan
 		}
 		return gen.BillingPsp{}, "the account belongs to another merchant's PSP", nil
 	case errors.As(err, &pgErr) && pgErr.Code == "23505":
+		// Raised once the transaction holding the key committed, such as
+		// another replica's registering this PSP: this read sees its row.
+		row, err = gen.New(tx).GetPSP(ctx, gen.GetPSPParams{MerchantID: id.UUID(), ID: pspID})
+		switch {
+		case err == nil && row.SupersededAt == nil && strings.EqualFold(row.Key, key) && row.Rail == rail && row.Environment == environment && row.AccountID == account:
+			return row, "", nil
+		case err != nil && !errors.Is(err, pgx.ErrNoRows):
+			return gen.BillingPsp{}, "", err
+		}
 		return gen.BillingPsp{}, "another current PSP of this merchant holds the key", nil
 	case err != nil:
 		return gen.BillingPsp{}, "", err
