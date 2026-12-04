@@ -94,7 +94,8 @@ ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, ce
 
 -- name: ListFailedUsagePositions :many
 -- Customers' posted failed-usage positions in a currency, of the grace
--- windows that end after ended_after: what postings charged of each.
+-- windows that end after ended_after: what postings charged of each one's
+-- family on it.
 SELECT customer_id, window_key, window_starts_at, window_ends_at, charged
 FROM billing.failed_usage_totals
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND currency = sqlc.arg(currency)::text
@@ -102,9 +103,9 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(c
 ORDER BY customer_id, window_key, window_starts_at, window_ends_at;
 
 -- name: SetFailedUsagePositions :exec
--- A posting records what it has charged of each grace window, in key order,
--- under the customer's lock: the next charges what the window holds beyond
--- its grace less it.
+-- A posting records what it has charged of each family of grace windows on
+-- the window ending last, in key order, under the customer's lock: the next
+-- charges what the family holds beyond its graces less their sum.
 INSERT INTO billing.failed_usage_totals AS t (merchant_id, customer_id, currency, window_key, window_starts_at, window_ends_at, charged, updated_at)
 SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(currency)::text, m.window_key, m.window_starts_at, m.window_ends_at,
        m.charged, sqlc.arg(now)::timestamptz

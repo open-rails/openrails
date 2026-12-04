@@ -407,6 +407,7 @@ func (u *customerUsage) clone() *customerUsage {
 		out.failed[id] = &graceWindow{grace: w.grace, units: w.units}
 	}
 	maps.Copy(out.failedPosted, u.failedPosted)
+	out.failedSince = u.failedSince
 	return out
 }
 

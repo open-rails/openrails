@@ -175,7 +175,8 @@ type ListFailedUsagePositionsRow struct {
 }
 
 // Customers' posted failed-usage positions in a currency, of the grace
-// windows that end after ended_after: what postings charged of each.
+// windows that end after ended_after: what postings charged of each one's
+// family on it.
 func (q *Queries) ListFailedUsagePositions(ctx context.Context, arg ListFailedUsagePositionsParams) ([]ListFailedUsagePositionsRow, error) {
 	rows, err := q.db.Query(ctx, listFailedUsagePositions,
 		arg.MerchantID,
@@ -495,9 +496,9 @@ type SetFailedUsagePositionsParams struct {
 	Chargeds        []int64
 }
 
-// A posting records what it has charged of each grace window, in key order,
-// under the customer's lock: the next charges what the window holds beyond
-// its grace less it.
+// A posting records what it has charged of each family of grace windows on
+// the window ending last, in key order, under the customer's lock: the next
+// charges what the family holds beyond its graces less their sum.
 func (q *Queries) SetFailedUsagePositions(ctx context.Context, arg SetFailedUsagePositionsParams) error {
 	_, err := q.db.Exec(ctx, setFailedUsagePositions,
 		arg.MerchantID,

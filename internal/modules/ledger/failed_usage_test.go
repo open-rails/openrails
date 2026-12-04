@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -59,6 +60,95 @@ func TestGraceWindowStraddlingAnEdit(t *testing.T) {
 	// The day holds the hour's 400 too: it counts only the other 150, which
 	// its 90 minutes already charged past its own grace.
 	require.Zero(t, c.charged[daily])
+}
+
+// A family of windows is charged and posted as one: what each window
+// charges beyond its shorter windows may fall as they charge more, but the
+// family's charge only grows, and only its growth is charged.
+func TestGraceFamilies(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	hour := func(h int) graceID { return graceID{"hourly", day.Add(time.Duration(h) * time.Hour), day.Add(time.Duration(h+1) * time.Hour)} }
+	daily := graceID{"daily", day, day.Add(24 * time.Hour)}
+	family := func(u *customerUsage) failedFamily {
+		t.Helper()
+		f := u.failedFamilies()
+		require.Len(t, f, 1)
+		return f[0]
+	}
+
+	t.Run("an-hours-grace-lowered-after-its-day-posted", func(t *testing.T) {
+		u := newCustomerUsage()
+		for h := range 7 {
+			u.failed.add(hour(h), 500, 300)
+		}
+		u.failed.add(daily, 1000, 2100)
+		f := family(u)
+		require.EqualValues(t, 1100, f.unposted)
+		require.Equal(t, daily, f.root, "recorded on the day, which ends last") //openrails:testequal keys built from one UTC date, no zone or monotonic reading
+		u.failedPosted[f.root] = f.unposted
+		// The seventh hour forgives 100 now: it charges 201, the day 900
+		// beyond it, and the family 1101.
+		u.failed.add(hour(6), 100, 1)
+		u.failed.add(daily, 1000, 1)
+		require.EqualValues(t, 1, family(u).unposted)
+	})
+
+	t.Run("a-family-that-began-before-the-read-range-is-final", func(t *testing.T) {
+		u := newCustomerUsage()
+		// The day of 09:30's 200 and 10:30's 100, read once its hours have
+		// ended before the read range: the day alone would charge 150.
+		u.failed.add(daily, 150, 300)
+		u.failedSince = day.Add(12 * time.Hour)
+		require.Empty(t, u.failedFamilies())
+		u.failedSince = day
+		require.EqualValues(t, 150, family(u).unposted)
+	})
+
+	t.Run("a-position-whose-window-the-store-lost-still-counts", func(t *testing.T) {
+		u := newCustomerUsage()
+		u.failed.add(hour(9), 100, 200)
+		u.failed.add(hour(10), 100, 100)
+		u.failed[daily] = &graceWindow{grace: math.MaxInt64}
+		u.failedPosted[daily] = 150
+		f := family(u)
+		require.EqualValues(t, 100, f.charge)
+		require.Zero(t, f.unposted)
+	})
+
+	t.Run("a-straddlers-shorter-windows-are-placed-again", func(t *testing.T) {
+		// A 90-minute window from 09:00 held 10:05's 400; the key went back to
+		// an hour, whose window from 10:00 held 10:20's 50. Quarter hours held
+		// each. The hour is left out, and its quarter hours lie in the 90
+		// minutes: 390 and 40, the 90 minutes' 300 already inside them.
+		q := func(m int) graceID {
+			return graceID{"quarter", day.Add(10*time.Hour + time.Duration(m)*time.Minute), day.Add(10*time.Hour + time.Duration(m+15)*time.Minute)}
+		}
+		ninety := graceID{"hourly", day.Add(9 * time.Hour), day.Add(10*time.Hour + 30*time.Minute)}
+		ten := hour(10)
+		u := newCustomerUsage()
+		u.failed.add(q(0), 10, 400)
+		u.failed.add(ninety, 100, 400)
+		require.EqualValues(t, 390, family(u).unposted)
+		u.failedPosted[family(u).root] = 390
+		u.failed.add(q(15), 10, 50)
+		u.failed.add(ten, 100, 50)
+		f := family(u)
+		require.EqualValues(t, 430, f.charge)
+		require.EqualValues(t, 40, f.unposted)
+		require.Equal(t, map[graceID]int64{ten: 0}, f.straddled) //openrails:testequal keys built from one UTC date, no zone or monotonic reading
+		require.Zero(t, f.uncharged)
+		require.Len(t, f.windows, 4)
+	})
+
+	t.Run("a-window-holding-left-out-windows-counts-each-once", func(t *testing.T) {
+		// A day holds a left-out 90 minutes and, inside it, a left-out quarter
+		// hour of its own: the day does not count the quarter's units twice.
+		ninety := graceID{"ninety", day.Add(9 * time.Hour), day.Add(10*time.Hour + 30*time.Minute)}
+		quarter := graceID{"quarter", day.Add(10 * time.Hour), day.Add(10*time.Hour + 15*time.Minute)}
+		g := graceWindows{ninety: {units: 300}, quarter: {units: 100}}
+		require.EqualValues(t, 300, g.leftOut(daily, []graceID{quarter, ninety}))
+		require.EqualValues(t, 100, g.leftOut(hour(10), []graceID{quarter, ninety}))
+	})
 }
 
 func TestGraceKeys(t *testing.T) {

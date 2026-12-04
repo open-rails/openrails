@@ -21,11 +21,13 @@ import (
 // with the grace in force and the window's length, eventstore.GraceKey), a
 // delegated invoker's in each of its cutoff windows (eventstore.CutoffKey),
 // which admission enforces and nothing charges. The windows are fixed,
-// aligned to the Unix epoch. A posting charges each grace window what it
-// holds beyond its grace, less what the shorter windows inside it charged,
-// less what postings already charged of it (failed_usage_totals): one
-// position per window, so a resend, a replayed posting or a restore never
-// charges it twice. Pending money counts what is not posted yet.
+// aligned to the Unix epoch. Windows that overlap are one family: a posting
+// charges a family what its windows hold beyond their graces, each failure
+// once, less what postings already charged of it (failed_usage_totals,
+// recorded on one of its windows), so a resend, a replayed posting or a
+// restore never charges it twice and its charge only grows. A family that
+// began before the read range is no longer read whole: what it charged is
+// final. Pending money counts what is not posted yet.
 
 // FailedUsageWindow is one grace or cutoff window: at most Limit of failed
 // usage per Duration, in the event's currency.
@@ -119,24 +121,24 @@ func (g graceWindows) add(id graceID, grace, units int64) {
 	w.grace, w.units = min(w.grace, grace), addSat(w.units, units)
 }
 
-// graceCharges are what each grace window charges in all, and what windows
-// left out of the charge would have charged.
+// graceCharges are what each window charges beyond the shorter windows it
+// takes in, and what each window left out of the charge would.
 type graceCharges struct {
 	charged   map[graceID]int64
 	straddled map[graceID]int64
 }
 
-// charges are what each window charges in all: what it holds beyond its
-// grace, less what the shorter windows inside it charge, so a failure past
-// an hour's grace and a day's is charged once. Kinds go shortest first; each
-// window takes in the windows not yet inside a longer one that lie wholly in
-// it. A billing policy's lengths nest (merchantconfig), so a window that
-// overlaps a longer one without lying in it is history across a policy edit
-// that changed a length: it is left out of the charge, with the windows that
-// hold it not counting its units, and is reported instead
-// (usage.failed_window_straddles). Each window's charge only grows as
-// failures arrive, so what postings charge in all does not depend on when
-// they ran.
+// charges are what each window charges beyond the shorter windows it takes
+// in: what it holds beyond its grace, less what they charge, so a failure
+// past an hour's grace and a day's is charged once. Kinds (a key and a
+// length) go shortest first; each window takes in the windows not yet in a
+// longer one that lie wholly in it. A billing policy's lengths nest
+// (merchantconfig), so a window that overlaps a longer one without lying in
+// it is history across a policy edit that changed a length: it is left out
+// of the charge and reported instead (usage.failed_window_straddles), the
+// windows it took in are placed again, and a window holding it does not
+// count its units. That errs toward charging less: no failure is charged
+// twice.
 func (g graceWindows) charges() graceCharges {
 	out := graceCharges{charged: make(map[graceID]int64, len(g)), straddled: map[graceID]int64{}}
 	if len(g) == 0 {
@@ -154,46 +156,112 @@ func (g graceWindows) charges() graceCharges {
 	kinds := slices.SortedFunc(maps.Keys(byKind), func(a, b kind) int {
 		return cmp.Or(cmp.Compare(a.length, b.length), strings.Compare(a.window, b.window))
 	})
-	byStart := func(ids []graceID) {
-		slices.SortFunc(ids, func(a, b graceID) int {
-			return cmp.Or(a.start.Compare(b.start), a.end.Compare(b.end), strings.Compare(a.window, b.window))
-		})
-	}
-	// subtree is what a window and the windows inside it charge.
+	// subtree is what a window and the windows it took in charge.
 	subtree := map[graceID]int64{}
+	took := map[graceID][]graceID{}
 	var roots, dropped []graceID
 	for _, k := range kinds {
 		ids := byKind[k]
-		byStart(ids)
+		slices.SortFunc(ids, compareGraceIDs)
 		inside := make(map[graceID]int64, len(ids))
 		var left []graceID
-		for _, r := range roots {
+		for len(roots) > 0 {
+			r := roots[len(roots)-1]
+			roots = roots[:len(roots)-1]
 			// The kind's windows are one length apart: the first ending after r
 			// starts is the only one that can hold it.
 			i := sort.Search(len(ids), func(i int) bool { return ids[i].end.After(r.start) })
 			switch {
 			case i == len(ids) || !ids[i].start.Before(r.end):
 				left = append(left, r)
-			case !ids[i].start.After(r.start) && !r.end.After(ids[i].end):
+			case within(r, ids[i]):
 				inside[ids[i]] = addSat(inside[ids[i]], subtree[r])
+				took[ids[i]] = append(took[ids[i]], r)
 			default:
 				dropped = append(dropped, r)
 				out.straddled[r], out.charged[r] = out.charged[r], 0
+				roots = append(roots, took[r]...)
 			}
 		}
 		for _, id := range ids {
 			w := g[id]
-			units := w.units
-			for _, d := range dropped {
-				if !d.start.Before(id.start) && !id.end.Before(d.end) {
-					units = addSat(units, -g[d].units)
-				}
-			}
+			units := max(addSat(w.units, -g.leftOut(id, dropped)), 0)
 			total := max(units-w.grace, inside[id], 0)
 			subtree[id], out.charged[id] = total, total-inside[id]
 		}
 		roots = append(left, ids...)
-		byStart(roots)
+	}
+	return out
+}
+
+// leftOut is what the windows left out of the charge that lie in id hold,
+// each counted in the longest of them only.
+func (g graceWindows) leftOut(id graceID, dropped []graceID) int64 {
+	var out int64
+	for _, d := range dropped {
+		if !within(d, id) {
+			continue
+		}
+		outer := false
+		for _, e := range dropped {
+			if e != d && within(d, e) && within(e, id) && (!within(e, d) || e.window < d.window) {
+				outer = true
+				break
+			}
+		}
+		if !outer {
+			out = addSat(out, g[d].units)
+		}
+	}
+	return out
+}
+
+// within reports a window lying wholly in another.
+func within(a, b graceID) bool { return !a.start.Before(b.start) && !b.end.Before(a.end) }
+
+func compareGraceIDs(a, b graceID) int {
+	return cmp.Or(a.start.Compare(b.start), a.end.Compare(b.end), strings.Compare(a.window, b.window))
+}
+
+// graceFamily is grace windows that overlap one another, directly or through
+// others. A failure counts in windows of one family only, so a family is
+// charged on its own: the sum of its windows' charges. Postings record what
+// they charged of it on one of its windows, its root (the one ending last),
+// and its posted charge is what all its windows record: a family that grows
+// or merges with another keeps what was charged of its parts.
+type graceFamily struct {
+	start     time.Time
+	root      graceID
+	windows   []graceID
+	charge    int64
+	straddled map[graceID]int64
+}
+
+// families are its windows' families, earliest first.
+func (g graceWindows) families() []graceFamily {
+	c := g.charges()
+	var out []graceFamily
+	var end time.Time
+	for _, id := range slices.SortedFunc(maps.Keys(g), compareGraceIDs) {
+		if len(out) == 0 || !id.start.Before(end) {
+			out = append(out, graceFamily{start: id.start, root: id})
+			end = id.end
+		}
+		f := &out[len(out)-1]
+		f.windows = append(f.windows, id)
+		f.charge = addSat(f.charge, c.charged[id])
+		if share, ok := c.straddled[id]; ok {
+			if f.straddled == nil {
+				f.straddled = map[graceID]int64{}
+			}
+			f.straddled[id] = share
+		}
+		if id.end.After(f.root.end) {
+			f.root = id
+		}
+		if id.end.After(end) {
+			end = id.end
+		}
 	}
 	return out
 }

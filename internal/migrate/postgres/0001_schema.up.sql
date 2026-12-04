@@ -3213,9 +3213,10 @@ COMMENT ON COLUMN billing.usage_totals.period_ends_at IS 'The period''s end as t
 
 CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_starts_at);
 
--- The posted failed-usage positions: what postings charged of each of a
--- customer's grace windows, read from the event store (limit_usage). The
--- next posting charges what the window holds beyond its grace less this.
+-- The posted failed-usage positions: what postings charged of each family
+-- of a customer's overlapping grace windows, read from the event store
+-- (limit_usage), recorded on the window ending last. The next posting
+-- charges what the family holds beyond its graces less their sum.
 CREATE TABLE billing.failed_usage_totals (
     merchant_id uuid NOT NULL,
     customer_id uuid NOT NULL,
@@ -3229,8 +3230,8 @@ CREATE TABLE billing.failed_usage_totals (
     CONSTRAINT failed_usage_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT failed_usage_totals_window_check CHECK (window_ends_at > window_starts_at)
 );
-COMMENT ON TABLE billing.failed_usage_totals IS 'Posted failed-usage positions per customer, currency and grace window (the billing policy''s key and the window''s span): what postings charged of it; written only by postings, so a resend, a replayed posting or a restore never charges a window twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.';
-COMMENT ON COLUMN billing.failed_usage_totals.charged IS 'What postings charged of the window, in micros of its currency (never a merchant''s unit): what it holds beyond the smallest grace it counted under, less what the shorter windows inside it charged.';
+COMMENT ON TABLE billing.failed_usage_totals IS 'Posted failed-usage positions per customer, currency and grace window (the billing policy''s key and the window''s span): what postings charged of the family of overlapping windows it ended last in, a family''s posted charge being the sum over its windows; written only by postings, so a resend, a replayed posting or a restore never charges a family twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.';
+COMMENT ON COLUMN billing.failed_usage_totals.charged IS 'What postings charged of the window''s family while it ended last, in micros of its currency (never a merchant''s unit): what the family''s windows hold beyond their graces, each failure once.';
 
 CREATE INDEX failed_usage_totals_ended_idx ON billing.failed_usage_totals (merchant_id, window_ends_at);
 

@@ -469,17 +469,14 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 	return moved, s.recordPositions(ctx, q, a, u, taken, ends)
 }
 
-// takeFailed lists what each grace window that began before before charges
-// beyond what postings charged of it.
+// takeFailed lists what each family of grace windows that began before
+// before charges beyond what postings charged of it, to record on its root.
 func (r *posting) takeFailed(u *customerUsage, before time.Time) {
-	for id, amount := range u.unpostedFailed() {
-		if id.start.Before(before) {
-			r.failed = append(r.failed, postedFailure{id: id, amount: amount})
+	for _, f := range u.failedFamilies() {
+		if f.unposted > 0 && f.start.Before(before) {
+			r.failed = append(r.failed, postedFailure{id: f.root, amount: f.unposted})
 		}
 	}
-	slices.SortFunc(r.failed, func(x, y postedFailure) int {
-		return cmp.Or(x.id.start.Compare(y.id.start), x.id.end.Compare(y.id.end), strings.Compare(x.id.window, y.id.window))
-	})
 }
 
 // failedAmount is what the posting charges of failed usage.
@@ -491,8 +488,8 @@ func (r *posting) failedAmount() int64 {
 	return out
 }
 
-// recordFailed records, as the grace windows' posted positions, what the
-// posting charged of each, in their key order.
+// recordFailed records what the posting charged of each family on its root,
+// in their key order.
 func (s *Service) recordFailed(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage, r *posting) error {
 	if len(r.failed) == 0 {
 		return nil
@@ -564,33 +561,35 @@ func (s *Service) reportStore(ctx context.Context, q *gen.Queries, a *usageAccou
 }
 
 // reportStraddles raises usage.failed_window_straddles about the account's
-// grace windows left out of the charge with something uncharged: each
-// window, its span and what it would charge, and the sum.
+// families of grace windows whose left-out windows leave something
+// uncharged: the sum, and each left-out window, its span and what it would
+// charge beyond the shorter windows it holds.
 func (s *Service) reportStraddles(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage) error {
 	if u == nil {
 		return nil
 	}
-	uncharged := u.uncharged()
-	if len(uncharged) == 0 {
-		return nil
-	}
-	ids := slices.SortedFunc(maps.Keys(uncharged), func(x, y graceID) int {
-		return cmp.Or(x.start.Compare(y.start), x.end.Compare(y.end), strings.Compare(x.window, y.window))
-	})
 	var total int64
-	windows := make([]map[string]any, 0, len(ids))
-	for _, id := range ids {
-		total = addSat(total, uncharged[id])
-		windows = append(windows, map[string]any{"window": id.window, "starts_at": id.start.Format(time.RFC3339Nano), "ends_at": id.end.Format(time.RFC3339Nano),
-			"uncharged_amount": strconv.FormatInt(uncharged[id], 10)})
+	var windows []map[string]any
+	for _, f := range u.failedFamilies() {
+		if f.uncharged == 0 {
+			continue
+		}
+		total = addSat(total, f.uncharged)
+		for _, id := range slices.SortedFunc(maps.Keys(f.straddled), compareGraceIDs) {
+			windows = append(windows, map[string]any{"window": id.window, "starts_at": id.start.Format(time.RFC3339Nano), "ends_at": id.end.Format(time.RFC3339Nano),
+				"would_charge_amount": strconv.FormatInt(f.straddled[id], 10)})
+		}
+	}
+	if total == 0 {
+		return nil
 	}
 	customer := billing.CustomerID(a.customer).String()
 	raw, err := json.Marshal(map[string]any{"customer_id": customer, "currency": a.currency, "uncharged_amount": strconv.FormatInt(total, 10), "windows": windows})
 	if err != nil {
 		return err
 	}
-	action := fmt.Sprintf("Customer %s's failed usage in %s holds %s micros beyond its grace in %d window(s) a billing policy edit left straddling a window of another length: "+
-		"it is left out of every charge rather than risk charging it twice. Decide whether to bill it another way.", customer, a.currency, strconv.FormatInt(total, 10), len(ids))
+	action := fmt.Sprintf("Customer %s's failed usage in %s holds %s micros beyond its grace that %d window(s) a billing policy edit left straddling a window of another length would charge: "+
+		"they are left out of the charge rather than risk charging a failure twice. Decide whether to bill it another way.", customer, a.currency, strconv.FormatInt(total, 10), len(windows))
 	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageFailedWindowStraddles, Subject: customer + ":" + a.currency,
 		Action: action, Evidence: raw})
 	return err
@@ -777,7 +776,8 @@ type posting struct {
 	failed     []postedFailure
 }
 
-// postedFailure is what a posting charges of one grace window.
+// postedFailure is what a posting charges of one family of grace windows,
+// recorded on id, its root.
 type postedFailure struct {
 	id     graceID
 	amount int64
