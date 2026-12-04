@@ -108,6 +108,18 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = sqlc.arg(c
 ORDER BY anchor_at
 LIMIT 1;
 
+-- name: ListLimitSubscriptionAnchors :many
+-- GetLimitSubscriptionAnchor for many customers at once: each live
+-- subscription of theirs to a product granting one of limit_keys, with what
+-- its product grants.
+SELECT s.customer_id, p.entitlements::text[] AS entitlements, COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
+FROM billing.subscriptions s
+JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
+WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
+  AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
+  AND p.entitlements && sqlc.arg(limit_keys)::text[]
+ORDER BY s.customer_id, anchor_at;
+
 -- The keys some trust tier's grant names: limits whose holders depend on
 -- the customer's tier.
 -- name: ListTierGrantedKeys :many

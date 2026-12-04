@@ -386,6 +386,51 @@ func (q *Queries) ListLimitGrantEnds(ctx context.Context, arg ListLimitGrantEnds
 	return items, nil
 }
 
+const listLimitSubscriptionAnchors = `-- name: ListLimitSubscriptionAnchors :many
+SELECT s.customer_id, p.entitlements::text[] AS entitlements, COALESCE(s.started_at, s.current_period_ends_at)::timestamptz AS anchor_at
+FROM billing.subscriptions s
+JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
+WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[])
+  AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
+  AND p.entitlements && $3::text[]
+ORDER BY s.customer_id, anchor_at
+`
+
+type ListLimitSubscriptionAnchorsParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
+	LimitKeys   []string
+}
+
+type ListLimitSubscriptionAnchorsRow struct {
+	CustomerID   uuid.UUID
+	Entitlements []string
+	AnchorAt     time.Time
+}
+
+// GetLimitSubscriptionAnchor for many customers at once: each live
+// subscription of theirs to a product granting one of limit_keys, with what
+// its product grants.
+func (q *Queries) ListLimitSubscriptionAnchors(ctx context.Context, arg ListLimitSubscriptionAnchorsParams) ([]ListLimitSubscriptionAnchorsRow, error) {
+	rows, err := q.db.Query(ctx, listLimitSubscriptionAnchors, arg.MerchantID, arg.CustomerIds, arg.LimitKeys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLimitSubscriptionAnchorsRow
+	for rows.Next() {
+		var i ListLimitSubscriptionAnchorsRow
+		if err := rows.Scan(&i.CustomerID, &i.Entitlements, &i.AnchorAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTierGrantedKeys = `-- name: ListTierGrantedKeys :many
 SELECT DISTINCT k.key::text AS entitlement
 FROM billing.catalog_grants g

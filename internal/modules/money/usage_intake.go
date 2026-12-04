@@ -139,6 +139,9 @@ type UsageIntake struct {
 	now               time.Time
 	// anchors are the batch's accounts' period anchors, read once.
 	anchors map[account]periodAnchor
+	// subscriptions are the batch's customers' subscriptions anchoring
+	// limit windows, read once.
+	subscriptions map[uuid.UUID][]limits.Subscription
 }
 
 // failedCharge is what a failed item's grace did not forgive.
@@ -273,6 +276,11 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 		if b.grants, err = limits.LoadGrants(ctx, q, merchantID, now, customers, tiers); err != nil {
 			return nil, err
 		}
+		if keys := limits.SubscriptionAnchored(defs); len(keys) > 0 {
+			if b.subscriptions, err = limits.LoadSubscriptions(ctx, q, merchantID, customers, keys); err != nil {
+				return nil, err
+			}
+		}
 		for _, c := range customers {
 			if granted[c], err = b.reader(q, c, now).Held(ctx, defs); err != nil {
 				return nil, err
@@ -320,7 +328,7 @@ func (b *UsageIntake) reader(q *gen.Queries, customer uuid.UUID, at time.Time) l
 	}
 	tiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
 	return limits.Customer{Q: q, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Tiers: tiers, CurrencyTiers: currencyTiers, Grants: b.grants[customer]}
+		Tiers: tiers, CurrencyTiers: currencyTiers, Grants: b.grants[customer], Subscriptions: b.subscriptions[customer]}
 }
 
 // readLimitTiers reads the batch's customers' trust tiers in every currency
