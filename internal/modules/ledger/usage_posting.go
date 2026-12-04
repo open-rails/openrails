@@ -971,7 +971,7 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			if err != nil {
 				return err
 			}
-			if account, err = s.unitOnAccount(ctx, q, reads, a.merchant, a.customer, a.currency); err != nil {
+			if account, err = s.unitOnAccount(ctx, q, reads, a.customer, a.currency); err != nil {
 				return err
 			}
 		}
