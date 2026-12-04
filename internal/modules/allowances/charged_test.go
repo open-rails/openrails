@@ -1,6 +1,7 @@
 package allowances
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func excessOf(t *testing.T, charging []Charging, uses []ChargeUse, now time.Time
 	for i, c := range charging {
 		defs[i] = c.Def
 	}
-	out, err := Excess(charging, uses, ChargeGrid(defs, "tokens"), now)
+	out, err := NewWalk(charging, ChargeGrid(defs, "tokens"), now, nil).Take(uses, time.Time{})
 	require.NoError(t, err)
 	total := int64(0)
 	for _, e := range out {
@@ -68,7 +69,7 @@ func TestExcessLevelsFromWhenHeld(t *testing.T) {
 		for i := range uses {
 			uses[i].Line.PriceID = priced.PriceID
 		}
-		out, err := Excess(c, uses, ChargeGrid(defs, "compute"), day(20))
+		out, err := NewWalk(c, ChargeGrid(defs, "compute"), day(20), nil).Take(uses, time.Time{})
 		require.NoError(t, err)
 		total := int64(0)
 		for _, e := range out {
@@ -104,7 +105,8 @@ func TestExcessFallsOnTheLatestLine(t *testing.T) {
 	at := monday.Add(9 * time.Hour)
 	next := priced
 	next.PeriodStartsAt = monday.Add(9*time.Hour + 2*time.Minute)
-	out, err := Excess([]Charging{{Def: fiveHours}}, []ChargeUse{use(at, 80), {At: at, Line: next, Units: 50}, {At: at, Units: 10}}, ChargeGrid([]Definition{fiveHours}, "tokens"), at)
+	out, err := NewWalk([]Charging{{Def: fiveHours}}, ChargeGrid([]Definition{fiveHours}, "tokens"), at, nil).
+		Take([]ChargeUse{use(at, 80), {At: at, Line: next, Units: 50}, {At: at, Units: 10}}, time.Time{})
 	require.NoError(t, err)
 	same := func(line eventstore.ChargeLine) int64 {
 		for _, e := range out {
@@ -115,4 +117,130 @@ func TestExcessFallsOnTheLatestLine(t *testing.T) {
 		return 0
 	}
 	require.Equal(t, [2]int64{30, 0}, [2]int64{same(next), same(priced)}, "40 past: 10 unpriced, then 30 of the later period")
+}
+
+func usesOf(out []ChargeUse) []string {
+	var s []string
+	for _, e := range out {
+		s = append(s, fmt.Sprintf("%s %s %s %d", e.At.UTC().Format(time.RFC3339), e.Line.PeriodStartsAt.UTC().Format(time.RFC3339), e.Line.PriceID, e.Units))
+	}
+	return s
+}
+
+func standingsOf(out []ChargeStanding) []string {
+	var s []string
+	for _, e := range out {
+		w := "none"
+		if e.Window != nil {
+			w = e.Window.StartsAt.UTC().Format(time.RFC3339)
+		}
+		s = append(s, fmt.Sprintf("%s %s %d %d", e.Allowance, w, e.Amount, e.Used))
+	}
+	return s
+}
+
+// A walk resumed from the state another reached at an instant judges the
+// usage after it as that walk does, and takes none before it: a reader of
+// a checkpoint reads only the usage after it.
+func TestWalkResumesFromItsState(t *testing.T) {
+	h := func(hours int) time.Time { return monday.Add(time.Duration(hours) * time.Hour) }
+	var uses []ChargeUse
+	for i := range 20 {
+		uses = append(uses, use(h(9*i+1), int64(40+7*i)))
+	}
+	charging := []Charging{{Def: fiveHours}, {Def: weekly}}
+	grid := ChargeGrid([]Definition{fiveHours, weekly}, "tokens")
+	now := h(200)
+	sum := func(out []ChargeUse) int64 {
+		total := int64(0)
+		for _, e := range out {
+			total += e.Units
+		}
+		return total
+	}
+	whole, err := NewWalk(charging, grid, now, nil).Take(slices.Clone(uses), time.Time{})
+	require.NoError(t, err)
+	for _, cut := range []time.Time{h(48), h(100), h(171)} {
+		first := NewWalk(charging, grid, now, nil)
+		before, err := first.Take(slices.Clone(uses), cut)
+		require.NoError(t, err)
+		state := first.State(cut)
+		for _, e := range before {
+			require.True(t, e.At.Before(cut))
+		}
+
+		var after []ChargeUse
+		for _, u := range uses {
+			if !u.At.Before(cut) {
+				after = append(after, u)
+			}
+		}
+		resumed := NewWalk(charging, grid, now, &state)
+		rest, err := resumed.Take(slices.Clone(uses), time.Time{})
+		require.NoError(t, err)
+		only, err := NewWalk(charging, grid, now, &state).Take(after, time.Time{})
+		require.NoError(t, err)
+		require.Equal(t, usesOf(rest), usesOf(only), "usage before the state is never taken again")
+		require.Equal(t, sum(whole), sum(before)+sum(rest), "cut at %s", cut)
+
+		standing, err := resumed.Standings(now)
+		require.NoError(t, err)
+		full := NewWalk(charging, grid, now, nil)
+		_, err = full.Take(slices.Clone(uses), time.Time{})
+		require.NoError(t, err)
+		want, err := full.Standings(now)
+		require.NoError(t, err)
+		require.Equal(t, standingsOf(want), standingsOf(standing))
+	}
+}
+
+// What a walk stands at for a use now: each window holding it and its
+// usage so far, and none for a first-use allowance with none open.
+func TestWalkStandings(t *testing.T) {
+	opened := monday.Add(14*time.Hour + 22*time.Minute)
+	walk := NewWalk([]Charging{{Def: fiveHours}, {Def: weekly}}, ChargeGrid([]Definition{fiveHours, weekly}, "tokens"), opened.Add(time.Hour), nil)
+	_, err := walk.Take([]ChargeUse{use(ChargeBucket(5*time.Minute, opened), 60)}, time.Time{})
+	require.NoError(t, err)
+	now, err := walk.Standings(opened.Add(time.Hour))
+	require.NoError(t, err)
+	require.Len(t, now, 2)
+	sameInstant := func(want time.Time, got *Window) {
+		t.Helper()
+		require.NotNil(t, got)
+		require.True(t, want.Equal(got.StartsAt), "%s, want %s", got.StartsAt, want)
+	}
+	sameInstant(monday.Add(14*time.Hour+20*time.Minute), now[0].Window)
+	require.Equal(t, [2]int64{100, 60}, [2]int64{now[0].Amount, now[0].Used})
+	sameInstant(monday, now[1].Window)
+	require.Equal(t, [2]int64{250, 60}, [2]int64{now[1].Amount, now[1].Used})
+
+	later, err := walk.Standings(opened.Add(6 * time.Hour))
+	require.NoError(t, err)
+	require.Nil(t, later[0].Window, "the five hours ended: the next use opens the next")
+	require.Zero(t, later[0].Used)
+}
+
+// An allowance's amount is the definition and levels in force at each
+// instant: an edit, a trust tier and a catalog grant each apply from when
+// they took effect.
+func TestStepsFromWhenInForce(t *testing.T) {
+	day := func(d int) time.Time { return monday.AddDate(0, 0, d) }
+	gold := "gold"
+	def := Definition{Key: "weekly", Meter: "tokens", Amount: 250, Overage: catalog.OverageCharge, Levels: []Level{{Tier: gold, Amount: 1000}, {Entitlement: "pro", Amount: 2000}},
+		UsagePeriod: catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}}
+	c := Customer{Tiers: []string{"default"}, TierOrder: []string{"default", gold}}
+	versions := []Version{{From: day(0), Amount: 250, Levels: def.Levels}, {From: day(3), Amount: 100, Levels: def.Levels}}
+	h := History{
+		Tiers:  []TierSet{{At: day(1), Tiers: []string{gold}}, {At: day(2), Tiers: []string{"default"}}},
+		Grants: []GrantVersion{{Tier: "", From: day(0)}, {Tier: "", Entitlements: []string{"pro"}, From: day(5)}},
+	}
+	var steps []string
+	for _, s := range c.Steps(def, versions, h, day(0), day(7)) {
+		steps = append(steps, fmt.Sprintf("%s %d", s.At.UTC().Format(time.RFC3339), s.Amount))
+	}
+	want := []string{}
+	for _, s := range []Step{{day(0), 250}, {day(1), 1000}, {day(2), 250}, {day(3), 100}, {day(5), 2000}} {
+		want = append(want, fmt.Sprintf("%s %d", s.At.UTC().Format(time.RFC3339), s.Amount))
+	}
+	require.Equal(t, want, steps)
 }

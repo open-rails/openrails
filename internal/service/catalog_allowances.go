@@ -227,7 +227,7 @@ func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID
 	if err != nil {
 		return err
 	}
-	params := gen.UpsertCatalogAllowanceParams{MerchantID: merchantID, AllowanceKey: next.Key, MeterKey: meterKey, RatedSpend: next.Restriction(),
+	params := gen.UpsertCatalogAllowanceParams{MerchantID: merchantID, AllowanceKey: next.Key, MeterKey: meterKey, RatedSpend: next.Restriction(), EffectiveFrom: s.now(),
 		Amount: next.Amount, Levels: levels, Overage: string(next.Overage), Overrun: string(next.Overrun),
 		MaxRolloverAmount: next.MaxRolloverAmount, MinRolloverAmount: next.MinRolloverAmount, PreserveOverageAtReset: next.PreserveOverageAtReset}
 	if next.Currency != "" {
@@ -340,7 +340,7 @@ func (s *Service) applyCatalogGrants(ctx context.Context, doc catalogwire.Applic
 				return err
 			}
 			_, err = catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
-				return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Tier: tier, Entitlements: append([]string{}, keys...)})
+				return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Tier: tier, Entitlements: append([]string{}, keys...), EffectiveFrom: s.now()})
 			})
 			return err
 		}); err != nil {

@@ -55,6 +55,17 @@ func (q *Queries) CountMerchantRowsAllowanceWindows(ctx context.Context, merchan
 	return count, err
 }
 
+const countMerchantRowsChargeCheckpoints = `-- name: CountMerchantRowsChargeCheckpoints :one
+SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsChargeCheckpoints(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsChargeCheckpoints, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countMerchantRowsCheckoutSessionLines = `-- name: CountMerchantRowsCheckoutSessionLines :one
 SELECT count(*) FROM billing.checkout_session_lines l
 JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
@@ -276,6 +287,17 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 	return count, err
 }
 
+const countMerchantRowsTierChanges = `-- name: CountMerchantRowsTierChanges :one
+SELECT count(*) FROM billing.tier_changes WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsTierChanges(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsTierChanges, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const lockMerchantCheckoutSessionsForPurge = `-- name: LockMerchantCheckoutSessionsForPurge :exec
 SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE
 `
@@ -322,6 +344,15 @@ DELETE FROM billing.allowance_windows WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsAllowanceWindows(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsAllowanceWindows, merchantID)
+	return err
+}
+
+const purgeMerchantRowsChargeCheckpoints = `-- name: PurgeMerchantRowsChargeCheckpoints :exec
+DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsChargeCheckpoints(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsChargeCheckpoints, merchantID)
 	return err
 }
 
@@ -523,6 +554,15 @@ DELETE FROM billing.subscriptions WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsSubscriptions(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptions, merchantID)
+	return err
+}
+
+const purgeMerchantRowsTierChanges = `-- name: PurgeMerchantRowsTierChanges :exec
+DELETE FROM billing.tier_changes WHERE merchant_id = $1
+`
+
+func (q *Queries) PurgeMerchantRowsTierChanges(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsTierChanges, merchantID)
 	return err
 }
 

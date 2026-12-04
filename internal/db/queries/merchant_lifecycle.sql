@@ -95,6 +95,18 @@ SELECT count(*) FROM billing.allowance_windows WHERE merchant_id = $1;
 -- name: PurgeMerchantRowsAllowanceWindows :exec
 DELETE FROM billing.allowance_windows WHERE merchant_id = $1;
 
+-- name: CountMerchantRowsChargeCheckpoints :one
+SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsChargeCheckpoints :exec
+DELETE FROM billing.charge_checkpoints WHERE merchant_id = $1;
+
+-- name: CountMerchantRowsTierChanges :one
+SELECT count(*) FROM billing.tier_changes WHERE merchant_id = $1;
+
+-- name: PurgeMerchantRowsTierChanges :exec
+DELETE FROM billing.tier_changes WHERE merchant_id = $1;
+
 -- name: CountMerchantRowsPayments :one
 SELECT count(*) FROM billing.payments WHERE merchant_id = $1;
 

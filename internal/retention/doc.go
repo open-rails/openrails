@@ -5,7 +5,8 @@
 //   - permanent: wallet transactions (owed usage included), wallet grants,
 //     payments, invoices (usage invoices included), receipts, operation
 //     authorizations, refusals, running charges,
-//     maintenance runs; also a collection that reached a provider, and a cost
+//     maintenance runs, allowance and catalog grant revisions and trust tier
+//     changes; also a collection that reached a provider, and a cost
 //     observation while its operation is open;
 //   - rows: deleted by the hourly cleanup;
 //   - state: one row per thing that exists.

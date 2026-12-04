@@ -3,24 +3,32 @@ package allowances
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 )
 
 // An allowance with overage charge includes its meter's usage: a use's units
 // are free while they fit every charge allowance on the meter that gives the
 // customer an amount at the use's instant, and the meter's metered price
 // rates the rest. Each counts all its meter's usage in the window it places
-// the use in, against the amount the customer's levels give it then; one
-// that gives none bounds nothing, and with none bounding nothing is free.
-// Billing judges the meter's charged usage (eventstore.ChargeKey) bucket by
-// bucket in time order (Excess), so what is free depends on each use's own
-// instant, never on when folds or postings ran; a gate prices a request the
-// same way against its lines' room.
+// the use in, against the amount the customer's levels and the allowance's
+// definition gave it then; one that gives none bounds nothing, and with none
+// bounding nothing is free. One walk (Walk) judges the meter's charged usage
+// (eventstore.ChargeKey) bucket by bucket in time order, so what is free
+// depends on each use's own instant, never on when folds or postings ran;
+// billing reads what it leaves, and a gate the room it stands at now
+// (Standings).
 
 // Charge reports an allowance with overage charge.
 func (d Definition) Charge() bool { return d.Overage == catalog.OverageCharge }
@@ -45,7 +53,7 @@ func boundary(d Definition) time.Duration {
 // ChargeGrid is the bucket a meter's charged usage is stamped in: the finest
 // grid every charge allowance on it starts and ends its windows on, at most
 // a quarter hour, so a quarter hour of usage history is whole buckets; zero
-// when no charge allowance is on the meter.
+// when no charge allowance is on the meter. It divides a day.
 func ChargeGrid(defs []Definition, meter string) time.Duration {
 	g := int64(0)
 	for _, d := range defs {
@@ -64,6 +72,12 @@ func ChargeGrid(defs []Definition, meter string) time.Duration {
 // ChargeBucket is the start of the bucket of grid at falls in.
 func ChargeBucket(grid time.Duration, at time.Time) time.Time { return tile(Epoch, at.UTC(), grid) }
 
+// FirstUseStart is where a use at at opens a window of a first-use usage
+// period: the start of its bucket, as billing places it.
+func FirstUseStart(p catalog.UsagePeriod, at time.Time) time.Time {
+	return useBucket(Definition{UsagePeriod: p}, at)
+}
+
 // Step is an amount a charge allowance gives the customer from At on.
 type Step struct {
 	At     time.Time
@@ -77,37 +91,146 @@ type Held struct {
 	To          *time.Time
 }
 
-// Steps are the amounts def's levels give the customer from from to to, as
-// the entitlements it held (held) changed; the first at from. A trust tier
-// level reads the tiers it qualifies on now: tiers keep no history.
-func (c Customer) Steps(def Definition, held []Held, from, to time.Time) []Step {
-	named := map[string]bool{}
-	for _, lv := range def.Levels {
-		if lv.Entitlement != "" {
-			named[lv.Entitlement] = true
+// GrantVersion is a catalog grant from From on: the boolean entitlements
+// every customer (Tier "") or one trust tier's customers hold.
+type GrantVersion struct {
+	Tier         string
+	Entitlements []string
+	From         time.Time
+}
+
+// TierSet is the trust tiers a customer qualifies on from At on.
+type TierSet struct {
+	At    time.Time
+	Tiers []string
+}
+
+// History is what a customer's levels read over time: the entitlements its
+// products gave it, the catalog's grants, and its trust tiers (none: the
+// tiers it qualifies on now, throughout).
+type History struct {
+	Held   []Held
+	Grants []GrantVersion
+	Tiers  []TierSet
+}
+
+// Version is an allowance's amount and levels from From on.
+type Version struct {
+	From   time.Time
+	Amount int64
+	Levels []Level
+}
+
+// LoadVersions are the revisions of allowances among keys, by key, oldest
+// first.
+func LoadVersions(ctx context.Context, q *gen.Queries, merchant uuid.UUID, keys []string) (map[string][]Version, error) {
+	out := map[string][]Version{}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListCatalogAllowanceVersions(ctx, gen.ListCatalogAllowanceVersionsParams{MerchantID: merchant, Keys: keys})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		v := Version{From: r.EffectiveFrom.UTC(), Amount: r.Amount}
+		if err := json.Unmarshal(r.Levels, &v.Levels); err != nil {
+			return nil, fmt.Errorf("decode allowance %q version levels: %w", r.AllowanceKey, err)
+		}
+		out[r.AllowanceKey] = append(out[r.AllowanceKey], v)
+	}
+	return out, nil
+}
+
+// inForce is def as its version in force at at declares it: the latest
+// from at or before it, else the first; def itself without versions.
+func inForce(def Definition, versions []Version, at time.Time) Definition {
+	if len(versions) == 0 {
+		return def
+	}
+	v := versions[0]
+	for _, next := range versions[1:] {
+		if next.From.After(at) {
+			break
+		}
+		v = next
+	}
+	def.Amount, def.Levels = v.Amount, v.Levels
+	return def
+}
+
+// tiersAt are the trust tiers the customer qualified on at at.
+func (h History) tiersAt(at time.Time, now []string) []string {
+	if len(h.Tiers) == 0 {
+		return now
+	}
+	out := []string{merchantconfig.DefaultTrustLevel}
+	for _, s := range h.Tiers {
+		if s.At.After(at) {
+			break
+		}
+		out = s.Tiers
+	}
+	return out
+}
+
+// entitledAt is what the customer's levels read at at: what its products
+// gave it then, and the catalog grants in force then to everyone and to the
+// tiers it qualified on.
+func (h History) entitledAt(at time.Time, tiers []string) Entitled {
+	e := Entitled{Entitlements: map[string]bool{}}
+	for _, held := range h.Held {
+		if !at.Before(held.From) && (held.To == nil || at.Before(*held.To)) {
+			e.Entitlements[held.Entitlement] = true
 		}
 	}
-	instants := []time.Time{from}
-	for _, h := range held {
-		if !named[h.Entitlement] {
-			continue
+	grants := map[string][]string{}
+	for _, g := range h.Grants {
+		if !g.From.After(at) {
+			grants[g.Tier] = g.Entitlements
 		}
-		for _, at := range []*time.Time{&h.From, h.To} {
-			if at != nil && at.After(from) && at.Before(to) {
-				instants = append(instants, at.UTC())
+	}
+	for tier, keys := range grants {
+		if tier == "" || slices.Contains(tiers, tier) {
+			for _, k := range keys {
+				e.Entitlements[k] = true
 			}
 		}
+	}
+	return e
+}
+
+// Steps are the amounts def gives the customer from from to to, as its
+// definition (versions, by From) and what its levels read (h) changed; the
+// first at from.
+func (c Customer) Steps(def Definition, versions []Version, h History, from, to time.Time) []Step {
+	instants := []time.Time{from}
+	add := func(at time.Time) {
+		if at.After(from) && at.Before(to) {
+			instants = append(instants, at.UTC())
+		}
+	}
+	for _, v := range versions {
+		add(v.From)
+	}
+	for _, held := range h.Held {
+		add(held.From)
+		if held.To != nil {
+			add(*held.To)
+		}
+	}
+	for _, g := range h.Grants {
+		add(g.From)
+	}
+	for _, s := range h.Tiers {
+		add(s.At)
 	}
 	slices.SortFunc(instants, time.Time.Compare)
 	var out []Step
 	for _, at := range slices.CompactFunc(instants, time.Time.Equal) {
-		e := Entitled{Entitlements: map[string]bool{}}
-		for _, h := range held {
-			if named[h.Entitlement] && !at.Before(h.From) && (h.To == nil || at.Before(*h.To)) {
-				e.Entitlements[h.Entitlement] = true
-			}
-		}
-		amount := c.resolve(def, e).Amount
+		reader := c
+		reader.Tiers = h.tiersAt(at, c.Tiers)
+		amount := reader.resolve(inForce(def, versions, at), h.entitledAt(at, reader.Tiers)).Amount
 		if n := len(out); n > 0 && out[n-1].Amount == amount {
 			continue
 		}
@@ -116,9 +239,9 @@ func (c Customer) Steps(def Definition, held []Held, from, to time.Time) []Step 
 	return out
 }
 
-// Charging is one charge allowance as Excess reads it: d unresolved, the
-// anchors of its windows, the amounts its levels give the customer over the
-// walk (Steps), the first-use windows folds closed, by start, and its stored
+// Charging is one charge allowance as a walk reads it: d unresolved, the
+// anchors of its windows, the amounts it gives the customer over the walk
+// (Steps), the first-use windows folds closed, by start, and its stored
 // grant.
 type Charging struct {
 	Def     Definition
@@ -135,18 +258,81 @@ type ChargeUse struct {
 	Units int64
 }
 
-// Excess is what of a meter's charged usage (uses, in buckets of grid) its
-// charge allowances do not include, by bucket and priced line. Buckets are
-// judged in time order, a bucket's usage as one use at its start against the
-// highest amount each allowance gives during it (a level that changes inside
-// it counts from its start). What a bucket does not include falls on its
-// latest usage: a later period's line, then a newer price version's, cells
-// of one version pro rata; usage no price took first, which bills nothing.
-func Excess(charging []Charging, uses []ChargeUse, grid time.Duration, now time.Time) ([]ChargeUse, error) {
-	walks := make([]*charger, len(charging))
-	for i, c := range charging {
-		walks[i] = newCharger(c)
+// ChargeState is where a meter's charge allowances stand at Through: the
+// window each is in that ends after it, with the meter's usage of it so far.
+// A walk resumed from it judges what follows as the walk that reached it
+// would have.
+type ChargeState struct {
+	Through time.Time      `json:"through"`
+	Windows []ChargeWindow `json:"windows"`
+}
+
+// ChargeWindow is one charge allowance's window in a ChargeState, under the
+// usage period it was placed by.
+type ChargeWindow struct {
+	Allowance string    `json:"allowance"`
+	Period    string    `json:"period"`
+	StartsAt  time.Time `json:"starts_at"`
+	EndsAt    time.Time `json:"ends_at"`
+	Used      int64     `json:"used,string"`
+}
+
+// ChargeStanding is where a charge allowance stands at an instant: the
+// window a use then counts in (nil: a first-use window none is open, which
+// the use opens), the meter's usage of it, and the most the allowance gives
+// the customer in the instant's bucket.
+type ChargeStanding struct {
+	Allowance string
+	Window    *Window
+	Amount    int64
+	Used      int64
+}
+
+// periodKey names a usage period in a ChargeWindow.
+func periodKey(p catalog.UsagePeriod) string {
+	return p.Interval + "/" + string(p.Anchor) + "/" + string(p.Kind)
+}
+
+// Walk judges a meter's charged usage in time order against its charge
+// allowances, from the start or from a stored state.
+type Walk struct {
+	chargers []*charger
+	grid     time.Duration
+	now      time.Time
+	through  time.Time
+}
+
+// NewWalk is a walk of charging's meter, in buckets of grid, judging usage
+// dated past now at now, resumed from from (nil: from the start).
+func NewWalk(charging []Charging, grid time.Duration, now time.Time, from *ChargeState) *Walk {
+	w := &Walk{grid: grid, now: now.UTC()}
+	for _, c := range charging {
+		ch := newCharger(c)
+		if from != nil {
+			for _, s := range from.Windows {
+				if s.Allowance == c.Def.Key && s.Period == periodKey(c.Def.UsagePeriod) && s.EndsAt.After(from.Through) {
+					end := s.EndsAt.UTC()
+					ch.win, ch.has, ch.used = Window{StartsAt: s.StartsAt.UTC(), EndsAt: &end, Open: true}, true, s.Used
+				}
+			}
+		}
+		w.chargers = append(w.chargers, ch)
 	}
+	if from != nil {
+		w.through = from.Through.UTC()
+	}
+	return w
+}
+
+// Take judges uses (buckets at or after where the walk stands) before stop
+// (zero: all of them), in time order, and answers what the allowances leave
+// of them, by bucket and priced line. A bucket's usage is judged as one use
+// at its start against the highest amount each allowance gives during it (a
+// level that changes inside it counts from its start). What a bucket does
+// not include falls on its latest usage: a later period's line, then a newer
+// price version's, cells of one version pro rata; usage no price took
+// first, which bills nothing.
+func (w *Walk) Take(uses []ChargeUse, stop time.Time) ([]ChargeUse, error) {
 	slices.SortStableFunc(uses, func(a, b ChargeUse) int { return a.At.Compare(b.At) })
 	var out []ChargeUse
 	for len(uses) > 0 {
@@ -157,31 +343,74 @@ func Excess(charging []Charging, uses []ChargeUse, grid time.Duration, now time.
 		}
 		bucket := uses[:n]
 		uses = uses[n:]
+		if at.Before(w.through) {
+			continue
+		}
+		if !stop.IsZero() && !at.Before(stop) {
+			break
+		}
 		units := int64(0)
 		for _, u := range bucket {
 			units = addSat(units, max(u.Units, 0))
 		}
-		judged := minTime(at, now)
+		judged := minTime(at, w.now)
 		free, bounded := int64(0), false
-		for _, w := range walks {
-			in, err := w.place(judged)
+		for _, c := range w.chargers {
+			in, err := c.place(judged)
 			if err != nil {
 				return nil, err
 			}
 			if !in {
 				continue
 			}
-			if amount := w.amountDuring(judged, judged.Add(grid)); amount > 0 {
-				if left := max(subSat(amount, w.used), 0); !bounded || left < free {
+			if amount := c.amountDuring(judged, judged.Add(w.grid)); amount > 0 {
+				if left := max(subSat(amount, c.used), 0); !bounded || left < free {
 					free = left
 				}
 				bounded = true
 			}
-			w.used = addSat(w.used, units)
+			c.used = addSat(c.used, units)
 		}
 		if excess := units - min(units, free); excess > 0 {
 			out = append(out, attribute(bucket, excess)...)
 		}
+	}
+	if !stop.IsZero() && stop.After(w.through) {
+		w.through = stop.UTC()
+	}
+	return out, nil
+}
+
+// State is where the walk stands at at, past every use it took: each
+// allowance's window that ends after at.
+func (w *Walk) State(at time.Time) ChargeState {
+	out := ChargeState{Through: at.UTC(), Windows: []ChargeWindow{}}
+	for _, c := range w.chargers {
+		if c.has && c.win.EndsAt != nil && c.win.EndsAt.After(at) {
+			out.Windows = append(out.Windows, ChargeWindow{Allowance: c.c.Def.Key, Period: periodKey(c.c.Def.UsagePeriod), StartsAt: c.win.StartsAt,
+				EndsAt: *c.win.EndsAt, Used: c.used})
+		}
+	}
+	return out
+}
+
+// Standings are where each allowance stands for a use at at, past every
+// use the walk took, judged as a use of at's bucket would be.
+func (w *Walk) Standings(at time.Time) ([]ChargeStanding, error) {
+	at = at.UTC()
+	bucket := at
+	if w.grid > 0 {
+		bucket = ChargeBucket(w.grid, at)
+	}
+	out := make([]ChargeStanding, 0, len(w.chargers))
+	for _, c := range w.chargers {
+		s := ChargeStanding{Allowance: c.c.Def.Key, Amount: c.amountDuring(bucket, bucket.Add(w.grid))}
+		win, used, err := c.standing(bucket)
+		if err != nil {
+			return nil, err
+		}
+		s.Window, s.Used = win, used
+		out = append(out, s)
 	}
 	return out, nil
 }
@@ -274,7 +503,7 @@ func (w *charger) place(at time.Time) (bool, error) {
 		return false, nil
 	}
 	if !FirstUse(d.UsagePeriod) {
-		if w.has && !at.Before(w.win.StartsAt) && (w.win.EndsAt == nil || at.Before(*w.win.EndsAt)) {
+		if w.holds(at) {
 			return true, nil
 		}
 		win, err := Locate(d.UsagePeriod, w.anchors, at)
@@ -284,14 +513,11 @@ func (w *charger) place(at time.Time) (bool, error) {
 		w.move(win)
 		return true, nil
 	}
-	for w.next < len(w.known) && !at.Before(*w.known[w.next].EndsAt) {
-		w.next++
-	}
-	if w.next < len(w.known) && !at.Before(w.known[w.next].StartsAt) {
-		w.move(w.known[w.next])
+	if k, ok := w.knownAt(at); ok {
+		w.move(k)
 		return true, nil
 	}
-	if w.has && !at.Before(w.win.StartsAt) && at.Before(*w.win.EndsAt) {
+	if w.holds(at) {
 		return true, nil
 	}
 	// A use no open window holds opens one at its bucket, ending at its
@@ -307,6 +533,51 @@ func (w *charger) place(at time.Time) (bool, error) {
 	}
 	w.move(Window{StartsAt: start, EndsAt: &end, Open: true})
 	return true, nil
+}
+
+// standing is the window a use at at counts in and its usage so far,
+// moving nothing: for a first-use allowance with none open, none.
+func (w *charger) standing(at time.Time) (*Window, int64, error) {
+	d := w.c.Def
+	if FirstUse(d.UsagePeriod) {
+		if k, ok := w.knownAt(at); ok {
+			if w.has && w.win.StartsAt.Equal(k.StartsAt) {
+				return &k, w.used, nil
+			}
+			return &k, 0, nil
+		}
+		if w.holds(at) {
+			win := w.win
+			return &win, w.used, nil
+		}
+		return nil, 0, nil
+	}
+	if w.holds(at) {
+		win := w.win
+		return &win, w.used, nil
+	}
+	win, err := Locate(d.UsagePeriod, w.anchors, at)
+	if err != nil {
+		return nil, 0, err
+	}
+	return &win, 0, nil
+}
+
+// holds reports at in the walk's window.
+func (w *charger) holds(at time.Time) bool {
+	return w.has && !at.Before(w.win.StartsAt) && (w.win.EndsAt == nil || at.Before(*w.win.EndsAt))
+}
+
+// knownAt is the window a fold placed that holds at, passing those that end
+// by it.
+func (w *charger) knownAt(at time.Time) (Window, bool) {
+	for w.next < len(w.known) && !at.Before(*w.known[w.next].EndsAt) {
+		w.next++
+	}
+	if w.next < len(w.known) && !at.Before(w.known[w.next].StartsAt) {
+		return w.known[w.next], true
+	}
+	return Window{}, false
 }
 
 func (w *charger) move(win Window) {

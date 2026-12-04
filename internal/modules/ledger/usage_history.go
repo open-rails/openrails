@@ -132,7 +132,7 @@ func (s *Service) priceBuckets(ctx context.Context, store *eventstore.Store, f e
 	if err != nil {
 		return err
 	}
-	left, err := s.readExcess(ctx, s.db.Gen(ctx), mid.UUID(), customers, s.now())
+	left, err := s.walkCharged(ctx, s.db.Gen(ctx), mid.UUID(), customers, s.now(), chargeRead{})
 	if err != nil {
 		return err
 	}

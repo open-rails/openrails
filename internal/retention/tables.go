@@ -42,7 +42,12 @@ var Tables = map[string]Table{
 	"maintenance_runs":        {Permanent, permanent},
 	"mandates":                {Permanent, permanent},
 	"price_migrations":        {Permanent, permanent},
-	"mrr_log":                 {Permanent, permanent},
+	// What billing judges allowances with overage charge by: the
+	// definitions, grants and trust tiers in force at each use.
+	"catalog_allowance_versions": {Permanent, permanent},
+	"catalog_grant_versions":     {Permanent, permanent},
+	"tier_changes":               {Permanent, permanent},
+	"mrr_log":                    {Permanent, permanent},
 
 	"subscription_changes":   {Rows, "rows are deleted 25 months (761 days) after occurred_at, by the cleanup job only; terms and pending changes are permanent."},
 	"provider_intents":       {Rows, "a Stripe Checkout page or Solana Pay collection that expired with nothing paid is deleted 90 days after expires_at (a CCBill FlexForm link never expires, so its collection stays); finished operations that only instructed a provider (cancel, update, archive, vault, token, account updater) are deleted 25 months (761 days) after they last changed; an operation that moved or refused money, enrolled a membership or erased a card is permanent."},
@@ -81,6 +86,7 @@ var Tables = map[string]Table{
 	"catalog_allowances":     {Class: State},
 	"catalog_grants":         {Class: State},
 	"allowance_balances":     {Class: State},
+	"charge_checkpoints":     {Class: State},
 	"payment_methods":        {Class: State},
 	"subscriptions":          {Class: State},
 	"stored_card_checks":     {Class: State},

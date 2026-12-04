@@ -932,6 +932,18 @@ COMMENT ON COLUMN billing.catalog_allowances.preserve_overage_at_reset IS 'An ov
 
 CREATE INDEX catalog_allowances_meter_key_idx ON billing.catalog_allowances (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
 
+CREATE TABLE billing.catalog_allowance_versions (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    allowance_key text NOT NULL,
+    revision bigint NOT NULL CHECK (revision >= 1),
+    amount bigint NOT NULL CHECK (amount >= 0),
+    levels jsonb NOT NULL CHECK (jsonb_typeof(levels) = 'array'),
+    effective_from timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, allowance_key, revision),
+    CONSTRAINT catalog_allowance_versions_allowance_key_fkey FOREIGN KEY (merchant_id, allowance_key) REFERENCES billing.catalog_allowances (merchant_id, key) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.catalog_allowance_versions IS 'Each revision of an allowance: the amount and levels it gave from effective_from until the next. Billing judges a use of an allowance with overage charge by the revision in force at its instant, so an edit never re-judges usage before it. Retention: permanent, never pruned.';
+
 CREATE TABLE billing.catalog_grants (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     tier text NOT NULL CHECK (tier = '' OR octet_length(tier) BETWEEN 1 AND 64 AND tier = btrim(tier)),
@@ -946,6 +958,17 @@ COMMENT ON COLUMN billing.catalog_grants.tier IS 'The trust tier granted; '''' g
 COMMENT ON COLUMN billing.catalog_grants.entitlements IS 'The keys granted, in byte order.';
 
 CREATE INDEX catalog_grants_entitlements_idx ON billing.catalog_grants USING gin (entitlements) WITH (fastupdate = off);
+
+CREATE TABLE billing.catalog_grant_versions (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    tier text NOT NULL,
+    revision bigint NOT NULL CHECK (revision >= 1),
+    entitlements text[] COLLATE "C" NOT NULL,
+    effective_from timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, tier, revision),
+    CONSTRAINT catalog_grant_versions_tier_fkey FOREIGN KEY (merchant_id, tier) REFERENCES billing.catalog_grants (merchant_id, tier) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.catalog_grant_versions IS 'Each revision of a catalog grant: the keys it granted from effective_from until the next. Allowance levels read the grants in force at each use, so a grant applies from when it was made, never before. Retention: permanent, never pruned.';
 
 -- ---------------------------------------------------------------------------
 -- Payment methods
@@ -1223,6 +1246,18 @@ CREATE TRIGGER guard_receivable BEFORE DELETE OR UPDATE ON billing.receivables
     FOR EACH ROW EXECUTE FUNCTION billing.guard_receivable();
 CREATE TRIGGER immutable_receivables_truncate BEFORE TRUNCATE ON billing.receivables
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+
+CREATE TABLE billing.tier_changes (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    currency text NOT NULL,
+    changed_at timestamptz NOT NULL,
+    assigned_tier text CHECK (assigned_tier <> ''),
+    earned_tier text CHECK (earned_tier <> ''),
+    PRIMARY KEY (merchant_id, customer_id, currency, changed_at),
+    CONSTRAINT tier_changes_receivable_fkey FOREIGN KEY (merchant_id, customer_id, currency) REFERENCES billing.receivables (merchant_id, customer_id, currency) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.tier_changes IS 'A change to a customer''s trust tiers in one currency: the tier staff assigned and the tier it earned, as its receivable held them from changed_at on. Written by the statement that changes them; allowance levels read the tiers in force at each use. Retention: permanent, never pruned.';
 
 -- ---------------------------------------------------------------------------
 -- Subscriptions
@@ -3093,6 +3128,23 @@ COMMENT ON COLUMN billing.allowance_windows.starts_at IS 'The first use''s bucke
 
 CREATE INDEX allowance_windows_ends_at_idx ON billing.allowance_windows (merchant_id, ends_at);
 COMMENT ON INDEX billing.allowance_windows_ends_at_idx IS 'The cleanup job''s windows past their retention, oldest first.';
+
+CREATE TABLE billing.charge_checkpoints (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    meter_key text NOT NULL,
+    checkpoint_at timestamptz NOT NULL,
+    windows jsonb NOT NULL CHECK (jsonb_typeof(windows) = 'array'),
+    excess jsonb NOT NULL CHECK (jsonb_typeof(excess) = 'array'),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id, meter_key),
+    CONSTRAINT charge_checkpoints_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT charge_checkpoints_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.charge_checkpoints IS 'Where a customer''s meter that allowances with overage charge include stood at checkpoint_at, a midnight older than the ingest window, so no usage before it still arrives: billing walks the meter''s charged usage from it, not from the start. The fold job moves it forward, at most daily, never back.';
+COMMENT ON COLUMN billing.charge_checkpoints.windows IS 'Each allowance''s window that ends after checkpoint_at, with the meter''s usage of it so far: [{allowance, period, starts_at, ends_at, used}], used in micro-units as a string.';
+COMMENT ON COLUMN billing.charge_checkpoints.excess IS 'What the allowances left billable before checkpoint_at of each priced line of a pricing period still read: [{currency, period_starts_at, price_id, cell, units}], units in micro-units as a string.';
 
 CREATE TABLE billing.allowance_log (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

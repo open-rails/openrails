@@ -84,33 +84,53 @@ type ChargeRow struct {
 	Units      int64
 }
 
-// ChargeUsage are the customers' charged usage of meters in the buckets that
-// start at or after each one's floor, by customer, meter and time.
-func (s *Store) ChargeUsage(ctx context.Context, floors map[billing.CustomerID]time.Time, meters []string) ([]ChargeRow, error) {
+// ChargeUsage are the customers' charged usage of meters in the buckets
+// that start at or after each one's floor of the meter (a customer without
+// one of a meter reads none of it), by customer, meter and time.
+func (s *Store) ChargeUsage(ctx context.Context, floors map[billing.CustomerID]map[string]time.Time) ([]ChargeRow, error) {
 	mid, err := s.merchant(ctx)
-	if err != nil || len(meters) == 0 || len(floors) == 0 {
+	if err != nil || len(floors) == 0 {
 		return nil, err
 	}
-	keys := make([]string, 0, 2*len(meters))
-	for _, m := range meters {
-		keys = append(keys, "limit_key = "+stringLiteral(ChargePrefix+m), "startsWith(limit_key, "+stringLiteral(ChargePrefix+m+"/")+")")
-	}
 	customers := make([]billing.CustomerID, 0, len(floors))
-	for c := range floors {
+	var meters []string
+	for c, m := range floors {
 		customers = append(customers, c)
+		for meter := range m {
+			if !slices.Contains(meters, meter) {
+				meters = append(meters, meter)
+			}
+		}
 	}
+	if len(meters) == 0 {
+		return nil, nil
+	}
+	slices.Sort(meters)
 	slices.SortFunc(customers, func(a, b billing.CustomerID) int { return strings.Compare(a.String(), b.String()) })
 	var out []ChargeRow
 	for chunk := range slices.Chunk(customers, allowanceChunk) {
-		ids := make([]string, len(chunk))
-		micros := make([]string, len(chunk))
-		for i, c := range chunk {
-			ids[i] = stringLiteral(uuid.UUID(c).String())
-			micros[i] = "toInt64(" + strconv.FormatInt(floors[c].UTC().UnixMicro(), 10) + ")"
+		// Each meter's rows from each customer's floor of it: the bound is
+		// in the query, so a reader of a checkpoint reads nothing before it.
+		var byMeter []string
+		for _, m := range meters {
+			var ids, micros []string
+			for _, c := range chunk {
+				if at, ok := floors[c][m]; ok {
+					ids = append(ids, stringLiteral(uuid.UUID(c).String()))
+					micros = append(micros, "toInt64("+strconv.FormatInt(at.UTC().UnixMicro(), 10)+")")
+				}
+			}
+			if len(ids) == 0 {
+				continue
+			}
+			byMeter = append(byMeter, fmt.Sprintf("((limit_key = %s OR startsWith(limit_key, %s)) AND toString(customer_id) IN (%s) AND toUnixTimestamp64Micro(window_starts_at) >= transform(toString(customer_id), [%s], [%s], toInt64(0)))",
+				stringLiteral(ChargePrefix+m), stringLiteral(ChargePrefix+m+"/"), strings.Join(ids, ", "), strings.Join(ids, ", "), strings.Join(micros, ", ")))
+		}
+		if len(byMeter) == 0 {
+			continue
 		}
 		who := fmt.Sprintf("merchant_id = %s AND customer_id IN (%s)", mid, customerList(chunk))
-		filter := fmt.Sprintf("%s AND (%s) AND toUnixTimestamp64Micro(window_starts_at) >= transform(toString(customer_id), [%s], [%s], toInt64(0))",
-			who, strings.Join(keys, " OR "), strings.Join(ids, ", "), strings.Join(micros, ", "))
+		filter := fmt.Sprintf("%s AND (%s)", who, strings.Join(byMeter, " OR "))
 		rows, err := s.limitRows(ctx, who, filter)
 		if err != nil {
 			return nil, err
