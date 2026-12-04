@@ -11,7 +11,7 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-func normalizeWalletGrant(spec *catalogwire.WalletGrantSpec) (*catalogwire.WalletGrantSpec, error) {
+func normalizeCreditGrant(spec *catalogwire.CreditGrantSpec) (*catalogwire.CreditGrantSpec, error) {
 	if spec == nil {
 		return nil, nil
 	}
@@ -19,17 +19,17 @@ func normalizeWalletGrant(spec *catalogwire.WalletGrantSpec) (*catalogwire.Walle
 	out.Currency = catalogwire.Currency(moneyutil.NormalizeCurrency(string(out.Currency)))
 	unit := currency.IsUnitCode(string(out.Currency))
 	if err := moneyutil.ValidateCurrency(string(out.Currency)); err != nil && !unit {
-		return nil, apperr.Invalidf("wallet_grant: %v", err)
+		return nil, apperr.Invalidf("credit_grant: %v", err)
 	}
 	if (out.Amount != nil) == out.FromPayment {
-		return nil, apperr.Invalidf("wallet_grant requires exactly one of amount or from_payment")
+		return nil, apperr.Invalidf("credit_grant requires exactly one of amount or from_payment")
 	}
 	if unit && out.FromPayment {
-		return nil, apperr.Invalidf("wallet_grant.from_payment credits the payment's own currency: a pack of a merchant's unit names its amount")
+		return nil, apperr.Invalidf("credit_grant.from_payment credits the payment's own currency: a pack of a merchant's unit names its amount")
 	}
 	if out.Amount != nil {
 		if *out.Amount <= 0 {
-			return nil, apperr.Invalidf("wallet_grant.amount must be positive")
+			return nil, apperr.Invalidf("credit_grant.amount must be positive")
 		}
 		amount := *out.Amount
 		out.Amount = &amount
@@ -39,13 +39,13 @@ func normalizeWalletGrant(spec *catalogwire.WalletGrantSpec) (*catalogwire.Walle
 		days = *out.ExpiresAfterDays
 	}
 	if days <= 0 || days > 36500 {
-		return nil, apperr.Invalidf("wallet_grant.expires_after_days must be between 1 and 36500")
+		return nil, apperr.Invalidf("credit_grant.expires_after_days must be between 1 and 36500")
 	}
 	out.ExpiresAfterDays = &days
 	return &out, nil
 }
 
-func validateCreditPrice(credit *catalogwire.WalletGrantSpec, price billing.CreatePriceParams) error {
+func validateCreditPrice(credit *catalogwire.CreditGrantSpec, price billing.CreatePriceParams) error {
 	if price.Archived || price.Metered != nil {
 		return nil
 	}
@@ -63,10 +63,10 @@ func validateCreditPrice(credit *catalogwire.WalletGrantSpec, price billing.Crea
 	}
 	// Any currency buys a pack of a merchant's unit, at the pack's amount.
 	if !strings.EqualFold(string(credit.Currency), string(price.Currency)) && !currency.IsUnitCode(string(credit.Currency)) {
-		return apperr.Invalidf("wallet_grant currency must match the price currency")
+		return apperr.Invalidf("credit_grant currency must match the price currency")
 	}
 	if price.CustomerAmount != nil && !credit.FromPayment {
-		return apperr.Invalidf("customer_amount requires wallet_grant.from_payment")
+		return apperr.Invalidf("customer_amount requires credit_grant.from_payment")
 	}
 	if price.CustomerAmount == nil && price.UnitAmount <= 0 {
 		return apperr.Invalidf("purchased credit prices must have a positive amount")
@@ -76,7 +76,7 @@ func validateCreditPrice(credit *catalogwire.WalletGrantSpec, price billing.Crea
 
 // Validate available prices against the current benefit. Historical prices stay
 // intact; reactivation checks their compatibility before making them available.
-func (s *Service) validateProductCreditUpdate(ctx context.Context, id billing.ProductID, credit *catalogwire.WalletGrantSpec) error {
+func (s *Service) validateProductCreditUpdate(ctx context.Context, id billing.ProductID, credit *catalogwire.CreditGrantSpec) error {
 	prices, err := s.ListPricesByProduct(ctx, id, true)
 	if err != nil {
 		return err

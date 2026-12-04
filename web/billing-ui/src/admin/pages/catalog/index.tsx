@@ -465,7 +465,7 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
   const { text } = useAdminUI()
   const writesAllowed = React.useContext(CatalogWritesContext)
   const { product, live, archived } = branch
-  const grant = product.wallet_grant
+  const grant = product.credit_grant
   return (
     <TreeNode
       kind="product"
@@ -519,7 +519,7 @@ function ProductNode({ branch }: { branch: ProductBranch }) {
             <FieldLine name="ownership">{product.ownership}</FieldLine>
           )}
           {grant && (
-            <FieldLine name="wallet_grant">
+            <FieldLine name="credit_grant">
               {grant.amount
                 ? formatNativeAmount(grant.amount, grant.currency)
                 : `${grant.currency} ${text("from the payment")}`}

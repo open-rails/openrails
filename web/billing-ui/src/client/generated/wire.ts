@@ -133,7 +133,7 @@ export type ApplyProduct = {
   ownership?: "consumable" | "extend" | "unique" | null
   entitlements?: string[]
   required_entitlements?: string[]
-  wallet_grant?: WalletGrantSpec | null
+  credit_grant?: CreditGrantSpec | null
   prices?: Record<string, ApplyPrice>
   provider_prices?: Record<string, ApplyProviderPrice>
 }
@@ -549,7 +549,7 @@ export type CreateProductParams = {
   description?: string
   entitlements?: string[]
   required_entitlements?: string[]
-  wallet_grant?: WalletGrantSpec
+  credit_grant?: CreditGrantSpec
   tier_group?: string
   tier_rank?: number
   ownership?: "consumable" | "extend" | "unique"
@@ -600,6 +600,13 @@ export type CreateWalletGrantParams = {
   invoker?: string
   expires_at?: string
   description?: string
+}
+
+export type CreditGrantSpec = {
+  currency: string
+  amount?: string
+  from_payment?: boolean
+  expires_after_days?: number
 }
 
 export type CreditLimit = {
@@ -2068,7 +2075,7 @@ export type Product = {
   description: string
   entitlements: string[]
   required_entitlements: string[]
-  wallet_grant?: WalletGrantSpec
+  credit_grant?: CreditGrantSpec
   tier_group: string | null
   tier_rank: number
   ownership: "consumable" | "extend" | "unique" | null
@@ -2814,7 +2821,7 @@ export type UpdateProductParams = {
   description?: string | null
   entitlements?: string[]
   required_entitlements?: string[]
-  wallet_grant?: WalletGrantSpec | null
+  credit_grant?: CreditGrantSpec | null
   tier_group?: string | null
   tier_rank?: number | null
   ownership?: "consumable" | "extend" | "unique" | null
@@ -3047,13 +3054,6 @@ export type WalletGrant = {
   voided_at: string | null
   created_at: string
   replayed: boolean
-}
-
-export type WalletGrantSpec = {
-  currency: string
-  amount?: string
-  from_payment?: boolean
-  expires_after_days?: number
 }
 
 export type WalletTransaction = {

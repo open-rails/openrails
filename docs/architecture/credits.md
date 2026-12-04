@@ -20,10 +20,10 @@ A customer holds a wallet per currency or merchant unit and owes through a recei
 ### Funding
 
 - **Staff**: `Service.CreateWalletGrants` validates 1 to `billing.MaxBatchItems` items and calls `MoneyService.DepositBatch`: one transaction, wallets locked in (customer, currency) order. An item's `funding_source` (`billing.WalletGrantFunding`) is `grant` (the default), `promotion` or `import`; its invoker is at most 512 bytes. `depositTx` takes the customer lock and answers a known `source_id` (`wallet_grants_customer_id_source_id_key`) with the same amount, currency, expiry and, when the retry names them, funding source and priority as `Replayed`; other terms are `idempotency_key_reused`. Otherwise `balance.Book.Issue` records the grant with its `deposit` at (`deposit`, `grant`, grant id), and `receivable.Repay` pays what is due from it.
-- **Purchase**: a paid invoice line with a `wallet_grant` reaches `fundPurchasedCredit` in the settlement transaction (`fundCreditLine`). It checks the payment succeeded in the grant's currency and matches its line, keeps one grant per payment (`wallet_grants_payment_id_key`) and records it `purchase` or, for a recurring price's line, `recurring`. Only the paid part repays what is due. An invoice buys at most one credit product.
+- **Purchase**: a paid invoice line carrying its product's `credit_grant` reaches `fundPurchasedCredit` in the settlement transaction (`fundCreditLine`). It checks the payment succeeded in the grant's currency and matches its line, keeps one grant per payment (`wallet_grants_payment_id_key`) and records it `purchase` or, for a recurring price's line, `recurring`. Only the paid part repays what is due. An invoice buys at most one credit product.
 - **Overpayment**: a settlement larger than what a usage invoice has due never takes `amount_due` below zero: what it brings beyond is the customer's credit, an `overpayment` grant in the payment's currency, paid at face and naming the payment (`MoneyService.overpay`). Every site keeps it as a grant, none refunds it: a remittance past what is due (`RecordUsageRemittance`), the change a card charge leaves beyond its frozen collection (`InvoiceCollectionHandler`), the same for a payment observed at NMI, and what a won dispute of a usage payment brings beyond the debt and the chargeback's loss (`receivable.SyncUsageReversals`, source `dispute_won_credit`). A merchant's unit is never paid in, so nothing is overpaid in one.
 - **Deposit**: every grant is inserted with one `deposit` of its whole amount, in the same transaction; a unit's first grant reads its scale from the merchant's declaration under `balance.UnitsLock`. Credits sold are what paid grants cost as each was made.
-- **Merchant units**: a `wallet_grant` in one of the merchant's units names its amount, and any price of the product buys it (`models.AcceptWalletGrant`); `Fund` takes a payment in another currency for it. Its money is in that currency; nothing is owed in a unit, so it repays nothing.
+- **Merchant units**: a `credit_grant` in one of the merchant's units names its amount, and any price of the product buys it (`models.AcceptWalletGrant`); `Fund` takes a payment in another currency for it. Its money is in that currency; nothing is owed in a unit, so it repays nothing.
 - **Recurring**: each paid renewal of an engine-owned recurring credit price funds the invoice line's frozen promise (`internal/modules/invoices/renewal.go`), with its own expiry from delivery ([recurring credits](../client.md#credits)).
 
 ### Spending and what is owed
@@ -63,7 +63,7 @@ What is owed is stored, so its alert is judged in the transaction that moves it 
   `GET /v1/admin/wallet-grants/{id}` (`merchant:customer:read`); the customer's
   `GET /v1/me/wallet/transactions` and `PUT /v1/me/low-balance-lines/{currency}`;
   `POST /v1/app/usage/sync` (`merchant:usage:manage`).
-- Catalog: a product's `wallet_grant` (`catalog.WalletGrantSpec`: `currency`,
+- Catalog: a product's `credit_grant` (`catalog.CreditGrantSpec`: `currency`,
   `amount` or `from_payment`, `expires_after_days`); a price's `customer_amount`.
 - Events: `balance.low`, `balance.depleted` (`billing.BalanceHostEvent`), `receivable.high` (`billing.ReceivableHostEvent`).
 - Error codes: `wallet_grant_not_found`, `currency_unsupported`, `idempotency_key_reused`,

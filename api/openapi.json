@@ -15875,10 +15875,10 @@
               "type": "string"
             }
           },
-          "wallet_grant": {
+          "credit_grant": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/WalletGrantSpec"
+                "$ref": "#/components/schemas/CreditGrantSpec"
               },
               {
                 "type": "null"
@@ -17831,8 +17831,8 @@
               "type": "string"
             }
           },
-          "wallet_grant": {
-            "$ref": "#/components/schemas/WalletGrantSpec"
+          "credit_grant": {
+            "$ref": "#/components/schemas/CreditGrantSpec"
           },
           "tier_group": {
             "type": "string"
@@ -18002,6 +18002,27 @@
             "type": "string"
           }
         }
+      },
+      "CreditGrantSpec": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "from_payment": {
+            "type": "boolean"
+          },
+          "expires_after_days": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency"
+        ]
       },
       "CreditLimit": {
         "type": "object",
@@ -25960,8 +25981,8 @@
               "type": "string"
             }
           },
-          "wallet_grant": {
-            "$ref": "#/components/schemas/WalletGrantSpec"
+          "credit_grant": {
+            "$ref": "#/components/schemas/CreditGrantSpec"
           },
           "tier_group": {
             "oneOf": [
@@ -29653,10 +29674,10 @@
               "type": "string"
             }
           },
-          "wallet_grant": {
+          "credit_grant": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/WalletGrantSpec"
+                "$ref": "#/components/schemas/CreditGrantSpec"
               },
               {
                 "type": "null"
@@ -30869,27 +30890,6 @@
           "voided_at",
           "created_at",
           "replayed"
-        ]
-      },
-      "WalletGrantSpec": {
-        "type": "object",
-        "properties": {
-          "currency": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "from_payment": {
-            "type": "boolean"
-          },
-          "expires_after_days": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "currency"
         ]
       },
       "WalletTransaction": {

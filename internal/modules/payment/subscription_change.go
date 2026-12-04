@@ -367,7 +367,7 @@ func (s *PurchaseService) resolveChange(ctx context.Context, req *SubscriptionCh
 			return nil, ErrTierChangeSameProduct
 		}
 	}
-	if c.product.WalletGrant != nil || c.currentProduct.WalletGrant != nil {
+	if c.product.CreditGrant != nil || c.currentProduct.CreditGrant != nil {
 		return nil, &TierChangeError{Code: billing.CodeSubscriptionChangeRefused,
 			Message: "credit subscriptions cannot change plans or seats; cancel and purchase the new plan"}
 	}

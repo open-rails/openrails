@@ -423,7 +423,7 @@ products:
 		full := billing.CreateProductParams{
 			Key: " retry-full ", DisplayName: " Retry full ", Description: " Description ",
 			Entitlements: []string{"z:read", "a:read"}, RequiredEntitlements: []string{"z:owned", "a:owned"},
-			WalletGrant: &catalog.WalletGrantSpec{Currency: "usd", Amount: ptr(int64(1_000_000))},
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "usd", Amount: ptr(int64(1_000_000))},
 			TierGroup:   ptr(""), TierRank: 2, Ownership: catalog.OwnershipConsumable, Archived: true,
 		}
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)
@@ -432,7 +432,7 @@ products:
 		require.NoError(t, json.Unmarshal(raw, &stored))
 		full.Key, full.DisplayName, full.Description = "retry-full", "Retry full", "Description"
 		full.Entitlements, full.RequiredEntitlements = []string{"a:read", "z:read"}, []string{"a:owned", "z:owned"}
-		full.WalletGrant = &catalog.WalletGrantSpec{Currency: "USD", Amount: ptr(int64(1_000_000)), ExpiresAfterDays: ptr(365)}
+		full.CreditGrant = &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(1_000_000)), ExpiresAfterDays: ptr(365)}
 		full.TierGroup = nil
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)
 		require.Equal(t, http.StatusCreated, status, string(raw))
@@ -444,7 +444,7 @@ products:
 			func(p *billing.CreateProductParams) { p.Description = "Different" },
 			func(p *billing.CreateProductParams) { p.Entitlements = []string{"other:read"} },
 			func(p *billing.CreateProductParams) { p.RequiredEntitlements = []string{"other:owned"} },
-			func(p *billing.CreateProductParams) { p.WalletGrant = nil },
+			func(p *billing.CreateProductParams) { p.CreditGrant = nil },
 			func(p *billing.CreateProductParams) { p.TierGroup = ptr("other") },
 			func(p *billing.CreateProductParams) { p.TierRank++ },
 			func(p *billing.CreateProductParams) { p.Ownership = catalog.OwnershipUnique },

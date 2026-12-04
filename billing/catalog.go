@@ -7,7 +7,7 @@ import (
 )
 
 // Product is something a customer buys: its opaque access keys (Entitlements),
-// optional prepaid balance (WalletGrant), and its current prices. A product in a tier
+// optional prepaid balance (CreditGrant), and its current prices. A product in a tier
 // group is one tier of a plan family, ranked by TierRank. Archived products
 // keep their purchases and subscribers but are not sold.
 type Product struct {
@@ -26,7 +26,7 @@ type Product struct {
 	// RequiredEntitlements are the keys a customer must already hold to buy
 	// the product; empty sells it to anyone.
 	RequiredEntitlements []string                 `json:"required_entitlements"`
-	WalletGrant          *catalog.WalletGrantSpec `json:"wallet_grant,omitempty"`
+	CreditGrant          *catalog.CreditGrantSpec `json:"credit_grant,omitempty"`
 	TierGroup            *string                  `json:"tier_group"`
 	TierRank             int                      `json:"tier_rank"`
 	// Ownership is the declared rule; null derives it: consumable for a one-time
@@ -51,7 +51,7 @@ type CreateProductParams struct {
 	// RequiredEntitlements are the keys a customer must already hold to buy
 	// the product.
 	RequiredEntitlements []string                 `json:"required_entitlements,omitempty"`
-	WalletGrant          *catalog.WalletGrantSpec `json:"wallet_grant,omitempty"`
+	CreditGrant          *catalog.CreditGrantSpec `json:"credit_grant,omitempty"`
 	TierGroup            *string                  `json:"tier_group,omitempty"`
 	TierRank             int                      `json:"tier_rank,omitempty"`
 	// Ownership declares the rule; empty derives it.
@@ -71,7 +71,7 @@ type UpdateProductParams struct {
 	// RequiredEntitlements are the keys a customer must already hold to
 	// buy the product.
 	RequiredEntitlements catalog.Field[[]string]                `json:"required_entitlements,omitzero"`
-	WalletGrant          catalog.Field[catalog.WalletGrantSpec] `json:"wallet_grant,omitzero"`
+	CreditGrant          catalog.Field[catalog.CreditGrantSpec] `json:"credit_grant,omitzero"`
 	TierGroup            catalog.Field[string]                  `json:"tier_group,omitzero"`
 	TierRank             catalog.Field[int]                     `json:"tier_rank,omitzero"`
 	// Ownership declares the rule; null derives it again.

@@ -45,7 +45,7 @@ func (s *WalletGrantSnapshot) Validate() error {
 // of a price in priceCurrency at priceAmount: credit in the price's currency,
 // its amount or the payment itself, or a pack of a merchant's unit, which the
 // policy counts and any currency buys.
-func AcceptWalletGrant(policy *catalog.WalletGrantSpec, priceCurrency string, priceAmount int64) (*WalletGrantSnapshot, error) {
+func AcceptWalletGrant(policy *catalog.CreditGrantSpec, priceCurrency string, priceAmount int64) (*WalletGrantSnapshot, error) {
 	if policy == nil {
 		return nil, nil
 	}

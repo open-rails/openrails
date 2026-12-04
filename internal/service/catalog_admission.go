@@ -211,8 +211,8 @@ func productEditPlan(id billing.ProductID, req UpdateProductRequest) catalogClas
 			return nil, err
 		}
 		fields := map[string]json.RawMessage{}
-		if req.SetWalletGrant {
-			fields["wallet_grant"] = catalogJSON(req.WalletGrant)
+		if req.SetCreditGrant {
+			fields["credit_grant"] = catalogJSON(req.CreditGrant)
 		}
 		if req.SetEntitlements {
 			keys, err := syntax.NormalizeEntitlements(req.Entitlements)
@@ -339,7 +339,7 @@ func createProductPlan(req billing.CreateProductParams) catalogClassification {
 		if key == "" || strings.TrimSpace(req.DisplayName) == "" {
 			return nil, apperr.Invalidf("key and display_name required")
 		}
-		if _, err := normalizeWalletGrant(req.WalletGrant); err != nil {
+		if _, err := normalizeCreditGrant(req.CreditGrant); err != nil {
 			return nil, err
 		}
 		if _, err := syntax.NormalizeEntitlements(req.Entitlements); err != nil {

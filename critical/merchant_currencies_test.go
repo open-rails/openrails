@@ -191,10 +191,10 @@ func TestMerchantCurrencies(t *testing.T) {
 		refusal = requireCode(t, err, billing.CodeCurrencyUnsupported)
 		require.Equal(t, "currency", *refusal.Param)
 		_, err = invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "deposit", DisplayName: "Deposit",
-			WalletGrant: &catalog.WalletGrantSpec{Currency: "GOLD", FromPayment: true}})
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "GOLD", FromPayment: true}})
 		requireCode(t, err, billing.CodeInvalidParam)
 		pack, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Gold pack",
-			WalletGrant: &catalog.WalletGrantSpec{Currency: "GOLD", Amount: ptr(int64(400))}})
+			CreditGrant: &catalog.CreditGrantSpec{Currency: "GOLD", Amount: ptr(int64(400))}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "in-gold", Currency: "GOLD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 50}})
 		requireCode(t, err, billing.CodeInvalidParam)
@@ -206,7 +206,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.ErrorContains(t, err, "GOLD is a merchant's unit", "a unit's scale is its merchant's: the amount shorthand cannot read it")
 		for param, document := range map[string]string{
 			"products.sword.prices.gems.currency":    "schema_version: 1\nproducts:\n  sword: {display_name: Sword, prices: {gems: {kind: fixed, currency: GEMS, fixed: {unit_amount: \"50\"}}}}\n",
-			"products.pack.wallet_grant.currency":    "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    wallet_grant: {currency: GEMS, amount: \"400\"}\n    prices: {pack: {kind: fixed, fixed: {amount: 20 USD}}}\n",
+			"products.pack.credit_grant.currency":    "schema_version: 1\nproducts:\n  pack:\n    display_name: Gem pack\n    credit_grant: {currency: GEMS, amount: \"400\"}\n    prices: {pack: {kind: fixed, fixed: {amount: 20 USD}}}\n",
 			"products.metered.prices.calls.currency": "schema_version: 1\nmeters:\n  calls: {event_type: calls, value_property: n, aggregation: sum}\nproducts:\n  metered: {display_name: Metered, prices: {calls: {kind: metered, currency: GEMS, metered: {meter: calls, pricing: {model: dynamic}}}}}\n",
 		} {
 			parsed, err := catalog.ParseApplicationYAML([]byte(document))
