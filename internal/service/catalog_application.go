@@ -161,7 +161,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 			return nil, err
 		}
 		// What leaves sale goes first: what takes its place, such as a
-		// meter's one active price, finds it free.
+		// product's one live price on a meter, finds it free.
 		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
 			return nil, err
 		}
@@ -227,14 +227,14 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 	err = s.catalog.tx.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		inner.catalog.tx = s.catalog.tx.NewWithPgxTx(tx)
 		q := inner.catalog.tx.Gen(ctx)
-		overlaps, err := q.ListRecurringBenefitOverlaps(ctx, mid.UUID())
+		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID(), false)
 		if err != nil {
 			return err
 		}
 		if err := write(ctx, &inner); err != nil {
 			return err
 		}
-		return refuseNewBenefitOverlap(ctx, q, mid.UUID(), overlaps)
+		return overlaps.refuseNew(ctx, q, mid.UUID())
 	})
 	if err == nil {
 		s.catalog.renames = inner.catalog.renames

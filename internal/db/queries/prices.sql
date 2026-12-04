@@ -173,10 +173,11 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(produc
   AND meter_key = sqlc.arg(meter_key)::text AND currency IS NOT DISTINCT FROM sqlc.narg(currency)::text
   AND metered_terms = sqlc.arg(metered_terms)::jsonb;
 
--- name: GetActivePriceForMeter :one
+-- name: ListActivePricesForMeter :many
 SELECT * FROM billing.prices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND meter_key = sqlc.arg(meter_key)::text
-  AND kind = 'metered' AND NOT archived;
+  AND kind = 'metered' AND NOT archived
+ORDER BY id;
 
 -- Private identity resolution deliberately includes retained tombstones.
 -- Public catalog reads resolve first, then use the ordinary visible-row reads.

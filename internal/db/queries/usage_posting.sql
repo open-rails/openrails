@@ -86,9 +86,10 @@ ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, ce
     period_ends_at = EXCLUDED.period_ends_at, quantity = EXCLUDED.quantity, stated = EXCLUDED.stated, updated_at = EXCLUDED.updated_at;
 
 -- name: ListUsagePriceVersions :many
--- The price versions usage was priced under: each prices its own quantity
--- with its terms, in version order.
-SELECT id, public_id, meter_key::text AS meter_key, currency, metered_terms, created_at FROM billing.prices
+-- The price versions usage was priced under, with the price (product and
+-- key) each is a version of: a price rates its own usage, its versions each
+-- their own quantity on top of the earlier ones', in version order.
+SELECT id, public_id, product_id, key, meter_key::text AS meter_key, currency, metered_terms, created_at FROM billing.prices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND kind = 'metered';
 
 -- name: LockUsageEventTypes :exec

@@ -597,7 +597,7 @@ products:
 		duplicate := price
 		duplicate.Key = "another-active-price"
 		_, err = invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", duplicate)
-		require.ErrorIs(t, err, billing.ErrConflict, "there is one active price per meter")
+		requireCode(t, err, billing.CodeMeteredPriceOverlap) // a second product outside a tier group pricing the meter
 		equal, err := declare(t, a.alphaRemote, references)
 		require.NoError(t, err)
 		require.Empty(t, equal.Changes, "an unchanged document changes nothing")

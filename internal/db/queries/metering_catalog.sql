@@ -30,11 +30,18 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       price.public_id AS price_id
+       price.public_id AS price_id,
+       ARRAY(SELECT plan.public_id FROM billing.prices plan
+        JOIN billing.products product ON product.merchant_id = plan.merchant_id AND product.id = plan.product_id
+        WHERE plan.merchant_id = meter.merchant_id AND plan.meter_key = meter.key
+          AND plan.kind = 'metered' AND NOT plan.archived AND product.tier_group IS NOT NULL
+        ORDER BY product.tier_group COLLATE "C", product.tier_rank, product.key COLLATE "C")::text[] AS plan_price_ids
 FROM billing.catalog_meters meter
 LEFT JOIN billing.prices price
   ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
  AND price.kind = 'metered' AND NOT price.archived
+ AND EXISTS (SELECT 1 FROM billing.products product
+     WHERE product.merchant_id = price.merchant_id AND product.id = price.product_id AND product.tier_group IS NULL)
 WHERE meter.merchant_id = sqlc.arg(merchant_id)
   AND (sqlc.narg(after_key)::text IS NULL OR meter.key > sqlc.narg(after_key)::text)
 ORDER BY meter.key
@@ -51,11 +58,18 @@ SELECT meter.key,
        meter.revision,
        meter.created_at,
        meter.updated_at,
-       price.public_id AS price_id
+       price.public_id AS price_id,
+       ARRAY(SELECT plan.public_id FROM billing.prices plan
+        JOIN billing.products product ON product.merchant_id = plan.merchant_id AND product.id = plan.product_id
+        WHERE plan.merchant_id = meter.merchant_id AND plan.meter_key = meter.key
+          AND plan.kind = 'metered' AND NOT plan.archived AND product.tier_group IS NOT NULL
+        ORDER BY product.tier_group COLLATE "C", product.tier_rank, product.key COLLATE "C")::text[] AS plan_price_ids
 FROM billing.catalog_meters meter
 LEFT JOIN billing.prices price
   ON price.merchant_id = meter.merchant_id AND price.meter_key = meter.key
  AND price.kind = 'metered' AND NOT price.archived
+ AND EXISTS (SELECT 1 FROM billing.products product
+     WHERE product.merchant_id = price.merchant_id AND product.id = price.product_id AND product.tier_group IS NULL)
 WHERE meter.merchant_id = sqlc.arg(merchant_id)
   AND meter.key = sqlc.arg(meter_key);
 

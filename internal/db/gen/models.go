@@ -1087,7 +1087,8 @@ type BillingPrice struct {
 	// Access ends at the verified provider service-period end, not after access_duration_hours.
 	ProviderAccessDefault bool
 	// Methods our price sells through; NULL: every method the merchant has. Not a term.
-	SellVia  []string
+	SellVia []string
+	// The meter a metered price rates: for the holders of its product when the product is in a tier group, else for every other customer (the meter's default). One live price per product and meter.
 	MeterKey *string
 	// Metered pricing, allowance and filter, as accepted in this price version.
 	MeteredTerms []byte
