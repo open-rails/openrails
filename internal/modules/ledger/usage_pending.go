@@ -61,7 +61,7 @@ type customerUsage struct {
 	excess  []excessLine
 	// moved are the charged lines usage that reached their buckets later
 	// left below what posted of them.
-	moved []periodLine
+	moved []movedLine
 	// recorded is when each posted position was written.
 	recorded map[periodLine]time.Time
 	// behind are the posted lines the store's totals are under.
@@ -74,6 +74,14 @@ type customerUsage struct {
 type periodLine struct {
 	period time.Time
 	key    lineKey
+}
+
+// movedLine is a charged line owed less than posted of it: what posted,
+// what its allowances leave of it, and what the meter's lines not yet
+// posted could not take off, so stays overbilled.
+type movedLine struct {
+	line                     periodLine
+	posted, owed, overbilled int64
 }
 
 // behindLine is a posted line the store's total is under: what the store
@@ -192,7 +200,7 @@ func (u *customerUsage) settle(excess []excessLine) {
 			if p := u.posted.get(period, k); p != nil {
 				if u.charged[k.meter] && quantity < p.quantity && t.quantity >= p.quantity {
 					over[k.meter] = addSat(over[k.meter], p.quantity-quantity)
-					u.moved = append(u.moved, periodLine{period, k})
+					u.moved = append(u.moved, movedLine{line: periodLine{period, k}, posted: p.quantity, owed: quantity})
 				}
 				quantity, stated = max(quantity, p.quantity), max(stated, p.stated)
 			}
@@ -224,6 +232,16 @@ func (u *customerUsage) settle(excess []excessLine) {
 			t.quantity -= take
 			if o -= take; o == 0 {
 				break
+			}
+		}
+		// What no line could take stays billed past what is owed.
+		slices.SortFunc(u.moved, func(a, b movedLine) int {
+			return cmp.Or(b.line.period.Compare(a.line.period), compareLineKeys(a.line.key, b.line.key))
+		})
+		for i := range u.moved {
+			if m := &u.moved[i]; m.line.key.meter == meter && o > 0 {
+				m.overbilled = min(o, m.posted-m.owed)
+				o -= m.overbilled
 			}
 		}
 	}

@@ -343,6 +343,9 @@ func (s *Service) take(ctx context.Context, q *gen.Queries, a *usageAccount, cut
 	if err != nil {
 		return false, err
 	}
+	if err := s.reportOverbilled(ctx, q, a, p.usage); err != nil {
+		return false, err
+	}
 	_, end, ok, err := s.draftPeriod(ctx, q, a, p, time.Time{})
 	if err != nil || !ok {
 		return false, err
@@ -509,33 +512,36 @@ func (s *Service) reportStore(ctx context.Context, q *gen.Queries, a *usageAccou
 	return nil
 }
 
-// reportMoved raises usage.included_moved for each period with a charged
-// line that usage reaching its buckets later left below what posted of it.
-func (s *Service) reportMoved(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage) error {
+// reportOverbilled raises usage.overbilled for each period with a charged
+// line usage that reached its buckets after a posting left owed less than
+// posted: what posted, what is owed and what stays overbilled, per line.
+// Nothing is credited back: a person refunds it.
+func (s *Service) reportOverbilled(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage) error {
 	if u == nil || len(u.moved) == 0 {
 		return nil
 	}
-	moved := map[time.Time][]lineKey{}
-	for _, l := range u.moved {
-		moved[l.period] = append(moved[l.period], l.key)
+	moved := map[time.Time][]movedLine{}
+	for _, m := range u.moved {
+		moved[m.line.period] = append(moved[m.line.period], m)
 	}
 	customer := billing.CustomerID(a.customer).String()
 	for _, period := range slices.SortedFunc(maps.Keys(moved), time.Time.Compare) {
-		keys := moved[period]
-		slices.SortFunc(keys, compareLineKeys)
-		lines := make([]map[string]any, 0, len(keys))
-		for _, k := range keys {
-			p := u.posted.get(period, k)
-			lines = append(lines, map[string]any{"meter": k.meter, "cell": k.cell, "price_version": k.version.String(), "posted_quantity": p.quantity})
+		lines := make([]map[string]any, 0, len(moved[period]))
+		overbilled := int64(0)
+		for _, m := range moved[period] {
+			overbilled = addSat(overbilled, m.overbilled)
+			lines = append(lines, map[string]any{"meter": m.line.key.meter, "cell": m.line.key.cell, "price_version": m.line.key.version.String(),
+				"posted_quantity": strconv.FormatInt(m.posted, 10), "owed_quantity": strconv.FormatInt(m.owed, 10), "overbilled_quantity": strconv.FormatInt(m.overbilled, 10)})
 		}
 		raw, err := json.Marshal(map[string]any{"customer_id": customer, "currency": a.currency, "period_starts_at": period.Format(time.RFC3339Nano), "lines": lines})
 		if err != nil {
 			return err
 		}
-		action := fmt.Sprintf("Usage of customer %s in %s, period starting %s, that reached its buckets after a posting moved what its allowances with overage charge include onto %d posted lines: "+
-			"the meter bills no more than the allowances leave, but the part that moved may have billed at another line's price. Review the usage invoice and credit any difference.",
-			customer, a.currency, period.Format(time.RFC3339), len(lines))
-		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageIncludedMoved, Subject: storeBehindSubject(a, period),
+		action := fmt.Sprintf("Customer %s was overbilled for usage in %s, period starting %s: usage that arrived after a posting lowered what %d posted lines owe "+
+			"under their allowances with overage charge. %d micro-units stay billed past what is owed (overbilled_quantity per line; the meter's lines not yet "+
+			"posted took the rest off). OpenRails never credits it back: refund or credit the customer what the lines list.",
+			customer, a.currency, period.Format(time.RFC3339), len(lines), overbilled)
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageOverbilled, Subject: storeBehindSubject(a, period),
 			Action: action, Evidence: raw}); err != nil {
 			return err
 		}
@@ -618,9 +624,6 @@ func (s *Service) reschedule(ctx context.Context, q *gen.Queries, a *usageAccoun
 		return err
 	}
 	if err := s.reportStore(ctx, q, a, p.usage); err != nil {
-		return err
-	}
-	if err := s.reportMoved(ctx, q, a, p.usage); err != nil {
 		return err
 	}
 	_, end, ok, err := s.draftPeriod(ctx, q, a, p, time.Time{})
