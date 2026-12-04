@@ -6,14 +6,11 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// UsageSettlement collects an intake's events, settled and refused, and the
-// balances its failed items took from. Intake has the store take them before
-// it commits. id is the attempt's own, minted when it starts.
+// UsageSettlement collects an intake's events, settled and refused, which
+// the store takes before the intake commits.
 type UsageSettlement struct {
-	id      uuid.UUID
-	store   *eventstore.Store
-	events  []eventstore.UsageEvent
-	changed []UsageAccount
+	store  *eventstore.Store
+	events []eventstore.UsageEvent
 	// stored are the sync's events an earlier attempt already stored, as
 	// their copies hold them.
 	stored map[uuid.UUID]eventstore.UsageEvent
@@ -21,18 +18,14 @@ type UsageSettlement struct {
 
 // NewUsageSettlement starts one attempt of an intake into store.
 func NewUsageSettlement(store *eventstore.Store) *UsageSettlement {
-	return &UsageSettlement{id: uuid.Must(uuid.NewV7()), store: store}
+	return &UsageSettlement{store: store}
 }
-
-// Changed are the balances the settled usage took from.
-func (u *UsageSettlement) Changed() []UsageAccount { return u.changed }
 
 // Events are the settled and refused events, in the order they settled.
 func (u *UsageSettlement) Events() []eventstore.UsageEvent { return u.events }
 
 // SetStored records the sync's events an earlier attempt already stored:
-// intake reckons a failed item's grace without them, and charges what their
-// copy says.
+// intake answers them as their copies hold them and takes none again.
 func (u *UsageSettlement) SetStored(stored map[uuid.UUID]eventstore.UsageEvent) { u.stored = stored }
 
 // Stored are the sync's events an earlier attempt already stored.

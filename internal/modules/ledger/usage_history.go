@@ -231,6 +231,27 @@ func (s *Service) UsageForgiveness(ctx context.Context, from, to time.Time) ([]e
 	return out, nil
 }
 
+// FailedUsageCharges is what the usage invoices issued ending in (from, to]
+// charged of failed usage beyond its grace windows, as rows of the bucket
+// each ended in (Amount), with no event type, meter or invoker: a grace
+// window knows none.
+func (s *Service) FailedUsageCharges(ctx context.Context, from, to time.Time) ([]eventstore.UsageBucket, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Gen(ctx).ListFailedUsageLines(ctx, gen.ListFailedUsageLinesParams{MerchantID: mid.UUID(), After: from, Through: to})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]eventstore.UsageBucket, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, eventstore.UsageBucket{CustomerID: billing.CustomerID(r.CustomerID), BucketAt: r.PeriodEndsAt.Add(-time.Microsecond).UTC().Truncate(eventstore.HistoryBucket),
+			Currency: r.Currency, Amount: r.Amount})
+	}
+	return out, nil
+}
+
 // largestRemainder splits a nonnegative amount across positive weights: each
 // part is its exact share's floor, and what the floors leave goes one at a
 // time to the largest fractions, earlier first on a tie.

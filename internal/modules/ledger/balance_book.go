@@ -71,15 +71,7 @@ const (
 	OpInvoicePayment       Operation = "invoice_payment"
 	OpManualInvoicePayment Operation = "manual_invoice_payment"
 	OpInvoiceVoid          Operation = "invoice_void"
-
-	usageOpPrefix = "usage:"
 )
-
-// UsageOperation is the operation of a charged failed usage item's
-// movements, at its stream and number.
-func UsageOperation(eventType string) Operation {
-	return Operation(usageOpPrefix + strings.TrimSpace(eventType))
-}
 
 // Coord is the key a money write posts at, within (merchant, customer,
 // currency). All three parts are required.

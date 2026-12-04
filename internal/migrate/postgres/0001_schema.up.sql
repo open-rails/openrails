@@ -2024,7 +2024,7 @@ CREATE TABLE billing.invoice_lines (
 );
 COMMENT ON TABLE billing.invoice_lines IS 'The lines of an invoice (price, quantity, amount, what it grants), frozen with the invoice (a draft usage invoice''s grow until it is issued), and what paying each produced (access, subscription, credit). Retention: deleted with their invoice.';
 COMMENT ON COLUMN billing.invoice_lines.claim_key IS 'The product or tier group a unique line buys; a customer holds one live copy of it.';
-COMMENT ON COLUMN billing.invoice_lines.source IS 'A usage line''s kind: metered:<meter>, running_charge or chargeback; NULL on a priced line.';
+COMMENT ON COLUMN billing.invoice_lines.source IS 'A usage line''s kind: metered:<meter>, running_charge, chargeback or failed_usage (what failed usage held beyond its grace windows); NULL on a priced line.';
 COMMENT ON COLUMN billing.invoice_lines.provider_amount IS 'The provider''s amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.';
 COMMENT ON COLUMN billing.invoice_lines.provider_access_default IS 'Access ends at the provider''s verified service-period end, not after access_duration_hours.';
 COMMENT ON COLUMN billing.invoice_lines.billing_interval_months IS 'Calendar-month cadence; the first completed invoice fixes the UTC anchor.';
@@ -2043,6 +2043,8 @@ CREATE UNIQUE INDEX invoice_lines_running_charge_key ON billing.invoice_lines (m
     WHERE running_charge_id IS NOT NULL;
 CREATE UNIQUE INDEX invoice_lines_chargeback_key ON billing.invoice_lines (merchant_id, invoice_id)
     WHERE source = 'chargeback';
+CREATE UNIQUE INDEX invoice_lines_failed_usage_key ON billing.invoice_lines (merchant_id, invoice_id)
+    WHERE source = 'failed_usage';
 CREATE INDEX invoice_lines_running_charge_id_idx ON billing.invoice_lines (merchant_id, running_charge_id)
     WHERE running_charge_id IS NOT NULL;
 -- What a period forgave: read when a fall takes it back.
@@ -3030,6 +3032,27 @@ COMMENT ON COLUMN billing.usage_totals.quantity IS 'The running total the postin
 COMMENT ON COLUMN billing.usage_totals.period_ends_at IS 'The period''s end as the last posting billed it, from the account; a period is named by its start.';
 
 CREATE INDEX usage_totals_closed_idx ON billing.usage_totals (merchant_id, period_starts_at);
+
+-- The posted failed-usage positions: what postings charged of each of a
+-- customer's grace windows, read from the event store (limit_usage). The
+-- next posting charges what the window holds beyond its grace less this.
+CREATE TABLE billing.failed_usage_totals (
+    merchant_id uuid NOT NULL,
+    customer_id uuid NOT NULL,
+    currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+    window_key text NOT NULL CHECK (btrim(window_key) <> ''),
+    window_starts_at timestamptz NOT NULL,
+    window_ends_at timestamptz NOT NULL,
+    charged bigint NOT NULL CHECK (charged > 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id, currency, window_key, window_starts_at),
+    CONSTRAINT failed_usage_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT failed_usage_totals_window_check CHECK (window_ends_at > window_starts_at)
+);
+COMMENT ON TABLE billing.failed_usage_totals IS 'Posted failed-usage positions per customer, currency and grace window (the billing policy''s key and the window''s start): what postings charged of it; written only by postings, so a resend, a replayed posting or a restore never charges a window twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.';
+COMMENT ON COLUMN billing.failed_usage_totals.charged IS 'What postings charged of the window, in micros of its currency (never a merchant''s unit): what it holds beyond its grace, less what the shorter windows starting in it charged.';
+
+CREATE INDEX failed_usage_totals_ended_idx ON billing.failed_usage_totals (merchant_id, window_ends_at);
 
 -- ---------------------------------------------------------------------------
 -- Notifications and events

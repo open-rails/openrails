@@ -355,6 +355,19 @@ type BillingEventlogStream struct {
 	RecordedAt *time.Time
 }
 
+// Posted failed-usage positions per customer, currency and grace window (the billing policy's key and the window's start): what postings charged of it; written only by postings, so a resend, a replayed posting or a restore never charges a window twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.
+type BillingFailedUsageTotal struct {
+	MerchantID     uuid.UUID
+	CustomerID     uuid.UUID
+	Currency       string
+	WindowKey      string
+	WindowStartsAt time.Time
+	WindowEndsAt   time.Time
+	// What postings charged of the window, in micros of its currency (never a merchant's unit): what it holds beyond its grace, less what the shorter windows starting in it charged.
+	Charged   int64
+	UpdatedAt time.Time
+}
+
 // Idempotency-Key records of API requests, one per merchant, operation and key: the first request's result, which a retry replays instead of acting twice. Retention: rows are deleted at expires_at.
 type BillingIdempotencyKey struct {
 	MerchantID     uuid.UUID
@@ -598,7 +611,7 @@ type BillingInvoiceLine struct {
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
-	// A usage line's kind: metered:<meter>, running_charge or chargeback; NULL on a priced line.
+	// A usage line's kind: metered:<meter>, running_charge, chargeback or failed_usage (what failed usage held beyond its grace windows); NULL on a priced line.
 	Source *string
 	// The provider's amount is authoritative (seat rounding, signed adjustments); quantity and unit_amount stay the accepted snapshot.
 	ProviderAmount bool

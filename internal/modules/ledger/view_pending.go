@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -71,12 +72,30 @@ type pendingEntry struct {
 	readAt, usedAt time.Time
 }
 
-// pendingAdd is a committed event's line, numbered in commit order.
+// pendingAdd is a committed event's line, numbered in commit order: a meter
+// cell's, or a grace window's (grace set).
 type pendingAdd struct {
 	seq              uint64
 	period           time.Time
 	key              lineKey
 	quantity, stated int64
+	grace            *graceAdd
+}
+
+// graceAdd is what a committed failure counts in one grace window.
+type graceAdd struct {
+	id           graceID
+	end          time.Time
+	grace, units int64
+}
+
+// apply adds a to u.
+func (a pendingAdd) apply(u *customerUsage) {
+	if a.grace != nil {
+		u.failed.add(a.grace.id, a.grace.end, a.grace.grace, a.grace.units)
+		return
+	}
+	u.total.add(a.period, a.key, a.quantity, a.stated)
 }
 
 func newViewPending(root *Service) *viewPending {
@@ -163,7 +182,7 @@ func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readA
 	}
 	for _, a := range vp.adds[k] {
 		if a.seq > seq {
-			u.total.add(a.period, a.key, a.quantity, a.stated)
+			a.apply(u)
 		}
 	}
 	if prev := vp.accounts[k]; prev != nil && prev.usedAt.After(usedAt) {
@@ -196,7 +215,7 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 	vp.mu.Lock()
 	defer vp.mu.Unlock()
 	for _, e := range events {
-		if e == nil || e.Outcome == eventstore.UsageRefused || len(e.Charges) == 0 {
+		if e == nil || e.Outcome == eventstore.UsageRefused || !postsUsage(*e) {
 			continue
 		}
 		k := pendingKey{merchantID, e.CustomerID.UUID(), e.Currency}
@@ -205,15 +224,23 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 		if !known && !reading {
 			continue
 		}
-		period := e.PeriodStartsAt.UTC()
-		for _, c := range e.Charges {
+		add := func(a pendingAdd) {
 			vp.seq++
-			a := pendingAdd{seq: vp.seq, period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated}
+			a.seq = vp.seq
 			if reading {
 				vp.adds[k] = append(vp.adds[k], a)
 			}
 			if known {
-				entry.usage.total.add(a.period, a.key, a.quantity, a.stated)
+				a.apply(entry.usage)
+			}
+		}
+		period := e.PeriodStartsAt.UTC()
+		for _, c := range e.Charges {
+			add(pendingAdd{period: period, key: lineKey{c.Meter, c.Cell, c.PriceID}, quantity: c.Quantity, stated: c.Stated})
+		}
+		for _, l := range e.Limits {
+			if _, grace, window, ok := eventstore.ParseGraceKey(l.Key); ok && l.WindowEndsAt != nil {
+				add(pendingAdd{grace: &graceAdd{id: graceID{window, l.WindowStartsAt.UTC()}, end: l.WindowEndsAt.UTC(), grace: grace, units: l.Units}})
 			}
 		}
 	}
@@ -345,7 +372,7 @@ func (s *Service) CloseViews() {
 
 // clone copies the usage a view prices outside the lock.
 func (u *customerUsage) clone() *customerUsage {
-	out := &customerUsage{total: periodTotals{}, posted: periodTotals{}}
+	out := newCustomerUsage()
 	for _, from := range []struct{ src, dst periodTotals }{{u.total, out.total}, {u.posted, out.posted}} {
 		for period, lines := range from.src {
 			for k, q := range lines {
@@ -353,6 +380,10 @@ func (u *customerUsage) clone() *customerUsage {
 			}
 		}
 	}
+	for id, w := range u.failed {
+		out.failed[id] = &graceWindow{end: w.end, grace: w.grace, units: w.units}
+	}
+	maps.Copy(out.charged, u.charged)
 	return out
 }
 

@@ -23,9 +23,11 @@ import (
 // what earlier postings took (usage_totals, the posted positions), so each
 // event posts once and late usage on the next posting. Pending usage is that
 // difference priced, per period never below zero: a volume tier's fall is
-// credited when it posts, not before. A total below what posted (a store
-// restored from an older copy) is read as what posted: nothing is credited
-// back, and the posting raises usage.store_behind_postings.
+// credited when it posts, not before, and what failed usage holds beyond its
+// grace windows less what postings charged of them (failed_usage_totals). A
+// total below what posted (a store restored from an older copy) is read as
+// what posted: nothing is credited back, and the posting raises
+// usage.store_behind_postings.
 
 // UsageReadLag is how long a read of the event store may miss an insert it
 // acknowledged (a replica catching up, a copy committed late into a window
@@ -47,10 +49,14 @@ func usageOpenSince(now time.Time) time.Time { return now.Add(-retention.UsageRe
 
 // customerUsage is one customer's usage in a currency: the store's running
 // totals and the posted positions, by period (its start), meter cell and
-// price version.
+// price version; and its failed usage's grace windows and what postings
+// charged of each.
 type customerUsage struct {
 	total  periodTotals
 	posted periodTotals
+	failed graceWindows
+	// charged is what postings charged of each grace window.
+	charged map[graceID]int64
 	// recorded is when each posted position was written.
 	recorded map[periodLine]time.Time
 	// behind are the posted lines the store's totals are under.
@@ -79,7 +85,7 @@ type behindLine struct {
 func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, currency string, customers []uuid.UUID, now time.Time) (map[uuid.UUID]*customerUsage, error) {
 	out := make(map[uuid.UUID]*customerUsage, len(customers))
 	for _, c := range customers {
-		out[c] = &customerUsage{total: periodTotals{}, posted: periodTotals{}, recorded: map[periodLine]time.Time{}}
+		out[c] = newCustomerUsage()
 	}
 	if len(customers) == 0 {
 		return out, nil
@@ -124,7 +130,53 @@ func (s *Service) readUsage(ctx context.Context, q *gen.Queries, merchantID uuid
 	for _, u := range out {
 		u.settle()
 	}
-	return out, nil
+	return out, s.readFailed(ctx, q, store, merchantID, currency, customers, ids, now, out)
+}
+
+// readFailed reads customers' grace windows in a currency that ended within
+// the read window, and what postings charged of them. No grace window is in
+// a merchant's unit.
+func (s *Service) readFailed(ctx context.Context, q *gen.Queries, store *eventstore.Store, merchantID uuid.UUID, currency string, customers []uuid.UUID,
+	ids []billing.CustomerID, now time.Time, out map[uuid.UUID]*customerUsage) error {
+	if IsMerchantUnit(currency) {
+		return nil
+	}
+	since := usageOpenSince(now)
+	rows, err := store.GraceUsage(merchant.WithID(ctx, billing.MerchantID(merchantID)), ids, currency, since)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	for _, r := range rows {
+		if u := out[r.CustomerID.UUID()]; u != nil {
+			u.failed.add(graceID{r.Window, r.StartsAt}, r.EndsAt, r.Grace, r.Units)
+		}
+	}
+	charged, err := q.ListFailedUsagePositions(ctx, gen.ListFailedUsagePositionsParams{MerchantID: merchantID, CustomerIds: customers, Currency: currency, EndedAfter: since})
+	if err != nil {
+		return err
+	}
+	for _, r := range charged {
+		if u := out[r.CustomerID]; u != nil {
+			u.charged[graceID{r.WindowKey, r.WindowStartsAt.UTC()}] = r.Charged
+		}
+	}
+	return nil
+}
+
+func newCustomerUsage() *customerUsage {
+	return &customerUsage{total: periodTotals{}, posted: periodTotals{}, failed: graceWindows{}, charged: map[graceID]int64{}, recorded: map[periodLine]time.Time{}}
+}
+
+// unpostedFailed is what each grace window charges that postings have not:
+// none where the store is behind what they charged.
+func (u *customerUsage) unpostedFailed() map[graceID]int64 {
+	out := map[graceID]int64{}
+	for id, c := range u.failed.charges() {
+		if d := c - u.charged[id]; d > 0 {
+			out[id] = d
+		}
+	}
+	return out
 }
 
 // addStored adds a store total; one past int64 is also an overflow line.
@@ -178,6 +230,18 @@ func (u *customerUsage) earliest() (time.Time, bool) {
 	return at, !at.IsZero()
 }
 
+// earliestFailed is the start of the oldest grace window with a charge not
+// posted.
+func (u *customerUsage) earliestFailed() (time.Time, bool) {
+	var at time.Time
+	for id := range u.unpostedFailed() {
+		if at.IsZero() || id.start.Before(at) {
+			at = id.start
+		}
+	}
+	return at, !at.IsZero()
+}
+
 // versionIDs are the price versions its totals and positions name.
 func (u *customerUsage) versionIDs() []uuid.UUID {
 	var ids []uuid.UUID
@@ -192,9 +256,13 @@ func (u *customerUsage) versionIDs() []uuid.UUID {
 }
 
 // pending is what its usage not posted costs: per period, the price of the
-// total less the price of what posted, never below zero.
+// total less the price of what posted, never below zero; and what its grace
+// windows charge that postings have not.
 func (u *customerUsage) pending(versions priceVersions) (int64, error) {
 	var out int64
+	for _, d := range u.unpostedFailed() {
+		out = addSat(out, d)
+	}
 	for period := range u.total {
 		if !u.unposted(period) {
 			continue
@@ -259,8 +327,9 @@ func (s *Service) PendingUsage(ctx context.Context, q *gen.Queries, merchantID, 
 }
 
 // QueueUsage queues, in the transaction of the sync that stores events, the
-// posting of each account their priced usage counts in, due an hour's grace
-// after the end of the usage's earliest period, holding the accounts already
+// posting of each account their priced usage or grace windows count in
+// (postsUsage), due an hour's grace after the end of the usage's earliest
+// period, holding the accounts already
 // queued by key share: a posting, which locks its account for update, either
 // finished before the store took the usage or waits for the sync to commit
 // (its insert is the sync's last step before) and then sees it. Those
@@ -271,7 +340,7 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 	due := map[account]time.Time{}
 	var accounts []account
 	for _, e := range events {
-		if len(e.Charges) == 0 {
+		if !postsUsage(e) {
 			continue
 		}
 		a := account{e.CustomerID.UUID(), e.Currency}
@@ -297,6 +366,20 @@ func (s *Service) QueueUsage(ctx context.Context, q *gen.Queries, merchantID uui
 		return nil
 	}
 	return checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: merchantID, Accounts: changed, Usage: true})
+}
+
+// postsUsage reports an event a posting takes: priced, or counted in a grace
+// window.
+func postsUsage(e eventstore.UsageEvent) bool {
+	if len(e.Charges) > 0 {
+		return true
+	}
+	for _, l := range e.Limits {
+		if strings.HasPrefix(l.Key, eventstore.GracePrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // queueUsage queues each account's usage for posting, due when due says, in

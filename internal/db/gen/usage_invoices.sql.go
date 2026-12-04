@@ -170,6 +170,38 @@ func (q *Queries) AddUsageDraftAmounts(ctx context.Context, arg AddUsageDraftAmo
 	return i, err
 }
 
+const addUsageFailedLine = `-- name: AddUsageFailedLine :exec
+INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source, created_at)
+VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid,
+    (SELECT COALESCE(max(x."position") + 1, 0) FROM billing.invoice_lines x WHERE x.merchant_id = $1::uuid AND x.invoice_id = $3::uuid),
+    'failed_usage', $5::bigint, $5::bigint, 'failed_usage', $6::timestamptz)
+ON CONFLICT (merchant_id, invoice_id) WHERE source = 'failed_usage' DO UPDATE SET
+    unit_amount = l.amount + EXCLUDED.amount, amount = l.amount + EXCLUDED.amount
+`
+
+type AddUsageFailedLineParams struct {
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+	InvoiceID  uuid.UUID
+	CustomerID uuid.UUID
+	Amount     int64
+	Now        time.Time
+}
+
+// What a posting charged of failed usage beyond its grace windows, added to
+// the draft's failed-usage line.
+func (q *Queries) AddUsageFailedLine(ctx context.Context, arg AddUsageFailedLineParams) error {
+	_, err := q.db.Exec(ctx, addUsageFailedLine,
+		arg.MerchantID,
+		arg.ID,
+		arg.InvoiceID,
+		arg.CustomerID,
+		arg.Amount,
+		arg.Now,
+	)
+	return err
+}
+
 const addUsageMeteredLine = `-- name: AddUsageMeteredLine :exec
 INSERT INTO billing.invoice_lines AS l (merchant_id, id, invoice_id, customer_id, "position", description, unit_amount, amount, source,
     price_id, cell, period_starts_at, period_ends_at, metered_quantity, forgiven, created_at)
@@ -878,6 +910,57 @@ func (q *Queries) ListDueUsageCollections(ctx context.Context, arg ListDueUsageC
 			&i.CustomerID,
 			&i.Origin,
 			&i.NextCollectionAttemptAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFailedUsageLines = `-- name: ListFailedUsageLines :many
+SELECT l.customer_id, i.currency, i.period_ends_at::timestamptz AS period_ends_at, l.amount
+FROM billing.invoices i
+JOIN billing.invoice_lines l ON l.merchant_id = i.merchant_id AND l.invoice_id = i.id
+WHERE i.merchant_id = $1::uuid AND i.origin = 'usage' AND i.status <> 'draft'
+  AND i.period_ends_at > $2::timestamptz AND i.period_ends_at <= $3::timestamptz
+  AND l.source = 'failed_usage'
+ORDER BY i.period_ends_at, i.id
+`
+
+type ListFailedUsageLinesParams struct {
+	MerchantID uuid.UUID
+	After      time.Time
+	Through    time.Time
+}
+
+type ListFailedUsageLinesRow struct {
+	CustomerID   uuid.UUID
+	Currency     string
+	PeriodEndsAt time.Time
+	Amount       int64
+}
+
+// The failed-usage lines of the merchant's issued usage invoices ending after
+// one instant and through another: what failed usage was charged beyond its
+// grace windows.
+func (q *Queries) ListFailedUsageLines(ctx context.Context, arg ListFailedUsageLinesParams) ([]ListFailedUsageLinesRow, error) {
+	rows, err := q.db.Query(ctx, listFailedUsageLines, arg.MerchantID, arg.After, arg.Through)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFailedUsageLinesRow
+	for rows.Next() {
+		var i ListFailedUsageLinesRow
+		if err := rows.Scan(
+			&i.CustomerID,
+			&i.Currency,
+			&i.PeriodEndsAt,
+			&i.Amount,
 		); err != nil {
 			return nil, err
 		}

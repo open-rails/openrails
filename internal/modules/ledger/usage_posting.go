@@ -1,6 +1,7 @@
 package ledger
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -224,11 +226,14 @@ func (s *Service) pending(ctx context.Context, q *gen.Queries, a *usageAccount) 
 }
 
 // earliest is the start of the oldest of it: the pricing period of usage
-// not posted, as intake stamped it, else a running charge's last posting,
-// whose period the caller finds.
+// not posted, as intake stamped it, else a running charge's last posting or
+// a grace window's start, whose period the caller finds.
 func (p pendingUsage) earliest() (at time.Time, stored, ok bool) {
 	if p.usage != nil {
 		at, stored = p.usage.earliest()
+		if failed, ok := p.usage.earliestFailed(); ok && (at.IsZero() || failed.Before(at)) {
+			at, stored = failed, false
+		}
 	}
 	for _, c := range p.charges {
 		if at.IsZero() || c.PostedThroughAt.Before(at) {
@@ -346,11 +351,12 @@ func (s *Service) takePeriod(ctx context.Context, q *gen.Queries, a *usageAccoun
 }
 
 // post prices and bills what it takes of p: the usage of the periods that
-// began before before, before cut (all of it with a zero cut), and the
-// running charges through through (none when zero), drawing the grants live
-// just before liveAt (zero: the cut, never past now). It opens the draft
-// when it bills something and none is open, and records the totals it took
-// as the posted positions; the rest stays pending.
+// began before before, before cut (all of it with a zero cut), what the
+// grace windows that began before both charge, and the running charges
+// through through (none when zero), drawing the grants live just before
+// liveAt (zero: the cut, never past now). It opens the draft when it bills
+// something and none is open, and records the totals it took and the grace
+// windows it charged as the posted positions; the rest stays pending.
 func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p pendingUsage, before, cut, through, liveAt time.Time) (bool, error) {
 	everything := cut.IsZero()
 	if horizon := a.now.Add(retention.UsageClockSkew); everything || cut.After(horizon) {
@@ -428,14 +434,59 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 			}
 		}
 	}
+	r.takeFailed(u, earlier(before, cut))
 	moved := false
-	if len(r.lines) > 0 || len(r.charges) > 0 {
+	if len(r.lines) > 0 || len(r.charges) > 0 || len(r.failed) > 0 {
 		if err := s.bill(ctx, q, a, r); err != nil {
 			return false, err
 		}
 		moved = true
 	}
+	if err := s.recordFailed(ctx, q, a, u, r); err != nil {
+		return moved, err
+	}
 	return moved, s.recordPositions(ctx, q, a, u, taken, ends)
+}
+
+// takeFailed lists what each grace window that began before before charges
+// beyond what postings charged of it.
+func (r *posting) takeFailed(u *customerUsage, before time.Time) {
+	for id, amount := range u.unpostedFailed() {
+		if id.start.Before(before) {
+			r.failed = append(r.failed, postedFailure{id: id, end: u.failed[id].end, amount: amount})
+		}
+	}
+	slices.SortFunc(r.failed, func(x, y postedFailure) int {
+		return cmp.Or(x.id.start.Compare(y.id.start), strings.Compare(x.id.window, y.id.window))
+	})
+}
+
+// failedAmount is what the posting charges of failed usage.
+func (r *posting) failedAmount() int64 {
+	var out int64
+	for _, f := range r.failed {
+		out = addSat(out, f.amount)
+	}
+	return out
+}
+
+// recordFailed records, as the grace windows' posted positions, what the
+// posting charged of each, in their key order.
+func (s *Service) recordFailed(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage, r *posting) error {
+	if len(r.failed) == 0 {
+		return nil
+	}
+	arg := gen.SetFailedUsagePositionsParams{MerchantID: a.merchant, CustomerID: a.customer, Currency: a.currency, Now: a.now}
+	failed := slices.Clone(r.failed)
+	slices.SortFunc(failed, func(x, y postedFailure) int {
+		return cmp.Or(strings.Compare(x.id.window, y.id.window), x.id.start.Compare(y.id.start))
+	})
+	for _, f := range failed {
+		arg.WindowKeys, arg.WindowStartsAts, arg.WindowEndsAts = append(arg.WindowKeys, f.id.window), append(arg.WindowStartsAts, f.id.start), append(arg.WindowEndsAts, f.end)
+		arg.Chargeds = append(arg.Chargeds, addSat(u.charged[f.id], f.amount))
+	}
+	s.viewPendingPosted(q, a.merchant, a.customer, a.currency)
+	return q.SetFailedUsagePositions(ctx, arg)
 }
 
 // reportStore raises usage.store_behind_postings for each period whose
@@ -618,7 +669,8 @@ func (s *Service) takeRunningCharge(ctx context.Context, q *gen.Queries, r *post
 }
 
 // posting is what one posting takes, before it is billed: its usage lines
-// in period order, each period's net, and its running charges.
+// in period order, each period's net, its running charges and what its grace
+// windows charge.
 type posting struct {
 	// cut bounds the usage taken, liveAt the grants drawn; through is the
 	// running charges' instant, zero when none post.
@@ -628,6 +680,14 @@ type posting struct {
 	lines      []postedLine
 	periods    []periodNet
 	charges    []postedCharge
+	failed     []postedFailure
+}
+
+// postedFailure is what a posting charges of one grace window.
+type postedFailure struct {
+	id     graceID
+	end    time.Time
+	amount int64
 }
 
 // periodNet is one period's lines on a posting: lines[first:last], summing
@@ -688,9 +748,11 @@ func (r *posting) priceUsage(versions priceVersions, posted, taken periodTotals,
 	return nil
 }
 
-// spent is what the posting spends: the periods whose price rose and the
-// running charges. credited is what it credits: the periods whose price fell.
+// spent is what the posting spends: the periods whose price rose, the
+// running charges and failed usage. credited is what it credits: the periods
+// whose price fell.
 func (r *posting) spent() (spent, credited int64) {
+	spent = r.failedAmount()
 	for _, p := range r.periods {
 		if p.amount > 0 {
 			spent = addSat(spent, p.amount)
@@ -826,6 +888,12 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			return err
 		}
 	}
+	if failed := r.failedAmount(); failed > 0 {
+		if err := q.AddUsageFailedLine(ctx, gen.AddUsageFailedLineParams{MerchantID: a.merchant, ID: uuidutil.NewV7(), InvoiceID: invoice, CustomerID: a.customer,
+			Amount: failed, Now: now}); err != nil {
+			return err
+		}
+	}
 	coord := Coord{Operation: OpUsagePosting, Source: usageInvoiceSourcePrefix + invoice.String(), SourceID: uuidutil.NewV7().String()}
 	net := spend - credit
 	var due int64
@@ -841,6 +909,10 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 			return later(earlier(bound.Add(-time.Microsecond), now), billed)
 		}
 		book.posting.owed = r.owedShares(func(end time.Time) time.Time { return dated(earlier(end, r.cut)) }, dated(r.through))
+		if failed := r.failedAmount(); failed > 0 {
+			// Failed usage is dated before the draft's end and the cut.
+			book.posting.owed = append(book.posting.owed, owedShare{source: failedUsageSource, weight: failed, from: r.failed[0].id.start, at: dated(earlier(r.end, r.cut))})
+		}
 		key := MustIdempotencyKey(coord.Operation, coord.Source, coord.SourceID)
 		_, owed, applied, err := book.spendBalanceThenOwedTx(ctx, q, billing.CustomerID(a.customer), a.customer.String(), a.currency, key, net, true)
 		if err != nil {
@@ -873,6 +945,10 @@ func (s *Service) bill(ctx context.Context, q *gen.Queries, a *usageAccount, r *
 }
 
 func meteredSource(meter string) string { return "metered:" + meter }
+
+// failedUsageSource is the usage invoice line of what failed usage held
+// beyond its grace windows.
+const failedUsageSource = "failed_usage"
 
 // lastIssuedUsageEnd is where the account's last issued usage invoice ends;
 // zero with none issued.

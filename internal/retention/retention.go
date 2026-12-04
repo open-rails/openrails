@@ -58,6 +58,11 @@ const (
 	// its read window: a read on a clock behind the cleanup's never finds
 	// the store's total of a period without what posted of it.
 	UsageTotals = UsageReadWindow + UsageTotalsMargin
+	// FailedUsageTotals keeps a grace window's posted position
+	// UsageTotalsMargin past the last read of the window: postings read grace
+	// windows that ended within UsageReadWindow, and the event store keeps
+	// them longer (eventstore.GraceRowsKept).
+	FailedUsageTotals = UsageReadWindow + UsageTotalsMargin
 	// UsageTotalsMargin is how far a reader's clock may trail the cleanup's.
 	UsageTotalsMargin = 2 * Day
 	// MaxPricingPeriod is the longest a pricing period runs: a month, two when

@@ -38,22 +38,20 @@ import (
 // cells and quantities under the price version in force for its customer
 // when it occurred (its plan's, else the meter's default), its pricing period,
 // the rate allowances it counts in, the allowance windows it counts toward
-// and, failed, its grace windows, and makes it one event in the event store.
-// The event store's running totals (usage_periods) are the record: pending
+// and, failed, its grace or cutoff windows, and makes it one event in the
+// event store. The event store's running totals are the record: pending
 // usage is their price less what postings took, and a posting takes the
 // total less that. An allowance's balance is derived from its windows'
 // totals (limit_usage) and folded into the customer's grant once a window
-// closes (allowances.Customer.Fold): intake writes nothing per item for it.
-// A failed item is not priced either: what its grace leaves is charged at
-// once, with its own wallet transactions.
+// closes (allowances.Customer.Fold); what failed usage holds beyond its grace
+// windows is charged by the postings (failed_usage.go). Intake writes nothing
+// per item to PostgreSQL, so an event's id alone makes it count once.
 //
 // Intake is two steps per sync in the caller's transaction, gathered in its
 // UsageSettlement: PrepareUsageTx validates, stamps and locates, writing
-// nothing; then CommitUsageTx writes what PostgreSQL keeps. The sync has the
-// event store take the settlement's events last before it commits, and
-// queues their posting (QueueUsage). Intake takes no customer's lock,
-// except to charge a failed item's grace (a balance movement); it takes
-// those locks at once, in one statement.
+// nothing; then CommitUsageTx hands the settlement its events. The sync has
+// the event store take them last before it commits, and queues their
+// posting (QueueUsage). Intake takes no customer's lock.
 
 // ErrUsageOutsideIngestWindow refuses usage dated before the ingest window or
 // ahead of the clock.
@@ -129,8 +127,8 @@ type UsageItem struct {
 	// AdmittedAt places an item in the windows current when its request was
 	// admitted; nil, in those current when it occurred.
 	AdmittedAt *time.Time
-	// FailedWindows are the windows a failed item counts toward: its grace,
-	// or its delegated invoker's cutoff.
+	// FailedWindows are the windows a failed item counts toward: its
+	// customer's grace, or its delegated invoker's cutoff, as in force now.
 	FailedWindows []FailedUsageWindow
 	// properties are Properties as stored, set by PrepareUsageTx.
 	properties string
@@ -155,21 +153,12 @@ type UsageIntake struct {
 	stamped   []stampedItem
 	// grants are what the batch's customers' levels read, read at once.
 	grants map[uuid.UUID]allowances.Entitled
-	failed []failedCharge
-	// charged and forgiven split each failed item's stated amount.
-	charged, forgiven []int64
-	now               time.Time
+	now    time.Time
 	// anchors are the batch's accounts' period anchors, read once.
 	anchors map[account]periodAnchor
 	// subscriptions are the batch's customers' subscriptions anchoring
 	// allowance windows, read once.
 	subscriptions map[uuid.UUID][]allowances.Subscription
-}
-
-// failedCharge is what a failed item's grace did not forgive.
-type failedCharge struct {
-	item   int
-	amount int64
 }
 
 type account struct {
@@ -190,10 +179,10 @@ func settleRefusal(err error) error {
 }
 
 // PrepareUsageTx validates and stamps a batch of the settlement's
-// transaction, counts what its items take of rate allowances, places them in
-// their allowance windows and reads its failed items' grace. It locks only
-// the customers whose items charge a failure, in id order. It writes
-// nothing. An item no price version or meter can stamp is refused alone.
+// transaction, counts what its items take of rate allowances, and places them
+// in their allowance windows and its failed items in their grace or cutoff
+// windows. It locks no customer and writes nothing. An item no price version
+// or meter can stamp is refused alone.
 func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *UsageSettlement, items []UsageItem) (*UsageIntake, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -205,8 +194,7 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	merchantID := mid.UUID()
 	now := s.now()
 	b := &UsageIntake{settled: settled, merchant: merchantID, items: items, Results: make([]UsageResult, len(items)),
-		events: make([]*eventstore.UsageEvent, len(items)), now: now,
-		charged: make([]int64, len(items)), forgiven: make([]int64, len(items))}
+		events: make([]*eventstore.UsageEvent, len(items)), now: now}
 	var eventTypes []string
 	currencies := s.UsageCurrencies()
 	for i := range items {
@@ -289,9 +277,6 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	if err := s.locateItems(ctx, q, b, defs, stamped); err != nil {
 		return nil, err
 	}
-	if err := s.lockFailed(ctx, q, b); err != nil {
-		return nil, err
-	}
 	// Counted once.
 	throttled := map[uuid.UUID][]admissionstate.Count{}
 	for i, it := range b.items {
@@ -300,14 +285,11 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 		}
 	}
 	s.countThrottles(ctx, q, b.merchant, b.now, throttled)
-	if err := b.chargeFailures(ctx, q, now); err != nil {
-		return nil, err
-	}
 	for i, it := range items {
 		if b.Results[i].Err != nil {
 			continue
 		}
-		b.events[i] = b.event(i, it, stamped[i])
+		b.events[i] = b.event(it, stamped[i])
 	}
 	return b, nil
 }
@@ -490,21 +472,6 @@ func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usageP
 	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until)
 }
 
-// lockFailed takes, in one statement in id order, the customer lock of each
-// failed item's customer, whose grace charge moves its balance.
-func (s *Service) lockFailed(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
-	guarded := map[uuid.UUID]bool{}
-	for i, it := range b.items {
-		if b.Results[i].Err == nil && it.Failed && !it.Delegated && len(it.FailedWindows) > 0 {
-			guarded[it.Customer.UUID()] = true
-		}
-	}
-	if len(guarded) == 0 {
-		return nil
-	}
-	return q.LockBalanceCustomers(ctx, gen.LockBalanceCustomersParams{MerchantID: b.merchant, CustomerIds: slices.SortedFunc(maps.Keys(guarded), compareUUID)})
-}
-
 // locateItems places each failed item in its grace or cutoff windows, adds
 // what each item counts to the rate allowances the customer holds, and
 // places what it counts of each allowance kept as a grant that the customer
@@ -530,11 +497,17 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 			}
 			for _, fp := range periods {
 				end := fp.end
-				if !end.After(b.now) {
-					continue
+				key := eventstore.GraceKey(it.Currency, fp.window.Limit, fp.window.Key)
+				if it.Delegated {
+					// Admission reads a cutoff window only while it is current.
+					if !end.After(b.now) {
+						continue
+					}
+					key = eventstore.CutoffKey(it.Currency, fp.window.Key, it.Invoker)
 				}
-				p.limits = append(p.limits, eventstore.UsageLimit{Key: failedLimitKey(it.Currency, fp.window.Key, it.Delegated, it.Invoker),
-					WindowStartsAt: fp.start, WindowEndsAt: &end, Units: *it.Amount})
+				// A grace window counts late failures too: a posting charges what
+				// it holds beyond its grace whenever they arrive.
+				p.limits = append(p.limits, eventstore.UsageLimit{Key: key, WindowStartsAt: fp.start, WindowEndsAt: &end, Units: *it.Amount})
 			}
 			continue
 		}
@@ -575,88 +548,6 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 	return nil
 }
 
-// failedLimitKey names a failed-usage window among limit usage: the
-// customer's grace, or a delegated invoker's cutoff.
-func failedLimitKey(currency, window string, delegated bool, invoker string) string {
-	key := "failed:" + currency + ":" + window
-	if delegated {
-		key += ":" + invoker
-	}
-	return key
-}
-
-// chargeFailures charges each failed item what its grace does not forgive:
-// the grace its windows have left in the event store, less what the
-// transaction's earlier batches and the batch's earlier items took (the
-// store takes the transaction's usage last, before it commits). A delegated
-// invoker's failure, or one with no grace windows, is not charged.
-func (b *UsageIntake) chargeFailures(ctx context.Context, q *gen.Queries, now time.Time) error {
-	var customers []billing.CustomerID
-	for i, it := range b.items {
-		if b.Results[i].Err == nil && it.Failed && !it.Delegated && len(it.FailedWindows) > 0 {
-			customers = append(customers, billing.CustomerID(it.Customer.UUID()))
-		}
-	}
-	if len(customers) == 0 {
-		return nil
-	}
-	rows, err := b.settled.store.LimitUsage(ctx, customers, now.Add(-retention.UsageIngestWindow))
-	if err != nil {
-		return err
-	}
-	type window struct {
-		customer uuid.UUID
-		key      string
-		start    time.Time
-	}
-	used := map[window]int64{}
-	for _, r := range rows {
-		if strings.HasPrefix(r.Key, "failed:") {
-			w := window{r.CustomerID.UUID(), r.Key, r.WindowStartsAt}
-			used[w] = satAdd(used[w], r.Units)
-		}
-	}
-	for _, e := range b.settled.events {
-		for _, l := range e.Limits {
-			if strings.HasPrefix(l.Key, "failed:") {
-				w := window{e.CustomerID.UUID(), l.Key, l.WindowStartsAt}
-				used[w] = satAdd(used[w], l.Units)
-			}
-		}
-	}
-	for i, it := range b.items {
-		res := &b.Results[i]
-		if res.Err != nil || !it.Failed {
-			continue
-		}
-		stated := *it.Amount
-		var charge int64
-		if !it.Delegated && len(it.FailedWindows) > 0 {
-			periods, err := failedUsagePeriods(it.FailedWindows, admittedAt(it, now))
-			if err != nil {
-				return err
-			}
-			var left int64
-			for j, p := range periods {
-				w := window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}
-				if remaining := max(p.window.Limit-used[w], 0); j == 0 || remaining < left {
-					left = remaining
-				}
-			}
-			charge = max(stated-left, 0)
-			for _, p := range periods {
-				w := window{it.Customer.UUID(), failedLimitKey(it.Currency, p.window.Key, false, ""), p.start}
-				used[w] = satAdd(used[w], stated)
-			}
-		}
-		if charge > 0 {
-			b.failed = append(b.failed, failedCharge{item: i, amount: charge})
-		}
-		b.charged[i], b.forgiven[i] = charge, stated-charge
-	}
-	return nil
-}
-
 // admittedAt is when an item's request was admitted, its windows' instant:
 // its AdmittedAt, else when it occurred (Check dates an item naming neither
 // at intake), never later than now. A backfill counts in the windows of its
@@ -673,11 +564,10 @@ func admittedAt(it UsageItem, now time.Time) time.Time {
 }
 
 // event is an item as the event store keeps it.
-func (b *UsageIntake) event(i int, it UsageItem, p stampedItem) *eventstore.UsageEvent {
+func (b *UsageIntake) event(it UsageItem, p stampedItem) *eventstore.UsageEvent {
 	outcome := eventstore.UsageSucceeded
-	charged, forgiven := int64(0), int64(0)
 	if it.Failed {
-		outcome, charged, forgiven = eventstore.UsageFailed, b.charged[i], b.forgiven[i]
+		outcome = eventstore.UsageFailed
 	}
 	admitted := admittedAt(it, b.now)
 	invokerType := string(billing.InvokerTypeCustomer)
@@ -687,25 +577,15 @@ func (b *UsageIntake) event(i int, it UsageItem, p stampedItem) *eventstore.Usag
 	return &eventstore.UsageEvent{EventID: it.EventID, CustomerID: billing.CustomerID(it.Customer.UUID()), Currency: it.Currency, EventType: it.EventType,
 		Invoker: it.Invoker, InvokerType: invokerType, Outcome: outcome, Source: it.Source, ID: it.ID, StreamID: it.StreamID,
 		OccurredAt: it.OccurredAt, AdmittedAt: admitted, PeriodStartsAt: p.period, PeriodEndsAt: p.end,
-		Properties: it.properties, Stated: it.Amount,
-		Charged: charged, Forgiven: forgiven, Charges: p.charges, Limits: p.limits}
+		Properties: it.properties, Stated: it.Amount, Charges: p.charges, Limits: p.limits}
 }
 
-// CommitUsageTx, in the caller's transaction, posts what failed items
-// charge, under the locks the preparation took.
-// The batch's events and the balances its failed items moved join its
-// settlement, which the event store takes once the transaction committed.
-func (s *Service) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageIntake) error {
+// CommitUsageTx hands the batch's events to its settlement, which the event
+// store takes as the transaction's last step, and has the replica's views
+// count them once it commits.
+func (s *Service) CommitUsageTx(q *gen.Queries, b *UsageIntake) {
 	if b == nil {
-		return nil
-	}
-	failed := make([]FailedCharge, 0, len(b.failed))
-	for _, f := range b.failed {
-		it := b.items[f.item]
-		failed = append(failed, FailedCharge{Customer: it.Customer, Currency: it.Currency, Invoker: it.Invoker, EventType: it.EventType, Amount: f.amount})
-	}
-	if err := s.ChargeFailedUsage(ctx, q, b.settled, failed, ""); err != nil {
-		return err
+		return
 	}
 	for _, e := range b.events {
 		if e != nil {
@@ -713,7 +593,6 @@ func (s *Service) CommitUsageTx(ctx context.Context, q *gen.Queries, b *UsageInt
 		}
 	}
 	s.viewPendingCommitted(q, b.merchant, b.events)
-	return nil
 }
 
 // share splits amount across weights exactly: each takes its cumulative
@@ -958,67 +837,10 @@ func (u *UsageCurrencies) Supported(ctx context.Context, code string) bool {
 	return ok
 }
 
-// FailedCharge is what a failed item's grace did not forgive, charged to its
-// customer's balance.
-type FailedCharge struct {
-	Customer  billing.CustomerID
-	Currency  string
-	Invoker   string
-	EventType string
-	Amount    int64
-}
-
-// ChargeFailedUsage charges an intake's failed items in one spend per
-// customer, currency, invoker and event type, keyed by the settlement's id
-// (and tag, which tells two sets of one settlement apart): the work grows
-// with those, not with the items. Each attempt mints its own id, so the key
-// is never met again.
-func (s *Service) ChargeFailedUsage(ctx context.Context, q *gen.Queries, settled *UsageSettlement, charges []FailedCharge, tag string) error {
-	type spend struct {
-		customer                     billing.CustomerID
-		currency, invoker, eventType string
-	}
-	sums := map[spend]int64{}
-	var spends []spend
-	for _, c := range charges {
-		if c.Amount <= 0 {
-			continue
-		}
-		k := spend{c.Customer, c.Currency, c.Invoker, c.EventType}
-		if _, ok := sums[k]; !ok {
-			spends = append(spends, k)
-		}
-		sums[k] = addSat(sums[k], c.Amount)
-	}
-	slices.SortFunc(spends, func(x, y spend) int {
-		return cmp.Or(compareUUID(x.customer.UUID(), y.customer.UUID()), strings.Compare(x.currency, y.currency),
-			strings.Compare(x.invoker, y.invoker), strings.Compare(x.eventType, y.eventType))
-	})
-	for _, k := range spends {
-		sourceID := "failed:" + k.invoker
-		if tag != "" {
-			sourceID += ":" + tag
-		}
-		// A resend after a lost answer is a new attempt and charges again,
-		// until failed usage is charged at posting.
-		key, err := NewIdempotencyKey(UsageOperation(k.eventType), settled.id.String(), sourceID)
-		if err != nil {
-			return err
-		}
-		if _, _, _, err := s.spendBalanceThenOwedTx(ctx, q, k.customer, k.invoker, k.currency, key, sums[k], true); err != nil {
-			return err
-		}
-		if c := (UsageAccount{Customer: k.customer.UUID(), Currency: k.currency}); !slices.Contains(settled.changed, c) {
-			settled.changed = append(settled.changed, c)
-		}
-	}
-	return nil
-}
-
 // StoredUsage settles an intake's events an earlier copy already stored, as
-// those copies hold them (the first copy wins): their failed charges, and
-// the copies whose postings intake queues, each dated by its period's end.
-func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, settled *UsageSettlement, merchantID uuid.UUID, copies []eventstore.UsageEvent) ([]eventstore.UsageEvent, error) {
+// those copies hold them (the first copy wins): the copies whose postings
+// intake queues, each dated by its period's end. Nothing is taken again.
+func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, copies []eventstore.UsageEvent) ([]eventstore.UsageEvent, error) {
 	var accounts []account
 	for _, e := range copies {
 		if e.Outcome != eventstore.UsageRefused {
@@ -1031,16 +853,9 @@ func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, settled *Usag
 	if err != nil {
 		return nil, err
 	}
-	var charges []FailedCharge
 	var queued []eventstore.UsageEvent
 	for _, e := range copies {
-		if e.Outcome == eventstore.UsageRefused {
-			continue
-		}
-		if e.Outcome == eventstore.UsageFailed && e.Charged > 0 {
-			charges = append(charges, FailedCharge{Customer: e.CustomerID, Currency: e.Currency, Invoker: e.Invoker, EventType: e.EventType, Amount: e.Charged})
-		}
-		if len(e.Charges) == 0 {
+		if e.Outcome == eventstore.UsageRefused || !postsUsage(e) {
 			continue
 		}
 		_, end, err := anchors[account{e.CustomerID.UUID(), e.Currency}].period(e.PeriodStartsAt)
@@ -1050,7 +865,7 @@ func (s *Service) StoredUsage(ctx context.Context, q *gen.Queries, settled *Usag
 		e.PeriodEndsAt = end
 		queued = append(queued, e)
 	}
-	return queued, s.ChargeFailedUsage(ctx, q, settled, charges, "stored")
+	return queued, nil
 }
 
 // countThrottles adds an intake's rate-allowance counts to the admission store

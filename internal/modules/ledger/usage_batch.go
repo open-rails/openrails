@@ -189,17 +189,6 @@ func (s *Service) standings(ctx context.Context, q *gen.Queries, merchantID uuid
 	return out, queued, nil
 }
 
-// FinishUsageActions checks the balances usage moved once the transaction
-// has committed (CheckUsageBalances): their alerts, and whether what they owe
-// and their pending usage reach the collection threshold.
-func (s *Service) FinishUsageActions(ctx context.Context, q *gen.Queries, changed []UsageAccount) error {
-	mid, err := merchant.Require(ctx)
-	if err != nil {
-		return err
-	}
-	return checkAfterCommit(ctx, q, UsageBalancesArgs{MerchantID: mid.UUID(), Accounts: changed, Usage: true})
-}
-
 // CheckUsageBalances checks balances in txDB's transaction, pending usage
 // read from the event store once per currency: each one's alerts and next
 // balance deadline, and for usage the collection threshold, account by
