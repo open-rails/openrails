@@ -2,7 +2,8 @@ package reconcile
 
 import "time"
 
-func timePtrIfSet(t time.Time) *time.Time {
+// TimePtrIfSet returns a UTC pointer to t, or nil when t is zero.
+func TimePtrIfSet(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}

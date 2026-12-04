@@ -13,7 +13,6 @@ import (
 	ccbillint "github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // NewImportSource builds a read-only CCBill DataLink import source for target.
@@ -61,6 +60,17 @@ func (r *Rail) IsCredentialsRejected(err error) bool {
 	return errors.Is(err, ccbillint.ErrDataLinkAuth)
 }
 
+// NormalizeTransactionID canonicalizes a CCBill transaction identifier by
+// stripping leading zeros while keeping an all-zero value intact.
+func (r *Rail) NormalizeTransactionID(id string) string {
+	return ccbillint.TransactionID(id)
+}
+
+// ImportAccountingCurrency reports the accounting currency DataLink exports use.
+func (r *Rail) ImportAccountingCurrency() string {
+	return ccbillint.DataLinkAccountingCurrency
+}
+
 // importSource reads a CCBill account through DataLink: the ACTIVEMEMBERS
 // roster (username, email, signup and rebill dates) and, a day at a time, the
 // signups, rebills, cancellations and expiries of the history. A member who
@@ -94,7 +104,7 @@ func (s *importSource) Roster(ctx context.Context) ([]rails.ImportRecord, error)
 			end := ccbillint.DayEnd(*m.ExpiresAt)
 			data.NextBillingAt, data.Ended, data.EndedAt = &end, true, &end
 		}
-		remote := reconcile.CCBillRemoteSubscription(m)
+		remote := RemoteSubscription(m)
 		remote.Raw = nil
 		data.Remote = &remote
 		out = append(out, rails.ImportRecord{Kind: billing.PSPImportSubscription, Ref: m.SubscriptionID, OccurredAt: data.StartedAt, Facts: f, Data: data})
@@ -140,7 +150,7 @@ func (s *importSource) History(ctx context.Context, since, until time.Time, _ bo
 			f := rails.ImportFacts{}
 			f.Add(pspimport.FactSubscriptionRef, sub)
 			// DataLink's amount is a USD accounting amount, not the billed one.
-			remote := reconcile.CCBillRemoteTransaction(row)
+			remote := RemoteTransaction(row)
 			out = append(out, rails.ImportRecord{
 				Kind:            billing.PSPImportTransaction,
 				Ref:             row.TransactionID(),

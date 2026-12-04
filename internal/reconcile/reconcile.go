@@ -71,6 +71,11 @@ const (
 	TransactionTypeVoid       TransactionType = "void"
 	TransactionTypeChargeback TransactionType = "chargeback"
 	TransactionTypeDecline    TransactionType = "decline"
+	// On-chain subscription lifecycle events (no money movement).
+	TransactionTypeSubscribe TransactionType = "subscribe"
+	TransactionTypeCancel    TransactionType = "cancel"
+	TransactionTypeResume    TransactionType = "resume"
+	TransactionTypeRevoke    TransactionType = "revoke"
 )
 
 // Capabilities declares which data classes a provider's fetcher can supply.
@@ -365,7 +370,9 @@ func (t *RemoteTransaction) isReversal() bool {
 	return false
 }
 
-func fetchObservedAt(params FetchParams) time.Time {
+// FetchObservedAt returns the observation timestamp for params, defaulting to
+// the current UTC clock when unset.
+func FetchObservedAt(params FetchParams) time.Time {
 	if !params.ObservedAt.IsZero() {
 		return params.ObservedAt.UTC()
 	}
@@ -390,26 +397,32 @@ func (k keyedFetcher) Paced() bool                   { return Paced(k.RailFetche
 func (k keyedFetcher) PacingInterval() time.Duration { return PacingInterval(k.RailFetcher) }
 
 // UnwrapFetcher returns the underlying RailFetcher if f is wrapped in a
-// builder-scoped key wrapper.
+// builder-scoped key wrapper or another wrapper implementing Unwrap.
 func UnwrapFetcher(f RailFetcher) RailFetcher {
-	if k, ok := f.(keyedFetcher); ok {
-		return k.RailFetcher
+	for {
+		switch u := f.(type) {
+		case keyedFetcher:
+			f = u.RailFetcher
+		case interface{ Unwrap() RailFetcher }:
+			f = u.Unwrap()
+		default:
+			return f
+		}
 	}
-	return f
 }
 
 // Paced reports whether f's provider answers its account one request at a
 // time (a live CCBill account's DataLink, an hour apart): its roster and
 // each day of transactions are separate reads, and a read that waits for its
-// slot fails with ccbill.PacedError.
+// slot fails with a pacing hold.
 func Paced(f RailFetcher) bool {
 	p, ok := f.(interface{ Paced() bool })
 	return ok && p.Paced()
 }
 
-// rawJSON marshals v into a json.RawMessage for the Raw forensics fields,
+// RawJSON marshals v into a json.RawMessage for the Raw forensics fields,
 // falling back to a JSON-encoded error note rather than failing the fetch.
-func rawJSON(v any) json.RawMessage {
+func RawJSON(v any) json.RawMessage {
 	b, err := json.Marshal(v)
 	if err != nil {
 		b, _ = json.Marshal(map[string]string{"raw_encode_error": err.Error()})
@@ -417,9 +430,9 @@ func rawJSON(v any) json.RawMessage {
 	return b
 }
 
-// setAmount records a provider's major-unit decimal: exact in Currency when
+// SetAmount records a provider's major-unit decimal: exact in Currency when
 // the provider names one, verbatim until a matched record names it otherwise.
-func (t *RemoteTransaction) setAmount(amount string) {
+func (t *RemoteTransaction) SetAmount(amount string) {
 	if strings.TrimSpace(t.Currency) == "" {
 		t.Amount = strings.TrimSpace(amount)
 		return
@@ -429,10 +442,10 @@ func (t *RemoteTransaction) setAmount(amount string) {
 	}
 }
 
-// minorIn is the amount in rail minor units of currency, the currency the
+// MinorIn is the amount in rail minor units of currency, the currency the
 // transaction is recorded in: Currency when the provider named one, else the
 // matched local record's. A verbatim amount not exact there is an error.
-func (t *RemoteTransaction) minorIn(currency string) (moneyutil.Cents, error) {
+func (t *RemoteTransaction) MinorIn(currency string) (moneyutil.Cents, error) {
 	if t.AccountingCurrency != "" && !strings.EqualFold(currency, t.AccountingCurrency) {
 		return 0, fmt.Errorf("provider reports an accounting amount in %s without a billed amount in %s", t.AccountingCurrency, currency)
 	}
@@ -440,6 +453,10 @@ func (t *RemoteTransaction) minorIn(currency string) (moneyutil.Cents, error) {
 		return moneyutil.Cents(t.AmountCents), nil
 	}
 	return moneyutil.DecimalToRailMinor(currency, t.Amount)
+}
+
+func (t *RemoteTransaction) minorIn(currency string) (moneyutil.Cents, error) {
+	return t.MinorIn(currency)
 }
 
 // nativeIn is minorIn in native units of currency.

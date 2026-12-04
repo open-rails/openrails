@@ -13,7 +13,6 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/rails"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 // NewCatalogReader constructs a write-blocked Stripe catalog reader for target.
@@ -30,12 +29,12 @@ func (r *Rail) NewCatalogReader(ctx context.Context, target rails.PSPTarget) (ra
 }
 
 type catalogReader struct {
-	fetcher *reconcile.StripeFetcher
+	fetcher *Fetcher
 	Log     *slog.Logger
 }
 
 func newCatalogReader(logger *slog.Logger, secretKey string, client *http.Client) catalogReader {
-	fetcher := reconcile.NewStripeFetcher(secretKey)
+	fetcher := NewFetcher(secretKey)
 	fetcher.HTTPClient = client
 	return catalogReader{fetcher: fetcher, Log: logger}
 }

@@ -273,7 +273,7 @@ func (w *PGLocalWriter) RespellSubscriptions(ctx context.Context, psp uuid.UUID,
 // remote period still runs, in the insert's transaction: no reader sees the
 // row without its access.
 func (w *PGLocalWriter) MaterializeSubscription(ctx context.Context, a MaterializeSubscriptionAction) (MaterializeResult, error) {
-	if a.Rail == string(models.RailSolana) || a.Provider == ProviderSolana {
+	if TraitsFor(a.Provider).BlocksRemoteMaterialization || TraitsFor(Provider(a.Rail)).BlocksRemoteMaterialization {
 		return MaterializeResult{}, errors.New("Solana materialization requires its accepted purchase and verified chain receipt")
 	}
 	tid, err := merchant.Require(ctx)
