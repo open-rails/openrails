@@ -194,13 +194,20 @@ func (h *MethodDeleteHandler) admit(ctx context.Context, store *Store, pm *model
 	return adapter.Admit(ctx, store, pm)
 }
 
-// methodDeleteCodec returns a stateless adapter for pure row inspection
+// methodDeleteCodec returns a stateless codec for pure row inspection
 // (archive validation, authority checks, card matching) without a DB or handler.
-func methodDeleteCodec(rail string) (MethodDeleteAdapter, bool) {
+func methodDeleteCodec(rail string) (MethodDeleteCodec, bool) {
+	key := strings.ToLower(strings.TrimSpace(rail))
 	methodDeleteCodecsMu.RLock()
-	defer methodDeleteCodecsMu.RUnlock()
-	a, ok := methodDeleteCodecs[strings.ToLower(strings.TrimSpace(rail))]
-	return a, ok
+	a, ok := methodDeleteCodecs[key]
+	methodDeleteCodecsMu.RUnlock()
+	if ok {
+		return a, true
+	}
+	if key == string(models.RailNMI) {
+		return nmiMethodDeleteCodec{}, true
+	}
+	return nil, false
 }
 
 // EnqueueCustodianMethodDelete records an already-admitted custodian
