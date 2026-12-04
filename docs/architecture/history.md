@@ -53,7 +53,7 @@ Checks:
 `merchant_config_changes` is permanent and append-only (`immutable_merchant_config_changes`, `immutable_merchant_config_changes_truncate`): a merchant purge keeps it, the merchant archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant. A subscription's provider writes follow `provider_intents`' retention (instruction-only writes 25 months after they last changed, the rest permanent) and move with the merchant archive. Neither is partitioned.
 
 Checks:
-- `internal/retention/tables.go` classes `merchant_config_changes` `Permanent`; it is in `internal/merchantarchive/owned_tables.go`.
+- `internal/retention/tables.go` classes `merchant_config_changes` `Permanent`; `internal/merchantarchive/schema.go` carries it via `pg_catalog` discovery.
 
 ### 7. Work scales with activity
 Entries are written by the change they record; nothing scans the history.

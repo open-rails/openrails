@@ -1,0 +1,673 @@
+package merchantarchive
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/open-rails/openrails/billing"
+)
+
+// excludedTables lists OpenRails-owned tables that the merchant archive never
+// moves (deployment/operations state, transient queues, or identity provisioned
+// separately at the destination). Every other merchant-scoped table discovered
+// in pg_catalog is archived automatically.
+var excludedTables = map[string]string{
+	"book_identity":       "the deployment's database and event store identity",
+	"carts":               "a customer's basket, not billing history: priced live, it holds no money and the customer fills it again at the destination",
+	"dashboard_configs":   "presentation",
+	"destructive_actions": "deployment command admissions; never imported, re-exported or reset by merchant restore",
+	"eventlog_events":     "retained deployment facts; readers resynchronize at the destination",
+	"eventlog_streams":    "deployment cursor identity; never import source cursors",
+	"idempotency_keys":    "short-lived request claims and replays, not moved: a replay at the destination reruns against the moved sessions and provider_intents; money is provider_intents and webhook_events",
+	"import_records":      "import working state: what each source id landed as; the destination imports again",
+	"imports":             "import working state: the destination imports its book and pulls its PSPs again",
+	"incident_items":      "an incident's records: what an approved action did moves as its refund, change and operations; a kept provider fact refuses the export until placed or dismissed",
+	"incidents":           "the source's observations of its reads, holds and gates: the destination's raise what still holds; what an approved action did moves as its refund, change and operation; a deployment's incident is no merchant's",
+	"maintenance_runs":    "the deployment's maintenance receipts: a restore writes its own, and prunes, approvals and purges stay where they ran",
+	"merchants":           "destination identity is explicitly provisioned; its operator controls are never moved: export sets the source's writes readonly, restore the destination's",
+	"payment_attempts":    "decline analytics, kept 25 months; money is payments and provider_intents",
+	"psp_reads":           "transient: reads waiting on a PSP; the destination's imports and reads queue their own",
+	"psp_sync_state":      "the source's reads and webhooks: a restore opens a stale episode until the destination reads",
+	"replicas":            "the processes running OpenRails on this database; the destination's register their own",
+	"signal_counts":       "telemetry",
+	"stored_card_checks":  "derived: re-planned from subscriptions",
+	"usage_deliveries":    "outstanding event-store delivery: an archive requires a complete usage snapshot",
+	"usage_holds":         "live gates' usage holds: a live stream refuses the archive, and gates hold afresh at the destination",
+	"usage_streams":       "gates' usage streams: a live one refuses the archive, and gates sync new ones at the destination",
+}
+
+// omittedColumns lists deployment-local or transient columns omitted from
+// archived tables. Every omitted column must be nullable or have a DEFAULT;
+// generated and ALWAYS-identity columns are skipped automatically via pg_catalog.
+var omittedColumns = map[string][]string{
+	// Sign-ins and the kept contacts belong to the source deployment. At the
+	// destination the customer signs in again and an import declares them.
+	"customers": {
+		"signed_in_at",
+		"contact_email",
+		"contact_display_name",
+		"contact_user_name",
+		"contact_directory_updated_at",
+		"contact_updated_at",
+	},
+	// How many transactions a daily read answered is the source's own read;
+	// the destination's first daily read counts its own.
+	"psp_refresh_watermarks": {
+		"rows_read",
+	},
+	// Credential evidence belongs to the source deployment's configuration;
+	// the destination validates and fingerprints its own.
+	"psps": {
+		"credentials_validated_at",
+		"webhook_endpoint_id",
+		"webhook_digest",
+		"credential_fingerprint",
+		"credential_duplicate_at",
+	},
+	// Optimistic concurrency counter starts fresh at the destination.
+	"subscriptions": {
+		"row_version",
+	},
+	// Breaker attempts, operator approvals/cancels, claims and incident blocks
+	// belong to the source deployment.
+	"provider_intents": {
+		"claim_token",
+		"destructive_action_id",
+		"sent_attempt",
+		"approved_at",
+		"approved_by",
+		"approval_reason",
+		"canceled_at",
+		"canceled_by",
+		"cancel_reason",
+		"admitted_at",
+		"blocked_by",
+	},
+	// What a read of the provider last saw of a bound plan or price: the
+	// destination's reads see it again.
+	"price_psp_bindings": {
+		"provider_retired_at",
+		"provider_seen_at",
+	},
+	// The earned tier is evaluated from the payments restored
+	// (paymentlog.Rebuild); the destination checks and tells its own alerts.
+	"money_accounts": {
+		"earned_tier",
+		"tier_next_at",
+		"tier_rules_generation",
+		"low_alerted_at",
+		"depleted_alerted_at",
+	},
+	// Payment attempts are excluded analytics; mandates drop the FK reference.
+	"mandates": {
+		"storing_attempt_id",
+	},
+}
+
+// exportColumnExprs overrides the SELECT expression for specific archived
+// columns during COPY TO STDOUT.
+var exportColumnExprs = map[string]string{
+	// An unverified subscription awaits its provider until the destination reads it.
+	"subscriptions.unverified_reason": "CASE WHEN t.status = 'unverified' THEN 'awaiting_provider' ELSE NULL END",
+}
+
+// OmittedColumns returns the sorted column names omitted from the archive for
+// table, or nil when no columns are omitted.
+func OmittedColumns(table string) []string {
+	cols := omittedColumns[table]
+	if len(cols) == 0 {
+		return nil
+	}
+	out := slices.Clone(cols)
+	slices.Sort(out)
+	return out
+}
+
+type columnPlan struct {
+	Name    string
+	Type    string
+	NotNull bool
+}
+
+type tablePlan struct {
+	Name      string
+	Columns   []columnPlan
+	PKColumns []string
+}
+
+func (t tablePlan) ColumnNames() []string {
+	names := make([]string, len(t.Columns))
+	for i, c := range t.Columns {
+		names[i] = c.Name
+	}
+	return names
+}
+
+type schemaPlan struct {
+	SchemaName        string
+	AllMerchantTables []string
+	Tables            []tablePlan
+	SchemaDigest      string
+}
+
+// introspectSchema discovers the active billing schema's merchant tables,
+// archived columns, topological restore order, primary keys, and canonical
+// schema digest from pg_catalog inside the active transaction.
+func introspectSchema(ctx context.Context, tx pgx.Tx) (schemaPlan, error) {
+	// 1. Resolve the active (possibly relocated) schema OID and name.
+	var schemaOID uint32
+	var schemaName string
+	if err := tx.QueryRow(ctx, `SELECT n.oid, n.nspname
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.oid = 'billing.merchants'::regclass`).Scan(&schemaOID, &schemaName); err != nil {
+		return schemaPlan{}, err
+	}
+
+	// 2. Discover all merchant-scoped tables via recursive FK reachability to
+	// merchants in this schema that carry merchant_id uuid.
+	rows, err := tx.Query(ctx, `WITH RECURSIVE reachable(oid) AS (
+			SELECT oid FROM pg_class WHERE oid = 'billing.merchants'::regclass
+			UNION
+			SELECT fk.conrelid
+			FROM pg_constraint fk
+			JOIN reachable r ON fk.confrelid = r.oid
+			JOIN pg_class c ON c.oid = fk.conrelid
+			WHERE fk.contype = 'f'
+			  AND c.relnamespace = $1
+			  AND c.relkind IN ('r', 'p')
+			  AND NOT c.relispartition
+		)
+		SELECT c.oid, c.relname
+		FROM reachable r
+		JOIN pg_class c ON c.oid = r.oid
+		JOIN pg_attribute a ON a.attrelid = c.oid
+			AND a.attname = 'merchant_id'
+			AND NOT a.attisdropped
+			AND a.atttypid = 'uuid'::regtype
+		WHERE c.relnamespace = $1
+		  AND c.relkind IN ('r', 'p')
+		  AND NOT c.relispartition
+		ORDER BY c.relname`, schemaOID)
+	if err != nil {
+		return schemaPlan{}, err
+	}
+	var allMerchantTables []string
+	var archivedNames []string
+	var archivedOIDs []uint32
+	for rows.Next() {
+		var oid uint32
+		var name string
+		if err := rows.Scan(&oid, &name); err != nil {
+			rows.Close()
+			return schemaPlan{}, err
+		}
+		allMerchantTables = append(allMerchantTables, name)
+		if _, excluded := excludedTables[name]; !excluded {
+			archivedNames = append(archivedNames, name)
+			archivedOIDs = append(archivedOIDs, oid)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return schemaPlan{}, err
+	}
+	rows.Close()
+	slices.Sort(allMerchantTables)
+	slices.Sort(archivedNames)
+
+	// 3. Read non-dropped columns of archived tables.
+	colRows, err := tx.Query(ctx, `SELECT c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
+			a.attnotnull, a.atthasdef, a.attgenerated::text, a.attidentity::text
+		FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		WHERE c.oid = ANY($1::oid[])
+		  AND a.attnum > 0
+		  AND NOT a.attisdropped`, archivedOIDs)
+	if err != nil {
+		return schemaPlan{}, err
+	}
+	colsByTable := make(map[string][]columnPlan, len(archivedNames))
+	for colRows.Next() {
+		var table, name, typ, generated, identity string
+		var notNull, hasDef bool
+		if err := colRows.Scan(&table, &name, &typ, &notNull, &hasDef, &generated, &identity); err != nil {
+			colRows.Close()
+			return schemaPlan{}, err
+		}
+		if generated != "" || identity == "a" {
+			continue
+		}
+		if slices.Contains(omittedColumns[table], name) {
+			if notNull && !hasDef && identity == "" {
+				colRows.Close()
+				return schemaPlan{}, &Error{Code: "unsupported_state", Table: table, Err: fmt.Errorf("omitted column %s is NOT NULL without DEFAULT", name)}
+			}
+			continue
+		}
+		colsByTable[table] = append(colsByTable[table], columnPlan{Name: name, Type: typ, NotNull: notNull})
+	}
+	if err := colRows.Err(); err != nil {
+		colRows.Close()
+		return schemaPlan{}, err
+	}
+	colRows.Close()
+	for table, cols := range colsByTable {
+		sortColumns(cols)
+		if len(cols) == 0 || cols[0].Name != "merchant_id" {
+			return schemaPlan{}, &Error{Code: "unsupported_state", Table: table, Err: fmt.Errorf("archived table lacks leading merchant_id")}
+		}
+		colsByTable[table] = cols
+	}
+
+	// 4. Read non-deferrable FKs between archived tables for topological order.
+	fkRows, err := tx.Query(ctx, `SELECT child.relname, parent.relname
+		FROM pg_constraint fk
+		JOIN pg_class child ON child.oid = fk.conrelid
+		JOIN pg_class parent ON parent.oid = fk.confrelid
+		WHERE fk.contype = 'f'
+		  AND NOT fk.condeferrable
+		  AND fk.conrelid = ANY($1::oid[])
+		  AND fk.confrelid = ANY($1::oid[])
+		  AND fk.conrelid <> fk.confrelid`, archivedOIDs)
+	if err != nil {
+		return schemaPlan{}, err
+	}
+	var edges []fkEdge
+	for fkRows.Next() {
+		var e fkEdge
+		if err := fkRows.Scan(&e.child, &e.parent); err != nil {
+			fkRows.Close()
+			return schemaPlan{}, err
+		}
+		edges = append(edges, e)
+	}
+	if err := fkRows.Err(); err != nil {
+		fkRows.Close()
+		return schemaPlan{}, err
+	}
+	fkRows.Close()
+
+	ordered, err := topoSort(archivedNames, edges)
+	if err != nil {
+		return schemaPlan{}, err
+	}
+
+	// 5. Read PK columns in key order for deterministic ORDER BY.
+	pkRows, err := tx.Query(ctx, `SELECT c.relname, a.attname
+		FROM pg_constraint con
+		JOIN pg_class c ON c.oid = con.conrelid
+		CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+		JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+		WHERE con.contype = 'p'
+		  AND con.conrelid = ANY($1::oid[])
+		ORDER BY c.relname, k.ord`, archivedOIDs)
+	if err != nil {
+		return schemaPlan{}, err
+	}
+	pksByTable := make(map[string][]string, len(archivedNames))
+	for pkRows.Next() {
+		var table, col string
+		if err := pkRows.Scan(&table, &col); err != nil {
+			pkRows.Close()
+			return schemaPlan{}, err
+		}
+		pksByTable[table] = append(pksByTable[table], col)
+	}
+	if err := pkRows.Err(); err != nil {
+		pkRows.Close()
+		return schemaPlan{}, err
+	}
+	pkRows.Close()
+
+	tables := make([]tablePlan, len(ordered))
+	for i, name := range ordered {
+		tables[i] = tablePlan{
+			Name:      name,
+			Columns:   colsByTable[name],
+			PKColumns: pksByTable[name],
+		}
+	}
+	return schemaPlan{
+		SchemaName:        schemaName,
+		AllMerchantTables: allMerchantTables,
+		Tables:            tables,
+		SchemaDigest:      computeSchemaDigest(tables),
+	}, nil
+}
+
+type fkEdge struct {
+	child  string
+	parent string
+}
+
+// sortColumns orders merchant_id first, then all remaining columns lexically.
+func sortColumns(cols []columnPlan) {
+	slices.SortFunc(cols, func(a, b columnPlan) int {
+		aMid, bMid := a.Name == "merchant_id", b.Name == "merchant_id"
+		if aMid != bMid {
+			if aMid {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+}
+
+// topoSort orders tables so every non-deferrable parent precedes its children,
+// breaking ties lexically for determinism. Returns an error on any cycle.
+func topoSort(names []string, edges []fkEdge) ([]string, error) {
+	children := make(map[string]map[string]struct{}, len(names))
+	inDegree := make(map[string]int, len(names))
+	for _, n := range names {
+		inDegree[n] = 0
+	}
+	for _, e := range edges {
+		if e.child == e.parent {
+			continue
+		}
+		if _, ok := inDegree[e.child]; !ok {
+			continue
+		}
+		if _, ok := inDegree[e.parent]; !ok {
+			continue
+		}
+		if children[e.parent] == nil {
+			children[e.parent] = make(map[string]struct{})
+		}
+		if _, dup := children[e.parent][e.child]; !dup {
+			children[e.parent][e.child] = struct{}{}
+			inDegree[e.child]++
+		}
+	}
+	var ready []string
+	for _, n := range names {
+		if inDegree[n] == 0 {
+			ready = append(ready, n)
+		}
+	}
+	slices.Sort(ready)
+
+	ordered := make([]string, 0, len(names))
+	for len(ready) > 0 {
+		u := ready[0]
+		ready = ready[1:]
+		ordered = append(ordered, u)
+		for v := range children[u] {
+			inDegree[v]--
+			if inDegree[v] == 0 {
+				ready = append(ready, v)
+			}
+		}
+		slices.Sort(ready)
+	}
+	if len(ordered) != len(names) {
+		var remaining []string
+		for _, n := range names {
+			if inDegree[n] > 0 {
+				remaining = append(remaining, n)
+			}
+		}
+		slices.Sort(remaining)
+		return nil, &Error{Code: "unsupported_state", Err: fmt.Errorf("non-deferrable foreign-key cycle among archived tables: %s", strings.Join(remaining, ", "))}
+	}
+	return ordered, nil
+}
+
+// computeSchemaDigest fingerprints the logical archive schema independently of
+// the physical PostgreSQL schema name and column attnum order.
+func computeSchemaDigest(tables []tablePlan) string {
+	h := sha256.New()
+	for _, t := range tables {
+		_, _ = fmt.Fprintf(h, "table:%s\n", t.Name)
+		for _, c := range t.Columns {
+			_, _ = fmt.Fprintf(h, "col:%s:%s:%t\n", c.Name, c.Type, c.NotNull)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// exportWhereLiteral formats the WHERE predicate for COPY TO STDOUT using
+// validated SQL literals (PostgreSQL COPY rejects bind parameters).
+func exportWhereLiteral(table string, id billing.MerchantID, now time.Time) string {
+	midLit := "'" + id.UUID().String() + "'::uuid"
+	nowLit := "'" + now.UTC().Format(time.RFC3339Nano) + "'::timestamptz"
+	switch table {
+	// Open first-use windows, and staff resets within their replay horizon.
+	case "limit_windows":
+		return "t.merchant_id = " + midLit + " AND (t.window_ends_at > " + nowLit + " OR t.source_id IS NOT NULL)"
+	// Consumptions that still count, or replay.
+	case "consumptions":
+		return "t.merchant_id = " + midLit + " AND (t.window_ends_at IS NULL OR t.window_ends_at > " + nowLit + ")"
+	default:
+		return "t.merchant_id = " + midLit
+	}
+}
+
+// buildCopyToSQL constructs the schema-qualified COPY (...) TO STDOUT query
+// for one archived table.
+func buildCopyToSQL(schemaName string, t tablePlan, id billing.MerchantID, now time.Time) string {
+	qual := pgx.Identifier{schemaName, t.Name}.Sanitize()
+	cols := make([]string, len(t.Columns))
+	for i, c := range t.Columns {
+		if expr, ok := exportColumnExprs[t.Name+"."+c.Name]; ok {
+			cols[i] = expr
+		} else {
+			cols[i] = "t." + pgx.Identifier{c.Name}.Sanitize()
+		}
+	}
+	where := exportWhereLiteral(t.Name, id, now)
+	if t.Name == "payments" {
+		midLit := "'" + id.UUID().String() + "'::uuid"
+		return "COPY (WITH RECURSIVE lineage AS (" +
+			"SELECT id, 0 AS depth FROM " + qual + " WHERE merchant_id = " + midLit + " AND refunded_payment_id IS NULL " +
+			"UNION ALL " +
+			"SELECT c.id, l.depth + 1 FROM " + qual + " c JOIN lineage l ON c.refunded_payment_id = l.id WHERE c.merchant_id = " + midLit +
+			") SELECT " + strings.Join(cols, ", ") + " FROM " + qual + " t JOIN lineage l ON l.id = t.id WHERE " + where + " ORDER BY l.depth, t.id) TO STDOUT"
+	}
+	var orderParts []string
+	if len(t.PKColumns) > 0 {
+		orderParts = make([]string, len(t.PKColumns))
+		for i, pk := range t.PKColumns {
+			orderParts[i] = "t." + pgx.Identifier{pk}.Sanitize()
+		}
+	} else {
+		orderParts = make([]string, len(t.Columns))
+		for i, c := range t.Columns {
+			orderParts[i] = "t." + pgx.Identifier{c.Name}.Sanitize() + `::text COLLATE "C" NULLS FIRST`
+		}
+	}
+	return "COPY (SELECT " + strings.Join(cols, ", ") + " FROM " + qual + " t WHERE " + where + " ORDER BY " + strings.Join(orderParts, ", ") + ") TO STDOUT"
+}
+
+// buildCopyFromSQL constructs the schema-qualified COPY ... FROM STDIN command
+// for one archived table.
+func buildCopyFromSQL(schemaName string, t tablePlan) string {
+	qual := pgx.Identifier{schemaName, t.Name}.Sanitize()
+	cols := make([]string, len(t.Columns))
+	for i, c := range t.Columns {
+		cols[i] = pgx.Identifier{c.Name}.Sanitize()
+	}
+	return "COPY " + qual + " (" + strings.Join(cols, ", ") + ") FROM STDIN"
+}
+
+// SnapshotTable describes one table parsed from api/schema.txt for static
+// archive schema verification.
+type SnapshotTable struct {
+	Name        string
+	Columns     []SnapshotColumn
+	ForeignKeys []SnapshotForeignKey
+}
+
+// SnapshotColumn describes one column parsed from api/schema.txt.
+type SnapshotColumn struct {
+	Name      string
+	Type      string
+	NotNull   bool
+	HasDef    bool
+	Generated bool
+	Identity  bool
+}
+
+// SnapshotForeignKey describes one foreign key constraint parsed from api/schema.txt.
+type SnapshotForeignKey struct {
+	Columns    []string
+	RefTable   string
+	Deferrable bool
+}
+
+// CheckSchemaSnapshot verifies that the static schema snapshot satisfies all
+// merchant archive invariants: every table is either excluded or FK-reachable
+// to merchants with merchant_id uuid, every omitted column exists and has a
+// default or is nullable, no archived column holds a foreign key to an excluded
+// table, and non-deferrable FKs among archived tables are acyclic.
+func CheckSchemaSnapshot(tables []SnapshotTable) error {
+	byName := make(map[string]SnapshotTable, len(tables))
+	for _, t := range tables {
+		byName[t.Name] = t
+	}
+	if _, ok := byName["merchants"]; !ok {
+		return fmt.Errorf("schema snapshot lacks billing.merchants")
+	}
+	for name := range excludedTables {
+		if _, ok := byName[name]; !ok {
+			return fmt.Errorf("excludedTables names billing.%s, which is not in the schema snapshot", name)
+		}
+	}
+	// Compute recursive FK reachability to merchants.
+	reachable := map[string]bool{"merchants": true}
+	for changed := true; changed; {
+		changed = false
+		for _, t := range tables {
+			if reachable[t.Name] {
+				continue
+			}
+			for _, fk := range t.ForeignKeys {
+				if reachable[fk.RefTable] {
+					reachable[t.Name] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+
+	hasMerchantID := func(t SnapshotTable) bool {
+		for _, c := range t.Columns {
+			if c.Name == "merchant_id" && c.Type == "uuid" {
+				return true
+			}
+		}
+		return false
+	}
+
+	archived := make(map[string]SnapshotTable)
+	for _, t := range tables {
+		if _, excluded := excludedTables[t.Name]; excluded {
+			continue
+		}
+		if !reachable[t.Name] || !hasMerchantID(t) {
+			return fmt.Errorf("billing.%s is not excluded and is not FK-reachable to merchants with merchant_id uuid: decide whether the archive carries or excludes it in internal/merchantarchive/schema.go", t.Name)
+		}
+		archived[t.Name] = t
+	}
+
+	for name := range freshTables {
+		t, ok := byName[name]
+		if !ok || !hasMerchantID(t) {
+			return fmt.Errorf("freshTables names billing.%s, which is not a merchant-scoped table in the schema snapshot", name)
+		}
+	}
+
+	// Validate omittedColumns.
+	for table, omitted := range omittedColumns {
+		t, ok := archived[table]
+		if !ok {
+			return fmt.Errorf("omittedColumns names billing.%s, which is not an archived table", table)
+		}
+		colByName := make(map[string]SnapshotColumn, len(t.Columns))
+		for _, c := range t.Columns {
+			colByName[c.Name] = c
+		}
+		for _, colName := range omitted {
+			if colName == "merchant_id" {
+				return fmt.Errorf("omittedColumns cannot omit billing.%s.merchant_id", table)
+			}
+			c, exists := colByName[colName]
+			if !exists {
+				return fmt.Errorf("omittedColumns names billing.%s.%s, which does not exist in the schema snapshot", table, colName)
+			}
+			if c.Generated || c.Identity {
+				return fmt.Errorf("omittedColumns names billing.%s.%s, which is already skipped as generated/identity", table, colName)
+			}
+			if c.NotNull && !c.HasDef {
+				return fmt.Errorf("omittedColumns names billing.%s.%s, which is NOT NULL without DEFAULT", table, colName)
+			}
+		}
+	}
+
+	// Validate exportColumnExprs.
+	for key := range exportColumnExprs {
+		table, colName, ok := strings.Cut(key, ".")
+		if !ok {
+			return fmt.Errorf("exportColumnExprs key %q must be table.column", key)
+		}
+		t, exists := archived[table]
+		if !exists {
+			return fmt.Errorf("exportColumnExprs names billing.%s, which is not an archived table", table)
+		}
+		if slices.Contains(omittedColumns[table], colName) {
+			return fmt.Errorf("exportColumnExprs names omitted column billing.%s.%s", table, colName)
+		}
+		found := false
+		for _, c := range t.Columns {
+			if c.Name == colName && !c.Generated && !c.Identity {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("exportColumnExprs names billing.%s.%s, which is not an archived column", table, colName)
+		}
+	}
+
+	// Check FKs from archived tables: no non-omitted FK to an excluded table
+	// (other than merchants), and non-deferrable FKs among archived tables
+	// form a DAG.
+	var edges []fkEdge
+	for _, t := range archived {
+		omitted := omittedColumns[t.Name]
+		for _, fk := range t.ForeignKeys {
+			if _, isExcluded := excludedTables[fk.RefTable]; isExcluded && fk.RefTable != "merchants" {
+				allOmitted := true
+				for _, col := range fk.Columns {
+					if col != "merchant_id" && !slices.Contains(omitted, col) {
+						allOmitted = false
+						break
+					}
+				}
+				if !allOmitted {
+					return fmt.Errorf("archived table billing.%s has foreign key (%s) to excluded table billing.%s without omitting those columns", t.Name, strings.Join(fk.Columns, ", "), fk.RefTable)
+				}
+			}
+			if !fk.Deferrable && fk.RefTable != t.Name {
+				if _, ok := archived[fk.RefTable]; ok {
+					edges = append(edges, fkEdge{child: t.Name, parent: fk.RefTable})
+				}
+			}
+		}
+	}
+	if _, err := topoSort(slices.Sorted(maps.Keys(archived)), edges); err != nil {
+		return err
+	}
+	return nil
+}

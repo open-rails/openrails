@@ -6,6 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,11 +34,12 @@ import (
 	openrailshttp "github.com/open-rails/openrails/adapters/http"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/cardguard"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchantarchive/contract"
+	"github.com/open-rails/openrails/internal/merchantarchive"
 	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -97,20 +100,17 @@ func restoreSolanaBook(t *testing.T, s *solanaWorld, archive []byte) (*world, *o
 	return target, client
 }
 
-// archivedRow is one of the merchant's rows as the archive carries it: the
-// columns its profile names.
+// archivedRow is one of the merchant's rows as the archive carries it: every
+// column except those merchantarchive omits.
 func archivedRow(t *testing.T, w *world, merchant billing.MerchantID, table, where string, args ...any) map[string]any {
 	t.Helper()
-	i := slices.IndexFunc(contract.Profiles, func(p contract.Profile) bool { return p.Name == table })
-	require.GreaterOrEqual(t, i, 0, table)
 	var row map[string]any
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT to_jsonb(t) FROM "+pgx.Identifier{w.schema, table}.Sanitize()+" t WHERE merchant_id = $1 AND "+where,
 		append([]any{merchant.UUID()}, args...)...).Scan(&row), table)
-	kept := make(map[string]any, len(contract.Profiles[i].Columns))
-	for _, c := range contract.Profiles[i].Columns {
-		kept[c.Name] = row[c.Name]
+	for _, col := range merchantarchive.OmittedColumns(table) {
+		delete(row, col)
 	}
-	return kept
+	return row
 }
 
 func TestBillingArchive(t *testing.T) {
@@ -929,5 +929,56 @@ func TestBillingArchive(t *testing.T) {
 		settleOperations(t, fleet)
 		// Both renewals' records move again.
 		archiveBytes(t, client)
+	})
+	t.Run("schema-digest-mismatch-returns-invalid-artifact", func(t *testing.T) {
+		source := newWorld(t)
+		customer := billing.CustomerID(uuid.New())
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "digest-check"}})
+		require.NoError(t, err)
+		archive := archiveBytes(t, source.alpha)
+
+		// Rewrite header.schema_digest to a different valid 64-hex digest and
+		// recompute the footer SHA-256 so transport integrity passes.
+		lines := bytes.Split(bytes.TrimSuffix(archive, []byte("\n")), []byte("\n"))
+		require.GreaterOrEqual(t, len(lines), 3)
+		var hdr archivewire.Header
+		require.NoError(t, json.Unmarshal(lines[0], &hdr))
+		replacement := strings.Repeat("0", 64)
+		if hdr.SchemaDigest == replacement {
+			replacement = strings.Repeat("f", 64)
+		}
+		hdr.SchemaDigest = replacement
+		newHdr, err := json.Marshal(hdr)
+		require.NoError(t, err)
+		lines[0] = newHdr
+		var footer archivewire.Record
+		require.NoError(t, json.Unmarshal(lines[len(lines)-1], &footer))
+		h := sha256.New()
+		var forged bytes.Buffer
+		for _, line := range lines[:len(lines)-1] {
+			forged.Write(line)
+			forged.WriteByte('\n')
+			_, _ = h.Write(line)
+			_, _ = h.Write([]byte{'\n'})
+		}
+		footer.Digest = hex.EncodeToString(h.Sum(nil))
+		newFooter, err := json.Marshal(footer)
+		require.NoError(t, err)
+		forged.Write(newFooter)
+		forged.WriteByte('\n')
+
+		_, client := archiveTarget(t, source)
+		_, err = importArchive(t.Context(), client, bytes.NewReader(forged.Bytes()))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusBadRequest, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
+
+		// Destination stays empty and accepts the real archive.
+		items, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+		require.NoError(t, err)
+		require.Empty(t, items.Items)
+		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
+		require.NoError(t, err)
 	})
 }

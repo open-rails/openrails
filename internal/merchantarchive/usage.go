@@ -2,6 +2,7 @@ package merchantarchive
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,19 +11,40 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 )
 
 // The archive's event store section is the merchant's usage in ClickHouse
-// (contract.EventStoreProfiles), after every table of PostgreSQL. Export
-// writes it from the deployment's store; a deployment without one exports
-// none (what posting needs is PostgreSQL's). Restore needs a store, refuses a
-// merchant that already has usage there, inserts each table's rows as
-// archived, and deletes them again when the restore fails.
+// (eventStoreTables), after every table of PostgreSQL. Export writes it from
+// the deployment's store; a deployment without one exports none (what posting
+// needs is PostgreSQL's). Restore needs a store, refuses a merchant that
+// already has usage there, inserts each table's rows as archived, and deletes
+// them again when the restore fails.
 
 const eventStorePrefix = "event_store."
 
-func exportUsage(ctx context.Context, database *db.DB, q *gen.Queries, id billing.MerchantID, w *archivewire.Writer) error {
+type eventStoreTable struct {
+	name    string
+	columns int // including leading merchant_id
+}
+
+// eventStoreTables lists the ClickHouse archive tables in wire order.
+var eventStoreTables = []eventStoreTable{
+	{name: eventStorePrefix + eventstore.ArchiveEvents, columns: 2},
+	{name: eventStorePrefix + eventstore.ArchivePeriods, columns: 11},
+	{name: eventStorePrefix + eventstore.ArchiveHistory, columns: 15},
+	{name: eventStorePrefix + eventstore.ArchiveLimits, columns: 6},
+}
+
+func eventStoreTableIndex(name string) int {
+	for i, t := range eventStoreTables {
+		if t.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func exportUsage(ctx context.Context, database *db.DB, _ *gen.Queries, id billing.MerchantID, w *archivewire.Writer) error {
 	store := database.EventStore()
 	if store == nil {
 		return nil
@@ -30,6 +52,10 @@ func exportUsage(ctx context.Context, database *db.DB, q *gen.Queries, id billin
 	current, merchantID := "", id.String()
 	return store.ExportUsage(ctx, func(table string, values []*string) error {
 		name := eventStorePrefix + table
+		idx := eventStoreTableIndex(name)
+		if idx < 0 {
+			return &Error{Code: "unsupported_state", Table: name, Count: 1, Err: fmt.Errorf("unknown event store archive table %q", name)}
+		}
 		if name != current {
 			if err := w.Table(name); err != nil {
 				return err
@@ -37,21 +63,11 @@ func exportUsage(ctx context.Context, database *db.DB, q *gen.Queries, id billin
 			current = name
 		}
 		row := append([]*string{&merchantID}, values...)
-		p := contract.EventStoreProfiles[profileIndex(name)]
-		if err := contract.ValidateValues(p, row); err != nil {
-			return &Error{Code: "unsupported_state", Table: name, Count: 1, Err: err}
+		if len(row) != eventStoreTables[idx].columns {
+			return &Error{Code: "unsupported_state", Table: name, Count: 1, Err: fmt.Errorf("invalid row width for %s: got %d, want %d", name, len(row), eventStoreTables[idx].columns)}
 		}
 		return w.Row(row)
 	})
-}
-
-func profileIndex(name string) int {
-	for i, p := range contract.EventStoreProfiles {
-		if p.Name == name {
-			return i
-		}
-	}
-	return -1
 }
 
 // usageRestore buffers an archive's usage and inserts it, table by table.
@@ -70,13 +86,9 @@ func restoringUsage(_ context.Context, database *db.DB) (*usageRestore, error) {
 	return &usageRestore{store: database.EventStore()}, nil
 }
 
-func (u *usageRestore) takes(p contract.Profile) bool {
-	return strings.HasPrefix(p.Name, eventStorePrefix)
-}
-
-func (u *usageRestore) add(ctx context.Context, p contract.Profile, values []*string) error {
+func (u *usageRestore) add(ctx context.Context, name string, values []*string) error {
 	if u.store == nil {
-		return &Error{Code: "unsupported_state", Table: p.Name, Count: 1, Err: billing.ErrEventStoreRequired}
+		return &Error{Code: "unsupported_state", Table: name, Count: 1, Err: billing.ErrEventStoreRequired}
 	}
 	if u.table == "" {
 		// The merchant's usage must all come from the archive.
@@ -85,10 +97,10 @@ func (u *usageRestore) add(ctx context.Context, p contract.Profile, values []*st
 			return err
 		}
 		if has {
-			return &Error{Code: "not_empty", Table: p.Name}
+			return &Error{Code: "not_empty", Table: name}
 		}
 	}
-	table := strings.TrimPrefix(p.Name, eventStorePrefix)
+	table := strings.TrimPrefix(name, eventStorePrefix)
 	if table != u.table || len(u.rows) >= restoreBatch {
 		if err := u.flush(ctx); err != nil {
 			return err
@@ -105,8 +117,12 @@ func (u *usageRestore) flush(ctx context.Context) error {
 		return nil
 	}
 	u.inserted = true
-	err := u.store.ImportUsage(ctx, u.table, u.rows)
+	table := u.table
+	err := u.store.ImportUsage(ctx, table, u.rows)
 	u.rows = nil
+	if err != nil && (strings.HasPrefix(err.Error(), "eventstore: archived ") || strings.HasPrefix(err.Error(), "eventstore: invalid archived ")) {
+		return &Error{Code: "invalid_artifact", Table: eventStorePrefix + table, Err: err}
+	}
 	return err
 }
 

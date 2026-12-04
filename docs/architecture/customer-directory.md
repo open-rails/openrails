@@ -97,7 +97,7 @@ Checks:
 `customers` is `State` in `internal/retention/tables.go`. Erasure clears the contact and keeps the directory clock so older claims cannot restore it. The billing archive leaves contact fields at the source. A merchant purge clears them.
 
 Checks:
-- `internal/merchantarchive/checks.go` omits the contact columns.
+- `internal/merchantarchive/schema.go` omits the contact columns.
 - OR-J32-S06 checks the contact inventory count and proves a purge clears the contact while preserving customer identities.
 
 ### 7. Work scales with activity
