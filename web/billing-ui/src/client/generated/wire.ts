@@ -1186,6 +1186,7 @@ export type IncidentItem = {
   acted_at: string | null
   operation_ids: string[]
   action_failed: boolean
+  failed_operation_ids: string[]
   actions: string[]
 }
 
