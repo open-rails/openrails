@@ -236,7 +236,7 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.settle(r.p.Resend, r.attemptedSince(time.Time{}), expired); err != nil {
+	if err := r.settle(r.p.Resend, r.p.Resend, r.attemptedSince(time.Time{}), expired); err != nil {
 		return nil, err
 	}
 	r.result.Refused = r.refused
