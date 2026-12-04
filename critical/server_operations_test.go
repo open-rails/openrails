@@ -175,7 +175,7 @@ func TestServerOperations(t *testing.T) {
 			"display_name":            "First Apply",
 			"billing_policies":        []billing.BillingPolicy{{Name: "starter"}, {Name: "graduated"}},
 			"billing_policy_bindings": []billing.BillingPolicyBinding{{PolicyName: "starter"}, {PolicyName: "graduated", Tier: "graduated"}},
-			"trust_tiers":             []billing.TrustTier{usdTier("graduated", 10_000_000, 0)},
+			"trust_tiers":             []any{map[string]any{"name": "graduated", "requirements": []any{map[string]any{"net_paid_amount": "10 USD"}}}},
 		})
 		var key iam.APIKeyCreated
 		w.command(t, map[string]any{"Op": "host-key", "Merchant": m.MerchantID}, &key)
