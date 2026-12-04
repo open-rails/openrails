@@ -631,8 +631,7 @@ func (p *conPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, erro
 	// consistency.duplicate.ownership — more than one live paid ownership
 	// grant per (customer, product): the cross-month one-off/lifetime double
 	// purchase duplicate.provider_charge misses. Critical, ADMIN surface-only,
-	// with a cancel_and_refund recommendation targeting the later purchase
-	// (override_params can flip it before approving).
+	// recommending the later purchase's refund.
 	dupOwn, err := q.ConDuplicateOwnershipGrants(ctx, gen.ConDuplicateOwnershipGrantsParams{MerchantID: scopeMerchantID.UUID(), Now: now, CustomerID: cust, RowLimit: convergeScanCap})
 	if err != nil {
 		return nil, fmt.Errorf("con: scan duplicate ownership grants: %w", err)
@@ -706,17 +705,13 @@ func (p ownershipPurchase) describe() string {
 	if p.Amount != nil && p.Currency != nil {
 		s += ", " + moneyutil.FormatAmount(*p.Amount, *p.Currency)
 	}
-	if p.SourceType == "subscription" {
-		s += ", subscription " + p.SourceID
-	}
 	return s + ")"
 }
 
-// duplicateOwnershipFinding renders one duplicate-ownership group. The
-// recommendation cancels the later purchase's subscription (when it is
-// subscription-shaped) and refunds its payment; a pure one-off duplicate
-// carries refund_payment_id only. No payment linkage at all → prose only
-// (approve unavailable; the operator resolves out-of-band).
+// duplicateOwnershipFinding renders one duplicate-ownership group: every
+// leg is a one-off purchase (ConDuplicateOwnershipGrants). It recommends
+// refunding the later purchase's payment; one with no payment is prose only,
+// which the operator resolves out of band.
 func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeFinding, error) {
 	var rows []ownershipPurchaseRow
 	if err := json.Unmarshal(d.Purchases, &rows); err != nil {
@@ -726,14 +721,8 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 	for i, row := range rows {
 		purchases[i] = row.evidence()
 	}
-	var subID billing.SubscriptionID
 	var refundPay billing.PaymentID
 	later := purchases[len(purchases)-1]
-	if later.SourceType == "subscription" {
-		if id, err := billing.ParseSubscriptionID(later.SourceID); err == nil {
-			subID = id
-		}
-	}
 	if later.PaymentID != nil {
 		if id, err := billing.ParsePaymentID(*later.PaymentID); err == nil {
 			refundPay = id
@@ -749,20 +738,16 @@ func duplicateOwnershipFinding(d *gen.ConDuplicateOwnershipGrantsRow) (ConvergeF
 	for i := range purchases {
 		descs[i] = purchases[i].describe()
 	}
-	prose := fmt.Sprintf("Customer %s holds %d live ownership grants for product %q — charged more than once for the same product: %s. Cancel/refund the later purchase (default) unless the earlier one is the mistake.",
+	prose := fmt.Sprintf("Customer %s holds %d live ownership grants for product %q — charged more than once for the same product: %s. Refund the later purchase (default) unless the earlier one is the mistake.",
 		d.CustomerID, d.Count, d.ProductKey, strings.Join(descs, "; "))
 
 	ev := map[string]any{
 		"customer_id": d.CustomerID.String(), "product_id": productID, "product_key": d.ProductKey,
 		"grant_count": d.Count, "purchases": json.RawMessage(purchasesJSON),
 	}
-	// Its action stands only while the earliest purchase, the one kept, does.
-	kept := purchases[0].AccessID
-	switch {
-	case !subID.IsZero():
-		ev[recommend.EvidenceKey] = recommend.CancelAndRefundRec(subID, refundPay).Keeping(kept).Map()
-	case !refundPay.IsZero():
-		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, 0, billing.RefundDuplicate).Keeping(kept).Map()
+	// Its refund stands only while the earliest purchase, the one kept, does.
+	if !refundPay.IsZero() {
+		ev[recommend.EvidenceKey] = recommend.RefundChargeRec(refundPay, 0, billing.RefundDuplicate).Keeping(purchases[0].AccessID).Map()
 	}
 	return ConvergeFinding{
 		Kind:              KindDuplicateOwner,
