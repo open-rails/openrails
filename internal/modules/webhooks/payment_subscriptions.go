@@ -12,9 +12,9 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// paymentSubscriptionIDs includes both legacy direct references and subscriptions
+// PaymentSubscriptionIDs includes both legacy direct references and subscriptions
 // produced by invoice lines. A single subscription invoice has both references.
-func paymentSubscriptionIDs(ctx context.Context, d *db.DB, paymentID uuid.UUID) ([]uuid.UUID, error) {
+func PaymentSubscriptionIDs(ctx context.Context, d *db.DB, paymentID uuid.UUID) ([]uuid.UUID, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err

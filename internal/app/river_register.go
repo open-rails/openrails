@@ -23,8 +23,10 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/solana/pull"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
+	ccbillrail "github.com/open-rails/openrails/internal/rails/ccbill"
+	nmirail "github.com/open-rails/openrails/internal/rails/nmi"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	"github.com/open-rails/openrails/internal/reconcile"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -95,7 +97,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if r.CollectionResolver != nil {
 		nmiClients = r.CollectionResolver
 	}
-	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &webhooks.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
+	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &nmirail.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
 		return fmt.Errorf("add nmi card update worker: %w", err)
 	}
 	if err := addWorker(workers, &riverjobs.UsageErasureWorker{DB: r.DB}); err != nil {
@@ -153,7 +155,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// Webhook wake-ups: the coalesced per-subscription fetch-and-converge job
 	// the Stripe/NMI subscription-state handlers enqueue.
 	if err := addWorker(workers, &riverjobs.SubscriptionConvergeWorker{
-		StripeClients:                r.StripeClients,
+		Registry:                     r.Rails,
 		DB:                           r.DB,
 		Config:                       r.Config,
 		Rails:                        r.RailConfigs,
@@ -199,13 +201,13 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// Each Stripe PSP's webhook endpoint, queued when the PSP or the boot's
 	// configuration changes, at a superseded endpoint's retirement, and daily.
 	if err := addWorker(workers, &riverjobs.StripeWebhookReconcileWorker{
-		StripeClients: r.StripeClients,
-		DB:            r.DB,
-		Config:        r.Config,
-		Merchants:     r.Merchants,
-		Clock:         clock,
-		Reload:        r.reloadMerchantConfig,
-		Log:           r.Log,
+		Rails:     r.Rails,
+		DB:        r.DB,
+		Config:    r.Config,
+		Merchants: r.Merchants,
+		Clock:     clock,
+		Reload:    r.reloadMerchantConfig,
+		Log:       r.Log,
 	}); err != nil {
 		return fmt.Errorf("add stripe webhook reconcile worker: %w", err)
 	}
@@ -338,30 +340,30 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	// Every provider intent arms per merchant at drain time: NMI through
 	// CollectionResolver, CCBill and Stripe through RailConfigs.
 	cancels := intents.NewProviderCancelHandler(
-		intents.NewNMICancelAdapter(r.DB, r.CollectionResolver, clock),
-		intents.NewStripeCancelAdapter(r.DB, r.RailConfigs, r.StripeClients, clock),
-		intents.NewCCBillCancelAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL), // an unarmed rail parks
+		nmirail.NewNMICancelAdapter(r.DB, r.CollectionResolver, clock),
+		striperail.NewStripeCancelAdapter(r.DB, r.RailConfigs, r.StripeClients, clock),
+		ccbillrail.NewCCBillCancelAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL), // an unarmed rail parks
 	)
 	refunds := intents.NewRefundHandler(r.DB, clock,
-		intents.NewNMIRefundAdapter(r.DB, r.CollectionResolver, clock),
-		intents.NewStripeRefundAdapter(r.DB, r.RailConfigs, clock, r.StripeClients),
-		intents.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
+		nmirail.NewRefundAdapter(r.DB, r.CollectionResolver, clock),
+		striperail.NewRefundAdapter(r.DB, r.RailConfigs, clock, r.StripeClients),
+		ccbillrail.NewCCBillRefundAdapter(r.DB, r.RailConfigs, clock, r.ProviderEndpoints.CCBillDataLinkURL),
 	)
 	tierChanges := intents.NewTierChangeHandler(
 		checkout.NewNMITierChangeAdapter(r.PurchaseService),
 		checkout.NewStripeTierChangeAdapter(r.PurchaseService),
 		r.SolanaPlanChanges(clock),
 	)
-	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
+	rebill := nmirail.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
-		intents.NewNMIRecurringConfirmationHandler(r.DB, r.CollectionResolver, clock),
+		nmirail.NewNMIRecurringConfirmationHandler(r.DB, r.CollectionResolver, clock),
 		cancels,
-		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
-		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
+		nmirail.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
+		nmirail.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
 		refunds,
-		intents.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
-		intents.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
+		striperail.NewStripeResumeHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
+		striperail.NewStripePaymentMethodDomainHandler(r.RailConfigs, r.StripeClients),
 		rebill,
 		// Invoice collection rides the intent ledger like every other money
 		// mover.
@@ -379,8 +381,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		// parks rather than fails.
 		intents.NewMethodDeleteHandler(r.DB, r.Config, r.RailPaymentMethodService, clock),
 		// A declined card's vault, removed on the breaker's cleanup allowance.
-		intents.NewNMIVaultDiscardHandler(r.CollectionResolver),
-		intents.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
+		nmirail.NewNMIVaultDiscardHandler(r.CollectionResolver),
+		nmirail.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),
 	)
 	// An account-updater request is billed and may mint a vault token.
 	if r.CollectionResolver != nil {

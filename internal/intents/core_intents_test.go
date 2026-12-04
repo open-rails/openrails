@@ -28,7 +28,7 @@ func (s *stubRefundAdapter) KeepRelevantAfterSend() bool { return s.keepAfter }
 func (s *stubRefundAdapter) BeforeFence(context.Context, gen.BillingProviderIntent, RefundPayload) (any, *Outcome) {
 	return nil, nil
 }
-func (s *stubRefundAdapter) Send(context.Context, gen.BillingProviderIntent, RefundPayload, sendFence, any) Outcome {
+func (s *stubRefundAdapter) Send(context.Context, gen.BillingProviderIntent, RefundPayload, SendFence, any) Outcome {
 	return Succeeded(nil)
 }
 func (s *stubRefundAdapter) Verify(context.Context, gen.BillingProviderIntent, RefundPayload) Outcome {

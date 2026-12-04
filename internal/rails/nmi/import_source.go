@@ -11,7 +11,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -169,7 +168,7 @@ func (s *importSource) subscription(sub nmiint.V5Subscription, row nmiint.Recurr
 		return rails.ImportRecord{}, fmt.Errorf("nmi subscription %s states no amount", ref)
 	}
 	if sub.Plan != nil {
-		if plan := providercatalog.NMIPlan(*sub.Plan); plan.Ref != "" {
+		if plan := NMIPlan(*sub.Plan); plan.Ref != "" {
 			data.PlanTerms = &plan
 		}
 		data.Plan = strings.TrimSpace(sub.Plan.ID)

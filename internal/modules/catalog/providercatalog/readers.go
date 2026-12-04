@@ -8,35 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// decimal is a plain non-negative major-unit amount; currencyCode a code a
-// price may state.
-var (
-	decimal      = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
-	currencyCode = regexp.MustCompile(`^[A-Z][A-Z0-9]{2,9}$`)
-)
-
-// NMIPlan is an NMI plan as a price: NMI keeps no active flag and names no
-// currency. A plan stating both frequencies states no interval.
-func NMIPlan(p nmi.V5Plan) Price {
-	price := Price{Ref: strings.TrimSpace(p.ID), Name: strings.TrimSpace(p.PlanName)}
-	if amount := strings.TrimSpace(p.PlanAmount); decimal.MatchString(amount) {
-		price.Amount = amount
-	}
-	days, _ := strconv.Atoi(strings.TrimSpace(p.DayFrequency))
-	months, _ := strconv.Atoi(strings.TrimSpace(p.MonthFrequency))
-	switch {
-	case days > 0 && months > 0:
-	case days > 0:
-		price.IntervalHours = days * 24
-	case months > 0:
-		price.IntervalMonths = months
-	}
-	return price
-}
+// currencyCode is a currency code a price may state.
+var currencyCode = regexp.MustCompile(`^[A-Z][A-Z0-9]{2,9}$`)
 
 type stripeJSON struct {
 	Object     string          `json:"object"`
