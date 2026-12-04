@@ -23,7 +23,7 @@ WITH spent AS (
  WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND admitted_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
- WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id IS NULL AND updated_at>=sqlc.arg(day_since)::timestamptz
+ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND destructive_action_id IS NULL AND irreversible AND updated_at>=sqlc.arg(day_since)::timestamptz
    AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
@@ -50,7 +50,7 @@ WITH spent AS (
  WHERE admitted_at>=sqlc.arg(day_since)::timestamptz
  UNION ALL
  SELECT 1, coalesce(executed_at,updated_at), false FROM billing.provider_intents
- WHERE destructive_action_id IS NULL AND updated_at>=sqlc.arg(day_since)::timestamptz
+ WHERE destructive_action_id IS NULL AND irreversible AND updated_at>=sqlc.arg(day_since)::timestamptz
    AND origin<>'user' AND intent_type=ANY(sqlc.arg(write_types)::text[]) AND (
            (executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
         OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
@@ -66,7 +66,7 @@ SELECT count(*) FILTER (WHERE coalesce(executed_at,updated_at)>=sqlc.arg(hour_si
  count(*)::bigint AS daily
 FROM billing.provider_intents
 WHERE (sqlc.narg(merchant_id)::uuid IS NULL OR merchant_id=sqlc.narg(merchant_id)::uuid)
-  AND destructive_action_id IS NULL AND intent_type=ANY(sqlc.arg(cleanup_types)::text[]) AND updated_at>=sqlc.arg(day_since)::timestamptz
+  AND destructive_action_id IS NULL AND irreversible AND intent_type=ANY(sqlc.arg(cleanup_types)::text[]) AND updated_at>=sqlc.arg(day_since)::timestamptz
   AND ((executed_at IS NOT NULL AND executed_at>=sqlc.arg(day_since)::timestamptz)
     OR status IN ('unknown_needs_verify','failed_retryable','failed_terminal')
     OR (status='in_flight' AND sent_attempt=attempts));

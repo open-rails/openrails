@@ -361,16 +361,16 @@ func TestBlocks(t *testing.T) {
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
 		require.Equal(t, billing.PaymentMethodRemovalPending, readCardRemoval(t, raw).Status)
-		require.True(t, allHeld(t, a.world, a.alpha, "nmi_vault_delete", 1, incidents.HoldControls, incidents.ControlReadonly), "the removal waits on the readonly writes")
+		require.True(t, allHeld(t, a.world, a.alpha, "method_delete", 1, incidents.HoldControls, incidents.ControlReadonly), "the removal waits on the readonly writes")
 		require.Len(t, journal.core.Vaults(), 1, "nothing reaches NMI")
 		f := openIncidentAbout(t, a.alpha, incidents.HoldControls, incidents.ControlReadonly)
-		require.Equal(t, map[string]any{"nmi_vault_delete": float64(1)}, f.Evidence["by_type"])
+		require.Equal(t, map[string]any{"method_delete": float64(1)}, f.Evidence["by_type"])
 
 		// Raising the writes runs it, with no new request.
 		operator(t, a.world, "writes", "full", "alpha", "review done")
 		eventually(t, func() bool { return len(journal.core.Vaults()) == 0 }, 20*time.Second, 50*time.Millisecond, "the release removes the card at NMI")
 		eventually(t, func() bool {
-			ops := opsOf(t, a.world, "nmi_vault_delete")
+			ops := opsOf(t, a.world, "method_delete")
 			return len(ops) == 1 && ops[0].Status == "succeeded"
 		}, 20*time.Second, 50*time.Millisecond, "the removal is recorded done")
 		require.True(t, incidentClosed(t, a.alpha, f.ID))
@@ -509,7 +509,7 @@ func TestBlocks(t *testing.T) {
 		status, raw = c.a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+method.ID.String(), c.a.aliceToken, nil)
 		require.Equal(t, http.StatusNoContent, status, string(raw))
 		require.Len(t, c.p.core.Vaults(), vaults-1, "the spare PSP's removal reaches NMI")
-		removed := opsOf(t, c.a.world, "nmi_vault_delete")
+		removed := opsOf(t, c.a.world, "method_delete")
 		require.Len(t, removed, 1)
 		require.Equal(t, "succeeded", removed[0].Status)
 		require.Nil(t, removed[0].BlockedBy)

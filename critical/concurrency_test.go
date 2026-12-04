@@ -79,7 +79,7 @@ func heldStripeRefund(t *testing.T, s *sales, paid billing.PaymentID, key string
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
 	setWritePosture(t, s.a.world, "full", alpha)
-	return *refund, operationOf(t, s.a.world, intents.TypeStripeRefund, paid)
+	return *refund, operationOf(t, s.a.world, intents.TypeRefund, paid)
 }
 
 // stripeRefundPosts matches Stripe refund creates.
@@ -273,7 +273,7 @@ func stripeRefundKeyInUse(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("A's refund never reached Stripe")
 	}
-	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+	id := operationOf(t, w, intents.TypeRefund, paid.ID)
 
 	lapseLease(t, w, id)
 	_, err := store.PrepareDispatch(ctx, id, w.clock.Now())
@@ -317,7 +317,7 @@ func chargebackReleasesHeldRefund(t *testing.T) {
 	refund, err := s.a.alpha.Payments().Refund(t.Context(), "s20-202-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Before the chargeback"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentPending, refund.Status)
-	id := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+	id := operationOf(t, w, intents.TypeRefund, paid.ID)
 
 	s.chargeback(t, paid.ID, "dp_s20_202")
 	read, err := s.a.alpha.Payments().Get(t.Context(), paid.ID)

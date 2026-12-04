@@ -335,7 +335,7 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 		}
 	}
 
-	operations := testPlan("provider_intents", "intent_type text", "payload jsonb", "result_evidence jsonb")
+	operations := testPlan("provider_intents", "intent_type text", "rail text", "payload jsonb", "result_evidence jsonb")
 	for _, c := range []struct {
 		row map[string]string
 		ok  bool
@@ -345,7 +345,10 @@ func TestRowChecksHoldCustodyToItsWriters(t *testing.T) {
 		{map[string]string{"intent_type": "nmi_sale", "payload": `{"Card": {"number": "4242"}}`}, false},
 		{map[string]string{"intent_type": "invoice_collection", "payload": `{"custodian_binding": {"account_id": "a", "api_key": "snd_private"}}`}, false},
 		{map[string]string{"intent_type": "invoice_collection", "result_evidence": `{"qualified_receipt": {"nmi": {"transaction_id": "1", "raw": "x"}}}`}, false},
-		{map[string]string{"intent_type": "nmi_refund", "payload": `{"original_payment_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "refund_reason": "duplicate"}`, "result_evidence": `{"provider_refund_id": "re_1"}`}, true},
+		{map[string]string{"intent_type": "refund", "rail": "nmi", "payload": `{"original_payment_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "refund_reason": "duplicate"}`, "result_evidence": `{"provider_refund_id": "re_1"}`}, true},
+		{map[string]string{"intent_type": "refund", "rail": "ccbill", "result_evidence": `{"rail_subscription_id": "123", "booked": true}`}, true},
+		{map[string]string{"intent_type": "method_delete", "rail": "basis_theory", "result_evidence": `{"verified_absent": true, "vendor_method_id": "tok_1"}`}, true},
+		{map[string]string{"intent_type": "method_delete", "rail": "basis_theory", "result_evidence": `{"unknown": true}`}, false},
 		// Instructions to a provider and its answers are open, and screened.
 		{map[string]string{"intent_type": "nmi_delete_subscription", "payload": `{"user_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "rail_subscription_id": "100"}`}, true},
 		{map[string]string{"intent_type": "nmi_delete_subscription", "payload": `{"rail_subscription_id": "4111111111111111"}`}, false},
@@ -514,8 +517,8 @@ func TestHashTailedKeysAreTheRowsOwn(t *testing.T) {
 		row map[string]string
 		ok  bool
 	}{
-		{map[string]string{"intent_type": "nmi_refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, true},
-		{map[string]string{"intent_type": "nmi_refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + uuid.NewString() + `"}`}, false},
+		{map[string]string{"intent_type": "refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, true},
+		{map[string]string{"intent_type": "refund", "idempotency_key": refund, "payload": `{"original_payment_id": "` + uuid.NewString() + `"}`}, false},
 		{map[string]string{"intent_type": "nmi_sale", "idempotency_key": refund, "payload": `{"original_payment_id": "` + payment.String() + `"}`}, false},
 		{map[string]string{"intent_type": "nmi_delete_subscription", "subscription_id": subscription.String(), "psp_id": psp.String(),
 			"idempotency_key": intents.NMIDeleteIdempotencyKey(subscription, psp, "100") + ":action:" + uuid.NewString(), "payload": `{"rail_subscription_id": "100"}`}, true},
@@ -538,19 +541,19 @@ func TestHashTailedKeysAreTheRowsOwn(t *testing.T) {
 func TestRetainedOperationsByOutcome(t *testing.T) {
 	payload := []byte(`{"user_id": "01a236c1-2125-7548-9365-6da16ba0a9b9", "payment_method_id": "01a236c1-2125-7548-9365-6da16ba0a9b8"}`)
 	op := func(status string) gen.BillingProviderIntent {
-		return gen.BillingProviderIntent{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeNMIPaymentMethodDelete, Rail: "nmi", Status: status, Payload: payload}
+		return gen.BillingProviderIntent{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeMethodDelete, Rail: "nmi", Status: status, Payload: payload}
 	}
 	for _, status := range []string{intents.StatusSuperseded, intents.StatusExpired, intents.StatusFailedTerminal} {
-		if err := retainedChecks[intents.TypeNMIPaymentMethodDelete](op(status)); err != nil {
+		if err := retainedChecks[intents.TypeMethodDelete](op(status)); err != nil {
 			t.Errorf("a %s removal: %v", status, err)
 		}
 	}
-	if err := retainedChecks[intents.TypeNMIPaymentMethodDelete](op(intents.StatusSucceeded)); err == nil {
+	if err := retainedChecks[intents.TypeMethodDelete](op(intents.StatusSucceeded)); err == nil {
 		t.Error("a removal that succeeded with no evidence passed")
 	}
 	broken := op(intents.StatusSuperseded)
 	broken.Payload = []byte(`{}`)
-	if err := retainedChecks[intents.TypeNMIPaymentMethodDelete](broken); err == nil {
+	if err := retainedChecks[intents.TypeMethodDelete](broken); err == nil {
 		t.Error("a set-aside removal with no request passed")
 	}
 	confirmation := gen.BillingProviderIntent{ID: uuid.New(), MerchantID: uuid.MustParse(testMerchant), IntentType: intents.TypeNMIRecurringConfirmation, Status: intents.StatusSuperseded, Payload: []byte(`{}`)}

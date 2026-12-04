@@ -78,7 +78,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	}
 	out := engineDeps(deps)
 	for _, field := range mirror.Zero(out, rootPkg+"/internal/engine", rootPkg+"/internal/app", configPkg) {
-		if field != "Deps.BootstrapOptions.Migrations" { // a test seam of the engine's own
+		if field != "Deps.BootstrapOptions.Migrations" && field != "Deps.BootstrapOptions.DeploymentNotifications.Digest" { // engine-internal / remote-endpoint-only fields
 			t.Errorf("engineDeps leaves %s zero", field)
 		}
 	}

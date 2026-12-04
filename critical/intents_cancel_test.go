@@ -176,7 +176,7 @@ func TestIntentsCancel(t *testing.T) {
 		held, err := s.a.alpha.Payments().Refund(t.Context(), "j43-s18-refund", paid.ID, billing.RefundPaymentParams{Full: true, Reason: "Issued by mistake"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentPending, held.Status)
-		refund := operationOf(t, w, intents.TypeStripeRefund, paid.ID)
+		refund := operationOf(t, w, intents.TypeRefund, paid.ID)
 		canceled, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.a.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(refund)}, Reason: "issued by mistake"})
 		require.NoError(t, err)
 		require.Len(t, canceled.Canceled, 1)
@@ -208,7 +208,7 @@ func TestIntentsCancel(t *testing.T) {
 			return billing.ProviderIntentID(id)
 		}
 		left := []billing.ProviderIntentID{
-			seed(intents.TypeStripeRefund, map[string]any{"refund_sent_at": time.Now().UTC().Format(time.RFC3339Nano)}, false),
+			seed(intents.TypeRefund, map[string]any{"refund_sent_at": time.Now().UTC().Format(time.RFC3339Nano)}, false),
 			seed("stripe_tier_change", map[string]any{"update": map[string]any{"submitted_at": time.Now().UTC()}}, false),
 			seed(intents.TypeInvoiceCollection, map[string]any{}, true),
 		}

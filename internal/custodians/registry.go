@@ -127,7 +127,7 @@ var descriptors = []Descriptor{
 		Bound:            true,
 		ProxyRails:       []models.Rail{models.RailNMI},
 		Protocol:         ProtocolPSP,
-		DeleteOperation:  DeleteNMIVault,
+		DeleteOperation:  DeleteMethod,
 		CardChangeSource: "nmi_acu",
 	},
 	{
@@ -145,7 +145,7 @@ var descriptors = []Descriptor{
 		// NMI is the one rail with a detokenizing proxy charge path today.
 		ProxyRails:      []models.Rail{models.RailNMI},
 		Protocol:        ProtocolBasisTheory,
-		DeleteOperation: DeletePlatformMethod,
+		DeleteOperation: DeleteMethod,
 		AsksForUpdates:  true,
 		Secrets: []SecretKey{
 			// The PRIVATE application key. It authorizes detokenization —
@@ -181,7 +181,7 @@ var descriptors = []Descriptor{
 		MerchantDeclarable: true,
 		ProxyRails:         []models.Rail{models.RailNMI},
 		Protocol:           ProtocolHyperSwitch,
-		DeleteOperation:    DeleteHyperSwitchMethod,
+		DeleteOperation:    DeleteMethod,
 		RequiresBinding:    true,
 		Secrets:            []SecretKey{{Name: SecretAPIKey, Required: true, MerchantWritable: true}},
 		Settings: []SettingKey{
@@ -196,7 +196,7 @@ var descriptors = []Descriptor{
 		DisplayName:     "Platform",
 		ProxyRails:      []models.Rail{models.RailNMI},
 		Protocol:        ProtocolBasisTheory,
-		DeleteOperation: DeletePlatformMethod,
+		DeleteOperation: DeleteMethod,
 		AsksForUpdates:  true,
 		BrowserFlow:     FlowTokenize,
 		BrowserCSP: CSPSources{

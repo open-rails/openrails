@@ -383,14 +383,15 @@ type WebhookIngestor interface {
 	// Prepare runs post-pinning work (e.g. thin-event hydration) and constructs
 	// the dispatch message.
 	Prepare(ctx context.Context, req WebhookRequest, candidate WebhookCandidate, extracted, verified any) (WebhookDispatchMessage, *WebhookRefusal)
-	// Apply dispatches a verified webhook message through the webhook engine.
-	Apply(ctx context.Context, msg WebhookDispatchMessage) error
+	// Apply dispatches a verified webhook message through the caller's
+	// dispatcher (typed as any to keep Layer 0 free of a webhooks import).
+	Apply(ctx context.Context, dispatcher any, msg WebhookDispatchMessage) error
 }
 
 // OrphanEventReplayer replays a kept orphan provider event once its object is
 // recorded.
 type OrphanEventReplayer interface {
-	ReplayOrphan(ctx context.Context, eventType, key string, body json.RawMessage) error
+	ReplayOrphan(ctx context.Context, dispatcher any, eventType, key string, body json.RawMessage) error
 }
 
 // RefNormalizer canonicalizes a provider subscription identifier on the rail.

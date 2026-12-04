@@ -22,8 +22,8 @@ SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded
        COALESCE(bool_or(status='succeeded' AND payload->>'detach_only' IS DISTINCT FROM 'true'),false)::boolean AS erased
 FROM billing.provider_intents
 WHERE merchant_id=sqlc.arg(merchant_id)::uuid
-  AND custodian_id=sqlc.arg(custodian_id)::uuid
-  AND intent_type IN ('hyperswitch_method_delete','platform_method_delete')
+  AND custodian_id=sqlc.arg(custodian_id)::uuid AND custodian_id IS NOT NULL
+  AND intent_type = 'method_delete'
   AND payload->'instrument'->>'rail_method_ref'=sqlc.arg(method_ref)::text;
 
 -- name: RemovePaymentMethodForDeletion :execrows
@@ -43,7 +43,7 @@ FOR SHARE;
 -- name: LockCustodianMethodDelete :one
 SELECT * FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND intent_type IN ('hyperswitch_method_delete','platform_method_delete')
+  AND intent_type = 'method_delete' AND custodian_id IS NOT NULL
 FOR UPDATE;
 
 -- name: CompleteCustodianMethodDelete :execrows
@@ -52,13 +52,13 @@ SET status = 'succeeded', result_evidence = sqlc.arg(evidence)::jsonb,
     lease_expires_at = NULL, executed_at = sqlc.arg(now)::timestamptz,
     updated_at = sqlc.arg(now)::timestamptz, last_failure_reason = NULL
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND intent_type IN ('hyperswitch_method_delete','nmi_vault_delete','platform_method_delete')
+  AND intent_type = 'method_delete'
   AND status IN ('in_flight', 'unknown_needs_verify');
 
 -- name: LockNativeMethodDelete :one
 SELECT * FROM billing.provider_intents
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid
-  AND intent_type = 'nmi_vault_delete'
+  AND intent_type = 'method_delete' AND psp_id IS NOT NULL
 FOR UPDATE;
 
 -- name: NativeVaultDeletionState :one
@@ -66,8 +66,8 @@ SELECT COALESCE(bool_or(status NOT IN ('succeeded','failed_terminal','superseded
        COALESCE(bool_or(status='succeeded' AND
          (payload->>'billing_entry_only' IS DISTINCT FROM 'true' OR payload->>'rail_method_ref'=sqlc.arg(method_ref)::text)),false)::boolean AS erased
 FROM billing.provider_intents
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND psp_id=sqlc.arg(psp_id)::uuid
-  AND intent_type='nmi_vault_delete' AND payload->>'rail_customer_ref'=sqlc.arg(customer_ref)::text;
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND psp_id=sqlc.arg(psp_id)::uuid AND psp_id IS NOT NULL
+  AND intent_type='method_delete' AND payload->>'rail_customer_ref'=sqlc.arg(customer_ref)::text;
 
 -- A PSP account owns the vault namespace; a differently cased imported rail
 -- label cannot make another local billing entry disappear from the decision.

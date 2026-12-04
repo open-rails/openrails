@@ -75,7 +75,7 @@ approved or canceled it and why, when it executed and the provider's answer.`,
 	}
 	cmd.Flags().StringVar(&status, "status", "active", "Status filter: active (the live working set: pending, in_flight, failed_retryable, unknown), pending, in_flight, succeeded, failed_retryable, failed (terminal), unknown, superseded, expired, all")
 	cmd.Flags().StringVar(&provider, "rail", "", "Rail filter (e.g. nmi, stripe)")
-	cmd.Flags().StringVar(&intentType, "type", "", "Intent type filter (e.g. nmi_delete_subscription, manual_rebill, stripe_refund)")
+	cmd.Flags().StringVar(&intentType, "type", "", "Intent type filter (e.g. nmi_delete_subscription, manual_rebill, refund)")
 	cmd.Flags().StringVar(&format, "format", "table", "Output format: table, json")
 	cmd.Flags().StringVar(&merchantSlug, "merchant", "", "Merchant public name or id:<uuid> (required)")
 	cmd.Flags().IntVar(&limit, "limit", 500, "Maximum rows to list")

@@ -199,7 +199,7 @@ SET status = 'succeeded',
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = sqlc.arg(claim_token)::int
-  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','method_delete','subscription_collection');
 
 -- name: MarkProviderIntentFailedRetryable :execrows
 UPDATE billing.provider_intents
@@ -248,7 +248,7 @@ SET status = 'failed_terminal',
     updated_at = now()
 WHERE provider_intents.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id) AND status IN ('in_flight', 'unknown_needs_verify')
   AND claim_token = sqlc.arg(claim_token)::int
-  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','nmi_vault_delete','hyperswitch_method_delete','platform_method_delete','subscription_collection');
+  AND intent_type NOT IN ('invoice_collection','manual_rebill','nmi_upgrade','stripe_tier_change','nmi_sale','initial_membership','method_delete','subscription_collection');
 
 -- Park: the attempt was deliberately NOT made (mode gate, kill switch,
 -- unconfigured client). The intent goes back to pending with the reason
@@ -820,7 +820,7 @@ WHERE id = sqlc.arg(id)::uuid AND merchant_id = sqlc.arg(merchant_id)::uuid
 -- (provider_intents_ccbill_refund_target_idx).
 -- name: ListCCBillRefundsOfSubscription :many
 SELECT * FROM billing.provider_intents
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_type = 'ccbill_refund'
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND intent_type = 'refund' AND rail = 'ccbill'
   AND ltrim(payload ->> 'provider_target', '0') = ltrim(sqlc.arg(subscription)::text, '0');
 
 -- The references among refs that name an unresolved operation of the

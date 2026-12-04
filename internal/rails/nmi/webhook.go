@@ -102,10 +102,10 @@ func (r *Rail) Prepare(_ context.Context, req rails.WebhookRequest, candidate ra
 
 // Apply verifies the dispatched delivery's signature again with the secret
 // that verified it, then applies it.
-func (r *Rail) Apply(ctx context.Context, msg rails.WebhookDispatchMessage) error {
-	d := r.dispatcher()
-	if d == nil {
-		return fmt.Errorf("nmi webhook dispatcher is not wired")
+func (r *Rail) Apply(ctx context.Context, dispatcher any, msg rails.WebhookDispatchMessage) error {
+	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
+	if !ok || d == nil {
+		return fmt.Errorf("nmi webhook dispatcher is required")
 	}
 	secret := strings.TrimSpace(msg.SigningSecret)
 	if secret == "" {
@@ -117,10 +117,10 @@ func (r *Rail) Apply(ctx context.Context, msg rails.WebhookDispatchMessage) erro
 	return d.ApplyNMIWebhook(ctx, msg)
 }
 
-func (r *Rail) ReplayOrphan(ctx context.Context, eventType, key string, body json.RawMessage) error {
-	d := r.dispatcher()
-	if d == nil {
-		return fmt.Errorf("nmi webhook dispatcher is not wired")
+func (r *Rail) ReplayOrphan(ctx context.Context, dispatcher any, eventType, key string, body json.RawMessage) error {
+	d, ok := dispatcher.(*webhooks.WebhookDispatcher)
+	if !ok || d == nil {
+		return fmt.Errorf("nmi webhook dispatcher is required")
 	}
 	return d.ReplayNMIOrphan(ctx, eventType, key, body)
 }

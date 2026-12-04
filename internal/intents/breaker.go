@@ -20,19 +20,16 @@ const TypeNMIVaultDiscard = "nmi_vault_discard"
 // irreversibleIntentTypes are the provider writes OpenRails cannot undo: a
 // subscription stopped at its provider, a vaulted card deleted, money
 // refunded. The destructive-action breaker holds each at execution while its
-// scope is tripped, and counts one no admitted action spent for. The schema's
-// provider_intents_irreversible_idx lists the same types.
+// scope is tripped, and counts one no admitted action spent for.
+// billing.provider_intents.irreversible is a generated column mirroring this
+// set and indexed by provider_intents_irreversible_idx.
 var irreversibleIntentTypes = []string{
 	TypeCCBillCancelSubscription,
-	TypeCCBillRefund,
-	TypeHyperSwitchMethodDelete,
+	TypeMethodDelete,
 	TypeNMIDeleteSubscription,
-	TypeNMIRefund,
-	TypeNMIPaymentMethodDelete,
 	TypeNMIVaultDiscard,
-	TypePlatformMethodDelete,
+	TypeRefund,
 	TypeStripeCancelSubscription,
-	TypeStripeRefund,
 }
 
 // IsIrreversibleIntentType reports a type the breaker holds at execution.
@@ -54,9 +51,7 @@ func BreakerOperations() destructive.ProviderOperations {
 var armedIntentTypes = map[string]struct{}{
 	TypeNMIDeleteSubscription:    {},
 	TypeCCBillCancelSubscription: {},
-	TypeNMIPaymentMethodDelete:   {},
-	TypeHyperSwitchMethodDelete:  {},
-	TypePlatformMethodDelete:     {},
+	TypeMethodDelete:             {},
 }
 
 // ArmedIntentTypes returns the types destructive arming holds, sorted.

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/destructive"
 )
 
@@ -40,7 +41,7 @@ func validatePaymentMethodDeleteAuthority(ctx context.Context, p EnqueueParams) 
 		return err
 	}
 	customer := coordinates.CustomerID
-	if p.IntentType == TypeNMIPaymentMethodDelete {
+	if p.Provider == string(models.RailNMI) {
 		customer, err = uuid.Parse(coordinates.UserID)
 		if err != nil {
 			return err
@@ -64,22 +65,15 @@ func isSelfServicePaymentMethodDelete(in gen.BillingProviderIntent) bool {
 	if err != nil || actor == uuid.Nil {
 		return false
 	}
-	switch in.IntentType {
-	case TypePlatformMethodDelete:
-		p, err := DecodePlatformMethodDelete(in)
-		return err == nil && p.CustomerID == actor
-	case TypeHyperSwitchMethodDelete:
-		p, err := DecodeHyperSwitchMethodDelete(in)
-		return err == nil && p.CustomerID == actor
-	case TypeNMIPaymentMethodDelete:
-		p, err := decodeNMIVaultDeletePayload(in)
-		if err != nil || in.Rail != "nmi" || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
-			return false
-		}
-		customer, err := uuid.Parse(p.UserID)
-		return err == nil && customer == actor
+	if in.IntentType != TypeMethodDelete {
+		return false
 	}
-	return false
+	adapter, ok := methodDeleteCodec(in.Rail)
+	if !ok {
+		return false
+	}
+	_, customer, ok := adapter.TargetCard(in)
+	return ok && customer == actor
 }
 
 // Explicit merchant/host card removal is a scoped billing command, not an
@@ -97,18 +91,15 @@ func requestedPaymentMethodDelete(ctx context.Context, in gen.BillingProviderInt
 	if !ok || action.ID != *in.DestructiveActionID || action.MerchantID != in.MerchantID || action.Kind != destructive.DeletePaymentMethod {
 		return false
 	}
-	switch in.IntentType {
-	case TypePlatformMethodDelete:
-		p, err := DecodePlatformMethodDelete(in)
-		return err == nil && action.Target == p.PaymentMethodID.String()
-	case TypeHyperSwitchMethodDelete:
-		p, err := DecodeHyperSwitchMethodDelete(in)
-		return err == nil && action.Target == p.PaymentMethodID.String()
-	case TypeNMIPaymentMethodDelete:
-		p, err := decodeNMIVaultDeletePayload(in)
-		return err == nil && action.Target == p.PaymentMethodID.String() && in.Rail == "nmi" && in.PspID != nil && *in.PspID != uuid.Nil && in.CustodianID == nil && methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID)
+	if in.IntentType != TypeMethodDelete {
+		return false
 	}
-	return false
+	adapter, ok := methodDeleteCodec(in.Rail)
+	if !ok {
+		return false
+	}
+	methodID, _, ok := adapter.TargetCard(in)
+	return ok && action.Target == methodID.String()
 }
 
 // ResolveActor picks the actor for a producing enqueue: an explicit override

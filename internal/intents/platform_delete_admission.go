@@ -17,13 +17,13 @@ import (
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
 
-func (h *PlatformMethodDeleteHandler) admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
+func (h *platformMethodDeleteAdapter) Admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
 	var operation gen.BillingProviderIntent
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return operation, err
 	}
-	if pm == nil || pm.CustomerID == uuid.Nil || custodians.ProtocolOf(pm.Custodian) != custodians.ProtocolBasisTheory || pm.CustodianID == uuid.Nil || pm.RailCustomerRef != "" || pm.RailMethodRef == "" || h.Rails == nil {
+	if pm == nil || pm.CustomerID == uuid.Nil || custodians.ProtocolOf(pm.Custodian) != custodians.ProtocolBasisTheory || pm.CustodianID == uuid.Nil || pm.RailCustomerRef != "" || pm.RailMethodRef == "" || h.Methods == nil {
 		return operation, paymentmethods.ErrPaymentMethodDeleteUnsafe
 	}
 	origin, actor := paymentMethodDeleteAuthority(ctx, pm.CustomerID)
@@ -95,7 +95,7 @@ func (h *PlatformMethodDeleteHandler) admit(ctx context.Context, store *Store, p
 		if !ok || tenant == "" || strings.Contains(tenant, "/") {
 			return paymentmethods.ErrPaymentMethodDeleteUnsafe
 		}
-		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: pm.Custodian, CustodianID: pm.CustodianID, IntentType: TypePlatformMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now(), Inline: true, Payload: PlatformMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, Instrument: charge.FreezeCustody(current), TenantID: tenant, Environment: account.Environment}})
+		operation, err = scoped.enqueue(ctx, EnqueueParams{MerchantID: mid.UUID(), Provider: pm.Custodian, CustodianID: pm.CustodianID, IntentType: TypeMethodDelete, IdempotencyKey: key, Origin: origin, Actor: actor, OriginReason: "user payment-method delete", NextAttemptAt: h.Clock.Now(), Inline: true, Payload: PlatformMethodDeletePayload{CustomerID: pm.CustomerID, PaymentMethodID: pm.ID, Instrument: charge.FreezeCustody(current), TenantID: tenant, Environment: account.Environment}})
 		if err != nil {
 			return err
 		}
@@ -107,7 +107,7 @@ func (h *PlatformMethodDeleteHandler) admit(ctx context.Context, store *Store, p
 	return operation, err
 }
 
-func (h *PlatformMethodDeleteHandler) checkRemoval(ctx context.Context, in gen.BillingProviderIntent, p PlatformMethodDeletePayload) error {
+func (h *platformMethodDeleteAdapter) checkRemoval(ctx context.Context, in gen.BillingProviderIntent, p PlatformMethodDeletePayload) error {
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: in.MerchantID, ID: p.CustomerID}); err != nil {

@@ -119,16 +119,16 @@ var operationShapes = func() map[string]shape {
 		"nmi_card_vault.result_evidence":    open("vault_id:vault billing_id:vault"),
 		"nmi_payment_source_update.payload": open("new_vault_id:vault old_vault_id:vault"),
 
-		"nmi_vault_delete.payload":          keys("billing_entry_only user_id payment_method_id rail_customer_ref:vault rail_method_ref:vault"),
-		"nmi_vault_delete.result_evidence":  keys("deleted verified_absent verified_entry_absent already_absent no_rail_customer_ref vault_id:vault billing_id:vault scoped_to_billing_entry"),
+		"method_delete.nmi.payload":         keys("billing_entry_only user_id payment_method_id rail_customer_ref:vault rail_method_ref:vault"),
+		"method_delete.nmi.result_evidence": keys("deleted verified_absent verified_entry_absent already_absent no_rail_customer_ref vault_id:vault billing_id:vault scoped_to_billing_entry"),
 		"nmi_vault_discard.payload":         keys("vault_id:vault"),
 		"nmi_vault_discard.result_evidence": keys("deleted already_absent verified_absent vault_id:vault"),
-		"platform_method_delete.payload": keys("customer_id payment_method_id tenant_id environment").
+		"method_delete.platform.payload": keys("customer_id payment_method_id tenant_id environment").
 			with(map[string]shape{"instrument": instrument}),
-		"platform_method_delete.result_evidence": keys("verified_absent vendor_method_id"),
-		"hyperswitch_method_delete.payload": keys("customer_id payment_method_id environment detach_only").
+		"method_delete.platform.result_evidence": keys("verified_absent vendor_method_id"),
+		"method_delete.hyperswitch.payload": keys("customer_id payment_method_id environment detach_only").
 			with(map[string]shape{"instrument": instrument, "binding": hyperswitch}),
-		"hyperswitch_method_delete.result_evidence": keys("physically_deleted detached vendor_method_id"),
+		"method_delete.hyperswitch.result_evidence": keys("physically_deleted detached vendor_method_id"),
 
 		"invoice_collection.payload": keys("order_captcha_subjects initiator order_id invoice_id customer_id payment_id payment_method_id rail currency " +
 			"amount:amount amount_minor:amount description provider_customer_ref").with(map[string]shape{"custodian_binding": hyperswitch, "instrument": instrument}),
@@ -195,12 +195,9 @@ var operationShapes = func() map[string]shape {
 			"new_subscription_pda plan_owner treasury plan_id:plan mint_symbol amount_base_units:amount period_hours plan_created_at amount:amount currency upgrade " +
 			"first_charge_base_units:amount first_charge_micros:amount prepared_at"),
 		"solana_tier_change.result_evidence": keys("transaction_id never_landed").with(map[string]shape{"operator_resolution": resolution}),
-		"nmi_refund.payload":                 refundPayload,
-		"stripe_refund.payload":              refundPayload,
-		"ccbill_refund.payload":              refundPayload,
-		"nmi_refund.result_evidence":         refundEvidence,
-		"stripe_refund.result_evidence":      refundEvidence,
-		"ccbill_refund.result_evidence": keys("rail_subscription_id amount results refund_refused raw_status timesRebilled refundsIssued voidsIssued " +
+		"refund.payload":                     refundPayload,
+		"refund.result_evidence":             refundEvidence,
+		"refund.ccbill.result_evidence": keys("rail_subscription_id amount results refund_refused raw_status timesRebilled refundsIssued voidsIssued " +
 			"chargebacksIssued via_verifier booked refund_sent_at refund_confirmed_at provider_reference destructive_no_effect destructive_before_effect").
 			with(map[string]shape{"operator_resolution": resolution}),
 	}

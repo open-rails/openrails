@@ -240,7 +240,7 @@ var customerKeyKinds = map[string]string{
 func operationKey(r row, v string) string {
 	typ := r.text("intent_type")
 	switch typ {
-	case intents.TypeNMIRefund, intents.TypeStripeRefund, intents.TypeCCBillRefund:
+	case intents.TypeRefund:
 		// A refund's key ends in the digest of its caller's key, after the
 		// payment it refunds (intents.RefundIdempotencyKey).
 		payment, err := uuid.Parse(r.jsonText("payload", "original_payment_id"))
@@ -388,10 +388,21 @@ func (t *tablePlan) inspect(values []*string) error {
 }
 
 // shapeOf is the shape of the row's JSON column: a provider operation's by its
-// type, else its column's, else all text.
+// type and rail (when a unified type's rails carry distinct shapes) or type,
+// else its column's, else all text.
 func (r row) shapeOf(column string) shape {
 	if r.table.Name == "provider_intents" && (column == "payload" || column == "result_evidence") {
-		if s, ok := operationShapes[r.text("intent_type")+"."+column]; ok {
+		typ := r.text("intent_type")
+		rail := r.text("rail")
+		if rail == models.CustodianBasisTheory {
+			rail = models.CustodianPlatform
+		}
+		if rail != "" {
+			if s, ok := operationShapes[typ+"."+rail+"."+column]; ok {
+				return s
+			}
+		}
+		if s, ok := operationShapes[typ+"."+column]; ok {
 			return s
 		}
 		return operationShapes[column]
