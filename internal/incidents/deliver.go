@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -155,9 +156,9 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 		return notice{}, err
 	}
 	n := notice{id: key, sequence: at.UnixMicro(), severity: row.Severity, createdAt: row.OpenedAt}
-	link := strings.TrimRight(consoleURL, "/") + "/ops?incident=" + billing.IncidentID(row.ID).String()
 	n.data = map[string]any{"incident_id": billing.IncidentID(row.ID).String(), "type": row.Type, "label": t.Label, "fix": t.Fix,
-		"subject": row.Subject, "severity": row.Severity, "deployment": row.MerchantID == nil, "link": link, "actions": actions(row)}
+		"subject": row.Subject, "severity": row.Severity, "deployment": row.MerchantID == nil,
+		"link": incidentLink(consoleURL, "/ops/incidents/"+billing.IncidentID(row.ID).String(), row.MerchantID), "actions": actions(row)}
 	if row.PspID != nil {
 		n.data["psp_id"] = billing.PSPID(*row.PspID).String()
 	}
@@ -175,8 +176,18 @@ func read(ctx context.Context, q *gen.Queries, row gen.BillingIncident, episode 
 	n.withdrawn = group.Open == 0
 	n.severity = group.Severity
 	n.data["open"] = group.Open
-	n.data["link"] = strings.TrimRight(consoleURL, "/") + "/ops?type=" + row.Type
+	n.data["link"] = incidentLink(consoleURL, "/ops/incidents?"+url.Values{"type": {row.Type}}.Encode(), row.MerchantID)
 	return n, nil
+}
+
+// incidentLink is the console page at path, naming a merchant's incident's
+// merchant (#merchant=) so a console serving several opens it there.
+func incidentLink(consoleURL, path string, merchant *uuid.UUID) string {
+	link := strings.TrimRight(consoleURL, "/") + path
+	if merchant != nil {
+		link += "#merchant=" + billing.MerchantID(*merchant).String()
+	}
+	return link
 }
 
 // actions are what a person may do now about row, each its route.

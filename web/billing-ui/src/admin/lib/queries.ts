@@ -37,7 +37,7 @@ export async function collectPages<T>(
   return { data, next_cursor: null }
 }
 
-// BELL_PAGE is how many open incidents the bell reads.
+// BELL_PAGE is how many incidents the bell reads.
 const BELL_PAGE = 100
 
 type MerchantRoot = readonly string[]
@@ -90,6 +90,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listCustomers,
     listSharedCards,
     listIncidents,
+    getIncident,
     listIncidentItems,
     getForecast,
     listPaymentAttempts,
@@ -504,31 +505,43 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     // incidents pages the incidents a filter names.
     incidents: (
       filter: IncidentFilter,
-      page: { limit: number; cursor?: string },
-      enabled = true
+      page: { limit: number; cursor?: string }
     ) =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "incidents", { ...filter, ...page }],
+        queryKey: [...queryKeys.ops(), "incidents", "list", filter, page],
         queryFn: ({ signal }) =>
           listIncidents(
             filter,
-            filter.ids
-              ? {}
-              : { limit: page.limit, cursor: page.cursor || undefined },
+            { limit: page.limit, cursor: page.cursor || undefined },
             signal
           ),
         placeholderData: keepPreviousData,
-        enabled,
         meta: { errorAction: "Load incidents" },
       }),
-    // incidentItems pages the open records one incident is about.
-    incidentItems: (id: string, page: { limit: number; cursor?: string }) =>
+    // incident is one incident; its page reports one that is not there.
+    incident: (id: string) =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "incidents", id, "items", page],
+        queryKey: [...queryKeys.ops(), "incidents", id],
+        queryFn: ({ signal }) => getIncident(id, signal),
+        enabled: Boolean(id),
+      }),
+    // incidentItems pages the records one incident is about: the open ones,
+    // or with all every one.
+    incidentItems: (
+      id: string,
+      page: { limit: number; cursor?: string },
+      all = false
+    ) =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "incidents", id, "items", all, page],
         queryFn: ({ signal }) =>
           listIncidentItems(
             id,
-            { limit: page.limit, cursor: page.cursor || undefined },
+            {
+              limit: page.limit,
+              cursor: page.cursor || undefined,
+              include_cleared: all || undefined,
+            },
             signal
           ),
         placeholderData: keepPreviousData,
@@ -664,17 +677,19 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => listDisputePrograms(at, signal),
         meta: { errorAction: "Load dispute programs" },
       }),
-    // The bell lists the open incidents that need a person, neither
-    // acknowledged nor snoozed, from the first page of the open ones. Nothing
+    // The bell is the open incidents that need a person, neither
+    // acknowledged nor snoozed: a page of them, the gravest first. Nothing
     // polls them: the bell reads them on mount, when it opens, on return to
     // the page and on navigation, and acting on an incident invalidates them.
     notifications: (enabled: boolean) =>
       queryOptions({
         queryKey: queryKeys.notifications(),
-        queryFn: async ({ signal }) => {
-          const page = await listIncidents({}, { limit: BELL_PAGE }, signal)
-          return page.data.filter((i) => i.needs_person && !i.acknowledged_at)
-        },
+        queryFn: ({ signal }) =>
+          listIncidents(
+            { needs_person: true, acknowledged: false },
+            { limit: BELL_PAGE },
+            signal
+          ),
         enabled,
         retry: false,
       }),

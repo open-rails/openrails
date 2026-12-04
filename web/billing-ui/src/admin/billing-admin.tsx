@@ -289,7 +289,7 @@ function areaOf(
       allowed: access.admin === "read" || access.admin === "update",
     }
   // The forecast is the pending actions' own, without the configuration.
-  if (under("/ops/pending-actions"))
+  if (under("/ops/forecast"))
     return {
       name: "pending actions",
       allowed:

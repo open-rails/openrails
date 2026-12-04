@@ -335,7 +335,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		return fail(fmt.Errorf("server: HTTP surface: %w", err))
 	}
 	if consoleEnabled {
-		s.graph.Runtime.SetConsoleURL(strings.TrimRight(cfg.Engine.PublicURL, "/") + adminconsole.Path)
+		s.graph.Runtime.SetConsoleURL(strings.TrimRight(cfg.Engine.PublicURL, "/") + adminconsole.BillingPath)
 	}
 	return s, nil
 }
