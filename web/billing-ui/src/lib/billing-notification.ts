@@ -93,9 +93,36 @@ export function isPaymentFailure(eventType: string | undefined): boolean {
   ].includes(eventType ?? "")
 }
 
-/** Every OpenRails notice: billing renders it. */
+/** The event types OpenRails tells customers of; its operators' incidents
+ * (`openrails.incident`) are not among them. */
+const customerEventTypes = new Set([
+  "account_delinquency_cleared",
+  "account_delinquent",
+  "agreement_revoked",
+  "balance_depleted",
+  "balance_low",
+  "invoice_collection_stopped",
+  "invoice_due",
+  "invoice_overdue",
+  "one_off_purchase_completed",
+  "payment_authentication_required",
+  "payment_method_auto_updated",
+  "payment_method_failed",
+  "payment_method_update_required",
+  "premium_ended",
+  "premium_renewed",
+  "premium_started",
+  "refund_completed",
+  "subscription_canceled",
+  "subscription_changed",
+  "subscription_plan_change_scheduled",
+  "subscription_reprice_scheduled",
+  "usage_charged",
+])
+
+/** A notice OpenRails tells a customer: billing renders it. */
 export function isBillingNotification(item: BillingNotificationItem): boolean {
-  return eventTypeOf(item) !== undefined
+  return customerEventTypes.has(eventTypeOf(item) ?? "")
 }
 
 /** The notice's guidance, from its recovery_action field; not a claim that a debt remains open. */

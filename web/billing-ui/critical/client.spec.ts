@@ -537,7 +537,7 @@ test("OR-UI-09: an OpenRails notice renders from its kind, keyed fields and link
         kind: "openrails.payment_method_failed",
         data: {
           title: "Your payment to Alpha didn't go through",
-          body: "Hi Ada,\n\nWe couldn't take your payment.",
+          body: "We couldn't take your payment.",
           fields: [
             { key: "retry_status", value: "payment_method_required", type: "data" },
             { key: "recovery_action", value: "update_payment_method", type: "data" },
@@ -581,9 +581,16 @@ test("OR-UI-09: an OpenRails notice renders from its kind, keyed fields and link
     "href",
     "https://alpha.example/billing"
   )
-  // A bare kind is not OpenRails' notice.
+  // A bare kind is not OpenRails' notice, nor is an incident its operators
+  // are told of.
   await page.evaluate(() =>
     window.showNotification({ kind: "payment_method_failed", data: {} }, {})
+  )
+  await page.evaluate(() =>
+    window.showNotification(
+      { kind: "openrails.incident", data: { title: "Customer notices wait for their destination", body: "", fields: [] } },
+      {}
+    )
   )
   await expect(page.locator('[data-orck="billing-notification"]')).toHaveCount(2)
 })
