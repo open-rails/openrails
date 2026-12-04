@@ -14,13 +14,13 @@ func TestCreditAtomicity(t *testing.T) {
 	t.Run("OR-J22-S04/batch-conflict-rolls-back-ledger-and-events", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		existing := billing.CreateWalletGrantParams{CustomerID: customer, Currency: "USD", Amount: 50, Source: "critical", SourceID: "existing-receipt"}
+		existing := billing.CreateWalletGrantParams{CustomerID: customer, Currency: walletUnit, Amount: 50, Source: "critical", SourceID: "existing-receipt"}
 		initial, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{existing})
 		require.NoError(t, err)
 		require.Len(t, initial, 1)
 		before, err := invoke[*billing.EventPage](t.Context(), w.alpha, "ListEvents", billing.EventListParams{Limit: 100})
 		require.NoError(t, err)
-		first := billing.CreateWalletGrantParams{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "new-receipt"}
+		first := billing.CreateWalletGrantParams{CustomerID: customer, Currency: walletUnit, Amount: 100, Source: "critical", SourceID: "new-receipt"}
 		conflict := existing
 		conflict.Amount = 51
 		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{first, conflict})

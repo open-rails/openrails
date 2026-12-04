@@ -389,7 +389,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		expires := w.clock.Now().Add(time.Hour)
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
 		require.NoError(t, err)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, usageInput(customer, "while-live", 2))

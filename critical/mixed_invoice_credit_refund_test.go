@@ -43,7 +43,7 @@ func newMixedSale(t *testing.T, configure ...func(*world)) *mixedSale {
 	t.Helper()
 	a, p := newPaymentWorld(t, configure...)
 	pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
 	packPrice, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
@@ -94,7 +94,7 @@ func mixedPendingRefund(t *testing.T) {
 	payment := m.buy(t, "mixed-pending-refund")
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	// Credit without expiry is drawn after the purchased grant.
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
@@ -135,7 +135,7 @@ func mixedPendingRefund(t *testing.T) {
 	spend(t, a.alpha, m.customer, "unrefunded", 5_000_000)
 	// The usage is pending; a top-up does not post it.
 	a.clock.Advance(time.Second)
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, m.customer, 26_000_000, 5_000_000, 31_000_000)
 
@@ -333,7 +333,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	m := newMixedSale(t)
 	a, p := m.a, m.p
 	pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "small-pack", DisplayName: "Small pack", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(7)), ExpiresAfterDays: ptr(365)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(7)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "small-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)
@@ -419,7 +419,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	_, err := a.alpha.Customers().Update(t.Context(), m.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
 	require.NoError(t, err)
 	pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "small-pack", DisplayName: "Small pack", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(7)), ExpiresAfterDays: ptr(365)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(7)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "small-pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)

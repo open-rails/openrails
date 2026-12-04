@@ -432,7 +432,7 @@ products:
 		require.NoError(t, json.Unmarshal(raw, &stored))
 		full.Key, full.DisplayName, full.Description = "retry-full", "Retry full", "Description"
 		full.Entitlements, full.RequiredEntitlements = []string{"a:read", "z:read"}, []string{"a:owned", "z:owned"}
-		full.CreditGrant = &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(1_000_000)), ExpiresAfterDays: ptr(365)}
+		full.CreditGrant = &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(1_000_000)), ExpiresAfterDays: ptr(365)}
 		full.TierGroup = nil
 		status, raw = a.request(t, http.MethodPost, path, a.alphaKey.Secret, full)
 		require.Equal(t, http.StatusCreated, status, string(raw))

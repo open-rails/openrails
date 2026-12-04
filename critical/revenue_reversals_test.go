@@ -366,7 +366,7 @@ func TestRevenueReversals(t *testing.T) {
 			m.notice(t, "evt_decided_share_won", "charge.dispute.closed", dispute)
 			balance(t, a.alpha, m.customer, 0, 0, 0)
 			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
-				CustomerID: m.customer, Currency: "USD", Amount: 4_000_000, Source: "critical", SourceID: "compensation",
+				CustomerID: m.customer, Currency: walletUnit, Amount: 4_000_000, Source: "critical", SourceID: "compensation",
 			}})
 			require.NoError(t, err)
 			applyGrantReversal(t, a.world, payment.UUID(), r)
@@ -502,7 +502,7 @@ func TestRevenueReversals(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
 		require.NoError(t, err)
 		pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
-			CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
+			CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000))}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)

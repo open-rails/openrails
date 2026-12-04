@@ -173,7 +173,7 @@ func noStorePurchases(t *testing.T) {
 	ctx := t.Context()
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	pack, err := invoke[*billing.Product](ctx, a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credit-pack", DisplayName: "Credit pack", Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)}})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](ctx, a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 	require.NoError(t, err)

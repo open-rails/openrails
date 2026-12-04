@@ -218,7 +218,7 @@ func TestUsageContracts(t *testing.T) {
 		})
 		customer := billing.CustomerID(uuid.New())
 		grant := func(id string, amount int64) {
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
+			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount, Source: "critical", SourceID: id}})
 			require.NoError(t, err)
 		}
 		failed := func(id string, amount int64) billing.UsageEvent {
@@ -260,9 +260,9 @@ func TestUsageContracts(t *testing.T) {
 		usageMeter(t, w.alpha, 100)
 		usageMeter(t, w.beta, 100)
 		customer, own := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
-		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
+		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "funded"}})
 		require.NoError(t, err)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: own, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funded"}})
+		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: own, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "funded"}})
 		require.NoError(t, err)
 		// Alpha's correction stops while it holds its usage fence.
 		held, release := make(chan struct{}), make(chan struct{})

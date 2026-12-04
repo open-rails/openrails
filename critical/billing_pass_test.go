@@ -334,7 +334,7 @@ func TestBillingPass(t *testing.T) {
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		midnight := nextHour(w.clock.Now()).Truncate(24 * time.Hour).Add(24 * time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
@@ -563,7 +563,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := billing.CustomerID(uuid.New())
 		lapse := due.Add(-30 * time.Minute)
-		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
+		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		_, price := publicSale(t, a, "expires-before-the-renewal", 9_990_000, nil)
 		require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), sub.CustomerID)
@@ -592,7 +592,7 @@ func TestBillingPass(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().Add(time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		var progress func(context.Context) error
 		for _, probe := range w.engine.Probes() {

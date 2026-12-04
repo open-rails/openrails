@@ -214,7 +214,7 @@ func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
 	t.Helper()
-	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: id}})
+	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount, Source: "critical", SourceID: id}})
 	require.NoError(t, err)
 }
 

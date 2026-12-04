@@ -127,7 +127,7 @@ func restoresCreditBooks(t *testing.T) {
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-archive")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 46_000_000, 0, 46_000_000)
 	booksAudited(t, w)

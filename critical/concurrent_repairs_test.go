@@ -156,8 +156,8 @@ func TestConcurrentRepairs(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		soon := w.clock.Now().Add(24 * time.Hour)
 		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
-			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "later"},
+			{CustomerID: customer, Currency: walletUnit, Amount: 100, Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
+			{CustomerID: customer, Currency: walletUnit, Amount: 100, Source: "critical", SourceID: "later"},
 		})
 		require.NoError(t, err)
 		database, err := producerDB(w.pool, w.schema)

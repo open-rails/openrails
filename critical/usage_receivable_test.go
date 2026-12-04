@@ -115,7 +115,7 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 14_321_000)
 			remit(t, a, invoice.ID, 4_321_000, "every-path-part")
 			owedIsReceivable(t, a, customer, 10_000_000)
-			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
+			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "every-path-gift"}})
 			require.NoError(t, err)
 			owedIsReceivable(t, a, customer, 5_000_000)
 			_, err = invoke[*billing.Invoice](t.Context(), a.alpha, "MarkInvoiceUncollectible", invoice.ID)

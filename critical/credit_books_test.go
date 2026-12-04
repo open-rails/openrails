@@ -33,7 +33,7 @@ func TestCreditBooks(t *testing.T) {
 	t.Run("OR-J40-S13/refunds-of-unspent-and-spent-credit-and-a-won-dispute", creditRefundsAndWonDispute)
 }
 
-// creditShop sells packs of USD credit by card.
+// creditShop sells packs of CREDITS for USD by card.
 type creditShop struct {
 	a        *authorityWorld
 	p        *providerLedger
@@ -58,7 +58,7 @@ func newPostingShop(t *testing.T) *creditShop {
 func (s *creditShop) pack(t *testing.T, key string, credits, price int64, days int) billing.PriceID {
 	t.Helper()
 	product, err := invoke[*billing.Product](t.Context(), s.a.alpha, "CreateProduct", billing.CreateProductParams{Key: key, DisplayName: key, Ownership: catalog.OwnershipConsumable,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(credits), ExpiresAfterDays: ptr(days)}})
+		CreditGrant: &catalog.CreditGrantSpec{Currency: walletUnit, Amount: ptr(credits), ExpiresAfterDays: ptr(days)}})
 	require.NoError(t, err)
 	created, err := invoke[*billing.Price](t.Context(), s.a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: key, Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: price}})
 	require.NoError(t, err)
@@ -81,7 +81,7 @@ func (s *creditShop) buy(t *testing.T, price billing.PriceID, total int64, key s
 // paymentGrant is the grant a payment bought.
 func paymentGrant(t *testing.T, client *openrails.Client, customer billing.CustomerID, payment billing.PaymentID) billing.WalletGrantID {
 	t.Helper()
-	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: "USD"})
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer, Currency: walletUnit})
 	require.NoError(t, err)
 	for _, grant := range grants.Items {
 		if grant.SourceID != nil && *grant.SourceID == payment.String() {
@@ -98,7 +98,7 @@ func (s *creditShop) spend(t *testing.T, amount int64, key string) {
 	t.Helper()
 	w := s.a.world
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "USD", amount, s.customer.String(), "critical",
+		_, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), walletUnit, amount, s.customer.String(), "critical",
 			ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: key})
 		return err
 	}))
@@ -113,7 +113,7 @@ func (s *creditShop) usage(t *testing.T, amount int64, request string) {
 	// The host's stream id is minted on the world's clock, which may run past
 	// the replay horizon ahead of the wall.
 	spendOn(t, s.a.alpha, streamMintedAt(w.clock.Now()), s.customer, request, amount)
-	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), "USD", w.clock.Now())
+	invoice, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), s.customer.UUID(), walletUnit, w.clock.Now())
 	require.NoError(t, err)
 	require.NotNil(t, invoice)
 	require.Equal(t, amount, invoice.Total)
@@ -181,7 +181,7 @@ func creditBreakage(t *testing.T) {
 	_, short := s.buy(t, s.pack(t, "pack-11", 11_000_000, 10_000_000, 1), 10_000_000, "pack-11")
 	s.spend(t, 1_000_000, "before-the-lapse")
 	require.Equal(t, map[string]int64{"usage_revenue": 909_090}, revenueIn(t, a.alpha, window(w), "USD"))
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000,
 		Source: "critical", SourceID: "lapsing-gift", ExpiresAt: ptr(a.clock.Now().Add(time.Hour))}})
 	require.NoError(t, err)
 
@@ -189,7 +189,7 @@ func creditBreakage(t *testing.T) {
 	// pack's 10 credits left are worth $9.090910; the gift is worth nothing.
 	a.clock.Advance(49 * time.Hour)
 	require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-		expired, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), "USD")
+		expired, err := ledger.NewBook(q, w.alpha.MerchantID().UUID(), w.clock.Now).ExpireLapsed(ctx, s.customer.UUID(), walletUnit)
 		require.EqualValues(t, 15_000_000, expired)
 		return err
 	}))
@@ -216,7 +216,7 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	// $3 owed, then a $5 gift: the usage billed owed, and the gift repays
 	// it.
 	s.usage(t, 3_000_000, "owed-before-the-gift")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
 	require.Equal(t, []int64{-3_000_000}, grantTransactions(t, w, gift[0].ID, "spend"), "the gift repaid it at face")
 	require.Equal(t, map[string]int64{"usage_revenue": 3_000_000, "revenue_adjustments": -3_000_000}, revenueIn(t, a.alpha, window(w), "USD"))

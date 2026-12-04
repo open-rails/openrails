@@ -80,7 +80,7 @@ func TestLedgerMaintenance(t *testing.T) {
 	t.Run("OR-J22-S302/concurrent-credit-replay-and-manual-balance-diagnostic", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer := billing.CustomerID(uuid.New())
-		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
+		input := []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "concurrent-ledger"}}
 		var results [2][]billing.WalletGrant
 		var errs [2]error
 		var group sync.WaitGroup

@@ -1409,7 +1409,7 @@ func disputeCreditsOneBalance(t *testing.T) {
 	require.EqualValues(t, 3_000_000, grantUnits(t, w, grantA.UUID()))
 	paymentLate, grantLate := pack("pack-late", 4_000_000, 200)
 	_, grantSoon := pack("pack-soon", 4_000_000, 30)
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
 

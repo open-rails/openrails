@@ -67,7 +67,7 @@ func revenueReport(t *testing.T) {
 	fleet := quietFleet(t, w)
 	a.clock.advanceTo(time.Date(y, time.June, 11, 4, 1, 0, 0, time.UTC))
 	require.False(t, runPass(t, fleet))
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "s15-gift"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 2_000_000, 0, 2_000_000)
 

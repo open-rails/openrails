@@ -967,7 +967,7 @@ func unitFirstBalance(t *testing.T) {
 		return done
 	}
 	// Alice is a customer already.
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "dollar"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "dollar"}})
 	require.NoError(t, err)
 	// A settings change removing GOLD holds the units lock: the gift that
 	// opens the first GOLD balance waits for it, before it locks alice, so

@@ -52,7 +52,7 @@ func checkLowActions(t *testing.T, w *world, customer billing.CustomerID, count 
 func fundForBalance(t *testing.T, w *world, amount int64, expires *time.Time) (billing.CustomerID, billing.WalletGrantID) {
 	t.Helper()
 	customer := billing.CustomerID(uuid.New())
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount, Source: "critical", SourceID: "funding-" + customer.String(), ExpiresAt: expires}})
 	require.NoError(t, err)
 	return customer, grants[0].ID
 }

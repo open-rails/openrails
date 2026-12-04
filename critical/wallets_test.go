@@ -62,10 +62,10 @@ func freeBeforePaid(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "s303-pack", 10_000_000, 10_000_000, 5), 10_000_000, "s303-pack")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000,
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000,
 		Source: "critical", SourceID: "s303-gift", ExpiresAt: ptr(a.clock.Now().Add(300 * 24 * time.Hour))}})
 	require.NoError(t, err)
-	first, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 1_000_000,
+	first, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 1_000_000,
 		Source: "critical", SourceID: "s303-first", Priority: ptr(0)}})
 	require.NoError(t, err)
 	read := func(id billing.WalletGrantID) *billing.WalletGrant {
@@ -82,7 +82,7 @@ func freeBeforePaid(t *testing.T) {
 	s.spend(t, 4_000_000, "s303-more")
 	require.Equal(t, []int64{-2_000_000, -3_000_000}, grantTransactions(t, w, gift[0].ID, "spend"))
 	require.Equal(t, []int64{-1_000_000}, grantTransactions(t, w, pack, "spend"), "the paid pack only once nothing free is left")
-	require.EqualValues(t, 9_000_000, balanceAgrees(t, w, s.customer, "USD"))
+	require.EqualValues(t, 9_000_000, balanceAgrees(t, w, s.customer, walletUnit))
 	booksAudited(t, w)
 }
 
@@ -93,7 +93,7 @@ func endingBalanceUnderConcurrency(t *testing.T) {
 	w := newWorld(t)
 	customer := billing.CustomerID(uuid.New())
 	mid := w.alpha.MerchantID().UUID()
-	_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "s304-seed"}})
+	_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "s304-seed"}})
 	require.NoError(t, err)
 	var group sync.WaitGroup
 	errs := make(chan error, 24)
@@ -101,14 +101,14 @@ func endingBalanceUnderConcurrency(t *testing.T) {
 		group.Add(2)
 		go func() {
 			defer group.Done()
-			_, err := w.alpha.Customers().Credit(context.Background(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100_000,
+			_, err := w.alpha.Customers().Credit(context.Background(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 100_000,
 				Source: "critical", SourceID: "s304-grant-" + string(rune('a'+i))}})
 			errs <- err
 		}()
 		go func() {
 			defer group.Done()
 			errs <- booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
-				_, err := ledger.NewBook(q, mid, w.clock.Now).Spend(ctx, customer.UUID(), "USD", 50_000, customer.String(), "critical",
+				_, err := ledger.NewBook(q, mid, w.clock.Now).Spend(ctx, customer.UUID(), walletUnit, 50_000, customer.String(), "critical",
 					ledger.Coord{Operation: ledger.OpCapture, Source: "critical", SourceID: "s304-spend-" + string(rune('a'+i))})
 				return err
 			})
@@ -119,7 +119,7 @@ func endingBalanceUnderConcurrency(t *testing.T) {
 	for err := range errs {
 		require.NoError(t, err)
 	}
-	require.EqualValues(t, 1_000_000+12*100_000-12*50_000, balanceAgrees(t, w, customer, "USD"))
+	require.EqualValues(t, 1_000_000+12*100_000-12*50_000, balanceAgrees(t, w, customer, walletUnit))
 	var below int
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "wallet_transactions")+" WHERE merchant_id = $1 AND ending_balance < 0", mid).Scan(&below))
 	require.Zero(t, below)
@@ -415,7 +415,7 @@ func lineGrowthByMonth(t *testing.T) {
 	start := w.clock.Now().UTC()
 	monthEnd := time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)
 	lapse := monthEnd.Add(-3 * time.Hour)
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1,
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1,
 		Source: "critical", SourceID: "s76-lapsing", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	_, err = a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "s76-machine", CustomerID: customer, Currency: "USD", RatePerHour: 30_000})
@@ -456,7 +456,7 @@ func lineGrowthByMonth(t *testing.T) {
 func creditsBesideVoidedWin(t *testing.T) {
 	a, customer, payment, fleet := cardCollectedUsage(t)
 	w := a.world
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "s77-gift"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "s77-gift"}})
 	require.NoError(t, err)
 	oneUsage(t, a.alpha, usageInput(customer, "s77-later", 1))
 	ctx, service := paymentService(t, w)
@@ -557,7 +557,7 @@ func creditNeverPaysReopened(t *testing.T) {
 	ctx, service := paymentService(t, w)
 	chargeback, err := service.Refund(ctx, payment.UUID(), "s80-chargeback", 30_000_000, payments.ReversalChargeback)
 	require.NoError(t, err)
-	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 50_000_000, Source: "critical", SourceID: "s80-gift"}})
+	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 50_000_000, Source: "critical", SourceID: "s80-gift"}})
 	require.NoError(t, err)
 	owedIsReceivable(t, a, customer, 30_000_000)
 	reopened := chargebackInvoice(t, a, customer)

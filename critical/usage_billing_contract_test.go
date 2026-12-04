@@ -405,7 +405,7 @@ func TestUsageBillingContracts(t *testing.T) {
 			m.UsageBilling = nil
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
+		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
 		require.NoError(t, err)
 		oneUsage(t, a.alpha, usageInput(customer, "debt-without-opt-in", 3))
 		fleet := startFleet(t, a.world)
@@ -1113,7 +1113,7 @@ func TestUsageBillingContracts(t *testing.T) {
 	t.Run("OR-J26-S72/a-usdc-account-stays-prepaid-with-a-default-card-and-no-card-is-charged", func(t *testing.T) {
 		a, p, customer := usageBillingAccount(t, false, usageTermsIn("USDC"))
 		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-			{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "held-usd"},
+			{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "merchant", SourceID: "held-usd"},
 			{CustomerID: customer, Currency: "USDC", Amount: 1_000_000, Source: "merchant", SourceID: "held-usdc"},
 		})
 		require.NoError(t, err)
@@ -1190,8 +1190,8 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, alice := usageBillingAccount(t, false)
 		bob := billing.CustomerID(uuid.MustParse(a.bob.ID))
 		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
-			{CustomerID: bob, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
-			{CustomerID: alice, Currency: "USD", Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
+			{CustomerID: bob, Currency: walletUnit, Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
+			{CustomerID: alice, Currency: walletUnit, Amount: 1_000_000, Source: "merchant", SourceID: "usage-mode"},
 		})
 		require.NoError(t, err)
 		for _, customer := range []billing.CustomerID{bob, alice} {

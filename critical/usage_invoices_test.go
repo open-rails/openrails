@@ -199,7 +199,7 @@ func lapseOnTheDraft(t *testing.T) {
 	usageMeter(t, w.alpha, 1)
 	customer, lasting := fundedCustomer(t, w)
 	lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 100,
 		Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	lapsing := grants[0]

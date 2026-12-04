@@ -265,7 +265,7 @@ func TestClientModes(t *testing.T) {
 			return md.c.Customers().Update(ctx, customer, billing.UpdateCustomerParams{})
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1_000_000, Source: "critical", SourceID: "modes-" + md.name}})
+			return md.c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "modes-" + md.name}})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			fresh := billing.CustomerID(uuid.New())
@@ -587,7 +587,7 @@ func TestClientModes(t *testing.T) {
 		w := newWorld(t)
 		ctx := t.Context()
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "withtx"}})
+		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "withtx"}})
 		require.NoError(t, err)
 		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
 		tx, err := w.pool.Begin(ctx)
@@ -638,7 +638,7 @@ func TestClientModes(t *testing.T) {
 	t.Run("OR-J63-S08/a-withtx-call-needs-no-connection-but-the-hosts-transaction", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 10_000_000, Source: "critical", SourceID: "one-connection"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "one-connection"}})
 		require.NoError(t, err)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()

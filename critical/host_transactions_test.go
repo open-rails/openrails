@@ -22,12 +22,12 @@ func meterForCapture(t *testing.T, w *world) {
 	_, err = setMeterAndPrice(t.Context(), w.alpha, "compute", billing.SetMeterParams{EventType: "compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, billing.CreatePriceParams{Kind:
 
 	// computeSpend is one compute request costing amount (meterForCapture).
-	catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: "USD"})
+	catalog.PriceMetered, ProductID: product.ID, Metered: &catalog.MeteredPrice{MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelDynamic}}}, Currency: walletUnit})
 	require.NoError(t, err)
 }
 
 func computeSpend(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
-	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: walletUnit,
 		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount)}}
 }
 
@@ -42,14 +42,14 @@ func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, 
 func spendOn(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
 	t.Helper()
 	return settleUsage(t, client, stream, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
-		Currency: "USD", EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: id})
+		Currency: walletUnit, EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: id})
 }
 
 func TestHostTransactions(t *testing.T) {
 	hostTransaction := func(t *testing.T, commit bool) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "host-funding"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "host-funding"}})
 		require.NoError(t, err)
 		hostSchema := "host_" + w.schema
 		_, err = w.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{hostSchema, "work"}.Sanitize()+" (id text PRIMARY KEY)")

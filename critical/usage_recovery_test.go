@@ -72,7 +72,7 @@ func TestUsageRecovery(t *testing.T) {
 		lapsing := func(t *testing.T, w *world, customer billing.CustomerID, amount int64) (billing.WalletGrantID, time.Time) {
 			t.Helper()
 			lapse := w.clock.Now().UTC().Add(time.Hour)
-			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: amount,
+			grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount,
 				Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 			require.NoError(t, err)
 			return grants[0].ID, lapse
@@ -132,7 +132,7 @@ func TestUsageRecovery(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 100,
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		// One sync after the lapse, before any look expired the grant, carries
@@ -160,7 +160,7 @@ func TestUsageRecovery(t *testing.T) {
 		usageMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour)
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 100,
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		settleUsage(t, w.alpha, newStream(), usageInput(customer, "before", 30))

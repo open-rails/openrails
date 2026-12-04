@@ -187,7 +187,7 @@ func TestBackgroundJobs(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		ids := map[*openrails.Client]billing.WalletGrantID{}
 		for _, client := range []*openrails.Client{w.alpha, w.beta} {
-			grants, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
+			grants, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "CREDITS", Amount: 1000, Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
 			require.NoError(t, err)
 			ids[client] = grants[0].ID
 		}
