@@ -104,17 +104,64 @@ func statementsDiff(a, b map[string]int) []string {
 
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+// traced has a world's pool count its statements.
+func traced(t *testing.T, counter *statementCounter) func(*world) {
+	return func(w *world) {
+		pc := w.pool.Config().Copy()
+		pc.ConnConfig.Tracer = counter
+		pool, err := pgxpool.NewWithConfig(t.Context(), pc)
+		require.NoError(t, err)
+		t.Cleanup(pool.Close)
+		w.deps.Postgres = pool
+	}
+}
+
+// syncStatements syncs items on a stream of their own and answers the
+// statements it ran, by name, and those that carried the counter's marker.
+func syncStatements(t *testing.T, w *world, counter *statementCounter, items []billing.UsageItem) (map[string]int, []string) {
+	t.Helper()
+	id := uuid.NewString()
+	counter.mu.Lock()
+	counter.ran, counter.carried = map[string]int{}, map[string]bool{}
+	counter.mu.Unlock()
+	counter.request.Store(&id)
+	defer counter.request.Store(nil)
+	route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, items...)}})
+	body, err := json.Marshal(in)
+	require.NoError(t, err)
+	var out billing.SyncUsageResult
+	header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
+	require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
+		return json.NewDecoder(resp.Body).Decode(&out)
+	}))
+	require.Empty(t, out.Usage.Refused)
+	require.EqualValues(t, len(items), out.Usage.ThroughN)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	require.NotEmpty(t, counter.ran, "the sync's statements are counted")
+	ran := maps.Clone(counter.ran)
+	// River wakes a queue's workers on an insert at most once per fetch
+	// cooldown: whether the balance check's job sends that NOTIFY depends on
+	// the time since the last one, not on items.
+	delete(ran, "PGNotifyMany")
+	return ran, slices.Sorted(maps.Keys(counter.carried))
+}
+
+// weeklyCompute is an allowance of compute units a week, tiled from the
+// customer's subscription to a product granting it; compute is not priced.
+const weeklyCompute = `schema_version: 1
+meters:
+  compute: {event_type: compute, value_property: units, aggregation: sum}
+limits:
+  weekly: {capacity: '1000000', meter: compute, unit: units, reset: {kind: fixed, window_seconds: 604800, anchor: subscription}}
+products:
+  plan: {display_name: Plan, entitlements: [weekly]}
+`
+
 func TestUsageCounting(t *testing.T) {
 	t.Run("OR-J24-S105/a-warm-syncs-statements-do-not-grow-with-its-items-or-customers-carry-none-of-its-usage-and-lock-no-customer", func(t *testing.T) {
 		counter := &statementCounter{}
-		w := newWorld(t, func(w *world) {
-			pc := w.pool.Config().Copy()
-			pc.ConnConfig.Tracer = counter
-			traced, err := pgxpool.NewWithConfig(t.Context(), pc)
-			require.NoError(t, err)
-			t.Cleanup(traced.Close)
-			w.deps.Postgres = traced
-		})
+		w := newWorld(t, traced(t, counter))
 		usageMeter(t, w.alpha, 1)
 		customers := make([]billing.CustomerID, billing.MaxSyncUsageItems/2)
 		warm := make([]billing.UsageItem, len(customers))
@@ -133,31 +180,8 @@ func TestUsageCounting(t *testing.T) {
 		counter.marker.Store(&marker)
 		count := func(items []billing.UsageItem) map[string]int {
 			t.Helper()
-			id := uuid.NewString()
-			counter.mu.Lock()
-			counter.ran, counter.carried = map[string]int{}, map[string]bool{}
-			counter.mu.Unlock()
-			counter.request.Store(&id)
-			defer counter.request.Store(nil)
-			route, path, in := routeRequest("SyncUsage", []any{billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, items...)}})
-			body, err := json.Marshal(in)
-			require.NoError(t, err)
-			var out billing.SyncUsageResult
-			header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {id}}
-			require.NoError(t, embedded.Stream(t.Context(), w.alpha, route.Method, path, bytes.NewReader(body), header, func(resp *http.Response) error {
-				return json.NewDecoder(resp.Body).Decode(&out)
-			}))
-			require.Empty(t, out.Usage.Refused)
-			require.EqualValues(t, len(items), out.Usage.ThroughN)
-			counter.mu.Lock()
-			defer counter.mu.Unlock()
-			require.NotEmpty(t, counter.ran, "the sync's statements are counted")
-			require.Empty(t, slices.Sorted(maps.Keys(counter.carried)), "no statement carries an item's payload")
-			ran := maps.Clone(counter.ran)
-			// River wakes a queue's workers on an insert at most once per
-			// fetch cooldown: whether the balance check's job sends that
-			// NOTIFY depends on the time since the last one, not on items.
-			delete(ran, "PGNotifyMany")
+			ran, carried := syncStatements(t, w, counter, items)
+			require.Empty(t, carried, "no statement carries an item's payload")
 			return ran
 		}
 		// Two items a customer: ten of five customers, and the most a sync
@@ -190,6 +214,28 @@ func TestUsageCounting(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customers[0], "while-locked", 1))...)
 		require.Less(t, time.Since(started), time.Second, "intake takes no customer's lock")
 		require.NoError(t, tx.Rollback(t.Context()))
+	})
+
+	t.Run("OR-J24-S124/with-limits-a-syncs-statements-do-not-grow-with-its-customers", func(t *testing.T) {
+		counter := &statementCounter{}
+		w := newWorld(t, traced(t, counter))
+		applyLimits(t, w.alpha, weeklyCompute)
+		customers := make([]billing.CustomerID, 20)
+		for i := range customers {
+			customers[i] = billing.CustomerID(uuid.New())
+			grantLimitProduct(t, w.alpha, customers[i], "plan", 24)
+			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customers[i], "first-use", 1))...)
+		}
+		// Two items a customer, of one customer and of twenty: the
+		// customers' grants, balances and windows' anchors are read once.
+		few, many := make([]billing.UsageItem, 2), make([]billing.UsageItem, 2*len(customers))
+		for i := range many {
+			many[i] = usageInput(customers[i/2], "use-"+strconv.Itoa(i), 1)
+		}
+		copy(few, many)
+		ranFew, _ := syncStatements(t, w, counter, few)
+		ranMany, _ := syncStatements(t, w, counter, many)
+		require.Empty(t, statementsDiff(ranFew, ranMany), "a sync of one customer and of twenty run the same statements")
 	})
 
 	t.Run("OR-J25-S302/a-balance-alert-is-recorded-within-ten-seconds-of-the-usage-that-crossed", func(t *testing.T) {

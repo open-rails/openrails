@@ -23,7 +23,7 @@ FROM (
     FOR UPDATE SKIP LOCKED
 ) due
 WHERE r.merchant_id = due.merchant_id AND r.id = due.id
-RETURNING r.id, r.merchant_id, r.rail, r.intent_type, r.subscription_id, r.payment_id, r.price_id, r.payload, r.idempotency_key, r.status, r.attempts, r.next_attempt_at, r.lease_expires_at, r.origin, r.origin_reason, r.actor, r.last_failure_reason, r.expires_at, r.result_evidence, r.created_at, r.executed_at, r.updated_at, r.psp_id, r.custodian_id, r.subject, r.credential, r.destructive_action_id, r.sent_attempt, r.approved_at, r.approved_by, r.approval_reason, r.canceled_at, r.canceled_by, r.cancel_reason, r.admitted_at, r.blocked_by, r.customer_id, r.invoice_id, r.checkout_session_id, r.amount, r.currency, r.reference, r.transaction_id, r.rail_state, r.bound_at, r.claim_token
+RETURNING r.id, r.merchant_id, r.rail, r.intent_type, r.subscription_id, r.payment_id, r.price_id, r.payload, r.idempotency_key, r.status, r.attempts, r.next_attempt_at, r.lease_expires_at, r.origin, r.origin_reason, r.actor, r.last_failure_reason, r.expires_at, r.result_evidence, r.created_at, r.executed_at, r.updated_at, r.psp_id, r.custodian_id, r.subject, r.credential, r.destructive_action_id, r.sent_attempt, r.approved_at, r.approved_by, r.approval_reason, r.canceled_at, r.canceled_by, r.cancel_reason, r.admitted_at, r.blocked_by, r.customer_id, r.invoice_id, r.checkout_session_id, r.amount, r.currency, r.reference, r.transaction_id, r.rail_state, r.bound_at, r.claim_token, r.irreversible
 `
 
 type ClaimDueSolanaPayWatchesParams struct {
@@ -90,6 +90,7 @@ func (q *Queries) ClaimDueSolanaPayWatches(ctx context.Context, arg ClaimDueSola
 			&i.RailState,
 			&i.BoundAt,
 			&i.ClaimToken,
+			&i.Irreversible,
 		); err != nil {
 			return nil, err
 		}
@@ -121,7 +122,7 @@ func (q *Queries) EndSolanaPayWatch(ctx context.Context, arg EndSolanaPayWatchPa
 }
 
 const lockSolanaPayCollection = `-- name: LockSolanaPayCollection :one
-SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token FROM billing.provider_intents
+SELECT id, merchant_id, rail, intent_type, subscription_id, payment_id, price_id, payload, idempotency_key, status, attempts, next_attempt_at, lease_expires_at, origin, origin_reason, actor, last_failure_reason, expires_at, result_evidence, created_at, executed_at, updated_at, psp_id, custodian_id, subject, credential, destructive_action_id, sent_attempt, approved_at, approved_by, approval_reason, canceled_at, canceled_by, cancel_reason, admitted_at, blocked_by, customer_id, invoice_id, checkout_session_id, amount, currency, reference, transaction_id, rail_state, bound_at, claim_token, irreversible FROM billing.provider_intents
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND intent_type = 'solana_pay'
 FOR UPDATE
 `
@@ -182,6 +183,7 @@ func (q *Queries) LockSolanaPayCollection(ctx context.Context, arg LockSolanaPay
 		&i.RailState,
 		&i.BoundAt,
 		&i.ClaimToken,
+		&i.Irreversible,
 	)
 	return i, err
 }

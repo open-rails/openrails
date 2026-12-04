@@ -22,14 +22,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
-// TypeStripeTierChange is one Stripe subscription tier change (an immediate
-// upgrade or a scheduled downgrade) as a durable operation. The operation id
-// is the provider identity: every Stripe request carries an idempotency key
-// rooted in it and the mutated object is stamped with it, so a replay under
-// the client's key, a restart or a reclaimed lease never mints a second
-// identity and every receipt is attributable to exactly this operation.
-const TypeStripeTierChange = "stripe_tier_change"
-
 // stripeTierChangeReplayWindow bounds idempotent replay to well inside
 // Stripe's 24h idempotency-key retention; after it only an exact receipt or
 // operator resolution closes the operation.
@@ -178,38 +170,42 @@ func decodeStripeTierChange(in gen.BillingProviderIntent) (StripeTierChangePaylo
 	return p, progress, nil
 }
 
-// StripeTierChangeIntentHandler submits each Stripe step behind a write-ahead
-// fence, keeps its exact receipt or definitive refusal, replays a lost
-// response only through Stripe's idempotency key inside the retention window,
-// and commits the local subscription change only from a matched receipt.
-type StripeTierChangeIntentHandler struct{ Purchases *PurchaseService }
+// StripeTierChangeAdapter submits each Stripe step behind a write-ahead
+// fence under intents.TierChangeHandler, keeps its exact receipt or definitive
+// refusal, replays a lost response only through Stripe's idempotency key inside
+// the retention window, and commits the local subscription change only from a
+// matched receipt.
+type StripeTierChangeAdapter struct{ Purchases *PurchaseService }
 
-func NewStripeTierChangeIntentHandler(s *PurchaseService) *StripeTierChangeIntentHandler {
-	return &StripeTierChangeIntentHandler{Purchases: s}
+func NewStripeTierChangeAdapter(s *PurchaseService) *StripeTierChangeAdapter {
+	return &StripeTierChangeAdapter{Purchases: s}
 }
-func (*StripeTierChangeIntentHandler) Type() string { return TypeStripeTierChange }
-func (*StripeTierChangeIntentHandler) Backoff(attempts int32) time.Duration {
+
+var (
+	_ intents.TierChangeAdapter = (*StripeTierChangeAdapter)(nil)
+	_ intents.OperatorResolver  = (*StripeTierChangeAdapter)(nil)
+	_ intents.UnsentResolver    = (*StripeTierChangeAdapter)(nil)
+)
+
+func (*StripeTierChangeAdapter) Rail() string { return string(models.RailStripe) }
+func (*StripeTierChangeAdapter) Backoff(attempts int32) time.Duration {
 	return intents.DefaultBackoff.Delay(attempts)
 }
-
-// PrunePolicy keeps payload and receipts: a client replay renders the stored
-// result from them.
-func (*StripeTierChangeIntentHandler) PrunePolicy() (bool, bool) { return true, true }
-func (*StripeTierChangeIntentHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
+func (*StripeTierChangeAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (intents.Relevance, error) {
 	return intents.StillRelevant(), nil
 }
-func (h *StripeTierChangeIntentHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *StripeTierChangeAdapter) Execute(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	return h.advance(ctx, in, true)
 }
-func (h *StripeTierChangeIntentHandler) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
+func (h *StripeTierChangeAdapter) Verify(ctx context.Context, in gen.BillingProviderIntent) intents.Outcome {
 	return h.advance(ctx, in, false)
 }
 
-func (h *StripeTierChangeIntentHandler) stripe() *subscriptions.StripeService {
+func (h *StripeTierChangeAdapter) stripe() *subscriptions.StripeService {
 	return &subscriptions.StripeService{StripeClients: h.Purchases.StripeClients, Rails: h.Purchases.Rails}
 }
 
-func (h *StripeTierChangeIntentHandler) replayable(step *stripeTierChangeStep) bool {
+func (h *StripeTierChangeAdapter) replayable(step *stripeTierChangeStep) bool {
 	return h.Purchases.now().Before(step.SubmittedAt.Add(stripeTierChangeReplayWindow))
 }
 
@@ -238,9 +234,10 @@ func (r *stripeStepRun) save(name string, step *stripeTierChangeStep) error {
 	return r.store.RecordProgress(r.ctx, r.in.ID, map[string]any{name: step})
 }
 
-func (*StripeTierChangeIntentHandler) CommitsTerminalOutcome() bool { return true }
+func (*StripeTierChangeAdapter) CommitsTerminalOutcome() bool { return true }
+func (*StripeTierChangeAdapter) PrunePolicy() (bool, bool)    { return true, true }
 
-func (h *StripeTierChangeIntentHandler) advance(ctx context.Context, in gen.BillingProviderIntent, send bool) intents.Outcome {
+func (h *StripeTierChangeAdapter) advance(ctx context.Context, in gen.BillingProviderIntent, send bool) intents.Outcome {
 	if h.Purchases == nil || h.Purchases.SubscriptionRepo == nil {
 		return intents.Parked("tier change service unavailable")
 	}
@@ -269,7 +266,7 @@ func (h *StripeTierChangeIntentHandler) advance(ctx context.Context, in gen.Bill
 	return h.advanceUpgrade(run)
 }
 
-func (h *StripeTierChangeIntentHandler) refusedOutcome(ctx context.Context, in gen.BillingProviderIntent, progress stripeTierChangeProgress, step *stripeTierChangeStep) intents.Outcome {
+func (h *StripeTierChangeAdapter) refusedOutcome(ctx context.Context, in gen.BillingProviderIntent, progress stripeTierChangeProgress, step *stripeTierChangeStep) intents.Outcome {
 	reason := "stripe refused the tier change: " + step.Refusal
 	if step.Resolution != nil {
 		reason = "tier change closed by operator: " + step.Refusal
@@ -282,7 +279,7 @@ func (h *StripeTierChangeIntentHandler) refusedOutcome(ctx context.Context, in g
 
 // fence records the step's submission marker; false means another executor
 // owns the submission and this attempt must reconcile instead of sending.
-func (h *StripeTierChangeIntentHandler) fence(r *stripeStepRun, name string) (*stripeTierChangeStep, intents.Outcome, bool) {
+func (h *StripeTierChangeAdapter) fence(r *stripeStepRun, name string) (*stripeTierChangeStep, intents.Outcome, bool) {
 	step := &stripeTierChangeStep{SubmittedAt: h.Purchases.now()}
 	claimed, err := r.store.RecordProgressIfAbsent(r.ctx, r.in.ID, name, step)
 	if err != nil {
@@ -297,7 +294,7 @@ func (h *StripeTierChangeIntentHandler) fence(r *stripeStepRun, name string) (*s
 
 // classify persists one submission answer: a definitive refusal terminates,
 // a matched object is the receipt, anything else is a possible submission.
-func (h *StripeTierChangeIntentHandler) classify(r *stripeStepRun, name string, step *stripeTierChangeStep, err error, match func() error) (intents.Outcome, bool) {
+func (h *StripeTierChangeAdapter) classify(r *stripeStepRun, name string, step *stripeTierChangeStep, err error, match func() error) (intents.Outcome, bool) {
 	if apiErr, definitive := stripeRefusalIsDefinitive(err); definitive {
 		step.Refusal, step.RefusalCode, step.RefusalStatus = apiErr.Message, apiErr.FailureCode(), apiErr.StatusCode
 		if serr := r.save(name, step); serr != nil {
@@ -319,7 +316,7 @@ func (h *StripeTierChangeIntentHandler) classify(r *stripeStepRun, name string, 
 	return intents.Outcome{}, true
 }
 
-func (h *StripeTierChangeIntentHandler) submitUpdate(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
+func (h *StripeTierChangeAdapter) submitUpdate(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
 	state, err := r.stripe.ChangeSubscriptionPrice(r.ctx, subscriptions.StripePriceChangeParams{
 		SubscriptionID: r.p.StripeSubscriptionID, ItemID: r.p.StripeItemID, StripePriceID: r.p.StripePriceID,
 		InternalPriceID: r.p.PriceID.String(), Key: r.in.ID.String(),
@@ -337,7 +334,7 @@ func (h *StripeTierChangeIntentHandler) submitUpdate(r *stripeStepRun, step *str
 // reconcile settles a fenced step without a receipt: an exact provider read
 // first; then, while Stripe still holds the key, the executor replays the
 // identical request; after that only operator resolution.
-func (h *StripeTierChangeIntentHandler) reconcile(r *stripeStepRun, name string, step *stripeTierChangeStep, read func() (bool, error), replay func() (intents.Outcome, bool)) (intents.Outcome, bool) {
+func (h *StripeTierChangeAdapter) reconcile(r *stripeStepRun, name string, step *stripeTierChangeStep, read func() (bool, error), replay func() (intents.Outcome, bool)) (intents.Outcome, bool) {
 	matched, err := read()
 	if err != nil {
 		return intents.Ambiguous("read " + name + " receipt: " + err.Error()), false
@@ -357,7 +354,7 @@ func (h *StripeTierChangeIntentHandler) reconcile(r *stripeStepRun, name string,
 	return replay()
 }
 
-func (h *StripeTierChangeIntentHandler) advanceUpgrade(r *stripeStepRun) intents.Outcome {
+func (h *StripeTierChangeAdapter) advanceUpgrade(r *stripeStepRun) intents.Outcome {
 	step := r.progress.Update
 	if step == nil {
 		if !r.send {
@@ -395,7 +392,7 @@ func (h *StripeTierChangeIntentHandler) advanceUpgrade(r *stripeStepRun) intents
 	return outcome
 }
 
-func (h *StripeTierChangeIntentHandler) submitSchedule(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
+func (h *StripeTierChangeAdapter) submitSchedule(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
 	state, err := r.stripe.CreateScheduleFromSubscription(r.ctx, r.p.StripeSubscriptionID, r.in.ID.String())
 	return h.classify(r, stripeStepSchedule, step, err, func() error {
 		if err := state.MatchesCreation(r.p.StripeSubscriptionID, r.p.OldStripePriceID); err != nil {
@@ -425,7 +422,7 @@ func currentPhase(created *subscriptions.StripeScheduleState, p StripeTierChange
 	return phase
 }
 
-func (h *StripeTierChangeIntentHandler) submitPhases(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
+func (h *StripeTierChangeAdapter) submitPhases(r *stripeStepRun, step *stripeTierChangeStep) (intents.Outcome, bool) {
 	created := r.progress.Schedule.Schedule
 	phase := currentPhase(created, r.p)
 	state, err := r.stripe.SetSchedulePhases(r.ctx, subscriptions.StripeSchedulePhasesParams{
@@ -441,7 +438,7 @@ func (h *StripeTierChangeIntentHandler) submitPhases(r *stripeStepRun, step *str
 	})
 }
 
-func (h *StripeTierChangeIntentHandler) advanceDowngrade(r *stripeStepRun) intents.Outcome {
+func (h *StripeTierChangeAdapter) advanceDowngrade(r *stripeStepRun) intents.Outcome {
 	step := r.progress.Schedule
 	if step == nil {
 		if !r.send {
@@ -504,7 +501,7 @@ func (h *StripeTierChangeIntentHandler) advanceDowngrade(r *stripeStepRun) inten
 
 // requireFrozenSubscription refuses the first submission when the local
 // subscription no longer matches the frozen predecessor.
-func (h *StripeTierChangeIntentHandler) requireFrozenSubscription(ctx context.Context, p StripeTierChangePayload) error {
+func (h *StripeTierChangeAdapter) requireFrozenSubscription(ctx context.Context, p StripeTierChangePayload) error {
 	sub, err := h.Purchases.SubscriptionRepo.GetByID(ctx, p.SubscriptionID)
 	if err != nil {
 		return fmt.Errorf("load subscription before submission: %w", err)
@@ -524,7 +521,7 @@ func (h *StripeTierChangeIntentHandler) requireFrozenSubscription(ctx context.Co
 // have mirrored the same Stripe subscription first: a subscription already on
 // the target price is complete, and only a period older than the receipt's
 // is brought up to it.
-func (h *StripeTierChangeIntentHandler) finalizeUpgrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, receipt subscriptions.StripeSubscriptionState, outcome intents.Outcome) error {
+func (h *StripeTierChangeAdapter) finalizeUpgrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, receipt subscriptions.StripeSubscriptionState, outcome intents.Outcome) error {
 	start, end, ok := receipt.Period()
 	if !ok {
 		return fmt.Errorf("price change receipt for %s carries no billing period", receipt.ID)
@@ -573,7 +570,7 @@ func (h *StripeTierChangeIntentHandler) finalizeUpgrade(ctx context.Context, in 
 	})
 }
 
-func (h *StripeTierChangeIntentHandler) finalizeDowngrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, outcome intents.Outcome) error {
+func (h *StripeTierChangeAdapter) finalizeDowngrade(ctx context.Context, in gen.BillingProviderIntent, p StripeTierChangePayload, outcome intents.Outcome) error {
 	database := h.Purchases.SubscriptionRepo.Database()
 	now := h.Purchases.now()
 	return database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -618,7 +615,7 @@ func (h *StripeTierChangeIntentHandler) finalizeDowngrade(ctx context.Context, i
 	})
 }
 
-func (h *StripeTierChangeIntentHandler) result(p StripeTierChangePayload, progress stripeTierChangeProgress) map[string]any {
+func (h *StripeTierChangeAdapter) result(p StripeTierChangePayload, progress stripeTierChangeProgress) map[string]any {
 	out := progress.evidence()
 	out["subscription_id"] = p.SubscriptionID.String()
 	if progress.Update != nil && progress.Update.Subscription != nil && progress.Update.Subscription.LatestInvoiceID != "" {
@@ -631,7 +628,7 @@ func (h *StripeTierChangeIntentHandler) result(p StripeTierChangePayload, progre
 // receipt, or provider-confirmed non-execution of it. A receipt is read back
 // by its exact id and must match the frozen operation; non-execution is
 // refused while the provider shows the step's effect.
-func (h *StripeTierChangeIntentHandler) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *StripeTierChangeAdapter) Resolve(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
 	if h.Purchases == nil || h.Purchases.SubscriptionRepo == nil {
 		return intents.Outcome{}, errors.New("tier change service unavailable")
 	}
@@ -743,7 +740,7 @@ func (h *StripeTierChangeIntentHandler) Resolve(ctx context.Context, in gen.Bill
 }
 
 // ResolveUnsent releases an operation that never crossed a submission fence.
-func (h *StripeTierChangeIntentHandler) ResolveUnsent(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
+func (h *StripeTierChangeAdapter) ResolveUnsent(ctx context.Context, in gen.BillingProviderIntent, resolution intents.Resolution) (intents.Outcome, error) {
 	if !resolution.NotExecuted {
 		return intents.Outcome{}, fmt.Errorf("%w: a never-submitted tier change accepts only --not-executed", intents.ErrResolutionInvalid)
 	}
@@ -767,7 +764,7 @@ func (s *PurchaseService) enqueueStripeTierChange(ctx context.Context, existingS
 	ctx = db.WithPSPID(ctx, existingSub.PspID)
 	intent, err := s.Intents.EnqueueOwnedAndExecute(ctx, intents.EnqueueParams{
 		MerchantID: existingSub.MerchantID, Provider: string(models.RailStripe), PspID: existingSub.PspID,
-		IntentType: TypeStripeTierChange, SubscriptionID: &existingSub.ID, PriceID: &payload.PriceID,
+		IntentType: TypeTierChange, SubscriptionID: &existingSub.ID, PriceID: &payload.PriceID,
 		Payload: payload, IdempotencyKey: key, NextAttemptAt: s.now(), Origin: intents.OriginUser,
 		OriginReason: "customer tier " + payload.Action,
 	}, func(row gen.BillingProviderIntent) error { return tierChangeOwnedBy(row, payload.subject()) })

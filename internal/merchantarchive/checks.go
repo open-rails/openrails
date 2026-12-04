@@ -186,7 +186,7 @@ var referenceChecks = []rowCheck{
         AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_lots.units
         AND l.amount=credit_lots.paid_amount))`},
 
-	{"provider_intents", `intent_type='nmi_vault_delete' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
+	{"provider_intents", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
            (m.custodian='nmi' AND m.psp_id=provider_intents.psp_id AND m.rail_customer_ref=provider_intents.payload->>'rail_customer_ref' AND
             NOT EXISTS(SELECT 1 FROM billing.provider_intents e WHERE e.merchant_id=$1 AND e.idempotency_key='payment_method_delete:' || m.id::text AND e.status='succeeded') AND
@@ -200,15 +200,15 @@ var referenceChecks = []rowCheck{
             AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text))`},
 	// A removal that ran names the card it removed; one set aside, expired or
 	// refused removed nothing.
-	{"provider_intents", `intent_type='platform_method_delete' AND status='succeeded' AND NOT EXISTS (
+	{"provider_intents", `intent_type='method_delete' AND rail IN ('platform','basis_theory') AND status='succeeded' AND NOT EXISTS (
  SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1
  AND m.id::text=provider_intents.payload->>'payment_method_id'
  AND m.customer_id::text=provider_intents.payload->>'customer_id'
- AND m.custodian='platform' AND m.custodian_id=provider_intents.custodian_id
+ AND m.custodian=provider_intents.rail AND m.custodian_id=provider_intents.custodian_id
  AND m.rail_method_ref=provider_intents.payload->'instrument'->>'rail_method_ref'
  AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text
  AND m.status IN ('removed','closed','replaced'))`},
-	{"provider_intents", `intent_type='hyperswitch_method_delete' AND status='succeeded' AND
+	{"provider_intents", `intent_type='method_delete' AND rail='hyperswitch' AND status='succeeded' AND
           (NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id::text=provider_intents.payload->>'customer_id') OR
            EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
              (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
@@ -262,7 +262,7 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 	if err := refuseRowsAs(ctx, tx, id, "platform_cards", "payment_methods", `custodian='platform' AND NOT EXISTS (
  SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
  AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text
- AND d.intent_type='platform_method_delete' AND d.status='succeeded')
+ AND d.intent_type='method_delete' AND d.rail='platform' AND d.status='succeeded')
  AND NOT (status='removed' AND NOT EXISTS (
  SELECT 1 FROM billing.provider_intents d WHERE d.merchant_id=payment_methods.merchant_id
  AND d.idempotency_key='payment_method_delete:' || payment_methods.id::text))`); err != nil {

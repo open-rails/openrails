@@ -309,7 +309,7 @@ func (s *CollectionService) confirmInvoiceCCBill(ctx context.Context, attempt ge
 // another payment completed, or that closed while what it buys is held, is
 // recorded against the invoice and held for refund, its refund queued: one
 // refundTransaction returns it and cancels its subscription at CCBill
-// (intents.CCBillRefundHandler). A sale for a membership the customer already
+// (intents.RefundHandler, CCBill adapter). A sale for a membership the customer already
 // holds lands beside it, CCBill's subscription, a duplicate record to cancel.
 // One contradicting the collection answers CCBillSaleUnhonored and writes
 // nothing. An unresolved other payment on the

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -27,8 +26,6 @@ import (
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
-const TypeHyperSwitchMethodDelete = custodians.DeleteHyperSwitchMethod
-
 type HyperSwitchMethodDeletePayload struct {
 	CustomerID      uuid.UUID                 `json:"customer_id"`
 	PaymentMethodID uuid.UUID                 `json:"payment_method_id"`
@@ -43,7 +40,7 @@ func DecodeHyperSwitchMethodDelete(in gen.BillingProviderIntent) (HyperSwitchMet
 	if err := json.Unmarshal(in.Payload, &p); err != nil {
 		return p, err
 	}
-	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeHyperSwitchMethodDelete || in.Rail != models.CustodianHyperSwitch || in.PspID != nil || in.SubscriptionID != nil || in.PaymentID != nil || in.PriceID != nil || (in.Origin != string(OriginUser) && in.Origin != string(OriginAdmin)) || in.CustodianID == nil || p.CustomerID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Instrument.Custodian != models.CustodianHyperSwitch || p.Instrument.CustodianID != *in.CustodianID || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || p.Environment != "test" && p.Environment != "live" || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+	if in.ID == uuid.Nil || in.MerchantID == uuid.Nil || in.IntentType != TypeMethodDelete || in.Rail != models.CustodianHyperSwitch || in.PspID != nil || in.SubscriptionID != nil || in.PaymentID != nil || in.PriceID != nil || (in.Origin != string(OriginUser) && in.Origin != string(OriginAdmin)) || in.CustodianID == nil || p.CustomerID == uuid.Nil || p.PaymentMethodID == uuid.Nil || p.Instrument.Custodian != models.CustodianHyperSwitch || p.Instrument.CustodianID != *in.CustodianID || p.Instrument.RailCustomerRef == "" || p.Instrument.RailMethodRef == "" || p.Environment != "test" && p.Environment != "live" || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
 		return p, paymentmethods.ErrPaymentMethodDeleteUnsafe
 	}
 	if err := p.Instrument.ValidateCustody(); err != nil {
@@ -54,23 +51,56 @@ func DecodeHyperSwitchMethodDelete(in gen.BillingProviderIntent) (HyperSwitchMet
 
 // The native DELETE contract alone permits exact retries after uncertainty.
 // Only a later explicit request can repeat it through the mutation gates.
-type HyperSwitchMethodDeleteHandler struct {
+type hyperswitchMethodDeleteAdapter struct {
 	DB     *db.DB
 	Config *billing.Config
 	Clock  clockwork.Clock
 }
 
-func NewHyperSwitchMethodDeleteHandler(d *db.DB, cfg *billing.Config, clock clockwork.Clock) *HyperSwitchMethodDeleteHandler {
-	return &HyperSwitchMethodDeleteHandler{DB: d, Config: cfg, Clock: timeutil.FirstClock(clock)}
+var _ MethodDeleteAdapter = (*hyperswitchMethodDeleteAdapter)(nil)
+
+func newHyperSwitchMethodDeleteAdapter(d *db.DB, cfg *billing.Config, clock clockwork.Clock) *hyperswitchMethodDeleteAdapter {
+	return &hyperswitchMethodDeleteAdapter{DB: d, Config: cfg, Clock: timeutil.FirstClock(clock)}
 }
-func (*HyperSwitchMethodDeleteHandler) Type() string                  { return TypeHyperSwitchMethodDelete }
-func (*HyperSwitchMethodDeleteHandler) Backoff(n int32) time.Duration { return DefaultBackoff.Delay(n) }
-func (*HyperSwitchMethodDeleteHandler) PrunePolicy() (bool, bool)     { return true, true }
-func (*HyperSwitchMethodDeleteHandler) CommitsTerminalOutcome() bool  { return true }
-func (*HyperSwitchMethodDeleteHandler) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+
+func (*hyperswitchMethodDeleteAdapter) Rails() []string { return []string{models.CustodianHyperSwitch} }
+func (*hyperswitchMethodDeleteAdapter) Refuse(context.Context, *models.PaymentMethod) error {
+	return nil
+}
+func (*hyperswitchMethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
 	return StillRelevant(), nil
 }
-func (h *HyperSwitchMethodDeleteHandler) Verify(ctx context.Context, in gen.BillingProviderIntent) Outcome {
+func (*hyperswitchMethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+	p, err := DecodeHyperSwitchMethodDelete(in)
+	return err == nil && p.PaymentMethodID == pm.ID && p.CustomerID == pm.CustomerID
+}
+func (*hyperswitchMethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+	p, err := DecodeHyperSwitchMethodDelete(in)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, false
+	}
+	return p.PaymentMethodID, p.CustomerID, true
+}
+func (*hyperswitchMethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+	invalid := errors.New("invalid terminal payment-method deletion")
+	p, err := DecodeHyperSwitchMethodDelete(in)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	var receipt struct {
+		Deleted  bool   `json:"physically_deleted"`
+		Detached bool   `json:"detached"`
+		Method   string `json:"vendor_method_id"`
+	}
+	if json.Unmarshal(in.ResultEvidence, &receipt) != nil || receipt.Detached != p.DetachOnly || receipt.Deleted == p.DetachOnly || receipt.Method != p.Instrument.RailMethodRef {
+		return uuid.Nil, uuid.Nil, invalid
+	}
+	if !deletedMethodActorMatches(in, p.CustomerID) {
+		return uuid.Nil, uuid.Nil, invalid
+	}
+	return p.PaymentMethodID, p.CustomerID, nil
+}
+func (h *hyperswitchMethodDeleteAdapter) Verify(ctx context.Context, in gen.BillingProviderIntent) Outcome {
 	current, err := NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
 		return Ambiguous("cannot load accepted deletion")
@@ -98,7 +128,7 @@ func deletionBinding(row merchants.CustodianScope, cfg *billing.Config) (charge.
 	b := charge.HyperSwitchBinding{AccountID: row.AccountID, ProfileID: parsed.ProfileID, APIBaseURL: base}
 	return b, b.Validate()
 }
-func (h *HyperSwitchMethodDeleteHandler) Execute(ctx context.Context, in gen.BillingProviderIntent) Outcome {
+func (h *hyperswitchMethodDeleteAdapter) Execute(ctx context.Context, in gen.BillingProviderIntent) Outcome {
 	current, err := NewStore(h.DB).Get(ctx, in.ID)
 	if err != nil {
 		return Ambiguous("cannot load accepted deletion")
@@ -160,7 +190,7 @@ func (h *HyperSwitchMethodDeleteHandler) Execute(ctx context.Context, in gen.Bil
 	}
 	return Succeeded(deletionEvidence(p))
 }
-func (h *HyperSwitchMethodDeleteHandler) complete(ctx context.Context, in gen.BillingProviderIntent, p HyperSwitchMethodDeletePayload) error {
+func (h *hyperswitchMethodDeleteAdapter) complete(ctx context.Context, in gen.BillingProviderIntent, p HyperSwitchMethodDeletePayload) error {
 	ctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
 	return h.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

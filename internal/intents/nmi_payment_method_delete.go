@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/destructive"
@@ -28,24 +27,23 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 )
 
-// TypeNMIPaymentMethodDelete records an explicit NMI customer-vault delete and
-// executes it inline. An ambiguous response can be verified during that request
-// or a later manual retry; workers never execute this operation. An absent
-// target only confirms an attempted removal under the same credential that
-// read the target before sending it; otherwise an operator resolves it with
-// the card's vault id (resolveAbsent).
+// NMI payment-method removal records an explicit NMI customer-vault delete
+// under TypeMethodDelete (rail="nmi") and executes it inline. An ambiguous
+// response can be verified during that request or a later manual retry;
+// workers never execute this operation. An absent target only confirms an
+// attempted removal under the same credential that read the target before
+// sending it; otherwise an operator resolves it with the card's vault id
+// (resolveAbsent).
 //
 // OpenRails never deletes a stored payment method on its own: not on expiry,
 // a stolen card or cancellation. The only producer is
 // PaymentMethodDeleteThrough, reached from the customer's or staff's
 // payment-method DELETE route after an ownership check. A dead subscription
-// wants TypeNMIDeleteSubscription, which cancels the rail schedule and leaves
+// wants TypeProviderCancel (rail=nmi), which cancels the rail schedule and leaves
 // the instrument alone.
 //
 // The only other remote-vault deletes remove a vault no card refers to: one
 // a refused sale left, or a card vault no saved card names (TypeNMIVaultDiscard).
-// The value is persisted in provider_intents.intent_type, so it never changes.
-const TypeNMIPaymentMethodDelete = custodians.DeleteNMIVault
 
 const (
 	nmiCardDeleteCredentialProof  = "nmi_card_delete_credential_proof"
@@ -64,27 +62,21 @@ type NMIPaymentMethodDeletePayload struct {
 	RailMethodRef    string    `json:"rail_method_ref,omitempty"`
 }
 
-// NMIPaymentMethodDeleteHandler verifies the accepted native-vault target,
+// nmiMethodDeleteAdapter verifies the accepted native-vault target,
 // keeps the card its admission ended through uncertainty, and commits erasure with
 // the terminal receipt. Live subscriptions and unresolved operations block
 // admission and execution; a missing local row cannot prove remote erasure.
-type NMIPaymentMethodDeleteHandler struct {
-	DB     *db.DB
-	Rails  *paymentmethods.RailPaymentMethodService
-	Policy BackoffPolicy
-	Clock  clockwork.Clock
+type nmiMethodDeleteAdapter struct {
+	DB      *db.DB
+	Methods *paymentmethods.RailPaymentMethodService
+	Clock   clockwork.Clock
 }
 
-func NewNMIPaymentMethodDeleteHandler(d *db.DB, rails *paymentmethods.RailPaymentMethodService, clocks ...clockwork.Clock) *NMIPaymentMethodDeleteHandler {
-	return &NMIPaymentMethodDeleteHandler{DB: d, Rails: rails, Policy: DefaultBackoff, Clock: timeutil.FirstClock(clocks...)}
+func newNMIMethodDeleteAdapter(d *db.DB, rails *paymentmethods.RailPaymentMethodService, clock clockwork.Clock) *nmiMethodDeleteAdapter {
+	return &nmiMethodDeleteAdapter{DB: d, Methods: rails, Clock: timeutil.FirstClock(clock)}
 }
 
-func (h *NMIPaymentMethodDeleteHandler) Type() string               { return TypeNMIPaymentMethodDelete }
-func (*NMIPaymentMethodDeleteHandler) CommitsTerminalOutcome() bool { return true }
-func (*NMIPaymentMethodDeleteHandler) PrunePolicy() (bool, bool)    { return true, true }
-func (h *NMIPaymentMethodDeleteHandler) Backoff(attempts int32) time.Duration {
-	return h.Policy.Delay(attempts)
-}
+func (*nmiMethodDeleteAdapter) Rails() []string { return []string{string(models.RailNMI)} }
 
 func decodeNMIVaultDeletePayload(intent gen.BillingProviderIntent) (NMIPaymentMethodDeletePayload, error) {
 	var p NMIPaymentMethodDeletePayload
@@ -103,7 +95,7 @@ func decodeNMIVaultDeletePayload(intent gen.BillingProviderIntent) (NMIPaymentMe
 // Accepted deletion remains pending if an external observation makes the
 // method live again. Keep the operation until use resolves; never strand an
 // ended card behind a superseded operation. Missing rows retain target refs.
-func (h *NMIPaymentMethodDeleteHandler) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
+func (h *nmiMethodDeleteAdapter) CheckRelevance(ctx context.Context, intent gen.BillingProviderIntent) (Relevance, error) {
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return StillRelevant(), nil // Execute reports the terminal payload error
@@ -112,7 +104,7 @@ func (h *NMIPaymentMethodDeleteHandler) CheckRelevance(ctx context.Context, inte
 	return StillRelevant(), err
 }
 
-func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *nmiMethodDeleteAdapter) Execute(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
@@ -121,10 +113,10 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 	if err != nil {
 		return Retryable("load payment method: " + err.Error())
 	}
-	if h.Rails == nil {
+	if h.Methods == nil {
 		return parkedBeforeEffect("rail client resolver not wired")
 	}
-	client, err := h.Rails.ResolveClientForPaymentMethod(ctx, pm)
+	client, err := h.Methods.ResolveClientForPaymentMethod(ctx, pm)
 	if err != nil {
 		return beforeEffect(ParkedOn(fmt.Sprintf("nmi client not configured for provider %q: %v", intent.Rail, err), err))
 	}
@@ -202,7 +194,7 @@ func (h *NMIPaymentMethodDeleteHandler) Execute(ctx context.Context, intent gen.
 
 // Verify resolves an ambiguous delete using the exact provider target. Only
 // the credential that saw the card before this attempt can confirm absence.
-func (h *NMIPaymentMethodDeleteHandler) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
+func (h *nmiMethodDeleteAdapter) Verify(ctx context.Context, intent gen.BillingProviderIntent) Outcome {
 	p, err := decodeNMIVaultDeletePayload(intent)
 	if err != nil {
 		return Parked(err.Error())
@@ -211,10 +203,10 @@ func (h *NMIPaymentMethodDeleteHandler) Verify(ctx context.Context, intent gen.B
 	if err != nil {
 		return Ambiguous("load payment method: " + err.Error())
 	}
-	if h.Rails == nil {
+	if h.Methods == nil {
 		return Ambiguous("vault client resolver not wired; cannot verify")
 	}
-	client, err := h.Rails.ResolveClientForPaymentMethod(ctx, pm)
+	client, err := h.Methods.ResolveClientForPaymentMethod(ctx, pm)
 	if err != nil {
 		return Ambiguous(fmt.Sprintf("nmi client not configured for provider %q; cannot verify", intent.Rail))
 	}
@@ -243,19 +235,20 @@ func (h *NMIPaymentMethodDeleteHandler) Verify(ctx context.Context, intent gen.B
 }
 
 var (
-	_ OperatorResolver = (*NMIPaymentMethodDeleteHandler)(nil)
-	_ UnsentResolver   = (*NMIPaymentMethodDeleteHandler)(nil)
+	_ MethodDeleteAdapter = (*nmiMethodDeleteAdapter)(nil)
+	_ OperatorResolver    = (*nmiMethodDeleteAdapter)(nil)
+	_ UnsentResolver      = (*nmiMethodDeleteAdapter)(nil)
 )
 
 // Resolve closes a removal whose absence no read can prove: the key changed
 // within the account while it awaited verification (resolveAbsent).
-func (h *NMIPaymentMethodDeleteHandler) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *nmiMethodDeleteAdapter) Resolve(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
 	return h.resolveAbsent(ctx, intent, resolution)
 }
 
 // ResolveUnsent closes a removal whose card NMI no longer holds before any
 // delete: deleted at NMI, or an imported vault that is gone (resolveAbsent).
-func (h *NMIPaymentMethodDeleteHandler) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *nmiMethodDeleteAdapter) ResolveUnsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
 	return h.resolveAbsent(ctx, intent, resolution)
 }
 
@@ -263,7 +256,7 @@ func (h *NMIPaymentMethodDeleteHandler) ResolveUnsent(ctx context.Context, inten
 // PSP's current key is the card's NMI account. The receipt names the card's
 // vault, which that key must read as no longer holding the card. Nothing is
 // sent to NMI.
-func (h *NMIPaymentMethodDeleteHandler) resolveAbsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
+func (h *nmiMethodDeleteAdapter) resolveAbsent(ctx context.Context, intent gen.BillingProviderIntent, resolution Resolution) (Outcome, error) {
 	if resolution.NotExecuted || resolution.Step != "" {
 		return Outcome{}, fmt.Errorf("%w: a card removal accepts only --receipt naming the card's NMI vault id", ErrResolutionInvalid)
 	}
@@ -279,10 +272,10 @@ func (h *NMIPaymentMethodDeleteHandler) resolveAbsent(ctx context.Context, inten
 	if vaultID == "" || resolution.ProviderReference != vaultID {
 		return Outcome{}, RejectResolution("%q is not the card's NMI vault id", resolution.ProviderReference)
 	}
-	if h.Rails == nil {
+	if h.Methods == nil {
 		return Outcome{}, RejectResolution("rail client resolver not wired")
 	}
-	client, err := h.Rails.ResolveClientForPaymentMethod(ctx, pm)
+	client, err := h.Methods.ResolveClientForPaymentMethod(ctx, pm)
 	if err != nil {
 		return Outcome{}, RejectResolution("no NMI client for the card's PSP: %v", err)
 	}
@@ -310,9 +303,9 @@ func nmiDeleteCredentialProof(intent gen.BillingProviderIntent, client *nmi.NMIC
 
 // loadPaymentMethod requires the canonical accepted row its admission ended. Atomic
 // completion retains that row until the terminal receipt commits with removal.
-func (h *NMIPaymentMethodDeleteHandler) loadPaymentMethod(ctx context.Context, intent gen.BillingProviderIntent, p NMIPaymentMethodDeletePayload) (*models.PaymentMethod, error) {
+func (h *nmiMethodDeleteAdapter) loadPaymentMethod(ctx context.Context, intent gen.BillingProviderIntent, p NMIPaymentMethodDeletePayload) (*models.PaymentMethod, error) {
 	scope, scopeErr := merchant.Require(ctx)
-	if scopeErr != nil || scope.UUID() != intent.MerchantID || intent.IntentType != TypeNMIPaymentMethodDelete {
+	if scopeErr != nil || scope.UUID() != intent.MerchantID || intent.IntentType != TypeMethodDelete || intent.Rail != string(models.RailNMI) {
 		return nil, paymentmethods.ErrPaymentMethodDeleteUnsafe
 	}
 	var pm *models.PaymentMethod
@@ -345,7 +338,7 @@ func (h *NMIPaymentMethodDeleteHandler) loadPaymentMethod(ctx context.Context, i
 }
 
 // vaultCustomer reads the exact vault customer with strict absence evidence.
-func (h *NMIPaymentMethodDeleteHandler) vaultCustomer(ctx context.Context, client *nmi.NMIClient, vaultID string) (*nmi.V5Customer, bool, error) {
+func (h *nmiMethodDeleteAdapter) vaultCustomer(ctx context.Context, client *nmi.NMIClient, vaultID string) (*nmi.V5Customer, bool, error) {
 	customer, found, err := client.GetCustomerForErasure(ctx, vaultID)
 	if err != nil || !found {
 		return nil, false, err
@@ -356,12 +349,12 @@ func (h *NMIPaymentMethodDeleteHandler) vaultCustomer(ctx context.Context, clien
 // refuseUnqualifiedVault refuses, before anything is admitted or ended, the
 // removal of a card whose vault NMI reports but OpenRails will not delete
 // whole. A read it cannot make leaves the decision to Execute.
-func (h *NMIPaymentMethodDeleteHandler) refuseUnqualifiedVault(ctx context.Context, pm *models.PaymentMethod) error {
+func (h *nmiMethodDeleteAdapter) refuseUnqualifiedVault(ctx context.Context, pm *models.PaymentMethod) error {
 	vaultID := strings.TrimSpace(pm.RailCustomerRef)
-	if h.Rails == nil || vaultID == "" {
+	if h.Methods == nil || vaultID == "" {
 		return nil
 	}
-	client, err := h.Rails.ResolveClientForPaymentMethod(ctx, pm)
+	client, err := h.Methods.ResolveClientForPaymentMethod(ctx, pm)
 	if err != nil || client.ReadOnly {
 		return nil
 	}
@@ -400,7 +393,7 @@ func billingEntryPresent(customer *nmi.V5Customer, billingID string) bool {
 // complete commits the confirmed erasure and retained receipt together.
 // A failed ledger write rolls back removal, so recovery can still resolve the
 // canonical method and verify its accepted native-vault target.
-func (h *NMIPaymentMethodDeleteHandler) complete(ctx context.Context, in gen.BillingProviderIntent, p NMIPaymentMethodDeletePayload, evidence map[string]any) Outcome {
+func (h *nmiMethodDeleteAdapter) complete(ctx context.Context, in gen.BillingProviderIntent, p NMIPaymentMethodDeletePayload, evidence map[string]any) Outcome {
 	var startErr error
 	ctx, startErr = startLocalCompletion(ctx, in)
 	if startErr != nil {
@@ -533,11 +526,11 @@ type cardRemoval interface {
 	admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error)
 }
 
-func (h *NMIPaymentMethodDeleteHandler) refuse(ctx context.Context, pm *models.PaymentMethod) error {
+func (h *nmiMethodDeleteAdapter) Refuse(ctx context.Context, pm *models.PaymentMethod) error {
 	return h.refuseUnqualifiedVault(ctx, pm)
 }
 
-func (h *NMIPaymentMethodDeleteHandler) admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
+func (h *nmiMethodDeleteAdapter) Admit(ctx context.Context, store *Store, pm *models.PaymentMethod) (gen.BillingProviderIntent, error) {
 	tid, err := merchant.Require(ctx)
 	if err != nil {
 		return gen.BillingProviderIntent{}, err
@@ -546,7 +539,7 @@ func (h *NMIPaymentMethodDeleteHandler) admit(ctx context.Context, store *Store,
 	return store.Enqueue(ctx, EnqueueParams{
 		MerchantID: tid.UUID(),
 		Provider:   strings.ToLower(string(pm.Rail)),
-		IntentType: TypeNMIPaymentMethodDelete,
+		IntentType: TypeMethodDelete,
 		PspID:      pm.HoldingPSP(),
 		Payload: NMIPaymentMethodDeletePayload{
 			UserID:          pm.CustomerID.String(),
@@ -562,9 +555,57 @@ func (h *NMIPaymentMethodDeleteHandler) admit(ctx context.Context, store *Store,
 	})
 }
 
-func (*PlatformMethodDeleteHandler) refuse(context.Context, *models.PaymentMethod) error { return nil }
-func (*HyperSwitchMethodDeleteHandler) refuse(context.Context, *models.PaymentMethod) error {
-	return nil
+func (*nmiMethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+	p, err := decodeNMIVaultDeletePayload(in)
+	return err == nil && p.PaymentMethodID == pm.ID && p.UserID == pm.CustomerID.String()
+}
+
+func (*nmiMethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+	p, err := decodeNMIVaultDeletePayload(in)
+	if err != nil || in.IntentType != TypeMethodDelete || in.Rail != string(models.RailNMI) || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+		return uuid.Nil, uuid.Nil, false
+	}
+	customer, err := uuid.Parse(p.UserID)
+	if err != nil || customer == uuid.Nil {
+		return uuid.Nil, uuid.Nil, false
+	}
+	return p.PaymentMethodID, customer, true
+}
+
+func (*nmiMethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+	invalid := errors.New("invalid terminal payment-method deletion")
+	p, err := decodeNMIVaultDeletePayload(in)
+	if err != nil {
+		return uuid.Nil, uuid.Nil, err
+	}
+	customer, err := uuid.Parse(p.UserID)
+	if err != nil || in.Rail != string(models.RailNMI) || customer == uuid.Nil || in.PspID == nil || *in.PspID == uuid.Nil || in.CustodianID != nil || !methodDeleteKeyMatches(in.IdempotencyKey, p.PaymentMethodID) {
+		return uuid.Nil, uuid.Nil, invalid
+	}
+	var receipt struct {
+		Deleted       bool   `json:"deleted"`
+		Absent        bool   `json:"verified_absent"`
+		EntryAbsent   bool   `json:"verified_entry_absent"`
+		AlreadyAbsent bool   `json:"already_absent"`
+		NoReference   bool   `json:"no_rail_customer_ref"`
+		Vault         string `json:"vault_id"`
+		Billing       string `json:"billing_id"`
+		Scoped        string `json:"scoped_to_billing_entry"`
+	}
+	if json.Unmarshal(in.ResultEvidence, &receipt) != nil {
+		return uuid.Nil, uuid.Nil, invalid
+	}
+	if receipt.NoReference {
+		if p.RailCustomerRef != "" || receipt.Deleted || receipt.Absent || receipt.EntryAbsent || receipt.AlreadyAbsent {
+			return uuid.Nil, uuid.Nil, invalid
+		}
+	} else if !(receipt.Deleted || receipt.Absent || receipt.EntryAbsent || receipt.AlreadyAbsent) || receipt.Vault != p.RailCustomerRef || receipt.Billing != "" && receipt.Billing != p.RailMethodRef || receipt.Scoped != "" && receipt.Scoped != p.RailMethodRef {
+		return uuid.Nil, uuid.Nil, invalid
+	}
+	if !deletedMethodActorMatches(in, customer) {
+		return uuid.Nil, uuid.Nil, invalid
+	}
+	return p.PaymentMethodID, customer, nil
 }
 
 // record writes a removal's operation through enqueue. A customer's own is
@@ -637,7 +678,7 @@ func methodDeleteOutcome(row gen.BillingProviderIntent) paymentmethods.PaymentMe
 // operator: NMI cannot confirm it under the key that saw the card and no
 // retry will, so only a receipt naming the card's vault finishes it.
 func RemovalNeedsSupport(row gen.BillingProviderIntent) bool {
-	if row.IntentType != TypeNMIPaymentMethodDelete || row.LastFailureReason == nil {
+	if row.IntentType != TypeMethodDelete || row.Rail != string(models.RailNMI) || row.LastFailureReason == nil {
 		return false
 	}
 	switch row.Status {

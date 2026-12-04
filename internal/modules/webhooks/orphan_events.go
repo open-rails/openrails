@@ -55,7 +55,7 @@ func (d *WebhookDispatcher) Replay(ctx context.Context, rail, eventType, key str
 	if !ok {
 		return fmt.Errorf("replay %s %s: no such kept event", rail, eventType)
 	}
-	return replayer.ReplayOrphan(ctx, eventType, key, body)
+	return replayer.ReplayOrphan(ctx, d, eventType, key, body)
 }
 
 // ReplayStripeOrphan replays a kept Stripe dispute or early-fraud-warning event.

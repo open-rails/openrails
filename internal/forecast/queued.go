@@ -13,6 +13,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -21,8 +22,13 @@ import (
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// chargeTypes are the operations that take a customer's money.
-var chargeTypes = append([]string{payments.TypeNMISale, subscriptions.TypeInitialMembership, subscriptions.TypeNMIUpgrade}, intents.RebillTypes()...)
+// chargeTypes are the rail-independent operations that take a customer's money.
+var chargeTypes = append([]string{payments.TypeNMISale, subscriptions.TypeInitialMembership}, intents.RebillTypes()...)
+
+func isChargeIntent(in gen.BillingProviderIntent) bool {
+	return slices.Contains(chargeTypes, in.IntentType) ||
+		(in.IntentType == intents.TypeTierChange && in.Rail == string(models.RailNMI))
+}
 
 // Blockers are the merchant's controls c that hold in (intents.MerchantHolds),
 // each its blocker; disagreeing replicas hold it as readonly writes do.
@@ -64,7 +70,7 @@ func queuedItem(ctx context.Context, d *db.DB, in gen.BillingProviderIntent, c c
 	view := intents.View(in)
 	item := billing.ForecastItem{Category: billing.ForecastProviderWrite, SubscriptionID: view.SubscriptionID, PSPID: view.PSPID, Intent: &view.ID,
 		Blockers: Blockers(ctx, in, c)}
-	if slices.Contains(chargeTypes, in.IntentType) {
+	if isChargeIntent(in) {
 		item.Category = billing.ForecastCharge
 	}
 	if in.SubscriptionID != nil {
@@ -116,7 +122,7 @@ func termsOf(ctx context.Context, d *db.DB, in gen.BillingProviderIntent) (froze
 	case intents.TypeInvoiceCollection:
 		p, err := intents.DecodeInvoiceCollectionPayload(in)
 		return frozenTerms{amount: p.Amount, currency: p.Currency, customer: p.CustomerID, method: p.PaymentMethodID}, err
-	case intents.TypeNMIRefund, intents.TypeStripeRefund, intents.TypeCCBillRefund:
+	case intents.TypeRefund:
 		p, err := intents.DecodeRefundPayload(in)
 		if err != nil {
 			return frozenTerms{}, err
