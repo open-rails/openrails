@@ -333,15 +333,13 @@ func (f *fakeViews) view(customer billing.CustomerID, now time.Time, except bill
 			if def.overrun != "" {
 				line.Overrun = def.overrun
 			}
-			reset := catalog.UsagePeriod{Kind: catalog.PeriodLifetime}
 			if def.window > 0 {
-				reset = catalog.UsagePeriod{Kind: catalog.PeriodFixed, WindowSeconds: int(def.window / time.Second)}
+				line.UsagePeriod = &catalog.UsagePeriod{Interval: fmt.Sprintf("%d minutes", int(def.window/time.Minute)), Anchor: catalog.AnchorSubscription, Kind: catalog.PeriodFixed}
 				_, start, end := f.window(k, now)
 				nextEnd := end.Add(def.window)
 				line.WindowStartsAt, line.WindowEndsAt = start, end
 				line.Next = &billing.ViewWindow{StartsAt: end, EndsAt: &nextEnd, Remaining: def.capacity}
 			}
-			line.UsagePeriod = &reset
 		}
 		v.Allowances = append(v.Allowances, line)
 	}

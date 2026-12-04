@@ -62,14 +62,17 @@ type viewing struct {
 	ledger *ledger.Service
 	usage  *storeUsage
 	defs   []allowances.Definition
-	tiered map[string]bool
-	levels map[uuid.UUID][]billing.EffectiveTrustLevel
-	meters map[string]allowances.Meter
-	builds map[viewKey]*viewBuild
-	order  []viewKey
-	rates  map[viewKey]int64
-	tiers  map[viewKey]billing.EffectiveTrustLevel
-	spends map[uuid.UUID]allowances.SpendFunc
+	// leveled: an allowance has levels, which read the customers' trust
+	// tiers in every currency (levels) and the merchant's order of them.
+	leveled   bool
+	tierOrder []string
+	levels    map[uuid.UUID][]billing.EffectiveTrustLevel
+	meters    map[string]allowances.Meter
+	builds    map[viewKey]*viewBuild
+	order     []viewKey
+	rates     map[viewKey]int64
+	tiers     map[viewKey]billing.EffectiveTrustLevel
+	spends    map[uuid.UUID]allowances.SpendFunc
 }
 
 // spend is how a viewed customer's rated-spend allowances price its usage, one
@@ -135,13 +138,10 @@ func (v *viewing) answer() error {
 		if v.meters, err = allowances.Meters(ctx, v.q, r.merchant); err != nil {
 			return err
 		}
-		keys, err := v.q.ListTierGrantedKeys(ctx, r.merchant)
-		if err != nil {
-			return err
-		}
-		v.tiered = make(map[string]bool, len(keys))
-		for _, key := range keys {
-			v.tiered[key] = true
+		if v.leveled = allowances.Leveled(v.defs); v.leveled {
+			if v.tierOrder, err = v.ledger.TierOrder(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	var keys []viewKey
@@ -155,8 +155,8 @@ func (v *viewing) answer() error {
 	if err := v.usage.prefetch(ctx, keys); err != nil {
 		return err
 	}
-	if len(v.tiered) > 0 {
-		// A named-meter allowance a tier grants binds the tier in any currency.
+	if v.leveled {
+		// A tier level reads the customer's highest tier in any currency.
 		var customers []uuid.UUID
 		for _, k := range keys {
 			if !slices.Contains(customers, k.customer) {
@@ -327,37 +327,20 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			Overrun: catalog.OverrunRequireEstimate, Capacity: capacity.Balance, Used: subSat(capacity.Balance, available), Held: held,
 			Remaining: subSat(available, held), DrainPerHour: v.rates[k]}}}}
 	b.lines[catalog.BalanceAllowance] = true
-	// A tier grant of a named-meter allowance binds the customer's tier in any
-	// currency, of a rated-spend allowance the tier in the allowance's own.
-	currencyTiers := map[string]string{k.currency: tier.TrustLevel}
+	// A tier level reads the customer's tiers in every currency.
 	tiers := []string{merchantconfig.DefaultTrustLevel}
 	if !slices.Contains(tiers, tier.TrustLevel) {
 		tiers = append(tiers, tier.TrustLevel)
 	}
 	for _, level := range v.levels[k.customer] {
-		if _, ok := currencyTiers[string(level.Currency)]; !ok {
-			currencyTiers[string(level.Currency)] = level.TrustLevel
-		}
 		if !slices.Contains(tiers, level.TrustLevel) {
 			tiers = append(tiers, level.TrustLevel)
 		}
 	}
 	var eligible []allowances.Definition
 	for _, def := range v.defs {
-		if def.Restriction() {
-			if moneyutil.ValidateCurrency(k.currency) != nil {
-				continue
-			}
-			if _, read := currencyTiers[def.Unit]; v.tiered[def.Key] && !read {
-				selected, err := v.tier(viewKey{customer: k.customer, currency: def.Unit})
-				if err != nil {
-					return nil, err
-				}
-				currencyTiers[def.Unit] = selected.TrustLevel
-				if !slices.Contains(tiers, selected.TrustLevel) {
-					tiers = append(tiers, selected.TrustLevel)
-				}
-			}
+		if def.Restriction() && moneyutil.ValidateCurrency(k.currency) != nil {
+			continue
 		}
 		eligible = append(eligible, def)
 	}
@@ -367,7 +350,7 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 			return nil, err
 		}
 		reader := allowances.Customer{Q: v.q, MerchantID: r.merchant, CustomerID: k.customer,
-			Tiers: tiers, CurrencyTiers: currencyTiers, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
+			Tiers: tiers, TierOrder: v.tierOrder, Now: r.now, ExceptStream: &r.stream.ID, Spend: v.spend(k.customer),
 			Admission: v.usage.admission, Holds: v.usage.holds(k.customer), Balances: balances,
 			Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 				return v.ledger.PricingPeriod(ctx, v.q, r.merchant, k.customer, unit, at)
@@ -391,9 +374,11 @@ func (v *viewing) build(k viewKey) (*viewBuild, error) {
 // the gate's to switch at its end; one that never ends, or a session not yet
 // open, has none.
 func viewLine(l allowances.Line) billing.ViewAllowance {
-	period := l.Def.UsagePeriod
-	out := billing.ViewAllowance{Allowance: l.Allowance, Meter: l.Meter, Unit: l.Unit, UsagePeriod: &period, Overrun: cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
+	out := billing.ViewAllowance{Allowance: l.Allowance, Meter: l.Meter, Unit: l.Unit, Overrun: cmp.Or(l.Def.Overrun, catalog.OverrunRequireEstimate),
 		Capacity: l.Capacity, Used: l.Used, Held: l.Held, Remaining: l.Remaining, ResetsAt: l.ResetsAt, Next: l.Next}
+	if period := l.Def.UsagePeriod; !allowances.Never(period) {
+		out.UsagePeriod = &period
+	}
 	if l.WindowEndsAt != nil && l.WindowStartsAt != nil {
 		out.WindowStartsAt, out.WindowEndsAt = l.WindowStartsAt, l.WindowEndsAt
 	}

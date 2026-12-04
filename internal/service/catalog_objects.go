@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/catalogrev"
 	"github.com/open-rails/openrails/internal/catalogrules"
 	"github.com/open-rails/openrails/internal/catalogrules/syntax"
+	"github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/allowances"
@@ -90,7 +91,7 @@ var catalogFields = map[billing.CatalogObjectKind][]string{
 	billing.CatalogObjectProduct:   {"display_name", "description", "tier_group", "tier_rank", "archived", "ownership", "entitlements", "required_entitlements", "credit_grant"},
 	billing.CatalogObjectPrice:     {"kind", "currency", "metered", "unit_amount", "access_duration_hours", "billing_interval_hours", "billing_interval_months", "provider_access_default", "customer_amount", "quantity", "archived", "sell_via", "provider"},
 	billing.CatalogObjectMeter:     {"event_type", "value_property", "aggregation", "unit", "dimensions"},
-	billing.CatalogObjectAllowance: {"meter", "issue_after_reset", "unit", "usage_period", "overrun", "rollover", "max_balance"},
+	billing.CatalogObjectAllowance: {"meter", "amount", "levels", "usage_period", "overage", "overrun", "max_rollover_amount", "min_rollover_amount", "preserve_overage_at_reset"},
 	billing.CatalogObjectGrant:     {"entitlements"},
 }
 
@@ -286,16 +287,22 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 	return state, nil
 }
 
-// catalogAllowanceValues are an allowance's fields as the document writes them.
+// catalogAllowanceValues are an allowance's fields, its amounts in native
+// units, the base's with its currency.
 func catalogAllowanceValues(d allowances.Definition) map[string]json.RawMessage {
-	var maxBalance *int64
-	if d.Rollover {
-		maxBalance = &d.MaxBalance
+	var period *catalogwire.UsagePeriod
+	if !allowances.Never(d.UsagePeriod) {
+		period = &d.UsagePeriod
+	}
+	levels := d.Levels
+	if levels == nil {
+		levels = []allowances.Level{}
 	}
 	return map[string]json.RawMessage{
-		"meter": catalogJSON(d.Meter), "issue_after_reset": catalogJSON(catalogwire.IssueAfterReset{Amount: catalogwire.AllowanceAmount(d.Amount)}),
-		"unit": catalogJSON(d.Unit), "usage_period": catalogJSON(d.UsagePeriod), "overrun": catalogJSON(string(d.Overrun)),
-		"rollover": catalogJSON(d.Rollover), "max_balance": catalogOptionalMoney(maxBalance),
+		"meter": catalogJSON(d.Meter), "amount": catalogJSON(strings.TrimSpace(strconv.FormatInt(d.Amount, 10) + " " + d.Currency)), "levels": catalogJSON(levels),
+		"usage_period": catalogJSON(period), "overage": catalogJSON(string(d.Overage)), "overrun": catalogJSON(string(d.Overrun)),
+		"max_rollover_amount": catalogMoney(d.MaxRolloverAmount), "min_rollover_amount": catalogMoney(d.MinRolloverAmount),
+		"preserve_overage_at_reset": catalogJSON(d.PreserveOverageAtReset),
 	}
 }
 
@@ -419,8 +426,8 @@ func documentMeterFields(key string, d catalogwire.ApplyMeter) map[string]json.R
 
 // documentAllowanceFields are an allowance declaration's fields, whole, with the
 // defaults the apply gives them.
-func documentAllowanceFields(key string, d catalogwire.ApplyAllowance) (map[string]json.RawMessage, error) {
-	def, err := declaredAllowance(key, d)
+func documentAllowanceFields(key string, d catalogwire.ApplyAllowance, units currency.Registry) (map[string]json.RawMessage, error) {
+	def, err := declaredAllowance(key, d, units)
 	if err != nil {
 		return nil, err
 	}

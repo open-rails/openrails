@@ -127,14 +127,19 @@ func (s Settings) AccountPolicy(currency string, policy, assignedTier *string, n
 
 // tierRank orders tiers: DefaultTrustLevel lowest, then the declared trust
 // tiers, then any other, as a tier no longer declared or never earned is.
-func (s Settings) tierRank(tier string) int {
+func (s Settings) tierRank(tier string) int { return TierRank(s.TierOrder, tier) }
+
+// TierRank is tier's rank among order, the declared trust tiers lowest
+// first: DefaultTrustLevel 0, a declared tier its place from 1, any other
+// above them all.
+func TierRank(order []string, tier string) int {
 	if tier == DefaultTrustLevel {
 		return 0
 	}
-	if i := slices.Index(s.TierOrder, tier); i >= 0 {
+	if i := slices.Index(order, tier); i >= 0 {
 		return i + 1
 	}
-	return len(s.TierOrder) + 1
+	return len(order) + 1
 }
 
 // BoundAccountPolicy resolves a persisted tier and any named account policy.

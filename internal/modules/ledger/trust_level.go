@@ -125,6 +125,12 @@ func trustTier(ctx context.Context, q *gen.Queries, settings merchantconfig.Sett
 
 // merchantSettings are the merchant's validated settings; none bound is the
 // defaults.
+// TierOrder is the merchant's declared trust tiers, lowest first.
+func (s *Service) TierOrder(ctx context.Context) ([]string, error) {
+	settings, err := s.merchantSettings(ctx)
+	return settings.TierOrder, err
+}
+
 func (s *Service) merchantSettings(ctx context.Context) (merchantconfig.Settings, error) {
 	settings, err := merchantconfig.NewStore(s.db).Settings(ctx)
 	if errors.Is(err, merchantconfig.ErrNoSettings) {

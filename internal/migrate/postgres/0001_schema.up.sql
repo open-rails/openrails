@@ -903,31 +903,44 @@ CREATE TABLE billing.catalog_allowances (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     key text NOT NULL CHECK (key ~ '^[a-z][a-z0-9_-]{0,63}$' AND key <> 'balance'),
     meter_key text CHECK (meter_key <> 'rated-spend'),
-    unit text NOT NULL CHECK (unit ~ '^[a-z][a-z0-9_]{0,63}$' OR unit ~ '^[A-Z0-9]{3,12}$'),
-    issue_after_reset_amount bigint NOT NULL CHECK (issue_after_reset_amount >= 0),
-    usage_period_kind text NOT NULL CHECK (usage_period_kind IN ('week', 'month', 'fixed', 'billing_period', 'session', 'rolling', 'rate', 'lifetime')),
-    usage_period_window_seconds integer CHECK (usage_period_window_seconds BETWEEN 1 AND 31622400),
-    usage_period_anchor text CHECK (usage_period_anchor IN ('subscription', 'first_use')),
+    rated_spend boolean NOT NULL,
+    currency text CHECK (currency ~ '^[A-Z][A-Z0-9]{2,11}$'),
+    amount bigint NOT NULL CHECK (amount >= 0),
+    levels jsonb NOT NULL CHECK (jsonb_typeof(levels) = 'array' AND jsonb_array_length(levels) <= 32),
+    usage_period_interval text CHECK (usage_period_interval ~ '^[1-9][0-9]{0,8} (minute|hour|day|week|month)s?$' OR usage_period_interval = 'billing_period'),
+    usage_period_anchor text CHECK (usage_period_anchor IN ('calendar', 'subscription', 'first_use')),
+    usage_period_kind text CHECK (usage_period_kind IN ('fixed', 'rolling', 'rate')),
+    overage text NOT NULL CHECK (overage = 'refuse'),
     overrun text NOT NULL CHECK (overrun IN ('require_estimate', 'admit_while_positive')),
-    rollover boolean NOT NULL,
-    max_balance bigint,
+    max_rollover_amount bigint NOT NULL CHECK (max_rollover_amount >= 0),
+    min_rollover_amount bigint NOT NULL CHECK (min_rollover_amount >= 0 AND min_rollover_amount <= max_rollover_amount),
+    preserve_overage_at_reset boolean NOT NULL,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, key),
     CONSTRAINT catalog_allowances_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE RESTRICT,
-    CONSTRAINT catalog_allowances_window_check CHECK ((usage_period_window_seconds IS NOT NULL) = (usage_period_kind IN ('fixed', 'session', 'rolling', 'rate'))),
-    CONSTRAINT catalog_allowances_anchor_check CHECK ((usage_period_anchor IS NOT NULL) = (usage_period_kind = 'fixed')),
-    CONSTRAINT catalog_allowances_meter_check CHECK ((meter_key IS NOT NULL) = (unit ~ '^[a-z]')),
-    CONSTRAINT catalog_allowances_rated_spend_check CHECK (meter_key IS NOT NULL OR usage_period_kind <> 'session' AND usage_period_anchor IS DISTINCT FROM 'first_use'),
-    CONSTRAINT catalog_allowances_rollover_check CHECK ((max_balance IS NOT NULL) = rollover
-        AND (NOT rollover OR meter_key IS NOT NULL AND usage_period_kind NOT IN ('rolling', 'rate') AND max_balance >= issue_after_reset_amount))
+    CONSTRAINT catalog_allowances_spends_check CHECK (
+        meter_key IS NOT NULL AND currency IS NULL AND NOT rated_spend
+        OR meter_key IS NULL AND currency IS NOT NULL),
+    CONSTRAINT catalog_allowances_usage_period_check CHECK (
+        (usage_period_interval IS NULL) = (usage_period_anchor IS NULL)
+        AND (usage_period_interval IS NULL) = (usage_period_kind IS NULL)
+        AND (usage_period_kind = 'fixed' OR usage_period_anchor = 'calendar' AND usage_period_interval !~ 'month')
+        AND (usage_period_interval <> 'billing_period' OR usage_period_kind = 'fixed' AND usage_period_anchor = 'calendar')),
+    CONSTRAINT catalog_allowances_rated_spend_check CHECK (NOT rated_spend OR usage_period_anchor IS DISTINCT FROM 'first_use'),
+    CONSTRAINT catalog_allowances_rollover_check CHECK (
+        max_rollover_amount = 0 AND NOT preserve_overage_at_reset
+        OR NOT rated_spend AND usage_period_kind = 'fixed')
 );
-COMMENT ON TABLE billing.catalog_allowances IS 'An allowance, a metered entitlement: what it counts, the amount it issues each usage period, and the period. On a named meter it is a balance that refills (allowance_balances), or a rate allowance (rolling and rate periods) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product''s entitlements.';
-
-COMMENT ON COLUMN billing.catalog_allowances.meter_key IS 'NULL represents the built-in rated-spend meter.';
-COMMENT ON COLUMN billing.catalog_allowances.rollover IS 'A metered entitlement''s refill adds issue_after_reset_amount to its balance up to max_balance; without, it resets the balance to issue_after_reset_amount.';
-COMMENT ON COLUMN billing.catalog_allowances.max_balance IS 'The most a rollover entitlement''s own balance refills to; NULL without rollover.';
+COMMENT ON TABLE billing.catalog_allowances IS 'An allowance, a metered entitlement: what spends it (a meter''s count, rated spend, or credit in a declared unit), the amount every customer gets per usage period and the levels that raise it. A balance that refills (allowance_balances), or a counter in Redis for a refuse allowance of a day or less (rolling and rate included); on rated spend a cap on what usage cost.';
+COMMENT ON COLUMN billing.catalog_allowances.meter_key IS 'The declared meter it counts; NULL on rated spend or for credit.';
+COMMENT ON COLUMN billing.catalog_allowances.currency IS 'The currency its amounts name: rated spend''s real currency, or a credit allowance''s declared unit; NULL on a declared meter.';
+COMMENT ON COLUMN billing.catalog_allowances.amount IS 'The base: what every customer gets each usage period, in native units of its currency or its meter''s units.';
+COMMENT ON COLUMN billing.catalog_allowances.levels IS 'In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in native units: the last one a customer qualifies for gives its amount, else the base.';
+COMMENT ON COLUMN billing.catalog_allowances.usage_period_interval IS 'How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.';
+COMMENT ON COLUMN billing.catalog_allowances.max_rollover_amount IS 'At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.';
+COMMENT ON COLUMN billing.catalog_allowances.preserve_overage_at_reset IS 'An overspend (a balance below zero) carries into the next period, where otherwise a reset clears it.';
 
 CREATE INDEX catalog_allowances_meter_key_idx ON billing.catalog_allowances (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
 

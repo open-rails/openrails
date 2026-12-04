@@ -7,13 +7,13 @@ import (
 )
 
 // allowanceErrors are the codes of an allowance declaration.
-var allowanceErrors = []billing.ErrorCode{billing.CodeAllowanceNotFound, billing.CodeAllowanceUsagePeriodMismatch, "catalog_managed_by_file", "catalog_revision_conflict", "invalid_param", "resource_conflict", "revision_mismatch"}
+var allowanceErrors = []billing.ErrorCode{billing.CodeAllowanceNotFound, billing.CodeAllowanceBalanceShared, billing.CodeCurrencyUnsupported, "catalog_managed_by_file", "catalog_revision_conflict", "invalid_param", "resource_conflict", "revision_mismatch"}
 
 // allowancesRoutes is allowances, the metered entitlements: the catalog's
 // declarations, where a customer stands on each, exact consumptions, a gate's
-// usage sync, and staff refilling an allowance. A customer holds an
-// allowance while granted its key: by every customer's or its trust tier's
-// grant, or a product.
+// usage sync, and staff refilling an allowance. Every customer gets an
+// allowance's amount; its levels raise it by trust tier or a held boolean
+// entitlement.
 var allowancesRoutes = []Route{
 	{Method: GET, Path: "/v1/catalog/allowances", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListAllowances", Level: LevelRead,
 		Doc:   "ListAllowances returns one page of the merchant's allowances, by key.",
@@ -22,16 +22,16 @@ var allowancesRoutes = []Route{
 		Doc:       "GetAllowance reads one allowance.",
 		Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(billing.CodeAllowanceNotFound), Handler: h(handlers.GetAllowance)},
 	{Method: PUT, Path: "/v1/catalog/allowances/{key}", Group: CatalogAdmin, Auth: AuthMerchant, Name: "SetAllowance", Level: LevelUpdate,
-		Doc: "SetAllowance declares the allowance under key whole, creating it or changing it. Metered entitlements on one " +
-			"meter share a usage period (allowance_usage_period_mismatch); one with balances keeps its meter, unit and usage period, a " +
-			"session's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend.",
+		Doc: "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Two " +
+			"allowances that keep a balance never name one meter (allowance_balance_shared); one with balances keeps its meter and usage period, " +
+			"a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. " +
+			"A credit allowance names a unit the merchant declares (currency_unsupported).",
 		Request: billing.SetAllowanceParams{}, Responses: []Reply{{200, billing.Allowance{}}}, Errors: codes(allowanceErrors...), Handler: h(handlers.SetAllowance)},
 
 	{Method: GET, Path: "/v1/app/allowances", Group: App, Auth: AuthApplication, Permission: needUsageRead, Name: "ListCustomerAllowances",
 		Doc: "ListCustomerAllowances is where params.CustomerID stands on each of its lines in its current window, " +
-			"then a balance line per currency, in one page: on each named meter the metered entitlement that " +
-			"applies (the largest the customer holds) and the largest rate allowance of each usage period, and each " +
-			"rated-spend allowance it holds.",
+			"then a balance line per currency, in one page: each allowance on a named meter or rated spend at the amount " +
+			"its levels give the customer (the last level it qualifies for, else the base), leaving out those that give it none.",
 		Query: billing.CustomerAllowanceListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CustomerAllowance]{}}}, Errors: withCustomer(), Handler: h(handlers.ListCustomerAllowances)},
 	{Method: GET, Path: "/v1/me/allowances", Group: Customer, Auth: AuthCustomer,
 		Responses: []Reply{{200, billing.ListPage[billing.CustomerAllowance]{}}}, Handler: h(handlers.ListMyAllowances)},
@@ -65,6 +65,6 @@ var allowancesRoutes = []Route{
 		Request: billing.SyncUsageParams{}, Responses: []Reply{{200, billing.SyncUsageResult{}}},
 		Errors: codes("currency_unsupported", "invalid_param", "resource_conflict", billing.CodeUsageStreamNotFound, billing.CodeServiceUnavailable, billing.CodeUsageNotPriced, billing.CodeUsageOutOfOrder, billing.CodeUsageExpired), Handler: h(handlers.SyncUsage)},
 	{Method: POST, Path: "/v1/admin/customers/{customer_id}/allowance-refills", Group: Admin, Auth: AuthMerchant, Name: "RefillCustomerAllowance", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
-		Doc:     "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now: to its amount, or with rollover by one refill; a first-use, session or lifetime window restarts now. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
+		Doc:     "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now: to its amount, or with rollover by one refill; a first-use window, or one that never resets, restarts now. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
 		Request: billing.RefillCustomerAllowanceParams{}, Responses: []Reply{{200, billing.CustomerAllowance{}}}, Errors: withCustomer("idempotency_key_reused", "invalid_param", billing.CodeAllowanceNotFound, billing.CodeAllowanceNotGranted), Handler: h(handlers.RefillCustomerAllowance)},
 }

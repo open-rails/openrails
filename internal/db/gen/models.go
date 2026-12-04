@@ -93,25 +93,33 @@ type BillingBookIdentity struct {
 	EventStoreAttachedAt *time.Time
 }
 
-// An allowance, a metered entitlement: what it counts, the amount it issues each usage period, and the period. On a named meter it is a balance that refills (allowance_balances), or a rate allowance (rolling and rate periods) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
+// An allowance, a metered entitlement: what spends it (a meter's count, rated spend, or credit in a declared unit), the amount every customer gets per usage period and the levels that raise it. A balance that refills (allowance_balances), or a counter in Redis for a refuse allowance of a day or less (rolling and rate included); on rated spend a cap on what usage cost.
 type BillingCatalogAllowance struct {
 	MerchantID uuid.UUID
 	Key        string
-	// NULL represents the built-in rated-spend meter.
-	MeterKey                 *string
-	Unit                     string
-	IssueAfterResetAmount    int64
-	UsagePeriodKind          string
-	UsagePeriodWindowSeconds *int32
-	UsagePeriodAnchor        *string
-	Overrun                  string
-	// A metered entitlement's refill adds issue_after_reset_amount to its balance up to max_balance; without, it resets the balance to issue_after_reset_amount.
-	Rollover bool
-	// The most a rollover entitlement's own balance refills to; NULL without rollover.
-	MaxBalance *int64
-	Revision   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// The declared meter it counts; NULL on rated spend or for credit.
+	MeterKey   *string
+	RatedSpend bool
+	// The currency its amounts name: rated spend's real currency, or a credit allowance's declared unit; NULL on a declared meter.
+	Currency *string
+	// The base: what every customer gets each usage period, in native units of its currency or its meter's units.
+	Amount int64
+	// In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in native units: the last one a customer qualifies for gives its amount, else the base.
+	Levels []byte
+	// How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.
+	UsagePeriodInterval *string
+	UsagePeriodAnchor   *string
+	UsagePeriodKind     *string
+	Overage             string
+	Overrun             string
+	// At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.
+	MaxRolloverAmount int64
+	MinRolloverAmount int64
+	// An overspend (a balance below zero) carries into the next period, where otherwise a reset clears it.
+	PreserveOverageAtReset bool
+	Revision               int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 // Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.

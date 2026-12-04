@@ -8,38 +8,46 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// Allowance is a metered entitlement: what it counts, the amount issued each
-// usage period, and the period. A customer holds it while granted its key,
-// as every customer, a trust tier or a product's entitlements grant keys. On
-// a named meter it is a balance refilled with IssueAfterReset.Amount each
-// period (with Rollover, added up to MaxBalance), or a rate allowance (a
-// rolling or rate period); on rated-spend a cap on what usage cost.
+// Allowance is a metered entitlement: what spends it, and how much each
+// customer gets per usage period. With Meter, a plain Amount counts the
+// meter's units (on rated-spend, a real-currency amount caps spend); without
+// one, an Amount in a declared unit ("10 CREDITS") is credit. Every customer
+// gets Amount; Levels raise it, the last one the customer qualifies for
+// winning, never a sum. At a reset what is left carries over within
+// MinRolloverAmount and MaxRolloverAmount; an overspend carries over only
+// with PreserveOverageAtReset. A null UsagePeriod never resets. Amounts are
+// written in major units, as the catalog document writes them.
 type Allowance struct {
-	Key             string                  `json:"key"`
-	Meter           string                  `json:"meter"`
-	Unit            string                  `json:"unit"`
-	IssueAfterReset catalog.IssueAfterReset `json:"issue_after_reset"`
-	UsagePeriod     catalog.UsagePeriod     `json:"usage_period"`
-	Overrun         catalog.Overrun         `json:"overrun"`
-	Rollover        bool                    `json:"rollover"`
-	MaxBalance      *int64                  `json:"max_balance,string"`
-	Revision        int64                   `json:"revision"`
-	CreatedAt       time.Time               `json:"created_at"`
-	UpdatedAt       time.Time               `json:"updated_at"`
+	Key                    string                   `json:"key"`
+	Meter                  *string                  `json:"meter"`
+	Amount                 catalog.AllowanceAmount  `json:"amount"`
+	Levels                 []catalog.AllowanceLevel `json:"levels"`
+	UsagePeriod            *catalog.UsagePeriod     `json:"usage_period"`
+	Overage                catalog.Overage          `json:"overage"`
+	Overrun                catalog.Overrun          `json:"overrun"`
+	MaxRolloverAmount      catalog.AllowanceAmount  `json:"max_rollover_amount"`
+	MinRolloverAmount      catalog.AllowanceAmount  `json:"min_rollover_amount"`
+	PreserveOverageAtReset bool                     `json:"preserve_overage_at_reset"`
+	Revision               int64                    `json:"revision"`
+	CreatedAt              time.Time                `json:"created_at"`
+	UpdatedAt              time.Time                `json:"updated_at"`
 }
 
-// SetAllowanceParams declares an allowance. Meter names a catalog meter or
-// rated-spend. Overrun defaults to require_estimate. Rollover and
-// MaxBalance are declared together, on a metered entitlement.
+// SetAllowanceParams declares an allowance whole, as the catalog document
+// does. Meter names a catalog meter or rated-spend; none, with an amount in a
+// declared unit, is credit. Overage defaults to refuse, Overrun to
+// require_estimate and the rollover amounts to 0.
 type SetAllowanceParams struct {
-	Meter            string                  `json:"meter"`
-	Unit             string                  `json:"unit,omitempty"`
-	IssueAfterReset  catalog.IssueAfterReset `json:"issue_after_reset"`
-	UsagePeriod      catalog.UsagePeriod     `json:"usage_period"`
-	Overrun          catalog.Overrun         `json:"overrun,omitempty"`
-	Rollover         bool                    `json:"rollover,omitempty"`
-	MaxBalance       *int64                  `json:"max_balance,omitempty,string"`
-	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
+	Meter                  string                   `json:"meter,omitempty"`
+	Amount                 catalog.AllowanceAmount  `json:"amount"`
+	Levels                 []catalog.AllowanceLevel `json:"levels,omitempty"`
+	UsagePeriod            *catalog.UsagePeriod     `json:"usage_period,omitempty"`
+	Overage                catalog.Overage          `json:"overage,omitempty"`
+	Overrun                catalog.Overrun          `json:"overrun,omitempty"`
+	MaxRolloverAmount      catalog.AllowanceAmount  `json:"max_rollover_amount,omitempty"`
+	MinRolloverAmount      catalog.AllowanceAmount  `json:"min_rollover_amount,omitempty"`
+	PreserveOverageAtReset bool                     `json:"preserve_overage_at_reset,omitempty"`
+	ExpectedRevision       *int64                   `json:"expected_revision,omitempty"`
 }
 
 // CustomerAllowanceListParams names the customer whose allowances are listed.
@@ -48,17 +56,17 @@ type CustomerAllowanceListParams struct {
 }
 
 // CustomerAllowance is where one customer stands on one allowance in its
-// current window: on each named meter the metered entitlement that applies
-// (the largest it holds) and each rate allowance's largest, each rated-spend
-// allowance it holds, and its balance in each currency. For a metered
-// entitlement, Capacity is the most a refill leaves it and Remaining its
-// balance less Held; for a rate or rated-spend allowance, Capacity is the
-// allowance's amount (for balance, the balance plus any credit line) and
-// Used what usage took (for balance, what is owed, pending and accrued).
-// Held is what live gates' usage holds claim. Remaining is Capacity - Used -
-// Held and may be negative. A window not yet opened (a session or first-use
-// window before its first use), a rate allowance and a lifetime allowance
-// have no WindowStartsAt; ResetsAt is null when nothing will refill.
+// current window, at the amount its levels give it (an allowance whose
+// amount is 0 for it is not listed), and its balance in each currency. For
+// a balance that refills, Capacity is the most a refill leaves it and
+// Remaining its balance less Held; for a counter or rated-spend allowance,
+// Capacity is the amount (for balance, the balance plus any credit line)
+// and Used what usage took (for balance, what is owed, pending and
+// accrued). Unit is a currency allowance's currency, else its meter's
+// name. Held is what live gates' usage holds claim. Remaining is Capacity -
+// Used - Held and may be negative. A first-use window before its first use,
+// a rate allowance and one that never resets have no WindowStartsAt;
+// ResetsAt is null when nothing will refill.
 type CustomerAllowance struct {
 	CustomerID     CustomerID `json:"customer_id"`
 	Allowance      string     `json:"allowance"`
@@ -72,9 +80,9 @@ type CustomerAllowance struct {
 	ResetsAt       *time.Time `json:"resets_at"`
 }
 
-// RefillCustomerAllowanceParams refills the customer's metered entitlement
-// on Allowance's meter now: to its amount, or with rollover by one refill; a
-// first-use, session or lifetime window restarts now. SourceID makes a retry
+// RefillCustomerAllowanceParams refills the customer's allowance now: to
+// its amount, or with rollover by one refill; a first-use window, or one
+// that never resets, restarts now. SourceID makes a retry
 // replay the refill; Reason (1 to 500 characters) is why, kept in the staff
 // action audit with who asked.
 type RefillCustomerAllowanceParams struct {
@@ -106,8 +114,8 @@ const (
 	// DenyFailureRateLimited: a delegated invoker's wasted spend passed its
 	// cutoff.
 	DenyFailureRateLimited DenyCode = "failure_rate_limited"
-	// DenyAllowanceNotGranted: the customer holds no allowance on a meter an
-	// allowance counts.
+	// DenyAllowanceNotGranted: an allowance counts the meter and gives the
+	// customer none (its amount is 0 for it).
 	DenyAllowanceNotGranted DenyCode = "allowance_not_granted"
 )
 

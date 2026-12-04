@@ -32,15 +32,17 @@ func (s *Service) allowanceReader(ctx context.Context, database *db.DB, q *gen.Q
 		return allowances.Customer{}, err
 	}
 	tiers := []string{merchantconfig.DefaultTrustLevel}
-	currencies := map[string]string{}
 	for _, level := range levels[customerID] {
 		if !slices.Contains(tiers, level.TrustLevel) {
 			tiers = append(tiers, level.TrustLevel)
 		}
-		currencies[string(level.Currency)] = level.TrustLevel
+	}
+	order, err := l.TierOrder(ctx)
+	if err != nil {
+		return allowances.Customer{}, err
 	}
 	return allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: customerID,
-		Tiers: tiers, CurrencyTiers: currencies, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
+		Tiers: tiers, TierOrder: order, Now: now, Spend: l.RatedSpend(customerID, s.rt.FXProvider.Convert), Admission: s.rt.Admission,
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			return l.PricingPeriod(ctx, q, merchantID, customerID, unit, at)
 		}}, nil
@@ -87,10 +89,10 @@ func (s *Service) ListCustomerAllowances(ctx context.Context, customer billing.C
 	return out, err
 }
 
-// RefillCustomerAllowance refills the customer's metered entitlement on the
-// allowance's meter now; refilled reports whether this call did, false when its
-// source_id replayed an earlier refill. The line answered is the
-// entitlement that applies there, the largest the customer holds.
+// RefillCustomerAllowance refills the customer's allowance now; refilled
+// reports whether this call did, false when its source_id replayed an earlier
+// refill. The line answered is the allowance at the amount its levels give
+// the customer.
 func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.CustomerID, params billing.RefillCustomerAllowanceParams) (out *billing.CustomerAllowance, refilled bool, err error) {
 	if customer.IsZero() {
 		return nil, false, apperr.Invalidf("customer_id is required").WithParam("customer_id")
@@ -128,7 +130,7 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 			return err
 		}
 		if !def.Balanced() {
-			return apperr.Invalidf("allowance %q must be a metered entitlement (a named meter with neither a rolling nor a rate usage period) to refill", key).WithParam("allowance")
+			return apperr.Invalidf("allowance %q must keep a balance (a named meter whose usage period is longer than a day, or anchored to a subscription or first use) to refill", key).WithParam("allowance")
 		}
 		// Order refills, consumptions and synced usage under the same
 		// customer lock.
@@ -161,7 +163,7 @@ func (s *Service) RefillCustomerAllowance(ctx context.Context, customer billing.
 		}
 		if !ok {
 			return apperr.New(http.StatusConflict, billing.CodeAllowanceNotGranted,
-				fmt.Sprintf("the customer holds no metered entitlement on meter %q", def.Meter)).WithParam("allowance")
+				fmt.Sprintf("allowance %q gives the customer none (its amount is 0 for it)", def.Key)).WithParam("allowance")
 		}
 		refilled = true
 		line, err = meterLine(ctx, reader, defs, def.Meter)

@@ -110,11 +110,9 @@ func (c *customerViews) view(k viewKey) *custView {
 	return v
 }
 
-// opensAtUse reports an allowance whose window a use opens: a session, or a
-// first-use fixed window.
-func opensAtUse(r *catalog.UsagePeriod) bool {
-	return r != nil && (r.Kind == catalog.PeriodSession || r.Kind == catalog.PeriodFixed && r.Anchor == catalog.AnchorFirstUse)
-}
+// opensAtUse reports an allowance whose window a use opens: anchored to the
+// first use.
+func opensAtUse(r *catalog.UsagePeriod) bool { return r != nil && r.FirstUse() }
 
 func before(now time.Time, end *time.Time) bool { return end == nil || now.Before(*end) }
 
@@ -143,7 +141,7 @@ func (l *lineState) spanAt(now time.Time) (*span, bool) {
 			remaining = l.line.Next.Remaining
 		}
 		start := now.UTC().Truncate(time.Second)
-		end := start.Add(time.Duration(l.line.UsagePeriod.WindowSeconds) * time.Second)
+		end := start.Add(time.Duration(l.line.UsagePeriod.Seconds()) * time.Second)
 		l.next = &span{start: &start, end: &end, remaining: remaining, local: true, avail: remaining}
 	default:
 		return nil, false
@@ -157,8 +155,8 @@ func (l *lineState) spanAt(now time.Time) (*span, bool) {
 // its credit line.
 func (l *lineState) room(s *span, now time.Time, creditLine int64) int64 {
 	r := s.remaining
-	if s == l.cur && l.line.UsagePeriod != nil && l.line.UsagePeriod.Kind == catalog.PeriodRate {
-		level := allowances.RateLevel(l.line.Used, l.line.Capacity, l.line.UsagePeriod.WindowSeconds, l.asOf, now)
+	if s == l.cur && l.line.UsagePeriod != nil && l.line.UsagePeriod.Rate() {
+		level := allowances.RateLevel(l.line.Used, l.line.Capacity, l.line.UsagePeriod.Seconds(), l.asOf, now)
 		r = l.line.Capacity - level - l.line.Held
 	}
 	if l.line.Allowance == catalog.BalanceAllowance {

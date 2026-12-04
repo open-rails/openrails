@@ -315,9 +315,9 @@ pkg openrails/billing, const CheckoutSessionExpired CheckoutSessionStatus = "exp
 pkg openrails/billing, const CheckoutSessionOpen CheckoutSessionStatus = "open"
 pkg openrails/billing, const CheckoutSessionOriginCustomer CheckoutSessionOrigin = "customer"
 pkg openrails/billing, const CheckoutSessionOriginMerchant CheckoutSessionOrigin = "merchant"
+pkg openrails/billing, const CodeAllowanceBalanceShared ErrorCode = "allowance_balance_shared"
 pkg openrails/billing, const CodeAllowanceNotFound ErrorCode = "allowance_not_found"
 pkg openrails/billing, const CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
-pkg openrails/billing, const CodeAllowanceUsagePeriodMismatch ErrorCode = "allowance_usage_period_mismatch"
 pkg openrails/billing, const CodeAlreadyOwned ErrorCode = "already_owned"
 pkg openrails/billing, const CodeApplicationRequired ErrorCode = "application_required"
 pkg openrails/billing, const CodeAsOfRequired ErrorCode = "as_of_required"
@@ -1311,17 +1311,19 @@ pkg openrails/billing, type AgreementSubscription struct, ID SubscriptionID `jso
 pkg openrails/billing, type AgreementSubscription struct, NextChargeAt *time.Time `json:"next_charge_at"`
 pkg openrails/billing, type AgreementSubscription struct, Product string `json:"product"`
 pkg openrails/billing, type Allowance struct
+pkg openrails/billing, type Allowance struct, Amount catalog.AllowanceAmount `json:"amount"`
 pkg openrails/billing, type Allowance struct, CreatedAt time.Time `json:"created_at"`
-pkg openrails/billing, type Allowance struct, IssueAfterReset catalog.IssueAfterReset `json:"issue_after_reset"`
 pkg openrails/billing, type Allowance struct, Key string `json:"key"`
-pkg openrails/billing, type Allowance struct, MaxBalance *int64 `json:"max_balance,string"`
-pkg openrails/billing, type Allowance struct, Meter string `json:"meter"`
+pkg openrails/billing, type Allowance struct, Levels []catalog.AllowanceLevel `json:"levels"`
+pkg openrails/billing, type Allowance struct, MaxRolloverAmount catalog.AllowanceAmount `json:"max_rollover_amount"`
+pkg openrails/billing, type Allowance struct, Meter *string `json:"meter"`
+pkg openrails/billing, type Allowance struct, MinRolloverAmount catalog.AllowanceAmount `json:"min_rollover_amount"`
+pkg openrails/billing, type Allowance struct, Overage catalog.Overage `json:"overage"`
 pkg openrails/billing, type Allowance struct, Overrun catalog.Overrun `json:"overrun"`
+pkg openrails/billing, type Allowance struct, PreserveOverageAtReset bool `json:"preserve_overage_at_reset"`
 pkg openrails/billing, type Allowance struct, Revision int64 `json:"revision"`
-pkg openrails/billing, type Allowance struct, Rollover bool `json:"rollover"`
-pkg openrails/billing, type Allowance struct, Unit string `json:"unit"`
 pkg openrails/billing, type Allowance struct, UpdatedAt time.Time `json:"updated_at"`
-pkg openrails/billing, type Allowance struct, UsagePeriod catalog.UsagePeriod `json:"usage_period"`
+pkg openrails/billing, type Allowance struct, UsagePeriod *catalog.UsagePeriod `json:"usage_period"`
 pkg openrails/billing, type AllowanceSet struct
 pkg openrails/billing, type AllowanceSet struct, Allowances []string `json:"allowances"`
 pkg openrails/billing, type AllowanceSet struct, BalanceDenyCode DenyCode `json:"balance_deny_code"`
@@ -3691,14 +3693,16 @@ pkg openrails/billing, type ScheduledMRR struct, EffectiveAt time.Time `json:"ef
 pkg openrails/billing, type ScheduledMRR struct, Kind ScheduledMRRKind `json:"kind"`
 pkg openrails/billing, type ScheduledMRRKind string
 pkg openrails/billing, type SetAllowanceParams struct
+pkg openrails/billing, type SetAllowanceParams struct, Amount catalog.AllowanceAmount `json:"amount"`
 pkg openrails/billing, type SetAllowanceParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
-pkg openrails/billing, type SetAllowanceParams struct, IssueAfterReset catalog.IssueAfterReset `json:"issue_after_reset"`
-pkg openrails/billing, type SetAllowanceParams struct, MaxBalance *int64 `json:"max_balance,omitempty,string"`
-pkg openrails/billing, type SetAllowanceParams struct, Meter string `json:"meter"`
+pkg openrails/billing, type SetAllowanceParams struct, Levels []catalog.AllowanceLevel `json:"levels,omitempty"`
+pkg openrails/billing, type SetAllowanceParams struct, MaxRolloverAmount catalog.AllowanceAmount `json:"max_rollover_amount,omitempty"`
+pkg openrails/billing, type SetAllowanceParams struct, Meter string `json:"meter,omitempty"`
+pkg openrails/billing, type SetAllowanceParams struct, MinRolloverAmount catalog.AllowanceAmount `json:"min_rollover_amount,omitempty"`
+pkg openrails/billing, type SetAllowanceParams struct, Overage catalog.Overage `json:"overage,omitempty"`
 pkg openrails/billing, type SetAllowanceParams struct, Overrun catalog.Overrun `json:"overrun,omitempty"`
-pkg openrails/billing, type SetAllowanceParams struct, Rollover bool `json:"rollover,omitempty"`
-pkg openrails/billing, type SetAllowanceParams struct, Unit string `json:"unit,omitempty"`
-pkg openrails/billing, type SetAllowanceParams struct, UsagePeriod catalog.UsagePeriod `json:"usage_period"`
+pkg openrails/billing, type SetAllowanceParams struct, PreserveOverageAtReset bool `json:"preserve_overage_at_reset,omitempty"`
+pkg openrails/billing, type SetAllowanceParams struct, UsagePeriod *catalog.UsagePeriod `json:"usage_period,omitempty"`
 pkg openrails/billing, type SetCustodianParams struct
 pkg openrails/billing, type SetCustodianParams struct, AccountID string `json:"account_id"`
 pkg openrails/billing, type SetCustodianParams struct, Credentials map[string]string `json:"credentials,omitempty"`
@@ -4312,32 +4316,33 @@ pkg openrails/catalog, const AggregationMax Aggregation = "max"
 pkg openrails/catalog, const AggregationMin Aggregation = "min"
 pkg openrails/catalog, const AggregationSum Aggregation = "sum"
 pkg openrails/catalog, const AggregationUniqueCount Aggregation = "unique_count"
+pkg openrails/catalog, const AnchorCalendar UsagePeriodAnchor = "calendar"
 pkg openrails/catalog, const AnchorFirstUse UsagePeriodAnchor = "first_use"
 pkg openrails/catalog, const AnchorSubscription UsagePeriodAnchor = "subscription"
 pkg openrails/catalog, const ApplicationSchemaVersion untyped int = 1
 pkg openrails/catalog, const BalanceAllowance untyped string = "balance"
+pkg openrails/catalog, const BillingPeriodInterval untyped string = "billing_period"
+pkg openrails/catalog, const MaxAllowanceLevels untyped int = 32
 pkg openrails/catalog, const MaxApplicationBytes untyped int = 1048576
 pkg openrails/catalog, const MaxApplicationItems untyped int = 2000
 pkg openrails/catalog, const MaxEntitlementReplacements untyped int = 100
 pkg openrails/catalog, const MaxQuantity untyped int = 10000
+pkg openrails/catalog, const MaxUsagePeriodMonths untyped int = 12
 pkg openrails/catalog, const MaxUsagePeriodSeconds untyped int = 31622400
 pkg openrails/catalog, const ModelDynamic Model = "dynamic"
 pkg openrails/catalog, const ModelPackage Model = "package"
 pkg openrails/catalog, const ModelPerUnit Model = "per_unit"
 pkg openrails/catalog, const ModelTiered Model = "tiered"
+pkg openrails/catalog, const OverageCharge Overage = "charge"
+pkg openrails/catalog, const OverageRefuse Overage = "refuse"
 pkg openrails/catalog, const OverrunAdmitWhilePositive Overrun = "admit_while_positive"
 pkg openrails/catalog, const OverrunRequireEstimate Overrun = "require_estimate"
 pkg openrails/catalog, const OwnershipConsumable Ownership = "consumable"
 pkg openrails/catalog, const OwnershipExtend Ownership = "extend"
 pkg openrails/catalog, const OwnershipUnique Ownership = "unique"
-pkg openrails/catalog, const PeriodBillingPeriod UsagePeriodKind = "billing_period"
 pkg openrails/catalog, const PeriodFixed UsagePeriodKind = "fixed"
-pkg openrails/catalog, const PeriodLifetime UsagePeriodKind = "lifetime"
-pkg openrails/catalog, const PeriodMonth UsagePeriodKind = "month"
 pkg openrails/catalog, const PeriodRate UsagePeriodKind = "rate"
 pkg openrails/catalog, const PeriodRolling UsagePeriodKind = "rolling"
-pkg openrails/catalog, const PeriodSession UsagePeriodKind = "session"
-pkg openrails/catalog, const PeriodWeek UsagePeriodKind = "week"
 pkg openrails/catalog, const PriceFixed PriceKind = "fixed"
 pkg openrails/catalog, const PriceMetered PriceKind = "metered"
 pkg openrails/catalog, const RatedSpendMeter string = "rated-spend"
@@ -4346,9 +4351,14 @@ pkg openrails/catalog, const RoundHalfUp Round = "half_up"
 pkg openrails/catalog, const RoundUp Round = "up"
 pkg openrails/catalog, const SellViaCard SellVia = "card"
 pkg openrails/catalog, const SellViaSolana SellVia = "solana"
+pkg openrails/catalog, const SpendsCredit Spends = "credit"
+pkg openrails/catalog, const SpendsMeter Spends = "meter"
+pkg openrails/catalog, const SpendsRatedSpend Spends = "rated_spend"
 pkg openrails/catalog, const TierModeGraduated TierMode = "graduated"
 pkg openrails/catalog, const TierModeVolume TierMode = "volume"
+pkg openrails/catalog, func AllowanceSpends(string, string) (Spends, error)
 pkg openrails/catalog, func Currencies() []CurrencyUnits
+pkg openrails/catalog, func FormatAllowanceAmount(int64, string, int) AllowanceAmount
 pkg openrails/catalog, func Null[T any]() Field[T]
 pkg openrails/catalog, func ParseApplicationJSON([]byte) (*Application, error)
 pkg openrails/catalog, func ParseApplicationYAML([]byte) (*Application, error)
@@ -4356,14 +4366,18 @@ pkg openrails/catalog, func ParseCurrency(string) (Currency, error)
 pkg openrails/catalog, func ReadFile(string) (*Application, error)
 pkg openrails/catalog, func Value[T any](T) Field[T]
 pkg openrails/catalog, method (*AllowanceAmount) UnmarshalJSON([]byte) error
+pkg openrails/catalog, method (*AllowanceLevel) UnmarshalJSON([]byte) error
+pkg openrails/catalog, method (*ApplyAllowance) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*ApplyProviderPrice) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*CreditGrantSpec) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*CustomerAmount) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Field[T]) UnmarshalJSON([]byte) error
-pkg openrails/catalog, method (*IssueAfterReset) UnmarshalJSON([]byte) error
 pkg openrails/catalog, method (*Quantity) UnmarshalJSON([]byte) error
-pkg openrails/catalog, method (AllowanceAmount) MarshalJSON() ([]byte, error)
+pkg openrails/catalog, method (*UsagePeriod) UnmarshalJSON([]byte) error
+pkg openrails/catalog, method (AllowanceAmount) Native(int) (int64, error)
+pkg openrails/catalog, method (AllowanceAmount) Split() (string, string, error)
+pkg openrails/catalog, method (AllowanceLevel) Qualifier() (string, string)
 pkg openrails/catalog, method (Application) CanonicalDigest() ([32]byte, error)
 pkg openrails/catalog, method (Application) Validate() error
 pkg openrails/catalog, method (ApplyProviderPrice) DeclaresTerms() bool
@@ -4373,15 +4387,26 @@ pkg openrails/catalog, method (Currency) Units() (CurrencyUnits, bool)
 pkg openrails/catalog, method (CurrencyUnits) NativeShift() int
 pkg openrails/catalog, method (Field[T]) IsZero() bool
 pkg openrails/catalog, method (Field[T]) MarshalJSON() ([]byte, error)
+pkg openrails/catalog, method (Overage) Validate() error
 pkg openrails/catalog, method (Overrun) Validate() error
 pkg openrails/catalog, method (Ownership) Validate() error
 pkg openrails/catalog, method (Quantity) Allows(int) bool
 pkg openrails/catalog, method (Quantity) Validate() error
-pkg openrails/catalog, method (UsagePeriod) Validate() error
-pkg openrails/catalog, method (UsagePeriodKind) Calendar() bool
-pkg openrails/catalog, method (UsagePeriodKind) Windowed() bool
+pkg openrails/catalog, method (UsagePeriod) BillingPeriod() bool
+pkg openrails/catalog, method (UsagePeriod) FirstUse() bool
+pkg openrails/catalog, method (UsagePeriod) Months() int
+pkg openrails/catalog, method (UsagePeriod) Normalized() (UsagePeriod, error)
+pkg openrails/catalog, method (UsagePeriod) Rate() bool
+pkg openrails/catalog, method (UsagePeriod) Rolling() bool
+pkg openrails/catalog, method (UsagePeriod) Seconds() int
 pkg openrails/catalog, type Aggregation string
-pkg openrails/catalog, type AllowanceAmount int64
+pkg openrails/catalog, type AllowanceAmount string
+pkg openrails/catalog, type AllowanceLevel struct
+pkg openrails/catalog, type AllowanceLevel struct, Amount AllowanceAmount `json:"amount"`
+pkg openrails/catalog, type AllowanceLevel struct, Entitlement *string `json:"entitlement"`
+pkg openrails/catalog, type AllowanceLevel struct, MaxRolloverAmount *AllowanceAmount `json:"max_rollover_amount"`
+pkg openrails/catalog, type AllowanceLevel struct, MinRolloverAmount *AllowanceAmount `json:"min_rollover_amount"`
+pkg openrails/catalog, type AllowanceLevel struct, Tier *string `json:"tier"`
 pkg openrails/catalog, type Application struct
 pkg openrails/catalog, type Application struct, Allowances map[string]ApplyAllowance `json:"allowances,omitempty"`
 pkg openrails/catalog, type Application struct, DefaultEntitlements Field[[]string] `json:"default_entitlements,omitzero"`
@@ -4391,12 +4416,14 @@ pkg openrails/catalog, type Application struct, Products map[string]ApplyProduct
 pkg openrails/catalog, type Application struct, SchemaVersion int `json:"schema_version"`
 pkg openrails/catalog, type Application struct, TierEntitlements map[string][]string `json:"tier_entitlements,omitempty"`
 pkg openrails/catalog, type ApplyAllowance struct
-pkg openrails/catalog, type ApplyAllowance struct, IssueAfterReset Field[IssueAfterReset] `json:"issue_after_reset,omitzero"`
-pkg openrails/catalog, type ApplyAllowance struct, MaxBalance Field[AllowanceAmount] `json:"max_balance,omitzero"`
+pkg openrails/catalog, type ApplyAllowance struct, Amount Field[AllowanceAmount] `json:"amount,omitzero"`
+pkg openrails/catalog, type ApplyAllowance struct, Levels Field[[]AllowanceLevel] `json:"levels,omitzero"`
+pkg openrails/catalog, type ApplyAllowance struct, MaxRolloverAmount Field[AllowanceAmount] `json:"max_rollover_amount,omitzero"`
 pkg openrails/catalog, type ApplyAllowance struct, Meter Field[string] `json:"meter,omitzero"`
+pkg openrails/catalog, type ApplyAllowance struct, MinRolloverAmount Field[AllowanceAmount] `json:"min_rollover_amount,omitzero"`
+pkg openrails/catalog, type ApplyAllowance struct, Overage Field[Overage] `json:"overage,omitzero"`
 pkg openrails/catalog, type ApplyAllowance struct, Overrun Field[Overrun] `json:"overrun,omitzero"`
-pkg openrails/catalog, type ApplyAllowance struct, Rollover Field[bool] `json:"rollover,omitzero"`
-pkg openrails/catalog, type ApplyAllowance struct, Unit Field[string] `json:"unit,omitzero"`
+pkg openrails/catalog, type ApplyAllowance struct, PreserveOverageAtReset Field[bool] `json:"preserve_overage_at_reset,omitzero"`
 pkg openrails/catalog, type ApplyAllowance struct, UsagePeriod Field[UsagePeriod] `json:"usage_period,omitzero"`
 pkg openrails/catalog, type ApplyFixedPrice struct
 pkg openrails/catalog, type ApplyFixedPrice struct, AccessDurationHours Field[int] `json:"access_duration_hours,omitzero"`
@@ -4463,8 +4490,6 @@ pkg openrails/catalog, type Field struct, Null bool
 pkg openrails/catalog, type Field struct, Set bool
 pkg openrails/catalog, type Field struct, Value T
 pkg openrails/catalog, type Field[T any] struct
-pkg openrails/catalog, type IssueAfterReset struct
-pkg openrails/catalog, type IssueAfterReset struct, Amount AllowanceAmount `json:"amount"`
 pkg openrails/catalog, type Matrix struct
 pkg openrails/catalog, type Matrix struct, Cells map[string]MatrixCell `json:"cells"`
 pkg openrails/catalog, type Matrix struct, Dimension string `json:"dimension"`
@@ -4479,6 +4504,7 @@ pkg openrails/catalog, type MeteredTerms struct, Filter map[string][]string `jso
 pkg openrails/catalog, type MeteredTerms struct, Included int64 `json:"included,omitempty"`
 pkg openrails/catalog, type MeteredTerms struct, Pricing RatePrice `json:"pricing"`
 pkg openrails/catalog, type Model string
+pkg openrails/catalog, type Overage string
 pkg openrails/catalog, type Overrun string
 pkg openrails/catalog, type Ownership string
 pkg openrails/catalog, type PackagePrice struct
@@ -4506,14 +4532,15 @@ pkg openrails/catalog, type RateTier struct, UnitAmount int64 `json:"unit_amount
 pkg openrails/catalog, type RateTier struct, UpTo *int64 `json:"up_to"`
 pkg openrails/catalog, type Round string
 pkg openrails/catalog, type SellVia string
+pkg openrails/catalog, type Spends string
 pkg openrails/catalog, type TierMode string
 pkg openrails/catalog, type TieredPrice struct
 pkg openrails/catalog, type TieredPrice struct, Mode TierMode `json:"mode,omitempty"`
 pkg openrails/catalog, type TieredPrice struct, Tiers []RateTier `json:"tiers,omitempty"`
 pkg openrails/catalog, type UsagePeriod struct
 pkg openrails/catalog, type UsagePeriod struct, Anchor UsagePeriodAnchor `json:"anchor,omitempty"`
-pkg openrails/catalog, type UsagePeriod struct, Kind UsagePeriodKind `json:"kind"`
-pkg openrails/catalog, type UsagePeriod struct, WindowSeconds int `json:"window_seconds,omitempty"`
+pkg openrails/catalog, type UsagePeriod struct, Interval string `json:"interval"`
+pkg openrails/catalog, type UsagePeriod struct, Kind UsagePeriodKind `json:"kind,omitempty"`
 pkg openrails/catalog, type UsagePeriodAnchor string
 pkg openrails/catalog, type UsagePeriodKind string
 pkg openrails/openrailstest, func CheckAuth(testing.TB, openrails.Routes, authtest.Cases)

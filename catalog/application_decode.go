@@ -75,6 +75,12 @@ var keyedCollections = map[reflect.Type]string{
 	reflect.TypeFor[ApplyAllowance]():     "allowance",
 }
 
+// retiredFields name what replaced a field a declaration no longer takes.
+var retiredFields = map[reflect.Type]map[string]string{
+	reflect.TypeFor[ApplyAllowance](): retiredAllowanceFields,
+	reflect.TypeFor[UsagePeriod]():    retiredUsagePeriodFields,
+}
+
 // encoding/json accepts case-insensitive aliases for struct fields. Catalog
 // declarations deliberately require exact schema names, while opaque map keys
 // (entitlement names, provider names, dimensions) retain their original case.
@@ -106,6 +112,9 @@ func applicationJSONNames(raw []byte, shape reflect.Type) error {
 			field, ok := fields[name]
 			if noun, keyed := keyedCollections[shape]; !ok && keyed && name == "key" {
 				return fmt.Errorf("field \"key\" is not allowed: a %s's map key is its key", noun)
+			}
+			if hint, retired := retiredFields[shape][name]; !ok && retired {
+				return fmt.Errorf("%s", hint)
 			}
 			if !ok {
 				if meant := configdocument.NearMiss(name, slices.Collect(maps.Keys(fields))); meant != "" {

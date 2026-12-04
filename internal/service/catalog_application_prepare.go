@@ -169,7 +169,11 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 		if err != nil {
 			return nil, err
 		}
-		out.plan, err = planCatalogApplication(params, live, scoped.rt.EventStore != nil)
+		units, err := scoped.merchantUnits(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out.plan, err = planCatalogApplication(params, live, scoped.rt.EventStore != nil, units)
 		if err != nil {
 			return nil, err
 		}

@@ -92,29 +92,12 @@ func (c Customer) settle(ctx context.Context, defs []Definition, def Definition,
 	return s, anchors, err
 }
 
-// appliesFrom is when allowance def began to apply to the customer: its
-// grant's start, or, when it replaced a stored balance's allowance the
-// customer no longer holds, that grant's end if later. Nil when unknown.
-func (c Customer) appliesFrom(ctx context.Context, defs []Definition, def Definition, prior *Stored) (*time.Time, error) {
+// appliesFrom is when allowance def began to apply to the customer: the
+// later of its record's start and the allowance's declaration. Nil when
+// unknown.
+func (c Customer) appliesFrom(ctx context.Context, defs []Definition, def Definition, _ *Stored) (*time.Time, error) {
 	g, err := c.grants(ctx, defs)
-	if err != nil {
-		return nil, err
-	}
-	from := g.since[def.Key]
-	if prior == nil || prior.Key == def.Key || g.held[prior.Key] {
-		return from, nil
-	}
-	ends, err := c.Q.ListAllowanceGrantEnds(ctx, gen.ListAllowanceGrantEndsParams{MerchantID: c.MerchantID, CustomerID: c.CustomerID, At: c.Now})
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range ends {
-		if e.AllowanceKey == prior.Key && (from == nil || e.EndedAt.After(*from)) {
-			end := e.EndedAt.UTC()
-			from = &end
-		}
-	}
-	return from, nil
+	return g.since[def.Key], err
 }
 
 // balanceLine is where the customer stands on allowance def: Capacity is
@@ -129,7 +112,7 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 	line := Line{Def: def, CustomerAllowance: billing.CustomerAllowance{CustomerID: billing.CustomerID(c.CustomerID), Allowance: def.Key, Meter: def.Meter, Unit: def.Unit,
 		Capacity: most, Used: subSat(most, s.Balance), Held: c.Holds[def.Key]}}
 	line.Remaining = subSat(s.Balance, line.Held)
-	if !s.Window.Open || def.UsagePeriod.Kind == catalog.PeriodLifetime {
+	if !s.Window.Open || Never(def.UsagePeriod) {
 		return line, nil
 	}
 	line.WindowStartsAt, line.WindowEndsAt, line.ResetsAt = ptr(s.Window.StartsAt), s.Window.EndsAt, s.Window.EndsAt
@@ -141,7 +124,7 @@ func (c Customer) balanceLine(ctx context.Context, defs []Definition, def Defini
 	if start != nil {
 		line.Next.StartsAt = start
 		if FirstUse(def.UsagePeriod) {
-			line.Next.EndsAt = ptr(start.Add(time.Duration(def.UsagePeriod.WindowSeconds) * time.Second))
+			line.Next.EndsAt = ptr(start.Add(time.Duration(def.UsagePeriod.Seconds()) * time.Second))
 		} else if w, err := clockWindow(def, anchors, *start); err != nil {
 			return line, err
 		} else if w != nil {
@@ -177,7 +160,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		return Consumed{}, err
 	}
 	c.Balances = stored
-	if c, _, err = c.once(ctx, defs); err != nil {
+	if c, defs, err = c.Resolved(ctx, defs); err != nil {
 		return Consumed{}, err
 	}
 	lines, err := c.Standings(ctx, counting)
@@ -276,7 +259,7 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 		return err
 	}
 	c.Balances = stored
-	if c, _, err = c.once(ctx, defs); err != nil {
+	if c, defs, err = c.Resolved(ctx, defs); err != nil {
 		return err
 	}
 	applying, _, err := c.Applying(ctx, defs)
@@ -320,9 +303,9 @@ func (c Customer) Reverse(ctx context.Context, defs []Definition, id uuid.UUID, 
 
 // Refill refills the customer's allowance on def's meter now, as a staff
 // action under sourceID: without rollover to its capacity, with rollover by
-// one refill; a first-use, session or lifetime window restarts now. The
+// one refill; a first-use window, or one that never resets, restarts now. The
 // caller holds the customer's lock and has found no refill under sourceID.
-// It answers the allowance that applies, which may be larger than def;
+// It answers the balance allowance on def's meter, at its levels' amount;
 // ok is false when the customer holds none on the meter.
 func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition, id uuid.UUID, sourceID string) (applied Definition, ok bool, err error) {
 	c.Now = c.Now.UTC()
@@ -331,7 +314,11 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 		return def, false, err
 	}
 	c.Balances = stored
-	c, g, err := c.once(ctx, defs)
+	c, defs, err = c.Resolved(ctx, defs)
+	if err != nil {
+		return def, false, err
+	}
+	g, err := c.grants(ctx, defs)
 	if err != nil {
 		return def, false, err
 	}
@@ -345,7 +332,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 		return applied, false, err
 	}
 	balance := max(s.Balance, applied.Amount)
-	if applied.Rollover {
+	if applied.MaxRolloverAmount > 0 {
 		balance = applied.refilled(s.Balance, 1)
 	}
 	at := s.Window.StartsAt
@@ -382,7 +369,7 @@ func (c Customer) Take(ctx context.Context, defs []Definition, uses []Use) ([]Sa
 		return nil, err
 	}
 	c.Balances = stored
-	if c, _, err = c.once(ctx, defs); err != nil {
+	if c, defs, err = c.Resolved(ctx, defs); err != nil {
 		return nil, err
 	}
 	applying, held, err := c.Applying(ctx, defs)

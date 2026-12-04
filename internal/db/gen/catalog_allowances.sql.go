@@ -35,6 +35,30 @@ func (q *Queries) AllowanceHasBalances(ctx context.Context, arg AllowanceHasBala
 	return used, err
 }
 
+const entitlementKeyGranted = `-- name: EntitlementKeyGranted :one
+SELECT (EXISTS (
+    SELECT 1 FROM billing.products p
+    WHERE p.merchant_id = $1::uuid AND p.entitlements @> ARRAY[$2::text]
+) OR EXISTS (
+    SELECT 1 FROM billing.catalog_grants g
+    WHERE g.merchant_id = $1::uuid AND g.entitlements @> ARRAY[$2::text]
+))::boolean AS granted
+`
+
+type EntitlementKeyGrantedParams struct {
+	MerchantID uuid.UUID
+	Key        string
+}
+
+// Whether a product or an entitlement list grants key: an allowance's key,
+// which none may.
+func (q *Queries) EntitlementKeyGranted(ctx context.Context, arg EntitlementKeyGrantedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, entitlementKeyGranted, arg.MerchantID, arg.Key)
+	var granted bool
+	err := row.Scan(&granted)
+	return granted, err
+}
+
 const eventTypeMetered = `-- name: EventTypeMetered :one
 SELECT EXISTS (
     SELECT 1 FROM billing.catalog_meters
@@ -61,30 +85,33 @@ FROM billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 WHERE s.merchant_id = $1::uuid AND s.customer_id = $2::uuid
   AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
-  AND p.entitlements && $3::text[]
+  AND (cardinality($3::text[]) = 0 OR p.entitlements && $3::text[])
+  AND COALESCE(s.started_at, s.current_period_ends_at) IS NOT NULL
 ORDER BY anchor_at
 LIMIT 1
 `
 
 type GetAllowanceSubscriptionAnchorParams struct {
-	MerchantID    uuid.UUID
-	CustomerID    uuid.UUID
-	AllowanceKeys []string
+	MerchantID   uuid.UUID
+	CustomerID   uuid.UUID
+	Entitlements []string
 }
 
-// The start of the customer's earliest live subscription to a product that
-// grants one of allowance_keys: what a subscription-anchored window tiles from.
-// One no read has dated anchors at its period's end, on its own cycle.
+// The start of the customer's earliest live subscription, to a product
+// granting one of entitlements when any is named: what a
+// subscription-anchored window tiles from. One no read has dated anchors at
+// its period's end, on its own cycle.
 func (q *Queries) GetAllowanceSubscriptionAnchor(ctx context.Context, arg GetAllowanceSubscriptionAnchorParams) (time.Time, error) {
-	row := q.db.QueryRow(ctx, getAllowanceSubscriptionAnchor, arg.MerchantID, arg.CustomerID, arg.AllowanceKeys)
+	row := q.db.QueryRow(ctx, getAllowanceSubscriptionAnchor, arg.MerchantID, arg.CustomerID, arg.Entitlements)
 	var anchor_at time.Time
 	err := row.Scan(&anchor_at)
 	return anchor_at, err
 }
 
 const getCatalogAllowance = `-- name: GetCatalogAllowance :one
-SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.issue_after_reset_amount, l.unit,
-       l.usage_period_kind, l.usage_period_window_seconds, l.usage_period_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
+SELECT l.key, COALESCE(l.meter_key, CASE WHEN l.rated_spend THEN 'rated-spend' ELSE '' END)::text AS meter_key, l.currency, l.amount, l.levels,
+       l.usage_period_interval, l.usage_period_anchor, l.usage_period_kind, l.overage, l.overrun,
+       l.max_rollover_amount, l.min_rollover_amount, l.preserve_overage_at_reset, l.revision, l.created_at, l.updated_at
 FROM billing.catalog_allowances l
 WHERE l.merchant_id = $1::uuid AND l.key = $2::text
 `
@@ -95,19 +122,22 @@ type GetCatalogAllowanceParams struct {
 }
 
 type GetCatalogAllowanceRow struct {
-	Key                      string
-	MeterKey                 string
-	IssueAfterResetAmount    int64
-	Unit                     string
-	UsagePeriodKind          string
-	UsagePeriodWindowSeconds *int32
-	UsagePeriodAnchor        *string
-	Overrun                  string
-	Rollover                 bool
-	MaxBalance               *int64
-	Revision                 int64
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
+	Key                    string
+	MeterKey               string
+	Currency               *string
+	Amount                 int64
+	Levels                 []byte
+	UsagePeriodInterval    *string
+	UsagePeriodAnchor      *string
+	UsagePeriodKind        *string
+	Overage                string
+	Overrun                string
+	MaxRolloverAmount      int64
+	MinRolloverAmount      int64
+	PreserveOverageAtReset bool
+	Revision               int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 func (q *Queries) GetCatalogAllowance(ctx context.Context, arg GetCatalogAllowanceParams) (GetCatalogAllowanceRow, error) {
@@ -116,14 +146,17 @@ func (q *Queries) GetCatalogAllowance(ctx context.Context, arg GetCatalogAllowan
 	err := row.Scan(
 		&i.Key,
 		&i.MeterKey,
-		&i.IssueAfterResetAmount,
-		&i.Unit,
-		&i.UsagePeriodKind,
-		&i.UsagePeriodWindowSeconds,
+		&i.Currency,
+		&i.Amount,
+		&i.Levels,
+		&i.UsagePeriodInterval,
 		&i.UsagePeriodAnchor,
+		&i.UsagePeriodKind,
+		&i.Overage,
 		&i.Overrun,
-		&i.Rollover,
-		&i.MaxBalance,
+		&i.MaxRolloverAmount,
+		&i.MinRolloverAmount,
+		&i.PreserveOverageAtReset,
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -131,43 +164,32 @@ func (q *Queries) GetCatalogAllowance(ctx context.Context, arg GetCatalogAllowan
 	return i, err
 }
 
-const listAllowanceGrantEnds = `-- name: ListAllowanceGrantEnds :many
-SELECT l.key AS allowance_key, MAX(LEAST(pa.ends_at, pa.revoked_at))::timestamptz AS ended_at
-FROM billing.product_access pa
-JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-JOIN billing.catalog_allowances l ON l.merchant_id = pa.merchant_id AND p.entitlements @> ARRAY[l.key]::text[]
-WHERE pa.merchant_id = $1::uuid AND pa.customer_id = $2::uuid
-  AND pa.deleted_at IS NULL AND pa.starts_at <= $3::timestamptz
-  AND LEAST(pa.ends_at, pa.revoked_at) <= $3::timestamptz
-GROUP BY l.key
+const listAllowanceKeysAmong = `-- name: ListAllowanceKeysAmong :many
+SELECT l.key FROM billing.catalog_allowances l
+WHERE l.merchant_id = $1::uuid AND l.key = ANY($2::text[])
+ORDER BY l.key
 `
 
-type ListAllowanceGrantEndsParams struct {
+type ListAllowanceKeysAmongParams struct {
 	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	At         time.Time
+	Keys       []string
 }
 
-type ListAllowanceGrantEndsRow struct {
-	AllowanceKey string
-	EndedAt      time.Time
-}
-
-// When the customer's product access granting each allowance last ended, among
-// the access that started and ended by at.
-func (q *Queries) ListAllowanceGrantEnds(ctx context.Context, arg ListAllowanceGrantEndsParams) ([]ListAllowanceGrantEndsRow, error) {
-	rows, err := q.db.Query(ctx, listAllowanceGrantEnds, arg.MerchantID, arg.CustomerID, arg.At)
+// Allowance keys among keys: what an entitlement list or a product may not
+// grant.
+func (q *Queries) ListAllowanceKeysAmong(ctx context.Context, arg ListAllowanceKeysAmongParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAllowanceKeysAmong, arg.MerchantID, arg.Keys)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListAllowanceGrantEndsRow
+	var items []string
 	for rows.Next() {
-		var i ListAllowanceGrantEndsRow
-		if err := rows.Scan(&i.AllowanceKey, &i.EndedAt); err != nil {
+		var key string
+		if err := rows.Scan(&key); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -181,15 +203,13 @@ FROM billing.subscriptions s
 JOIN billing.products p ON p.merchant_id = s.merchant_id AND p.id = s.product_id
 WHERE s.merchant_id = $1::uuid AND s.customer_id = ANY($2::uuid[])
   AND s.ended_at IS NULL AND s.deleted_at IS NULL AND s.status <> 'pending'
-  AND p.entitlements && $3::text[]
   AND COALESCE(s.started_at, s.current_period_ends_at) IS NOT NULL
 ORDER BY s.customer_id, anchor_at
 `
 
 type ListAllowanceSubscriptionAnchorsParams struct {
-	MerchantID    uuid.UUID
-	CustomerIds   []uuid.UUID
-	AllowanceKeys []string
+	MerchantID  uuid.UUID
+	CustomerIds []uuid.UUID
 }
 
 type ListAllowanceSubscriptionAnchorsRow struct {
@@ -199,10 +219,9 @@ type ListAllowanceSubscriptionAnchorsRow struct {
 }
 
 // GetAllowanceSubscriptionAnchor for many customers at once: each live
-// subscription of theirs to a product granting one of allowance_keys, with what
-// its product grants.
+// subscription of theirs, with what its product grants.
 func (q *Queries) ListAllowanceSubscriptionAnchors(ctx context.Context, arg ListAllowanceSubscriptionAnchorsParams) ([]ListAllowanceSubscriptionAnchorsRow, error) {
-	rows, err := q.db.Query(ctx, listAllowanceSubscriptionAnchors, arg.MerchantID, arg.CustomerIds, arg.AllowanceKeys)
+	rows, err := q.db.Query(ctx, listAllowanceSubscriptionAnchors, arg.MerchantID, arg.CustomerIds)
 	if err != nil {
 		return nil, err
 	}
@@ -222,27 +241,31 @@ func (q *Queries) ListAllowanceSubscriptionAnchors(ctx context.Context, arg List
 }
 
 const listCatalogAllowances = `-- name: ListCatalogAllowances :many
-SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.issue_after_reset_amount, l.unit,
-       l.usage_period_kind, l.usage_period_window_seconds, l.usage_period_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
+SELECT l.key, COALESCE(l.meter_key, CASE WHEN l.rated_spend THEN 'rated-spend' ELSE '' END)::text AS meter_key, l.currency, l.amount, l.levels,
+       l.usage_period_interval, l.usage_period_anchor, l.usage_period_kind, l.overage, l.overrun,
+       l.max_rollover_amount, l.min_rollover_amount, l.preserve_overage_at_reset, l.revision, l.created_at, l.updated_at
 FROM billing.catalog_allowances l
 WHERE l.merchant_id = $1::uuid
 ORDER BY l.key
 `
 
 type ListCatalogAllowancesRow struct {
-	Key                      string
-	MeterKey                 string
-	IssueAfterResetAmount    int64
-	Unit                     string
-	UsagePeriodKind          string
-	UsagePeriodWindowSeconds *int32
-	UsagePeriodAnchor        *string
-	Overrun                  string
-	Rollover                 bool
-	MaxBalance               *int64
-	Revision                 int64
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
+	Key                    string
+	MeterKey               string
+	Currency               *string
+	Amount                 int64
+	Levels                 []byte
+	UsagePeriodInterval    *string
+	UsagePeriodAnchor      *string
+	UsagePeriodKind        *string
+	Overage                string
+	Overrun                string
+	MaxRolloverAmount      int64
+	MinRolloverAmount      int64
+	PreserveOverageAtReset bool
+	Revision               int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 func (q *Queries) ListCatalogAllowances(ctx context.Context, merchantID uuid.UUID) ([]ListCatalogAllowancesRow, error) {
@@ -257,14 +280,17 @@ func (q *Queries) ListCatalogAllowances(ctx context.Context, merchantID uuid.UUI
 		if err := rows.Scan(
 			&i.Key,
 			&i.MeterKey,
-			&i.IssueAfterResetAmount,
-			&i.Unit,
-			&i.UsagePeriodKind,
-			&i.UsagePeriodWindowSeconds,
+			&i.Currency,
+			&i.Amount,
+			&i.Levels,
+			&i.UsagePeriodInterval,
 			&i.UsagePeriodAnchor,
+			&i.UsagePeriodKind,
+			&i.Overage,
 			&i.Overrun,
-			&i.Rollover,
-			&i.MaxBalance,
+			&i.MaxRolloverAmount,
+			&i.MinRolloverAmount,
+			&i.PreserveOverageAtReset,
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -351,77 +377,72 @@ func (q *Queries) ListCatalogGrants(ctx context.Context, merchantID uuid.UUID) (
 	return items, nil
 }
 
-const listCustomersHeldAllowances = `-- name: ListCustomersHeldAllowances :many
+const listCustomersLevelEntitlements = `-- name: ListCustomersLevelEntitlements :many
 WITH c AS (
-    SELECT DISTINCT x.id FROM unnest($2::uuid[]) AS x(id)
+    SELECT DISTINCT x.id FROM unnest($1::uuid[]) AS x(id)
 ), ct AS (
-    SELECT x.customer_id, x.tier FROM unnest($3::uuid[], $4::text[]) AS x(customer_id, tier)
-), grants AS (
-    SELECT c.id AS customer_id, g.tier, g.entitlements, cu.created_at AS granted_at, true AS catalog
+    SELECT x.customer_id, x.tier FROM unnest($2::uuid[], $3::text[]) AS x(customer_id, tier)
+), named AS (
+    SELECT DISTINCT lv->>'entitlement' AS key
+    FROM billing.catalog_allowances l CROSS JOIN LATERAL jsonb_array_elements(l.levels) AS lv
+    WHERE l.merchant_id = $4::uuid AND lv ? 'entitlement' AND jsonb_typeof(lv->'entitlement') = 'string'
+), held AS (
+    SELECT c.id AS customer_id, g.entitlements
     FROM c
-    JOIN billing.catalog_grants g ON g.merchant_id = $1::uuid
+    JOIN billing.catalog_grants g ON g.merchant_id = $4::uuid
         AND (g.tier = '' OR EXISTS (SELECT 1 FROM ct WHERE ct.customer_id = c.id AND ct.tier = g.tier))
-    LEFT JOIN billing.customers cu ON cu.merchant_id = $1::uuid AND cu.id = c.id
     UNION ALL
-    SELECT pa.customer_id, ''::text, p.entitlements, pa.starts_at, false
+    SELECT pa.customer_id, p.entitlements
     FROM billing.product_access pa
     JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-    WHERE pa.merchant_id = $1::uuid AND pa.customer_id = ANY($2::uuid[])
+    WHERE pa.merchant_id = $4::uuid AND pa.customer_id = ANY($1::uuid[])
       AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL AND pa.starts_at <= $5::timestamptz
       AND (pa.ends_at IS NULL OR pa.ends_at > $5::timestamptz)
 )
-SELECT g.customer_id::uuid AS customer_id, l.key AS allowance_key, g.tier::text AS tier,
-       COALESCE(MIN(CASE WHEN g.granted_at IS NULL THEN NULL WHEN g.catalog THEN GREATEST(g.granted_at, l.created_at) ELSE g.granted_at END),
-           'epoch'::timestamptz)::timestamptz AS granted_at
-FROM billing.catalog_allowances l
-JOIN grants g ON g.entitlements @> ARRAY[l.key]::text[]
-WHERE l.merchant_id = $1::uuid
-GROUP BY g.customer_id, l.key, g.tier
-ORDER BY g.customer_id, l.key, tier
+SELECT DISTINCT h.customer_id::uuid AS customer_id, n.key::text AS entitlement, 'epoch'::timestamptz AS since
+FROM held h JOIN named n ON h.entitlements @> ARRAY[n.key]::text[]
+UNION ALL
+SELECT c.id::uuid, ''::text, COALESCE(cu.created_at, 'epoch'::timestamptz)::timestamptz
+FROM c LEFT JOIN billing.customers cu ON cu.merchant_id = $4::uuid AND cu.id = c.id
+ORDER BY 1, 2
 `
 
-type ListCustomersHeldAllowancesParams struct {
-	MerchantID      uuid.UUID
+type ListCustomersLevelEntitlementsParams struct {
 	CustomerIds     []uuid.UUID
 	TierCustomerIds []uuid.UUID
 	Tiers           []string
+	MerchantID      uuid.UUID
 	At              time.Time
 }
 
-type ListCustomersHeldAllowancesRow struct {
-	CustomerID   uuid.UUID
-	AllowanceKey string
-	Tier         string
-	GrantedAt    time.Time
+type ListCustomersLevelEntitlementsRow struct {
+	CustomerID  uuid.UUID
+	Entitlement string
+	Since       time.Time
 }
 
-// The declared allowances customers hold at at, one row per customer,
-// allowance and grant: every customer's (tier ”), a live window's product (tier ”),
-// or one of the customer's tiers (tier_customer_ids, tiers). granted_at is
-// when it began: a product's earliest live window's start; a catalog
-// grant's, the later of the customer's record and the allowance's declaration;
-// the epoch when unknown (no customer record).
-func (q *Queries) ListCustomersHeldAllowances(ctx context.Context, arg ListCustomersHeldAllowancesParams) ([]ListCustomersHeldAllowancesRow, error) {
-	rows, err := q.db.Query(ctx, listCustomersHeldAllowances,
-		arg.MerchantID,
+// The boolean entitlements the allowances' levels name that customers hold
+// at at, one row per customer and entitlement: every customer's
+// (default_entitlements), a trust tier's of the customer's
+// (tier_customer_ids, tiers), or a live window's product. Each customer
+// also has one row with an empty entitlement: since is when its record
+// began (the epoch without one).
+func (q *Queries) ListCustomersLevelEntitlements(ctx context.Context, arg ListCustomersLevelEntitlementsParams) ([]ListCustomersLevelEntitlementsRow, error) {
+	rows, err := q.db.Query(ctx, listCustomersLevelEntitlements,
 		arg.CustomerIds,
 		arg.TierCustomerIds,
 		arg.Tiers,
+		arg.MerchantID,
 		arg.At,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListCustomersHeldAllowancesRow
+	var items []ListCustomersLevelEntitlementsRow
 	for rows.Next() {
-		var i ListCustomersHeldAllowancesRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.AllowanceKey,
-			&i.Tier,
-			&i.GrantedAt,
-		); err != nil {
+		var i ListCustomersLevelEntitlementsRow
+		if err := rows.Scan(&i.CustomerID, &i.Entitlement, &i.Since); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -440,8 +461,8 @@ WHERE g.merchant_id = $1::uuid AND g.tier <> ''
 ORDER BY 1
 `
 
-// The keys some trust tier's grant names: allowances whose holders depend on
-// the customer's tier.
+// The keys some trust tier's grant names: entitlements whose holders depend
+// on the customer's tier.
 func (q *Queries) ListTierGrantedKeys(ctx context.Context, merchantID uuid.UUID) ([]string, error) {
 	rows, err := q.db.Query(ctx, listTierGrantedKeys, merchantID)
 	if err != nil {
@@ -483,8 +504,9 @@ func (q *Queries) MeterHasMeteredPrice(ctx context.Context, arg MeterHasMeteredP
 }
 
 const pageCatalogAllowances = `-- name: PageCatalogAllowances :many
-SELECT l.key, COALESCE(l.meter_key, 'rated-spend')::text AS meter_key, l.issue_after_reset_amount, l.unit,
-       l.usage_period_kind, l.usage_period_window_seconds, l.usage_period_anchor, l.overrun, l.rollover, l.max_balance, l.revision, l.created_at, l.updated_at
+SELECT l.key, COALESCE(l.meter_key, CASE WHEN l.rated_spend THEN 'rated-spend' ELSE '' END)::text AS meter_key, l.currency, l.amount, l.levels,
+       l.usage_period_interval, l.usage_period_anchor, l.usage_period_kind, l.overage, l.overrun,
+       l.max_rollover_amount, l.min_rollover_amount, l.preserve_overage_at_reset, l.revision, l.created_at, l.updated_at
 FROM billing.catalog_allowances l
 WHERE l.merchant_id = $1::uuid
   AND ($2::text IS NULL OR l.key > $2::text)
@@ -499,19 +521,22 @@ type PageCatalogAllowancesParams struct {
 }
 
 type PageCatalogAllowancesRow struct {
-	Key                      string
-	MeterKey                 string
-	IssueAfterResetAmount    int64
-	Unit                     string
-	UsagePeriodKind          string
-	UsagePeriodWindowSeconds *int32
-	UsagePeriodAnchor        *string
-	Overrun                  string
-	Rollover                 bool
-	MaxBalance               *int64
-	Revision                 int64
-	CreatedAt                time.Time
-	UpdatedAt                time.Time
+	Key                    string
+	MeterKey               string
+	Currency               *string
+	Amount                 int64
+	Levels                 []byte
+	UsagePeriodInterval    *string
+	UsagePeriodAnchor      *string
+	UsagePeriodKind        *string
+	Overage                string
+	Overrun                string
+	MaxRolloverAmount      int64
+	MinRolloverAmount      int64
+	PreserveOverageAtReset bool
+	Revision               int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 func (q *Queries) PageCatalogAllowances(ctx context.Context, arg PageCatalogAllowancesParams) ([]PageCatalogAllowancesRow, error) {
@@ -526,14 +551,17 @@ func (q *Queries) PageCatalogAllowances(ctx context.Context, arg PageCatalogAllo
 		if err := rows.Scan(
 			&i.Key,
 			&i.MeterKey,
-			&i.IssueAfterResetAmount,
-			&i.Unit,
-			&i.UsagePeriodKind,
-			&i.UsagePeriodWindowSeconds,
+			&i.Currency,
+			&i.Amount,
+			&i.Levels,
+			&i.UsagePeriodInterval,
 			&i.UsagePeriodAnchor,
+			&i.UsagePeriodKind,
+			&i.Overage,
 			&i.Overrun,
-			&i.Rollover,
-			&i.MaxBalance,
+			&i.MaxRolloverAmount,
+			&i.MinRolloverAmount,
+			&i.PreserveOverageAtReset,
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -549,32 +577,43 @@ func (q *Queries) PageCatalogAllowances(ctx context.Context, arg PageCatalogAllo
 }
 
 const upsertCatalogAllowance = `-- name: UpsertCatalogAllowance :execrows
-INSERT INTO billing.catalog_allowances AS prior (merchant_id, key, meter_key, issue_after_reset_amount, unit, usage_period_kind, usage_period_window_seconds, usage_period_anchor, overrun, rollover, max_balance)
+INSERT INTO billing.catalog_allowances AS prior (merchant_id, key, meter_key, rated_spend, currency, amount, levels,
+    usage_period_interval, usage_period_anchor, usage_period_kind, overage, overrun, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset)
 VALUES (
-    $1::uuid, $2::text, $3::text, $4::bigint,
-    $5::text, $6::text, $7::int, $8::text, $9::text,
-    $10::boolean, $11::bigint
+    $1::uuid, $2::text, $3::text, $4::boolean, $5::text,
+    $6::bigint, $7::jsonb, $8::text, $9::text,
+    $10::text, $11::text, $12::text, $13::bigint,
+    $14::bigint, $15::boolean
 )
 ON CONFLICT (merchant_id, key) DO UPDATE SET
-    meter_key = EXCLUDED.meter_key, issue_after_reset_amount = EXCLUDED.issue_after_reset_amount, unit = EXCLUDED.unit,
-    usage_period_kind = EXCLUDED.usage_period_kind, usage_period_window_seconds = EXCLUDED.usage_period_window_seconds, usage_period_anchor = EXCLUDED.usage_period_anchor,
-    overrun = EXCLUDED.overrun, rollover = EXCLUDED.rollover, max_balance = EXCLUDED.max_balance, updated_at = now(), revision = prior.revision + 1
-WHERE ROW(prior.meter_key, prior.issue_after_reset_amount, prior.unit, prior.usage_period_kind, prior.usage_period_window_seconds, prior.usage_period_anchor, prior.overrun, prior.rollover, prior.max_balance)
-    IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.issue_after_reset_amount, EXCLUDED.unit, EXCLUDED.usage_period_kind, EXCLUDED.usage_period_window_seconds, EXCLUDED.usage_period_anchor, EXCLUDED.overrun, EXCLUDED.rollover, EXCLUDED.max_balance)
+    meter_key = EXCLUDED.meter_key, rated_spend = EXCLUDED.rated_spend, currency = EXCLUDED.currency, amount = EXCLUDED.amount, levels = EXCLUDED.levels,
+    usage_period_interval = EXCLUDED.usage_period_interval, usage_period_anchor = EXCLUDED.usage_period_anchor, usage_period_kind = EXCLUDED.usage_period_kind,
+    overage = EXCLUDED.overage, overrun = EXCLUDED.overrun, max_rollover_amount = EXCLUDED.max_rollover_amount,
+    min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
+    updated_at = now(), revision = prior.revision + 1
+WHERE ROW(prior.meter_key, prior.rated_spend, prior.currency, prior.amount, prior.levels, prior.usage_period_interval, prior.usage_period_anchor,
+        prior.usage_period_kind, prior.overage, prior.overrun, prior.max_rollover_amount, prior.min_rollover_amount, prior.preserve_overage_at_reset)
+    IS DISTINCT FROM ROW(EXCLUDED.meter_key, EXCLUDED.rated_spend, EXCLUDED.currency, EXCLUDED.amount, EXCLUDED.levels, EXCLUDED.usage_period_interval,
+        EXCLUDED.usage_period_anchor, EXCLUDED.usage_period_kind, EXCLUDED.overage, EXCLUDED.overrun, EXCLUDED.max_rollover_amount,
+        EXCLUDED.min_rollover_amount, EXCLUDED.preserve_overage_at_reset)
 `
 
 type UpsertCatalogAllowanceParams struct {
-	MerchantID               uuid.UUID
-	AllowanceKey             string
-	MeterKey                 *string
-	IssueAfterResetAmount    int64
-	Unit                     string
-	UsagePeriodKind          string
-	UsagePeriodWindowSeconds *int32
-	UsagePeriodAnchor        *string
-	Overrun                  string
-	Rollover                 bool
-	MaxBalance               *int64
+	MerchantID             uuid.UUID
+	AllowanceKey           string
+	MeterKey               *string
+	RatedSpend             bool
+	Currency               *string
+	Amount                 int64
+	Levels                 []byte
+	UsagePeriodInterval    *string
+	UsagePeriodAnchor      *string
+	UsagePeriodKind        *string
+	Overage                string
+	Overrun                string
+	MaxRolloverAmount      int64
+	MinRolloverAmount      int64
+	PreserveOverageAtReset bool
 }
 
 func (q *Queries) UpsertCatalogAllowance(ctx context.Context, arg UpsertCatalogAllowanceParams) (int64, error) {
@@ -582,14 +621,18 @@ func (q *Queries) UpsertCatalogAllowance(ctx context.Context, arg UpsertCatalogA
 		arg.MerchantID,
 		arg.AllowanceKey,
 		arg.MeterKey,
-		arg.IssueAfterResetAmount,
-		arg.Unit,
-		arg.UsagePeriodKind,
-		arg.UsagePeriodWindowSeconds,
+		arg.RatedSpend,
+		arg.Currency,
+		arg.Amount,
+		arg.Levels,
+		arg.UsagePeriodInterval,
 		arg.UsagePeriodAnchor,
+		arg.UsagePeriodKind,
+		arg.Overage,
 		arg.Overrun,
-		arg.Rollover,
-		arg.MaxBalance,
+		arg.MaxRolloverAmount,
+		arg.MinRolloverAmount,
+		arg.PreserveOverageAtReset,
 	)
 	if err != nil {
 		return 0, err

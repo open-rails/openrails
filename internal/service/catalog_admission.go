@@ -306,7 +306,7 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 		}
 		for key, allowance := range plan.document.Allowances {
 			obj := allowanceObject(key)
-			if fields, err := documentAllowanceFields(key, allowance); err == nil && catalogFieldsChanged(obj, state[obj], fields) {
+			if fields, err := documentAllowanceFields(key, allowance, plan.units); err == nil && catalogFieldsChanged(obj, state[obj], fields) {
 				targets[obj] = true
 			}
 		}
