@@ -148,7 +148,7 @@ func (s *Service) readFailed(ctx context.Context, q *gen.Queries, store *eventst
 	}
 	for _, r := range rows {
 		if u := out[r.CustomerID.UUID()]; u != nil {
-			u.failed.add(graceID{r.Window, r.StartsAt}, r.EndsAt, r.Grace, r.Units)
+			u.failed.add(graceID{r.Window, r.StartsAt, r.EndsAt}, r.Grace, r.Units)
 		}
 	}
 	charged, err := q.ListFailedUsagePositions(ctx, gen.ListFailedUsagePositionsParams{MerchantID: merchantID, CustomerIds: customers, Currency: currency, EndedAfter: since})
@@ -157,7 +157,7 @@ func (s *Service) readFailed(ctx context.Context, q *gen.Queries, store *eventst
 	}
 	for _, r := range charged {
 		if u := out[r.CustomerID]; u != nil {
-			u.charged[graceID{r.WindowKey, r.WindowStartsAt.UTC()}] = r.Charged
+			u.charged[graceID{r.WindowKey, r.WindowStartsAt.UTC(), r.WindowEndsAt.UTC()}] = r.Charged
 		}
 	}
 	return nil
@@ -171,7 +171,20 @@ func newCustomerUsage() *customerUsage {
 // none where the store is behind what they charged.
 func (u *customerUsage) unpostedFailed() map[graceID]int64 {
 	out := map[graceID]int64{}
-	for id, c := range u.failed.charges() {
+	for id, c := range u.failed.charges().charged {
+		if d := c - u.charged[id]; d > 0 {
+			out[id] = d
+		}
+	}
+	return out
+}
+
+// uncharged is what each grace window left out of the charge (a straddling
+// window, graceWindows.charges) would charge beyond what postings charged of
+// it before it was left out.
+func (u *customerUsage) uncharged() map[graceID]int64 {
+	out := map[graceID]int64{}
+	for id, c := range u.failed.charges().straddled {
 		if d := c - u.charged[id]; d > 0 {
 			out[id] = d
 		}

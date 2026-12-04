@@ -127,8 +127,8 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- Units per limit window, summed exactly: an allowance's usage (limit_key
 -- allowance:<key>) in each window of its usage period, or in each bucket of
 -- a window its first use opens; a customer's failed usage in each of its
--- grace windows (grace:<currency>:<grace>:<window>, the grace in force when
--- it counted); a delegated invoker's in each of its cutoff windows
+-- grace windows (grace:<currency>:<grace>:<seconds>:<window>, the grace in
+-- force when it counted and the window's length); a delegated invoker's in each of its cutoff windows
 -- (cutoff:<currency>:<window>:<invoker>). Rated spend is priced from history
 -- when read. A finished cutoff window's units go a day after it ends: only
 -- admission reads one, while it is current, and the day covers clock skew

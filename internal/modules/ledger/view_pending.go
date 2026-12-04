@@ -85,14 +85,13 @@ type pendingAdd struct {
 // graceAdd is what a committed failure counts in one grace window.
 type graceAdd struct {
 	id           graceID
-	end          time.Time
 	grace, units int64
 }
 
 // apply adds a to u.
 func (a pendingAdd) apply(u *customerUsage) {
 	if a.grace != nil {
-		u.failed.add(a.grace.id, a.grace.end, a.grace.grace, a.grace.units)
+		u.failed.add(a.grace.id, a.grace.grace, a.grace.units)
 		return
 	}
 	u.total.add(a.period, a.key, a.quantity, a.stated)
@@ -240,7 +239,7 @@ func (vp *viewPending) committed(merchantID uuid.UUID, events []*eventstore.Usag
 		}
 		for _, l := range e.Limits {
 			if _, grace, window, ok := eventstore.ParseGraceKey(l.Key); ok && l.WindowEndsAt != nil {
-				add(pendingAdd{grace: &graceAdd{id: graceID{window, l.WindowStartsAt.UTC()}, end: l.WindowEndsAt.UTC(), grace: grace, units: l.Units}})
+				add(pendingAdd{grace: &graceAdd{id: graceID{window, l.WindowStartsAt.UTC(), l.WindowEndsAt.UTC()}, grace: grace, units: l.Units}})
 			}
 		}
 	}
@@ -381,7 +380,7 @@ func (u *customerUsage) clone() *customerUsage {
 		}
 	}
 	for id, w := range u.failed {
-		out.failed[id] = &graceWindow{end: w.end, grace: w.grace, units: w.units}
+		out.failed[id] = &graceWindow{grace: w.grace, units: w.units}
 	}
 	maps.Copy(out.charged, u.charged)
 	return out

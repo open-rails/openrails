@@ -15,9 +15,10 @@ import (
 )
 
 // Failed usage counts in limit_usage, never in a price: a customer's in each
-// of its grace windows, keyed with the grace in force when it counted, so a
-// posting reads what a window holds beyond its grace from the store alone; a
-// delegated invoker's in each of its cutoff windows, which admission reads.
+// of its grace windows, keyed with the grace in force when it counted and the
+// window's length, so a posting reads what a window holds beyond its grace
+// from the store alone; a delegated invoker's in each of its cutoff windows,
+// which admission reads.
 
 // GracePrefix leads a grace window's limit_usage key, CutoffPrefix a cutoff
 // window's.
@@ -31,10 +32,11 @@ const (
 const GraceRowsKept = 112 * 24 * time.Hour
 
 // GraceKey names a customer's grace window among limit usage:
-// grace:<currency>:<grace>:<window>. The grace comes before the window's key,
-// which is the merchant's own text.
-func GraceKey(currency string, grace int64, window string) string {
-	return GracePrefix + currency + ":" + strconv.FormatInt(grace, 10) + ":" + window
+// grace:<currency>:<grace>:<seconds>:<window>. The grace and the length come
+// before the window's key, which is the merchant's own text; with the length
+// in it, a key a policy edit gave another length keeps its windows apart.
+func GraceKey(currency string, grace int64, length time.Duration, window string) string {
+	return GracePrefix + currency + ":" + strconv.FormatInt(grace, 10) + ":" + strconv.FormatInt(int64(length/time.Second), 10) + ":" + window
 }
 
 // CutoffKey names a delegated invoker's cutoff window among limit usage:
@@ -49,15 +51,18 @@ func ParseGraceKey(key string) (currency string, grace int64, window string, ok 
 	if !found {
 		return "", 0, "", false
 	}
-	parts := strings.SplitN(rest, ":", 3)
-	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+	parts := strings.SplitN(rest, ":", 4)
+	if len(parts) != 4 || parts[0] == "" || parts[3] == "" {
 		return "", 0, "", false
 	}
 	grace, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || grace < 0 {
 		return "", 0, "", false
 	}
-	return parts[0], grace, parts[2], true
+	if seconds, err := strconv.ParseInt(parts[2], 10, 64); err != nil || seconds <= 0 {
+		return "", 0, "", false
+	}
+	return parts[0], grace, parts[3], true
 }
 
 // GraceRow is what failed usage holds in one grace window of a customer

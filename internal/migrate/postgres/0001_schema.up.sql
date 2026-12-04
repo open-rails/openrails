@@ -3048,12 +3048,12 @@ CREATE TABLE billing.failed_usage_totals (
     window_ends_at timestamptz NOT NULL,
     charged bigint NOT NULL CHECK (charged > 0),
     updated_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, currency, window_key, window_starts_at),
+    PRIMARY KEY (merchant_id, customer_id, currency, window_key, window_starts_at, window_ends_at),
     CONSTRAINT failed_usage_totals_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
     CONSTRAINT failed_usage_totals_window_check CHECK (window_ends_at > window_starts_at)
 );
-COMMENT ON TABLE billing.failed_usage_totals IS 'Posted failed-usage positions per customer, currency and grace window (the billing policy''s key and the window''s start): what postings charged of it; written only by postings, so a resend, a replayed posting or a restore never charges a window twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.';
-COMMENT ON COLUMN billing.failed_usage_totals.charged IS 'What postings charged of the window, in micros of its currency (never a merchant''s unit): what it holds beyond its grace, less what the shorter windows starting in it charged.';
+COMMENT ON TABLE billing.failed_usage_totals IS 'Posted failed-usage positions per customer, currency and grace window (the billing policy''s key and the window''s span): what postings charged of it; written only by postings, so a resend, a replayed posting or a restore never charges a window twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.';
+COMMENT ON COLUMN billing.failed_usage_totals.charged IS 'What postings charged of the window, in micros of its currency (never a merchant''s unit): what it holds beyond the smallest grace it counted under, less what the shorter windows inside it charged.';
 
 CREATE INDEX failed_usage_totals_ended_idx ON billing.failed_usage_totals (merchant_id, window_ends_at);
 

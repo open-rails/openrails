@@ -112,7 +112,38 @@ func NormalizeBillingPolicy(in *billing.BillingPolicy) (Policy, error) {
 		}
 		out.Levels = append(out.Levels, PolicyLevel{Tier: tier, Entitlement: entitlement, Terms: terms})
 	}
+	if err := nestedGraceWindows(append([]models.BillingPolicy{out.Base}, out.levelTerms()...)); err != nil {
+		return Policy{}, err
+	}
 	return out, nil
+}
+
+// nestedGraceWindows refuses grace windows whose lengths do not nest across
+// a policy's base and levels: each window_seconds divides every longer one,
+// and a key keeps one length. A customer holds one level at a time and
+// moves between them, so its windows over time are all of these; nested,
+// each failure past a shorter window's grace is charged once in the longer
+// one that holds it, whenever the postings run.
+func nestedGraceWindows(terms []models.BillingPolicy) error {
+	lengths := map[string]int64{}
+	var all []int64
+	for _, t := range terms {
+		for _, w := range t.BadSpendWindows {
+			if was, ok := lengths[w.Key]; ok && was != w.WindowSeconds {
+				return fmt.Errorf("billing_policy: bad_spend_windows key %q has window_seconds %d and %d: a key keeps one length", w.Key, was, w.WindowSeconds)
+			}
+			lengths[w.Key] = w.WindowSeconds
+			all = append(all, w.WindowSeconds)
+		}
+	}
+	slices.Sort(all)
+	all = slices.Compact(all)
+	for i := 1; i < len(all); i++ {
+		if all[i]%all[i-1] != 0 {
+			return fmt.Errorf("billing_policy: bad_spend_windows lengths must nest: window_seconds %d does not divide %d", all[i-1], all[i])
+		}
+	}
+	return nil
 }
 
 // normalizePolicyTerms validates one set of a policy's terms, in the

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -17,14 +18,14 @@ import (
 // Failed usage is work that cost the platform and did not deliver. Intake
 // charges nothing for it: it counts what each failure stated in the event
 // store's limit usage, a customer's own in each of its grace windows (keyed
-// with the grace in force, eventstore.GraceKey), a delegated invoker's in
-// each of its cutoff windows (eventstore.CutoffKey), which admission
-// enforces and nothing charges. The windows are fixed, aligned to the Unix
-// epoch. A posting charges each grace window what it holds beyond its grace,
-// less what the shorter windows starting in it charged, less what postings
-// already charged of it (failed_usage_totals): one position per window, so a
-// resend, a replayed posting or a restore never charges it twice. Pending
-// money counts what is not posted yet.
+// with the grace in force and the window's length, eventstore.GraceKey), a
+// delegated invoker's in each of its cutoff windows (eventstore.CutoffKey),
+// which admission enforces and nothing charges. The windows are fixed,
+// aligned to the Unix epoch. A posting charges each grace window what it
+// holds beyond its grace, less what the shorter windows inside it charged,
+// less what postings already charged of it (failed_usage_totals): one
+// position per window, so a resend, a replayed posting or a restore never
+// charges it twice. Pending money counts what is not posted yet.
 
 // FailedUsageWindow is one grace or cutoff window: at most Limit of failed
 // usage per Duration, in the event's currency.
@@ -90,16 +91,18 @@ func (s *Service) FailedUsageCutoffReached(ctx context.Context, customer billing
 }
 
 // graceID names a customer's grace window in one currency: the billing
-// policy's key for it and its start.
+// policy's key for it and its span. A key and a length are one kind of
+// window; a policy edit can give a key another length.
 type graceID struct {
-	window string
-	start  time.Time
+	window     string
+	start, end time.Time
 }
 
 // graceWindow is what failed usage holds in a grace window: its units, and
-// the largest grace any of them counted under.
+// the smallest grace any of them counted under, so a grace raised mid-window
+// (an upgrade, a rate that rose) applies from the next window and a window's
+// charge only grows.
 type graceWindow struct {
-	end          time.Time
 	grace, units int64
 }
 
@@ -107,61 +110,87 @@ type graceWindow struct {
 type graceWindows map[graceID]*graceWindow
 
 // add counts units in a window under grace.
-func (g graceWindows) add(id graceID, end time.Time, grace, units int64) {
+func (g graceWindows) add(id graceID, grace, units int64) {
 	w := g[id]
 	if w == nil {
-		g[id] = &graceWindow{end: end, grace: grace, units: units}
+		g[id] = &graceWindow{grace: grace, units: units}
 		return
 	}
-	w.end, w.grace, w.units = later(w.end, end), max(w.grace, grace), addSat(w.units, units)
+	w.grace, w.units = min(w.grace, grace), addSat(w.units, units)
+}
+
+// graceCharges are what each grace window charges in all, and what windows
+// left out of the charge would have charged.
+type graceCharges struct {
+	charged   map[graceID]int64
+	straddled map[graceID]int64
 }
 
 // charges are what each window charges in all: what it holds beyond its
-// grace, less what the shorter windows starting in it charge, so a failure
-// past an hour's grace and a day's is charged once. Window kinds (the
-// policy's keys) go shortest first; each window takes in the windows not yet
-// inside a longer one whose start it holds. Where kinds nest (an hour in a
-// day) this forgives the most each window's grace allows.
-func (g graceWindows) charges() map[graceID]int64 {
-	out := make(map[graceID]int64, len(g))
+// grace, less what the shorter windows inside it charge, so a failure past
+// an hour's grace and a day's is charged once. Kinds go shortest first; each
+// window takes in the windows not yet inside a longer one that lie wholly in
+// it. A billing policy's lengths nest (merchantconfig), so a window that
+// overlaps a longer one without lying in it is history across a policy edit
+// that changed a length: it is left out of the charge, with the windows that
+// hold it not counting its units, and is reported instead
+// (usage.failed_window_straddles). Each window's charge only grows as
+// failures arrive, so what postings charge in all does not depend on when
+// they ran.
+func (g graceWindows) charges() graceCharges {
+	out := graceCharges{charged: make(map[graceID]int64, len(g)), straddled: map[graceID]int64{}}
 	if len(g) == 0 {
 		return out
 	}
-	lengths := map[string]time.Duration{}
-	byKind := map[string][]graceID{}
-	for id, w := range g {
-		lengths[id.window] = max(lengths[id.window], w.end.Sub(id.start))
-		byKind[id.window] = append(byKind[id.window], id)
+	type kind struct {
+		window string
+		length time.Duration
 	}
-	kinds := make([]string, 0, len(byKind))
-	for k := range byKind {
-		kinds = append(kinds, k)
+	byKind := map[kind][]graceID{}
+	for id := range g {
+		k := kind{id.window, id.end.Sub(id.start)}
+		byKind[k] = append(byKind[k], id)
 	}
-	slices.SortFunc(kinds, func(a, b string) int { return cmp.Or(cmp.Compare(lengths[a], lengths[b]), strings.Compare(a, b)) })
+	kinds := slices.SortedFunc(maps.Keys(byKind), func(a, b kind) int {
+		return cmp.Or(cmp.Compare(a.length, b.length), strings.Compare(a.window, b.window))
+	})
 	byStart := func(ids []graceID) {
-		slices.SortFunc(ids, func(a, b graceID) int { return cmp.Or(a.start.Compare(b.start), strings.Compare(a.window, b.window)) })
+		slices.SortFunc(ids, func(a, b graceID) int {
+			return cmp.Or(a.start.Compare(b.start), a.end.Compare(b.end), strings.Compare(a.window, b.window))
+		})
 	}
 	// subtree is what a window and the windows inside it charge.
 	subtree := map[graceID]int64{}
-	var roots []graceID
-	for _, kind := range kinds {
-		ids := byKind[kind]
+	var roots, dropped []graceID
+	for _, k := range kinds {
+		ids := byKind[k]
 		byStart(ids)
 		inside := make(map[graceID]int64, len(ids))
 		var left []graceID
 		for _, r := range roots {
-			// The latest window of the kind starting at or before r.
-			i := sort.Search(len(ids), func(i int) bool { return ids[i].start.After(r.start) }) - 1
-			if i < 0 || !g[ids[i]].end.After(r.start) {
+			// The kind's windows are one length apart: the first ending after r
+			// starts is the only one that can hold it.
+			i := sort.Search(len(ids), func(i int) bool { return ids[i].end.After(r.start) })
+			switch {
+			case i == len(ids) || !ids[i].start.Before(r.end):
 				left = append(left, r)
-				continue
+			case !ids[i].start.After(r.start) && !r.end.After(ids[i].end):
+				inside[ids[i]] = addSat(inside[ids[i]], subtree[r])
+			default:
+				dropped = append(dropped, r)
+				out.straddled[r], out.charged[r] = out.charged[r], 0
 			}
-			inside[ids[i]] = addSat(inside[ids[i]], subtree[r])
 		}
 		for _, id := range ids {
 			w := g[id]
-			total := max(w.units-w.grace, inside[id], 0)
-			subtree[id], out[id] = total, total-inside[id]
+			units := w.units
+			for _, d := range dropped {
+				if !d.start.Before(id.start) && !id.end.Before(d.end) {
+					units = addSat(units, -g[d].units)
+				}
+			}
+			total := max(units-w.grace, inside[id], 0)
+			subtree[id], out.charged[id] = total, total-inside[id]
 		}
 		roots = append(left, ids...)
 		byStart(roots)

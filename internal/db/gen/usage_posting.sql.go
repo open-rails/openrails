@@ -92,11 +92,11 @@ func (q *Queries) ListDueUsagePostings(ctx context.Context, arg ListDueUsagePost
 }
 
 const listFailedUsagePositions = `-- name: ListFailedUsagePositions :many
-SELECT customer_id, window_key, window_starts_at, charged
+SELECT customer_id, window_key, window_starts_at, window_ends_at, charged
 FROM billing.failed_usage_totals
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND currency = $3::text
   AND window_ends_at > $4::timestamptz
-ORDER BY customer_id, window_key, window_starts_at
+ORDER BY customer_id, window_key, window_starts_at, window_ends_at
 `
 
 type ListFailedUsagePositionsParams struct {
@@ -110,6 +110,7 @@ type ListFailedUsagePositionsRow struct {
 	CustomerID     uuid.UUID
 	WindowKey      string
 	WindowStartsAt time.Time
+	WindowEndsAt   time.Time
 	Charged        int64
 }
 
@@ -133,6 +134,7 @@ func (q *Queries) ListFailedUsagePositions(ctx context.Context, arg ListFailedUs
 			&i.CustomerID,
 			&i.WindowKey,
 			&i.WindowStartsAt,
+			&i.WindowEndsAt,
 			&i.Charged,
 		); err != nil {
 			return nil, err
@@ -417,9 +419,9 @@ SELECT $1::uuid, $2::uuid, $3::text, m.window_key, m.window_starts_at, m.window_
        m.charged, $4::timestamptz
 FROM unnest($5::text[], $6::timestamptz[], $7::timestamptz[], $8::bigint[])
     AS m(window_key, window_starts_at, window_ends_at, charged)
-ORDER BY m.window_key, m.window_starts_at
-ON CONFLICT (merchant_id, customer_id, currency, window_key, window_starts_at) DO UPDATE SET
-    window_ends_at = EXCLUDED.window_ends_at, charged = EXCLUDED.charged, updated_at = EXCLUDED.updated_at
+ORDER BY m.window_key, m.window_starts_at, m.window_ends_at
+ON CONFLICT (merchant_id, customer_id, currency, window_key, window_starts_at, window_ends_at) DO UPDATE SET
+    charged = EXCLUDED.charged, updated_at = EXCLUDED.updated_at
 `
 
 type SetFailedUsagePositionsParams struct {

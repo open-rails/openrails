@@ -355,7 +355,7 @@ type BillingEventlogStream struct {
 	RecordedAt *time.Time
 }
 
-// Posted failed-usage positions per customer, currency and grace window (the billing policy's key and the window's start): what postings charged of it; written only by postings, so a resend, a replayed posting or a restore never charges a window twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.
+// Posted failed-usage positions per customer, currency and grace window (the billing policy's key and the window's span): what postings charged of it; written only by postings, so a resend, a replayed posting or a restore never charges a window twice. Retention: rows are deleted two days after their window is last read, 113 days after window_ends_at.
 type BillingFailedUsageTotal struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
@@ -363,7 +363,7 @@ type BillingFailedUsageTotal struct {
 	WindowKey      string
 	WindowStartsAt time.Time
 	WindowEndsAt   time.Time
-	// What postings charged of the window, in micros of its currency (never a merchant's unit): what it holds beyond its grace, less what the shorter windows starting in it charged.
+	// What postings charged of the window, in micros of its currency (never a merchant's unit): what it holds beyond the smallest grace it counted under, less what the shorter windows inside it charged.
 	Charged   int64
 	UpdatedAt time.Time
 }

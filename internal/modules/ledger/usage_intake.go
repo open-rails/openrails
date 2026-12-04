@@ -497,7 +497,7 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 			}
 			for _, fp := range periods {
 				end := fp.end
-				key := eventstore.GraceKey(it.Currency, fp.window.Limit, fp.window.Key)
+				key := eventstore.GraceKey(it.Currency, fp.window.Limit, fp.window.Duration, fp.window.Key)
 				if it.Delegated {
 					// Admission reads a cutoff window only while it is current.
 					if !end.After(b.now) {

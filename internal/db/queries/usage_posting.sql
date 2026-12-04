@@ -88,11 +88,11 @@ ON CONFLICT (merchant_id, customer_id, currency, period_starts_at, meter_key, ce
 -- name: ListFailedUsagePositions :many
 -- Customers' posted failed-usage positions in a currency, of the grace
 -- windows that end after ended_after: what postings charged of each.
-SELECT customer_id, window_key, window_starts_at, charged
+SELECT customer_id, window_key, window_starts_at, window_ends_at, charged
 FROM billing.failed_usage_totals
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND currency = sqlc.arg(currency)::text
   AND window_ends_at > sqlc.arg(ended_after)::timestamptz
-ORDER BY customer_id, window_key, window_starts_at;
+ORDER BY customer_id, window_key, window_starts_at, window_ends_at;
 
 -- name: SetFailedUsagePositions :exec
 -- A posting records what it has charged of each grace window, in key order,
@@ -103,9 +103,9 @@ SELECT sqlc.arg(merchant_id)::uuid, sqlc.arg(customer_id)::uuid, sqlc.arg(curren
        m.charged, sqlc.arg(now)::timestamptz
 FROM unnest(sqlc.arg(window_keys)::text[], sqlc.arg(window_starts_ats)::timestamptz[], sqlc.arg(window_ends_ats)::timestamptz[], sqlc.arg(chargeds)::bigint[])
     AS m(window_key, window_starts_at, window_ends_at, charged)
-ORDER BY m.window_key, m.window_starts_at
-ON CONFLICT (merchant_id, customer_id, currency, window_key, window_starts_at) DO UPDATE SET
-    window_ends_at = EXCLUDED.window_ends_at, charged = EXCLUDED.charged, updated_at = EXCLUDED.updated_at;
+ORDER BY m.window_key, m.window_starts_at, m.window_ends_at
+ON CONFLICT (merchant_id, customer_id, currency, window_key, window_starts_at, window_ends_at) DO UPDATE SET
+    charged = EXCLUDED.charged, updated_at = EXCLUDED.updated_at;
 
 -- name: ListUsagePriceVersions :many
 -- The price versions usage was priced under, with the price (product and
