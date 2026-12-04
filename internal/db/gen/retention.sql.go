@@ -312,30 +312,6 @@ func (q *Queries) DeleteUsageStreamsBefore(ctx context.Context, arg DeleteUsageS
 	return result.RowsAffected(), nil
 }
 
-const deleteWebhookHealthDaysBefore = `-- name: DeleteWebhookHealthDaysBefore :execrows
-DELETE FROM billing.webhook_health_daily
-WHERE ctid IN (
-    SELECT e.ctid FROM billing.webhook_health_daily e
-    WHERE e.merchant_id = $1::uuid AND e.day_at < $2::timestamptz
-    ORDER BY e.day_at
-    LIMIT $3::int
-)
-`
-
-type DeleteWebhookHealthDaysBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-func (q *Queries) DeleteWebhookHealthDaysBefore(ctx context.Context, arg DeleteWebhookHealthDaysBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteWebhookHealthDaysBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listExpiredKeptFacts = `-- name: ListExpiredKeptFacts :many
 SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
 WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
@@ -426,8 +402,8 @@ WHERE ($1::uuid IS NULL OR m.id > $1::uuid)
           )
     )
     OR EXISTS (
-        SELECT 1 FROM billing.webhook_health_daily wh
-        WHERE wh.merchant_id = m.id AND wh.day_at < $7::timestamptz
+        SELECT 1 FROM billing.signal_counts sg
+        WHERE sg.merchant_id = m.id AND sg.hour_at < $7::timestamptz
     )
     OR EXISTS (
         SELECT 1 FROM billing.incidents rf
@@ -481,7 +457,7 @@ type ListRetentionWorkMerchantsParams struct {
 	SubscriptionChangeCutoff  time.Time
 	AbandonedCollectionCutoff time.Time
 	AbandonedCheckoutCutoff   time.Time
-	CounterCutoff             time.Time
+	SignalCutoff              time.Time
 	IncidentCutoff            time.Time
 	ProviderWriteCutoff       time.Time
 	KeptCutoff                time.Time
@@ -504,7 +480,7 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.SubscriptionChangeCutoff,
 		arg.AbandonedCollectionCutoff,
 		arg.AbandonedCheckoutCutoff,
-		arg.CounterCutoff,
+		arg.SignalCutoff,
 		arg.IncidentCutoff,
 		arg.ProviderWriteCutoff,
 		arg.KeptCutoff,
