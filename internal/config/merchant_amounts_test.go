@@ -20,6 +20,7 @@ usage_billing:
   currencies: [{credit_limit: 100 USD, minimum_invoice_amount: 5 USD, collection_threshold: 20 USD, delinquency_floor: 1 USD}]
 balance_notices:
   low_amounts: [{amount: 2 USD}, {amount: 1.5 CREDITS}]
+  due_amounts: [{amount: 10 USD}]
 billing_policy:
   outstanding_cap_amount: 20 USD
   delinquency_amount_floor: 0.5 USD
@@ -45,6 +46,7 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.EqualValues(t, "USD", usage.Currency)
 	low := m.BalanceNotices.LowAmounts
 	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_000_000}, {Currency: "CREDITS", Amount: 150}}, low)
+	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 10_000_000}}, m.BalanceNotices.DueAmounts)
 	policy := m.BillingPolicy
 	require.EqualValues(t, "USD", policy.PolicyCurrency, "a policy names its currency through its amounts, its levels' included")
 	require.EqualValues(t, 20_000_000, *policy.OutstandingCapAmount)
@@ -65,7 +67,7 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.NoError(t, WriteMerchantAmounts(tree))
 	written, err := json.Marshal(tree)
 	require.NoError(t, err)
-	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"0.5 USD"`, `"1 EUR"`, `"5 USD"`, `"0 EUR"`, `"0.25 USD"`, `"50 USD"`, `"3 USD"`} {
+	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"10 USD"`, `"0.5 USD"`, `"1 EUR"`, `"5 USD"`, `"0 EUR"`, `"0.25 USD"`, `"50 USD"`, `"3 USD"`} {
 		require.Contains(t, string(written), text)
 	}
 	require.NotContains(t, string(written), `"currency"`)
