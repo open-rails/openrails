@@ -79,27 +79,27 @@ func TestUsageEvents(t *testing.T) {
 	t.Run("OR-J24-S170/one-id-sent-twice-through-the-events-route-minutes-apart-counts-and-bills-once", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
-		event := usageInput(customer, "req-7f3a", 2)
+		walletMeter(t, w.alpha, 100)
+		event := walletInput(customer, "req-7f3a", 2)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		w.clock.Advance(5 * time.Minute)
 		require.Empty(t, createEvents(t, w.alpha, event).Refused, "the second copy is answered as the first was")
 		require.EqualValues(t, 1, storedCopies(t, w, "req-7f3a"), "the store keeps one copy")
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 800, 0, 800)
+		walletBalance(t, w.alpha, customer, 800, 0, 800)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "it bills once")
 	})
 
 	t.Run("OR-J24-S171/a-retry-days-later-within-raw-retention-counts-once", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
-		event := usageInput(customer, "batch-row-1", 3)
+		walletMeter(t, w.alpha, 100)
+		event := walletInput(customer, "batch-row-1", 3)
 		event.Timestamp = w.clock.Now()
 		require.Empty(t, createEvents(t, w.alpha, event).Refused)
 		// Its copy was taken five days ago and its window rolled up since.
@@ -110,7 +110,7 @@ func TestUsageEvents(t *testing.T) {
 		require.EqualValues(t, 1, storedCopies(t, w, "batch-row-1"))
 		rollUp(t, w)
 		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()))
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})
 
 	t.Run("OR-J24-S154/one-id-through-a-gate-and-through-the-events-route-counts-once", func(t *testing.T) {
@@ -162,8 +162,8 @@ func TestUsageEvents(t *testing.T) {
 	t.Run("OR-J24-S156/an-event-with-no-id-is-stored-and-its-retry-counts-again", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
-		event := usageInput(customer, "", 1)
+		walletMeter(t, w.alpha, 100)
+		event := walletInput(customer, "", 1)
 		event.Source = ""
 		for range 2 {
 			require.Empty(t, createEvents(t, w.alpha, event).Refused)
@@ -175,14 +175,14 @@ func TestUsageEvents(t *testing.T) {
 			require.NoError(t, err)
 			require.EqualValues(t, 7, parsed.Version())
 		}
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 	})
 
 	t.Run("OR-J24-S157/a-duplicate-of-a-refused-event-answers-the-same-refusal", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
-		late := usageInput(customer, "too-old", 1)
+		walletMeter(t, w.alpha, 100)
+		late := walletInput(customer, "too-old", 1)
 		late.Timestamp = w.clock.Now().Add(-retention.UsageIngestWindow - time.Hour)
 		first := createEvents(t, w.alpha, late)
 		refused := refusedAt(t, first.Refused, 0)
@@ -194,7 +194,7 @@ func TestUsageEvents(t *testing.T) {
 		// within one batch the first copy wins.
 		dated := late
 		dated.Timestamp = w.clock.Now()
-		again := createEvents(t, w.alpha, usageInput(customer, "fine", 1), dated, dated)
+		again := createEvents(t, w.alpha, walletInput(customer, "fine", 1), dated, dated)
 		require.Len(t, again.Refused, 2)
 		for i, r := range again.Refused {
 			require.Equal(t, i+1, r.Index)
@@ -202,14 +202,14 @@ func TestUsageEvents(t *testing.T) {
 			require.Equal(t, billing.CodeInvalidParam, r.Error.Code)
 		}
 		require.EqualValues(t, 1, storedCopies(t, w, "too-old"), "the refused copy is kept once")
-		balance(t, w.alpha, customer, 900, 100, 1000)
+		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 	})
 
 	t.Run("OR-J24-S158/an-event-dated-thirty-days-back-through-the-events-route-counts-once", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
-		event := usageInput(customer, "backfill-30", 2)
+		walletMeter(t, w.alpha, 100)
+		event := walletInput(customer, "backfill-30", 2)
 		event.Timestamp = w.clock.Now().Add(-30 * 24 * time.Hour)
 		for range 2 {
 			require.Empty(t, createEvents(t, w.alpha, event).Refused)
@@ -220,7 +220,7 @@ func TestUsageEvents(t *testing.T) {
 		require.NoError(t, err)
 		sameInstant(t, event.Timestamp.Truncate(time.Microsecond), at, "dated as sent")
 		require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).Requests)
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 	})
 
 	t.Run("OR-J24-S159/a-gates-resend-past-raw-retention-less-a-day-is-refused-usage-expired", func(t *testing.T) {
@@ -283,8 +283,8 @@ products:
 		}
 		require.Empty(t, createEvents(t, w.alpha, each...).Refused)
 		// Tokens: 100 at 3 for each. Requests: one, against a hundred.
-		balance(t, w.alpha, aggregated, 699, 301, 1000)
-		balance(t, w.alpha, individual, 600, 400, 1000)
+		walletBalance(t, w.alpha, aggregated, 699, 301, 1000)
+		walletBalance(t, w.alpha, individual, 600, 400, 1000)
 		byMeter := func(customer billing.CustomerID) map[string]int64 {
 			t.Helper()
 			now := w.clock.Now()
@@ -305,12 +305,12 @@ products:
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		other, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		_, err := setKey(t, w.alpha, customer, catalog.Value("acct-42"))
 		require.NoError(t, err)
-		byKey := usageInput(billing.CustomerID{}, "keyed", 3)
+		byKey := walletInput(billing.CustomerID{}, "keyed", 3)
 		byKey.CustomerKey = "acct-42"
-		unknown := usageInput(billing.CustomerID{}, "unknown", 1)
+		unknown := walletInput(billing.CustomerID{}, "unknown", 1)
 		unknown.CustomerKey = "acct-none"
 		out := createEvents(t, w.alpha, byKey, unknown)
 		require.Len(t, out.Refused, 1)
@@ -318,8 +318,8 @@ products:
 		require.Equal(t, http.StatusNotFound, refused.Status)
 		require.Equal(t, billing.CodeCustomerNotFound, refused.Error.Code)
 		require.Equal(t, "events[1].customer_key", *refused.Error.Param)
-		balance(t, w.alpha, customer, 700, 300, 1000)
-		balance(t, w.alpha, other, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, other, 1000, 0, 1000)
 	})
 
 	t.Run("OR-J24-S162/a-stripe-shaped-and-an-openmeter-shaped-request-translated-price-as-their-meters-say", func(t *testing.T) {
@@ -344,7 +344,7 @@ products:
 		// the value stays a numeric string.
 		stripe := fmt.Sprintf(`{"events":[{"id":"req_7f3a","event_type":"llm_tokens","timestamp":%q,"customer_id":%q,"properties":{"value":"12","model":"gpt-x"}}]}`, at, customer)
 		require.Empty(t, postEvents(t, w.alpha, stripe).Refused)
-		balance(t, w.alpha, customer, 880, 120, 1000)
+		walletBalance(t, w.alpha, customer, 880, 120, 1000)
 		// OpenMeter's CloudEvent, renamed: type is event_type, subject is
 		// customer_id, time is timestamp, data is properties; id and source
 		// stay, and sent again it counts once.
@@ -352,7 +352,7 @@ products:
 		for range 2 {
 			require.Empty(t, postEvents(t, w.alpha, openmeter).Refused)
 		}
-		balance(t, w.alpha, customer, 580, 420, 1000)
+		walletBalance(t, w.alpha, customer, 580, 420, 1000)
 		// The same id from another source is another event.
 		require.EqualValues(t, 2, storedCopies(t, w, "req_7f3a"))
 	})
@@ -456,7 +456,7 @@ products:
 			conn = &downConn{Conn: w.deps.ClickHouse}
 			w.deps.ClickHouse = conn
 		})
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		known, _ := fundedCustomer(t, w)
 		customer := billing.CustomerID(uuid.New())
 		// A read that fails marks the store down.
@@ -466,7 +466,7 @@ products:
 		require.Error(t, err)
 		store, _ := usageStore(t, w)
 		require.Error(t, store.Availability())
-		_, err = w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: []billing.UsageEvent{usageInput(customer, "while-down", 1)}})
+		_, err = w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: []billing.UsageEvent{walletInput(customer, "while-down", 1)}})
 		requireUnavailable(t, err)
 		conn.down.Store(false)
 		storeAnswers(t, w)
@@ -621,7 +621,7 @@ products:
 	t.Run("OR-J24-S186/an-event-that-does-not-decode-is-refused-alone-not-its-batch", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		good := func(id string) string {
 			return fmt.Sprintf(`{"id":%q,"customer_id":%q,"event_type":"compute","currency":"USD","properties":{"units":1}}`, id, customer)
 		}
@@ -657,7 +657,7 @@ products:
 			json.RawMessage(fmt.Sprintf(`{"stream_id":%q,"events":[%s]}`, newStream(), strings.ReplaceAll(events, "%s", "sync"))), &synced))
 		check("sync", synced.Refused)
 		// Each good event is taken; the refused are stored refused.
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		require.EqualValues(t, 8, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused'"))
 	})
 

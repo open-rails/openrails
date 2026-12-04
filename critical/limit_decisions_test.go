@@ -253,9 +253,9 @@ func TestLimitDecisions(t *testing.T) {
 	t.Run("OR-J23-S53/a-rated-spend-window-reads-the-same-spend-however-often-the-store-has-run-the-read", func(t *testing.T) {
 		w := newWorld(t)
 		setTierSpendLimit(t, w.alpha, "monthly", "free", "USD", 5000, catalog.LimitReset{Kind: catalog.ResetMonth})
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "priced", 5))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "priced", 5))
 		// ClickHouse compiles an expression from its fourth run: the reads
 		// after that price the same spend. (A metered entitlement reads its
 		// balance in PostgreSQL, not the store.)
@@ -349,7 +349,7 @@ func TestLimitDecisions(t *testing.T) {
 		// balance's money moves only once its usage settles.
 		a := admitOne(t, w.alpha, reservation(customer, "a", 4000))
 		require.True(t, a.Allowed())
-		balance(t, w.alpha, customer, 8000, 0, 8000)
+		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
 		line := customerLimit(t, w.alpha, customer, "balance")
 		require.Equal(t, "USD", line.Unit)
 		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
@@ -358,16 +358,16 @@ func TestLimitDecisions(t *testing.T) {
 		refusal := requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "b", 2000)), "monthly")
 		require.NotNil(t, refusal.RetryAfterSeconds)
 		require.Positive(t, *refusal.RetryAfterSeconds)
-		balance(t, w.alpha, customer, 8000, 0, 8000)
+		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
 
 		c := admitOne(t, w.alpha, reservation(customer, "c", 1000))
 		require.True(t, c.Allowed(), "the window has exactly 1000 left")
 		c.release(t)
-		balance(t, w.alpha, customer, 8000, 0, 8000)
+		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
 
 		// The capture is pending against the balance and settles in the window.
 		a.capture(t, computeUsage)
-		balance(t, w.alpha, customer, 4000, 4000, 8000)
+		walletBalance(t, w.alpha, customer, 4000, 4000, 8000)
 		requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "d", 1500)), "monthly")
 		require.True(t, admitOne(t, w.alpha, reservation(customer, "e", 1000)).Allowed(), "4000 settled leaves 1000 in the window")
 
@@ -375,13 +375,13 @@ func TestLimitDecisions(t *testing.T) {
 		thin := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, thin, "thin", 500)
 		requireDenied(t, admitOne(t, w.alpha, reservation(thin, "x", 800)), billing.DenyInsufficientBalance)
-		balance(t, w.alpha, thin, 500, 0, 500)
+		walletBalance(t, w.alpha, thin, 500, 0, 500)
 		require.True(t, admitOne(t, w.alpha, reservation(thin, "y", 500)).Allowed())
 		fund(t, w.alpha, thin, "more", 4500)
 		require.True(t, admitOne(t, w.alpha, reservation(thin, "z", 4500)).Allowed(), "the refused 800 took nothing from the window")
 		fund(t, w.alpha, thin, "spare", 1000)
 		requireLimitReached(t, admitOne(t, w.alpha, reservation(thin, "q", 1)), "monthly")
-		balance(t, w.alpha, thin, 6000, 0, 6000)
+		walletBalance(t, w.alpha, thin, 6000, 0, 6000)
 	})
 
 	t.Run("OR-J23-S16/an-overrun-settles-past-capacity-and-refuses-until-a-refill", func(t *testing.T) {
@@ -469,7 +469,7 @@ func TestLimitDecisions(t *testing.T) {
 		requireLimitReached(t, admitOne(t, w.alpha, key(reservation(customer, "key-two", 600), "apiKey:two")), "free-month")
 		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-two-small", 400), "apiKey:two")).Allowed())
 		// Open tickets hold their windows. No charge is posted before capture.
-		balance(t, w.alpha, customer, 10_000, 0, 10_000)
+		walletBalance(t, w.alpha, customer, 10_000, 0, 10_000)
 	})
 
 	t.Run("OR-J23-S33/rated-spend-from-usd-and-eur-shares-one-metered-limit", func(t *testing.T) {
@@ -516,9 +516,9 @@ func TestLimitDecisions(t *testing.T) {
 		t.Run("a-fixed-window-tiled-from-the-epoch-counts-its-priced-usage-and-a-first-use-window-is-refused", func(t *testing.T) {
 			w := newWorld(t)
 			setTierSpendLimit(t, w.alpha, "hour", "free", "USD", 500, catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: 3600, Anchor: catalog.AnchorSubscription})
-			usageMeter(t, w.alpha, 100)
+			walletMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
-			settleUsage(t, w.alpha, newStream(), usageInput(customer, "in-the-hour", 5))
+			settleUsage(t, w.alpha, newStream(), walletInput(customer, "in-the-hour", 5))
 			hour := customerLimit(t, w.alpha, customer, "hour")
 			require.EqualValues(t, 500, hour.Used)
 			epoch := time.Unix(0, 0).UTC()
@@ -534,9 +534,9 @@ func TestLimitDecisions(t *testing.T) {
 		t.Run("a-rate-limit-drains-as-time-passes", func(t *testing.T) {
 			w := newWorld(t)
 			setTierSpendLimit(t, w.alpha, "rate", "free", "USD", 600, catalog.LimitReset{Kind: catalog.ResetRate, WindowSeconds: 3600})
-			usageMeter(t, w.alpha, 100)
+			walletMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
-			settleUsage(t, w.alpha, newStream(), usageInput(customer, "at-the-rate", 6))
+			settleUsage(t, w.alpha, newStream(), walletInput(customer, "at-the-rate", 6))
 			require.EqualValues(t, 600, customerLimit(t, w.alpha, customer, "rate").Used)
 			// Half a window on, about half has drained.
 			w.clock.Advance(30 * time.Minute)
@@ -549,9 +549,9 @@ func TestLimitDecisions(t *testing.T) {
 			quarter := w.clock.Now().UTC().Truncate(15 * time.Minute).Add(15 * time.Minute)
 			w.clock.advanceTo(quarter.Add(time.Minute))
 			setTierSpendLimit(t, w.alpha, "rolling", "free", "USD", 500, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 300})
-			usageMeter(t, w.alpha, 100)
+			walletMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
-			settleUsage(t, w.alpha, newStream(), usageInput(customer, "in-the-window", 5))
+			settleUsage(t, w.alpha, newStream(), walletInput(customer, "in-the-window", 5))
 			require.EqualValues(t, 500, customerLimit(t, w.alpha, customer, "rolling").Used)
 			w.clock.advanceTo(quarter.Add(8 * time.Minute))
 			require.Zero(t, customerLimit(t, w.alpha, customer, "rolling").Used, "the usage left the window, within its quarter hour")

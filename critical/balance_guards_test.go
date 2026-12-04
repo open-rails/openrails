@@ -45,8 +45,8 @@ func TestBalanceGuards(t *testing.T) {
 			group.Wait()
 			require.NoError(t, errs[0], "round %d", round)
 			require.NoError(t, errs[1], "round %d", round)
-			balance(t, w.alpha, used, 1100, 400, 1500)
-			balance(t, w.alpha, plain, 500, 0, 500)
+			walletBalance(t, w.alpha, used, 1100, 400, 1500)
+			walletBalance(t, w.alpha, plain, 500, 0, 500)
 		}
 		require.Contains(t, hostCLI(t, w, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Balance integrity OK")
 	})

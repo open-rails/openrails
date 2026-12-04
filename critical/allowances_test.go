@@ -410,7 +410,7 @@ func TestAllowances(t *testing.T) {
 		voteRequest.RequestID, voteRequest.Usage.EventType = "gate-typo", "translation-vot"
 		_, err = g.Admit(t.Context(), voteRequest)
 		requireCode(t, err, billing.CodeUsageNotPriced)
-		balance(t, a.alpha, customer, 0, 0, 0)
+		walletBalance(t, a.alpha, customer, 0, 0, 0)
 		report, err := invoke[*billing.Usage](t.Context(), a.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType,
 			From: a.clock.Now().Add(-time.Hour), To: a.clock.Now().Add(time.Hour)})
 		require.NoError(t, err)

@@ -62,10 +62,10 @@ func TestUsageSeries(t *testing.T) {
 		next := day.AddDate(0, 0, 1)
 		w := newWorld(t)
 		w.clock.advanceTo(next.Add(time.Hour))
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		// 01:30 before the clocks fall back and 01:30 after, an hour apart.
-		before, after := usageInput(customer, "before", 2), usageInput(customer, "after", 3)
+		before, after := walletInput(customer, "before", 2), walletInput(customer, "after", 3)
 		before.Timestamp, after.Timestamp = day.Add(90*time.Minute), day.Add(150*time.Minute)
 		settleUsage(t, w.alpha, streamMintedAt(w.clock.Now()), before, after)
 
@@ -95,12 +95,12 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S77/a-kolkata-day-series-cuts-its-days-at-the-half-hour", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		// 18:15 UTC is 23:45 in Kolkata, 18:45 UTC 00:15 the next day: one
 		// UTC hour, two Kolkata days.
 		base := w.clock.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
-		late, early := usageInput(customer, "late-evening", 2), usageInput(customer, "after-midnight", 3)
+		late, early := walletInput(customer, "late-evening", 2), walletInput(customer, "after-midnight", 3)
 		late.Timestamp, early.Timestamp = base.Add(18*time.Hour+15*time.Minute), base.Add(18*time.Hour+45*time.Minute)
 		settleUsage(t, w.alpha, newStream(), late, early)
 		require.Equal(t, 2, historyBuckets(t, w), "two quarter hours")
@@ -132,10 +132,10 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S78/usage-older-than-its-raw-events-stays-in-the-series-and-by-invoker-is-refused", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		used := w.clock.Now().UTC()
-		app, phone := usageInput(customer, "app", 2), usageInput(customer, "phone", 3)
+		app, phone := walletInput(customer, "app", 2), walletInput(customer, "phone", 3)
 		app.Invoker, phone.Invoker = "app", "phone"
 		settleUsage(t, w.alpha, newStream(), app, phone)
 		// The rollup job takes their window into history; eight days on, the
@@ -178,7 +178,7 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S79/a-series-past-its-bucket-cap-is-refused-and-a-month-by-hour-is-not", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		now := w.clock.Now()
 		_, err := invoke[*billing.UsageSeries](t.Context(), w.alpha, "GetUsageSeries", customer, billing.GetUsageSeriesParams{Currency: "USD", Interval: billing.UsageByHour,
@@ -284,11 +284,11 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S82/failed-usage-is-counted-on-its-event-row-not-a-row-of-its-own", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		failed := usageInput(customer, "failed", 1)
+		failed := walletInput(customer, "failed", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(70))
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "ok", 2), failed)
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "ok", 2), failed)
 		store, ctx := usageStore(t, w)
 		history, err := store.UsageHistory(ctx, allTime)
 		require.NoError(t, err)
@@ -315,7 +315,7 @@ func TestUsageSeries(t *testing.T) {
 
 	t.Run("OR-J24-S83/a-late-item-whose-window-ended-settles-and-leaves-the-current-weeks-balance-whole", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		_, err := invoke[*billing.Limit](t.Context(), w.alpha, "SetLimit", "weekly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
 			Reset: catalog.LimitReset{Kind: catalog.ResetWeek}})
 		require.NoError(t, err)
@@ -331,17 +331,17 @@ func TestUsageSeries(t *testing.T) {
 		// eight days ago: its calendar week is over, and the current one is
 		// whole.
 		admitted := w.clock.Now().Add(-8 * 24 * time.Hour)
-		late := usageInput(customer, "late", 2)
+		late := walletInput(customer, "late", 2)
 		late.Timestamp, late.AdmittedAt = admitted, ptr(admitted)
 		settleUsage(t, w.alpha, newStream(), late)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "weekly").Used, "the ended week's use leaves this week's balance whole")
 
 		// Usage admitted now is taken from the week it is in; neither leaves
 		// limit units in the store.
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "now", 1))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "now", 1))
 		require.EqualValues(t, 1, customerLimit(t, w.alpha, customer, "weekly").Used)
 		require.Zero(t, limitRows(), "a metered entitlement's usage is taken from its balance, not counted in the store")
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})
 }
 

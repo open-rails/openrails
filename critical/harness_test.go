@@ -430,10 +430,21 @@ func redeclare(t *testing.T, w *world, slug string, change func(*billing.Merchan
 // not yet posted (at provisional prices) and the ledger's balance.
 func balance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
+	balanceIn(t, client, customer, "USD", available, pending, posted)
+}
+
+// walletBalance is balance in walletUnit: a wallet-funded customer's.
+func walletBalance(t *testing.T, client *openrails.Client, customer billing.CustomerID, available, pending, posted int64) {
+	t.Helper()
+	balanceIn(t, client, customer, walletUnit, available, pending, posted)
+}
+
+func balanceIn(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency string, available, pending, posted int64) {
+	t.Helper()
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: catalog.Currency(currency)})
 	require.NoError(t, err)
 	require.Equal(t, customer, b.CustomerID)
-	require.Equal(t, catalog.Currency(walletUnit), b.Currency)
+	require.Equal(t, catalog.Currency(currency), b.Currency)
 	require.Equal(t, available, b.AvailableAmount)
 	require.Equal(t, pending, b.PendingAmount)
 	require.Equal(t, posted, b.Balance)

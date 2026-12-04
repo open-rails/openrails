@@ -85,20 +85,20 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S06/a-lost-reply-is-resent-marked-and-only-its-new-events-are-taken", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		stream := newStream()
-		first := []billing.UsageEvent{usageInput(customer, "a", 1), usageInput(customer, "b", 1), usageInput(customer, "c", 1)}
+		first := []billing.UsageEvent{walletInput(customer, "a", 1), walletInput(customer, "b", 1), walletInput(customer, "c", 1)}
 		settleUsage(t, w.alpha, stream, first...)
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		// The reply was lost: the gate resends its unacknowledged events with
 		// the next one, marked so, and only the new one is taken.
-		resendUsage(t, w.alpha, stream, append(first, usageInput(customer, "d", 1))...)
-		balance(t, w.alpha, customer, 600, 400, 1000)
+		resendUsage(t, w.alpha, stream, append(first, walletInput(customer, "d", 1))...)
+		walletBalance(t, w.alpha, customer, 600, 400, 1000)
 		// Events carry no order: a later one sent first, then an earlier one,
 		// are each taken.
-		settleUsage(t, w.alpha, stream, usageInput(customer, "f", 1))
-		settleUsage(t, w.alpha, stream, usageInput(customer, "e", 1))
-		balance(t, w.alpha, customer, 400, 600, 1000)
+		settleUsage(t, w.alpha, stream, walletInput(customer, "f", 1))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "e", 1))
+		walletBalance(t, w.alpha, customer, 400, 600, 1000)
 	})
 
 	t.Run("OR-J24-S07/a-new-process-resends-a-dead-streams-outbox-once", func(t *testing.T) {
@@ -111,43 +111,43 @@ func TestUsageStreamSyncs(t *testing.T) {
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox[:2], Views: []billing.ViewParams{walletView(customer)},
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		require.EqualValues(t, 100, customerLimit(t, w.alpha, customer, "quota").Held)
 		// The process dies with item 3 unsent and a request open; once the
 		// stream stops syncing its usage hold counts nowhere.
 		w.clock.Advance(limits.StreamLifetime + time.Second)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		// Its successor resends the outbox against the dead stream with close:
 		// the first two answer that they settled, the third settles as late
 		// usage, and the close clears its usage holds for good.
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox, Close: true, Resend: true})
 		require.Empty(t, out.Refused)
 		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
-		balance(t, w.alpha, customer, 400, 600, 1000)
+		walletBalance(t, w.alpha, customer, 400, 600, 1000)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: outbox, Resend: true})
 		require.Empty(t, again.Refused)
-		balance(t, w.alpha, customer, 400, 600, 1000)
+		walletBalance(t, w.alpha, customer, 400, 600, 1000)
 	})
 	t.Run("OR-J24-S08/a-batch-job-that-loses-its-first-reply-sends-the-batch-again-and-it-posts-once", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		// A batch job names its events by its own rows, and sends them to the
 		// events route: a resend of the batch answers what the first stored.
-		batch := []billing.UsageEvent{usageInput(customer, "row-9041", 1), usageInput(customer, "row-9042", 1)}
+		batch := []billing.UsageEvent{walletInput(customer, "row-9041", 1), walletInput(customer, "row-9042", 1)}
 		for range 2 {
 			out, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: batch})
 			require.NoError(t, err)
 			require.Empty(t, out.Refused)
 		}
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1)
-		balance(t, w.alpha, customer, 800, 0, 800)
+		walletBalance(t, w.alpha, customer, 800, 0, 800)
 	})
 
 	t.Run("OR-J24-S09/a-batch-is-priced-on-its-total", func(t *testing.T) {
@@ -201,7 +201,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		walletMeter(t, w.alpha, 100)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, walletInput(customer, "a", 2))
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		// Until it posts, the usage is pending: a view leaves what remains.
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 800, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
@@ -209,10 +209,10 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// A top-up posts nothing: the usage stays pending.
 		w.clock.Advance(time.Minute)
 		fund(t, w.alpha, customer, "top-up", 500)
-		balance(t, w.alpha, customer, 1300, 200, 1500)
+		walletBalance(t, w.alpha, customer, 1300, 200, 1500)
 		require.Empty(t, usageDeductions(t, w.alpha, customer))
 		settleUsage(t, w.alpha, stream, walletInput(customer, "b", 1))
-		balance(t, w.alpha, customer, 1200, 300, 1500)
+		walletBalance(t, w.alpha, customer, 1200, 300, 1500)
 
 		// The period's usage posts once, at its end.
 		fleet := startFleet(t, w)
@@ -222,7 +222,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		_, end := monthOf(now)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 1200, 0, 1200)
+		walletBalance(t, w.alpha, customer, 1200, 0, 1200)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -300, deductions[0].Amount)
@@ -241,7 +241,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		// Gates decide on views that lag settled usage by a few syncs: usage
 		// can settle past zero. It is pending, and the balance shows it.
 		settleUsage(t, w.alpha, newStream(), walletInput(customer, "past-zero", 15))
-		balance(t, w.alpha, customer, -500, 1500, 1000)
+		walletBalance(t, w.alpha, customer, -500, 1500, 1000)
 		view := walletView(customer)
 		view.Currency = walletUnit
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{view}})
@@ -251,7 +251,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 0, 0, 0)
+		walletBalance(t, w.alpha, customer, 0, 0, 0)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1, "the grant's spend")
 		require.EqualValues(t, -1000, deductions[0].Amount)
@@ -289,28 +289,28 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S16/a-closed-stream-settles-and-clears-its-usage-holds", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		grantQuota(t, w, customer)
 		stream := newStream()
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: quotaHold(customer, 200)})
 		require.EqualValues(t, 200, customerLimit(t, w.alpha, customer, "quota").Held)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// A sync with close settles its usage, then clears its usage holds
 		// and ends it, long before it would expire.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{usageInput(customer, "last", 1)}, Close: true})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "last", 1)}, Close: true})
 		require.Empty(t, out.Refused)
 		require.False(t, out.Stream.ExpiresAt.After(w.clock.Now()), "a closed stream has ended")
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
-		balance(t, w.alpha, customer, 900, 100, 1000)
+		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 
 		// Usage against a closed stream still settles, in full, and its usage
 		// holds stay clear.
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{usageInput(customer, "late", 1)},
+		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(customer, "late", 1)},
 			Holds: quotaHold(customer, 100)})
 		require.Empty(t, out.Refused)
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		again := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Close: true})
 		sameInstant(t, out.Stream.ExpiresAt, again.Stream.ExpiresAt, "a stream closes once")
 	})
@@ -318,10 +318,10 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S37/a-batch-reporters-events-sent-again-are-answered-as-their-first-copies", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		// A batch reporter sends events to the events route, named by its own
 		// ids, nothing else.
-		items := []billing.UsageEvent{usageInput(customer, "fee-1", 1), usageInput(customer, "fee-2", 2)}
+		items := []billing.UsageEvent{walletInput(customer, "fee-1", 1), walletInput(customer, "fee-2", 2)}
 		create := func(events ...billing.UsageEvent) *billing.CreateUsageEventsResult {
 			t.Helper()
 			out, err := invoke[*billing.CreateUsageEventsResult](t.Context(), w.alpha, "CreateUsageEvents", billing.CreateUsageEventsParams{Events: events})
@@ -329,7 +329,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 			return out
 		}
 		require.Empty(t, create(items...).Refused)
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		require.Empty(t, create(items...).Refused, "a resend answers what was stored")
 		// A changed payload under the same id is not compared: the first
 		// copy stands, alone or beside the others.
@@ -338,9 +338,9 @@ func TestUsageStreamSyncs(t *testing.T) {
 		for _, resend := range [][]billing.UsageEvent{{items[0], changed}, {changed}} {
 			require.Empty(t, create(resend...).Refused)
 		}
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		require.Empty(t, create(items[:1]...).Refused)
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 	})
 
 	t.Run("OR-J24-S38/batch-and-invoker-usage-accumulates-in-the-same-tier-limit", func(t *testing.T) {
@@ -455,7 +455,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.NoError(t, err)
 		require.Less(t, time.Since(started), time.Second)
 		require.NoError(t, tx.Commit(t.Context()))
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 	})
 }
 

@@ -46,7 +46,7 @@ func TestMeters(t *testing.T) {
 			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}`)
 		// The top-level tokens is not the property the path names.
 		oneUsage(t, w.alpha, chatEvent(customer, "nested", billing.UsageProperties{"usage": map[string]any{"tokens": 12}, "tokens": 99}))
-		balance(t, w.alpha, customer, 880, 120, 1000)
+		walletBalance(t, w.alpha, customer, 880, 120, 1000)
 	})
 
 	t.Run("OR-J24-S128/a-meter-naming-no-value-property-reads-value-and-refuses-an-event-without-one", func(t *testing.T) {
@@ -68,7 +68,7 @@ func TestMeters(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
 		require.Equal(t, billing.CodeUsageValueMissing, refused.Error.Code)
 		require.Equal(t, "events[2].properties.value", *refused.Error.Param)
-		balance(t, w.alpha, customer, 880, 120, 1000)
+		walletBalance(t, w.alpha, customer, 880, 120, 1000)
 	})
 
 	t.Run("OR-J24-S129/a-count-meter-counts-each-event-whatever-value-it-carries", func(t *testing.T) {
@@ -82,7 +82,7 @@ func TestMeters(t *testing.T) {
 		settleUsage(t, w.alpha, newStream(), chatEvent(customer, "five", billing.UsageProperties{"value": 5}),
 			chatEvent(customer, "zero", billing.UsageProperties{"value": "0"}),
 			chatEvent(customer, "none", nil))
-		balance(t, w.alpha, customer, 970, 30, 1000)
+		walletBalance(t, w.alpha, customer, 970, 30, 1000)
 	})
 
 	t.Run("OR-J24-S130/one-event-of-a-hundred-and-a-hundred-events-of-one-bill-the-same-on-a-sum-meter", func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestMeters(t *testing.T) {
 		}
 		settleUsage(t, w.alpha, newStream(), each...)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {
-			balance(t, w.alpha, customer, 700, 300, 1000)
+			walletBalance(t, w.alpha, customer, 700, 300, 1000)
 		}
 
 		fleet := startFleet(t, w)
@@ -106,7 +106,7 @@ func TestMeters(t *testing.T) {
 		nextMonth(w)
 		postDays(t, fleet)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {
-			balance(t, w.alpha, customer, 700, 0, 700)
+			walletBalance(t, w.alpha, customer, 700, 0, 700)
 			deductions := usageDeductions(t, w.alpha, customer)
 			require.Len(t, deductions, 1)
 			same(t, []meteredLine{{meter: "tokens", quantity: 100, amount: 300}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
@@ -134,6 +134,6 @@ func TestMeters(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
 		require.Equal(t, billing.CodeUsageNotPriced, refused.Error.Code)
 		require.Equal(t, "events[3].properties.model", *refused.Error.Param)
-		balance(t, w.alpha, customer, 890, 110, 1000)
+		walletBalance(t, w.alpha, customer, 890, 110, 1000)
 	})
 }

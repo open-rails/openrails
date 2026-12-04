@@ -75,7 +75,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, billing.WalletFundingPromotion, otherGrant[0].FundingSource)
 	require.Zero(t, otherGrant[0].PaidAmount, "a gift records no payment")
-	balance(t, a.alpha, m.customer, 32_000_000, 0, 32_000_000)
+	walletBalance(t, a.alpha, m.customer, 32_000_000, 0, 32_000_000)
 	for _, id := range []billing.WalletGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID} {
 		grant := grantMatchesTransactions(t, w, id)
 		require.Equal(t, billing.WalletGrantActive, grant.State)
@@ -95,7 +95,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	a.clock.Advance(time.Second)
 	topUp, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
 	require.NoError(t, err)
-	balance(t, a.alpha, m.customer, 31_000_000, 2_000_000, 33_000_000)
+	walletBalance(t, a.alpha, m.customer, 31_000_000, 2_000_000, 33_000_000)
 	grant := grantMatchesTransactions(t, w, expiring[0].ID)
 	require.Zero(t, grant.SpentAmount)
 	require.EqualValues(t, 3_000_000, grant.RemainingAmount)
@@ -109,7 +109,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.EqualValues(t, 1_000_000, grant.ExpiredAmount)
 	require.Zero(t, grant.RemainingAmount)
 	require.Equal(t, billing.WalletGrantExpired, grant.State)
-	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
+	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
 	// Refund: a chargeback of the invoice withdraws the pack, which reads
 	// refunded while the unrelated gift stays spendable.
@@ -121,7 +121,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.Zero(t, grant.SpentAmount)
 	require.Equal(t, billing.WalletGrantRefunded, grant.State)
 	require.EqualValues(t, 4_000_000, grantMatchesTransactions(t, w, otherGrant[0].ID).RemainingAmount)
-	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
+	walletBalance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
 	// Recovery leaves the adjusted grant and the other available credit as they stood.
 	dispute["status"] = "won"
@@ -131,7 +131,7 @@ func grantViewEqualsTransactions(t *testing.T) {
 	require.Zero(t, grant.RemainingAmount)
 	require.Equal(t, billing.WalletGrantRefunded, grant.State)
 	require.EqualValues(t, 4_000_000, grantMatchesTransactions(t, w, otherGrant[0].ID).RemainingAmount)
-	balance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
+	walletBalance(t, a.alpha, m.customer, 5_000_000, 0, 5_000_000)
 
 	for _, id := range []billing.WalletGrantID{pack.ID, expiring[0].ID, otherGrant[0].ID, topUp[0].ID} {
 		grantMatchesTransactions(t, w, id)
@@ -195,7 +195,7 @@ func lapsedGrantsExpireWhatTheyHold(t *testing.T) {
 	second := grant("second", 1000, ptr(w.clock.Now().Add(2*time.Hour)))
 	lasting := grant("lasting", 5000, nil)
 	spend(t, w.alpha, customer, "used", 1500)
-	balance(t, w.alpha, customer, 5500, 1500, 7000)
+	walletBalance(t, w.alpha, customer, 5500, 1500, 7000)
 
 	// Both lapse with the usage unposted; the pass's look expires them.
 	w.clock.Advance(3 * time.Hour)
@@ -210,7 +210,7 @@ func lapsedGrantsExpireWhatTheyHold(t *testing.T) {
 	rest := grantMatchesTransactions(t, w, lasting)
 	require.Zero(t, rest.SpentAmount)
 	require.EqualValues(t, 5000, rest.RemainingAmount)
-	balance(t, w.alpha, customer, 5000, 0, 5000)
+	walletBalance(t, w.alpha, customer, 5000, 0, 5000)
 	booksAudited(t, w)
 }
 

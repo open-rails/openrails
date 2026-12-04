@@ -24,17 +24,17 @@ func TestUsageContracts(t *testing.T) {
 	t.Run("OR-J24-S01/replay-retains-one-immutable-rated-event", func(t *testing.T) {
 		w := newWorld(t, calendarMonths)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		stream := newStream()
-		items := []billing.UsageEvent{usageInput(customer, "stable-event", 2)}
+		items := []billing.UsageEvent{walletInput(customer, "stable-event", 2)}
 		settleUsage(t, w.alpha, stream, items...)
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		// A lost reply resends the event, marked so: its stored copy answers
 		// and nothing is taken again.
 		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: items, Resend: true})
 		require.Empty(t, replay.Refused)
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		// A changed payload under the same id is not compared: the first
 		// copy stands and nothing is taken again.
@@ -47,14 +47,14 @@ func TestUsageContracts(t *testing.T) {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{changed}, Resend: true})
 			require.Empty(t, out.Refused)
 		}
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 
 		// The month's usage posts once, at the month's end, on its invoice.
 		fleet := startFleet(t, w)
 		used := w.clock.Now()
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 800, 0, 800)
+		walletBalance(t, w.alpha, customer, 800, 0, 800)
 		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the grant and one usage deduction")
@@ -69,28 +69,28 @@ func TestUsageContracts(t *testing.T) {
 	t.Run("OR-J24-S02/late-event-uses-ingest-price-and-prior-event-stays-pinned", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		_, params := usageMeter(t, w.alpha, 100)
+		_, params := walletMeter(t, w.alpha, 100)
 		stream := newStream()
-		original := []billing.UsageEvent{usageInput(customer, "before-price-edit", 2)}
+		original := []billing.UsageEvent{walletInput(customer, "before-price-edit", 2)}
 		settleUsage(t, w.alpha, stream, original...)
-		balance(t, w.alpha, customer, 800, 200, 1000)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
 		params.Metered.Pricing.PerUnit.UnitAmount = 300
 		_, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", params)
 		require.NoError(t, err)
-		late := usageInput(customer, "late-after-price-edit", 2)
+		late := walletInput(customer, "late-after-price-edit", 2)
 		late.Timestamp = w.clock.Now().Add(-time.Hour)
 		settleUsage(t, w.alpha, stream, late)
-		balance(t, w.alpha, customer, 200, 800, 1000)
+		walletBalance(t, w.alpha, customer, 200, 800, 1000)
 		// The first event stays as it was taken: its resend charges nothing.
 		replay := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: original, Resend: true})
 		require.Empty(t, replay.Refused)
-		balance(t, w.alpha, customer, 200, 800, 1000)
+		walletBalance(t, w.alpha, customer, 200, 800, 1000)
 		changed := billing.SetMeterParams{EventType: "compute", ValueProperty: "different-units", Aggregation: catalog.AggregationSum}
 		_, err = invoke[*billing.Meter](t.Context(), w.alpha, "SetMeter", "compute", changed)
 		require.ErrorIs(t, err, billing.ErrConflict, "settled usage pins the meter's reading")
 		var outside []billing.UsageEvent
 		for i, at := range []time.Time{w.clock.Now().Add(-36 * 24 * time.Hour), w.clock.Now().Add(time.Hour)} {
-			invalid := usageInput(customer, fmt.Sprintf("outside-%d", i), 2)
+			invalid := walletInput(customer, fmt.Sprintf("outside-%d", i), 2)
 			invalid.Timestamp = at
 			outside = append(outside, invalid)
 		}
@@ -103,7 +103,7 @@ func TestUsageContracts(t *testing.T) {
 			require.Equal(t, fmt.Sprintf("events[%d].timestamp", i), *refused.Error.Param)
 			require.Equal(t, "timestamp must be within the last 35 days and not in the future", refused.Error.Message)
 		}
-		balance(t, w.alpha, customer, 200, 800, 1000)
+		walletBalance(t, w.alpha, customer, 200, 800, 1000)
 	})
 
 	t.Run("OR-J24-S03/batch-item-errors-preserve-neighbors-and-merchant-boundary", func(t *testing.T) {
@@ -232,7 +232,7 @@ func TestUsageContracts(t *testing.T) {
 		first[0].Timestamp = w.clock.Now()
 		settleUsage(t, w.alpha, stream, first...)
 		// A charged failure posts its own legs at once: 300 past the 100 of grace.
-		balance(t, w.alpha, customer, 0, 0, 0)
+		walletBalance(t, w.alpha, customer, 0, 0, 0)
 		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the grant and the failure's charge")
@@ -249,11 +249,11 @@ func TestUsageContracts(t *testing.T) {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: resend, Resend: true})
 			require.Equal(t, billing.CodeUsageExpired, refusedItem(t, out, 0).Error.Code)
 		}
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// The resend counted nothing toward this window's grace.
 		settleUsage(t, w.alpha, stream, failed("failed-next", 100))
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
 		w := newWorld(t)
@@ -316,7 +316,7 @@ func TestUsageContracts(t *testing.T) {
 		out, err := invoke[*billing.SyncUsageResult](ctx, w.beta, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{walletInput(customer, "beta-during-correction", 2)}})
 		require.NoError(t, err, "another merchant's settlement waits for nothing")
 		require.Empty(t, out.Refused)
-		balance(t, w.beta, customer, 800, 200, 1000)
+		walletBalance(t, w.beta, customer, 800, 200, 1000)
 		open.Do(func() { close(release) })
 		require.NoError(t, <-corrected)
 		require.NoError(t, <-settled, "and settles once the correction commits")

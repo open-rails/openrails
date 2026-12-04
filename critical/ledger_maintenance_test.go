@@ -99,7 +99,7 @@ func TestLedgerMaintenance(t *testing.T) {
 		}
 		require.Equal(t, results[0][0].ID, results[1][0].ID)
 		require.NotEqual(t, results[0][0].Replayed, results[1][0].Replayed)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 1)
@@ -108,15 +108,15 @@ func TestLedgerMaintenance(t *testing.T) {
 		deplete := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(1000)), Source: "critical", ID: "deplete"}}
 		settleUsage(t, w.alpha, stream, deplete...)
-		balance(t, w.alpha, customer, 0, 1000, 1000)
+		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		resendUsage(t, w.alpha, stream, deplete...)
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Views: []billing.ViewParams{walletView(customer)}})
 		require.Zero(t, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining, "pending usage is off the balance as if posted")
-		balance(t, w.alpha, customer, 0, 1000, 1000)
+		walletBalance(t, w.alpha, customer, 0, 1000, 1000)
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 0, 0, 0)
+		walletBalance(t, w.alpha, customer, 0, 0, 0)
 		ledger, err = invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2, "the resend leaves no extra transaction")

@@ -32,7 +32,7 @@ func TestCreditExpiry(t *testing.T) {
 		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 500, Source: "critical", SourceID: "lasting"}})
 		require.NoError(t, err)
 		// The usage is pending; the grant did not post it.
-		balance(t, w.alpha, customer, 1050, 450, 1500)
+		walletBalance(t, w.alpha, customer, 1050, 450, 1500)
 		w.clock.Advance(time.Hour)
 		runRegistered(t, startFleet(t, w), "openrails.billing_pass", 1)
 		// The expiry posted the usage first, through the lapse: it drew the
@@ -42,10 +42,10 @@ func TestCreditExpiry(t *testing.T) {
 		require.EqualValues(t, 450, grant.SpentAmount)
 		require.EqualValues(t, 550, grant.ExpiredAmount)
 		require.Zero(t, grant.RemainingAmount)
-		balance(t, w.alpha, customer, 500, 0, 500)
+		walletBalance(t, w.alpha, customer, 500, 0, 500)
 		// Usage after the lapse is pending against what is left.
 		spend(t, w.alpha, customer, "after-the-lapse", 100)
-		balance(t, w.alpha, customer, 400, 100, 500)
+		walletBalance(t, w.alpha, customer, 400, 100, 500)
 		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		expiredEntries := 0
@@ -71,11 +71,11 @@ func TestCreditExpiry(t *testing.T) {
 		w.clock.Advance(time.Hour + time.Second)
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 1500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
-		balance(t, w.alpha, customer, 1500, 0, 1500)
+		walletBalance(t, w.alpha, customer, 1500, 0, 1500)
 		runRegistered(t, startFleet(t, w), "openrails.billing_pass", 1)
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{walletView(customer)}})
 		require.EqualValues(t, 500, lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining)
-		balance(t, w.alpha, customer, 500, 0, 500)
+		walletBalance(t, w.alpha, customer, 500, 0, 500)
 	})
 	t.Run("OR-J22-S06/the-expiry-pass-posts-a-lapsed-arrears-wallet-grant", func(t *testing.T) {
 		w := newWorld(t)

@@ -25,7 +25,7 @@ func TestCreditAtomicity(t *testing.T) {
 		conflict.Amount = 51
 		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{first, conflict})
 		require.ErrorIs(t, err, billing.ErrIdempotencyKeyReused)
-		balance(t, w.alpha, customer, 50, 0, 50)
+		walletBalance(t, w.alpha, customer, 50, 0, 50)
 		grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), w.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Len(t, grants.Items, 1)
@@ -43,7 +43,7 @@ func TestCreditAtomicity(t *testing.T) {
 		require.Len(t, corrected, 2)
 		require.False(t, corrected[0].Replayed)
 		require.True(t, corrected[1].Replayed)
-		balance(t, w.alpha, customer, 150, 0, 150)
+		walletBalance(t, w.alpha, customer, 150, 0, 150)
 		ledger, err = invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, ledger.Items, 2)

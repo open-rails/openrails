@@ -89,10 +89,10 @@ func TestBalanceActions(t *testing.T) {
 			require.Error(t, err)
 			// It committed with its usage stored: the balance counts it, and
 			// the check after its commit records the crossing.
-			balance(t, w.alpha, customer, 500, 500, 1000)
+			walletBalance(t, w.alpha, customer, 500, 500, 1000)
 			eventually(t, func() bool { return lowNotices(t, w, customer) == 1 }, 10*time.Second, 50*time.Millisecond, "the crossing is told")
 			settleUsage(t, w.alpha, request.StreamID, request.Events...)
-			balance(t, w.alpha, customer, 500, 500, 1000)
+			walletBalance(t, w.alpha, customer, 500, 500, 1000)
 			checkLowActions(t, w, customer, 1)
 		})
 		t.Run("refund-commits-its-alert", func(t *testing.T) {
@@ -140,7 +140,7 @@ func TestBalanceActions(t *testing.T) {
 		w := setup(t)
 		customer, _ := fundForBalance(t, w, 1000, nil)
 		spend(t, w.alpha, customer, "above-the-line", 399)
-		balance(t, w.alpha, customer, 601, 399, 1000)
+		walletBalance(t, w.alpha, customer, 601, 399, 1000)
 		checkLowActions(t, w, customer, 0)
 	})
 	t.Run("OR-J25-S42/an-alert-write-failure-is-retried-and-told-once", func(t *testing.T) {
@@ -151,7 +151,7 @@ func TestBalanceActions(t *testing.T) {
 		// that check fails.
 		request := usage(customer, "crossing-while-failing", 500)
 		settleUsage(t, w.alpha, request.StreamID, request.Events...)
-		balance(t, w.alpha, customer, 500, 500, 1000)
+		walletBalance(t, w.alpha, customer, 500, 500, 1000)
 		checkLowActions(t, w, customer, 0)
 		// The check is a job queued with the usage, which runs once the
 		// write succeeds.
@@ -174,7 +174,7 @@ func TestBalanceActions(t *testing.T) {
 		w.clock.advanceTo(lapse.Add(time.Minute))
 		require.False(t, runPass(t, fleet))
 		require.EqualValues(t, 1000, grantExpired(t, w.alpha, grant))
-		balance(t, w.alpha, customer, 300, 0, 300)
+		walletBalance(t, w.alpha, customer, 300, 0, 300)
 	})
 	t.Run("OR-J25-S44/depletion-tells-the-host-and-the-customer-and-expiry-has-a-reason", func(t *testing.T) {
 		w := setup(t)
@@ -187,10 +187,10 @@ func TestBalanceActions(t *testing.T) {
 
 		m := newMixedSale(t, lowAt600)
 		payment := m.buy(t, "pack-refund")
-		balance(t, m.a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+		walletBalance(t, m.a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 		_, err := m.a.alpha.Payments().Refund(t.Context(), "pack-return", payment, billing.RefundPaymentParams{Amount: 10_000_000, Reason: "Return the credit pack"})
 		require.NoError(t, err)
-		balance(t, m.a.alpha, m.customer, 0, 0, 0)
+		walletBalance(t, m.a.alpha, m.customer, 0, 0, 0)
 		requireDepletedNotice(t, m.a.world, m.customer, "")
 	})
 	t.Run("OR-J25-S50/a-lapsing-grant-with-a-running-charge-tells-the-host", func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestBalanceActions(t *testing.T) {
 		fund(t, w.alpha, customer, "above-the-line", 600)
 		w.clock.Advance(time.Second)
 		spend(t, w.alpha, customer, "second-crossing", 600)
-		balance(t, w.alpha, customer, 490, 1110, 1600)
+		walletBalance(t, w.alpha, customer, 490, 1110, 1600)
 		checkLowActions(t, w, customer, 2)
 		w.clock.Advance(time.Second)
 		spend(t, w.alpha, customer, "spent-out", 490)
@@ -255,7 +255,7 @@ func TestBalanceActions(t *testing.T) {
 		for range 2 {
 			require.NoError(t, <-settled)
 		}
-		balance(t, w.alpha, customer, 400, 600, 1000)
+		walletBalance(t, w.alpha, customer, 400, 600, 1000)
 		checkLowActions(t, w, customer, 1)
 		w.clock.Advance(time.Second)
 		spend(t, w.alpha, customer, "still-low", 10)
@@ -263,7 +263,7 @@ func TestBalanceActions(t *testing.T) {
 		fund(t, w.alpha, customer, "recover", 600)
 		w.clock.Advance(time.Second)
 		spend(t, w.alpha, customer, "next-crossing", 400)
-		balance(t, w.alpha, customer, 590, 1010, 1600)
+		walletBalance(t, w.alpha, customer, 590, 1010, 1600)
 		checkLowActions(t, w, customer, 2)
 	})
 
@@ -290,7 +290,7 @@ func TestBalanceActions(t *testing.T) {
 		require.NoError(t, tx.Rollback(t.Context()))
 		// At the line, it tells the crossing once.
 		syncUsage(t, w.alpha, usage(customer, "to-the-line", 250))
-		balance(t, w.alpha, customer, 600, 400, 1000)
+		walletBalance(t, w.alpha, customer, 600, 400, 1000)
 		checkLowActions(t, w, customer, 1)
 	})
 }

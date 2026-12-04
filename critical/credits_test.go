@@ -22,7 +22,7 @@ func TestCredits(t *testing.T) {
 		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "funding"}})
 		require.NoError(t, err)
 		require.Len(t, grants, 1)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "compute", DisplayName: "Compute"})
 		require.NoError(t, err)
@@ -38,23 +38,23 @@ func TestCredits(t *testing.T) {
 		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Holds: []billing.UsageHold{{CustomerID: customer, Limit: "balance", Unit: "units", Amount: 600}}})
 		require.Equal(t, "holds[0].unit", *requireCode(t, err, billing.CodeInvalidParam).Param)
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Holds: balanceHold(customer, 600)})
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 		item := []billing.UsageEvent{billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 			EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(int64(450)), Source: "critical", ID: "reserved-work"}}
 		settleUsage(t, w.alpha, stream, item...)
 		// The 450 is pending, off what the customer may spend at once; the
 		// ledger has not moved.
-		balance(t, w.alpha, customer, 550, 450, 1000)
+		walletBalance(t, w.alpha, customer, 550, 450, 1000)
 		resendUsage(t, w.alpha, stream, item...)
-		balance(t, w.alpha, customer, 550, 450, 1000)
+		walletBalance(t, w.alpha, customer, 550, 450, 1000)
 		// A billing pass within the period posts nothing; the one past its
 		// end posts it.
 		fleet := startFleet(t, w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 550, 450, 1000)
+		walletBalance(t, w.alpha, customer, 550, 450, 1000)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 550, 0, 550)
+		walletBalance(t, w.alpha, customer, 550, 0, 550)
 		transactions, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, transactions.Items, 2)

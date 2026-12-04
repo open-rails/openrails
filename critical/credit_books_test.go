@@ -145,7 +145,7 @@ func packReleasesAtItsRate(t *testing.T) {
 	s := newCreditShop(t)
 	w := s.a.world
 	_, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	balance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
+	walletBalance(t, s.a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 	read, err := invoke[*billing.WalletGrant](t.Context(), s.a.alpha, "GetWalletGrant", grant)
 	require.NoError(t, err)
 	require.EqualValues(t, 50_000_000, read.PaidAmount)
@@ -165,7 +165,7 @@ func packReleasesAtItsRate(t *testing.T) {
 	s.spend(t, 43_000_000, "forty-three")
 	require.Equal(t, map[string]int64{"usage_revenue": 49_090_909}, revenueIn(t, s.a.alpha, window(w), "USD"))
 	s.spend(t, 1_000_000, "last")
-	balance(t, s.a.alpha, s.customer, 0, 0, 0)
+	walletBalance(t, s.a.alpha, s.customer, 0, 0, 0)
 	require.Equal(t, map[string]int64{"usage_revenue": 50_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "the whole price, the last credit carrying the remainder")
 	require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	require.EqualValues(t, 50_000_000, creditsSoldIn(t, s.a.alpha, window(w), "USD"))
@@ -217,7 +217,7 @@ func giftSpendAndRepaidOwed(t *testing.T) {
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
 	require.Empty(t, grantTransactions(t, w, gift[0].ID, "spend"), "nothing to repay")
-	balance(t, a.alpha, s.customer, 5_000_000, 0, 5_000_000)
+	walletBalance(t, a.alpha, s.customer, 5_000_000, 0, 5_000_000)
 	require.Zero(t, netRevenueIn(t, a.alpha, window(w), "USD"), "forgiven usage and a gift are no revenue")
 	booksAudited(t, w)
 }
@@ -234,7 +234,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	refund, err := a.alpha.Payments().Refund(t.Context(), "half-back", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Half back"})
 	require.NoError(t, err)
 	require.Equal(t, billing.PaymentSucceeded, refund.Status)
-	balance(t, a.alpha, s.customer, 16_500_000, 0, 16_500_000)
+	walletBalance(t, a.alpha, s.customer, 16_500_000, 0, 16_500_000)
 	require.Equal(t, []int64{-27_500_000}, grantTransactions(t, w, grant, "refund"), "27.5 unspent credits were worth $25")
 	require.Equal(t, map[string]int64{"usage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(w), "USD"), "the refund took deferred money only")
 	require.EqualValues(t, 15_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "16.5 credits left are worth $15")
@@ -254,7 +254,7 @@ func creditRefundsAndWonDispute(t *testing.T) {
 	// Winning the dispute restores the contra-revenue. The withdrawal stays.
 	dispute["status"] = "won"
 	m.notice(t, "evt_credit_books_dispute_won", "charge.dispute.closed", dispute)
-	balance(t, a.alpha, s.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, s.customer, 0, 0, 0)
 	require.Equal(t, map[string]int64{"usage_revenue": 25_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)))
 	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 55_000_000, billing.WalletTransactionSpend: -27_500_000,

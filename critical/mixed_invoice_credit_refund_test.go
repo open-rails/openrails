@@ -92,11 +92,11 @@ func mixedPendingRefund(t *testing.T) {
 	m := newMixedSale(t)
 	a, p := m.a, m.p
 	payment := m.buy(t, "mixed-pending-refund")
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	// Credit without expiry is drawn after the purchased grant.
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 5_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
-	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
+	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 
 	p.mu.Lock()
 	p.lostRefundResponse = true
@@ -116,7 +116,7 @@ func mixedPendingRefund(t *testing.T) {
 	require.Zero(t, read.AmountRefunded, "the lost response leaves the refund pending")
 	// Until settlement the purchased credits are available and their value
 	// remains deferred.
-	balance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
+	walletBalance(t, a.alpha, m.customer, 30_000_000, 0, 30_000_000)
 	grantID := paymentGrant(t, a.alpha, m.customer, payment)
 	grant := grantMatchesTransactions(t, a.world, grantID)
 	require.Equal(t, billing.WalletGrantActive, grant.State)
@@ -137,7 +137,7 @@ func mixedPendingRefund(t *testing.T) {
 	a.clock.Advance(time.Second)
 	_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: m.customer, Currency: walletUnit, Amount: 1_000_000, Source: "critical", SourceID: "top-up"}})
 	require.NoError(t, err)
-	balance(t, a.alpha, m.customer, 26_000_000, 5_000_000, 31_000_000)
+	walletBalance(t, a.alpha, m.customer, 26_000_000, 5_000_000, 31_000_000)
 
 	p.mu.Lock()
 	p.lostRefundResponse = false
@@ -158,7 +158,7 @@ func mixedPendingRefund(t *testing.T) {
 	}, 20*time.Second, 20*time.Millisecond)
 	// Settlement posts the usage first, then removes 20 purchased units
 	// and 5 gift units. The later top-up remains.
-	balance(t, a.alpha, m.customer, 1_000_000, 0, 1_000_000)
+	walletBalance(t, a.alpha, m.customer, 1_000_000, 0, 1_000_000)
 	grant = grantMatchesTransactions(t, a.world, grantID)
 	require.Equal(t, billing.WalletGrantSpent, grant.State)
 	require.EqualValues(t, 20_000_000, grant.RefundedAmount)
@@ -183,7 +183,7 @@ func mixedRefusedRefund(t *testing.T) {
 	m := newMixedSale(t)
 	a, p := m.a, m.p
 	payment := m.buy(t, "mixed-refused-refund")
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	p.mu.Lock()
 	p.refuseRefund = true
 	p.mu.Unlock()
@@ -203,7 +203,7 @@ func mixedRefusedRefund(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, read.AmountRefunded)
 	// The pending refund never moved units or deferred cash.
-	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
+	walletBalance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
 	grantID := paymentGrant(t, a.alpha, m.customer, payment)
 	grant := grantMatchesTransactions(t, a.world, grantID)
 	require.EqualValues(t, 25_000_000, grant.RemainingAmount)
@@ -347,7 +347,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	p.lostRefundResponse = true
 	p.mu.Unlock()
 	_, _ = a.alpha.Payments().Refund(t.Context(), "excess-first", payment, billing.RefundPaymentParams{Amount: 4_000_000, Reason: "Part back"})
-	balance(t, a.alpha, m.customer, 7, 0, 7)
+	walletBalance(t, a.alpha, m.customer, 7, 0, 7)
 	// Keep the first refund unresolved while the second settles.
 	p.core.Intercept(func(r *http.Request) bool { return r.Method == http.MethodGet && r.URL.Path == "/v1/refunds" },
 		func(r *http.Request, _ func() *http.Response) (*http.Response, error) {
@@ -369,7 +369,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("refund did not reach the provider barrier")
 	}
-	balance(t, a.alpha, m.customer, 7, 0, 7)
+	walletBalance(t, a.alpha, m.customer, 7, 0, 7)
 	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -400,7 +400,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
-	balance(t, a.alpha, m.customer, 0, 0, 0)
+	walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 	expired := grantMatchesTransactions(t, a.world, grantID)
 	require.EqualValues(t, 7, expired.ExpiredAmount)
 	require.Zero(t, expired.RefundedAmount)

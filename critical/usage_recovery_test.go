@@ -188,15 +188,15 @@ func TestUsageRecovery(t *testing.T) {
 
 	t.Run("OR-J24-S62/a-store-total-below-what-posted-posts-and-credits-nothing-until-it-passes-it", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		day := w.clock.Now().UTC()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "posted", 3))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "posted", 3))
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 700, 0, 700)
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 		// Fixture: the store is restored from a backup older than that usage.
 		for _, table := range []string{"usage_events", "usage_periods", "limit_usage", "usage_history"} {
 			require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE `"+w.schema+"`."+table+" DELETE WHERE merchant_id = toUUID(?) SETTINGS mutations_sync = 2",
@@ -205,13 +205,13 @@ func TestUsageRecovery(t *testing.T) {
 		// Usage of the same day reported after the restore leaves the
 		// period's total below what posted: nothing is pending, nothing
 		// posts, nothing is credited back.
-		after := usageInput(customer, "after-the-restore", 2)
+		after := walletInput(customer, "after-the-restore", 2)
 		after.Timestamp = day.Add(time.Minute)
 		settleUsage(t, w.alpha, stream, after)
-		balance(t, w.alpha, customer, 700, 0, 700)
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 700, 0, 700)
+		walletBalance(t, w.alpha, customer, 700, 0, 700)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1)
 		// The posting raises it: the period's store total is below what posted.
 		behind := incidentsOf(t, w.alpha, incidents.UsageStoreBehind, customer.String()+":USD:", "")
@@ -223,13 +223,13 @@ func TestUsageRecovery(t *testing.T) {
 		require.EqualValues(t, 2, lines[0].(map[string]any)["quantity"])
 		require.EqualValues(t, 3, lines[0].(map[string]any)["posted_quantity"])
 		// Once the total passes what posted, the rest is pending and posts.
-		more := usageInput(customer, "past-what-posted", 2)
+		more := walletInput(customer, "past-what-posted", 2)
 		more.Timestamp = day.Add(2 * time.Minute)
 		settleUsage(t, w.alpha, stream, more)
-		balance(t, w.alpha, customer, 600, 100, 700)
+		walletBalance(t, w.alpha, customer, 600, 100, 700)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 600, 0, 600)
+		walletBalance(t, w.alpha, customer, 600, 0, 600)
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 2)
 		require.EqualValues(t, -100, deductions[0].Amount, "4 of the period less the 3 posted")
@@ -273,22 +273,22 @@ func TestUsageRecovery(t *testing.T) {
 
 	t.Run("OR-J24-S72/a-resend-after-a-lost-reply-adds-nothing-to-pending", func(t *testing.T) {
 		w := newWorld(t, earlyInMonth)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
-		items := []billing.UsageEvent{usageInput(customer, "a", 1), usageInput(customer, "b", 2)}
+		items := []billing.UsageEvent{walletInput(customer, "a", 1), walletInput(customer, "b", 2)}
 		settleUsage(t, w.alpha, stream, items...)
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 
 		// The reply was lost: the gate resends, marked so, and the stored
 		// copies answer.
 		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the resend inserts nothing")
-		balance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 700, 300, 1000)
 
 		// Resent with the next event, only the next is taken.
-		resendUsage(t, w.alpha, stream, append(items, usageInput(customer, "c", 1))...)
-		balance(t, w.alpha, customer, 600, 400, 1000)
+		resendUsage(t, w.alpha, stream, append(items, walletInput(customer, "c", 1))...)
+		walletBalance(t, w.alpha, customer, 600, 400, 1000)
 	})
 
 	t.Run("OR-J24-S73/a-sync-that-failed-before-its-commit-inserted-nothing-and-the-resend-adds-it-once", func(t *testing.T) {
@@ -324,16 +324,16 @@ func TestUsageRecovery(t *testing.T) {
 	t.Run("OR-J24-S74/a-posting-before-the-resend-leaves-unsettled-usage-to-it", func(t *testing.T) {
 		var conn *refusingInserts
 		w := newWorld(t, calendarMonthsAtMonthEnd, refusable(&conn))
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "settled", 10))
-		items := unitItems(customer, 2, 251)
+		settleUsage(t, w.alpha, stream, walletInput(customer, "settled", 10))
+		items := walletItems(customer, 2, 251)
 		conn.refuse.Store(1)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		requireUnavailable(t, err)
 		storeAnswers(t, w)
-		balance(t, w.alpha, customer, 990, 10, 1000)
+		walletBalance(t, w.alpha, customer, 990, 10, 1000)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "the failed sync inserted nothing")
 
 		// The period's end posting takes what settled and leaves what the
@@ -341,25 +341,25 @@ func TestUsageRecovery(t *testing.T) {
 		fleet := startFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 990, 0, 990)
+		walletBalance(t, w.alpha, customer, 990, 0, 990)
 
 		// The resend settles it: pending once, then posted once, at its own
 		// period's end, and the store counts it once.
 		resendUsage(t, w.alpha, stream, items...)
-		balance(t, w.alpha, customer, 739, 251, 990)
+		walletBalance(t, w.alpha, customer, 739, 251, 990)
 		require.EqualValues(t, 252, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"))
 		require.EqualValues(t, 252, readUsage(t, w, w.alpha.MerchantID()).Requests)
 		nextMonth(w)
 		postDays(t, fleet)
-		balance(t, w.alpha, customer, 739, 0, 739)
+		walletBalance(t, w.alpha, customer, 739, 0, 739)
 	})
 
 	t.Run("OR-J24-S87/a-failed-items-grace-counts-each-failure-once", func(t *testing.T) {
 		w := newWorld(t, meteredPolicy)
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		customer, _ := fundedCustomer(t, w)
 		failed := func(id string, amount int64) billing.UsageEvent {
-			v := usageInput(customer, id, 0)
+			v := walletInput(customer, id, 0)
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
@@ -373,12 +373,12 @@ func TestUsageRecovery(t *testing.T) {
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		require.Error(t, err)
 		resendUsage(t, w.alpha, stream, items...)
-		balance(t, w.alpha, customer, 1000, 0, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
 		// One sync's two failures: the second's grace counts the first's. 80
 		// and 15 leave 5, so the last 15 is charged 10.
 		settleUsage(t, w.alpha, newStream(), failed("second", 15), failed("third", 15))
-		balance(t, w.alpha, customer, 990, 0, 990)
+		walletBalance(t, w.alpha, customer, 990, 0, 990)
 	})
 }
 

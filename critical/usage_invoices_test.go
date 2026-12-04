@@ -121,20 +121,20 @@ func monthOf(at time.Time) (time.Time, time.Time) {
 
 func periodBilledOnce(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
-	usageMeter(t, w.alpha, 100)
+	walletMeter(t, w.alpha, 100)
 	price := computePrice(t, w.alpha)
 	customer, grant := fundedCustomer(t, w)
 	month, end := monthOf(w.clock.Now())
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, usageInput(customer, "noon", 2))
+	settleUsage(t, w.alpha, stream, walletInput(customer, "noon", 2))
 	w.clock.Advance(time.Hour)
-	settleUsage(t, w.alpha, stream, usageInput(customer, "one", 3))
+	settleUsage(t, w.alpha, stream, walletInput(customer, "one", 3))
 	fleet := startFleet(t, w)
 
 	// The period runs: a pass posts nothing and bills nothing.
 	postDays(t, fleet)
 	require.Empty(t, periodUsageInvoices(t, w.alpha, customer), "nothing is billed before the period ends")
-	balance(t, w.alpha, customer, 500, 500, 1000)
+	walletBalance(t, w.alpha, customer, 500, 500, 1000)
 
 	// Its end posts the period once, on one invoice the balance paid.
 	nextDay(w)
@@ -153,17 +153,17 @@ func periodBilledOnce(t *testing.T) {
 	g, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grant.ID)
 	require.NoError(t, err)
 	require.EqualValues(t, 500, g.SpentAmount)
-	balance(t, w.alpha, customer, 500, 0, 500)
+	walletBalance(t, w.alpha, customer, 500, 0, 500)
 }
 
 func priceVersionSplit(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
-	usageMeter(t, w.alpha, 100)
+	walletMeter(t, w.alpha, 100)
 	first := computePrice(t, w.alpha)
 	customer, _ := fundedCustomer(t, w)
 	month, _ := monthOf(w.clock.Now())
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, usageInput(customer, "before", 2))
+	settleUsage(t, w.alpha, stream, walletInput(customer, "before", 2))
 
 	// A new version from now on: 150 a unit. The usage before stays at 100.
 	w.clock.Advance(time.Hour)
@@ -175,7 +175,7 @@ func priceVersionSplit(t *testing.T) {
 		Metered: &catalog.MeteredPrice{Meter: "compute", MeteredTerms: catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 150, DivideBy: 1}}}}})
 	require.NoError(t, err)
 	require.NotEqual(t, first, next.ID)
-	settleUsage(t, w.alpha, stream, usageInput(customer, "after", 3))
+	settleUsage(t, w.alpha, stream, walletInput(customer, "after", 3))
 
 	fleet := startFleet(t, w)
 	nextDay(w)

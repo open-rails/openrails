@@ -222,6 +222,6 @@ func TestLowBalanceAmounts(t *testing.T) {
 		events := balanceFacts(t, w, customer, "balance.depleted")
 		require.Equal(t, "0", events[0]["available_amount"])
 		require.EqualValues(t, 900, grantExpired(t, w.alpha, grant))
-		balance(t, w.alpha, customer, 0, 0, 0)
+		walletBalance(t, w.alpha, customer, 0, 0, 0)
 	})
 }

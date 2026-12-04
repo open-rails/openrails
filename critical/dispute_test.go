@@ -1357,7 +1357,7 @@ func disputeOtherCardCredits(t *testing.T) {
 	s.usage(t, 4_000_000, "use-card-a-credits")
 	require.EqualValues(t, 6_000_000, grantUnits(t, w, grantA.UUID()))
 	paymentB, grantB := buy("credits-on-card-b", 8_000_000, cardB)
-	balance(t, a.alpha, s.customer, 14_000_000, 0, 14_000_000)
+	walletBalance(t, a.alpha, s.customer, 14_000_000, 0, 14_000_000)
 
 	quietFleet(t, w) // the dispute jobs run on it
 	dispute, reversal := s.chargeback(t, paymentA, "dp_card_a_credits", 1000)
@@ -1366,7 +1366,7 @@ func disputeOtherCardCredits(t *testing.T) {
 	require.Zero(t, grantUnits(t, w, grantA.UUID()))
 	require.EqualValues(t, 4_000_000, grantUnits(t, w, grantB.UUID()), "B's grant covers the 4 spent from A")
 	require.Equal(t, []int64{-4_000_000}, grantTransactions(t, w, grantB, "refund"), "B's grant gives them; their money is breakage")
-	balance(t, a.alpha, s.customer, 4_000_000, 0, 4_000_000)
+	walletBalance(t, a.alpha, s.customer, 4_000_000, 0, 4_000_000)
 
 	s.usage(t, 3_000_000, "use-card-b-credits")
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_card_a_credits_replayed", "charge.dispute.created", dispute)
@@ -1411,7 +1411,7 @@ func disputeCreditsOneBalance(t *testing.T) {
 	_, grantSoon := pack("pack-soon", 4_000_000, 30)
 	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: walletUnit, Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
-	balance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
+	walletBalance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
 
 	quietFleet(t, w) // the dispute jobs run on it
 	_, first := s.chargeback(t, paymentA, "dp_one_balance_a", 1000)
@@ -1421,7 +1421,7 @@ func disputeCreditsOneBalance(t *testing.T) {
 	require.Zero(t, grantUnits(t, w, grantSoon.UUID()), "the grant expiring soonest is drawn next")
 	require.EqualValues(t, 1_000_000, grantUnits(t, w, grantLate.UUID()))
 	require.EqualValues(t, 2_000_000, grantUnits(t, w, gift[0].ID.UUID()), "credit without expiry is drawn last")
-	balance(t, a.alpha, s.customer, 3_000_000, 0, 3_000_000)
+	walletBalance(t, a.alpha, s.customer, 3_000_000, 0, 3_000_000)
 
 	_, second := s.chargeback(t, paymentLate, "dp_one_balance_late", 400)
 	waitDisputeJobs(t, a)

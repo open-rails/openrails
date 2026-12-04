@@ -364,14 +364,14 @@ func TestRevenueReversals(t *testing.T) {
 
 			dispute["status"] = "won"
 			m.notice(t, "evt_decided_share_won", "charge.dispute.closed", dispute)
-			balance(t, a.alpha, m.customer, 0, 0, 0)
+			walletBalance(t, a.alpha, m.customer, 0, 0, 0)
 			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 				CustomerID: m.customer, Currency: walletUnit, Amount: 4_000_000, Source: "critical", SourceID: "compensation",
 			}})
 			require.NoError(t, err)
 			applyGrantReversal(t, a.world, payment.UUID(), r)
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
-			balance(t, a.alpha, m.customer, 4_000_000, 0, 4_000_000)
+			walletBalance(t, a.alpha, m.customer, 4_000_000, 0, 4_000_000)
 			require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 				"the chargeback took the credit line's deferral; the refund the toolkit")
 			require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "the compensation is a gift")
