@@ -306,8 +306,8 @@ type syncRun struct {
 	merchant uuid.UUID
 	now      time.Time
 	p        billing.SyncUsageParams
-	ledger *ledger.Service
-	failed func(billing.UsageItem) []ledger.FailedUsageWindow
+	ledger   *ledger.Service
+	failed   func(billing.UsageItem) []ledger.FailedUsageWindow
 	// refusedKeys are the items refused for how they name their customer, by
 	// index (Syncer.customers).
 	refusedKeys map[int]error
