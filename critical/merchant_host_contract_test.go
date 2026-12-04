@@ -770,7 +770,7 @@ products:
 		// A failed item counts in its grace window: limit usage to delete.
 		failed := usageInput(customer, "purged-failure", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
-		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "purged", 2), failed)...)
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2), failed)
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)
@@ -828,7 +828,7 @@ products:
 			require.NoError(t, err)
 			return b
 		}
-		settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(alice, "purge-arrears", 1))...)
+		settleUsage(t, a.alpha, newStream(), usageInput(alice, "purge-arrears", 1))
 		require.Equal(t, billing.BillingModeArrears, balance().BillingMode, "her default card collects her usage on a credit line")
 		require.Empty(t, balanceFacts(t, a.world, alice, "balance.depleted"))
 

@@ -84,7 +84,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::
 INSERT INTO billing.stored_card_checks (merchant_id, payment_method_id, due_at)
 SELECT pm.merchant_id, pm.id, '-infinity' FROM billing.payment_methods pm
 WHERE pm.merchant_id = sqlc.arg(merchant_id)::uuid AND pm.id = sqlc.arg(payment_method_id)::uuid
-  AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
+  AND pm.custodian = ANY(sqlc.arg(custodians)::text[]) AND pm.status = 'active'
 ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = '-infinity';
 
 -- name: RecordDefaultCardChanges :exec

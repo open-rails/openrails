@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -396,12 +397,14 @@ func (r row) shapeOf(column string) shape {
 	if r.table.Name == "provider_intents" && (column == "payload" || column == "result_evidence") {
 		typ := r.text("intent_type")
 		rail := r.text("rail")
-		if rail == models.CustodianBasisTheory {
-			rail = models.CustodianPlatform
-		}
 		if rail != "" {
 			if s, ok := operationShapes[typ+"."+rail+"."+column]; ok {
 				return s
+			}
+			if desc, ok := custodians.DescriptorOf(rail); ok && desc.CaptureMode != custodians.CaptureNone {
+				if s, ok := operationShapes[typ+"."+string(desc.CaptureMode)+"."+column]; ok {
+					return s
+				}
 			}
 		}
 		if s, ok := operationShapes[typ+"."+column]; ok {

@@ -123,12 +123,12 @@ var operationShapes = func() map[string]shape {
 		"method_delete.nmi.result_evidence": keys("deleted verified_absent verified_entry_absent already_absent no_rail_customer_ref vault_id:vault billing_id:vault scoped_to_billing_entry"),
 		"nmi_vault_discard.payload":         keys("vault_id:vault"),
 		"nmi_vault_discard.result_evidence": keys("deleted already_absent verified_absent vault_id:vault"),
-		"method_delete.platform.payload": keys("customer_id payment_method_id tenant_id environment").
+		"method_delete.token_intent.payload": keys("customer_id payment_method_id tenant_id environment").
 			with(map[string]shape{"instrument": instrument}),
-		"method_delete.platform.result_evidence": keys("verified_absent vendor_method_id"),
-		"method_delete.hyperswitch.payload": keys("customer_id payment_method_id environment detach_only").
+		"method_delete.token_intent.result_evidence": keys("verified_absent vendor_method_id"),
+		"method_delete.session.payload": keys("customer_id payment_method_id environment detach_only").
 			with(map[string]shape{"instrument": instrument, "binding": hyperswitch}),
-		"method_delete.hyperswitch.result_evidence": keys("physically_deleted detached vendor_method_id"),
+		"method_delete.session.result_evidence": keys("physically_deleted detached vendor_method_id"),
 
 		"invoice_collection.payload": keys("order_captcha_subjects initiator order_id invoice_id customer_id payment_id payment_method_id rail currency " +
 			"amount:amount amount_minor:amount description provider_customer_ref").with(map[string]shape{"custodian_binding": hyperswitch, "instrument": instrument}),

@@ -199,8 +199,12 @@ func (s *SubscriptionLifecycleService) preferPSP(ctx context.Context, q *gen.Que
 		return nil
 	}
 	method, err := q.GetPaymentMethodByID(ctx, gen.GetPaymentMethodByIDParams{MerchantID: sub.MerchantID, ID: card})
-	if err != nil || method.CustomerID != sub.CustomerID || custodians.ProtocolOf(method.Custodian) != custodians.ProtocolBasisTheory {
+	if err != nil || method.CustomerID != sub.CustomerID {
 		return err
+	}
+	desc, ok := custodians.DescriptorOf(method.Custodian)
+	if !ok || desc.Bound || !desc.SupportsRecurringVerification {
+		return nil
 	}
 	for _, psp := range preferred {
 		if psp == sub.PspID {
@@ -268,11 +272,12 @@ func (s *SubscriptionLifecycleService) engineCard(ctx context.Context, d *db.DB,
 		return method, apperr.Conflictf("payment account is archived")
 	}
 	var binding custodians.FrozenBinding
-	if method.Custodian == models.CustodianHyperSwitch {
-		if s.Config == nil || s.Config.HyperSwitch == (billing.HyperSwitchConfig{}) {
-			return method, errors.New("HyperSwitch deployment is unavailable")
+	if payments.RequiresCustodianBinding(configuration.Custodians(), method.Custodian) {
+		var deploymentURL string
+		if s.Config != nil {
+			deploymentURL = s.Config.HyperSwitch.APIBaseURL
 		}
-		frozen, err := payments.FreezeCustodianBinding(ctx, configuration.Custodians(), q, configuration, method, sub.PspID, s.Config.HyperSwitch.APIBaseURL)
+		frozen, err := payments.FreezeCustodianBinding(ctx, configuration.Custodians(), q, configuration, method, sub.PspID, deploymentURL)
 		if err != nil {
 			return method, err
 		}
@@ -311,7 +316,7 @@ func recurringLineage(ctx context.Context, q *gen.Queries, sub *models.Subscript
 	if verified != nil {
 		return verified, nil, nil
 	}
-	if protocol := custodians.ProtocolOf(method.Custodian); method.Rail == string(models.RailNMI) && (protocol == custodians.ProtocolPSP || protocol == custodians.ProtocolBasisTheory) {
+	if desc, ok := custodians.DescriptorOf(method.Custodian); ok && method.Rail == string(models.RailNMI) && desc.SupportsRecurringVerification {
 		return nil, &verification{method: method, psp: sub.PspID}, nil
 	}
 	return nil, nil, ErrRecurringAgreementRequired

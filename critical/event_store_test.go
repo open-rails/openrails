@@ -136,7 +136,7 @@ func noStoreRefusals(t *testing.T) {
 	for _, md := range []clientMode{{"embedded", a.alpha}, {"remote", remote}} {
 		g := newGate(t, md.c, openrails.GateDeps{})
 		work := billing.AdmitParams{RequestID: "gate-no-store-" + md.name, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-			Usage: &billing.UsageEstimate{EventType: "chat", Dimensions: map[string]int64{"tokens": 1}, Amount: ptr(int64(0))}}
+			Usage: &billing.UsageEstimate{EventType: "chat", Properties: billing.UsageProperties{"tokens": 1}, Amount: ptr(int64(0))}}
 		admitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		_, err = g.Admit(admitCtx, work)
 		require.ErrorIs(t, err, billing.ErrEventStoreRequired, md.name)
@@ -309,7 +309,7 @@ func rawEventsKept(t *testing.T) {
 	usageMeter(t, client, 100)
 	customer := billing.CustomerID(uuid.New())
 	fund(t, client, customer, "kept", 1000)
-	settleUsage(t, client, newStream(), numbered(1, usageInput(customer, "kept", 1))...)
+	settleUsage(t, client, newStream(), usageInput(customer, "kept", 1))
 	now := w.clock.Now()
 	read := func(from time.Time) error {
 		_, err := invoke[*billing.Usage](ctx, client, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker, From: from, To: now.Add(time.Hour)})
@@ -380,7 +380,7 @@ func concurrentStoreMigrations(t *testing.T) {
 		require.NoError(t, err)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, client, customer, "funded", 1000)
-		settleUsage(t, client, newStream(), numbered(1, usageInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))...)
+		settleUsage(t, client, newStream(), usageInput(customer, fmt.Sprintf("after-the-race-%d", i), 1))
 		balance(t, client, customer, 900, 100, 1000)
 	}
 }

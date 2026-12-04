@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/disputerules"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -391,7 +390,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	if runtime.SolanaPayPoller != nil {
 		runtime.SolanaPayPoller.SetMerchantRPC(solanaRPCResolver)
 	}
-	runtime.BasisTheoryWebhooks = &basistheory.WebhookVerifiers{Transport: custodianTransports.TransportFor(models.CustodianBasisTheory)}
+	runtime.CustodianTransports = custodianTransports
 	runtime.WireRails()
 	collectionResolver.Custodians = runtime.Custodians
 	if runtime.MoneyService != nil {
@@ -401,6 +400,9 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		runtime.PurchaseService.Custodians = runtime.Custodians
 		if runtime.PurchaseService.NMISaleService != nil {
 			runtime.PurchaseService.NMISaleService.Custodians = runtime.Custodians
+		}
+		if runtime.PurchaseService.CustodianSaleService != nil {
+			runtime.PurchaseService.CustodianSaleService.Custodians = runtime.Custodians
 		}
 	}
 	if runtime.CollectionService != nil {

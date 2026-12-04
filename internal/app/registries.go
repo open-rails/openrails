@@ -1,12 +1,15 @@
 package app
 
 import (
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
 	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
 	nmicust "github.com/open-rails/openrails/internal/custodians/nmi"
 	platformcust "github.com/open-rails/openrails/internal/custodians/platform"
 	stripecust "github.com/open-rails/openrails/internal/custodians/stripe"
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -52,16 +55,32 @@ func (r *Runtime) WireRails() {
 		}),
 	)
 
+	var hsDeps hscust.Deps
+	if r.Config != nil && r.Config.HyperSwitch != (billing.HyperSwitchConfig{}) {
+		if canonical, err := custodians.CanonicalDeploymentURL(r.Config.HyperSwitch.APIBaseURL); err == nil {
+			hsDeps = hscust.Deps{
+				APIBaseURL: canonical,
+				SDKURL:     r.Config.HyperSwitch.SDKURL,
+				Fixture:    config.HyperSwitchFixture(r.Config),
+			}
+		}
+	}
+
 	r.Custodians = custodians.NewRegistry(
 		nmicust.New(),
 		stripecust.New(),
 		btcust.New(btcust.Deps{
-			Verifiers: r.BasisTheoryWebhooks,
+			Transport: r.CustodianTransports.TransportFor(models.CustodianBasisTheory),
 			Log:       r.Log,
 		}),
-		hscust.New(),
-		platformcust.New(btcust.NewAccountUpdater),
+		hscust.New(hsDeps),
+		platformcust.New(platformcust.Deps{
+			Updater:      btcust.NewAccountUpdater,
+			ProxyCharger: btcust.NewProxyCharger(r.Log),
+			TokenCapture: btcust.NewTokenCapture(r.Log),
+		}),
 	)
+	custodians.SetDefault(r.Custodians)
 
 	if r.WebhookDispatcher != nil {
 		r.WebhookDispatcher.Rails = r.Rails

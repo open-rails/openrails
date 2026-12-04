@@ -23,13 +23,13 @@ func TestUsageCopies(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 1)...)
-		settledAgo(t, w, stream, 20*time.Minute)
+		storedAgo(t, w, stream, 20*time.Minute)
 		// The items name no occurred_at: intake dates each attempt's copy.
 		items := unitItems(customer, 2, 3)
 		failAfterStore(t, stream)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 		require.Error(t, err)
-		ageUsage(t, w, fmt.Sprintf("stream_id = toUUID('%s') AND n >= 2", stream.UUID()), 11*time.Minute)
+		ageUsage(t, w, fmt.Sprintf("stream_id = toUUID('%s') AND id IN (%s)", stream.UUID(), idsIn(items)), 11*time.Minute)
 
 		resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "one copy of each counts")
@@ -44,15 +44,16 @@ func TestUsageCopies(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		stream := newStream()
 		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 4)...)
-		// Items 1 and 2 have a second copy three minutes after the first,
-		// items 3 and 4 one taken either side of midnight, as a killed
+		// Events 1 and 2 have a second copy three minutes after the first,
+		// events 3 and 4 one taken either side of midnight, as a killed
 		// attempt's queued insert lands after the retry's.
 		now := storeNow(t, w)
 		midnight := now.Truncate(24 * time.Hour)
-		ageUsage(t, w, "n <= 2", 30*time.Minute)
-		ageUsage(t, w, "n >= 3", now.Sub(midnight.Add(-90*time.Second)))
-		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at + toIntervalMinute(3) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND n <= 2)")
-		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at + toIntervalSecond(180) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND n >= 3)")
+		first, last := "id IN ('unit-1', 'unit-2')", "id IN ('unit-3', 'unit-4')"
+		ageUsage(t, w, first, 30*time.Minute)
+		ageUsage(t, w, last, now.Sub(midnight.Add(-90*time.Second)))
+		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at + toIntervalMinute(3) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND "+first+")")
+		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at + toIntervalSecond(180) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND "+last+")")
 		require.EqualValues(t, 8, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "two copies of each")
 
 		require.EqualValues(t, 4, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
@@ -71,12 +72,12 @@ func TestUsageCopies(t *testing.T) {
 			// later, would be outside it.
 			items := occurredAt(unitItems(customer, 1, 1), w.clock.Now().Add(-retention.UsageIngestWindow+time.Minute))
 			failAfterStore(t, stream)
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 			require.Error(t, err)
 			w.clock.Advance(2 * time.Minute)
 
 			out := resendUsage(t, w.alpha, stream, items...)
-			require.Empty(t, out.Usage.Refused, "the host is told what the store counts")
+			require.Empty(t, out.Refused, "the host is told what the store counts")
 			require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
 		})
 		t.Run("a-refused-copy-is-answered-refused-and-never-billed-when-intake-would-now-accept-it", func(t *testing.T) {
@@ -86,14 +87,13 @@ func TestUsageCopies(t *testing.T) {
 			// Ten minutes ahead: refused now, acceptable once the clock moves.
 			items := occurredAt(unitItems(customer, 1, 1), w.clock.Now().Add(10*time.Minute))
 			failAfterStore(t, stream)
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 			require.Error(t, err)
 			w.clock.Advance(10 * time.Minute)
 
-			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items, Resend: true})
-			require.EqualValues(t, 1, out.Usage.ThroughN)
-			require.Len(t, out.Usage.Refused, 1)
-			require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: items, Resend: true})
+			require.Len(t, out.Refused, 1)
+			require.Equal(t, billing.CodeInvalidParam, out.Refused[0].Error.Code)
 			require.Zero(t, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "the refused copy counts nowhere")
 			balance(t, w.alpha, customer, 1000, 0, 1000)
 		})
@@ -104,12 +104,12 @@ func TestUsageCopies(t *testing.T) {
 		customer, _ := fundedCustomer(t, w)
 		// 300 failed items of 1: the hourly grace forgives 100, the rest
 		// is charged once, not item by item.
-		items := make([]billing.UsageItem, 300)
+		items := make([]billing.UsageEvent, 300)
 		for i := range items {
 			items[i] = usageInput(customer, fmt.Sprintf("failed-%d", i), 1)
 			items[i].Outcome, items[i].Amount = billing.UsageFailed, ptr(int64(1))
 		}
-		settleUsage(t, w.alpha, newStream(), numbered(1, items...)...)
+		settleUsage(t, w.alpha, newStream(), items...)
 		page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		var charged, legs int64
@@ -148,7 +148,7 @@ func TestUsageCopies(t *testing.T) {
 		items := unitItems(customer, 3, 2)
 		require.Zero(t, reads(func() {
 			failAfterStore(t, stream)
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: items})
 			require.Error(t, err)
 		}), "nor does an attempt that fails")
 		// Its resend says so: it reads the copies by their keys and stores

@@ -26,7 +26,7 @@ func (s *Service) CustodianConfigurations(ctx context.Context, merchant billing.
 	}
 	out := make([]billing.Custodian, 0, len(scopes))
 	for _, scope := range scopes {
-		if scope.Kind == models.CustodianPlatform {
+		if desc, ok := custodians.DescriptorOf(scope.Kind); ok && desc.Hosted {
 			continue
 		}
 		credentials := map[string]billing.PSPCredential{}

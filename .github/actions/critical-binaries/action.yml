@@ -1,0 +1,76 @@
+name: Critical binaries
+description: >-
+  After go-cache: compiles what the critical suite runs, as every shard and the
+  critical cache job build it: the race-enabled test binary and standalone
+  fixture, the operator CLI, the CI standalone server and the suite's runner
+  (tools/critical), side by side. start
+  compiles them in the background and sets OPENRAILS_CRITICAL_*_BINARY, so a
+  shard's browser build, PgBouncer and browser install run beside it; wait
+  waits for them and fails with a failed build's log.
+
+inputs:
+  step:
+    description: start or wait.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Compile the critical binaries in the background
+      if: ${{ inputs.step == 'start' }}
+      shell: bash
+      env:
+        GOWORK: "off"
+        GOMAXPROCS: "4"
+        # Three builds at once fill the runner's four cores.
+        GOFLAGS: -p=2
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/critical-build"
+        bin="$RUNNER_TEMP/critical-bin"
+        mkdir -p "$dir" "$bin"
+        {
+          echo "OPENRAILS_CRITICAL_TEST_BINARY=$bin/critical.test"
+          echo "OPENRAILS_CRITICAL_SERVER_BINARY=$bin/server-fixture.test"
+          echo "OPENRAILS_CRITICAL_CLI_BINARY=$bin/openrails"
+          echo "OPENRAILS_CRITICAL_STANDALONE_BINARY=$bin/standalone"
+          echo "OPENRAILS_CRITICAL_RUNNER=$bin/critical"
+        } >> "$GITHUB_ENV"
+        # Each build's output goes to its log, never the step's: the runner
+        # waits for the step's output to close.
+        start() {
+          local name=$1
+          shift
+          date +%s > "$dir/$name.start"
+          (set +e; "$@" > "$dir/$name.log" 2>&1; status=$?; date +%s > "$dir/$name.end"; echo "$status" > "$dir/$name.status") < /dev/null > /dev/null 2>&1 &
+          echo $! > "$dir/$name.pid"
+        }
+        start critical go -C critical test -race -tags=integration -c -o "$bin/critical.test" .
+        start fixture go -C critical/server-fixture test -race -tags=integration -c -o "$bin/server-fixture.test" .
+        start server go -C server build -o "$bin/" ./cmd/openrails ./ci/standalone
+        start runner go -C tools build -o "$bin/critical" ./critical
+    - name: Wait for the critical binaries
+      if: ${{ inputs.step == 'wait' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/critical-build"
+        failed=0
+        for name in critical fixture server runner; do
+          until [[ -s "$dir/$name.status" ]]; do
+            if ! kill -0 "$(cat "$dir/$name.pid")" 2> /dev/null && [[ ! -s "$dir/$name.status" ]]; then
+              echo "-1" > "$dir/$name.status"
+              break
+            fi
+            sleep 1
+          done
+          status=$(cat "$dir/$name.status")
+          took=$(( $(cat "$dir/$name.end" 2> /dev/null || date +%s) - $(cat "$dir/$name.start") ))
+          echo "::group::$name build: exit $status after ${took}s"
+          cat "$dir/$name.log"
+          echo "::endgroup::"
+          if [[ "$status" != 0 ]]; then
+            echo "::error title=Critical $name build failed::$(tail -n 20 "$dir/$name.log" | tr '\n' ' ')"
+            failed=1
+          fi
+        done
+        exit "$failed"

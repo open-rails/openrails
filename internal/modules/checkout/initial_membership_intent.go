@@ -23,7 +23,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
 	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/railresolve"
@@ -146,9 +145,13 @@ func (h *InitialMembershipIntentHandler) Execute(ctx context.Context, in gen.Bil
 	if client.ReadOnly {
 		return intents.Parked("native enrollment account is read-only")
 	}
-	var proxy *hscharge.Charger
-	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolHyperSwitch {
-		proxy, err = h.hyperSwitchCharger(ctx, in, p, client)
+	var proxy *proxyChargeBridge
+	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); ok && !desc.Bound {
+		var transports custodians.Transports
+		if h.Purchases != nil && h.Purchases.CustodianSaleService != nil {
+			transports = h.Purchases.CustodianSaleService.CustodianTransports
+		}
+		proxy, err = armCustodianProxyFromInstrument(ctx, h.Purchases.Custodians, h.Purchases.Config, h.database(), transports, p.CustodianBinding, p.Instrument, client, true, true)
 		if err != nil {
 			return intents.Parked(err.Error())
 		}

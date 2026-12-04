@@ -11,6 +11,8 @@ import (
 	"github.com/riverqueue/river/rivertype"
 
 	"github.com/open-rails/openrails/internal/controls"
+	btcust "github.com/open-rails/openrails/internal/custodians/basistheory"
+	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
 	"github.com/open-rails/openrails/internal/erasure"
 	"github.com/open-rails/openrails/internal/eventnotice"
 	"github.com/open-rails/openrails/internal/holds"
@@ -379,7 +381,10 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewPriceMigrationPushHandler(r.DB, r.PriceMigrationService),
 		// Durable user-initiated vault writes; a handler with no rail client
 		// parks rather than fails.
-		intents.NewMethodDeleteHandler(r.DB, r.Config, r.RailPaymentMethodService, clock),
+		intents.NewMethodDeleteHandler(r.DB, r.RailPaymentMethodService, clock,
+			hscust.NewMethodDeleteAdapter(r.DB, r.Config, clock),
+			btcust.NewMethodDeleteAdapter(r.DB, r.RailPaymentMethodService, clock),
+		),
 		// A declined card's vault, removed on the breaker's cleanup allowance.
 		nmirail.NewNMIVaultDiscardHandler(r.CollectionResolver),
 		nmirail.NewNMICardVaultHandler(r.DB, r.RailPaymentMethodService, intents.NewStore(r.DB), r.Posture(), clock),

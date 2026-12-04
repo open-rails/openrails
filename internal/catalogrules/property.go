@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
@@ -44,25 +46,24 @@ func ValidateProperty(property string) error {
 	return nil
 }
 
-// Event is what a meter reads of one usage event: its integer dimensions
-// and its metadata, whose objects may nest.
+// Event is what a meter reads of one usage event: its properties, whose
+// objects may nest. An Estimate is an admission's guess at an event: a value
+// it leaves out counts as none, where an event's is refused.
 type Event struct {
-	Dimensions map[string]int64
-	Metadata   map[string]any
+	Properties map[string]any
+	Estimate   bool
 }
 
 // lookup is the value at property and the event field that holds it: a key
-// in the dimensions, then in the metadata; a longer path in the metadata's
-// nested objects. A null is absent.
+// of the properties, or a path into their nested objects. A null is absent,
+// and so is anything at a property that is neither a key nor a path.
 func (e Event) lookup(property string) (any, string, bool) {
-	keys, _ := propertyPath(property)
-	if len(keys) == 1 {
-		if v, ok := e.Dimensions[keys[0]]; ok {
-			return v, "dimensions." + keys[0], true
-		}
+	keys, valid := propertyPath(property)
+	field := "properties." + strings.Join(keys, ".")
+	if !valid {
+		return nil, field, false
 	}
-	field := "metadata." + strings.Join(keys, ".")
-	var at any = e.Metadata
+	var at any = e.Properties
 	for _, k := range keys {
 		object, ok := asObject(at)
 		if !ok {
@@ -105,8 +106,9 @@ func (e Event) Text(property string) (string, string) {
 
 // Quantity is what one event adds to meter m: one for a count meter,
 // whatever the event carries; otherwise the integer its value property
-// holds, none when the event holds none. A value that is not an integer
-// from 0 to most is refused, naming its field.
+// holds. An event that holds none is refused usage_value_missing, as
+// OpenMeter and Stripe refuse it (an estimate's counts as none), and a value
+// that is not an integer from 0 to most is refused; each names its field.
 func (m Meter) Quantity(e Event, most int64) (int64, error) {
 	if m.Aggregation == catalog.AggregationCount {
 		return 1, nil
@@ -116,8 +118,12 @@ func (m Meter) Quantity(e Event, most int64) (int64, error) {
 		property = DefaultValueProperty
 	}
 	v, field, ok := e.lookup(property)
-	if !ok {
+	if !ok && e.Estimate {
 		return 0, nil
+	}
+	if !ok {
+		return 0, apperr.New(http.StatusUnprocessableEntity, billing.CodeUsageValueMissing,
+			fmt.Sprintf("meter %q reads the event's value at %s, which it does not hold", m.Key, field)).WithParam(field)
 	}
 	if n, ok := integerOf(v); ok && n >= 0 && n <= most {
 		return n, nil

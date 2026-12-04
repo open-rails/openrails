@@ -570,8 +570,11 @@ func (s *MoneyService) collectionMethodFor(ctx context.Context, q *gen.Queries, 
 	if descriptor, ok := rails.Lookup(models.Rail(method.Rail)); !ok || !descriptor.SupportsChargeSavedMethod {
 		return nil, ErrDefaultPaymentMethodInvalid
 	}
-	if opts.initiator == charge.InitiatorCustomer && (!rails.IsNMI(models.Rail(method.Rail)) || (method.Custodian != models.CustodianNMI && method.Custodian != models.CustodianHyperSwitch)) {
-		return nil, ErrCustomerPaymentUnsupported
+	if opts.initiator == charge.InitiatorCustomer {
+		custDesc, ok := custodians.DescriptorOf(method.Custodian)
+		if !ok || !custDesc.SupportsCustomerInitiatedCollection || !custDesc.SupportsRail(models.Rail(method.Rail)) {
+			return nil, ErrCustomerPaymentUnsupported
+		}
 	}
 	if opts.initiator == charge.InitiatorMerchant {
 		if err := requireCollectionAgreement(ctx, q, payments.CustodyOf(s.db), method, opts.read); err != nil {

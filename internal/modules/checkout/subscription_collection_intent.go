@@ -29,7 +29,7 @@ import (
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
+	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -317,7 +317,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 		if err := p.Instrument.Matches(method); err != nil {
 			return err
 		}
-		if method.Custodian == models.CustodianPlatform {
+		if desc, ok := custodians.DescriptorOf(method.Custodian); ok && desc.PortableAcrossPSPs {
 			agreement, err := payments.SubscriptionAgreement(ctx, q, in.MerchantID, p.Renewal.CustomerID, sub.ID, method.ID)
 			if err != nil {
 				return errors.Join(payments.ErrInstrumentChanged, err)
@@ -325,7 +325,7 @@ func (h *SubscriptionCollectionHandler) validateAndFence(ctx context.Context, in
 			if *payments.MandateLineage(agreement) != *p.Instrument.Mandate {
 				return payments.ErrInstrumentChanged
 			}
-			if err := nmiproxy.ValidateRecurringAccount(agreement.PspID, p.Instrument.PSPID); err != nil {
+			if err := nmidirect.ValidateRecurringAccount(agreement.PspID, p.Instrument.PSPID); err != nil {
 				return err
 			}
 		} else if err := payments.RecheckMandate(ctx, q, in.MerchantID, p.Instrument.Mandate); err != nil {
@@ -560,7 +560,7 @@ func (h *SubscriptionCollectionHandler) completePaid(ctx context.Context, in gen
 		return intents.Ambiguous(err.Error())
 	}
 	params := &subscriptions.RenewMembershipParams{Prepared: &p.Renewal, PreviousPeriodEnd: &p.PreviousPeriodEnd, PaymentCustodian: p.Instrument.Custodian, PaymentMethodID: p.PaymentMethodID, Rail: models.Rail(in.Rail), TransactionID: retained.TransactionID(), Amount: p.Renewal.Amount, AmountProvided: true, Currency: p.Renewal.Currency}
-	if p.Instrument.Custodian == models.CustodianPlatform {
+	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); ok && desc.PortableAcrossPSPs {
 		params.PaymentPSPID = p.Instrument.PSPID
 	}
 	if retained.ReversalKind() == "dispute" {

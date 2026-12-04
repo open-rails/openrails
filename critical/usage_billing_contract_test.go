@@ -230,7 +230,7 @@ func meterIn(t *testing.T, client *openrails.Client, currency catalog.Currency, 
 	require.NoError(t, err)
 }
 
-func usageIn(customer billing.CustomerID, currency catalog.Currency, id string, units int64) billing.UsageItem {
+func usageIn(customer billing.CustomerID, currency catalog.Currency, id string, units int64) billing.UsageEvent {
 	in := usageInput(customer, id, units)
 	in.Currency, in.EventType = currency, "compute-"+strings.ToLower(string(currency))
 	return in
@@ -640,7 +640,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, false)
 		// $30 reaches the credit line: the account is checked at once, and no
 		// pass runs before the archive.
-		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Usage: numbered(1, usageInput(customer, "pulled-forward", 3))})
+		syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Close: true, Events: []billing.UsageEvent{usageInput(customer, "pulled-forward", 3)}})
 		exported := usageDueAt(t, a.world, customer)
 		require.NotNil(t, exported)
 		require.False(t, exported.After(a.clock.Now()), "the crossing checks it at once, before its bill date")
@@ -847,7 +847,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		// invoice, its line naming its own period.
 		a.clock.Advance(time.Hour)
 		late := usageInput(customer, "late", 3)
-		late.OccurredAt = start.Add(time.Hour)
+		late.Timestamp = start.Add(time.Hour)
 		oneUsage(t, a.alpha, late)
 		runUsageDue(t, fleet)
 		rows, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: customer})
@@ -863,7 +863,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		require.False(t, owedAccruedAt(t, a.world, second.ID).Before(first.Usage.PeriodEndsAt), "late usage is owed after the invoice that billed its day")
 		require.True(t, second.Usage.PeriodEndsAt.After(first.Usage.PeriodEndsAt))
 		require.True(t, second.Usage.PeriodStartsAt.Equal(first.Usage.PeriodEndsAt), "the next period's invoice: %s", second.Usage.PeriodStartsAt)
-		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 30_000_000}}, periodless(t, late.OccurredAt, &second), "its line's period covers it")
+		same(t, []meteredLine{{meter: "compute", quantity: 3, amount: 30_000_000}}, periodless(t, late.Timestamp, &second), "its line's period covers it")
 	})
 	t.Run("OR-J26-S57/a-period-that-ends-within-a-day-bills-that-days-usage-in-it", func(t *testing.T) {
 		a, _, customer := usageBillingWorld(t, true)

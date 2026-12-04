@@ -194,8 +194,8 @@ export type OpenRailsErrorCode =
   | "usage_meter_invalid"
   | "usage_meter_not_found"
   | "usage_not_priced"
-  | "usage_out_of_order"
   | "usage_stream_not_found"
+  | "usage_value_missing"
   | "webhook_account_mismatch"
   | "webhook_invalid"
 
@@ -395,12 +395,12 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   unknown_field: { status: 400, type: "invalid_request_error", meaning: "The JSON body names a field the route does not accept; param is the field." },
   unsupported_media_type: { status: 415, type: "invalid_request_error", meaning: "The request body is not application/json." },
   usage_events_expired: { status: 400, type: "invalid_request_error", meaning: "Usage by invoker reads raw usage events, kept as long as the deployment keeps them (7 days by default); the window starts before them. History by event type and meter reaches back further. param is the window's start." },
-  usage_expired: { status: 422, type: "invalid_request_error", meaning: "The usage stream had not settled for longer than the event store keeps raw usage; its unsettled items are refused and not billed." },
+  usage_expired: { status: 422, type: "invalid_request_error", meaning: "The gate's stream could first have sent the event longer ago than the event store keeps raw usage; it is refused and not billed." },
   usage_meter_invalid: { status: 400, type: "invalid_request_error", meaning: "The meter definition is invalid." },
   usage_meter_not_found: { status: 404, type: "invalid_request_error", meaning: "The usage meter does not exist." },
   usage_not_priced: { status: 422, type: "invalid_request_error", meaning: "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field." },
-  usage_out_of_order: { status: 409, type: "invalid_request_error", meaning: "A usage item skips a number its stream has not settled; send the items in order." },
   usage_stream_not_found: { status: 404, type: "invalid_request_error", meaning: "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream." },
+  usage_value_missing: { status: 422, type: "invalid_request_error", meaning: "The usage event lacks the property its sum meter reads as its value (value_property, by default value)." },
   webhook_account_mismatch: { status: 400, type: "invalid_request_error", meaning: "The webhook's account does not match its payload." },
   webhook_invalid: { status: 400, type: "invalid_request_error", meaning: "The outbound webhook is invalid." },
 }
