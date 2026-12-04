@@ -770,13 +770,13 @@ products:
 			BillingPolicy: &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &windows}},
 		}})
 		require.NoError(t, err)
-		walletMeter(t, a.alpha, 100)
+		// Dollars, which the window counts in.
+		usageMeter(t, a.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
-		fund(t, a.alpha, customer, "purged-funds", 1000)
 		// A failed item counts in its grace window: limit usage to delete.
-		failed := walletInput(customer, "purged-failure", 1)
+		failed := usageInput(customer, "purged-failure", 1)
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(1))
-		settleUsage(t, a.alpha, newStream(), walletInput(customer, "purged", 2), failed)
+		settleUsage(t, a.alpha, newStream(), usageInput(customer, "purged", 2), failed)
 		// The rollup job has taken its window into the rollups.
 		ageUsage(t, a.world, "1", 10*time.Minute)
 		rollUp(t, a.world)

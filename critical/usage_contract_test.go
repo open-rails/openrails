@@ -215,44 +215,38 @@ func TestUsageContracts(t *testing.T) {
 			m.BillingPolicy = &billing.BillingPolicy{BillingPolicyTerms: billing.BillingPolicyTerms{BadSpendWindows: &[]billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 100, Currency: "USD"}}}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
+		// Dollars, which the grace window counts in: a charged failure is
+		// owed, as no wallet holds them.
 		customer := billing.CustomerID(uuid.New())
-		grant := func(id string, amount int64) {
-			_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: amount, Source: "critical", SourceID: id}})
-			require.NoError(t, err)
-		}
 		failed := func(id string, amount int64) billing.UsageEvent {
-			v := walletInput(customer, id, 0)
+			v := usageInput(customer, id, 0)
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
-		grant("grant-a", 300)
 		stream := newStream()
 		first := []billing.UsageEvent{failed("failed-once", 400)}
 		first[0].Timestamp = w.clock.Now()
 		settleUsage(t, w.alpha, stream, first...)
-		// A charged failure posts its own legs at once: 300 past the 100 of grace.
-		walletBalance(t, w.alpha, customer, 0, 0, 0)
-		ledger, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: walletUnit})
-		require.NoError(t, err)
-		require.Len(t, ledger.Items, 2, "the grant and the failure's charge")
+		// A charged failure is owed at once: 300 past the 100 of grace.
+		balance(t, w.alpha, customer, -300, 0, 0)
+		require.EqualValues(t, 300, owed(t, w.alpha, customer))
 
-		// Past raw retention grant A is empty and grant B funds the customer. The
-		// gate's resend, marked so, could repeat a copy the store has dropped:
-		// it is refused usage_expired, changed or not, and charges nothing.
+		// Past raw retention the gate's resend, marked so, could repeat a
+		// copy the store has dropped: it is refused usage_expired, changed or
+		// not, and charges nothing.
 		w.clock.Advance(36 * 24 * time.Hour)
 		storedAgo(t, w, stream, 36*24*time.Hour)
-		grant("grant-b", 1000)
 		changed := first[0]
 		changed.Amount = ptr(int64(500))
 		for _, resend := range [][]billing.UsageEvent{{changed}, first} {
 			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: resend, Resend: true})
 			require.Equal(t, billing.CodeUsageExpired, refusedItem(t, out, 0).Error.Code)
 		}
-		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
+		require.EqualValues(t, 300, owed(t, w.alpha, customer))
 
 		// The resend counted nothing toward this window's grace.
 		settleUsage(t, w.alpha, stream, failed("failed-next", 100))
-		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
+		require.EqualValues(t, 300, owed(t, w.alpha, customer))
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
 		w := newWorld(t)

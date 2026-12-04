@@ -245,9 +245,10 @@ func TestAllowanceDecisions(t *testing.T) {
 	t.Run("OR-J23-S53/a-rated-spend-window-reads-the-same-spend-however-often-the-store-has-run-the-read", func(t *testing.T) {
 		w := newWorld(t)
 		setTierSpendAllowance(t, w.alpha, "monthly", "free", "USD", 5000, catalog.UsagePeriod{Interval: "1 month"})
-		walletMeter(t, w.alpha, 100)
-		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), walletInput(customer, "priced", 5))
+		usageMeter(t, w.alpha, 100)
+		customer := billing.CustomerID(uuid.New())
+		onCredit(t, w.alpha, customer)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "priced", 5))
 		// ClickHouse compiles an expression from its fourth run: the reads
 		// after that price the same spend. (A metered entitlement reads its
 		// balance in PostgreSQL, not the store.)
@@ -333,47 +334,48 @@ func TestAllowanceDecisions(t *testing.T) {
 	t.Run("OR-J23-S14/a-request-past-the-balance-or-a-monthly-spend-cap-takes-from-neither", func(t *testing.T) {
 		w := newWorld(t)
 		setTierSpendAllowance(t, w.alpha, "monthly", "free", "USD", 5000, catalog.UsagePeriod{Interval: "1 month"})
-		meterForCapture(t, w)
+		meterForCaptureIn(t, w, "USD")
+		usd := func(amount int64) billing.CreditLimit { return billing.CreditLimit{Currency: "USD", Amount: amount} }
 		customer := billing.CustomerID(uuid.New())
-		fund(t, w.alpha, customer, "funded", 8000)
+		creditLines(t, w.alpha, customer, usd(8000))
 
-		// An open ticket holds the balance and the spend window alike; the
-		// balance's money moves only once its usage settles.
-		a := admitOne(t, w.alpha, walletReservation(customer, "a", 4000))
+		// An open ticket holds the credit line and the spend window alike;
+		// nothing is pending or owed until its usage settles.
+		a := admitOne(t, w.alpha, reservation(customer, "a", 4000))
 		require.True(t, a.Allowed())
-		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
+		balance(t, w.alpha, customer, 0, 0, 0)
 		line := customerAllowance(t, w.alpha, customer, "balance")
 		require.Equal(t, "USD", line.Unit)
 		same(t, billing.CustomerAllowance{CustomerID: customer, Allowance: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
-			"balance is a limit: the prepaid balance, what is spent, what gates hold and what remains")
+			"balance is an allowance: the credit line, what is spent, what gates hold and what remains")
 
-		refusal := requireAllowanceExhausted(t, admitOne(t, w.alpha, walletReservation(customer, "b", 2000)), "monthly")
+		refusal := requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(customer, "b", 2000)), "monthly")
 		require.NotNil(t, refusal.RetryAfterSeconds)
 		require.Positive(t, *refusal.RetryAfterSeconds)
-		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
+		balance(t, w.alpha, customer, 0, 0, 0)
 
-		c := admitOne(t, w.alpha, walletReservation(customer, "c", 1000))
+		c := admitOne(t, w.alpha, reservation(customer, "c", 1000))
 		require.True(t, c.Allowed(), "the window has exactly 1000 left")
 		c.release(t)
-		walletBalance(t, w.alpha, customer, 8000, 0, 8000)
+		balance(t, w.alpha, customer, 0, 0, 0)
 
-		// The capture is pending against the balance and settles in the window.
+		// The capture is pending on the line and settles in the window.
 		a.capture(t, computeUsage)
-		walletBalance(t, w.alpha, customer, 4000, 4000, 8000)
-		requireAllowanceExhausted(t, admitOne(t, w.alpha, walletReservation(customer, "d", 1500)), "monthly")
-		require.True(t, admitOne(t, w.alpha, walletReservation(customer, "e", 1000)).Allowed(), "4000 settled leaves 1000 in the window")
+		balance(t, w.alpha, customer, -4000, 4000, 0)
+		requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(customer, "d", 1500)), "monthly")
+		require.True(t, admitOne(t, w.alpha, reservation(customer, "e", 1000)).Allowed(), "4000 settled leaves 1000 in the window")
 
-		// The balance refuses while the window has room: the window takes nothing.
+		// The line refuses while the window has room: the window takes nothing.
 		thin := billing.CustomerID(uuid.New())
-		fund(t, w.alpha, thin, "thin", 500)
-		requireDenied(t, admitOne(t, w.alpha, walletReservation(thin, "x", 800)), billing.DenyInsufficientBalance)
-		walletBalance(t, w.alpha, thin, 500, 0, 500)
-		require.True(t, admitOne(t, w.alpha, walletReservation(thin, "y", 500)).Allowed())
-		fund(t, w.alpha, thin, "more", 4500)
-		require.True(t, admitOne(t, w.alpha, walletReservation(thin, "z", 4500)).Allowed(), "the refused 800 took nothing from the window")
-		fund(t, w.alpha, thin, "spare", 1000)
-		requireAllowanceExhausted(t, admitOne(t, w.alpha, walletReservation(thin, "q", 1)), "monthly")
-		walletBalance(t, w.alpha, thin, 6000, 0, 6000)
+		creditLines(t, w.alpha, thin, usd(500))
+		requireDenied(t, admitOne(t, w.alpha, reservation(thin, "x", 800)), billing.DenyInsufficientCredit)
+		balance(t, w.alpha, thin, 0, 0, 0)
+		require.True(t, admitOne(t, w.alpha, reservation(thin, "y", 500)).Allowed())
+		creditLines(t, w.alpha, thin, usd(5000))
+		require.True(t, admitOne(t, w.alpha, reservation(thin, "z", 4500)).Allowed(), "the refused 800 took nothing from the window")
+		creditLines(t, w.alpha, thin, usd(6000))
+		requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(thin, "q", 1)), "monthly")
+		balance(t, w.alpha, thin, 0, 0, 0)
 	})
 
 	t.Run("OR-J23-S16/an-overrun-settles-past-capacity-and-refuses-until-a-refill", func(t *testing.T) {
@@ -449,19 +451,19 @@ func TestAllowanceDecisions(t *testing.T) {
 
 	t.Run("OR-J23-S18/invokers-share-the-customers-tier-allowance", func(t *testing.T) {
 		w := newWorld(t)
-		meterForCapture(t, w)
+		meterForCaptureIn(t, w, "USD")
 		setGoldSpendAllowances(t, w)
 		customer := billing.CustomerID(uuid.New())
-		fund(t, w.alpha, customer, "funded", 10_000)
+		onCredit(t, w.alpha, customer)
 		key := func(p billing.AdmitParams, invoker string) billing.AdmitParams {
 			p.Invoker = invoker
 			return p
 		}
-		require.True(t, admitOne(t, w.alpha, key(walletReservation(customer, "key-one", 600), "apiKey:one")).Allowed())
-		requireAllowanceExhausted(t, admitOne(t, w.alpha, key(walletReservation(customer, "key-two", 600), "apiKey:two")), "monthly")
-		require.True(t, admitOne(t, w.alpha, key(walletReservation(customer, "key-two-small", 400), "apiKey:two")).Allowed())
-		// Open tickets hold their windows. No charge is posted before capture.
-		walletBalance(t, w.alpha, customer, 10_000, 0, 10_000)
+		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-one", 600), "apiKey:one")).Allowed())
+		requireAllowanceExhausted(t, admitOne(t, w.alpha, key(reservation(customer, "key-two", 600), "apiKey:two")), "monthly")
+		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-two-small", 400), "apiKey:two")).Allowed())
+		// Open tickets hold their windows. Nothing is pending or owed before capture.
+		balance(t, w.alpha, customer, 0, 0, 0)
 	})
 
 	t.Run("OR-J23-S33/rated-spend-from-usd-and-eur-shares-one-metered-allowance", func(t *testing.T) {
@@ -469,26 +471,24 @@ func TestAllowanceDecisions(t *testing.T) {
 			w.deps.FXTransport = fixedFX(t, map[[2]string]float64{{"eur", "usd"}: 1.25, {"usd", "eur"}: 0.8})
 		})
 		setTierSpendAllowance(t, w.alpha, "hourly", "free", "USD", 100_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
-		_, price := walletMeter(t, w.alpha, 10_000_000)
+		_, price := usageMeter(t, w.alpha, 10_000_000)
 		price.Currency = "EUR"
 		_, err := setMeterAndPrice(t.Context(), w.alpha, "euro-compute",
 			billing.SetMeterParams{EventType: "euro-compute", ValueProperty: "units", Aggregation: catalog.AggregationSum}, price)
 		require.NoError(t, err)
+		// A credit line in each currency, before the tier opens EUR's
+		// account: only the spend cap refuses below.
 		customer := billing.CustomerID(uuid.New())
-		fund(t, w.alpha, customer, "funded", 300_000_000)
-		_, err = w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
-			CustomerID: customer, Currency: "EUR", Amount: 300_000_000, Source: "critical", SourceID: "funded-eur",
-		}})
-		require.NoError(t, err)
+		creditLines(t, w.alpha, customer, billing.CreditLimit{Currency: "USD", Amount: 300_000_000}, billing.CreditLimit{Currency: "EUR", Amount: 300_000_000})
 		setCustomerTier(t, w, customer, "EUR", "gold")
 		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "requests", billing.SetAllowanceParams{
 			Meter: "euro-compute", Amount: "10", Levels: []catalog.AllowanceLevel{{Tier: ptr("gold"), Amount: "20"}},
 			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling},
 		})
 		require.NoError(t, err)
-		euro := walletInput(customer, "euro", 4)
+		euro := usageInput(customer, "euro", 4)
 		euro.Currency, euro.EventType = "EUR", "euro-compute"
-		settleUsage(t, w.alpha, newStream(), walletInput(customer, "dollar", 5), euro)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "dollar", 5), euro)
 		require.EqualValues(t, 100_000_000, customerAllowance(t, w.alpha, customer, "hourly").Used,
 			"50 USD and 40 EUR at 1.25 settle in the USD tier's limit")
 		// The EUR tier reaches the gold level, whatever the request's
@@ -496,7 +496,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		requests := customerAllowance(t, w.alpha, customer, "requests")
 		require.EqualValues(t, 4*catalog.Unit, requests.Used)
 		require.EqualValues(t, 20*catalog.Unit, requests.Capacity)
-		more := walletReservation(customer, "over", 1)
+		more := reservation(customer, "over", 1)
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, more), "hourly")
 		more.Currency = "EUR"
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, more), "hourly")
@@ -506,14 +506,15 @@ func TestAllowanceDecisions(t *testing.T) {
 		t.Run("a-fixed-window-tiled-from-the-epoch-counts-its-priced-usage-and-a-first-use-window-is-refused", func(t *testing.T) {
 			w := newWorld(t)
 			setTierSpendAllowance(t, w.alpha, "hour", "free", "USD", 500, catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorSubscription})
-			walletMeter(t, w.alpha, 100)
-			customer, _ := fundedCustomer(t, w)
-			settleUsage(t, w.alpha, newStream(), walletInput(customer, "in-the-hour", 5))
+			usageMeter(t, w.alpha, 100)
+			customer := billing.CustomerID(uuid.New())
+			onCredit(t, w.alpha, customer)
+			settleUsage(t, w.alpha, newStream(), usageInput(customer, "in-the-hour", 5))
 			hour := customerAllowance(t, w.alpha, customer, "hour")
 			require.EqualValues(t, 500, hour.Used)
 			epoch := time.Unix(0, 0).UTC()
 			same(t, ptr(epoch.Add(w.clock.Now().Sub(epoch)/time.Hour*time.Hour)), hour.WindowStartsAt)
-			requireAllowanceExhausted(t, admitOne(t, w.alpha, walletReservation(customer, "over", 100)), "hour")
+			requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(customer, "over", 100)), "hour")
 			// Rated spend keeps no window start of its own: no first-use window.
 			for _, reset := range []catalog.UsagePeriod{{Interval: "1 hour", Kind: "session"}, {Interval: "1 hour", Anchor: catalog.AnchorFirstUse}} {
 				_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "session", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Amount: "0.0005 USD", UsagePeriod: &reset})
@@ -523,9 +524,10 @@ func TestAllowanceDecisions(t *testing.T) {
 		t.Run("a-rate-limit-drains-as-time-passes", func(t *testing.T) {
 			w := newWorld(t)
 			setTierSpendAllowance(t, w.alpha, "rate", "free", "USD", 600, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRate})
-			walletMeter(t, w.alpha, 100)
-			customer, _ := fundedCustomer(t, w)
-			settleUsage(t, w.alpha, newStream(), walletInput(customer, "at-the-rate", 6))
+			usageMeter(t, w.alpha, 100)
+			customer := billing.CustomerID(uuid.New())
+			onCredit(t, w.alpha, customer)
+			settleUsage(t, w.alpha, newStream(), usageInput(customer, "at-the-rate", 6))
 			require.EqualValues(t, 600, customerAllowance(t, w.alpha, customer, "rate").Used)
 			// Half a window on, about half has drained.
 			w.clock.Advance(30 * time.Minute)
@@ -538,9 +540,10 @@ func TestAllowanceDecisions(t *testing.T) {
 			quarter := w.clock.Now().UTC().Truncate(15 * time.Minute).Add(15 * time.Minute)
 			w.clock.advanceTo(quarter.Add(time.Minute))
 			setTierSpendAllowance(t, w.alpha, "rolling", "free", "USD", 500, catalog.UsagePeriod{Interval: "5 minutes", Kind: catalog.PeriodRolling})
-			walletMeter(t, w.alpha, 100)
-			customer, _ := fundedCustomer(t, w)
-			settleUsage(t, w.alpha, newStream(), walletInput(customer, "in-the-window", 5))
+			usageMeter(t, w.alpha, 100)
+			customer := billing.CustomerID(uuid.New())
+			onCredit(t, w.alpha, customer)
+			settleUsage(t, w.alpha, newStream(), usageInput(customer, "in-the-window", 5))
 			require.EqualValues(t, 500, customerAllowance(t, w.alpha, customer, "rolling").Used)
 			w.clock.advanceTo(quarter.Add(8 * time.Minute))
 			require.Zero(t, customerAllowance(t, w.alpha, customer, "rolling").Used, "the usage left the window, within its quarter hour")
