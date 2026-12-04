@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/incidents"
 )
@@ -40,6 +42,7 @@ func TestAnOverflowedTotalRefusesItsAccountAndNamesOneIncidentPerPeriod(t *testi
 	var over *UsageTotalOverflow
 	require.True(t, errors.As(err, &over))
 	require.Equal(t, customer, over.Customer)
+	require.ErrorIs(t, fmt.Errorf("wrapped by a caller: %w", err), db.ErrUsageTotalOverflow, "code holding only a db.UsageLedger recognises it")
 	require.ErrorContains(t, err, "usage.total_overflow")
 	require.ErrorContains(t, err, "bytes")
 

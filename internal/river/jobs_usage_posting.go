@@ -55,8 +55,7 @@ func (w UsagePostingWorker) Pass(ctx context.Context) error {
 			})
 			// An overflowed total blocks its own account, reported by its
 			// incident; the pass goes on and does not fail for it.
-			var over *ledger.UsageTotalOverflow
-			if errors.As(err, &over) {
+			if errors.Is(err, db.ErrUsageTotalOverflow) {
 				if w.Log != nil {
 					w.Log.WarnContext(ctx, "usage posting refused: total overflow", "merchant", row.MerchantID, "customer", row.CustomerID, "currency", row.Currency, "error", err)
 				}
