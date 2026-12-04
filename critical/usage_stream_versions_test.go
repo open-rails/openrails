@@ -386,15 +386,15 @@ func TestUsageStreamVersions(t *testing.T) {
 
 	t.Run("OR-J24-S22/usage-after-a-wallet-grant-lapses-never-draws-it", func(t *testing.T) {
 		w := newWorld(t, calendarMonths, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(12 * time.Hour)) })
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		expires := w.clock.Now().Add(time.Hour)
 		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "lapsing", ExpiresAt: &expires}})
 		require.NoError(t, err)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "while-live", 2))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "while-live", 2))
 		w.clock.Advance(2 * time.Hour)
-		settleUsage(t, w.alpha, stream, usageInput(customer, "after-it-lapsed", 3))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "after-it-lapsed", 3))
 		fleet := startFleet(t, w)
 		nextMonth(w)
 		postDays(t, fleet)

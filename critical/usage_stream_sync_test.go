@@ -440,7 +440,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 	t.Run("OR-J24-S45/a-usage-hold-naming-a-customer-another-transaction-spends-does-not-wait", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		stream := newStream()
 		syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream})
 		// A host transaction holds the customer's spend lock.

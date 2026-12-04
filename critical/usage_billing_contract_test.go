@@ -407,7 +407,7 @@ func TestUsageBillingContracts(t *testing.T) {
 		})
 		_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "ten"}})
 		require.NoError(t, err)
-		oneUsage(t, a.alpha, usageInput(customer, "debt-without-opt-in", 3))
+		oneUsage(t, a.alpha, walletInput(customer, "debt-without-opt-in", 3))
 		fleet := startFleet(t, a.world)
 		nextMonth(a.world)
 		postDays(t, fleet)

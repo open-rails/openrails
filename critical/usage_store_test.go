@@ -405,17 +405,17 @@ func TestUsageStore(t *testing.T) {
 			conn = &downConn{Conn: w.deps.ClickHouse}
 			w.deps.ClickHouse = conn
 		})
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		user, _ := fundedCustomer(t, w)
 		other := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, other, "other", 1000)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, usageInput(user, "before", 1))
+		settleUsage(t, w.alpha, stream, walletInput(user, "before", 1))
 		balance(t, w.alpha, user, 900, 100, 1000)
 		fleet := startFleet(t, w)
 
 		conn.down.Store(true)
-		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{usageInput(user, "during", 2)}})
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{walletInput(user, "during", 2)}})
 		requireUnavailable(t, err)
 		// Pending usage is the store's: a balance with usage to post waits
 		// for it, while funding still moves it.
@@ -443,7 +443,7 @@ func TestUsageStore(t *testing.T) {
 		require.EqualValues(t, -100, deductions[0].Amount, "it posts once the store answers")
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, user), 1, "and once")
-		settleUsage(t, w.alpha, stream, usageInput(user, "during", 2))
+		settleUsage(t, w.alpha, stream, walletInput(user, "during", 2))
 		balance(t, w.alpha, user, 1200, 200, 1400)
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "every item settled once")
 	})
@@ -790,9 +790,9 @@ products:
 
 	t.Run("OR-J24-S52/a-database-starts-without-its-store-and-its-usage-waits-for-the-store-to-post-once", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
-		usageMeter(t, w.alpha, 100)
+		walletMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "pending", 2))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "pending", 2))
 		other := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, other, "funded", 500)
 		ctx := t.Context()
@@ -817,7 +817,7 @@ products:
 		require.NoError(t, err)
 		require.Empty(t, applied.Failed)
 		require.Equal(t, 1, applied.ProductsChanged)
-		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(other, "metered", 1)}})
+		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{walletInput(other, "metered", 1)}})
 		requireNoStore(t, err)
 		_, err = invoke[*billing.Wallet](ctx, client, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		requireNoStore(t, err)
@@ -868,7 +868,7 @@ products:
 		w.engine = engine
 		client, err = declaredMerchant(engine, "alpha")
 		require.NoError(t, err)
-		settleUsage(t, client, newStream(), usageInput(other, "after-the-attach", 1))
+		settleUsage(t, client, newStream(), walletInput(other, "after-the-attach", 1))
 		balance(t, client, other, 400, 100, 500)
 	})
 
@@ -1017,15 +1017,15 @@ products:
 
 	t.Run("OR-J24-S55/equal-stream-ids-and-numbers-under-two-merchants-stay-apart", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
-		usageMeter(t, w.beta, 100)
+		walletMeter(t, w.alpha, 100)
+		walletMeter(t, w.beta, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "alpha", 1000)
 		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "beta"}})
 		require.NoError(t, err)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, usageInput(customer, "same", 2))
-		settleUsage(t, w.beta, stream, usageInput(customer, "same", 3))
+		settleUsage(t, w.alpha, stream, walletInput(customer, "same", 2))
+		settleUsage(t, w.beta, stream, walletInput(customer, "same", 3))
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		balance(t, w.beta, customer, 700, 300, 1000)
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))

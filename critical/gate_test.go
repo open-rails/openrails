@@ -557,7 +557,7 @@ func TestGate(t *testing.T) {
 
 	t.Run("OR-J23-S37/four-gates-racing-a-small-balance-overshoot-at-most-the-bound", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		usageMeter(t, a.alpha, 100)
+		walletMeter(t, a.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "funded", 40_000)
 		gates := make([]*openrails.Gate, 4)
@@ -603,7 +603,7 @@ func TestGate(t *testing.T) {
 
 	t.Run("OR-J23-S38/two-gates-and-an-unreachable-openrails-spend-at-most-the-remaining", func(t *testing.T) {
 		a := newAuthorityWorld(t)
-		usageMeter(t, a.alpha, 100)
+		walletMeter(t, a.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, a.alpha, customer, "funded", 10_000)
 		type process struct {

@@ -196,7 +196,7 @@ func sortedLines(lines []meteredLine) []meteredLine {
 
 func lapseOnTheDraft(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
-	usageMeter(t, w.alpha, 1)
+	walletMeter(t, w.alpha, 1)
 	customer, lasting := fundedCustomer(t, w)
 	lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 100,
@@ -204,9 +204,9 @@ func lapseOnTheDraft(t *testing.T) {
 	require.NoError(t, err)
 	lapsing := grants[0]
 	w.clock.advanceTo(lapse.Add(30 * time.Minute))
-	before := usageInput(customer, "before", 60)
+	before := walletInput(customer, "before", 60)
 	before.Timestamp = lapse.Add(-30 * time.Minute)
-	after := usageInput(customer, "after", 25)
+	after := walletInput(customer, "after", 25)
 	after.Timestamp = lapse.Add(10 * time.Minute)
 	settleUsage(t, w.alpha, newStream(), before, after)
 
@@ -246,13 +246,13 @@ func lapseOnTheDraft(t *testing.T) {
 
 func runningChargeLine(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
-	usageMeter(t, w.alpha, 100)
+	walletMeter(t, w.alpha, 100)
 	customer, _ := fundedCustomer(t, w)
 	month, end := monthOf(w.clock.Now())
 	started := w.clock.Now().UTC()
 	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: walletUnit, RatePerHour: 60})
 	require.NoError(t, err)
-	settleUsage(t, w.alpha, newStream(), usageInput(customer, "work", 2))
+	settleUsage(t, w.alpha, newStream(), walletInput(customer, "work", 2))
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)

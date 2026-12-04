@@ -108,15 +108,15 @@ func TestUsageRecovery(t *testing.T) {
 		})
 		t.Run("a-running-charge-posted-at-the-lapse-draws-it-too", func(t *testing.T) {
 			w := newWorld(t, earlyInMonth)
-			usageMeter(t, w.alpha, 1)
+			walletMeter(t, w.alpha, 1)
 			customer := billing.CustomerID(uuid.New())
 			grantID, lapse := lapsing(t, w, customer, 100)
 			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapsing", CustomerID: customer, Currency: walletUnit, RatePerHour: 30})
 			require.NoError(t, err)
 			stream := newStream()
-			settleUsage(t, w.alpha, stream, usageInput(customer, "before", 50))
+			settleUsage(t, w.alpha, stream, walletInput(customer, "before", 50))
 			w.clock.advanceTo(lapse.Add(10 * time.Minute))
-			settleUsage(t, w.alpha, stream, usageInput(customer, "after", 40))
+			settleUsage(t, w.alpha, stream, walletInput(customer, "after", 40))
 			fleet := quietFleet(t, w)
 			require.False(t, runPass(t, fleet))
 			grant := expired(t, w, grantID)
@@ -129,7 +129,7 @@ func TestUsageRecovery(t *testing.T) {
 		// The posting before the lapse takes what occurred before it from
 		// history's quarter hours and the raw events of the last.
 		w := newWorld(t, earlyInMonth, calendarMonths)
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
 		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 100,
@@ -138,9 +138,9 @@ func TestUsageRecovery(t *testing.T) {
 		// One sync after the lapse, before any look expired the grant, carries
 		// usage from either side of it.
 		w.clock.advanceTo(lapse.Add(30 * time.Minute))
-		before := usageInput(customer, "before", 60)
+		before := walletInput(customer, "before", 60)
 		before.Timestamp = lapse.Add(-30 * time.Minute)
-		after := usageInput(customer, "after", 25)
+		after := walletInput(customer, "after", 25)
 		after.Timestamp = lapse.Add(10 * time.Minute)
 		settleUsage(t, w.alpha, newStream(), before, after)
 		fleet := quietFleet(t, w)
@@ -157,13 +157,13 @@ func TestUsageRecovery(t *testing.T) {
 
 	t.Run("OR-J24-S65/a-merchants-configuration-first-read-inside-credit-expiry-loads", func(t *testing.T) {
 		w := newWorld(t, earlyInMonth)
-		usageMeter(t, w.alpha, 1)
+		walletMeter(t, w.alpha, 1)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().UTC().Add(time.Hour)
 		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 100,
 			Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 		require.NoError(t, err)
-		settleUsage(t, w.alpha, newStream(), usageInput(customer, "before", 30))
+		settleUsage(t, w.alpha, newStream(), walletInput(customer, "before", 30))
 		w.clock.advanceTo(lapse.Add(10 * time.Minute))
 		fleet := quietFleet(t, w)
 		// The process forgets the merchant's configuration, as one that has

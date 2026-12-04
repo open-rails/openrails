@@ -222,7 +222,7 @@ func TestUsageContracts(t *testing.T) {
 			require.NoError(t, err)
 		}
 		failed := func(id string, amount int64) billing.UsageEvent {
-			v := usageInput(customer, id, 0)
+			v := walletInput(customer, id, 0)
 			v.Outcome, v.Amount = billing.UsageFailed, ptr(amount)
 			return v
 		}
@@ -257,8 +257,8 @@ func TestUsageContracts(t *testing.T) {
 	})
 	t.Run("OR-J24-S36/a-meter-correction-holds-only-its-own-merchants-usage", func(t *testing.T) {
 		w := newWorld(t)
-		usageMeter(t, w.alpha, 100)
-		usageMeter(t, w.beta, 100)
+		walletMeter(t, w.alpha, 100)
+		walletMeter(t, w.beta, 100)
 		customer, own := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		_, err := w.beta.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 1000, Source: "critical", SourceID: "funded"}})
 		require.NoError(t, err)
@@ -297,7 +297,7 @@ func TestUsageContracts(t *testing.T) {
 			AND classid::bigint = (hashtextextended($1, 0) >> 32) & 4294967295 AND objid::bigint = hashtextextended($1, 0) & 4294967295`, fence).Scan(&correction))
 		settled := make(chan error, 1)
 		go func() {
-			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(own, "alpha-during-correction", 2)}})
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{walletInput(own, "alpha-during-correction", 2)}})
 			settled <- err
 		}()
 		eventually(t, func() bool {
@@ -313,7 +313,7 @@ func TestUsageContracts(t *testing.T) {
 		// Beta settles usage while alpha's correction is open.
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		out, err := invoke[*billing.SyncUsageResult](ctx, w.beta, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(customer, "beta-during-correction", 2)}})
+		out, err := invoke[*billing.SyncUsageResult](ctx, w.beta, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{walletInput(customer, "beta-during-correction", 2)}})
 		require.NoError(t, err, "another merchant's settlement waits for nothing")
 		require.Empty(t, out.Refused)
 		balance(t, w.beta, customer, 800, 200, 1000)
