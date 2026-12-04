@@ -123,8 +123,8 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 // as its earliest copy holds it, by event id: an earlier attempt of a resend,
 // or an earlier copy of the event by any path. The first copy wins whichever
 // customer it names: intake answers such an event as stored. Each event is
-// looked up by its id within the merchant through the by_event projection
-// (merchant, event id), so a lookup reads about one granule per id; since,
+// looked up by its id within the merchant through the by_event bloom filter
+// on event_id, so a lookup reads about one granule per id; since,
 // the earliest such a copy could have been, keeps the read to recent
 // partitions. The ids are asked for storedChunk at a time, so no query
 // outgrows ClickHouse's max_query_size.

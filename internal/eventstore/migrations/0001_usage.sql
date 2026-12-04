@@ -18,10 +18,13 @@
 -- (version), so an event stays in the window that first took it. Kept the
 -- deployment's Config.ClickHouse.EventsKeptDays after ingestion (Open sets
 -- the TTL; 7 days here), whole days at a time: usage dated back to the late
--- window still reaches the rollups. by_ingest indexes the rows by
--- ingested_at for the rollup job and the reads of the tail it has not rolled
--- up yet; by_event by event id, for intake's lookup of an earlier copy under
--- whichever customer. What varies per event compresses with ZSTD.
+-- window still reaches the rollups. Reads by ingest time (the rollup job,
+-- the tail it has not rolled up yet) skip the parts whose ingested_at range
+-- misses theirs. by_event, a bloom filter on event_id, keeps intake's lookup
+-- of an earlier copy under whichever customer to the granules holding it. No
+-- projection: ClickHouse checks a projection's built-in merge pool settings
+-- (up to 25 tasks), not the server's, so one refuses a small server. What
+-- varies per event compresses with ZSTD.
 CREATE TABLE IF NOT EXISTS {database}.usage_events (
     merchant_id UUID,
     event_id UUID,
@@ -53,13 +56,12 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     `limits.window_ends_at` Array(Nullable(DateTime64(6, 'UTC'))),
     `limits.units` Array(Int64),
     version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at)),
-    PROJECTION by_ingest (SELECT _part_offset ORDER BY ingested_at),
-    PROJECTION by_event (SELECT _part_offset ORDER BY merchant_id, event_id)
+    INDEX by_event event_id TYPE bloom_filter(0.001) GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, customer_id, event_id)
 TTL toDateTime(ingested_at) + INTERVAL 7 DAY
-SETTINGS ttl_only_drop_parts = 1, deduplicate_merge_projection_mode = 'rebuild';
+SETTINGS ttl_only_drop_parts = 1;
 
 -- Every rollup holds three kinds of row, by ingest_window (minutes since the
 -- epoch). Window 0 is the running total every read sums. A window's own rows
