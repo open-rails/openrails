@@ -367,6 +367,9 @@ func requireTypedHostFacts(t *testing.T, events []billing.Event) {
 
 func eventLog(t *testing.T, client *openrails.Client) []billing.Event {
 	t.Helper()
+	if w, ok := worldsByMerchant.Load(client.MerchantID()); ok {
+		balancesChecked(t, w.(*world))
+	}
 	var events []billing.Event
 	params := billing.EventListParams{Limit: 500}
 	for {

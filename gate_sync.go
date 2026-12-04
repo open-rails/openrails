@@ -776,7 +776,11 @@ func (g *gateState) syncOnce() {
 		}
 	}
 	holds := g.holdsLocked(carried, build-1)
+	// An item sent before and not settled may be in the store: the server
+	// looks for its copy only when told.
+	resend := false
 	for _, e := range head {
+		resend = resend || e.sends > 0
 		e.sends++
 	}
 	var keys []string
@@ -791,7 +795,7 @@ func (g *gateState) syncOnce() {
 	g.active = false
 	g.mu.Unlock()
 
-	params := billing.SyncUsageParams{StreamID: g.stream, Usage: usage, Holds: holds, Views: views, Close: closing}
+	params := billing.SyncUsageParams{StreamID: g.stream, Usage: usage, Holds: holds, Views: views, Close: closing, Resend: resend}
 	sent := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	res, err := g.c.syncUsage(ctx, params)
@@ -1158,7 +1162,8 @@ func (g *gateState) resendOnce(stream billing.UsageStreamID) (progress, ok bool)
 		return false, true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
-	res, err := g.c.syncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: usage, Close: true})
+	// An earlier process may have sent it: always a resend.
+	res, err := g.c.syncUsage(ctx, billing.SyncUsageParams{StreamID: stream, Usage: usage, Close: true, Resend: true})
 	cancel()
 	if err != nil && unreachable(err) {
 		return false, false

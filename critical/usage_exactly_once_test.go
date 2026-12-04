@@ -114,7 +114,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 
 		// Sent again, the sync finds the attempt's copies: it settles the
 		// items and the store takes no second copy.
-		out := settleUsage(t, w.alpha, stream, items...)
+		out := resendUsage(t, w.alpha, stream, items...)
 		require.EqualValues(t, 3, out.Usage.ThroughN)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		balance(t, w.alpha, customer, 997, 3, 1000)
@@ -186,7 +186,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 			holdMerges(t, w)
 			balance(t, w.alpha, customer, 996, 4, 1000)
 
-			settleUsage(t, w.alpha, stream, items...)
+			resendUsage(t, w.alpha, stream, items...)
 			require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w), "the resend found the attempt's copies and took none again")
 			balance(t, w.alpha, customer, 996, 4, 1000)
 			rollUp(t, w)
@@ -203,7 +203,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 			rollUp(t, w)
 			holdMerges(t, w)
 
-			settleUsage(t, w.alpha, stream, items...)
+			resendUsage(t, w.alpha, stream, items...)
 			require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the resend found the attempt's copies and took none again")
 			balance(t, w.alpha, customer, 997, 3, 1000)
 			rollUp(t, w)
@@ -233,7 +233,7 @@ func TestUsageExactlyOnce(t *testing.T) {
 
 		// The store answers: the resend settles, nothing is parked, and each
 		// item is billed once.
-		settleUsage(t, w.alpha, stream, outage...)
+		resendUsage(t, w.alpha, stream, outage...)
 		require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w))
 		balance(t, w.alpha, customer, 996, 4, 1000)
 		require.Empty(t, incidentsOf(t, w.alpha, incidents.UsageBatchExpired, "", ""))

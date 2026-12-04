@@ -127,11 +127,12 @@ func (s *Store) InsertUsage(ctx context.Context, events []UsageEvent) error {
 }
 
 // StoredSince are those of the events the store took at or after since, each
-// as its earliest copy holds it: a sync's earlier attempt that reached the
-// store before its commit failed. The first copy wins: the sync settles such
-// an item as stored. since is the earliest such an attempt could have been,
-// so the read stays on recent rows. The events are asked for storedChunk at
-// a time, so no query outgrows ClickHouse's max_query_size.
+// as its earliest copy holds it: a resent sync's earlier attempt that reached
+// the store before its commit failed. The first copy wins: the sync settles
+// such an item as stored. Each event is looked up by its key (merchant,
+// customer, event id), and since, the earliest such an attempt could have
+// been, keeps the read to recent partitions. The events are asked for
+// storedChunk at a time, so no query outgrows ClickHouse's max_query_size.
 func (s *Store) StoredSince(ctx context.Context, since time.Time, events []UsageEvent) (map[uuid.UUID]UsageEvent, error) {
 	out := map[uuid.UUID]UsageEvent{}
 	mid, err := s.merchant(ctx)
@@ -139,22 +140,17 @@ func (s *Store) StoredSince(ctx context.Context, since time.Time, events []Usage
 		return out, err
 	}
 	for chunk := range slices.Chunk(events, storedChunk) {
-		customers, ids := map[uuid.UUID]bool{}, make([]string, 0, len(chunk))
+		keys := make([]string, 0, len(chunk))
 		for _, e := range chunk {
-			customers[uuid.UUID(e.CustomerID)] = true
-			ids = append(ids, "'"+e.EventID.String()+"'")
-		}
-		who := make([]string, 0, len(customers))
-		for c := range customers {
-			who = append(who, uuidLiteral(c))
+			keys = append(keys, "('"+uuid.UUID(e.CustomerID).String()+"', '"+e.EventID.String()+"')")
 		}
 		sql := fmt.Sprintf(`SELECT event_id, customer_id, currency, event_type, invoker, toString(outcome), toString(refusal), stream_id, n, occurred_at,
        period_starts_at, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated,
        limits.key, limits.window_starts_at, limits.window_ends_at, limits.units
 FROM {database}.usage_events
-WHERE merchant_id = %s AND customer_id IN (%s) AND ingested_at >= %s AND event_id IN (%s)
+WHERE merchant_id = %s AND (customer_id, event_id) IN (%s) AND ingested_at >= %s
 ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
-			mid, strings.Join(who, ", "), timeLiteral(since), strings.Join(ids, ", "))
+			mid, strings.Join(keys, ", "), timeLiteral(since))
 		err := s.query(ctx, "read stored usage", sql, func(rows interface{ Scan(...any) error }) error {
 			var e UsageEvent
 			var customer uuid.UUID
@@ -188,8 +184,8 @@ ORDER BY event_id, ingested_at LIMIT 1 BY event_id`,
 	return out, nil
 }
 
-// storedChunk bounds the events one StoredSince query names: each adds an
-// event id and at most a customer id, about 90 bytes of query.
+// storedChunk bounds the events one StoredSince query names: each adds a
+// (customer, event id) pair, about 84 bytes of query.
 const storedChunk = 1500
 
 // Ping checks the connection for a caller without changing shared health.

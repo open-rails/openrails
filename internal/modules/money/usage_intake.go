@@ -131,6 +131,8 @@ type UsageIntake struct {
 	// charged and forgiven split each failed item's stated amount.
 	charged, forgiven []int64
 	now               time.Time
+	// anchors are the batch's accounts' period anchors, read once.
+	anchors map[account]periodAnchor
 }
 
 // limitOpening is a session or first-use window a batch opens, or the next
@@ -246,6 +248,7 @@ func (s *MoneyService) PrepareUsageTx(ctx context.Context, q *gen.Queries, settl
 	if err != nil {
 		return nil, err
 	}
+	b.anchors = anchors
 	defs, err := limits.Definitions(ctx, q, merchantID)
 	if err != nil {
 		return nil, err
@@ -591,6 +594,9 @@ func (s *MoneyService) locateItems(ctx context.Context, q *gen.Queries, b *Usage
 			var err error
 			reader := b.reader(q, customer, readAt)
 			reader.Period = func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
+				if a, ok := b.anchors[account{customer, unit}]; ok {
+					return a.period(at)
+				}
 				return s.PricingPeriod(ctx, q, b.merchant, customer, unit, at)
 			}
 			if current, err = reader.Windows(ctx, defs); err != nil {

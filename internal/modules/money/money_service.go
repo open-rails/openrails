@@ -76,6 +76,8 @@ type MoneyService struct {
 	known map[UsageAccount]int64
 	// admission keeps usage holds and rate limits' counts (SetAdmission).
 	admission *admissionstate.Store
+	// checks runs usage syncs' balance checks on the replica (BalanceChecks).
+	checks *balanceChecks
 }
 
 func NewMoneyService(database *db.DB, clocks ...clockwork.Clock) *MoneyService {

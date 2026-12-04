@@ -227,6 +227,7 @@ func myBillingModes(t *testing.T, a *authorityWorld) map[catalog.Currency]billin
 // usageDueAt is when the customer's USD usage account is next checked.
 func usageDueAt(t *testing.T, w *world, customer billing.CustomerID) *time.Time {
 	t.Helper()
+	balancesChecked(t, w)
 	var due *time.Time
 	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT usage_due_at FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
 		" WHERE customer_id = $1 AND currency = 'USD'", customer.UUID()).Scan(&due))
