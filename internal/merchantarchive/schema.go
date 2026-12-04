@@ -281,6 +281,10 @@ func introspectSchema(ctx context.Context, tx pgx.Tx) (schemaPlan, error) {
 			derivedFound[table+"."+name] = true
 			continue
 		}
+		if valueTypes[typ] == nil {
+			colRows.Close()
+			return schemaPlan{}, &Error{Code: "unsupported_state", Table: table, Err: fmt.Errorf("archived column %s is %s, a type the archive cannot read", name, typ)}
+		}
 		colsByTable[table] = append(colsByTable[table], columnPlan{Name: name, Type: typ, NotNull: notNull})
 	}
 	if err := colRows.Err(); err != nil {
@@ -694,6 +698,19 @@ func CheckSchemaSnapshot(tables []SnapshotTable) error {
 		}
 		if kindOf(c.Type) == notText {
 			return fmt.Errorf("the content screen names %s, which is not text", name)
+		}
+	}
+	for _, name := range readColumns {
+		table, column, _ := strings.Cut(name, ".")
+		if _, err := archivedColumn(table, column); err != nil {
+			return fmt.Errorf("the content screen reads %s: %w", name, err)
+		}
+	}
+	for _, t := range archived {
+		for _, c := range t.Columns {
+			if valueTypes[c.Type] == nil && !c.Generated && !c.Identity && !slices.Contains(omittedColumns[t.Name], c.Name) {
+				return fmt.Errorf("billing.%s.%s is %s, a type the archive cannot read before PostgreSQL does: give valueTypes a reader", t.Name, c.Name, c.Type)
+			}
 		}
 	}
 

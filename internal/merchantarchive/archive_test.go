@@ -3,8 +3,10 @@ package merchantarchive
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -163,6 +165,20 @@ func TestCopyFailuresClassify(t *testing.T) {
 	_, _ = reader.CopyReader(func(string) (string, error) { return "", refused }).Read(make([]byte, 64))
 	if err := copyFailure(reader, "customers", &pgconn.PgError{Code: "57014"}); !errors.Is(err, refused) {
 		t.Fatalf("a refused row = %v", err)
+	}
+
+	// A failed read of the local spool is the deployment's, not the archive's.
+	lines := bytes.SplitAfterN(raw, []byte("\n"), 3)
+	reader = archivewire.NewReader(io.MultiReader(bytes.NewReader(lines[0]), bytes.NewReader(lines[1]), iotest.ErrReader(errors.New("disk read failed"))))
+	if _, err := reader.ReadHeader(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := reader.NextTable(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = reader.CopyReader(nil).Read(make([]byte, 64))
+	if err := copyFailure(reader, "customers", &pgconn.PgError{Code: "57014"}); !errors.As(err, &ae) || ae.Code != "database" {
+		t.Fatalf("a spool read failure = %v", err)
 	}
 }
 

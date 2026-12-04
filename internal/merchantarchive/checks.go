@@ -116,6 +116,9 @@ func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.T
 	if err := refuseRows(ctx, tx, id, "usage_streams", "closed_at IS NULL AND last_sync_at > $2::timestamptz", now.Add(-limits.StreamLifetime)); err != nil {
 		return err
 	}
+	if err := validateRetainedOperations(ctx, tx, id, "unsupported_state"); err != nil {
+		return err
+	}
 	return validateReferences(ctx, tx, id, now)
 }
 
@@ -249,9 +252,6 @@ func validateReferences(ctx context.Context, tx pgx.Tx, id billing.MerchantID, n
 		return err
 	}
 	if err := validateSaleReferences(ctx, tx, id); err != nil {
-		return err
-	}
-	if err := validateSolanaPulls(ctx, tx, id); err != nil {
 		return err
 	}
 	// Stored platform cards require a custody export. A card leaves the vault

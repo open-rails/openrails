@@ -714,9 +714,9 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='subscription_coll
   AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(page_size)::int;
 
--- name: ListRetainedSolanaPullsForArchive :many
+-- name: ListRetainedOperationsForArchive :many
 SELECT * FROM billing.provider_intents
-WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='solana_pull'
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type=ANY(sqlc.arg(intent_types)::text[])
   AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(page_size)::int;
 

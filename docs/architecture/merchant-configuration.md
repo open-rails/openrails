@@ -137,6 +137,8 @@ answers `503`, so the provider retries.
   `RebuildUsageDue`), live operations queued for their due time (`queueWakes`), the
   merchant left `readonly` and disarmed (`landReadonly`), the receipt finished. The guard refuses a destination already armed or pulled. The same archive
   again is a no-op (`AlreadyImported`); another is `billing_archive_not_empty`.
+- **Screen** (`internal/merchantarchive/screen.go`), both directions, before PostgreSQL reads a row: every value must be its column's type as PostgreSQL writes it, so a refusal never quotes a value into the server log; a card number (`cardguard.ContainsPAN`) or a secret (a PEM block, `sk_`/`rk_` live and test keys, `whsec_`, `hvs.`) in any text column, `text[]` item, or JSON key, string or number refuses the export (`billing_archive_unsupported_state`) and the restore (`billing_archive_invalid_artifact`). Exempt only at their own column and JSON path, in their own form: Solana plan ids, a CCBill FlexForm link's one SHA-256 `signature` (cut out as written), a collection key's digest where the key is the row's own, SHA-256 fields, amounts, and an E.164 billing phone (`shapes.go`). A card capture moves only once it ended, its keys spelled exactly; a provider operation's payload and evidence hold only their writers' keys; terminal operations, subscription bindings and terms, and price public ids are read as the engine reads them.
+- **Not screened**: `payments.metadata` and the usage events' JSON, application data copied verbatim, and `bytea` columns such as `checkout_sessions.request_digest`, which hold digests. Protect archives as billing data.
 - **Source deployment data** stays with the source: configuration and credentials,
   and kept directory contacts (`internal/merchantarchive/schema.go`). The
   destination identity is prepared first (`ProvisionForRestore`, `RegisterForRestore`,
@@ -226,7 +228,7 @@ Checks:
   `custodians`.
 - `excludedTables`, `omittedColumns` and `derivedColumns` in `internal/merchantarchive/schema.go`
   are checked against `api/schema.txt` by `CheckSchemaSnapshot`.
-- OR-J31-S26 refuses a card number in an export and a restore.
+- OR-J31-S26 refuses a card number or a secret in an export and a restore, an exempt name off its path, and a value of the wrong type.
 
 ### 7. Work scales with activity
 Nothing sweeps every merchant: configuration loads on use and reloads on access or

@@ -18,9 +18,18 @@ var (
 	// A credential named by its key, in a query string, header, JSON or
 	// key=value text.
 	namedSecret = regexp.MustCompile(`(?i)("?\b(?:authorization|api[_-]?key|security[_-]?key|secret[_-]?key|client[_-]?secret|secret|password|passwd|private[_-]?key|card[_-]?number|ccnumber|cvv2?|cvc|access[_-]?token|refresh[_-]?token|token)\b"?\s*[:=]\s*"?)[^"&,\s}]+`)
-	// A credential recognizable by its own shape.
-	shapedSecret = regexp.MustCompile(`\b(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z_]+|whsec_[0-9A-Za-z_]+|hvs\.[0-9A-Za-z_-]+)|(?i:\b(?:bearer|basic)\s+[0-9A-Za-z._~+/=-]+)|://[^/\s:@]+:[^/\s@]+@`)
+	// A credential recognizable by its own shape: a key (secretKey), a
+	// bearer or basic credential, or a URL's userinfo.
+	shapedSecret = regexp.MustCompile(secretKey + `|(?i:\b(?:bearer|basic)\s+[0-9A-Za-z._~+/=-]+)|://[^/\s:@]+:[^/\s@]+@`)
+	secretKeyRe  = regexp.MustCompile(secretKey)
 )
+
+// secretKey is a Stripe secret or restricted key, a webhook signing secret or
+// a Vault token.
+const secretKey = `\b(?:(?:sk|rk)_(?:live|test)_[0-9A-Za-z_]+|whsec_[0-9A-Za-z_]+|hvs\.[0-9A-Za-z_-]+)`
+
+// ContainsSecretKey reports whether s holds a key Redact redacts by its shape.
+func ContainsSecretKey(s string) bool { return secretKeyRe.MatchString(s) }
 
 // RedactSecrets scrubs credential-bearing query parameters out of arbitrary
 // text. Use it on anything derived from an upstream error before logging it or

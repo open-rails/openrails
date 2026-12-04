@@ -43,7 +43,7 @@ func (t eventStoreTable) inspect(values []*string) error {
 	}
 	for i, column := range t.text {
 		if v := values[i]; v != nil && !safeText(*v) {
-			return refusedText(t.name + "." + column)
+			return fmt.Errorf("%s.%s: %w", t.name, column, errText)
 		}
 	}
 	return nil

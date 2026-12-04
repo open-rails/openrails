@@ -72,16 +72,22 @@ func classify(err error) error {
 	return &Error{Code: code, Err: err}
 }
 
-// copyFailure is a restore's COPY error. A row the reader refused cancels the
-// COPY, which PostgreSQL reports only as 57014, so the reader's own error is
-// read first; a value PostgreSQL cannot read (22xxx) is the archive's too.
+// copyFailure is a restore's COPY error. A row the reader refused or a
+// malformed record cancels the COPY, which PostgreSQL reports only as 57014,
+// so the reader's own error is read first; a failed read of the local spool
+// is the deployment's. A value PostgreSQL cannot read (22xxx) is the
+// archive's.
 func copyFailure(reader *archivewire.Reader, table string, err error) error {
-	if refused := reader.Err(); refused != nil {
+	if failed := reader.Err(); failed != nil {
 		var archiveErr *Error
-		if errors.As(refused, &archiveErr) {
-			return refused
+		var wireErr *archivewire.WireError
+		switch {
+		case errors.As(failed, &archiveErr):
+			return failed
+		case errors.As(failed, &wireErr):
+			return &Error{Code: "invalid_artifact", Table: table, Err: failed}
 		}
-		return &Error{Code: "invalid_artifact", Table: table, Err: refused}
+		return &Error{Code: "database", Err: failed}
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
@@ -324,6 +330,9 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		}
 		result = Result{MerchantID: info.MerchantID, Digest: info.Digest, Rows: info.Rows}
 		if err := validateRestoredState(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := validateRetainedOperations(ctx, tx, id, "invalid_artifact"); err != nil {
 			return err
 		}
 		if err := usage.flush(ctx); err != nil {

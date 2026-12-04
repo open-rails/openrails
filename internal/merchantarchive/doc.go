@@ -25,11 +25,13 @@
 // merchant-scoped table reachable by foreign key to billing.merchants is
 // archived automatically unless listed in excludedTables, and every non-dropped
 // non-generated column is carried unless listed in omittedColumns or set by
-// the restore (derivedColumns). Every text value is screened in both
-// directions (screen.go): a card number or a secret refuses the export, and
-// the restore as invalid_artifact; a card capture moves only once it ended,
-// and a provider operation's payload and evidence only with its writers' keys
-// (shapes.go). Unsettled state refuses export and restore: unresolved
+// the restore (derivedColumns). Every value is screened in both directions
+// before PostgreSQL reads it (screen.go): it must be its type as PostgreSQL
+// writes it, and a card number or a secret in any text refuses the export,
+// and the restore as invalid_artifact, with exemptions only at their own
+// column and JSON path (shapes.go). A card capture moves only once it ended,
+// a provider operation's payload and evidence only with its writers' keys,
+// and terminal operations as their engine reads them (retained_checks.go). Unsettled state refuses export and restore: unresolved
 // payments, attempts, admissions, provider intents, unfinished webhook
 // receipts, undelivered host events, running maintenance and platform-vault
 // cards (billing_archive_platform_cards). Host, AuthKit and River tables are

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -610,17 +611,26 @@ func TestBillingArchive(t *testing.T) {
 		// the same state refuses the whole archive.
 		archive := archiveBytes(t, a.alpha)
 		target, client := archiveTarget(t, a.world)
-		forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {
-			if v := row["rail_state"]; v != nil {
-				row["rail_state"] = new(strings.ReplaceAll(*v, `"username": "`+buyer.Username+`"`, `"username": "4111111111111111"`))
-			}
-		})
-		require.NotEqual(t, archive, forged)
-		_, err = importArchive(t.Context(), client, bytes.NewReader(forged))
-		var refused *billing.StatusError
-		require.ErrorAs(t, err, &refused)
-		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
-		require.Equal(t, "provider_intents", refused.Metadata["table"])
+		checkoutURL := regexp.MustCompile(`("checkout_url": "[^"]*)"`)
+		for name, edit := range map[string]func(string) string{
+			"buyer": func(v string) string {
+				return strings.ReplaceAll(v, `"username": "`+buyer.Username+`"`, `"username": "4111111111111111"`)
+			},
+			// The rest of the signed link is read as written.
+			"link": func(v string) string { return checkoutURL.ReplaceAllString(v, `${1}&note=4111 1111 1111 1111"`) },
+		} {
+			forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {
+				if v := row["rail_state"]; v != nil {
+					row["rail_state"] = new(edit(*v))
+				}
+			})
+			require.NotEqual(t, archive, forged, name)
+			_, err = importArchive(t.Context(), client, bytes.NewReader(forged))
+			var refused *billing.StatusError
+			require.ErrorAs(t, err, &refused, name)
+			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
+			require.Equal(t, "provider_intents", refused.Metadata["table"], name)
+		}
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.NoError(t, err)
 		require.Equal(t, paid, attempt(target))
@@ -825,7 +835,25 @@ func TestBillingArchive(t *testing.T) {
 			err := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "provider_intents"}.Sanitize()+" WHERE intent_type = 'solana_pay' AND rail_state ? 'watch_ends_at'").Scan(&pending)
 			return err == nil && pending == 0
 		}, 20*time.Second, 100*time.Millisecond, "the poller confirms the landed subscribe")
-		target, client := restoreSolanaBook(t, s, archiveBytes(t, s.alpha))
+		archive := archiveBytes(t, s.alpha)
+		// A pull whose key names another episode is the archive's fault.
+		_, refusing := archiveTarget(t, s.world, func(w *world) {
+			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{SolanaRPCURL: s.wire.server.URL}
+			w.cfg.Solana = billing.SolanaConfig{Crankers: []billing.SolanaCrankerConfig{{Mode: "local_keypair", PrivateKey: s.cranker.PrivateKey.String()}}}
+		})
+		forged := forgedArchive(t, archive, "provider_intents", func(row map[string]*string) {
+			if v := row["intent_type"]; v != nil && *v == "solana_pull" {
+				row["idempotency_key"] = new(*row["idempotency_key"] + "0")
+			}
+		})
+		require.NotEqual(t, archive, forged)
+		_, err := importArchive(t.Context(), refusing, bytes.NewReader(forged))
+		var refused *billing.StatusError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, http.StatusBadRequest, refused.Status)
+		require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code)
+		require.Equal(t, "provider_intents", refused.Metadata["table"])
+		target, client := restoreSolanaBook(t, s, archive)
 		fleet := quietFleet(t, target)
 		require.NotEmpty(t, operationJobs(t, fleet), "the restore queues the pull's wake")
 		// Pause the workers at each clock advance. River's JobRetry leaves a
@@ -971,19 +999,38 @@ func TestBillingArchive(t *testing.T) {
 		memo(nil)
 		archive := archiveBytes(t, source.alpha)
 
-		// An archive carrying one is refused whole, however COPY spells it.
+		// An archive carrying one is refused whole, however COPY spells it and
+		// whichever key holds it: an exemption is its own column's and path's.
+		// A value of another type is refused before PostgreSQL could quote it
+		// into its log.
 		target, client := archiveTarget(t, source)
-		for column, forged := range map[string]string{
-			"invoice_memo":             `card 4111\0401111 1111 1111`,
-			"invoice_po_number":        `\x34111111111111111`,
-			"billing_policy":           "sk_live_critical",
-			"invoice_billing_contacts": `[{"name": "4111111111111111", "email": "billing@critical.invalid"}]`,
+		forgedCustomer := `invoice_collection:customer:` + uuid.NewString() + `:6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50`
+		for _, forged := range []struct{ table, column, value string }{
+			{"customers", "invoice_memo", `card 4111\0401111 1111 1111`},
+			{"customers", "invoice_po_number", `\x34111111111111111`},
+			{"customers", "invoice_billing_contacts", `[{"name": "4111111111111111", "email": "billing@critical.invalid"}]`},
+			{"customers", "billing_policy", "sk_live_critical"},
+			{"customers", "billing_policy", "rk_live_critical"},
+			{"customers", "billing_policy", "whsec_critical"},
+			{"customers", "billing_policy", "vault hvs.CAESIcritical"},
+			{"customers", "invoice_tax", `{"amount": "4111111111111111"}`},
+			{"customers", "invoice_tax", `{"n": 4111111111111111}`},
+			{"customers", "invoice_tax", `{"rail": "solana", "plan_id": "4111111111111111"}`},
+			{"customers", "invoice_tax", `{"request_fingerprint": "4111111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`},
+			{"customers", "invoice_tax", `{"phone": "+4222222222222"}`},
+			{"customers", "invoice_tax", `{"checkout_url": "https://pay.critical.invalid/?signature=6deaa6624932193858afdeb8fde84697ebf9b64b5631a638927cdd69d0260f50&u=4111 1111 1111 1111"}`},
+			{"customers", "default_payment_method_id", "4111-1111-1111-1111-1111-1111-1111-1111"},
+			{"customers", "created_at", "4111 1111 1111 1111"},
+			{"balance_transactions", "source_id", forgedCustomer},
 		} {
-			_, err = importArchive(t.Context(), client, bytes.NewReader(forgedArchive(t, archive, "customers", func(row map[string]*string) { row[column] = &forged })))
-			require.ErrorAs(t, err, &refused, column)
-			require.Equal(t, http.StatusBadRequest, refused.Status, column)
-			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, column)
-			require.Equal(t, "customers", refused.Metadata["table"], column)
+			name := forged.table + "." + forged.column + " " + forged.value
+			edited := forgedArchive(t, archive, forged.table, func(row map[string]*string) { row[forged.column] = &forged.value })
+			require.NotEqual(t, archive, edited, name)
+			_, err = importArchive(t.Context(), client, bytes.NewReader(edited))
+			require.ErrorAs(t, err, &refused, name)
+			require.Equal(t, http.StatusBadRequest, refused.Status, name)
+			require.Equal(t, billing.CodeBillingArchiveInvalidArtifact, refused.Code, name)
+			require.Equal(t, forged.table, refused.Metadata["table"], name)
 		}
 		var held int
 		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "customers"}.Sanitize()+" WHERE merchant_id=$1", client.MerchantID().UUID()).Scan(&held))
@@ -1037,10 +1084,19 @@ func TestBillingArchive(t *testing.T) {
 		archive := archiveBytes(t, a.alpha)
 		require.NotContains(t, string(archive), "sealed-sdk-authorization")
 		target, client := archiveTarget(t, a.world, func(w *world) { w.deps.NMITransport = a.deps.NMITransport })
-		for name, key := range map[string]string{"secret": `"secret_ciphertext": "sealed-sdk-authorization"`, "unknown key": `"api_key": "snd_critical_private"`} {
+		for name, edit := range map[string]func(string) string{
+			"secret": func(v string) string {
+				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimPrefix(v, "{")
+			},
+			"unknown key": func(v string) string { return `{"api_key": "snd_critical_private", ` + strings.TrimPrefix(v, "{") },
+			// encoding/json would read the last of these, in any case, as none.
+			"case variant": func(v string) string {
+				return `{"secret_ciphertext": "sealed-sdk-authorization", ` + strings.TrimSuffix(strings.TrimPrefix(v, "{"), "}") + `, "SECRET_CIPHERTEXT": ""}`
+			},
+		} {
 			forged := forgedArchive(t, archive, "payment_methods", func(row map[string]*string) {
 				if v := row["capture"]; v != nil {
-					row["capture"] = new("{" + key + ", " + strings.TrimPrefix(*v, "{"))
+					row["capture"] = new(edit(*v))
 				}
 			})
 			require.NotEqual(t, archive, forged, name)

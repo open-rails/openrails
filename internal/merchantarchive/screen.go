@@ -6,29 +6,34 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/cardguard"
-	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/intents"
+	"github.com/open-rails/openrails/internal/logx"
+	"github.com/open-rails/openrails/internal/modules/payments/charge"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
 // The content screen. SAQ A keeps card data out of OpenRails and an archive
-// is one more door into its tables, so every text value an archive carries is
-// screened, in both directions: a card number (cardguard.ContainsPAN) or a
-// secret (a PEM block, a Stripe secret key) refuses the export, and refuses
-// the restore as invalid_artifact. Text is a text column's value, a text[]
-// element and every string of a JSON value, its keys included; a new table or
-// column is screened as it is archived. Numbers, uuids, instants and bytea are
-// not text. What an engine writes that may look card-like is exempt by name,
-// and only in its own shape: identifiers, digestKeys, numericKeys, plan_id,
-// checkout_url and phone below. Application metadata (opaque) is copied
-// verbatim.
+// is one more door into its tables, so every value an archive carries is
+// read in both directions before PostgreSQL sees it. A value that is not its
+// column type as PostgreSQL writes it refuses the row: PostgreSQL's refusal
+// would quote it into the server log. A card number (cardguard.ContainsPAN)
+// or a secret (secretText) in any text refuses the export, and the restore as
+// invalid_artifact. Text is a text column's value, a text[] element and every
+// string, key and number of a JSON value; a new table or column is screened
+// as it is archived. What an engine writes that may look card-like is exempt
+// only at its own column and path, and only in its own form: identifiers
+// below, columnShapes and operationShapes (shapes.go). payments.metadata is
+// application metadata, copied verbatim.
 
 // row is one archived row: its table's archived columns' values, NULL as nil,
 // and each JSON column's parsed value.
@@ -52,6 +57,21 @@ func (r row) text(name string) string {
 	return ""
 }
 
+// jsonText is the string at path in the row's JSON column, or "".
+func (r row) jsonText(column string, path ...string) string {
+	i := r.table.column(column)
+	if i < 0 {
+		return ""
+	}
+	v := r.json[i]
+	for _, k := range path {
+		m, _ := v.(map[string]any)
+		v = m[k]
+	}
+	s, _ := v.(string)
+	return s
+}
+
 type textKind int
 
 const (
@@ -63,17 +83,101 @@ const (
 
 // kindOf is how the screen reads a column of PostgreSQL type typ.
 func kindOf(typ string) textKind {
-	base, array := strings.CutSuffix(typ, "[]")
-	text := base == "text" || base == "citext" || strings.HasPrefix(base, "character")
-	switch {
-	case array && (text || base == "jsonb" || base == "json"):
-		return textArray
-	case base == "jsonb" || base == "json":
-		return jsonText
-	case text:
+	switch typ {
+	case "text":
 		return plainText
+	case "text[]":
+		return textArray
+	case "jsonb", "json":
+		return jsonText
 	}
 	return notText
+}
+
+// valueTypes hold each archived column type to its spelling in PostgreSQL's
+// own output, under the archive's session settings (scope). An archived
+// column of any other type fails the schema check.
+var valueTypes = map[string]func(string) bool{
+	"text":                     validText,
+	"text[]":                   func(v string) bool { _, ok := arrayItems(v); return ok && validText(v) },
+	"jsonb":                    validJSON,
+	"json":                     validJSON,
+	"uuid":                     uuidPattern.MatchString,
+	"uuid[]":                   validUUIDArray,
+	"timestamp with time zone": validInstant,
+	"bigint":                   validInt(64),
+	"integer":                  validInt(32),
+	"smallint":                 validInt(16),
+	"numeric":                  numericPattern.MatchString,
+	"boolean":                  func(v string) bool { return v == "t" || v == "f" },
+	"bytea":                    byteaPattern.MatchString,
+}
+
+var (
+	uuidPattern    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	numericPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?$`)
+	byteaPattern   = regexp.MustCompile(`^\\x([0-9a-f]{2})*$`)
+	e164           = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
+)
+
+// pgInstant is a timestamptz as PostgreSQL writes one in UTC.
+const pgInstant = "2006-01-02 15:04:05.999999-07"
+
+func validText(v string) bool { return utf8.ValidString(v) && !strings.ContainsRune(v, 0) }
+
+func validInstant(v string) bool {
+	t, err := time.Parse(pgInstant, v)
+	return err == nil && strings.HasSuffix(v, "+00") && t.Format(pgInstant) == v
+}
+
+func validInt(bits int) func(string) bool {
+	return func(v string) bool {
+		n, err := strconv.ParseInt(v, 10, bits)
+		return err == nil && strconv.FormatInt(n, 10) == v
+	}
+}
+
+func validUUIDArray(v string) bool {
+	items, ok := arrayItems(v)
+	return ok && !slices.ContainsFunc(items, func(s string) bool { return !uuidPattern.MatchString(s) })
+}
+
+// validJSON is JSON PostgreSQL takes: valid UTF-8, no \u0000 and no unpaired
+// surrogate. parseJSON reads the rest.
+func validJSON(v string) bool {
+	if !validText(v) {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(v) || v[i] != 'u' {
+			continue
+		}
+		code, ok := unicodeEscape(v, i+1)
+		switch {
+		case !ok || code == 0 || code >= 0xDC00 && code <= 0xDFFF:
+			return false
+		case code >= 0xD800 && code <= 0xDBFF:
+			low, ok := unicodeEscape(v, i+7)
+			if !ok || v[i+5] != '\\' || v[i+6] != 'u' || low < 0xDC00 || low > 0xDFFF {
+				return false
+			}
+			i += 6
+		}
+		i += 4
+	}
+	return true
+}
+
+func unicodeEscape(v string, at int) (int, bool) {
+	if at < 0 || at+4 > len(v) {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(v[at:at+4], 16, 16)
+	return int(n), err == nil
 }
 
 // opaque are JSON values an application writes and reads back unchanged.
@@ -83,57 +187,114 @@ var opaque = map[string]bool{"payments.metadata": true}
 // would misread; what is left of a value without it is screened.
 var identifiers = map[string]func(r row, v string) string{
 	"price_psp_bindings.plan_id":       func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
-	"provider_intents.idempotency_key": func(_ row, v string) string { return withoutKeyDigest(v) },
-	"balance_transactions.source_id":   func(_ row, v string) string { return withoutKeyDigest(v) },
+	"provider_intents.idempotency_key": operationKey,
+	"balance_transactions.source_id":   collectionKey,
 }
 
-// digestKeys hold a SHA-256 in lowercase hex; numericKeys a number written as
-// a decimal string: an amount, a count, a height.
-var (
-	digestKeys  = keySet("request_fingerprint accepted_token_hash payload_sha256 renewal_terms_sha256")
-	numericKeys = keySet("amount recurring_amount credit amount_minor refunded_amount_minor amount_paid charged_amount min_amount max_amount " +
-		"unit_amount maximum_amount flat_amount token_amount amount_base_units plan_created_at built_valid_height interval_hours period_hours")
-)
-
-// rowChecks hold a row of their table to what its writers write, in both
-// directions.
-var rowChecks = map[string]func(row) error{
-	"payment_methods":  checkCapture,
-	"provider_intents": checkOperation,
+// customerKeyKinds are the kind of customer payment key (charge.CustomerPaymentKey)
+// each operation type is admitted under: a customer's subscription collection
+// is admitted as a rebill.
+var customerKeyKinds = map[string]string{
+	intents.TypeInvoiceCollection:            intents.TypeInvoiceCollection,
+	subscriptions.TypeManualRebill:           subscriptions.TypeManualRebill,
+	subscriptions.TypeSubscriptionCollection: subscriptions.TypeManualRebill,
 }
 
-// screenedColumns are the columns the screen names, for CheckSchemaSnapshot.
+// operationKey is an operation's key without the digest of a customer payment
+// key derived for this operation's type and its own customer, or the random
+// tail of a retry of its own invoice's collection. Any other key is text.
+func operationKey(r row, v string) string {
+	typ := r.text("intent_type")
+	customer, _ := uuid.Parse(r.text("customer_id"))
+	if customer == uuid.Nil {
+		// A subscription's collection names its customer in its renewal.
+		customer, _ = uuid.Parse(r.jsonText("payload", "renewal", "customer_id"))
+	}
+	if kind := customerKeyKinds[typ]; kind != "" && customer != uuid.Nil && charge.CustomerPaymentKeyValid(kind, customer, v) {
+		return v[:len(v)-64]
+	}
+	invoice, _ := uuid.Parse(r.text("invoice_id"))
+	if typ == intents.TypeInvoiceCollection && intents.InvoiceCollectionRetryKeyValid(invoice, v) {
+		return v[:len(v)-32]
+	}
+	return v
+}
+
+// collectionKey is a balance transaction's source without the digest or the
+// retry tail of its own invoice's collection key: the owed payment that
+// collection settled.
+func collectionKey(r row, v string) string {
+	customer, _ := uuid.Parse(r.text("customer_id"))
+	invoice, _ := uuid.Parse(r.text("invoice_id"))
+	if r.text("source") != "invoice_charge" || r.text("operation") != "invoice_payment" || r.text("type") != "owed_payment" {
+		return v
+	}
+	switch {
+	case customer != uuid.Nil && charge.CustomerPaymentKeyValid(intents.TypeInvoiceCollection, customer, v):
+		return v[:len(v)-64]
+	case intents.InvoiceCollectionRetryKeyValid(invoice, v):
+		return v[:len(v)-32]
+	}
+	return v
+}
+
+// screenedColumns are the text columns the screen names; readColumns every
+// column it or a row check reads. CheckSchemaSnapshot holds both to the schema.
 func screenedColumns() []string {
 	names := slices.Collect(maps.Keys(identifiers))
 	names = append(names, slices.Collect(maps.Keys(opaque))...)
-	names = append(names, "payment_methods.capture", "provider_intents.payload", "provider_intents.result_evidence")
+	names = append(names, slices.Collect(maps.Keys(columnShapes))...)
+	names = append(names, "provider_intents.payload", "provider_intents.result_evidence")
 	slices.Sort(names)
 	return names
 }
 
-func keySet(names string) map[string]bool {
-	set := map[string]bool{}
-	for _, n := range strings.Fields(names) {
-		set[n] = true
-	}
-	return set
+var readColumns = []string{
+	"price_psp_bindings.rail", "provider_intents.intent_type", "provider_intents.rail", "provider_intents.customer_id", "provider_intents.invoice_id",
+	"balance_transactions.customer_id", "balance_transactions.invoice_id", "balance_transactions.source", "balance_transactions.operation", "balance_transactions.type",
+	"payment_methods.customer_id", "subscriptions.status", "subscriptions.rail", "subscriptions.collection_policy", "subscriptions.rail_subscription_id",
+	"prices.public_id", "prices.key", "prices.revision",
+	"subscriptions.terms_due_at", "subscriptions.terms_anchor_at", "subscriptions.terms_cadence_hours", "subscriptions.terms_cadence_months",
+	"subscription_changes.from_due_at", "subscription_changes.from_anchor_at", "subscription_changes.from_cadence_hours", "subscription_changes.from_cadence_months",
 }
+
+// secretPrefixes are credentials' own prefixes, refused anywhere in text;
+// logx.ContainsSecretKey reads the same shapes on a word boundary.
+var secretPrefixes = []string{"sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_"}
 
 // safeText reports whether s holds neither a card number nor a secret.
 func safeText(s string) bool { return !secretText(s) && !cardguard.ContainsPAN(s) }
 
 func secretText(s string) bool {
-	return strings.Contains(s, "-----BEGIN ") || strings.Contains(s, "sk_live_") || strings.Contains(s, "sk_test_")
+	if strings.Contains(s, "-----BEGIN ") || logx.ContainsSecretKey(s) {
+		return true
+	}
+	return slices.ContainsFunc(secretPrefixes, func(p string) bool { return strings.Contains(s, p) })
 }
 
-func refusedText(column string) error {
-	return fmt.Errorf("a card number or a secret in %s", column)
-}
+var errText = errors.New("a card number or a secret")
 
-// inspect screens one row of t and checks its table's rules. Its error names
-// the column, never a value.
+// inspect reads one row of t: every value as its type, then its text through
+// the screen, then its table's row check. Its error names the column, never
+// a value.
 func (t *tablePlan) inspect(values []*string) error {
 	r := row{table: t, values: values, json: make([]any, len(values))}
+	for i, c := range t.Columns {
+		if values[i] == nil {
+			continue
+		}
+		valid := valueTypes[c.Type]
+		if valid == nil || !valid(*values[i]) {
+			return fmt.Errorf("%s.%s is no %s", t.Name, c.Name, c.Type)
+		}
+		if kindOf(c.Type) == jsonText {
+			parsed, err := parseJSON(*values[i])
+			if err != nil {
+				return fmt.Errorf("%s.%s: %w", t.Name, c.Name, err)
+			}
+			r.json[i] = parsed
+		}
+	}
 	for i, c := range t.Columns {
 		v := values[i]
 		if v == nil {
@@ -147,30 +308,20 @@ func (t *tablePlan) inspect(values []*string) error {
 				s = without(r, s)
 			}
 			if !safeText(s) {
-				return refusedText(name)
+				return fmt.Errorf("%s: %w", name, errText)
 			}
 		case textArray:
-			items, ok := arrayItems(*v)
-			if !ok {
-				return fmt.Errorf("%s is not a one-dimensional array", name)
-			}
-			for _, item := range items {
-				if !safeText(item) {
-					return refusedText(name)
-				}
+			items, _ := arrayItems(*v)
+			if slices.ContainsFunc(items, func(s string) bool { return !safeText(s) }) {
+				return fmt.Errorf("%s: %w", name, errText)
 			}
 		case jsonText:
 			if opaque[name] {
 				continue
 			}
-			parsed, err := parseJSON(*v)
-			if err != nil {
+			if err := r.screenJSON(r.json[i], r.shapeOf(c.Name), nil); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
-			if !r.screenJSON(parsed, "", nil) {
-				return refusedText(name)
-			}
-			r.json[i] = parsed
 		}
 	}
 	if check := rowChecks[t.Name]; check != nil {
@@ -179,43 +330,99 @@ func (t *tablePlan) inspect(values []*string) error {
 	return nil
 }
 
-// screenJSON screens v, the value of key in parent: every object key, and
-// every string but an exempt one.
-func (r row) screenJSON(v any, key string, parent map[string]any) bool {
+// shapeOf is the shape of the row's JSON column: a provider operation's by its
+// type, else its column's, else all text.
+func (r row) shapeOf(column string) shape {
+	if r.table.Name == "provider_intents" && (column == "payload" || column == "result_evidence") {
+		if s, ok := operationShapes[r.text("intent_type")+"."+column]; ok {
+			return s
+		}
+		return operationShapes[column]
+	}
+	return columnShapes[r.table.Name+"."+column]
+}
+
+// screenJSON screens v, the value of a key in parent, against s: every key,
+// string and number, each leaf in its kind's own form.
+func (r row) screenJSON(v any, s shape, parent map[string]any) error {
 	switch x := v.(type) {
-	case string:
-		return r.screenJSONString(key, x, parent)
 	case map[string]any:
+		if s.fields == nil {
+			if s.strict {
+				return errors.New("an object where a value belongs")
+			}
+			s = open("")
+		}
 		for k, item := range x {
-			if !safeText(k) || !r.screenJSON(item, k, x) {
-				return false
+			if !safeText(k) {
+				return errText
+			}
+			child, ok := s.fields[k]
+			if !ok {
+				child, ok = s.fields["*"]
+			}
+			if !ok && s.strict {
+				return fmt.Errorf("%s is no key of its writers", quoteKey(k))
+			}
+			if err := r.screenJSON(item, child, x); err != nil {
+				return fmt.Errorf("%s: %w", quoteKey(k), err)
 			}
 		}
 	case []any:
 		for _, item := range x {
-			if !r.screenJSON(item, key, parent) {
-				return false
+			if err := r.screenJSON(item, s, parent); err != nil {
+				return err
 			}
 		}
+	case string:
+		if !r.safeLeaf(s.kind, x, false, parent) {
+			return errText
+		}
+	case json.Number:
+		if !r.safeLeaf(s.kind, x.String(), true, parent) {
+			return errText
+		}
 	}
-	return true
+	return nil
 }
 
-func (r row) screenJSONString(key, v string, parent map[string]any) bool {
-	switch {
-	case digestKeys[key] && sha256Hex(v), numericKeys[key] && decimal(v):
-		return true
-	case key == "plan_id":
+func quoteKey(k string) string {
+	if len(k) > 64 {
+		return "an unknown key"
+	}
+	return strconv.Quote(k)
+}
+
+// safeLeaf screens a leaf of kind k: an exempt kind passes only in its own
+// form, and anything else is text.
+func (r row) safeLeaf(k leafKind, v string, number bool, parent map[string]any) bool {
+	switch k {
+	case amount:
+		if decimal(v) {
+			return true
+		}
+	case digest:
+		if !number && sha256Hex(v) {
+			return true
+		}
+	case plan:
 		rail, _ := parent["rail"].(string)
 		if rail == "" {
 			rail = r.text("rail")
 		}
-		v = withoutSolanaPlan(rail, v)
-	case key == "checkout_url":
-		v = withoutSignature(v)
-	case key == "phone":
-		// An E.164 number after a + is no card.
-		return !secretText(v) && !cardguard.ContainsPhonePAN(v)
+		if withoutSolanaPlan(rail, v) == "" {
+			return true
+		}
+	case link:
+		if !number {
+			v = withoutSignature(v)
+		}
+	case phone:
+		// An E.164 number after a + is no card, unless only a card has its
+		// shape (cardguard.ContainsPhonePAN).
+		if !number && e164.MatchString(v) {
+			return !cardguard.ContainsPhonePAN(v)
+		}
 	}
 	return safeText(v)
 }
@@ -229,33 +436,19 @@ func withoutSolanaPlan(rail, v string) string {
 	return v
 }
 
-// engineKey is a key the engine derives: a customer's payment key ends in the
-// SHA-256 of the customer's own key, an invoice collection's retry in random
-// bytes, both in lowercase hex.
-var engineKey = regexp.MustCompile(`^([a-z_]+:customer:[0-9a-f-]{36}:)[0-9a-f]{64}$|^([a-z_]+:[0-9a-f-]{36}:retry:)[0-9a-f]{32}$`)
+// signatureParam is a CCBill FlexForm link's signature: a SHA-256 digest,
+// whose hex can hold a Luhn-valid digit run.
+var signatureParam = regexp.MustCompile(`[?&]signature=[0-9a-f]{64}(?:[&#]|$)`)
 
-func withoutKeyDigest(v string) string {
-	if m := engineKey.FindStringSubmatch(v); m != nil {
-		return m[1] + m[2]
-	}
-	return v
-}
-
-// withoutSignature is a hosted page's link without its one signature: a
-// CCBill FlexForm link is signed with a SHA-256 digest, whose hex can hold a
-// Luhn-valid digit run.
+// withoutSignature is a hosted page's link with its one signature cut out,
+// the rest as written.
 func withoutSignature(s string) string {
-	link, err := url.Parse(s)
-	if err != nil {
+	m := signatureParam.FindStringIndex(s)
+	if m == nil || strings.Count(s, "signature=") != 1 {
 		return s
 	}
-	query, err := url.ParseQuery(link.RawQuery)
-	if err != nil || len(query["signature"]) != 1 || !sha256Hex(query.Get("signature")) {
-		return s
-	}
-	query.Del("signature")
-	link.RawQuery = query.Encode()
-	return link.String()
+	start := m[0] + 1
+	return s[:start] + s[start+len("signature=")+64:]
 }
 
 func sha256Hex(s string) bool {
@@ -277,51 +470,6 @@ func decimal(s string) bool {
 	}
 	n, err := strconv.ParseUint(s, 10, 64)
 	return err == nil && strconv.FormatUint(n, 10) == s
-}
-
-// checkCapture: a card capture moves only once it ended, and only its
-// nonsecret binding, as the purchase service's own decoder reads one. An open
-// capture holds the SDK authorization, sealed for this deployment alone.
-func checkCapture(r row) error {
-	raw := r.value("capture")
-	if raw == nil {
-		return nil
-	}
-	refused := errors.New("payment_methods.capture is an open card capture, or no capture")
-	var capture models.CardCapture
-	if json.Unmarshal([]byte(*raw), &capture) != nil {
-		return refused
-	}
-	merchant, _ := uuid.Parse(r.text("merchant_id"))
-	customer, _ := uuid.Parse(r.text("customer_id"))
-	status := models.CardCaptureExpired
-	if capture.PaymentMethodID != uuid.Nil {
-		status = models.CardCaptureSucceeded
-	}
-	if _, err := models.DecodeCardCapture([]byte(*raw), merchant, customer, capture.PSPID, status, &capture.ExpiresAt); err != nil {
-		return refused
-	}
-	return nil
-}
-
-// checkOperation holds a provider operation's payload and evidence to the
-// keys its writers write (operationShapes).
-func checkOperation(r row) error {
-	typ := r.text("intent_type")
-	for _, column := range []string{"payload", "result_evidence"} {
-		i := r.table.column(column)
-		if i < 0 || r.json[i] == nil {
-			continue
-		}
-		s, ok := operationShapes[typ+"."+column]
-		if !ok {
-			s = operationShapes[column]
-		}
-		if err := s.check(r.json[i]); err != nil {
-			return fmt.Errorf("provider_intents.%s: %w", column, err)
-		}
-	}
-	return nil
 }
 
 // decodeCopyRow reads one line of PostgreSQL's COPY text format: n fields
