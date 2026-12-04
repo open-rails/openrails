@@ -224,7 +224,7 @@ func (q *Queries) CreatePaymentIfNotExists(ctx context.Context, arg CreatePaymen
 }
 
 const getLatestChargeBySubscriptionID = `-- name: GetLatestChargeBySubscriptionID :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments purch
 WHERE purch.merchant_id = $2::uuid AND purch.subscription_id = $1
   AND purch.reversal_kind IS NULL AND purch.amount > 0
   AND purch.deleted_at IS NULL
@@ -267,6 +267,7 @@ func (q *Queries) GetLatestChargeBySubscriptionID(ctx context.Context, arg GetLa
 		&i.PaymentMethodID,
 		&i.ReceivableChange,
 		&i.ReceivableChangeAt,
+		&i.RecoveryHeld,
 	)
 	return i, err
 }
@@ -295,7 +296,7 @@ func (q *Queries) GetPaymentBillKind(ctx context.Context, arg GetPaymentBillKind
 }
 
 const getPaymentByID = `-- name: GetPaymentByID :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments WHERE payments.merchant_id = $2::uuid AND id = $1
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments WHERE payments.merchant_id = $2::uuid AND id = $1
   AND deleted_at IS NULL
 `
 
@@ -334,12 +335,13 @@ func (q *Queries) GetPaymentByID(ctx context.Context, arg GetPaymentByIDParams) 
 		&i.PaymentMethodID,
 		&i.ReceivableChange,
 		&i.ReceivableChangeAt,
+		&i.RecoveryHeld,
 	)
 	return i, err
 }
 
 const getPaymentByPSPTransactionID = `-- name: GetPaymentByPSPTransactionID :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments purch
 WHERE purch.merchant_id = $1::uuid
   AND purch.psp_id IS NOT DISTINCT FROM $2::uuid
   AND purch.channel = $3::text AND purch.rail IS NOT DISTINCT FROM $4::text
@@ -391,6 +393,7 @@ func (q *Queries) GetPaymentByPSPTransactionID(ctx context.Context, arg GetPayme
 		&i.PaymentMethodID,
 		&i.ReceivableChange,
 		&i.ReceivableChangeAt,
+		&i.RecoveryHeld,
 	)
 	return i, err
 }
@@ -491,7 +494,7 @@ func (q *Queries) GetPeriodChargedAndKept(ctx context.Context, arg GetPeriodChar
 }
 
 const getRefundByAdminIdempotencyKey = `-- name: GetRefundByAdminIdempotencyKey :one
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments purch
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments purch
 WHERE purch.merchant_id = $2::uuid AND purch.refunded_payment_id = $1
   AND purch.metadata ->> 'admin_refund_idempotency_key' = $3::text
   AND purch.deleted_at IS NULL
@@ -534,6 +537,7 @@ func (q *Queries) GetRefundByAdminIdempotencyKey(ctx context.Context, arg GetRef
 		&i.PaymentMethodID,
 		&i.ReceivableChange,
 		&i.ReceivableChangeAt,
+		&i.RecoveryHeld,
 	)
 	return i, err
 }
@@ -598,7 +602,7 @@ func (q *Queries) LinkRefundedPayment(ctx context.Context, arg LinkRefundedPayme
 }
 
 const listPaymentsByIDs = `-- name: ListPaymentsByIDs :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 `
@@ -644,6 +648,7 @@ func (q *Queries) ListPaymentsByIDs(ctx context.Context, arg ListPaymentsByIDsPa
 			&i.PaymentMethodID,
 			&i.ReceivableChange,
 			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
 		); err != nil {
 			return nil, err
 		}
@@ -656,7 +661,7 @@ func (q *Queries) ListPaymentsByIDs(ctx context.Context, arg ListPaymentsByIDsPa
 }
 
 const listPaymentsPage = `-- name: ListPaymentsPage :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments p
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments p
 WHERE p.merchant_id = $1::uuid
   AND p.deleted_at IS NULL
   AND ($2::uuid IS NULL OR p.customer_id = $2::uuid)
@@ -745,6 +750,7 @@ func (q *Queries) ListPaymentsPage(ctx context.Context, arg ListPaymentsPagePara
 			&i.PaymentMethodID,
 			&i.ReceivableChange,
 			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
 		); err != nil {
 			return nil, err
 		}
@@ -793,7 +799,7 @@ func (q *Queries) ListRefundRowsForTotal(ctx context.Context, arg ListRefundRows
 }
 
 const listRefundsForPayment = `-- name: ListRefundsForPayment :many
-SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at FROM billing.payments
+SELECT id, channel, rail, transaction_id, amount, currency, status, subscription_id, refunded_payment_id, metadata, occurred_at, created_at, card_brand, card_last4, merchant_id, customer_id, psp_id, reversal_kind, token_type, deleted_at, invoice_id, checkout_session_id, refund_reason, payment_method_id, receivable_change, receivable_change_at, recovery_held FROM billing.payments
 WHERE payments.merchant_id = $2::uuid AND refunded_payment_id = $1
   AND deleted_at IS NULL
 ORDER BY created_at DESC
@@ -840,6 +846,7 @@ func (q *Queries) ListRefundsForPayment(ctx context.Context, arg ListRefundsForP
 			&i.PaymentMethodID,
 			&i.ReceivableChange,
 			&i.ReceivableChangeAt,
+			&i.RecoveryHeld,
 		); err != nil {
 			return nil, err
 		}

@@ -495,6 +495,11 @@ FROM billing.payments d
 WHERE d.merchant_id = sqlc.arg(merchant_id)::uuid AND d.reversal_kind = 'dispute_reversal' AND d.status = 'succeeded' AND d.deleted_at IS NULL
   AND d.metadata ->> 'reverses_payment_id' = sqlc.arg(chargeback_id)::uuid::text;
 
+-- name: HoldRecovery :exec
+-- Records what a won dispute recovered that nothing could take: held.
+UPDATE billing.payments SET recovery_held = sqlc.arg(held)::bigint
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND reversal_kind = 'dispute_reversal' AND recovery_held IS NULL;
+
 -- name: MarkChargebackRecoveries :exec
 -- Records a chargeback's unresolved won disputes resolved: the latest
 -- carries what its reopened debt's void moved.

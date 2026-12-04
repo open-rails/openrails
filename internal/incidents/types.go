@@ -309,4 +309,8 @@ const (
 	// ChargeOverpaid: a payment brought more than its invoice had due and no
 	// rail can refund the rest.
 	ChargeOverpaid = "overpaid"
+	// ChargeRecoveryHeld: a won dispute recovered a reopened debt whose cash
+	// payment was itself reversed: neither a refund nor a write-down takes
+	// it, and it is held, no revenue, for staff.
+	ChargeRecoveryHeld = "recovery_held"
 )

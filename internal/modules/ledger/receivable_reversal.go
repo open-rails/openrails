@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +16,7 @@ import (
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
@@ -182,13 +184,48 @@ func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoic
 		left -= refund
 	}
 	off := min(usage.Due(invoice), left)
-	if off <= 0 || invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
-		return 0, nil
+	if invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
+		off = 0
 	}
-	if _, err := usage.WriteDownReopened(ctx, d, invoice, off, now); err != nil {
-		return 0, err
+	if off > 0 {
+		if _, err := usage.WriteDownReopened(ctx, d, invoice, off, now); err != nil {
+			return 0, err
+		}
+	}
+	if left -= off; left > 0 {
+		if err := holdRecovery(ctx, q, merchantID, invoice, recovery, left, paid); err != nil {
+			return 0, err
+		}
 	}
 	return off, nil
+}
+
+// holdRecovery holds what a win recovered that neither a refund nor a
+// write-down took: a cash payment of the reopened debt was itself reversed
+// (a serial chargeback). Staff resolve it from the win's incident item; it
+// is no revenue meanwhile.
+func holdRecovery(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, invoice gen.BillingInvoice, recovery uuid.UUID, held int64, paid []gen.ListInvoiceCashSettlementsRow) error {
+	if err := q.HoldRecovery(ctx, gen.HoldRecoveryParams{MerchantID: merchantID, ID: recovery, Held: held}); err != nil {
+		return err
+	}
+	var reversed []string
+	for _, p := range paid {
+		if p.Reversed > 0 {
+			reversed = append(reversed, p.ID.String())
+		}
+	}
+	raw, err := json.Marshal(map[string]any{
+		"dispute_reversal_id": recovery.String(), "invoice_id": invoice.ID.String(), "customer_id": invoice.CustomerID.String(),
+		"chargeback_id": invoice.ReopensPaymentID.String(), "reversed_payment_ids": reversed,
+		"held_amount": strconv.FormatInt(held, 10), "currency": invoice.Currency,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.ChargeUnexpected, Subject: incidents.ChargeRecoveryHeld, Severity: incidents.High,
+		Action:   "A won dispute recovered held_amount of a reopened debt whose payment was itself reversed (reversed_payment_ids): refund it to the customer if that reversal stands, or keep it if it is won, and dismiss the item saying which.",
+		Evidence: raw}, incidents.Item{Key: recovery.String(), Body: raw})
+	return err
 }
 
 // ResolveWonReopened, as a collection of an invoice ends or a payment
