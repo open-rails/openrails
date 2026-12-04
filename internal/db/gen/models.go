@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A customer's grant of the metered entitlement that applies to it on one meter, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume, reversal or staff refill) burns closed windows into it under the customer lock; a customer whose usage is never folded and who never consumes exactly has no row.
+// A customer's grant of the metered entitlement that applies to it on one meter, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
 type BillingAllowanceBalance struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
