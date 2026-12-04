@@ -60,7 +60,7 @@ Checks:
 
 Checks:
 - Its table comment carries the `Retention:` rule in `internal/retention/tables.go`.
-- It is in `internal/merchantarchive/owned_tables.go` and `contract/profiles.go`.
+- It is archived via `pg_catalog` discovery in `internal/merchantarchive/schema.go`.
 - OR-J42-S62: the trigger refuses any other change.
 
 ### 7. Work scales with activity

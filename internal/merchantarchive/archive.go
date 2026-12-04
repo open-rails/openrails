@@ -1,14 +1,13 @@
 package merchantarchive
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,11 +17,9 @@ import (
 	"github.com/open-rails/openrails/internal/archivewire"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/merchantarchive/contract"
 	"github.com/open-rails/openrails/internal/paymentlog"
 )
 
@@ -56,6 +53,10 @@ func classify(err error) error {
 	if errors.As(err, &archiveErr) {
 		return err
 	}
+	var wireErr *archivewire.WireError
+	if errors.As(err, &wireErr) {
+		return &Error{Code: "invalid_artifact", Err: err}
+	}
 	code := "database"
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
@@ -69,6 +70,95 @@ func classify(err error) error {
 		}
 	}
 	return &Error{Code: code, Err: err}
+}
+
+// copyFailure is a restore's COPY error. A row the reader refused cancels the
+// COPY, which PostgreSQL reports only as 57014, so the reader's own error is
+// read first; a value PostgreSQL cannot read (22xxx) is the archive's too.
+func copyFailure(reader *archivewire.Reader, table string, err error) error {
+	if refused := reader.Err(); refused != nil {
+		var archiveErr *Error
+		if errors.As(refused, &archiveErr) {
+			return refused
+		}
+		return &Error{Code: "invalid_artifact", Table: table, Err: refused}
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, "22") {
+		return &Error{Code: "invalid_artifact", Table: table, Err: err}
+	}
+	return err
+}
+
+// copyLineWriter receives raw bytes from pgconn.CopyTo, splits them into
+// newline-delimited COPY rows, screens each and forwards it to the archive.
+type copyLineWriter struct {
+	w     *archivewire.Writer
+	table *tablePlan
+	buf   []byte
+	count int64
+}
+
+func (c *copyLineWriter) Write(p []byte) (int, error) {
+	total := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			if len(c.buf)+len(p) > archivewire.MaxRecordBytes {
+				return 0, &Error{Code: "unsupported_state", Table: c.table.Name, Count: 1, Err: errors.New("copy row exceeds record limit")}
+			}
+			c.buf = append(c.buf, p...)
+			return total, nil
+		}
+		var line string
+		if len(c.buf) > 0 {
+			c.buf = append(c.buf, p[:i]...)
+			line = string(c.buf)
+			c.buf = c.buf[:0]
+		} else {
+			line = string(p[:i])
+		}
+		if err := c.inspect(line); err != nil {
+			return 0, &Error{Code: "unsupported_state", Table: c.table.Name, Count: 1, Err: err}
+		}
+		if err := c.w.CopyLine(line); err != nil {
+			return 0, &Error{Code: "unsupported_state", Table: c.table.Name, Count: 1, Err: err}
+		}
+		c.count++
+		p = p[i+1:]
+	}
+	return total, nil
+}
+
+func (c *copyLineWriter) inspect(line string) error {
+	values, err := decodeCopyRow(line, len(c.table.Columns))
+	if err != nil {
+		return err
+	}
+	return c.table.inspect(values)
+}
+
+// restoreLine is the COPY line a restore sends for one archived row of t: the
+// row, screened, then its derived columns. A refusal is the archive's.
+func (t *tablePlan) restoreLine(data string) (string, error) {
+	values, err := decodeCopyRow(data, len(t.Columns))
+	if err == nil {
+		err = t.inspect(values)
+	}
+	if err != nil {
+		return "", &Error{Code: "invalid_artifact", Table: t.Name, Count: 1, Err: err}
+	}
+	if len(t.Derived) == 0 {
+		return data, nil
+	}
+	r := row{table: t, values: values}
+	var b strings.Builder
+	b.WriteString(data)
+	for _, d := range t.Derived {
+		b.WriteByte('\t')
+		b.WriteString(encodeCopyField(d.value(r)))
+	}
+	return b.String(), nil
 }
 
 // Export writes a consistent snapshot as of the business clock's now. The
@@ -88,7 +178,8 @@ func Export(ctx context.Context, database *db.DB, clock clockwork.Clock, id bill
 		if err := scope(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := checkSchema(ctx, tx); err != nil {
+		plan, err := introspectSchema(ctx, tx)
+		if err != nil {
 			return err
 		}
 		now := clock.Now()
@@ -111,51 +202,25 @@ func Export(ctx context.Context, database *db.DB, clock clockwork.Clock, id bill
 		if binding.TenantID != nil {
 			tenantID = binding.TenantID.String()
 		}
-		w, err := archivewire.NewWriterWithTenant(out, id.String(), tenantID, catalogRevision)
+		w, err := archivewire.NewWriterWithTenant(out, id.String(), tenantID, plan.SchemaDigest, catalogRevision)
 		if err != nil {
 			return err
 		}
-		for _, p := range contract.Profiles {
-			if err := w.Table(p.Name); err != nil {
+		for i := range plan.Tables {
+			t := &plan.Tables[i]
+			if err := w.TableWithColumns(t.Name, t.ColumnNames()); err != nil {
 				return err
 			}
-			query, args := exportQuery(p), exportArgs(p.Name, id, now)
-			rows, err := tx.Query(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			var count int64
-			for rows.Next() {
-				values := make([]*string, len(p.Columns))
-				dest := make([]any, len(values))
-				for i := range values {
-					dest[i] = &values[i]
-				}
-				if err := rows.Scan(dest...); err != nil {
-					rows.Close()
-					return err
-				}
-				if err := contract.ValidateValues(p, values); err != nil {
-					rows.Close()
-					return &Error{Code: "unsupported_state", Table: p.Name, Count: 1, Err: err}
-				}
-				if err := w.Row(values); err != nil {
-					rows.Close()
-					return &Error{Code: "unsupported_state", Table: p.Name, Count: 1, Err: err}
-				}
-				count++
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
+			lw := &copyLineWriter{w: w, table: t}
+			if _, err := tx.Conn().PgConn().CopyTo(ctx, lw, buildCopyToSQL(plan.SchemaName, *t, id, now)); err != nil {
 				return err
 			}
 			var expected int64
-			if err := tx.QueryRow(ctx, countQuery(p), args...).Scan(&expected); err != nil {
+			if err := tx.QueryRow(ctx, buildCountSQL(plan.SchemaName, *t, id, now)).Scan(&expected); err != nil {
 				return err
 			}
-			if count != expected {
-				return &Error{Code: "integrity", Table: p.Name, Count: expected - count}
+			if len(lw.buf) > 0 || lw.count != expected {
+				return &Error{Code: "integrity", Table: t.Name, Count: expected - lw.count}
 			}
 		}
 		if err := exportUsage(ctx, database, q, id, w); err != nil {
@@ -189,7 +254,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 	if header.MerchantID != id.String() {
 		return result, &Error{Code: "merchant_mismatch"}
 	}
-	in = verified
 	ctx = merchant.WithID(ctx, id)
 	usage, err := restoringUsage(ctx, database)
 	if err != nil {
@@ -200,7 +264,8 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if err := scope(ctx, tx, id); err != nil {
 			return err
 		}
-		if err := checkSchema(ctx, tx); err != nil {
+		plan, err := introspectSchema(ctx, tx)
+		if err != nil {
 			return err
 		}
 		q := gen.New(tx)
@@ -215,74 +280,65 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 		if header.TenantID != tenantID {
 			return &Error{Code: "merchant_mismatch"}
 		}
-		var previousDigest *string
-		var previousRows *int64
-		var receipt uuid.UUID
-		var restoredCatalogRevision int64
-		info, err := contract.Read(in, func(h archivewire.Header) error {
-			if h.MerchantID != id.String() {
-				return &Error{Code: "merchant_mismatch"}
-			}
-			restoredCatalogRevision = h.CatalogRevision
-			if err := q.SetCatalogBatchMerchant(ctx, id.String()); err != nil {
-				return err
-			}
-			if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
-				return err
-			}
-			var done *gen.GetCompletedBillingRestoreRow
-			if receipt, done, err = beginRestore(ctx, tx, q, id); err != nil {
-				return err
-			}
-			if done != nil {
-				previousDigest, previousRows = done.Digest, &done.Rows
-			}
-			return nil
-		}, func(p contract.Profile, values []*string) error {
-			if previousDigest != nil {
-				return nil
-			}
-			if usage.takes(p) {
-				return usage.add(ctx, p, values)
-			}
-			derived, err := derive(p, values)
+		reader := archivewire.NewReader(verified)
+		if _, err := reader.ReadHeader(); err != nil {
+			return err
+		}
+		if err := q.SetCatalogBatchMerchant(ctx, id.String()); err != nil {
+			return err
+		}
+		if err := destructiveArchiveBarrier(ctx, tx, id); err != nil {
+			return err
+		}
+		receipt, done, err := beginRestore(ctx, tx, q, id, plan.AllMerchantTables)
+		if err != nil {
+			return err
+		}
+		// A landed restore replays whatever the schema has become since.
+		if done != nil {
+			info, err := reader.Skip()
 			if err != nil {
 				return err
 			}
-			args := make([]any, len(values), len(values)+len(derived))
-			for i, v := range values {
-				if v != nil {
-					args[i] = *v
-				}
-			}
-			_, err = tx.Exec(ctx, insertQuery(p, derivedColumns[p.Name]...), append(args, derived...)...)
-			return err
-		})
-		if err != nil {
-			var ae *Error
-			var pe *pgconn.PgError
-			if errors.As(err, &ae) || errors.As(err, &pe) {
-				return err
-			}
-			return &Error{Code: "invalid_artifact", Err: err}
-		}
-		result = Result{MerchantID: info.MerchantID, Digest: info.Digest, Rows: info.Rows, Replayed: previousDigest != nil}
-		if previousDigest != nil {
-			if *previousDigest != info.Digest || previousRows == nil || *previousRows != info.Rows {
+			if done.Digest == nil || *done.Digest != info.Digest || done.Rows != info.Rows {
 				return &Error{Code: "not_empty"}
 			}
+			result = Result{MerchantID: info.MerchantID, Digest: info.Digest, Rows: info.Rows, Replayed: true}
 			return nil
+		}
+		if header.SchemaDigest != plan.SchemaDigest {
+			return &Error{Code: "invalid_artifact", Err: errors.New("archive schema digest mismatch")}
+		}
+		if _, err := tx.Exec(ctx, "SET CONSTRAINTS ALL DEFERRED"); err != nil { //openrails:session SET CONSTRAINTS is transaction-scoped in PostgreSQL
+			return err
+		}
+		if err := restoreTables(ctx, tx, plan, reader); err != nil {
+			return err
+		}
+		if err := restoreEventStore(ctx, reader, usage); err != nil {
+			return err
+		}
+		info, err := reader.Info()
+		if err != nil {
+			return err
+		}
+		result = Result{MerchantID: info.MerchantID, Digest: info.Digest, Rows: info.Rows}
+		if err := validateRestoredState(ctx, tx, id); err != nil {
+			return err
 		}
 		if err := usage.flush(ctx); err != nil {
 			return err
 		}
-		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: restoredCatalogRevision}); err != nil {
+		if err := q.SetCatalogRevision(ctx, gen.SetCatalogRevisionParams{MerchantID: id.UUID(), Revision: header.CatalogRevision}); err != nil {
 			return err
 		}
 		if err := validateReferences(ctx, tx, id, restoreNow); err != nil {
 			return err
 		}
 		if err := refuseFuturePayments(ctx, tx, id, restoreNow); err != nil {
+			return err
+		}
+		if err := q.CheckBillingRestoreBalances(ctx, id.UUID()); err != nil {
 			return err
 		}
 		accounts, err := q.ListBalanceDeadlineAccounts(ctx, id.UUID())
@@ -330,6 +386,71 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 	return result, nil
 }
 
+// restoreTables copies each archived table in the plan's order, every row
+// screened on its way (restoreLine).
+func restoreTables(ctx context.Context, tx pgx.Tx, plan schemaPlan, reader *archivewire.Reader) error {
+	for i := range plan.Tables {
+		t := &plan.Tables[i]
+		name, cols, ok, err := reader.NextTable()
+		if err != nil {
+			return err
+		}
+		if !ok || name != t.Name || !slices.Equal(cols, t.ColumnNames()) {
+			return &Error{Code: "invalid_artifact", Table: t.Name, Err: fmt.Errorf("archive table %q or columns do not match expected %q", name, t.Name)}
+		}
+		hasRows, err := reader.HasRows()
+		if err != nil {
+			return err
+		}
+		if !hasRows {
+			continue
+		}
+		tag, err := tx.Conn().PgConn().CopyFrom(ctx, reader.CopyReader(t.restoreLine), buildCopyFromSQL(plan.SchemaName, *t))
+		if err != nil {
+			return copyFailure(reader, t.Name, err)
+		}
+		if tag.RowsAffected() != reader.TableRows() {
+			return &Error{Code: "integrity", Table: t.Name, Count: reader.TableRows() - tag.RowsAffected()}
+		}
+	}
+	return nil
+}
+
+// restoreEventStore reads the archive's event store section into usage: its
+// tables in order, each row screened.
+func restoreEventStore(ctx context.Context, reader *archivewire.Reader, usage *usageRestore) error {
+	last := -1
+	for {
+		name, cols, ok, err := reader.NextTable()
+		if err != nil || !ok {
+			return err
+		}
+		if len(cols) > 0 {
+			return &Error{Code: "invalid_artifact", Table: name, Err: fmt.Errorf("unexpected copy table %q after postgres tables", name)}
+		}
+		i := eventStoreTableIndex(name)
+		if i < 0 || i <= last {
+			return &Error{Code: "invalid_artifact", Table: name, Err: fmt.Errorf("invalid archive event store table order: %q", name)}
+		}
+		last = i
+		for {
+			values, ok, err := reader.NextRow()
+			if err != nil {
+				return err
+			}
+			if !ok {
+				break
+			}
+			if err := eventStoreTables[i].inspect(values); err != nil {
+				return &Error{Code: "invalid_artifact", Table: name, Count: 1, Err: err}
+			}
+			if err := usage.add(ctx, name, values); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 const wakeBatch = 500
 
 // queueWakes queues each restored live operation's wake for its due time, in
@@ -360,7 +481,7 @@ func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 	if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: db.MerchantGUC, Value: id.String(), IsLocal: true}); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'; SET LOCAL DateStyle TO 'ISO, YMD'; SET LOCAL IntervalStyle TO 'iso_8601'; SET LOCAL extra_float_digits TO 3"); err != nil {
+	if _, err := tx.Exec(ctx, "SET LOCAL TIME ZONE 'UTC'; SET LOCAL DateStyle TO 'ISO, YMD'; SET LOCAL IntervalStyle TO 'iso_8601'; SET LOCAL extra_float_digits TO 3; SET LOCAL bytea_output TO 'hex'"); err != nil {
 		return err
 	}
 	active, err := q.LiveMerchantExists(ctx, id.UUID())
@@ -371,106 +492,4 @@ func scope(ctx context.Context, tx pgx.Tx, id billing.MerchantID) error {
 		return &Error{Code: "merchant_mismatch"}
 	}
 	return nil
-}
-
-// insertQuery inserts one archived row, then the derived columns: each value
-// is text, cast to its column's type.
-func insertQuery(p contract.Profile, derived ...contract.Column) string {
-	columns := append(slices.Clone(p.Columns), derived...)
-	cols, params := make([]string, len(columns)), make([]string, len(columns))
-	for i, c := range columns {
-		cols[i], params[i] = pgx.Identifier{c.Name}.Sanitize(), fmt.Sprintf("$%d::text::%s", i+1, c.Type)
-	}
-	return "INSERT INTO billing." + p.Name + " (" + strings.Join(cols, ",") + ") SELECT " + strings.Join(params, ",")
-}
-
-// derive is the values of the row's derivedColumns, as their writers set
-// them.
-func derive(p contract.Profile, values []*string) ([]any, error) {
-	switch p.Name {
-	case "subscriptions":
-		// An unverified row awaits its provider until the destination reads it.
-		var reason any
-		if deref(p.Value(values, "status")) == string(models.StatusUnverified) {
-			reason = string(billing.UnverifiedAwaitingProvider)
-		}
-		card := models.CardSubscription(models.Rail(deref(p.Value(values, "rail"))), models.CollectionPolicy(deref(p.Value(values, "collection_policy"))))
-		return []any{reason, strconv.FormatBool(card)}, nil
-	}
-	return nil, nil
-}
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
-func countQuery(p contract.Profile) string {
-	where, _ := exportWhere(p.Name)
-	return "SELECT count(*) FROM billing." + p.Name + " t WHERE " + where
-}
-
-func exportQuery(p contract.Profile) string {
-	cols := make([]string, len(p.Columns))
-	for i, c := range p.Columns {
-		expr := "t." + pgx.Identifier{c.Name}.Sanitize()
-		switch p.Name + "." + c.Name {
-		case "mandates.storing_attempt_id":
-			// Payment attempts are analytics the archive leaves behind; the
-			// mandate keeps its references.
-			expr = "NULL::uuid"
-		}
-		cols[i] = "(" + expr + ")::text"
-	}
-	from := "billing." + p.Name + " t"
-	order := ""
-	for _, c := range p.Columns {
-		if c.Name == "id" {
-			order = "t.id"
-			break
-		}
-	}
-	if order == "" {
-		parts := make([]string, len(p.Columns))
-		for i, c := range p.Columns {
-			parts[i] = "t." + pgx.Identifier{c.Name}.Sanitize() + "::text COLLATE \"C\" NULLS FIRST"
-		}
-		order = strings.Join(parts, ",")
-	}
-	prefix := ""
-	parent, childParent := "", ""
-	if p.Name == "payments" {
-		parent, childParent = "refunded_payment_id", "c.refunded_payment_id"
-	}
-	if parent != "" {
-		prefix = "WITH RECURSIVE lineage AS (SELECT id,0 depth FROM billing." + p.Name + " WHERE merchant_id=$1 AND " + parent + " IS NULL UNION ALL SELECT c.id,l.depth+1 FROM billing." + p.Name + " c JOIN lineage l ON " + childParent + "=l.id WHERE c.merchant_id=$1) "
-		from += " JOIN lineage l ON l.id=t.id"
-		order = "l.depth,t.id"
-	}
-	where, _ := exportWhere(p.Name)
-	return prefix + "SELECT " + strings.Join(cols, ",") + " FROM " + from + " WHERE " + where + " ORDER BY " + order
-}
-
-// exportWhere selects the merchant's rows ($1) of table; a table whose rows
-// lapse reads the business instant ($2) too.
-func exportWhere(table string) (where string, asOf bool) {
-	switch table {
-	// Open first-use windows, and staff resets within their replay horizon.
-	case "limit_windows":
-		return "t.merchant_id=$1 AND (t.window_ends_at > $2::timestamptz OR t.source_id IS NOT NULL)", true
-	// Consumptions that still count, or replay.
-	case "consumptions":
-		return "t.merchant_id=$1 AND (t.window_ends_at IS NULL OR t.window_ends_at > $2::timestamptz)", true
-	}
-	return "t.merchant_id=$1", false
-}
-
-// exportArgs binds exportWhere's parameters.
-func exportArgs(table string, id billing.MerchantID, now time.Time) []any {
-	if _, asOf := exportWhere(table); asOf {
-		return []any{id.UUID(), now}
-	}
-	return []any{id.UUID()}
 }

@@ -123,20 +123,22 @@ answers `503`, so the provider retries.
 ### Archive and restore
 
 - **Export** (`merchantarchive.Export`). `fenceExport` first makes the source
-  `readonly`. One `REPEATABLE READ, READ ONLY` transaction checks the schema
-  (`checkSchema`), refuses unresolved work (`preflight`), checks the ledger
-  (`CheckBillingRestoreLedger`) and writes and counts each `contract.Profiles` table.
-  The footer holds the row count and SHA-256 (`internal/archivewire`). A failed export
+  `readonly`. One `REPEATABLE READ, READ ONLY` transaction introspects the schema
+  (`introspectSchema`), refuses unresolved work (`preflight`), checks the ledger
+  (`CheckBillingRestoreBalances`) and streams each discovered table via PostgreSQL `COPY TO STDOUT`.
+  The header carries `schema_digest` and the footer holds the row count and SHA-256 (`internal/archivewire`). A failed export
   puts back the writes it found unless the controls changed since.
-- **Restore** (`merchantarchive.Restore`). The header's merchant and tenant must be the
-  target's. In one merchant transaction: `destructiveArchiveBarrier`, a
-  `billing_restore` receipt (`BeginBillingRestore`), the rows, `validateReferences`,
+- **Restore** (`merchantarchive.Restore`). The header's merchant and tenant must be
+  the target's. In one merchant transaction: `destructiveArchiveBarrier`, a
+  `billing_restore` receipt (`beginRestore`; a landed one replays), the archive's
+  `schema_digest` checked against the target's, each table streamed via PostgreSQL
+  `COPY FROM STDIN` with every row screened, `validateRestoredState`, `validateReferences`,
   due work rebuilt for this merchant (credit expiry and running-charge deadlines,
   `RebuildUsageDue`), live operations queued for their due time (`queueWakes`), the
   merchant left `readonly` and disarmed (`landReadonly`), the receipt finished. The guard refuses a destination already armed or pulled. The same archive
   again is a no-op (`AlreadyImported`); another is `billing_archive_not_empty`.
 - **Source deployment data** stays with the source: configuration and credentials,
-  and kept directory contacts (`internal/merchantarchive/checks.go`). The
+  and kept directory contacts (`internal/merchantarchive/schema.go`). The
   destination identity is prepared first (`ProvisionForRestore`, `RegisterForRestore`,
   `openrails billing prepare-target`); `openrails merchant writes full` restores writes.
 
@@ -214,14 +216,17 @@ Checks:
 ### 6. Data lifecycle
 The directory, book, PSP and custodian tables are `State`;
 `maintenance_runs` (inventories, purges, restore receipts) is `Permanent`. The
-archive refuses an OpenRails table or column without a reviewed decision.
+archive carries every merchant table and column it does not exclude or omit, and
+refuses a card number or a secret in any text it carries.
 
 `merchant_config_changes` is `Permanent` and append-only: a purge keeps it, the archive moves it, and a restore adds the archive's entries to the destination's own, once per merchant (the restore receipt makes a replay a no-op). A restore does not require it empty (`merchantarchive.freshTables`): the destination records history as soon as its configuration loads.
 
 Checks:
 - `internal/retention/tables.go` classifies `merchants`, `book_identity`, `psps`,
   `custodians`.
-- `ownedTables` and the exclusion lists in `checks.go` cover every owned table.
+- `excludedTables`, `omittedColumns` and `derivedColumns` in `internal/merchantarchive/schema.go`
+  are checked against `api/schema.txt` by `CheckSchemaSnapshot`.
+- OR-J31-S26 refuses a card number in an export and a restore.
 
 ### 7. Work scales with activity
 Nothing sweeps every merchant: configuration loads on use and reloads on access or

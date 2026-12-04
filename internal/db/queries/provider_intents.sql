@@ -714,6 +714,12 @@ WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='subscription_coll
   AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
 ORDER BY id LIMIT sqlc.arg(page_size)::int;
 
+-- name: ListRetainedSolanaPullsForArchive :many
+SELECT * FROM billing.provider_intents
+WHERE merchant_id=sqlc.arg(merchant_id)::uuid AND intent_type='solana_pull'
+  AND (sqlc.narg(after_id)::uuid IS NULL OR id>sqlc.narg(after_id)::uuid)
+ORDER BY id LIMIT sqlc.arg(page_size)::int;
+
 -- Past its relevance window a pending or retrying operation expires, however
 -- often a park, a block or a failure put it back; the submission marks below
 -- keep one that may have reached its provider.
