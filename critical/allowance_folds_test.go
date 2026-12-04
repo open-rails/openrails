@@ -451,4 +451,42 @@ FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND h
 		require.NoError(t, err)
 		require.Less(t, read, 2001, "fewer rows than the merchant's windows")
 	})
+
+	t.Run("OR-J24-S196/an-allowance-whose-synced-usage-is-not-folded-keeps-its-meter-and-usage-period", func(t *testing.T) {
+		w := newWorld(t)
+		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
+		applyAllowances(t, w.alpha, `schema_version: 1
+meters:
+  work: {event_type: work, value_property: units, aggregation: sum}
+  idle: {event_type: idle, value_property: units, aggregation: sum}
+allowances:
+  weekly: {meter: work, amount: "100", usage_period: {interval: "1 week"}}
+  unused: {meter: idle, amount: "50", usage_period: {interval: "1 week"}}
+`)
+		monthly := billing.SetAllowanceParams{Meter: "work", Amount: "100", UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}}
+		unused := billing.SetAllowanceParams{Meter: "idle", Amount: "50", UsagePeriod: &catalog.UsagePeriod{Interval: "1 month"}}
+
+		customer := billing.CustomerID(uuid.New())
+		settleUsage(t, w.alpha, newStream(), workReport(customer, "used", 30))
+		require.Empty(t, storedBalances(t, w, customer), "the usage is the store's, folded into no grant")
+
+		// The used allowance keeps its window, whether the edit is a
+		// dashboard's or a document's; its amount may change.
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", monthly)
+		requireCode(t, err, billing.CodeResourceConflict)
+		document, err := catalog.ParseApplicationYAML([]byte("schema_version: 1\nallowances:\n  weekly: {meter: work, amount: \"100\", usage_period: {interval: \"1 month\"}}\n"))
+		require.NoError(t, err)
+		receipt, err := declare(t, w.alpha, document)
+		requireCode(t, err, billing.CodeCatalogApplyFailed)
+		require.Len(t, receipt.Failed, 1)
+		require.Equal(t, "weekly", receipt.Failed[0].Key)
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "weekly", billing.SetAllowanceParams{Meter: "work", Amount: "120",
+			UsagePeriod: &catalog.UsagePeriod{Interval: "1 week"}})
+		require.NoError(t, err)
+		require.EqualValues(t, 90, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
+
+		// An allowance nothing used changes its window freely.
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "unused", unused)
+		require.NoError(t, err)
+	})
 }

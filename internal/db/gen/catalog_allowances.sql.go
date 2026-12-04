@@ -12,27 +12,36 @@ import (
 	"github.com/google/uuid"
 )
 
-const allowanceHasBalances = `-- name: AllowanceHasBalances :one
+const allowanceUse = `-- name: AllowanceUse :one
 SELECT (EXISTS (
     SELECT 1 FROM billing.allowance_balances
     WHERE merchant_id = $1::uuid AND allowance_key = $2::text
 ) OR EXISTS (
     SELECT 1 FROM billing.allowance_log
     WHERE merchant_id = $1::uuid AND allowance_key = $2::text
-))::boolean AS used
+))::boolean AS used,
+    COALESCE((SELECT m.allowances_folded_through FROM billing.merchants m WHERE m.id = $1::uuid), 'epoch'::timestamptz)::timestamptz AS folded_through
 `
 
-type AllowanceHasBalancesParams struct {
+type AllowanceUseParams struct {
 	MerchantID   uuid.UUID
 	AllowanceKey string
 }
 
-// Whether a metered entitlement has a customer's balance or log row.
-func (q *Queries) AllowanceHasBalances(ctx context.Context, arg AllowanceHasBalancesParams) (bool, error) {
-	row := q.db.QueryRow(ctx, allowanceHasBalances, arg.MerchantID, arg.AllowanceKey)
-	var used bool
-	err := row.Scan(&used)
-	return used, err
+type AllowanceUseRow struct {
+	Used          bool
+	FoldedThrough time.Time
+}
+
+// Whether an allowance has a customer's grant or log row, and where the
+// fold job read ended windows through (the epoch before its first pass):
+// the event store's usage of windows that ended after it may not be folded
+// yet.
+func (q *Queries) AllowanceUse(ctx context.Context, arg AllowanceUseParams) (AllowanceUseRow, error) {
+	row := q.db.QueryRow(ctx, allowanceUse, arg.MerchantID, arg.AllowanceKey)
+	var i AllowanceUseRow
+	err := row.Scan(&i.Used, &i.FoldedThrough)
+	return i, err
 }
 
 const entitlementKeyGranted = `-- name: EntitlementKeyGranted :one

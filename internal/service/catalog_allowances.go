@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -171,7 +172,7 @@ func validateAllowance(d allowances.Definition) error {
 
 // writeAllowance stores next over current; declared are the other allowances a
 // document declares with it, which count as they will be.
-func writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, declared map[string]allowances.Definition, units currency.Registry) error {
+func (s *Service) writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, current *allowances.Definition, next allowances.Definition, declared map[string]allowances.Definition, units currency.Registry) error {
 	if current != nil && bytes.Equal(catalogJSON(catalogAllowanceValues(*current, units)), catalogJSON(catalogAllowanceValues(next, units))) {
 		return nil
 	}
@@ -179,7 +180,7 @@ func writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, c
 	// first-use window may change its length.
 	resized := current != nil && current.UsagePeriod.FirstUse() && next.UsagePeriod.FirstUse()
 	if current != nil && current.Balanced() && (current.Meter != next.Meter || current.Currency != next.Currency || current.UsagePeriod != next.UsagePeriod && !resized) {
-		used, err := q.AllowanceHasBalances(ctx, gen.AllowanceHasBalancesParams{MerchantID: merchantID, AllowanceKey: current.Key})
+		used, err := s.allowanceUsed(ctx, q, merchantID, current.Key)
 		if err != nil {
 			return err
 		}
@@ -225,6 +226,24 @@ func writeAllowance(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, c
 	}
 	_, err = catalogrev.Write(ctx, q, merchantID, func(q *gen.Queries) (int64, error) { return q.UpsertCatalogAllowance(ctx, params) })
 	return err
+}
+
+// allowanceUsed reports an allowance that counted usage: a customer's grant
+// or log row, or synced usage in the event store no fold may have burnt yet.
+func (s *Service) allowanceUsed(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, key string) (bool, error) {
+	use, err := q.AllowanceUse(ctx, gen.AllowanceUseParams{MerchantID: merchantID, AllowanceKey: key})
+	if err != nil || use.Used {
+		return use.Used, err
+	}
+	store := s.catalogDatabase().EventStore()
+	if store == nil {
+		return false, nil
+	}
+	after := use.FoldedThrough.UTC()
+	if !after.After(allowances.Epoch) {
+		after = time.Time{}
+	}
+	return store.AllowanceUnfolded(ctx, key, after)
 }
 
 // merchantUnits is the merchant's currency registry: its own units' scales.
@@ -278,7 +297,7 @@ func (s *Service) applyCatalogAllowances(ctx context.Context, doc catalogwire.Ap
 			if err != nil {
 				return err
 			}
-			return writeAllowance(ctx, q, mid.UUID(), prior, next, declared, units)
+			return s.writeAllowance(ctx, q, mid.UUID(), prior, next, declared, units)
 		}); err != nil {
 			return err
 		}
@@ -388,11 +407,11 @@ func (s *Service) SetAllowance(ctx context.Context, key string, params billing.S
 			current, err := allowances.Get(ctx, q, mid.UUID(), key)
 			switch {
 			case errors.Is(err, allowances.ErrNotFound):
-				return struct{}{}, writeAllowance(ctx, q, mid.UUID(), nil, next, nil, units)
+				return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), nil, next, nil, units)
 			case err != nil:
 				return struct{}{}, err
 			}
-			return struct{}{}, writeAllowance(ctx, q, mid.UUID(), &current, next, nil, units)
+			return struct{}{}, scoped.writeAllowance(ctx, q, mid.UUID(), &current, next, nil, units)
 		})
 	})
 	if err != nil {

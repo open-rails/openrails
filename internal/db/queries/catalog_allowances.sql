@@ -84,15 +84,19 @@ SELECT c.id::uuid, ''::text, COALESCE(cu.created_at, 'epoch'::timestamptz)::time
 FROM c LEFT JOIN billing.customers cu ON cu.merchant_id = sqlc.arg(merchant_id)::uuid AND cu.id = c.id
 ORDER BY 1, 2;
 
--- Whether a metered entitlement has a customer's balance or log row.
--- name: AllowanceHasBalances :one
+-- Whether an allowance has a customer's grant or log row, and where the
+-- fold job read ended windows through (the epoch before its first pass):
+-- the event store's usage of windows that ended after it may not be folded
+-- yet.
+-- name: AllowanceUse :one
 SELECT (EXISTS (
     SELECT 1 FROM billing.allowance_balances
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND allowance_key = sqlc.arg(allowance_key)::text
 ) OR EXISTS (
     SELECT 1 FROM billing.allowance_log
     WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND allowance_key = sqlc.arg(allowance_key)::text
-))::boolean AS used;
+))::boolean AS used,
+    COALESCE((SELECT m.allowances_folded_through FROM billing.merchants m WHERE m.id = sqlc.arg(merchant_id)::uuid), 'epoch'::timestamptz)::timestamptz AS folded_through;
 
 -- The start of the customer's earliest live subscription, to a product
 -- granting one of entitlements when any is named: what a
