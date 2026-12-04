@@ -892,7 +892,7 @@ CREATE TABLE billing.catalog_allowances (
     usage_period_interval text CHECK (usage_period_interval ~ '^[1-9][0-9]{0,8} (minute|hour|day|week|month)s?$' OR usage_period_interval = 'billing_period'),
     usage_period_anchor text CHECK (usage_period_anchor IN ('calendar', 'subscription', 'first_use')),
     usage_period_kind text CHECK (usage_period_kind IN ('fixed', 'rolling', 'rate')),
-    overage text NOT NULL CHECK (overage = 'refuse'),
+    overage text NOT NULL CHECK (overage IN ('refuse', 'charge')),
     overrun text NOT NULL CHECK (overrun IN ('require_estimate', 'admit_while_positive')),
     max_rollover_amount bigint NOT NULL CHECK (max_rollover_amount >= 0),
     min_rollover_amount bigint NOT NULL CHECK (min_rollover_amount >= 0 AND min_rollover_amount <= max_rollover_amount),
@@ -913,9 +913,15 @@ CREATE TABLE billing.catalog_allowances (
     CONSTRAINT catalog_allowances_rated_spend_check CHECK (NOT rated_spend OR usage_period_anchor IS DISTINCT FROM 'first_use'),
     CONSTRAINT catalog_allowances_rollover_check CHECK (
         max_rollover_amount = 0 AND NOT preserve_overage_at_reset
-        OR NOT rated_spend AND usage_period_kind = 'fixed')
+        OR NOT rated_spend AND usage_period_kind = 'fixed'),
+    CONSTRAINT catalog_allowances_charge_check CHECK (
+        overage = 'refuse'
+        OR meter_key IS NOT NULL AND overrun = 'require_estimate' AND NOT preserve_overage_at_reset
+           AND max_rollover_amount = 0 AND usage_period_interval IS NOT NULL
+           AND usage_period_kind IS DISTINCT FROM 'rolling' AND usage_period_kind IS DISTINCT FROM 'rate')
 );
 COMMENT ON TABLE billing.catalog_allowances IS 'An allowance, a metered entitlement: what spends it (a meter''s count, rated spend, or credit in a declared unit), the amount every customer gets per usage period and the levels that raise it. A balance that refills (allowance_balances), or a counter in Redis for a refuse allowance of a day or less (rolling and rate included); on rated spend a cap on what usage cost.';
+COMMENT ON COLUMN billing.catalog_allowances.overage IS 'What happens once it is used up: refuse refuses; charge includes the usage that fits it, judged at each use''s instant, and usage beyond it continues, priced by the meter''s metered price.';
 COMMENT ON COLUMN billing.catalog_allowances.meter_key IS 'The declared meter it counts; NULL on rated spend or for credit.';
 COMMENT ON COLUMN billing.catalog_allowances.currency IS 'The currency its amounts name: rated spend''s real currency, or a credit allowance''s declared unit; NULL on a declared meter.';
 COMMENT ON COLUMN billing.catalog_allowances.amount IS 'The base: what every customer gets each usage period: micro-units (millionths) of a meter''s unit, at most 2^53, else native units of its currency.';
@@ -925,6 +931,18 @@ COMMENT ON COLUMN billing.catalog_allowances.max_rollover_amount IS 'At a reset 
 COMMENT ON COLUMN billing.catalog_allowances.preserve_overage_at_reset IS 'An overspend (a balance below zero) carries into the next period, where otherwise a reset clears it.';
 
 CREATE INDEX catalog_allowances_meter_key_idx ON billing.catalog_allowances (merchant_id, meter_key) WHERE meter_key IS NOT NULL;
+
+CREATE TABLE billing.catalog_allowance_versions (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    allowance_key text NOT NULL,
+    revision bigint NOT NULL CHECK (revision >= 1),
+    amount bigint NOT NULL CHECK (amount >= 0),
+    levels jsonb NOT NULL CHECK (jsonb_typeof(levels) = 'array'),
+    effective_from timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, allowance_key, revision),
+    CONSTRAINT catalog_allowance_versions_allowance_key_fkey FOREIGN KEY (merchant_id, allowance_key) REFERENCES billing.catalog_allowances (merchant_id, key) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.catalog_allowance_versions IS 'Each revision of an allowance: the amount and levels it gave from effective_from until the next. Billing judges a use of an allowance with overage charge by the revision in force at its instant, so an edit never re-judges usage before it. Retention: permanent, never pruned.';
 
 CREATE TABLE billing.catalog_grants (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -940,6 +958,17 @@ COMMENT ON COLUMN billing.catalog_grants.tier IS 'The trust tier granted; '''' g
 COMMENT ON COLUMN billing.catalog_grants.entitlements IS 'The keys granted, in byte order.';
 
 CREATE INDEX catalog_grants_entitlements_idx ON billing.catalog_grants USING gin (entitlements) WITH (fastupdate = off);
+
+CREATE TABLE billing.catalog_grant_versions (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    tier text NOT NULL,
+    revision bigint NOT NULL CHECK (revision >= 1),
+    entitlements text[] COLLATE "C" NOT NULL,
+    effective_from timestamptz NOT NULL,
+    PRIMARY KEY (merchant_id, tier, revision),
+    CONSTRAINT catalog_grant_versions_tier_fkey FOREIGN KEY (merchant_id, tier) REFERENCES billing.catalog_grants (merchant_id, tier) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.catalog_grant_versions IS 'Each revision of a catalog grant: the keys it granted from effective_from until the next. Allowance levels read the grants in force at each use, so a grant applies from when it was made, never before. Retention: permanent, never pruned.';
 
 -- ---------------------------------------------------------------------------
 -- Payment methods
@@ -1217,6 +1246,18 @@ CREATE TRIGGER guard_receivable BEFORE DELETE OR UPDATE ON billing.receivables
     FOR EACH ROW EXECUTE FUNCTION billing.guard_receivable();
 CREATE TRIGGER immutable_receivables_truncate BEFORE TRUNCATE ON billing.receivables
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
+
+CREATE TABLE billing.tier_changes (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    currency text NOT NULL,
+    changed_at timestamptz NOT NULL,
+    assigned_tier text CHECK (assigned_tier <> ''),
+    earned_tier text CHECK (earned_tier <> ''),
+    PRIMARY KEY (merchant_id, customer_id, currency, changed_at),
+    CONSTRAINT tier_changes_receivable_fkey FOREIGN KEY (merchant_id, customer_id, currency) REFERENCES billing.receivables (merchant_id, customer_id, currency) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.tier_changes IS 'A change to a customer''s trust tiers in one currency: the tier staff assigned and the tier it earned, as its receivable held them from changed_at on. Written by the statement that changes them; allowance levels read the tiers in force at each use. Retention: permanent, never pruned.';
 
 -- ---------------------------------------------------------------------------
 -- Subscriptions
@@ -3070,6 +3111,23 @@ COMMENT ON COLUMN billing.allowance_balances.window_ends_at IS 'The window''s en
 
 CREATE INDEX allowance_balances_allowance_key_idx ON billing.allowance_balances (merchant_id, allowance_key);
 COMMENT ON INDEX billing.allowance_balances_allowance_key_idx IS 'Whether an allowance has balances, before its meter or usage period may change.';
+
+CREATE TABLE billing.charge_checkpoints (
+    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
+    customer_id uuid NOT NULL,
+    meter_key text NOT NULL,
+    checkpoint_at timestamptz NOT NULL,
+    windows jsonb NOT NULL CHECK (jsonb_typeof(windows) = 'array'),
+    excess jsonb NOT NULL CHECK (jsonb_typeof(excess) = 'array'),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (merchant_id, customer_id, meter_key),
+    CONSTRAINT charge_checkpoints_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
+    CONSTRAINT charge_checkpoints_meter_key_fkey FOREIGN KEY (merchant_id, meter_key) REFERENCES billing.catalog_meters (merchant_id, key) ON DELETE CASCADE
+);
+COMMENT ON TABLE billing.charge_checkpoints IS 'Where a customer''s meter that allowances with overage charge include stood at checkpoint_at, a midnight older than the ingest window, so no usage before it still arrives: billing walks the meter''s charged usage from it, not from the start. The fold job moves it forward, at most daily, never back.';
+COMMENT ON COLUMN billing.charge_checkpoints.windows IS 'Each allowance''s window that ends after checkpoint_at, with the meter''s usage of it so far: [{allowance, period, starts_at, ends_at, used}], used in micro-units as a string.';
+COMMENT ON COLUMN billing.charge_checkpoints.excess IS 'What the allowances left billable before checkpoint_at of each priced line of a pricing period still read: [{currency, period_starts_at, price_id, cell, units}], units in micro-units as a string.';
 
 CREATE TABLE billing.allowance_log (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,

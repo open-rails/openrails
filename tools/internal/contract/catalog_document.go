@@ -91,7 +91,6 @@ type ApplyProviderPrice struct {
 type MeteredPriceDocument struct {
 	Meter    string              `json:"meter"`
 	Filter   map[string][]string `json:"filter,omitempty"`
-	Included string              `json:"included,omitempty" contract:"quantity"`
 	Pricing  RatePriceDocument   `json:"pricing"`
 }
 

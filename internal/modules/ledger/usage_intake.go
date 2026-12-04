@@ -62,6 +62,10 @@ import (
 // ahead of the clock.
 var ErrUsageOutsideIngestWindow = apperr.Invalidf("timestamp must be within the last %d days and not in the future", int(retention.UsageIngestWindow/retention.Day)).WithParam("timestamp")
 
+// ErrUsageAdmittedOutsideIngestWindow refuses usage a gate admitted before
+// the ingest window: it would count in windows no read walks again.
+var ErrUsageAdmittedOutsideIngestWindow = apperr.Invalidf("admitted_at must be within the last %d days", int(retention.UsageIngestWindow/retention.Day)).WithParam("admitted_at")
+
 // ErrUsagePropertiesTooLarge refuses usage whose properties, as compact JSON,
 // are longer than billing.MaxUsagePropertiesBytes.
 var ErrUsagePropertiesTooLarge = apperr.Invalidf("properties must be at most %d bytes as compact JSON", billing.MaxUsagePropertiesBytes).WithParam("properties")
@@ -515,10 +519,13 @@ func (s *Service) lockFailed(ctx context.Context, q *gen.Queries, b *UsageIntake
 // allowance, so allowances on one meter each bind at their own bound. A use
 // of an allowance the customer does not hold counts toward none. Reads
 // derive each grant's balance from its lines, and a fold burns them into it
-// once their window closes.
+// once their window closes. What it counts of a meter an allowance with
+// overage charge includes is placed once more on the meter's charged usage
+// (chargeLimits).
 func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []allowances.Definition, stamped []stampedItem) error {
 	lines := map[uuid.UUID]map[string]bool{}
 	amounts := map[uuid.UUID]map[string]int64{}
+	grids := chargeGrids(defs)
 	for i := range b.items {
 		it, res, p := b.items[i], &b.Results[i], &stamped[i]
 		if res.Err != nil {
@@ -574,8 +581,56 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 				p.limits = append(p.limits, eventstore.UsageLimit{Key: allowances.LimitKey(def), WindowStartsAt: w.StartsAt, WindowEndsAt: w.EndsAt, Units: units})
 			}
 		}
+		p.limits = append(p.limits, chargeLimits(defs, grids, it.Currency, p, at)...)
 	}
 	return nil
+}
+
+// chargeGrids are the charge grids of the meters allowances with overage
+// charge include, by meter.
+func chargeGrids(defs []allowances.Definition) map[string]time.Duration {
+	out := map[string]time.Duration{}
+	for _, d := range defs {
+		if d.Charge() {
+			out[d.Meter] = allowances.ChargeGrid(defs, d.Meter)
+		}
+	}
+	return out
+}
+
+// chargeLimits place what an item counts of each meter an allowance with
+// overage charge includes on the meter's charged usage, in the bucket of its
+// charge grid at falls in: on each price line what the line took, and on
+// none what no price took.
+func chargeLimits(defs []allowances.Definition, grids map[string]time.Duration, currency string, p *stampedItem, at time.Time) []eventstore.UsageLimit {
+	var out []eventstore.UsageLimit
+	for _, meter := range slices.Sorted(maps.Keys(grids)) {
+		grid := grids[meter]
+		units := int64(0)
+		for _, d := range defs {
+			if d.Charge() && d.Meter == meter {
+				units = max(units, p.units[d.Key])
+			}
+		}
+		if grid <= 0 || units <= 0 {
+			continue
+		}
+		start := allowances.ChargeBucket(grid, at)
+		end := start.Add(grid)
+		limit := func(line eventstore.ChargeLine, n int64) {
+			out = append(out, eventstore.UsageLimit{Key: eventstore.ChargeKey(meter, line), WindowStartsAt: start, WindowEndsAt: &end, Units: n})
+		}
+		for _, c := range p.charges {
+			if take := min(c.Quantity, units); c.Meter == meter && take > 0 {
+				units -= take
+				limit(eventstore.ChargeLine{Currency: currency, PeriodStartsAt: p.period, PriceID: c.PriceID, Cell: c.Cell}, take)
+			}
+		}
+		if units > 0 {
+			limit(eventstore.ChargeLine{}, units)
+		}
+	}
+	return out
 }
 
 // failedLimitKey names a failed-usage window among limit usage: the
@@ -938,6 +993,8 @@ func (u *UsageCurrencies) Check(ctx context.Context, it *UsageItem, now time.Tim
 		return propertiesErr
 	case it.OccurredAt.Before(now.Add(-retention.UsageIngestWindow)) || it.OccurredAt.After(now.Add(retention.UsageClockSkew)):
 		return ErrUsageOutsideIngestWindow
+	case it.AdmittedAt != nil && it.AdmittedAt.Before(now.Add(-retention.UsageIngestWindow)):
+		return ErrUsageAdmittedOutsideIngestWindow
 	}
 	return nil
 }

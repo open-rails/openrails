@@ -60,20 +60,17 @@ type Overage string
 const (
 	// OverageRefuse refuses usage once the allowance is used up.
 	OverageRefuse Overage = "refuse"
-	// OverageCharge continues usage past the allowance, priced. Not yet
-	// available.
+	// OverageCharge includes the usage that fits the allowance: usage beyond
+	// it continues, priced by the meter's metered price.
 	OverageCharge Overage = "charge"
 )
 
-// Validate refuses any overage but refuse.
+// Validate refuses an unknown overage.
 func (o Overage) Validate() error {
-	switch o {
-	case OverageRefuse:
-		return nil
-	case OverageCharge:
-		return fmt.Errorf("overage charge (an included allowance whose excess is priced) is not available yet; use refuse")
+	if o != OverageRefuse && o != OverageCharge {
+		return fmt.Errorf("overage must be refuse or charge")
 	}
-	return fmt.Errorf("overage must be refuse")
+	return nil
 }
 
 // Overrun is how a request that would cross an allowance is admitted.

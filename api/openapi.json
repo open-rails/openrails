@@ -8759,7 +8759,7 @@
           "catalog"
         ],
         "operationId": "SetAllowance",
-        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter and usage period, a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
+        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter, usage period and overage, a refuse allowance's first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
         "parameters": [
           {
             "name": "key",
@@ -22932,10 +22932,6 @@
               }
             }
           },
-          "included": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -22959,14 +22955,6 @@
                 "type": "string"
               }
             }
-          },
-          "included": {
-            "type": "string",
-            "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
-            "examples": [
-              "1.5",
-              "1000"
-            ]
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePriceDocument"
@@ -30783,6 +30771,13 @@
               }
             ]
           },
+          "overage": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "refuse"
+            ]
+          },
           "overrun": {
             "type": "string",
             "enum": [
@@ -30859,6 +30854,7 @@
           "meter",
           "unit",
           "usage_period",
+          "overage",
           "overrun",
           "capacity",
           "used",
@@ -30964,10 +30960,6 @@
               }
             ]
           },
-          "included": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
           "price": {
             "$ref": "#/components/schemas/RatePrice"
           }
@@ -30979,7 +30971,6 @@
           "aggregation",
           "dimensions",
           "filter",
-          "included",
           "price"
         ]
       },

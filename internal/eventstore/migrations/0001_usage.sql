@@ -141,7 +141,13 @@ SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 -- clock skew and syncs in flight. An allowance's go 40 days after it ends:
 -- balances read them until a fold burns them into the customer's grant, which
 -- the fold job does minutes after the window closes. A window without an end
--- (a lifetime allowance) stays.
+-- (a lifetime allowance) stays. A meter's charged usage (limit_key
+-- charge:<meter>, per price line, in its charge grid's buckets) goes 180
+-- days after its bucket ends: billing judges what allowances with overage
+-- charge include over it while a period it holds is read. by_window_end,
+-- a minmax of window_ends_at, lets the fold job's read of the windows that
+-- ended since its last pass skip the granules holding none: a window that
+-- never ends is in no range.
 CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     ingest_window UInt32,
     merchant_id UUID,
@@ -151,10 +157,12 @@ CREATE TABLE IF NOT EXISTS {database}.limit_usage (
     window_ends_at SimpleAggregateFunction(anyLast, Nullable(DateTime64(6, 'UTC'))),
     units SimpleAggregateFunction(sum, Int128),
     rolled_through SimpleAggregateFunction(max, UInt32),
-    checked_through SimpleAggregateFunction(max, UInt32)
+    checked_through SimpleAggregateFunction(max, UInt32),
+    INDEX by_window_end window_ends_at TYPE minmax GRANULARITY 1
 ) ENGINE = AggregatingMergeTree
 ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
-TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND NOT startsWith(limit_key, 'allowance:'),
+TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND NOT startsWith(limit_key, 'allowance:') AND NOT startsWith(limit_key, 'charge:'),
     toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 40 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'allowance:'),
+    toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 180 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0 AND startsWith(limit_key, 'charge:'),
     toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;

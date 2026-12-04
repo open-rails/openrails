@@ -248,7 +248,7 @@ func (u TierUpdate) write(ctx context.Context, tiers []earnedTierRow) error {
 	if err != nil {
 		return err
 	}
-	return u.q.SetEarnedTiers(ctx, gen.SetEarnedTiersParams{MerchantID: u.merchant, Tiers: raw, Generation: u.generation})
+	return u.q.SetEarnedTiers(ctx, gen.SetEarnedTiersParams{MerchantID: u.merchant, Tiers: raw, Generation: u.generation, Now: u.now})
 }
 
 const tierPage = 128

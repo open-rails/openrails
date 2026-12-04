@@ -14,6 +14,7 @@ import (
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 )
 
 // An event's value may be a decimal, as the sender writes it: a JSON number
@@ -154,9 +155,12 @@ func TestUsageDecimals(t *testing.T) {
 
 	t.Run("OR-J24-S175/a-tier-boundary-and-included-units-on-a-decimal-quantity-bill-as-declared", func(t *testing.T) {
 		w := newWorld(t)
-		// Half a GB-hour free, then $1 up to 1.5 billable GB-hours and $0.50
-		// past them.
-		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, included: '0.5', pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		// Half a GB-hour a billing period free (an allowance with overage
+		// charge), then $1 up to 1.5 billable GB-hours and $0.50 past them.
+		applyAllowances(t, w.alpha, storageDocument(`{meter: storage, pricing: {model: tiered, tiered: {mode: graduated, tiers: [{up_to: '1.5', unit_amount: 1 USD}, {unit_amount: 0.50 USD}]}}}`))
+		_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "storage-included", billing.SetAllowanceParams{Meter: "storage", Amount: "0.5",
+			Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval}})
+		require.NoError(t, err)
 		customer := decimalCustomer()
 		for i, step := range []struct {
 			gbHours string

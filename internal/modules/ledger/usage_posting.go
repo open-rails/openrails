@@ -343,6 +343,9 @@ func (s *Service) take(ctx context.Context, q *gen.Queries, a *usageAccount, cut
 	if err != nil {
 		return false, err
 	}
+	if err := s.reportOverbilled(ctx, q, a, p.usage); err != nil {
+		return false, err
+	}
 	_, end, ok, err := s.draftPeriod(ctx, q, a, p, time.Time{})
 	if err != nil || !ok {
 		return false, err
@@ -402,10 +405,16 @@ func (s *Service) post(ctx context.Context, q *gen.Queries, a *usageAccount, p p
 			was := u.posted.get(period, k)
 			target := *t
 			if !everything {
-				// What occurred before the cut, never less than what posted.
+				// What occurred before the cut (of a charged meter, what its
+				// allowances leave of the buckets that end by it), never less
+				// than what posted.
 				o := occurred.get(period, k)
 				target.quantity, target.stated = 0, 0
-				if o != nil {
+				switch {
+				case u.charged[k.meter]:
+					target.quantity = min(u.excessBefore(period, k, cut), t.quantity)
+					target.stated = proRata(t.stated, target.quantity, t.quantity)
+				case o != nil:
 					target.quantity, target.stated = min(o.quantity, t.quantity), min(o.stated, t.stated)
 				}
 				if was != nil {
@@ -496,6 +505,43 @@ func (s *Service) reportStore(ctx context.Context, q *gen.Queries, a *usageAccou
 			"nothing more posts or is credited for the period until the store's total passes it. Check the store for a restore or lost ingestion.",
 			customer, a.currency, period.Format(time.RFC3339), len(lines))
 		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageStoreBehind, Subject: storeBehindSubject(a, period),
+			Action: action, Evidence: raw}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reportOverbilled raises usage.overbilled for each period with a charged
+// line usage that reached its buckets after a posting left owed less than
+// posted: what posted, what is owed and what stays overbilled, per line.
+// Nothing is credited back: a person refunds it.
+func (s *Service) reportOverbilled(ctx context.Context, q *gen.Queries, a *usageAccount, u *customerUsage) error {
+	if u == nil || len(u.moved) == 0 {
+		return nil
+	}
+	moved := map[time.Time][]movedLine{}
+	for _, m := range u.moved {
+		moved[m.line.period] = append(moved[m.line.period], m)
+	}
+	customer := billing.CustomerID(a.customer).String()
+	for _, period := range slices.SortedFunc(maps.Keys(moved), time.Time.Compare) {
+		lines := make([]map[string]any, 0, len(moved[period]))
+		overbilled := int64(0)
+		for _, m := range moved[period] {
+			overbilled = addSat(overbilled, m.overbilled)
+			lines = append(lines, map[string]any{"meter": m.line.key.meter, "cell": m.line.key.cell, "price_version": m.line.key.version.String(),
+				"posted_quantity": strconv.FormatInt(m.posted, 10), "owed_quantity": strconv.FormatInt(m.owed, 10), "overbilled_quantity": strconv.FormatInt(m.overbilled, 10)})
+		}
+		raw, err := json.Marshal(map[string]any{"customer_id": customer, "currency": a.currency, "period_starts_at": period.Format(time.RFC3339Nano), "lines": lines})
+		if err != nil {
+			return err
+		}
+		action := fmt.Sprintf("Customer %s was overbilled for usage in %s, period starting %s: usage that arrived after a posting lowered what %d posted lines owe "+
+			"under their allowances with overage charge. %d micro-units stay billed past what is owed (overbilled_quantity per line; the meter's lines not yet "+
+			"posted took the rest off). OpenRails never credits it back: refund or credit the customer what the lines list.",
+			customer, a.currency, period.Format(time.RFC3339), len(lines), overbilled)
+		if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: a.merchant, Type: incidents.UsageOverbilled, Subject: storeBehindSubject(a, period),
 			Action: action, Evidence: raw}); err != nil {
 			return err
 		}

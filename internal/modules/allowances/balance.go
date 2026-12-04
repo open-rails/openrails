@@ -18,9 +18,9 @@ import (
 // bound.
 
 // Balanced reports an allowance kept as a balance: on a named meter, it
-// refills, neither a counter nor rated spend.
+// refills, neither a counter nor rated spend. A charge allowance always is.
 func (d Definition) Balanced() bool {
-	return !d.Restriction() && !d.Credit() && !IsThrottle(d.UsagePeriod)
+	return !d.Restriction() && !d.Credit() && (d.Charge() || !IsThrottle(d.UsagePeriod))
 }
 
 // Terms are what a grant issues each window and keeps of an ending balance
@@ -100,13 +100,16 @@ func (d Definition) width() time.Duration {
 // use opens: tiles from the epoch of the largest width that divides the
 // window and is at most a sixtieth of it, so a window opened at one ends at
 // one and a bucket never straddles a window's end.
-func useBucket(d Definition, at time.Time) time.Time {
+func useBucket(d Definition, at time.Time) time.Time { return tile(Epoch, at.UTC(), useWidth(d)) }
+
+// useWidth is the width of useBucket's buckets.
+func useWidth(d Definition) time.Duration {
 	seconds := max(d.UsagePeriod.Seconds(), 1)
 	width := max(seconds/RollingBuckets, 1)
 	for seconds%width != 0 {
 		width--
 	}
-	return tile(Epoch, at.UTC(), time.Duration(width)*time.Second)
+	return time.Duration(width) * time.Second
 }
 
 // Use is the event store's usage of one window of an allowance's line, or of

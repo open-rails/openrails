@@ -50,9 +50,26 @@ LEFT JOIN LATERAL (
 ) t ON true;
 
 -- name: SetEarnedTiers :exec
-UPDATE billing.receivables t SET earned_tier = p.tier, tier_next_at = p.next_at, tier_rules_generation = sqlc.arg(generation)::bigint
-FROM jsonb_to_recordset(sqlc.arg(tiers)::jsonb) AS p(customer_id uuid, currency text, tier text, next_at timestamptz)
-WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency;
+-- Stores earned tiers, recording each change at now.
+WITH p AS (
+    SELECT x.customer_id, x.currency, x.tier, x.next_at
+    FROM jsonb_to_recordset(sqlc.arg(tiers)::jsonb) AS x(customer_id uuid, currency text, tier text, next_at timestamptz)
+), prior AS (
+    SELECT t.customer_id, t.currency, t.earned_tier FROM billing.receivables t
+    JOIN p ON t.customer_id = p.customer_id AND t.currency = p.currency
+    WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid
+), up AS (
+    UPDATE billing.receivables t SET earned_tier = p.tier, tier_next_at = p.next_at, tier_rules_generation = sqlc.arg(generation)::bigint
+    FROM p
+    WHERE t.merchant_id = sqlc.arg(merchant_id)::uuid AND t.customer_id = p.customer_id AND t.currency = p.currency
+    RETURNING t.merchant_id, t.customer_id, t.currency, t.assigned_tier, t.earned_tier
+)
+INSERT INTO billing.tier_changes (merchant_id, customer_id, currency, changed_at, assigned_tier, earned_tier)
+SELECT up.merchant_id, up.customer_id, up.currency, sqlc.arg(now)::timestamptz, up.assigned_tier, up.earned_tier
+FROM up JOIN prior ON prior.customer_id = up.customer_id AND prior.currency = up.currency
+WHERE prior.earned_tier IS DISTINCT FROM up.earned_tier
+ORDER BY up.customer_id, up.currency
+ON CONFLICT (merchant_id, customer_id, currency, changed_at) DO UPDATE SET assigned_tier = EXCLUDED.assigned_tier, earned_tier = EXCLUDED.earned_tier;
 
 -- name: MarkEarnedTiersDue :exec
 -- A writer that cannot evaluate the active rules keeps each account's last

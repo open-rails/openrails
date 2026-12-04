@@ -90,10 +90,20 @@ SET credit_limit = sqlc.arg(credit_limit)::bigint, updated_at = sqlc.arg(now)
 WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
 
 -- name: SetReceivableAssignedTier :exec
--- Sets or, with '', clears the tier staff assigned.
-UPDATE billing.receivables
-SET assigned_tier = NULLIF(sqlc.arg(tier)::text, ''), updated_at = sqlc.arg(now)
-WHERE merchant_id = $1 AND customer_id = $2 AND currency = sqlc.arg(currency);
+-- Sets or, with '', clears the tier staff assigned, recording a change.
+WITH prior AS (
+    SELECT r.assigned_tier FROM billing.receivables r
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.customer_id = sqlc.arg(customer_id)::uuid AND r.currency = sqlc.arg(currency)::text
+), up AS (
+    UPDATE billing.receivables r
+    SET assigned_tier = NULLIF(sqlc.arg(tier)::text, ''), updated_at = sqlc.arg(now)::timestamptz
+    WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.customer_id = sqlc.arg(customer_id)::uuid AND r.currency = sqlc.arg(currency)::text
+    RETURNING r.merchant_id, r.customer_id, r.currency, r.assigned_tier, r.earned_tier
+)
+INSERT INTO billing.tier_changes (merchant_id, customer_id, currency, changed_at, assigned_tier, earned_tier)
+SELECT up.merchant_id, up.customer_id, up.currency, sqlc.arg(now)::timestamptz, up.assigned_tier, up.earned_tier
+FROM up, prior WHERE prior.assigned_tier IS DISTINCT FROM up.assigned_tier
+ON CONFLICT (merchant_id, customer_id, currency, changed_at) DO UPDATE SET assigned_tier = EXCLUDED.assigned_tier, earned_tier = EXCLUDED.earned_tier;
 
 -- name: SetReceivableDueAlertAmount :exec
 -- Sets (NULL: inherits the merchant's) the customer's own amount-due alert

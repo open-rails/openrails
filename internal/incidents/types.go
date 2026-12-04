@@ -117,6 +117,12 @@ const (
 	// nothing more is posted or credited for it until the store catches up.
 	// Subject: <customer>:<currency>:<period>.
 	UsageStoreBehind = "usage.store_behind_postings"
+	// UsageOverbilled: usage that arrived after a posting left a posted line
+	// owing less than posted under its allowances with overage charge, and
+	// the meter's lines not yet posted could not take all of it off: the
+	// customer is overbilled by what the evidence lists per line, which is
+	// never credited back automatically. Subject: <customer>:<currency>:<period>.
+	UsageOverbilled = "usage.overbilled"
 	// UsageTotalOverflow: a customer's period total of a meter cell is past
 	// what an int64 counts in micro-units (9.2 trillion units), so the
 	// account's postings fail until a person bills the period another way.
@@ -237,6 +243,8 @@ var registry = []Type{
 		Fix: operator + "check the PSP and the traffic behind the spike the incident names (card testing, an outage, a decline wave)."},
 	{Name: UsageStoreBehind, Label: "Usage store behind posted usage", Severity: High, Resolver: ByCondition,
 		Fix: operator + "check the event store for a restore or lost ingestion; the customer's usage posts again once its total reaches what was posted."},
+	{Name: UsageOverbilled, Label: "Customer overbilled for usage", Severity: Medium, Resolver: ByPerson,
+		Fix: operator + "refund or credit the customer the overbilled quantity each line of the evidence lists, at that line's price; OpenRails never credits a posted line back."},
 	{Name: UsageTotalOverflow, Label: "Usage total past what OpenRails counts", Severity: High, Resolver: ByPerson,
 		Fix: operator + "bill the period's usage another way (its total is past 9.2 trillion units of the meter), and meter it in a larger unit from now on; the account's postings fail while the period is read (retention.UsageReadWindow), so its lapsed grants stay unexpired and its merchant cannot be purged."},
 	{Name: UsageBatchExpired, Label: "Usage refused as expired", Severity: High, Resolver: ByPerson,

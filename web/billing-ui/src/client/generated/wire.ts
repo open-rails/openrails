@@ -1480,14 +1480,12 @@ export type Meter = {
 export type MeteredPrice = {
   meter: string
   filter?: Record<string, string[]>
-  included?: string
   pricing: RatePrice
 }
 
 export type MeteredPriceDocument = {
   meter: string
   filter?: Record<string, string[]>
-  included?: string
   pricing: RatePriceDocument
 }
 
@@ -3038,6 +3036,7 @@ export type ViewAllowance = {
   meter: string
   unit: string
   usage_period: UsagePeriod | null
+  overage: "charge" | "refuse"
   overrun: "admit_while_positive" | "require_estimate"
   capacity: string
   used: string
@@ -3067,7 +3066,6 @@ export type ViewMeteredPrice = {
   aggregation: "count" | "latest" | "max" | "min" | "sum" | "unique_count"
   dimensions: Record<string, string> | null
   filter: Record<string, string[]> | null
-  included: string
   price: RatePrice
 }
 
