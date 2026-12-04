@@ -285,7 +285,8 @@ func pin(r *httprequest.Request, target billingauth.Target) {
 //   - the scope it is bound to (authkit/auth Bound), which is a merchant's in
 //     the Authenticator's root authority, its id the merchant's; a scope that
 //     is not never falls through to the next binding;
-//   - the merchant that declares its issuer (MerchantDeclaration.Issuer);
+//   - the merchant that declares its issuer and tenant
+//     (MerchantDeclaration.Issuer, Tenants);
 //   - the row an OpenRails credential of its own names (a pay URL's
 //     secret, the in-process host).
 //

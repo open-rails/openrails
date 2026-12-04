@@ -74,6 +74,7 @@ func TestIssuerTenants(t *testing.T) {
 			{"neither names a tenant", nil, nil, issuer, "names no tenants"},
 			{"a tenant that is not a canonical UUID", []string{strings.ToUpper(one)}, []string{two}, issuer, "is not a canonical UUID"},
 			{"a tenant without an issuer", []string{one}, nil, "", "without an issuer"},
+			{"one issuer spelled two ways", nil, []string{two}, "https://ACCOUNTS.critical.invalid/", "names no tenants"},
 		} {
 			cfg := w.cfg
 			cfg.Merchants = nil

@@ -312,7 +312,7 @@ func ValidateIssuers(merchants []billing.MerchantDeclaration) error {
 	everyTenant := map[string]int{}
 	byTenant := map[[2]string]int{}
 	for i, m := range merchants {
-		issuer, tenants := strings.TrimSpace(m.Issuer), declaredTenants(m.Tenants)
+		issuer, tenants := issuerKey(m.Issuer), declaredTenants(m.Tenants)
 		for _, tenant := range tenants {
 			if issuer == "" {
 				return fmt.Errorf("openrails: %s names tenant %q without an issuer", name(i), tenant)
@@ -480,6 +480,17 @@ func ValidateEventNotices(n *billing.EventNoticesConfig) error {
 		return fmt.Errorf("event_notices.secrets.signing_secret: %w", err)
 	}
 	return nil
+}
+
+// issuerKey is the form ValidateIssuers compares issuers in, so spellings a
+// token could match either way (host case, a trailing slash) collide.
+func issuerKey(issuer string) string {
+	issuer = strings.TrimSpace(issuer)
+	u, err := url.Parse(issuer)
+	if err != nil || u.Host == "" {
+		return issuer
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/")
 }
 
 // validateIssuer accepts an issuer identifier as tokens carry it (RFC 8414
