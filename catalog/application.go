@@ -101,9 +101,10 @@ type Application struct {
 	// EntitlementReplacements rename or remove a key across every product
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
-	// DefaultEntitlements are the keys every customer holds, product or
-	// not; TierEntitlements the keys each trust tier's customers hold. A key
-	// naming an allowance grants it.
+	// DefaultEntitlements are the boolean entitlements every customer holds,
+	// product or not; TierEntitlements those each trust tier's customers
+	// hold. None names an allowance: every customer gets an allowance's
+	// amount, and its levels raise it.
 	DefaultEntitlements Field[[]string]         `json:"default_entitlements,omitzero"`
 	TierEntitlements    map[string][]string     `json:"tier_entitlements,omitempty"`
 	Products            map[string]ApplyProduct `json:"products,omitempty"`
@@ -382,6 +383,9 @@ func (a Application) Validate() error {
 		if err := allowance.validate(); err != nil {
 			return fmt.Errorf("allowance %q: %w", key, err)
 		}
+		if err := a.refuseGranted(key); err != nil {
+			return err
+		}
 	}
 	if count > MaxApplicationItems {
 		return fmt.Errorf("catalog application exceeds %d items", MaxApplicationItems)
@@ -392,6 +396,26 @@ func (a Application) Validate() error {
 	}
 	if len(raw) > MaxApplicationBytes {
 		return fmt.Errorf("catalog application exceeds %d bytes", MaxApplicationBytes)
+	}
+	return nil
+}
+
+// refuseGranted refuses a list granting allowance key: entitlement lists and
+// products grant boolean entitlements only.
+func (a Application) refuseGranted(key string) error {
+	hint := fmt.Sprintf("%q is an allowance, which no list or product grants: every customer gets its amount, and a level (tier: or entitlement:) raises it", key)
+	if slices.Contains(a.DefaultEntitlements.Value, key) {
+		return fmt.Errorf("default_entitlements: %s", hint)
+	}
+	for _, tier := range slices.Sorted(maps.Keys(a.TierEntitlements)) {
+		if slices.Contains(a.TierEntitlements[tier], key) {
+			return fmt.Errorf("tier_entitlements %q: %s", tier, hint)
+		}
+	}
+	for _, product := range slices.Sorted(maps.Keys(a.Products)) {
+		if slices.Contains(a.Products[product].Entitlements.Value, key) {
+			return fmt.Errorf("product %q: %s", product, hint)
+		}
 	}
 	return nil
 }

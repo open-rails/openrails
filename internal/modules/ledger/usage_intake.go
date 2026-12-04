@@ -120,15 +120,17 @@ type UsageResult struct {
 
 // UsageIntake is a prepared batch of usage, ready to commit.
 type UsageIntake struct {
-	settled  *UsageSettlement
-	tiers    map[uuid.UUID]map[string]string
-	merchant uuid.UUID
-	items    []UsageItem
-	Results  []UsageResult
-	events   []*eventstore.UsageEvent
-	stamped  []stampedItem
-	// grants are the batch's customers' grants, read at once.
-	grants map[uuid.UUID][]allowances.Grant
+	settled *UsageSettlement
+	tiers   map[uuid.UUID]map[string]string
+	// tierOrder is the merchant's declared trust tiers, lowest first.
+	tierOrder []string
+	merchant  uuid.UUID
+	items     []UsageItem
+	Results   []UsageResult
+	events    []*eventstore.UsageEvent
+	stamped   []stampedItem
+	// grants are what the batch's customers' levels read, read at once.
+	grants map[uuid.UUID]allowances.Entitled
 	failed []failedCharge
 	// charged and forgiven split each failed item's stated amount.
 	charged, forgiven []int64
@@ -256,7 +258,7 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 		if meters, err = allowances.Meters(ctx, q, merchantID); err != nil {
 			return nil, err
 		}
-		if err := b.readAllowanceTiers(ctx, q, defs, customers, s.effectiveTier); err != nil {
+		if err := b.readAllowanceTiers(ctx, q, defs, customers, s.effectiveTier, s.merchantSettings); err != nil {
 			return nil, err
 		}
 	}
@@ -268,11 +270,11 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 		for _, c := range customers {
 			tiers[c] = b.reader(s, q, c, now).Tiers
 		}
-		if b.grants, err = allowances.LoadGrants(ctx, q, merchantID, now, customers, tiers); err != nil {
+		if b.grants, err = allowances.LoadEntitled(ctx, q, merchantID, now, customers, tiers); err != nil {
 			return nil, err
 		}
-		if keys := allowances.SubscriptionAnchored(defs); len(keys) > 0 {
-			if b.subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers, keys); err != nil {
+		if allowances.SubscriptionAnchored(defs) {
+			if b.subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
 				return nil, err
 			}
 		}
@@ -323,8 +325,12 @@ func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at 
 		currencyTiers = map[string]string{}
 	}
 	tiers := append([]string{merchantconfig.DefaultTrustLevel}, slices.Collect(maps.Values(currencyTiers))...)
+	var entitled *allowances.Entitled
+	if e, ok := b.grants[customer]; ok {
+		entitled = &e
+	}
 	return allowances.Customer{Q: q, MerchantID: b.merchant, CustomerID: customer, Now: at,
-		Tiers: tiers, CurrencyTiers: currencyTiers, Grants: b.grants[customer], Subscriptions: b.subscriptions[customer],
+		Tiers: tiers, TierOrder: b.tierOrder, Entitled: entitled, Subscriptions: b.subscriptions[customer],
 		Period: func(ctx context.Context, unit string, at time.Time) (time.Time, time.Time, error) {
 			if a, ok := b.anchors[account{customer, unit}]; ok {
 				return a.period(at)
@@ -333,16 +339,21 @@ func (b *UsageIntake) reader(s *Service, q *gen.Queries, customer uuid.UUID, at 
 		}}
 }
 
-// readAllowanceTiers reads the batch's customers' trust tiers in every currency
-// once, when a trust tier's grant names a declared allowance: a named-meter
-// allowance binds a tier in any currency, a rated-spend one the tier in its own.
+// readAllowanceTiers reads the batch's customers' trust tiers in every
+// currency once, when an allowance has levels: a tier level reads the
+// highest, an entitlement level what each tier's list grants.
 func (b *UsageIntake) readAllowanceTiers(ctx context.Context, q *gen.Queries, defs []allowances.Definition, customers []uuid.UUID,
-	effective func(ctx context.Context, assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error)) error {
+	effective func(ctx context.Context, assigned, earned *string, pending bool) (string, billing.TrustLevelSource, error),
+	settings func(ctx context.Context) (merchantconfig.Settings, error)) error {
 	b.tiers = map[uuid.UUID]map[string]string{}
-	keys, err := q.ListTierGrantedKeys(ctx, b.merchant)
-	if err != nil || len(customers) == 0 || !slices.ContainsFunc(defs, func(def allowances.Definition) bool { return slices.Contains(keys, def.Key) }) {
+	if len(customers) == 0 || !allowances.Leveled(defs) {
+		return nil
+	}
+	read, err := settings(ctx)
+	if err != nil {
 		return err
 	}
+	b.tierOrder = read.TierOrder
 	rows, err := q.ListCustomersTrust(ctx, gen.ListCustomersTrustParams{MerchantID: b.merchant, CustomerIds: customers,
 		RowLimit: int32(min(len(customers)*len(catalog.Currencies()), math.MaxInt32))}) // #nosec G115 -- clamped to int32
 	if err != nil {
@@ -502,51 +513,15 @@ func (s *Service) lockFailed(ctx context.Context, q *gen.Queries, b *UsageIntake
 
 // locateItems places each failed item in its grace or cutoff windows, adds
 // what each item counts to the rate allowances the customer holds, and
-// places what it counts of each allowance kept as a grant in the window it
-// falls in (allowances.Stamp): one line per meter, whichever of its
-// allowances applies, for a customer holding one there or a grant stored on
-// it; another's use counts toward none. Reads derive the grant's balance
-// from these lines, and a fold burns them into it once their window closes.
+// places what it counts of each allowance kept as a grant that the customer
+// holds in the window it falls in (allowances.Stamp): one line per
+// allowance, so allowances on one meter each bind at their own bound. A use
+// of an allowance the customer does not hold counts toward none. Reads
+// derive each grant's balance from its lines, and a fold burns them into it
+// once their window closes.
 func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []allowances.Definition, stamped []stampedItem) error {
 	lines := map[uuid.UUID]map[string]bool{}
-	heldOn := map[uuid.UUID]map[string]bool{}
-	var unheld []uuid.UUID
-	for i := range b.items {
-		it := b.items[i]
-		if b.Results[i].Err != nil || it.Failed || len(stamped[i].units) == 0 {
-			continue
-		}
-		customer := it.Customer.UUID()
-		if _, ok := lines[customer]; ok {
-			continue
-		}
-		held, err := b.reader(s, q, customer, b.now).LineKeys(ctx, defs)
-		if err != nil {
-			return err
-		}
-		lines[customer], heldOn[customer] = held, map[string]bool{}
-		missing := false
-		for _, def := range defs {
-			if def.Balanced() {
-				heldOn[customer][def.Meter] = heldOn[customer][def.Meter] || held[def.Key]
-			}
-		}
-		for _, def := range defs {
-			if def.Balanced() && !heldOn[customer][def.Meter] {
-				missing = true
-			}
-		}
-		if missing {
-			unheld = append(unheld, customer)
-		}
-	}
-	var stored map[uuid.UUID]map[string]allowances.Stored
-	if len(unheld) > 0 {
-		var err error
-		if stored, err = allowances.LoadBalances(ctx, q, b.merchant, unheld); err != nil {
-			return err
-		}
-	}
+	amounts := map[uuid.UUID]map[string]int64{}
 	for i := range b.items {
 		it, res, p := b.items[i], &b.Results[i], &stamped[i]
 		if res.Err != nil {
@@ -572,25 +547,27 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 		if len(p.units) == 0 {
 			continue
 		}
-		placed := map[string]bool{}
+		held, ok := lines[customer]
+		if !ok {
+			var err error
+			reader := b.reader(s, q, customer, b.now)
+			if held, err = reader.LineKeys(ctx, defs); err != nil {
+				return err
+			}
+			if amounts[customer], err = reader.Amounts(ctx, defs); err != nil {
+				return err
+			}
+			lines[customer] = held
+		}
 		for _, def := range defs {
 			units := p.units[def.Key]
 			switch {
-			case units == 0:
+			case units == 0 || !held[def.Key]:
 			case def.Throttle():
 				// A rate allowance counts in the admission store, once the sync
 				// commits; the event store keeps no rows of it.
-				if lines[customer][def.Key] {
-					p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod), Capacity: def.Amount, At: at, Units: units})
-				}
-			case def.Balanced() && !placed[def.Meter]:
-				// Every allowance on a meter counts its units alike, in the
-				// usage period they share; reads take them from the one that
-				// applies.
-				placed[def.Meter] = true
-				if _, ok := stored[customer][def.Meter]; !heldOn[customer][def.Meter] && !ok {
-					continue
-				}
+				p.throttles = admissionstate.AddCount(p.throttles, admissionstate.Count{Throttle: allowances.Counter(def.Meter, def.UsagePeriod), Capacity: amounts[customer][def.Key], At: at, Units: units})
+			case def.Balanced():
 				w, err := b.reader(s, q, customer, at).Stamp(ctx, defs, def)
 				if err != nil {
 					return err

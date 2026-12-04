@@ -149,15 +149,16 @@ func syncStatements(t *testing.T, w *world, counter *statementCounter, items []b
 	return ran, slices.Sorted(maps.Keys(counter.carried))
 }
 
-// weeklyCompute is an allowance of compute units a week, tiled from the
-// customer's subscription to a product granting it; compute is not priced.
+// weeklyCompute is an allowance of compute units a week at plan's level,
+// tiled from the customer's subscription to a product granting plan;
+// compute is not priced.
 const weeklyCompute = `schema_version: 1
 meters:
   compute: {event_type: compute, value_property: units, aggregation: sum}
 allowances:
-  weekly: {issue_after_reset: {amount: '1000000'}, meter: compute, unit: units, usage_period: {kind: fixed, window_seconds: 604800, anchor: subscription}}
+  weekly: {meter: compute, amount: "0", levels: [{entitlement: plan, amount: "1000000"}], usage_period: {interval: "1 week", anchor: subscription}}
 products:
-  plan: {display_name: Plan, entitlements: [weekly]}
+  plan: {display_name: Plan, entitlements: [plan]}
 `
 
 func TestUsageCounting(t *testing.T) {

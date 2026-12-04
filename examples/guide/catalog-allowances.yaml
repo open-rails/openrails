@@ -2,12 +2,10 @@
 schema_version: 1
 meters:
   translation-votes: {aggregation: count}
-default_entitlements: [votes-free] # every customer, signed up or not
 allowances:
-  votes-free: {meter: translation-votes, issue_after_reset: {amount: '1'}, usage_period: {kind: week}}
-  votes-premium: {meter: translation-votes, issue_after_reset: {amount: '10'}, usage_period: {kind: week}}
+  votes: {meter: translation-votes, amount: "1", usage_period: {interval: "1 week"}, levels: [{entitlement: premium, amount: "10"}]}
 products:
   premium:
     display_name: Premium
-    entitlements: [votes-premium] # the larger grant on the meter wins
+    entitlements: [premium] # a boolean entitlement the votes level names
 # guide:end

@@ -66,7 +66,7 @@ func catalogCommandOnce[T any](ctx context.Context, s *Service, target string, t
 		if err != nil {
 			return nil, err
 		}
-		before, err := readCatalogState(ctx, read.catalogDatabase().Gen(ctx), mid.UUID())
+		before, err := read.catalogState(ctx, read.catalogDatabase().Gen(ctx), mid.UUID())
 		if err != nil {
 			return nil, err
 		}
@@ -306,7 +306,7 @@ func applicationAdmissionPlan(prepared *catalogApplicationPreparation) catalogCl
 		}
 		for key, allowance := range plan.document.Allowances {
 			obj := allowanceObject(key)
-			if fields, err := documentAllowanceFields(key, allowance); err == nil && catalogFieldsChanged(obj, state[obj], fields) {
+			if fields, err := documentAllowanceFields(key, allowance, plan.units); err == nil && catalogFieldsChanged(obj, state[obj], fields) {
 				targets[obj] = true
 			}
 		}

@@ -44,19 +44,25 @@ type Claim struct {
 	Rated bool
 }
 
-// Throttle reports a rate allowance: a rolling or rate usage period on a named meter,
-// counted in the admission store (admissionstate), never in the event store.
+// Throttle reports a counter allowance on a named meter, counted in the
+// admission store (admissionstate), never in the event store.
 func (c Claim) Throttle() bool { return !c.Rated && IsThrottle(c.UsagePeriod) }
 
-// IsThrottle reports a usage period a named-meter allowance throttles with.
+// MaxCounterSeconds is the longest fixed window counted in the admission
+// store: a day.
+const MaxCounterSeconds = 24 * 60 * 60
+
+// IsThrottle reports a usage period a named-meter allowance counts in the
+// admission store: rolling, rate, or a calendar window of a day or less.
 func IsThrottle(r catalog.UsagePeriod) bool {
-	return r.Kind == catalog.PeriodRolling || r.Kind == catalog.PeriodRate
+	return r.Rolling() || r.Rate() ||
+		r.Kind == catalog.PeriodFixed && r.Anchor == catalog.AnchorCalendar && r.Seconds() > 0 && r.Seconds() <= MaxCounterSeconds
 }
 
-// Counter is where a throttle of meter with usage period r counts: the allowances of
-// one meter and usage period count alike.
+// Counter is where a counter of meter with usage period r counts: the
+// allowances of one meter and usage period count alike.
 func Counter(meter string, r catalog.UsagePeriod) admissionstate.Throttle {
-	return admissionstate.Throttle{Meter: meter, Rate: r.Kind == catalog.PeriodRate, WindowSeconds: r.WindowSeconds}
+	return admissionstate.Throttle{Meter: meter, Rate: r.Rate(), Fixed: r.Kind == catalog.PeriodFixed, WindowSeconds: r.Seconds()}
 }
 
 // Standing holds the capacity, settled usage and live holds of an allowance window.
@@ -163,7 +169,7 @@ func (h Holder) standing(ctx context.Context, c Claim) (Standing, error) {
 		return s, err
 	}
 	w := c.Window
-	current := !h.Now.Before(w.StartsAt) && (w.EndsAt == nil || h.Now.Before(*w.EndsAt)) || c.UsagePeriod.Kind == catalog.PeriodRolling
+	current := !h.Now.Before(w.StartsAt) && (w.EndsAt == nil || h.Now.Before(*w.EndsAt)) || c.UsagePeriod.Rolling()
 	held, err := h.Held(ctx, c.Key, current)
 	if err != nil {
 		return s, err
@@ -179,20 +185,20 @@ func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
 	if h.Spend == nil {
 		return 0, eventstore.Required("rated spend")
 	}
-	switch c.UsagePeriod.Kind {
-	case catalog.PeriodRolling:
-		spans, err := h.Spend(ctx, c.Unit, []time.Time{RollingFrom(c.UsagePeriod.WindowSeconds, h.Now), h.Now.Add(SpendSkew)})
+	switch seconds := c.UsagePeriod.Seconds(); {
+	case c.UsagePeriod.Rolling():
+		spans, err := h.Spend(ctx, c.Unit, []time.Time{RollingFrom(seconds, h.Now), h.Now.Add(SpendSkew)})
 		if err != nil {
 			return 0, err
 		}
 		return spans[0], nil
-	case catalog.PeriodRate:
+	case c.UsagePeriod.Rate():
 		// A rate allowance drains: its level is read from its buckets' spend.
-		buckets, err := h.spentBuckets(ctx, c, RateFrom(c.UsagePeriod.WindowSeconds, h.Now))
+		buckets, err := h.spentBuckets(ctx, c, RateFrom(seconds, h.Now))
 		if err != nil {
 			return 0, err
 		}
-		return RateLevelOf(buckets, c.Capacity, c.UsagePeriod.WindowSeconds, h.Now), nil
+		return RateLevelOf(buckets, c.Capacity, seconds, h.Now), nil
 	}
 	to := h.Now.Add(SpendSkew)
 	if c.Window.EndsAt != nil && c.Window.EndsAt.Before(to) {
@@ -212,7 +218,7 @@ func (h Holder) spent(ctx context.Context, c Claim) (int64, error) {
 // buckets from from through now's, the last also taking usage dated up to
 // SpendSkew ahead.
 func (h Holder) spentBuckets(ctx context.Context, c Claim, from time.Time) ([]eventstore.LimitRow, error) {
-	width := BucketWidth(c.UsagePeriod.WindowSeconds)
+	width := BucketWidth(c.UsagePeriod.Seconds())
 	edges := []time.Time{from}
 	for at := from.Add(width); !at.After(h.Now); at = at.Add(width) {
 		edges = append(edges, at)
@@ -239,19 +245,20 @@ func (h Holder) spentBuckets(ctx context.Context, c Claim, from time.Time) ([]ev
 const SpendSkew = 5 * time.Minute
 
 // resetsAt is when a refused claim's allowance resets: its window's end, a
-// rolling allowance's oldest counted bucket leaving it, a rate allowance drained,
-// never for a lifetime allowance.
+// rolling allowance's oldest counted bucket leaving it, a rate allowance
+// drained, never for one that never resets.
 func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
-	switch c.UsagePeriod.Kind {
-	case catalog.PeriodLifetime:
+	seconds := c.UsagePeriod.Seconds()
+	switch {
+	case Never(c.UsagePeriod):
 		return nil
-	case catalog.PeriodRate:
-		return RateRefilledAt(addSat(s.Settled, s.Held), s.Capacity, c.UsagePeriod.WindowSeconds, h.Now)
-	case catalog.PeriodRolling:
+	case c.UsagePeriod.Rate():
+		return RateRefilledAt(addSat(s.Settled, s.Held), s.Capacity, seconds, h.Now)
+	case c.UsagePeriod.Rolling():
 		if at := h.rollingResetsAt(ctx, c); at != nil {
 			return at
 		}
-		return ptr(c.Window.StartsAt.Add(BucketWidth(c.UsagePeriod.WindowSeconds) + time.Duration(c.UsagePeriod.WindowSeconds)*time.Second))
+		return ptr(c.Window.StartsAt.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
 	}
 	return c.Window.EndsAt
 }
@@ -259,21 +266,21 @@ func (h Holder) resetsAt(ctx context.Context, c Claim, s Standing) *time.Time {
 // rollingResetsAt is when a rolling allowance's oldest bucket with usage leaves
 // its window; nil when none has usage.
 func (h Holder) rollingResetsAt(ctx context.Context, c Claim) *time.Time {
-	reset := c.UsagePeriod
+	seconds := c.UsagePeriod.Seconds()
 	if c.Throttle() {
 		l, err := h.level(ctx, c)
 		if err != nil || l.Oldest == nil {
 			return nil
 		}
-		return ptr(l.Oldest.Add(BucketWidth(reset.WindowSeconds) + time.Duration(reset.WindowSeconds)*time.Second))
+		return ptr(l.Oldest.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
 	}
-	buckets, err := h.spentBuckets(ctx, c, RollingFrom(reset.WindowSeconds, h.Now))
+	buckets, err := h.spentBuckets(ctx, c, RollingFrom(seconds, h.Now))
 	if err != nil {
 		return nil
 	}
 	for _, b := range buckets {
 		if b.Units != 0 {
-			return ptr(b.WindowStartsAt.Add(BucketWidth(reset.WindowSeconds) + time.Duration(reset.WindowSeconds)*time.Second))
+			return ptr(b.WindowStartsAt.Add(BucketWidth(seconds) + time.Duration(seconds)*time.Second))
 		}
 	}
 	return nil

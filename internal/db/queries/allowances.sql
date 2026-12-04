@@ -1,23 +1,26 @@
--- Allowance balances: one grant per customer and meter, folded through its
--- window's start, written only under the customer's lock, which every
+-- Allowance balances: one grant per customer and allowance, folded through
+-- its window's start, written only under the customer's lock, which every
 -- writer takes.
 
 -- name: ListAllowanceBalances :many
-SELECT customer_id, meter_key, allowance_key, remaining, issue_after_reset_amount, window_starts_at, window_ends_at
+SELECT customer_id, meter_key, allowance_key, remaining, amount, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset, window_starts_at, window_ends_at
 FROM billing.allowance_balances
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[])
-ORDER BY customer_id, meter_key;
+ORDER BY customer_id, allowance_key;
 
 -- A window without an end is sent as the epoch.
 -- name: SaveAllowanceBalances :exec
-INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, allowance_key, remaining, issue_after_reset_amount, window_starts_at, window_ends_at)
-SELECT sqlc.arg(merchant_id)::uuid, x.customer_id, x.meter_key, x.allowance_key, x.remaining, x.issue_after_reset_amount, x.window_starts_at,
-    NULLIF(x.window_ends_at, 'epoch'::timestamptz)
-FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(meter_keys)::text[], sqlc.arg(allowance_keys)::text[],
-    sqlc.arg(remainings)::bigint[], sqlc.arg(issue_after_reset_amounts)::bigint[], sqlc.arg(window_starts_ats)::timestamptz[], sqlc.arg(window_ends_ats)::timestamptz[])
-    AS x(customer_id, meter_key, allowance_key, remaining, issue_after_reset_amount, window_starts_at, window_ends_at)
-ON CONFLICT (merchant_id, customer_id, meter_key) DO UPDATE SET
-    allowance_key = EXCLUDED.allowance_key, remaining = EXCLUDED.remaining, issue_after_reset_amount = EXCLUDED.issue_after_reset_amount,
+INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, allowance_key, remaining, amount, max_rollover_amount, min_rollover_amount,
+    preserve_overage_at_reset, window_starts_at, window_ends_at)
+SELECT sqlc.arg(merchant_id)::uuid, x.customer_id, x.meter_key, x.allowance_key, x.remaining, x.amount, x.max_rollover_amount, x.min_rollover_amount,
+    x.preserve_overage_at_reset, x.window_starts_at, NULLIF(x.window_ends_at, 'epoch'::timestamptz)
+FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(meter_keys)::text[], sqlc.arg(allowance_keys)::text[], sqlc.arg(remainings)::bigint[],
+    sqlc.arg(amounts)::bigint[], sqlc.arg(max_rollover_amounts)::bigint[], sqlc.arg(min_rollover_amounts)::bigint[], sqlc.arg(preserve_overages)::boolean[],
+    sqlc.arg(window_starts_ats)::timestamptz[], sqlc.arg(window_ends_ats)::timestamptz[])
+    AS x(customer_id, meter_key, allowance_key, remaining, amount, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset, window_starts_at, window_ends_at)
+ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
+    meter_key = EXCLUDED.meter_key, remaining = EXCLUDED.remaining, amount = EXCLUDED.amount, max_rollover_amount = EXCLUDED.max_rollover_amount,
+    min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
     window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now();
 
 -- Merchants declaring an allowance on a named meter, with where the fold
@@ -55,12 +58,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
   AND idempotency_key = sqlc.arg(idempotency_key)::text AND type = 'consume'
 ORDER BY meter_key;
 
--- A consumption's rows and its reversal's, by meter.
+-- A consumption's rows and its reversal's, by allowance.
 -- name: GetConsumption :many
-SELECT customer_id, meter_key, type, units, created_at
+SELECT customer_id, meter_key, allowance_key, type, units, created_at
 FROM billing.allowance_log
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND type IN ('consume', 'reversal')
-ORDER BY type, meter_key;
+ORDER BY type, allowance_key;
 
 -- name: GetAllowanceRefill :one
 SELECT meter_key, allowance_key

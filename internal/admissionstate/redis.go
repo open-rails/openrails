@@ -38,8 +38,8 @@ end
 return 1`)
 
 // countScript adds counts to throttles. KEYS: each count's throttle. ARGV:
-// now (ms), then each count's rate, window (s), bucket (s), capacity, at
-// (ms) and units.
+// now (ms), then each count's kind (0 rolling, 1 rate, 2 fixed), window
+// (s), bucket (s), capacity, at (ms) and units.
 var countScript = redis.NewScript(luaCommon + `
 local now = tonumber(ARGV[1])
 for i = 1, #KEYS do
@@ -74,7 +74,8 @@ end
 return 1`)
 
 // readScript is Read. KEYS: the holds, then the throttles. ARGV: except,
-// now (ms), then each throttle's rate, window (s), bucket (s) and capacity.
+// now (ms), then each throttle's kind, window (s), bucket (s) and capacity.
+// A fixed window counts only its current bucket.
 var readScript = redis.NewScript(luaCommon + `
 local except, now = ARGV[1], tonumber(ARGV[2])
 local out = {}
@@ -110,6 +111,7 @@ for i = 2, #KEYS do
     table.insert(out, 0)
   else
     local from = math.floor((now / 1000 - w) / b) * b
+    if ARGV[a + 1] == '2' then from = math.floor(now / 1000 / b) * b end
     local g = redis.call('HGETALL', key)
     local sum, oldest = 0, nil
     for j = 1, #g, 2 do
@@ -156,18 +158,11 @@ type call struct {
 	args []any
 }
 
-func flag(b bool) string {
-	if b {
-		return "1"
-	}
-	return "0"
-}
-
 func (s *Store) redisCount(ctx context.Context, merchant, customer uuid.UUID, now time.Time, counts []Count) error {
 	c := call{args: []any{now.UnixMilli()}}
 	for _, n := range counts {
 		c.keys = append(c.keys, throttleKey(merchant, customer, n.Throttle))
-		c.args = append(c.args, flag(n.Rate), n.WindowSeconds, n.BucketSeconds(), clamp(n.Capacity), n.At.UnixMilli(), clamp(n.Units))
+		c.args = append(c.args, n.kind(), n.WindowSeconds, n.BucketSeconds(), clamp(n.Capacity), n.At.UnixMilli(), clamp(n.Units))
 	}
 	_, err := s.eval(ctx, countScript, []call{c})
 	return err
@@ -179,7 +174,7 @@ func (s *Store) redisRead(ctx context.Context, now time.Time, reqs []ReadRequest
 		c := call{keys: []string{holdsKey(r.Merchant, r.Customer)}, args: []any{exceptOf(r.Except), now.UnixMilli()}}
 		for j, t := range r.Throttles {
 			c.keys = append(c.keys, throttleKey(r.Merchant, r.Customer, t))
-			c.args = append(c.args, flag(t.Rate), t.WindowSeconds, t.BucketSeconds(), clamp(r.Capacities[j]))
+			c.args = append(c.args, t.kind(), t.WindowSeconds, t.BucketSeconds(), clamp(r.Capacities[j]))
 		}
 		calls[i] = c
 	}

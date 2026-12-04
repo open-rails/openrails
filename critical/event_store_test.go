@@ -29,13 +29,13 @@ meters:
   tokens: {event_type: chat, value_property: tokens, aggregation: sum}
 allowances:
   daily:
-    issue_after_reset: {amount: '100'}
+    amount: "0"
+    levels: [{entitlement: basic, amount: "100"}]
     meter: tokens
-    unit: tokens
-    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    usage_period: {interval: "1 day", anchor: first_use}
 products:
   basic:
-    entitlements: [daily]
+    entitlements: [basic]
     display_name: Basic
     prices:
       tokens:

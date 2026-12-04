@@ -16,27 +16,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// tokenPlan has a session and a weekly allowance of input tokens, each on a
-// meter of its own (on one meter only the larger would apply).
+// tokenPlan has a first-use five hours and a first-use week of input tokens
+// at pro's level, each on a meter of its own (two balances never share one).
 const tokenPlan = `schema_version: 1
 meters:
   input-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
   week-tokens: {event_type: chat, value_property: input_tokens, aggregation: sum, dimensions: {model: model}}
 allowances:
   five_hour:
-    issue_after_reset: {amount: '1000'}
+    amount: "0"
+    levels: [{entitlement: pro, amount: "1000"}]
     meter: input-tokens
-    unit: usage_units
-    usage_period: {kind: session, window_seconds: 18000}
+    usage_period: {interval: "5 hours", anchor: first_use}
     overrun: admit_while_positive
   weekly:
-    issue_after_reset: {amount: '1500'}
+    amount: "0"
+    levels: [{entitlement: pro, amount: "1500"}]
     meter: week-tokens
-    unit: usage_units
-    usage_period: {kind: fixed, window_seconds: 604800, anchor: first_use}
+    usage_period: {interval: "1 week", anchor: first_use}
     overrun: admit_while_positive
 products:
-  pro: {display_name: Pro, entitlements: [five_hour, weekly]}
+  pro: {display_name: Pro, entitlements: [pro]}
   chat:
     display_name: Chat
     prices:
@@ -48,19 +48,19 @@ products:
           pricing: {model: dynamic}
 `
 
-// unitPlan counts work units toward a daily quota that admits only whole
-// estimates.
+// unitPlan counts work units toward a first-use daily quota, plan's level,
+// that admits only whole estimates.
 const unitPlan = `schema_version: 1
 meters:
   work: {event_type: work, value_property: units, aggregation: sum}
 allowances:
   quota:
-    issue_after_reset: {amount: '100'}
+    amount: "0"
+    levels: [{entitlement: plan, amount: "100"}]
     meter: work
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 86400, anchor: first_use}
+    usage_period: {interval: "1 day", anchor: first_use}
 products:
-  plan: {display_name: Plan, entitlements: [quota]}
+  plan: {display_name: Plan, entitlements: [plan]}
   metered:
     display_name: Metered
     prices:
@@ -79,12 +79,11 @@ meters:
   output-tokens: {event_type: chat, value_property: output_tokens, aggregation: sum, dimensions: {model: model}}
 allowances:
   tokens:
-    issue_after_reset: {amount: '100'}
+    amount: "0"
+    levels: [{entitlement: pro, amount: "100"}]
     meter: input-tokens
-    unit: usage_units
-    usage_period: {kind: lifetime}
 products:
-  pro: {display_name: Pro, entitlements: [tokens]}
+  pro: {display_name: Pro, entitlements: [pro]}
   chat:
     display_name: Chat
     prices:
@@ -175,17 +174,21 @@ func requireDenied(t *testing.T, d decided, code billing.DenyCode) *billing.Refu
 	return refusal
 }
 
+// setTierSpendAllowance caps rated spend in unit at capacity (native units)
+// per reset for customers at or above tier: none at the base, a tier level.
 func setTierSpendAllowance(t *testing.T, client *openrails.Client, key, tier, unit string, capacity int64, reset catalog.UsagePeriod) {
 	t.Helper()
+	units, ok := catalog.Currency(unit).Units()
+	require.True(t, ok, unit)
 	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", key, billing.SetAllowanceParams{
-		Meter: catalog.RatedSpendMeter, Unit: unit, IssueAfterReset: catalog.IssueAfterReset{Amount: catalog.AllowanceAmount(capacity)}, UsagePeriod: reset,
+		Meter: catalog.RatedSpendMeter, Amount: catalog.FormatAllowanceAmount(0, unit, units.Decimals), UsagePeriod: &reset,
+		Levels: []catalog.AllowanceLevel{{Tier: &tier, Amount: catalog.FormatAllowanceAmount(capacity, unit, units.Decimals)}},
 	})
 	require.NoError(t, err)
-	grantTierKeys(t, client, tier, key)
 }
 
-// grantTierKeys grants keys to a trust tier's customers, beside the keys the
-// tier holds already.
+// grantTierKeys grants boolean entitlement keys to a trust tier's customers,
+// beside the keys the tier holds already.
 func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...string) {
 	t.Helper()
 	doc, err := invoke[*catalog.Application](t.Context(), client, "GetCatalogDocument")
@@ -194,20 +197,6 @@ func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...
 	slices.Sort(granted)
 	receipt, err := declare(t, client, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
 		TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
-	require.NoError(t, err)
-	require.Empty(t, receipt.Failed)
-}
-
-// grantDefaultKeys grants keys to every customer, beside the keys every
-// customer holds already.
-func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
-	t.Helper()
-	doc, err := invoke[*catalog.Application](t.Context(), client, "GetCatalogDocument")
-	require.NoError(t, err)
-	granted := append(slices.Clone(doc.DefaultEntitlements.Value), keys...)
-	slices.Sort(granted)
-	receipt, err := declare(t, client, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-		DefaultEntitlements: catalog.Value(slices.Compact(granted))})
 	require.NoError(t, err)
 	require.Empty(t, receipt.Failed)
 }
@@ -229,7 +218,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		// the balance alike: a hold lasts a moment, so the sync takes it rather
 		// than failing every customer the gate serves, and a view still answers.
 		for _, amount := range []int64{most, bound} {
-			syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "units", Amount: amount},
+			syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Holds: []billing.UsageHold{{CustomerID: customer, Allowance: "quota", Unit: "work", Amount: amount},
 				{CustomerID: customer, Allowance: catalog.BalanceAllowance, Unit: "USD", Amount: amount}}})
 		}
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
@@ -252,7 +241,7 @@ func TestAllowanceDecisions(t *testing.T) {
 	})
 	t.Run("OR-J23-S53/a-rated-spend-window-reads-the-same-spend-however-often-the-store-has-run-the-read", func(t *testing.T) {
 		w := newWorld(t)
-		setTierSpendAllowance(t, w.alpha, "monthly", "free", "USD", 5000, catalog.UsagePeriod{Kind: catalog.PeriodMonth})
+		setTierSpendAllowance(t, w.alpha, "monthly", "free", "USD", 5000, catalog.UsagePeriod{Interval: "1 month"})
 		usageMeter(t, w.alpha, 100)
 		customer, _ := fundedCustomer(t, w)
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "priced", 5))...)
@@ -265,7 +254,7 @@ func TestAllowanceDecisions(t *testing.T) {
 			require.EqualValues(t, 4500, monthly.Remaining)
 		}
 	})
-	t.Run("OR-J23-S13/a-session-cap-lets-the-crossing-request-finish-and-refuses-the-next-until-it-resets", func(t *testing.T) {
+	t.Run("OR-J23-S13/a-first-use-cap-lets-the-crossing-request-finish-and-refuses-the-next-until-it-resets", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, tokenPlan)
 		customer := billing.CustomerID(uuid.New())
@@ -313,7 +302,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		applyAllowances(t, w.alpha, sharedTokenPlan)
 		declared, err := invoke[*billing.Allowance](t.Context(), w.alpha, "GetAllowance", "tokens")
 		require.NoError(t, err)
-		require.Equal(t, "input-tokens", declared.Meter)
+		require.Equal(t, ptr("input-tokens"), declared.Meter)
 		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, customer, "pro", 48)
 		g := newGate(t, w.alpha, openrails.GateDeps{})
@@ -340,7 +329,7 @@ func TestAllowanceDecisions(t *testing.T) {
 
 	t.Run("OR-J23-S14/a-request-past-the-balance-or-a-monthly-spend-cap-takes-from-neither", func(t *testing.T) {
 		w := newWorld(t)
-		setTierSpendAllowance(t, w.alpha, "monthly", "free", "USD", 5000, catalog.UsagePeriod{Kind: catalog.PeriodMonth})
+		setTierSpendAllowance(t, w.alpha, "monthly", "free", "USD", 5000, catalog.UsagePeriod{Interval: "1 month"})
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 8000)
@@ -476,7 +465,7 @@ func TestAllowanceDecisions(t *testing.T) {
 		w := newWorld(t, goldTrust, func(w *world) {
 			w.deps.FXTransport = fixedFX(t, map[[2]string]float64{{"eur", "usd"}: 1.25, {"usd", "eur"}: 0.8})
 		})
-		setTierSpendAllowance(t, w.alpha, "hourly", "free", "USD", 100_000_000, catalog.UsagePeriod{Kind: catalog.PeriodRolling, WindowSeconds: 3600})
+		setTierSpendAllowance(t, w.alpha, "hourly", "free", "USD", 100_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		_, price := usageMeter(t, w.alpha, 10_000_000)
 		price.Currency = "EUR"
 		_, err := setMeterAndPrice(t.Context(), w.alpha, "euro-compute",
@@ -489,23 +478,21 @@ func TestAllowanceDecisions(t *testing.T) {
 		}})
 		require.NoError(t, err)
 		setCustomerTier(t, w, customer, "EUR", "gold")
-		for tier, capacity := range map[string]int64{"free": 10, "gold": 20} {
-			_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "requests-"+tier, billing.SetAllowanceParams{
-				Meter: "euro-compute", Unit: "requests", IssueAfterReset: catalog.IssueAfterReset{Amount: catalog.AllowanceAmount(capacity)},
-				UsagePeriod: catalog.UsagePeriod{Kind: catalog.PeriodRolling, WindowSeconds: 3600},
-			})
-			require.NoError(t, err)
-			grantTierKeys(t, w.alpha, tier, "requests-"+tier)
-		}
+		_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "requests", billing.SetAllowanceParams{
+			Meter: "euro-compute", Amount: "10", Levels: []catalog.AllowanceLevel{{Tier: ptr("gold"), Amount: "20"}},
+			UsagePeriod: &catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling},
+		})
+		require.NoError(t, err)
 		euro := usageInput(customer, "euro", 4)
 		euro.Currency, euro.EventType = "EUR", "euro-compute"
 		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "dollar", 5), euro)...)
 		require.EqualValues(t, 100_000_000, customerAllowance(t, w.alpha, customer, "hourly").Used,
 			"50 USD and 40 EUR at 1.25 settle in the USD tier's limit")
-		// The EUR tier's grant counts the request; both tiers' allowances on the
-		// meter and window count it alike, and the larger is the line.
-		require.EqualValues(t, 4, customerAllowance(t, w.alpha, customer, "requests-gold").Used)
-		require.NotContains(t, allowanceKeys(mustAllowances(t, w.alpha, customer)), "requests-free")
+		// The EUR tier reaches the gold level, whatever the request's
+		// currency: the customer's highest tier in any currency.
+		requests := customerAllowance(t, w.alpha, customer, "requests")
+		require.EqualValues(t, 4, requests.Used)
+		require.EqualValues(t, 20, requests.Capacity)
 		more := reservation(customer, "over", 1)
 		requireAllowanceExhausted(t, admitOne(t, w.alpha, more), "hourly")
 		more.Currency = "EUR"
@@ -515,7 +502,7 @@ func TestAllowanceDecisions(t *testing.T) {
 	t.Run("OR-J23-S75/rated-spend-counts-what-usage-cost-in-every-reset-to-the-instant", func(t *testing.T) {
 		t.Run("a-fixed-window-tiled-from-the-epoch-counts-its-priced-usage-and-a-first-use-window-is-refused", func(t *testing.T) {
 			w := newWorld(t)
-			setTierSpendAllowance(t, w.alpha, "hour", "free", "USD", 500, catalog.UsagePeriod{Kind: catalog.PeriodFixed, WindowSeconds: 3600, Anchor: catalog.AnchorSubscription})
+			setTierSpendAllowance(t, w.alpha, "hour", "free", "USD", 500, catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorSubscription})
 			usageMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
 			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "in-the-hour", 5))...)
@@ -524,16 +511,15 @@ func TestAllowanceDecisions(t *testing.T) {
 			epoch := time.Unix(0, 0).UTC()
 			same(t, ptr(epoch.Add(w.clock.Now().Sub(epoch)/time.Hour*time.Hour)), hour.WindowStartsAt)
 			requireAllowanceExhausted(t, admitOne(t, w.alpha, reservation(customer, "over", 100)), "hour")
-			// Rated spend keeps no window start of its own: no session or
-			// first-use window.
-			for _, reset := range []catalog.UsagePeriod{{Kind: catalog.PeriodSession, WindowSeconds: 3600}, {Kind: catalog.PeriodFixed, WindowSeconds: 3600, Anchor: catalog.AnchorFirstUse}} {
-				_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "session", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Unit: "USD", IssueAfterReset: catalog.IssueAfterReset{Amount: 500}, UsagePeriod: reset})
+			// Rated spend keeps no window start of its own: no first-use window.
+			for _, reset := range []catalog.UsagePeriod{{Interval: "1 hour", Kind: "session"}, {Interval: "1 hour", Anchor: catalog.AnchorFirstUse}} {
+				_, err := invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "session", billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Amount: "0.0005 USD", UsagePeriod: &reset})
 				requireCode(t, err, billing.CodeInvalidParam)
 			}
 		})
 		t.Run("a-rate-limit-drains-as-time-passes", func(t *testing.T) {
 			w := newWorld(t)
-			setTierSpendAllowance(t, w.alpha, "rate", "free", "USD", 600, catalog.UsagePeriod{Kind: catalog.PeriodRate, WindowSeconds: 3600})
+			setTierSpendAllowance(t, w.alpha, "rate", "free", "USD", 600, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRate})
 			usageMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
 			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "at-the-rate", 6))...)
@@ -548,7 +534,7 @@ func TestAllowanceDecisions(t *testing.T) {
 			w := newWorld(t)
 			quarter := w.clock.Now().UTC().Truncate(15 * time.Minute).Add(15 * time.Minute)
 			w.clock.advanceTo(quarter.Add(time.Minute))
-			setTierSpendAllowance(t, w.alpha, "rolling", "free", "USD", 500, catalog.UsagePeriod{Kind: catalog.PeriodRolling, WindowSeconds: 300})
+			setTierSpendAllowance(t, w.alpha, "rolling", "free", "USD", 500, catalog.UsagePeriod{Interval: "5 minutes", Kind: catalog.PeriodRolling})
 			usageMeter(t, w.alpha, 100)
 			customer, _ := fundedCustomer(t, w)
 			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "in-the-window", 5))...)
@@ -568,7 +554,7 @@ func TestAllowanceDecisions(t *testing.T) {
 			m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "team"}}
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
-		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Kind: catalog.PeriodRolling, WindowSeconds: 3600})
+		setTierSpendAllowance(t, a.alpha, "hourly", "free", "USD", 15_000_000, catalog.UsagePeriod{Interval: "1 hour", Kind: catalog.PeriodRolling})
 		view := func() (*billing.AllowanceSet, billing.ViewAllowance) {
 			t.Helper()
 			out := syncUsage(t, a.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer)}})

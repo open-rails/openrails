@@ -11,64 +11,52 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// Epoch is the start of a lifetime or rate allowance's one window.
+// Epoch is the start of the one window of a rate allowance or one that
+// never resets.
 var Epoch = time.Unix(0, 0).UTC()
 
 // RollingBuckets is how many buckets a rolling window is counted in.
 const RollingBuckets = 60
 
-// Window is an allowance's window as the server clock places it. A session or
-// first-use window not yet opened is not Open; a lifetime or rate allowance's
-// one window starts at Epoch and has no end.
+// Window is an allowance's window as the server clock places it. A
+// first-use window not yet opened is not Open; the one window of a rate
+// allowance, or of one that never resets, starts at Epoch and has no end.
 type Window struct {
 	StartsAt time.Time
 	EndsAt   *time.Time
 	Open     bool
 }
 
-// FirstUse reports an allowance whose window the first use opens: a session, or
-// fixed tiles from the first use.
-func FirstUse(reset catalog.UsagePeriod) bool {
-	return reset.Kind == catalog.PeriodSession || reset.Kind == catalog.PeriodFixed && reset.Anchor == catalog.AnchorFirstUse
-}
+// FirstUse reports an allowance whose window a use opens: at the first use
+// after the previous one closed.
+func FirstUse(p catalog.UsagePeriod) bool { return p.FirstUse() }
 
-// Anchors place a customer's windows: the start of its subscription to a
-// product giving the allowance (nil: none), and its pricing period at an instant.
+// Anchors place a customer's windows: the start of its subscription (nil:
+// none), and its pricing period at an instant.
 type Anchors struct {
 	Subscription *time.Time
 	Period       func(at time.Time) (start, end time.Time, err error)
 }
 
-// Locate is the window the clock and anchors place now in; a session or
-// first-use window, which its first use opens, is not Open. A rolling
-// allowance's window is the bucket now falls in.
-func Locate(reset catalog.UsagePeriod, anchors Anchors, now time.Time) (Window, error) {
+// weekOrigin is a Monday: calendar weeks tile from it.
+var weekOrigin = time.Date(1970, 1, 5, 0, 0, 0, 0, time.UTC)
+
+// Locate is the window the clock and anchors place now in; a first-use
+// window, which its first use opens, is not Open. A rolling allowance's
+// window is the bucket now falls in. Calendar windows tile from the Unix
+// epoch (minutes, hours, days), a Monday (weeks) or January (months);
+// subscription windows from the subscription's start, else the calendar's.
+func Locate(p catalog.UsagePeriod, anchors Anchors, now time.Time) (Window, error) {
 	now = now.UTC()
-	width := time.Duration(reset.WindowSeconds) * time.Second
-	switch reset.Kind {
-	case catalog.PeriodWeek:
-		day := now.Truncate(24 * time.Hour)
-		return span(day.AddDate(0, 0, -(int(day.Weekday())+6)%7), 7*24*time.Hour), nil
-	case catalog.PeriodMonth:
-		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		return Window{StartsAt: start, EndsAt: ptr(start.AddDate(0, 1, 0)), Open: true}, nil
-	case catalog.PeriodLifetime, catalog.PeriodRate:
+	switch {
+	case Never(p), p.Rate():
 		return Window{StartsAt: Epoch, Open: true}, nil
-	case catalog.PeriodFixed:
-		anchor := Epoch
-		switch {
-		case reset.Anchor == catalog.AnchorFirstUse:
-			return Window{}, nil
-		case anchors.Subscription != nil:
-			anchor = *anchors.Subscription
-		}
-		return span(tile(anchor, now, width), width), nil
-	case catalog.PeriodSession:
-		return Window{}, nil
-	case catalog.PeriodRolling:
-		bucket := BucketWidth(reset.WindowSeconds)
+	case p.Rolling():
+		bucket := BucketWidth(p.Seconds())
 		return span(tile(Epoch, now, bucket), bucket), nil
-	case catalog.PeriodBillingPeriod:
+	case p.FirstUse():
+		return Window{}, nil
+	case p.BillingPeriod():
 		if anchors.Period == nil {
 			return Window{}, fmt.Errorf("allowance window: no pricing period")
 		}
@@ -77,8 +65,46 @@ func Locate(reset catalog.UsagePeriod, anchors Anchors, now time.Time) (Window, 
 			return Window{}, err
 		}
 		return Window{StartsAt: start.UTC(), EndsAt: ptr(end.UTC()), Open: true}, nil
+	case p.Months() > 0:
+		if p.Anchor == catalog.AnchorSubscription && anchors.Subscription != nil {
+			return monthTile(anchors.Subscription.UTC(), p.Months(), now), nil
+		}
+		return monthTile(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), p.Months(), now), nil
+	case p.Seconds() > 0:
+		width := time.Duration(p.Seconds()) * time.Second
+		origin := Epoch
+		switch {
+		case p.Anchor == catalog.AnchorSubscription && anchors.Subscription != nil:
+			origin = *anchors.Subscription
+		case p.Seconds()%(7*24*3600) == 0:
+			origin = weekOrigin
+		}
+		return span(tile(origin, now, width), width), nil
 	}
-	return Window{}, fmt.Errorf("allowance window: unknown usage period %q", reset.Kind)
+	return Window{}, fmt.Errorf("allowance window: unknown usage period %q", p.Interval)
+}
+
+// monthTile is the window of every months calendar months from anchor that
+// now falls in; a day the month lacks is its last.
+func monthTile(anchor time.Time, months int, now time.Time) Window {
+	elapsed := (now.Year()-anchor.Year())*12 + int(now.Month()-anchor.Month())
+	n := elapsed / months
+	if elapsed < 0 && elapsed%months != 0 {
+		n--
+	}
+	start := addMonths(anchor, n*months)
+	if start.After(now) {
+		n--
+		start = addMonths(anchor, n*months)
+	}
+	return Window{StartsAt: start, EndsAt: ptr(addMonths(anchor, (n+1)*months)), Open: true}
+}
+
+// addMonths is t months later, on t's day or the month's last.
+func addMonths(t time.Time, months int) time.Time {
+	first := time.Date(t.Year(), t.Month()+time.Month(months), 1, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	last := first.AddDate(0, 1, -1).Day()
+	return first.AddDate(0, 0, min(t.Day(), last)-1)
 }
 
 // BucketWidth is a rolling window's bucket: a RollingBuckets-th of it, at

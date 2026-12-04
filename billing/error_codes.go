@@ -112,9 +112,6 @@ const (
 	// CodeAllowanceNotGranted: the customer holds no metered entitlement on
 	// the allowance's meter.
 	CodeAllowanceNotGranted ErrorCode = "allowance_not_granted"
-	// CodeAllowanceUsagePeriodMismatch: metered entitlements on one meter must
-	// share a usage period, so the largest held is comparable.
-	CodeAllowanceUsagePeriodMismatch ErrorCode = "allowance_usage_period_mismatch"
 )
 
 // CodeTrustTierPending: the customer's first trust tier waits for a replica
@@ -512,7 +509,6 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
 	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},
 	{CodeAllowanceNotGranted, 409, invalid, "The customer holds no metered entitlement on the allowance's meter."},
-	{CodeAllowanceUsagePeriodMismatch, 409, invalid, "Metered entitlements on one meter must share a usage period: declare them alike, or on separate meters."},
 	{CodeTrustTierPending, 503, fault, "The customer's first trust tier is being evaluated under the merchant's new trust rules; retry shortly."},
 	{CodeUsageStreamNotFound, 404, invalid, "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."},
 	{CodeUsageOutOfOrder, 409, invalid, "A usage item skips a number its stream has not settled; send the items in order."},

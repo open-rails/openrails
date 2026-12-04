@@ -147,7 +147,7 @@ func (u *storeUsage) allowances(ctx context.Context, customer uuid.UUID) (map[st
 	if s := r.DB.EventStore(); s != nil {
 		store = s
 	}
-	uses, err := allowances.LoadUses(ctx, store, balances, ids, allowances.BalancedMeters(u.v.defs), r.now)
+	uses, err := allowances.LoadUses(ctx, store, balances, ids, allowances.BalancedKeys(u.v.defs), r.now)
 	if err != nil {
 		return nil, nil, err
 	}

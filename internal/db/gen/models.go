@@ -11,17 +11,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// A customer's grant of the metered entitlement that applies to it on one meter, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
+// A customer's grant of one metered entitlement, folded through the start of its window: the balance is remaining less the event store's usage of the window and every later one, each closed window refreshing it, so reads write nothing. A fold (the fold job once a window closes, or the next exact Consume or staff refill) burns closed windows into it under the customer lock, once; a reversal gives back to remaining without one; a customer whose usage is never folded and who never consumes exactly has no row.
 type BillingAllowanceBalance struct {
 	MerchantID uuid.UUID
 	CustomerID uuid.UUID
 	MeterKey   string
-	// The catalog allowance that issued the window; when another applies, the grant settles under this one first.
+	// The catalog allowance the grant is of: allowances on one meter each keep their own.
 	AllowanceKey string
 	// Units held at window_starts_at less the exact consumptions since; the event store's usage of the window is not in it.
 	Remaining int64
-	// The issue_after_reset amount the window was issued with: a changed amount moves an unrefreshed window by the difference.
-	IssueAfterResetAmount int64
+	// The amount the window was issued with, as the customer's levels gave it. With the rollover amounts and preserve_overage_at_reset, the terms it was last settled under: windows that close before the current one reset under them, and only the current one takes the customer's terms now (a changed amount moves it by the difference), so a level never pays out for periods before the customer had it.
+	Amount                 int64
+	MaxRolloverAmount      int64
+	MinRolloverAmount      int64
+	PreserveOverageAtReset bool
 	// The start of the window remaining is held in: every window before it is folded, and usage the event store places before it is not counted.
 	WindowStartsAt time.Time
 	// The window's end, when it refreshes; NULL for a lifetime allowance, equal to window_starts_at when a session or first-use window closed and none is open.
@@ -30,7 +33,7 @@ type BillingAllowanceBalance struct {
 	UpdatedAt    time.Time
 }
 
-// Changes to allowance balances, append-only: a Consume's take of each meter (one row per meter, sharing the consumption's id), its reversal (the same id), a staff refill, and a fold of closed windows' synced usage and refreshes. Synced usage itself is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.
+// Changes to allowance balances, append-only: a Consume's take of each allowance (one row per allowance, sharing the consumption's id), its reversal (the same id), a staff refill, and a fold of closed windows' synced usage and refreshes. Synced usage itself is recorded by its events, not here. Retention: rows are deleted 90 days after created_at.
 type BillingAllowanceLog struct {
 	MerchantID uuid.UUID
 	// The consumption (csm_ on the wire), shared by its rows and their reversal; a refill's own id.
@@ -95,25 +98,33 @@ type BillingBookIdentity struct {
 	EventStoreAttachedAt *time.Time
 }
 
-// An allowance, a metered entitlement: what it counts, the amount it issues each usage period, and the period. On a named meter it is a balance that refills (allowance_balances), or a rate allowance (rolling and rate periods) counted in Redis; on rated spend a cap on what usage cost. A customer holds it while granted its key, by catalog_grants or a product's entitlements.
+// An allowance, a metered entitlement: what spends it (a meter's count, rated spend, or credit in a declared unit), the amount every customer gets per usage period and the levels that raise it. A balance that refills (allowance_balances), or a counter in Redis for a refuse allowance of a day or less (rolling and rate included); on rated spend a cap on what usage cost.
 type BillingCatalogAllowance struct {
 	MerchantID uuid.UUID
 	Key        string
-	// NULL represents the built-in rated-spend meter.
-	MeterKey                 *string
-	Unit                     string
-	IssueAfterResetAmount    int64
-	UsagePeriodKind          string
-	UsagePeriodWindowSeconds *int32
-	UsagePeriodAnchor        *string
-	Overrun                  string
-	// A metered entitlement's refill adds issue_after_reset_amount to its balance up to max_balance; without, it resets the balance to issue_after_reset_amount.
-	Rollover bool
-	// The most a rollover entitlement's own balance refills to; NULL without rollover.
-	MaxBalance *int64
-	Revision   int64
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	// The declared meter it counts; NULL on rated spend or for credit.
+	MeterKey   *string
+	RatedSpend bool
+	// The currency its amounts name: rated spend's real currency, or a credit allowance's declared unit; NULL on a declared meter.
+	Currency *string
+	// The base: what every customer gets each usage period, in native units of its currency or its meter's units.
+	Amount int64
+	// In order, each {tier} or {entitlement} with its amount and optional max_rollover_amount and min_rollover_amount, in native units: the last one a customer qualifies for gives its amount, else the base.
+	Levels []byte
+	// How often it resets, in words (1 minute, 5 hours, 1 month) or billing_period; NULL never resets.
+	UsagePeriodInterval *string
+	UsagePeriodAnchor   *string
+	UsagePeriodKind     *string
+	Overage             string
+	Overrun             string
+	// At a reset what is left carries over up to this, at least min_rollover_amount: the new balance is min(max, max(min, ending)) plus the amount.
+	MaxRolloverAmount int64
+	MinRolloverAmount int64
+	// An overspend (a balance below zero) carries into the next period, where otherwise a reset clears it.
+	PreserveOverageAtReset bool
+	Revision               int64
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
 }
 
 // Entitlement keys a merchant grants without a product: to every customer, or to one trust tier's customers.

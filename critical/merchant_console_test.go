@@ -300,15 +300,14 @@ products:
 meters:
   ai-requests: {event_type: ai-request, aggregation: count}
 allowances:
-  ai-weekly: {meter: ai-requests, issue_after_reset: {amount: 10}, usage_period: {kind: week}, rollover: true, max_balance: 30}
+  ai-weekly: {meter: ai-requests, amount: "10", usage_period: {interval: "1 week"}, max_rollover_amount: "20"}
 `)
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": consoleOperator(t, a)}}, nil, "console-allowance-edit-keeps-rollover")
 		require.Equal(t, 1, counts["PUT /v1/catalog/allowances/ai-weekly"])
 		limit, err := invoke[*billing.Allowance](t.Context(), a.alphaRemote, "GetAllowance", "ai-weekly")
 		require.NoError(t, err)
-		require.EqualValues(t, 12, limit.IssueAfterReset.Amount)
-		require.True(t, limit.Rollover, "an edit keeps the rollover")
-		require.Equal(t, ptr(int64(30)), limit.MaxBalance)
+		require.Equal(t, catalog.AllowanceAmount("12"), limit.Amount)
+		require.Equal(t, catalog.AllowanceAmount("20"), limit.MaxRolloverAmount, "an edit keeps the rollover")
 	})
 
 	t.Run("OR-J38-S30/console-pull-link-map-apply-lands-once", func(t *testing.T) {

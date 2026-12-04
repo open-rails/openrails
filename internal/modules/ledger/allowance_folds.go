@@ -79,15 +79,15 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 	if err != nil {
 		return err
 	}
-	meters := allowances.BalancedMeters(defs)
-	if len(meters) == 0 {
+	keys := allowances.BalancedKeys(defs)
+	if len(keys) == 0 {
 		return nil
 	}
 	before, err := allowances.LoadBalances(ctx, q, merchantID, customers)
 	if err != nil {
 		return err
 	}
-	uses, err := allowances.LoadUses(ctx, store, before, customers, meters, at)
+	uses, err := allowances.LoadUses(ctx, store, before, customers, keys, at)
 	if err != nil {
 		return err
 	}
@@ -101,24 +101,26 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 		if err != nil {
 			return err
 		}
+		order, err := s.TierOrder(ctx)
+		if err != nil {
+			return err
+		}
 		tiers := make(map[uuid.UUID][]string, len(customers))
-		currencyTiers := make(map[uuid.UUID]map[string]string, len(customers))
 		for _, c := range customers {
-			tiers[c], currencyTiers[c] = []string{merchantconfig.DefaultTrustLevel}, map[string]string{}
+			tiers[c] = []string{merchantconfig.DefaultTrustLevel}
 			for _, l := range levels[c] {
 				if !slices.Contains(tiers[c], l.TrustLevel) {
 					tiers[c] = append(tiers[c], l.TrustLevel)
 				}
-				currencyTiers[c][string(l.Currency)] = l.TrustLevel
 			}
 		}
-		grants, err := allowances.LoadGrants(ctx, q, merchantID, at, customers, tiers)
+		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers, tiers)
 		if err != nil {
 			return err
 		}
 		var subscriptions map[uuid.UUID][]allowances.Subscription
-		if keys := allowances.SubscriptionAnchored(defs); len(keys) > 0 {
-			if subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers, keys); err != nil {
+		if allowances.SubscriptionAnchored(defs) {
+			if subscriptions, err = allowances.LoadSubscriptions(ctx, q, merchantID, customers); err != nil {
 				return err
 			}
 		}
@@ -129,8 +131,12 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 		var saved []allowances.Saved
 		var folds []allowances.Folded
 		for _, c := range customers {
-			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at, Tiers: tiers[c], CurrencyTiers: currencyTiers[c],
-				Grants: grants[c], Subscriptions: subscriptions[c], Balances: stored[c], Uses: uses[c],
+			var held *allowances.Entitled
+			if e, ok := entitled[c]; ok {
+				held = &e
+			}
+			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at, Tiers: tiers[c], TierOrder: order,
+				Entitled: held, Subscriptions: subscriptions[c], Balances: stored[c], Uses: uses[c],
 				Period: func(ctx context.Context, unit string, when time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, merchantID, c, unit, when)
 				}}

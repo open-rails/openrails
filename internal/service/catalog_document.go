@@ -28,7 +28,7 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		state, err := readCatalogState(ctx, scoped.catalogDatabase().Gen(ctx), mid.UUID())
+		state, err := scoped.catalogState(ctx, scoped.catalogDatabase().Gen(ctx), mid.UUID())
 		if err != nil {
 			return nil, err
 		}

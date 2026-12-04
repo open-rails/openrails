@@ -182,7 +182,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 				return nil, err
 			}
 		}
-		after, err := readCatalogState(ctx, q, mid.UUID())
+		after, err := scoped.catalogState(ctx, q, mid.UUID())
 		if err != nil {
 			return nil, err
 		}

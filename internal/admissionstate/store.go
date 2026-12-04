@@ -43,23 +43,41 @@ func New(rdb redis.UniversalClient) *Store {
 	return &Store{rdb: rdb}
 }
 
-// Throttle is a rate allowance's counter: the allowances of one named
+// Throttle is a counter allowance's counter: the allowances of one named
 // meter with one usage period count alike.
 type Throttle struct {
 	Meter string
-	// Rate refills continuously over the window; otherwise the window rolls
-	// over buckets of BucketSeconds.
+	// Rate refills continuously over the window; Fixed counts each window
+	// tiled from the Unix epoch, a UTC calendar window of a day or less;
+	// otherwise the window rolls over buckets of BucketSeconds.
 	Rate          bool
+	Fixed         bool
 	WindowSeconds int
 }
 
 // BucketSeconds is a rolling window's bucket: a sixtieth of it, at least a
-// second.
-func (t Throttle) BucketSeconds() int64 { return int64(max(t.WindowSeconds/60, 1)) }
+// second. A fixed window is one bucket.
+func (t Throttle) BucketSeconds() int64 {
+	if t.Fixed {
+		return int64(t.WindowSeconds)
+	}
+	return int64(max(t.WindowSeconds/60, 1))
+}
 
-// Count is units counted in a throttle at an instant: a rolling allowance's in
-// the bucket At falls in, a rate allowance's level from At, draining at
-// Capacity per window.
+// kind is the throttle's shape as the scripts read it.
+func (t Throttle) kind() string {
+	switch {
+	case t.Rate:
+		return "1"
+	case t.Fixed:
+		return "2"
+	}
+	return "0"
+}
+
+// Count is units counted in a throttle at an instant: a rolling or fixed
+// allowance's in the bucket At falls in, a rate allowance's level from At,
+// draining at Capacity per window.
 type Count struct {
 	Throttle
 	Capacity int64
@@ -193,8 +211,11 @@ func holdsKey(merchant, customer uuid.UUID) string { return tag(merchant, custom
 
 func throttleKey(merchant, customer uuid.UUID, t Throttle) string {
 	kind := "rolling:"
-	if t.Rate {
+	switch {
+	case t.Rate:
 		kind = "rate:"
+	case t.Fixed:
+		kind = "fixed:"
 	}
 	return tag(merchant, customer) + kind + t.Meter + ":" + strconv.Itoa(t.WindowSeconds)
 }
@@ -228,7 +249,11 @@ func bucketOf(t Throttle, at time.Time) int64 {
 	return start
 }
 
-// fromOf is the start of the oldest bucket a rolling window counts at now.
+// fromOf is the start of the oldest bucket a window counts at now: a fixed
+// window's own.
 func fromOf(t Throttle, now time.Time) int64 {
+	if t.Fixed {
+		return bucketOf(t, now)
+	}
 	return bucketOf(t, now.Add(-time.Duration(t.WindowSeconds)*time.Second))
 }

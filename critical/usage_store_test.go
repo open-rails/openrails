@@ -723,38 +723,14 @@ meters:
   work-period: {event_type: work, value_property: units, aggregation: sum}
   work-ever: {event_type: work, value_property: units, aggregation: sum}
 allowances:
-  fixed:
-    issue_after_reset: {amount: '100'}
-    meter: work-fixed
-    unit: units
-    usage_period: {kind: fixed, window_seconds: 3600, anchor: first_use}
-  session:
-    issue_after_reset: {amount: '100'}
-    meter: work-session
-    unit: units
-    usage_period: {kind: session, window_seconds: 3600}
-  rolling:
-    issue_after_reset: {amount: '100'}
-    meter: work
-    unit: units
-    usage_period: {kind: rolling, window_seconds: 600}
-  rate:
-    issue_after_reset: {amount: '600'}
-    meter: work
-    unit: units
-    usage_period: {kind: rate, window_seconds: 600}
-  period:
-    issue_after_reset: {amount: '100'}
-    meter: work-period
-    unit: units
-    usage_period: {kind: billing_period}
-  ever:
-    issue_after_reset: {amount: '100'}
-    meter: work-ever
-    unit: units
-    usage_period: {kind: lifetime}
+  fixed: {meter: work-fixed, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "1 hour", anchor: first_use}}
+  session: {meter: work-session, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "60 minutes", anchor: first_use}}
+  rolling: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: "10 minutes", kind: rolling}}
+  rate: {meter: work, amount: "0", levels: [{entitlement: plan, amount: "600"}], usage_period: {interval: "10 minutes", kind: rate}}
+  period: {meter: work-period, amount: "0", levels: [{entitlement: plan, amount: "100"}], usage_period: {interval: billing_period}}
+  ever: {meter: work-ever, amount: "0", levels: [{entitlement: plan, amount: "100"}]}
 products:
-  plan: {display_name: Plan, entitlements: [fixed, session, rolling, rate, period, ever]}
+  plan: {display_name: Plan, entitlements: [plan]}
 `)
 		customer := billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24*90)

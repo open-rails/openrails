@@ -205,8 +205,8 @@ type View struct {
 // usage took (for balance, what is spent for sure: pending usage, running
 // charges' accrual and, prepaid, what is owed); Held is what other live
 // streams' usage holds claim; Remaining is Capacity − Used − Held (for
-// balance, what the customer may spend before any credit line). A session
-// not yet open has no window.
+// balance, what the customer may spend before any credit line). A
+// first-use window not yet open has none. A null UsagePeriod never resets.
 type ViewAllowance struct {
 	Allowance      string               `json:"allowance"`
 	Meter          string               `json:"meter"`
@@ -221,7 +221,7 @@ type ViewAllowance struct {
 	WindowEndsAt   *time.Time           `json:"window_ends_at"`
 	ResetsAt       *time.Time           `json:"resets_at"`
 	// Next is the window after WindowEndsAt; a null StartsAt opens at the
-	// first use after it (a session).
+	// first use after it (anchor first_use).
 	Next *ViewWindow `json:"next"`
 	// DrainPerHour is what running charges take from balance each hour.
 	DrainPerHour int64 `json:"drain_per_hour,string"`

@@ -130,4 +130,4 @@ trust_tiers: # lowest first; amounts in native units (USD micros)
     requirements: [{currency: USD, net_paid_amount: "50000000", days_since_first_payment: 7}] # $50 and a week
 ```
 
-For a $100 monthly cap on the free tier, declare an allowance with `meter: rated-spend`, `unit: USD`, `issue_after_reset: {amount: "100000000"}` and `usage_period: {kind: month}`, and grant its key in `tier_entitlements: {free: [...]}`.
+For a $100 monthly spend cap on the free tier, declare an allowance on the rated-spend meter whose base is the cap and whose level raises it for the next tier: `spend-cap: {meter: rated-spend, amount: "100 USD", usage_period: {interval: "1 month"}, levels: [{tier: tier-1, amount: "1000 USD"}]}`.

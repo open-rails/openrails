@@ -8,7 +8,6 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 |---|---|---|---|
 | `allowance_not_found` | 404 | `invalid_request_error` | The catalog declares no allowance under this key. |
 | `allowance_not_granted` | 409 | `invalid_request_error` | The customer holds no metered entitlement on the allowance's meter. |
-| `allowance_usage_period_mismatch` | 409 | `invalid_request_error` | Metered entitlements on one meter must share a usage period: declare them alike, or on separate meters. |
 | `already_owned` | 409 | `invalid_request_error` | The customer already holds what a line buys; metadata.owned_by names the holder and metadata.hint says change or resume. |
 | `application_required` | 403 | `authorization_error` | The route is your backend's: it takes an application's credential, never a person's. |
 | `as_of_required` | 400 | `invalid_request_error` | The import needs as_of, its RFC 3339 evidence horizon. |

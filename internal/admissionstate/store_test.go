@@ -105,6 +105,17 @@ func throttleCase(t *testing.T, s *Store) {
 	if got := level(t0.Add(126*time.Second), rolling, 10); got.Used != 0 || got.Oldest != nil {
 		t.Fatalf("rolling past its window = %+v", got)
 	}
+	// A fixed minute counts only the calendar minute now falls in.
+	fixed := Throttle{Meter: "calls", Fixed: true, WindowSeconds: 60}
+	if err := s.Count(ctx, m, c, t0.Add(59*time.Second), []Count{{Throttle: fixed, Capacity: 10, At: t0.Add(59 * time.Second), Units: 4}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := level(t0.Add(59*time.Second), fixed, 10); got.Used != 4 {
+		t.Fatalf("fixed in its minute = %+v", got)
+	}
+	if got := level(t0.Add(60*time.Second), fixed, 10); got.Used != 0 {
+		t.Fatalf("fixed in the next minute = %+v", got)
+	}
 	// Usage counted after its bucket left the window counts nowhere.
 	if err := s.Count(ctx, m, c, t0.Add(10*time.Minute), []Count{{Throttle: rolling, Capacity: 10, At: t0, Units: 7}}); err != nil {
 		t.Fatal(err)

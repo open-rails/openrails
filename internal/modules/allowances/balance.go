@@ -4,37 +4,37 @@ import (
 	"slices"
 	"time"
 
-	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// A metered entitlement (an allowance) issues a customer a grant on its
-// meter each window of its usage period. Its balance is derived, as
+// A metered entitlement (an allowance kept as a balance) issues a customer a
+// grant each window of its usage period. Its balance is derived, as
 // OpenMeter's credit engine derives one: the stored grant (Stored, folded
 // through the start of its window) less the event store's usage of each
 // window since, every closed window refreshing it. A fold stores that: the
-// fold job once a window closes, or the next exact Consume, reversal or
-// staff refill under the customer lock. Reads write nothing.
+// fold job once a window closes, or the next exact Consume or staff refill
+// under the customer lock. Reads write nothing. Each allowance keeps its own
+// grant and usage lines, so several on one meter each bind at their own
+// bound.
 
-// Balanced reports an allowance kept as a grant: on a named meter, it
-// refreshes, neither a throttle nor rated spend.
-func (d Definition) Balanced() bool { return !d.Restriction() && !IsThrottle(d.UsagePeriod) }
+// Balanced reports an allowance kept as a balance: on a named meter, it
+// refills, neither a counter nor rated spend.
+func (d Definition) Balanced() bool {
+	return !d.Restriction() && !d.Credit() && !IsThrottle(d.UsagePeriod)
+}
 
 // Terms are what a grant issues each window and keeps of an ending balance
 // at its reset: OpenMeter's min(max rollover, max(min rollover, ending))
-// plus the amount. They are the one place a definition's amount and
-// rollover bounds are read.
+// plus the amount, an overspend carried only with PreserveOverage. They are
+// the one place a definition's amount and rollover bounds are read.
 type Terms struct {
 	Amount, MaxRollover, MinRollover int64
+	PreserveOverage                  bool
 }
 
-// Terms are d's: with rollover, a reset keeps what fits under MaxBalance.
+// Terms are d's, at the amount its levels give the customer (Resolved).
 func (d Definition) Terms() Terms {
-	t := Terms{Amount: d.Amount}
-	if d.Rollover {
-		t.MaxRollover = max(subSat(d.MaxBalance, d.Amount), 0)
-	}
-	return t
+	return Terms{Amount: d.Amount, MaxRollover: d.MaxRolloverAmount, MinRollover: d.MinRolloverAmount, PreserveOverage: d.PreserveOverageAtReset}
 }
 
 // Most is the most a reset leaves the grant holding.
@@ -42,44 +42,52 @@ func (t Terms) Most() int64 { return addSat(t.MaxRollover, t.Amount) }
 
 // Refresh is a balance after n resets.
 func (t Terms) Refresh(balance, n int64) int64 {
+	a := t.Amount
 	if n <= 0 {
 		return balance
 	}
-	first := addSat(min(t.MaxRollover, max(t.MinRollover, balance)), t.Amount)
-	if n == 1 {
-		return first
+	if t.PreserveOverage && balance < 0 {
+		if a <= 0 {
+			return balance
+		}
+		m := (-balance + a - 1) / a
+		if n <= m {
+			return addSat(balance, mulSat(n, a))
+		}
+		balance, n = addSat(balance, mulSat(m, a)), n-m
 	}
-	return min(t.Most(), addSat(first, mulSat(n-1, t.Amount)))
+	balance, n = addSat(min(t.MaxRollover, max(t.MinRollover, balance)), a), n-1
+	switch {
+	case n == 0:
+		return balance
+	case balance > t.MaxRollover:
+		return t.Most()
+	}
+	return min(addSat(balance, mulSat(n, a)), t.Most())
 }
 
 // Most is the most a reset leaves the allowance holding.
 func (d Definition) Most() int64 { return d.Terms().Most() }
 
-// larger reports whether allowance d applies over o on one meter: the
-// larger amount, then the larger most, then the lower key.
-func (d Definition) larger(o Definition) bool {
-	switch {
-	case d.Amount != o.Amount:
-		return d.Amount > o.Amount
-	case d.Most() != o.Most():
-		return d.Most() > o.Most()
-	}
-	return d.Key < o.Key
-}
+// refilled is balance after n resets.
+func (d Definition) refilled(balance, n int64) int64 { return d.Terms().Refresh(balance, n) }
 
-// LimitKey is where the event store counts usage toward d: its meter's line,
-// which every allowance on the meter shares (they share a usage period, and
-// the larger applies).
-func LimitKey(d Definition) string { return eventstore.AllowancePrefix + d.Meter }
+// LimitKey is where the event store counts usage toward d: its own line.
+func LimitKey(d Definition) string { return eventstore.AllowancePrefix + d.Key }
 
 // Stamp is where usage admitted at at counts toward d in the event store:
 // its usage period's window, or for a window its first use opens the bucket
 // at falls in (useBucket), ending where a window opened there would.
 func Stamp(d Definition, anchors Anchors, at time.Time) (Window, error) {
-	if opened(d) {
-		return span(useBucket(d, at), time.Duration(d.UsagePeriod.WindowSeconds)*time.Second), nil
+	if FirstUse(d.UsagePeriod) {
+		return span(useBucket(d, at), d.width()), nil
 	}
 	return Locate(d.UsagePeriod, anchors, at)
+}
+
+// width is a first-use or fixed window's length.
+func (d Definition) width() time.Duration {
+	return time.Duration(d.UsagePeriod.Seconds()) * time.Second
 }
 
 // useBucket is the start of the bucket at falls in for a window its first
@@ -87,17 +95,13 @@ func Stamp(d Definition, anchors Anchors, at time.Time) (Window, error) {
 // window and is at most a sixtieth of it, so a window opened at one ends at
 // one and a bucket never straddles a window's end.
 func useBucket(d Definition, at time.Time) time.Time {
-	seconds := max(d.UsagePeriod.WindowSeconds, 1)
+	seconds := max(d.UsagePeriod.Seconds(), 1)
 	width := max(seconds/RollingBuckets, 1)
 	for seconds%width != 0 {
 		width--
 	}
 	return tile(Epoch, at.UTC(), time.Duration(width)*time.Second)
 }
-
-// opened reports an allowance whose windows its uses open: a session, or
-// fixed tiles from the first use.
-func opened(d Definition) bool { return FirstUse(d.UsagePeriod) }
 
 // Use is the event store's usage of one window of an allowance's line, or of
 // one bucket of a window its first use opens.
@@ -107,23 +111,23 @@ type Use struct {
 }
 
 // Stored is an allowance grant as stored: Balance held at the start of
-// Window less the exact consumptions since, issued by Key at Amount. The
-// event store's usage of Window and of later windows is not in it. A Window
-// not Open is a session or first-use window that closed with none opened
-// since: its start bounds where the next use may open one.
+// Window less the exact consumptions since, settled under Terms. The event
+// store's usage of Window and of later windows is not in it. A Window not
+// Open is a first-use window that closed with none opened since: its start
+// bounds where the next use may open one.
 type Stored struct {
 	Key     string
 	Balance int64
-	Amount  int64
+	Terms   Terms
 	Window  Window
 }
 
 // Settled is an allowance at an instant: Balance is what it holds now, Start
 // what it held at Window's start less exact consumptions (what a fold
 // stores) and Used the event store's usage of Window. A Window not Open (a
-// session ended, or a first-use or session allowance never used) opens at
-// the next use, holding Balance. Moved reports a grant whose stored form
-// changed: a window closed or its terms changed since.
+// first-use window ended or never opened) opens at the next use, holding
+// Balance. Moved reports a grant whose stored form changed: a window closed
+// or opened, or its amount changed since.
 type Settled struct {
 	Key     string
 	Balance int64
@@ -135,92 +139,56 @@ type Settled struct {
 
 // Fold is s as stored.
 func (s Settled) Fold(d Definition) Stored {
-	return Stored{Key: d.Key, Balance: s.Start, Amount: d.Amount, Window: s.Window}
+	return Stored{Key: d.Key, Balance: s.Start, Terms: d.Terms(), Window: s.Window}
 }
 
-// Settle is where allowance d stands at now, its grant settled from prior
-// (nil: never stored) through each window's usage in uses. from is when d
-// began to apply to the customer (nil: unknown); was is the definition that
-// issued prior when another (nil: no longer declared). A grant never stored
-// counts d's windows from the one from falls in (a window its first use
-// opens, from one that could still be open then), else from its first use:
-// a use is stamped only while the customer holds an allowance on the meter.
-// A stored one settles under
-// was up to from, then under d: without rollover it moves by the difference
-// between d's amount and the one it was issued at (so what was used this
-// window stays used), at most to d's amount. Usage the store places before
-// the stored window counts toward none; a clock behind prior's never moves
-// it back.
-func Settle(d Definition, prior *Stored, was *Definition, anchors Anchors, now time.Time, from *time.Time, uses []Use) (Settled, error) {
+// Settle is where allowance d stands at now, at the terms its levels give
+// the customer, its grant settled from prior (nil: never stored) through
+// each window's usage in uses. A stored grant's windows that closed before
+// the current one reset under the terms it was stored with; only the
+// current one takes d's, its amount moved by the difference (at most to
+// what a reset leaves), so what it used stays used and a level never pays
+// out for periods before the customer had it. A grant never stored starts at
+// its first use's window, a use being stamped only while the customer holds
+// the allowance, else at the current one: nothing is banked from before.
+// Usage the store places before the stored window counts toward none; a
+// clock behind prior's never moves it back.
+func Settle(d Definition, prior *Stored, anchors Anchors, now time.Time, uses []Use) (Settled, error) {
 	now = now.UTC()
 	w := walk{d: d, t: d.Terms(), anchors: anchors, bal: d.Amount}
+	first, used := firstUse(uses)
 	switch {
 	case prior != nil:
-		w.bal, w.win = prior.Balance, prior.Window
+		w.t, w.bal, w.win = prior.Terms, prior.Balance, prior.Window
 		if now.Before(w.win.StartsAt) {
 			now = w.win.StartsAt
 		}
-	case d.UsagePeriod.Kind == catalog.PeriodLifetime:
+	case Never(d.UsagePeriod):
 		w.win = Window{StartsAt: Epoch, Open: true}
-	case opened(d):
-		width := time.Duration(d.UsagePeriod.WindowSeconds) * time.Second
-		w.win = Window{StartsAt: now.Add(-width)}
-		switch first, ok := firstUse(uses); {
-		case from != nil:
-			w.win.StartsAt = useBucket(d, from.Add(-width))
-		case ok:
+	case FirstUse(d.UsagePeriod):
+		w.win = Window{StartsAt: now.Add(-d.width())}
+		if used {
 			w.win.StartsAt = first
 		}
 	default:
 		at := now
-		if from != nil {
-			at = from.UTC()
-		} else if first, ok := firstUse(uses); ok {
-			at = first
+		if used {
+			at = minTime(first, now)
 		}
-		at = minTime(at, now)
-		first, err := Locate(d.UsagePeriod, anchors, at)
+		start, err := Locate(d.UsagePeriod, anchors, at)
 		if err != nil {
 			return Settled{}, err
 		}
-		w.win = first
+		w.win = start
 	}
-	uses = w.counted(uses, now)
-	if prior != nil && prior.Key != d.Key {
-		// Another allowance applies since change: settle under the old one
-		// until then (one no longer declared: d's usage period at its
-		// stored amount, without rollover).
-		w.t = Terms{Amount: prior.Amount}
-		if was != nil && was.Balanced() {
-			w.t = was.Terms()
-		}
-		change := prior.Window.StartsAt
-		if from != nil && from.After(change) {
-			change = from.UTC()
-		}
-		change = minTime(change, now)
-		var err error
-		if uses, err = w.through(uses, change); err != nil {
-			return Settled{}, err
-		}
-		base := prior.Amount
-		if w.closed {
-			base = w.t.Amount
-		}
-		if !d.Rollover {
-			w.bal = min(addSat(w.bal, subSat(d.Amount, base)), d.Amount)
-		}
-		w.t, w.moved = d.Terms(), true
-	}
-	if _, err := w.through(uses, now); err != nil {
+	if _, err := w.through(w.counted(uses, now), now); err != nil {
 		return Settled{}, err
 	}
-	if prior != nil && prior.Key == d.Key && !w.closed && prior.Amount != d.Amount && !d.Rollover {
-		w.bal, w.moved = addSat(w.bal, subSat(d.Amount, prior.Amount)), true
+	if terms := d.Terms(); w.t != terms {
+		w.bal = min(addSat(w.bal, subSat(terms.Amount, w.t.Amount)), terms.Most())
+		w.t, w.moved = terms, true
 	}
-	out := Settled{Key: d.Key, Start: w.bal, Used: w.used, Window: w.win, Moved: w.moved}
-	out.Balance = subSat(w.bal, w.used)
-	return out, nil
+	return Settled{Key: d.Key, Start: w.bal, Used: w.used, Window: w.win, Moved: w.moved, Balance: subSat(w.bal, w.used)}, nil
 }
 
 // firstUse is the earliest use's start.
@@ -248,12 +216,12 @@ type walk struct {
 }
 
 // counted are the uses the walk counts, in order: those the store places at
-// or after its window's start (every one, for a lifetime allowance), any
-// dated past now counted at now.
+// or after its window's start (every one, for an allowance that never
+// resets), any dated past now counted at now.
 func (w *walk) counted(uses []Use, now time.Time) []Use {
 	out := make([]Use, 0, len(uses))
 	for _, u := range uses {
-		if u.Start.Before(w.win.StartsAt) && w.d.UsagePeriod.Kind != catalog.PeriodLifetime || u.Units == 0 {
+		if u.Start.Before(w.win.StartsAt) && !Never(w.d.UsagePeriod) || u.Units == 0 {
 			continue
 		}
 		out = append(out, Use{Start: minTime(u.Start.UTC(), now), Units: u.Units})
@@ -273,20 +241,18 @@ func (w *walk) through(uses []Use, at time.Time) ([]Use, error) {
 		}
 		if !w.win.Open {
 			// The first use after a window closed opens the next.
-			w.win, w.moved = span(u.Start, w.width()), true
+			w.win, w.moved = span(u.Start, w.d.width()), true
 		}
 		w.used = addSat(w.used, u.Units)
 	}
 	return uses, w.to(at)
 }
 
-func (w *walk) width() time.Duration {
-	return time.Duration(w.d.UsagePeriod.WindowSeconds) * time.Second
-}
-
 // to closes every window that ends by at, each burning its usage before it
-// refreshes, and opens the one at falls in: none for a session, which the
-// next use opens.
+// refreshes, and opens the one at falls in: none for a first-use window,
+// which the next use opens. A window never reaches back over the one that
+// closed: anchors that moved since (a first subscription, a renewal's) place
+// the next one from its end, so usage stamped under either counts once.
 func (w *walk) to(at time.Time) error {
 	if !w.win.Open || w.win.EndsAt == nil || at.Before(*w.win.EndsAt) {
 		return nil
@@ -294,22 +260,8 @@ func (w *walk) to(at time.Time) error {
 	end := *w.win.EndsAt
 	w.bal = w.t.Refresh(subSat(w.bal, w.used), 1)
 	w.used, w.closed, w.moved = 0, true, true
-	defer func() {
-		// A window never reaches back over the one that closed: anchors that
-		// moved since (a first subscription, a renewal's) place the next one
-		// from its end, so usage stamped under either counts once.
-		if w.win.Open && w.win.StartsAt.Before(end) {
-			w.win.StartsAt = end
-		}
-	}()
-	switch {
-	case w.d.UsagePeriod.Kind == catalog.PeriodSession:
+	if FirstUse(w.d.UsagePeriod) {
 		w.win = Window{StartsAt: end}
-		return nil
-	case opened(w.d):
-		n := int64(at.Sub(end) / w.width())
-		w.bal = w.t.Refresh(w.bal, n)
-		w.win = span(end.Add(time.Duration(n)*w.width()), w.width())
 		return nil
 	}
 	current, err := Locate(w.d.UsagePeriod, w.anchors, at)
@@ -320,11 +272,14 @@ func (w *walk) to(at time.Time) error {
 	if err != nil {
 		return err
 	}
+	if current.StartsAt.Before(end) {
+		current.StartsAt = end
+	}
 	w.bal, w.win = w.t.Refresh(w.bal, n), current
 	return nil
 }
 
-// maxPeriods bounds the billing periods counted between two refreshes.
+// maxPeriods bounds the billing periods counted between two resets.
 const maxPeriods = 1000
 
 // windowsBetween counts the windows of d that start after at, up to and
@@ -334,19 +289,16 @@ func windowsBetween(d Definition, t Terms, anchors Anchors, at time.Time, curren
 	if !current.StartsAt.After(at) {
 		return 0, nil
 	}
-	switch d.UsagePeriod.Kind {
-	case catalog.PeriodWeek, catalog.PeriodFixed:
-		width := 7 * 24 * time.Hour
-		if d.UsagePeriod.Kind == catalog.PeriodFixed {
-			width = time.Duration(d.UsagePeriod.WindowSeconds) * time.Second
-		}
+	switch p := d.UsagePeriod; {
+	case p.Seconds() > 0:
+		width := time.Duration(p.Seconds()) * time.Second
 		return int64((current.StartsAt.Sub(at) + width - 1) / width), nil
-	case catalog.PeriodMonth:
+	case p.Months() > 0:
 		months := int64(current.StartsAt.Year()-at.Year())*12 + int64(current.StartsAt.Month()-at.Month())
-		return max(months, 1), nil
+		return max((months+int64(p.Months())-1)/int64(p.Months()), 1), nil
 	}
 	enough := int64(1)
-	if t.Amount > 0 && balance < t.Most() {
+	if (t.MaxRollover > 0 || t.PreserveOverage) && t.Amount > 0 && balance < t.Most() {
 		enough = min(subSat(t.Most(), balance)/t.Amount+2, maxPeriods)
 	}
 	n := int64(0)
@@ -364,9 +316,9 @@ func windowsBetween(d Definition, t Terms, anchors Anchors, at time.Time, curren
 }
 
 // clockWindow is the window the clock and the customer's anchors place at
-// now: nil for an allowance its first use opens (session, first use).
+// now: nil for an allowance its first use opens or one that never resets.
 func clockWindow(d Definition, anchors Anchors, now time.Time) (*Window, error) {
-	if opened(d) {
+	if FirstUse(d.UsagePeriod) || Never(d.UsagePeriod) {
 		return nil, nil
 	}
 	w, err := Locate(d.UsagePeriod, anchors, now)
@@ -377,7 +329,7 @@ func clockWindow(d Definition, anchors Anchors, now time.Time) (*Window, error) 
 // window opens at the bucket now falls in when none was open.
 func (s Settled) Spent(d Definition, units int64, now time.Time) Settled {
 	if !s.Window.Open {
-		s.Window = span(useBucket(d, now), time.Duration(d.UsagePeriod.WindowSeconds)*time.Second)
+		s.Window = span(useBucket(d, now), d.width())
 	}
 	s.Start = subSat(s.Start, units)
 	s.Balance = subSat(s.Balance, units)
@@ -388,14 +340,13 @@ func (s Settled) Spent(d Definition, units int64, now time.Time) Settled {
 // Next is the allowance's next reset: its start (nil: at the first use
 // after the window ends) and what it leaves; nil when it never resets.
 func (s Settled) Next(d Definition) (start *time.Time, balance int64, ok bool) {
-	if d.UsagePeriod.Kind == catalog.PeriodLifetime || !s.Window.Open {
+	if Never(d.UsagePeriod) || !s.Window.Open {
 		return nil, 0, false
 	}
-	next := d.Terms().Refresh(s.Balance, 1)
-	if d.UsagePeriod.Kind == catalog.PeriodSession {
-		return nil, next, true
+	if FirstUse(d.UsagePeriod) {
+		return nil, d.refilled(s.Balance, 1), true
 	}
-	return s.Window.EndsAt, next, s.Window.EndsAt != nil
+	return s.Window.EndsAt, d.refilled(s.Balance, 1), s.Window.EndsAt != nil
 }
 
 func minTime(a, b time.Time) time.Time {

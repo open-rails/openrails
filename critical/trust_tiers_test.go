@@ -38,13 +38,9 @@ func tieredSales(t *testing.T, tiers ...billing.TrustTier) *sales {
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	var document strings.Builder
-	document.WriteString("schema_version: 1\nallowances:\n  free-quota: {meter: rated-spend, unit: USD, issue_after_reset: {amount: '5000000'}, usage_period: {kind: month}}\n")
+	document.WriteString("schema_version: 1\nallowances:\n  quota:\n    meter: rated-spend\n    amount: \"5 USD\"\n    usage_period: {interval: \"1 month\"}\n    levels:\n")
 	for _, tier := range tiers {
-		document.WriteString(fmt.Sprintf("  %s-quota: {meter: rated-spend, unit: USD, issue_after_reset: {amount: '50000000'}, usage_period: {kind: month}}\n", tier.Name))
-	}
-	document.WriteString("tier_entitlements:\n  free: [free-quota]\n")
-	for _, tier := range tiers {
-		document.WriteString(fmt.Sprintf("  %s: [%s-quota]\n", tier.Name, tier.Name))
+		document.WriteString(fmt.Sprintf("      - {tier: %s, amount: \"50 USD\"}\n", tier.Name))
 	}
 	applyAllowances(t, s.a.alpha, document.String())
 	for _, c := range []billing.CustomerID{alice(s), bob(s)} {
@@ -90,7 +86,7 @@ func requireGraduated(t *testing.T, s *sales, customer billing.CustomerID, id st
 		d.release(t)
 		return
 	}
-	requireAllowanceExhausted(t, d, "free-quota")
+	requireAllowanceExhausted(t, d, "quota")
 }
 
 // trustViews resolves the customer's own USD requests.
@@ -105,7 +101,8 @@ func trustViews(t *testing.T, s *sales, customers ...billing.CustomerID) *billin
 	return out
 }
 
-// requireTierView checks the stored tier and its metered allowance in a fresh view.
+// requireTierView checks the stored tier and the amount its level gives the
+// quota in a fresh view.
 func requireTierView(t *testing.T, out *billing.SyncUsageResult, i int, customer billing.CustomerID, tier string, source billing.TrustLevelSource, capacity int64) {
 	t.Helper()
 	set := out.AllowanceSets[i]
@@ -113,9 +110,9 @@ func requireTierView(t *testing.T, out *billing.SyncUsageResult, i int, customer
 	require.Nil(t, set.Refusal)
 	require.Equal(t, tier, set.TrustLevel)
 	require.Equal(t, source, set.TrustLevelSource)
-	key := tier + "-quota"
+	key := "quota"
 	view := viewOf(t, out, customer)
-	require.Len(t, view.Allowances, 2, "balance and the customer's tier quota")
+	require.Len(t, view.Allowances, 2, "balance and the quota at the customer's level")
 	line := lineOf(t, view, key)
 	require.Equal(t, catalog.RatedSpendMeter, line.Meter)
 	require.EqualValues(t, capacity, line.Capacity)

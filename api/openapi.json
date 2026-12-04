@@ -8623,7 +8623,7 @@
           "catalog"
         ],
         "operationId": "SetAllowance",
-        "description": "SetAllowance declares the allowance under key whole, creating it or changing it. Metered entitlements on one meter share a usage period (allowance_usage_period_mismatch); one with balances keeps its meter, unit and usage period, a session's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend.",
+        "description": "SetAllowance declares the allowance under key whole, creating it or changing it, its amounts in major units. Allowances on one meter each bind at their own bound; one with balances keeps its meter and usage period, a first-use window's length aside (resource_conflict), and its balances settle under a new amount at their next read or spend. A credit allowance names a unit the merchant declares (currency_unsupported).",
         "parameters": [
           {
             "name": "key",
@@ -8680,9 +8680,9 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "allowance_not_found",
-          "allowance_usage_period_mismatch",
           "catalog_managed_by_file",
           "catalog_revision_conflict",
+          "currency_unsupported",
           "invalid_param",
           "resource_conflict",
           "revision_mismatch"
@@ -8699,7 +8699,7 @@
           "app"
         ],
         "operationId": "ListCustomerAllowances",
-        "description": "ListCustomerAllowances is where params.CustomerID stands on each of its lines in its current window, then a balance line per currency, in one page: on each named meter the metered entitlement that applies (the largest the customer holds) and the largest rate allowance of each usage period, and each rated-spend allowance it holds.",
+        "description": "ListCustomerAllowances is where params.CustomerID stands on each of its lines in its current window, then a balance line per currency, in one page: each allowance on a named meter or rated spend at the amount its levels give the customer (the last level it qualifies for, else the base), leaving out those that give it none.",
         "parameters": [
           {
             "name": "customer_id",
@@ -9040,7 +9040,7 @@
           "admin"
         ],
         "operationId": "RefillCustomerAllowance",
-        "description": "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now: to its amount, or with rollover by one refill; a first-use, session or lifetime window restarts now. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
+        "description": "RefillCustomerAllowance refills the customer's metered entitlement on the allowance's meter now: to its amount, or with rollover by one refill; a first-use window, or one that never resets, restarts now. It answers the line of the allowance that applies there. Live holds remain. A repeated SourceID returns the current standing without refilling again. params.Reason is why; the staff action audit records it with who asked.",
         "parameters": [
           {
             "name": "customer_id",
@@ -15341,16 +15341,40 @@
             "type": "string"
           },
           "meter": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
             "type": "string"
           },
-          "unit": {
-            "type": "string"
-          },
-          "issue_after_reset": {
-            "$ref": "#/components/schemas/IssueAfterReset"
+          "levels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowanceLevel"
+            }
           },
           "usage_period": {
-            "$ref": "#/components/schemas/UsagePeriod"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UsagePeriod"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overage": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "refuse"
+            ]
           },
           "overrun": {
             "type": "string",
@@ -15359,19 +15383,14 @@
               "require_estimate"
             ]
           },
-          "rollover": {
-            "type": "boolean"
+          "max_rollover_amount": {
+            "type": "string"
           },
-          "max_balance": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "min_rollover_amount": {
+            "type": "string"
+          },
+          "preserve_overage_at_reset": {
+            "type": "boolean"
           },
           "revision": {
             "type": "integer"
@@ -15388,15 +15407,72 @@
         "required": [
           "key",
           "meter",
-          "unit",
-          "issue_after_reset",
+          "amount",
+          "levels",
           "usage_period",
+          "overage",
           "overrun",
-          "rollover",
-          "max_balance",
+          "max_rollover_amount",
+          "min_rollover_amount",
+          "preserve_overage_at_reset",
           "revision",
           "created_at",
           "updated_at"
+        ]
+      },
+      "AllowanceLevel": {
+        "type": "object",
+        "properties": {
+          "tier": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entitlement": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "type": "string"
+          },
+          "max_rollover_amount": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "min_rollover_amount": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "tier",
+          "entitlement",
+          "amount",
+          "max_rollover_amount",
+          "min_rollover_amount"
         ]
       },
       "AllowanceSet": {
@@ -15548,7 +15624,7 @@
               }
             ]
           },
-          "unit": {
+          "amount": {
             "oneOf": [
               {
                 "type": "string"
@@ -15558,10 +15634,13 @@
               }
             ]
           },
-          "issue_after_reset": {
+          "levels": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/IssueAfterReset"
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AllowanceLevel"
+                }
               },
               {
                 "type": "null"
@@ -15572,6 +15651,20 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UsagePeriod"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overage": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "charge",
+                  "refuse"
+                ]
               },
               {
                 "type": "null"
@@ -15592,20 +15685,30 @@
               }
             ]
           },
-          "rollover": {
+          "max_rollover_amount": {
             "oneOf": [
               {
-                "type": "boolean"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "max_balance": {
+          "min_rollover_amount": {
             "oneOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preserve_overage_at_reset": {
+            "oneOf": [
+              {
+                "type": "boolean"
               },
               {
                 "type": "null"
@@ -20189,7 +20292,6 @@
             "enum": [
               "allowance_not_found",
               "allowance_not_granted",
-              "allowance_usage_period_mismatch",
               "already_owned",
               "application_required",
               "as_of_required",
@@ -22036,17 +22138,6 @@
           "tax",
           "billing_contacts",
           "delinquent"
-        ]
-      },
-      "IssueAfterReset": {
-        "type": "object",
-        "properties": {
-          "amount": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "amount"
         ]
       },
       "LineParams": {
@@ -27806,14 +27897,24 @@
           "meter": {
             "type": "string"
           },
-          "unit": {
+          "amount": {
             "type": "string"
           },
-          "issue_after_reset": {
-            "$ref": "#/components/schemas/IssueAfterReset"
+          "levels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowanceLevel"
+            }
           },
           "usage_period": {
             "$ref": "#/components/schemas/UsagePeriod"
+          },
+          "overage": {
+            "type": "string",
+            "enum": [
+              "charge",
+              "refuse"
+            ]
           },
           "overrun": {
             "type": "string",
@@ -27822,12 +27923,14 @@
               "require_estimate"
             ]
           },
-          "rollover": {
-            "type": "boolean"
+          "max_rollover_amount": {
+            "type": "string"
           },
-          "max_balance": {
-            "type": "string",
-            "description": "A number as a decimal string."
+          "min_rollover_amount": {
+            "type": "string"
+          },
+          "preserve_overage_at_reset": {
+            "type": "boolean"
           },
           "expected_revision": {
             "type": "integer"
@@ -30380,32 +30483,28 @@
       "UsagePeriod": {
         "type": "object",
         "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "billing_period",
-              "fixed",
-              "lifetime",
-              "month",
-              "rate",
-              "rolling",
-              "session",
-              "week"
-            ]
-          },
-          "window_seconds": {
-            "type": "integer"
+          "interval": {
+            "type": "string"
           },
           "anchor": {
             "type": "string",
             "enum": [
+              "calendar",
               "first_use",
               "subscription"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "rate",
+              "rolling"
             ]
           }
         },
         "required": [
-          "kind"
+          "interval"
         ]
       },
       "UsageRow": {
@@ -31118,11 +31217,6 @@
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "The customer holds no metered entitlement on the allowance's meter."
-    },
-    "allowance_usage_period_mismatch": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "Metered entitlements on one meter must share a usage period: declare them alike, or on separate meters."
     },
     "already_owned": {
       "status": 409,

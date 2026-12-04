@@ -38,10 +38,10 @@ func (q *Queries) GetAllowanceRefill(ctx context.Context, arg GetAllowanceRefill
 }
 
 const getConsumption = `-- name: GetConsumption :many
-SELECT customer_id, meter_key, type, units, created_at
+SELECT customer_id, meter_key, allowance_key, type, units, created_at
 FROM billing.allowance_log
 WHERE merchant_id = $1::uuid AND id = $2::uuid AND type IN ('consume', 'reversal')
-ORDER BY type, meter_key
+ORDER BY type, allowance_key
 `
 
 type GetConsumptionParams struct {
@@ -50,14 +50,15 @@ type GetConsumptionParams struct {
 }
 
 type GetConsumptionRow struct {
-	CustomerID uuid.UUID
-	MeterKey   string
-	Type       string
-	Units      int64
-	CreatedAt  time.Time
+	CustomerID   uuid.UUID
+	MeterKey     string
+	AllowanceKey string
+	Type         string
+	Units        int64
+	CreatedAt    time.Time
 }
 
-// A consumption's rows and its reversal's, by meter.
+// A consumption's rows and its reversal's, by allowance.
 func (q *Queries) GetConsumption(ctx context.Context, arg GetConsumptionParams) ([]GetConsumptionRow, error) {
 	rows, err := q.db.Query(ctx, getConsumption, arg.MerchantID, arg.ID)
 	if err != nil {
@@ -70,6 +71,7 @@ func (q *Queries) GetConsumption(ctx context.Context, arg GetConsumptionParams) 
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.MeterKey,
+			&i.AllowanceKey,
 			&i.Type,
 			&i.Units,
 			&i.CreatedAt,
@@ -153,10 +155,10 @@ func (q *Queries) InsertAllowanceLog(ctx context.Context, arg InsertAllowanceLog
 
 const listAllowanceBalances = `-- name: ListAllowanceBalances :many
 
-SELECT customer_id, meter_key, allowance_key, remaining, issue_after_reset_amount, window_starts_at, window_ends_at
+SELECT customer_id, meter_key, allowance_key, remaining, amount, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset, window_starts_at, window_ends_at
 FROM billing.allowance_balances
 WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[])
-ORDER BY customer_id, meter_key
+ORDER BY customer_id, allowance_key
 `
 
 type ListAllowanceBalancesParams struct {
@@ -165,17 +167,20 @@ type ListAllowanceBalancesParams struct {
 }
 
 type ListAllowanceBalancesRow struct {
-	CustomerID            uuid.UUID
-	MeterKey              string
-	AllowanceKey          string
-	Remaining             int64
-	IssueAfterResetAmount int64
-	WindowStartsAt        time.Time
-	WindowEndsAt          *time.Time
+	CustomerID             uuid.UUID
+	MeterKey               string
+	AllowanceKey           string
+	Remaining              int64
+	Amount                 int64
+	MaxRolloverAmount      int64
+	MinRolloverAmount      int64
+	PreserveOverageAtReset bool
+	WindowStartsAt         time.Time
+	WindowEndsAt           *time.Time
 }
 
-// Allowance balances: one grant per customer and meter, folded through its
-// window's start, written only under the customer's lock, which every
+// Allowance balances: one grant per customer and allowance, folded through
+// its window's start, written only under the customer's lock, which every
 // writer takes.
 func (q *Queries) ListAllowanceBalances(ctx context.Context, arg ListAllowanceBalancesParams) ([]ListAllowanceBalancesRow, error) {
 	rows, err := q.db.Query(ctx, listAllowanceBalances, arg.MerchantID, arg.CustomerIds)
@@ -191,7 +196,10 @@ func (q *Queries) ListAllowanceBalances(ctx context.Context, arg ListAllowanceBa
 			&i.MeterKey,
 			&i.AllowanceKey,
 			&i.Remaining,
-			&i.IssueAfterResetAmount,
+			&i.Amount,
+			&i.MaxRolloverAmount,
+			&i.MinRolloverAmount,
+			&i.PreserveOverageAtReset,
 			&i.WindowStartsAt,
 			&i.WindowEndsAt,
 		); err != nil {
@@ -288,26 +296,32 @@ func (q *Queries) ListConsumedByKey(ctx context.Context, arg ListConsumedByKeyPa
 }
 
 const saveAllowanceBalances = `-- name: SaveAllowanceBalances :exec
-INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, allowance_key, remaining, issue_after_reset_amount, window_starts_at, window_ends_at)
-SELECT $1::uuid, x.customer_id, x.meter_key, x.allowance_key, x.remaining, x.issue_after_reset_amount, x.window_starts_at,
-    NULLIF(x.window_ends_at, 'epoch'::timestamptz)
-FROM unnest($2::uuid[], $3::text[], $4::text[],
-    $5::bigint[], $6::bigint[], $7::timestamptz[], $8::timestamptz[])
-    AS x(customer_id, meter_key, allowance_key, remaining, issue_after_reset_amount, window_starts_at, window_ends_at)
-ON CONFLICT (merchant_id, customer_id, meter_key) DO UPDATE SET
-    allowance_key = EXCLUDED.allowance_key, remaining = EXCLUDED.remaining, issue_after_reset_amount = EXCLUDED.issue_after_reset_amount,
+INSERT INTO billing.allowance_balances AS b (merchant_id, customer_id, meter_key, allowance_key, remaining, amount, max_rollover_amount, min_rollover_amount,
+    preserve_overage_at_reset, window_starts_at, window_ends_at)
+SELECT $1::uuid, x.customer_id, x.meter_key, x.allowance_key, x.remaining, x.amount, x.max_rollover_amount, x.min_rollover_amount,
+    x.preserve_overage_at_reset, x.window_starts_at, NULLIF(x.window_ends_at, 'epoch'::timestamptz)
+FROM unnest($2::uuid[], $3::text[], $4::text[], $5::bigint[],
+    $6::bigint[], $7::bigint[], $8::bigint[], $9::boolean[],
+    $10::timestamptz[], $11::timestamptz[])
+    AS x(customer_id, meter_key, allowance_key, remaining, amount, max_rollover_amount, min_rollover_amount, preserve_overage_at_reset, window_starts_at, window_ends_at)
+ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
+    meter_key = EXCLUDED.meter_key, remaining = EXCLUDED.remaining, amount = EXCLUDED.amount, max_rollover_amount = EXCLUDED.max_rollover_amount,
+    min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
     window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now()
 `
 
 type SaveAllowanceBalancesParams struct {
-	MerchantID             uuid.UUID
-	CustomerIds            []uuid.UUID
-	MeterKeys              []string
-	AllowanceKeys          []string
-	Remainings             []int64
-	IssueAfterResetAmounts []int64
-	WindowStartsAts        []time.Time
-	WindowEndsAts          []time.Time
+	MerchantID         uuid.UUID
+	CustomerIds        []uuid.UUID
+	MeterKeys          []string
+	AllowanceKeys      []string
+	Remainings         []int64
+	Amounts            []int64
+	MaxRolloverAmounts []int64
+	MinRolloverAmounts []int64
+	PreserveOverages   []bool
+	WindowStartsAts    []time.Time
+	WindowEndsAts      []time.Time
 }
 
 // A window without an end is sent as the epoch.
@@ -318,7 +332,10 @@ func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBa
 		arg.MeterKeys,
 		arg.AllowanceKeys,
 		arg.Remainings,
-		arg.IssueAfterResetAmounts,
+		arg.Amounts,
+		arg.MaxRolloverAmounts,
+		arg.MinRolloverAmounts,
+		arg.PreserveOverages,
 		arg.WindowStartsAts,
 		arg.WindowEndsAts,
 	)
