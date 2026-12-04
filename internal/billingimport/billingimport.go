@@ -250,9 +250,10 @@ func (l *landing) land(ctx context.Context) error {
 	return nil
 }
 
-// contacts keeps who each customer is as the book says, dated its as_of. A
-// username another customer holds, here or earlier in the book, is left out
-// and reported under the customer's id.
+// contacts keeps who each customer is as the book says, dated its as_of; a
+// customer the book lists twice keeps its last contact. A username another
+// customer holds, here or earlier in the book, is left out and reported
+// under the customer's id.
 func (l *landing) contacts(ctx context.Context) error {
 	type contact struct {
 		CustomerID  uuid.UUID `json:"customer_id"`
@@ -261,6 +262,7 @@ func (l *landing) contacts(ctx context.Context) error {
 		UserName    *string   `json:"user_name"`
 	}
 	var rows []contact
+	at := map[uuid.UUID]int{}
 	names := map[string]uuid.UUID{}
 	for _, c := range l.book.Customers {
 		k := c.Contact
@@ -281,6 +283,11 @@ func (l *landing) contacts(ctx context.Context) error {
 		if row.Email == nil && row.DisplayName == nil && row.UserName == nil {
 			continue
 		}
+		if i, ok := at[row.CustomerID]; ok {
+			rows[i] = row
+			continue
+		}
+		at[row.CustomerID] = len(rows)
 		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
