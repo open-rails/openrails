@@ -509,7 +509,7 @@ products:
 		require.NoError(t, err)
 		require.Equal(t, "standard", active())
 
-		// A meter has one active price. The next file drops standard for
+		// A product has one live price on a meter. The next file drops standard for
 		// discounted, which sorts first: standard leaves sale before discounted
 		// takes the meter.
 		moved, err := a.alphaRemote.Catalog().Apply(ctx, file(metered("discounted", "2", false)))

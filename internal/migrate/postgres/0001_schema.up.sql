@@ -803,11 +803,12 @@ COMMENT ON COLUMN billing.prices.sell_via IS 'Methods our price sells through; N
 
 COMMENT ON COLUMN billing.prices.currency IS 'Fixed billing currency. A metered price without a currency prices reported cash usage in that usage currency.';
 COMMENT ON COLUMN billing.prices.metered_terms IS 'Metered pricing, allowance and filter, as accepted in this price version.';
+COMMENT ON COLUMN billing.prices.meter_key IS 'The meter a metered price rates: for the holders of its product when the product is in a tier group, else for every other customer (the meter''s default). One live price per product and meter.';
 
 CREATE UNIQUE INDEX prices_product_amount_window_key ON billing.prices
     (merchant_id, product_id, key, amount, currency, access_duration_hours, billing_interval_hours, customer_amount, billing_interval_months, provider_access_default, quantity) NULLS NOT DISTINCT
     WHERE kind = 'fixed';
-CREATE UNIQUE INDEX prices_active_meter_idx ON billing.prices (merchant_id, meter_key)
+CREATE UNIQUE INDEX prices_active_meter_idx ON billing.prices (merchant_id, meter_key, product_id)
     WHERE kind = 'metered' AND NOT archived;
 CREATE INDEX prices_archived_created_at_id_idx ON billing.prices (merchant_id, archived, created_at DESC, id DESC);
 CREATE INDEX prices_created_at_id_idx ON billing.prices (merchant_id, created_at DESC, id DESC);

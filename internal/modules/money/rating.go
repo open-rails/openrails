@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,18 +68,47 @@ type eventFields struct {
 	Amount *int64
 }
 
-// usageCards reads the rate cards that price eventType in currency. A card in
-// another currency does not price the event, and a card naming no currency is
-// money: it never prices a merchant's unit. An event type whose cards are all
-// in other currencies is not priced at all.
-func usageCards(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventType, currency string) ([]ratingCard, error) {
-	rows, err := q.ListUsageRatingCards(ctx, gen.ListUsageRatingCardsParams{MerchantID: merchantID, EventType: eventType})
+// pricedCard is a live metered price as rating chooses among a meter's: a
+// price on a product in a tier group (a plan) rates the usage of the plan's
+// holders, and the meter's one price on a product outside any (its default)
+// the usage of every other customer.
+type pricedCard struct {
+	ratingCard
+	product uuid.UUID
+	plan    bool
+	rank    int32
+}
+
+// heldWindow is when a customer held a product: from, until its end (nil:
+// still held).
+type heldWindow struct {
+	product uuid.UUID
+	from    time.Time
+	until   *time.Time
+}
+
+// usagePricing is the live metered prices of some event types, in meter
+// order, and when the customers rated held the plans among them.
+type usagePricing struct {
+	cards map[string][]pricedCard
+	held  map[uuid.UUID][]heldWindow
+}
+
+// loadUsagePricing reads the live metered prices of eventTypes and, when a
+// plan prices one of their meters, the customers' windows of those plans
+// that overlap [since, until]: two statements however many items rate.
+func loadUsagePricing(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, eventTypes []string, customers []uuid.UUID, since, until time.Time) (*usagePricing, error) {
+	p := &usagePricing{cards: map[string][]pricedCard{}, held: map[uuid.UUID][]heldWindow{}}
+	if len(eventTypes) == 0 {
+		return p, nil
+	}
+	rows, err := q.ListUsageRatingCards(ctx, gen.ListUsageRatingCardsParams{MerchantID: merchantID, EventTypes: eventTypes})
 	if err != nil {
 		return nil, fmt.Errorf("load rate cards: %w", err)
 	}
-	cards := make([]ratingCard, 0, len(rows))
+	var plans []uuid.UUID
 	for _, r := range rows {
-		card := ratingCard{Version: r.PriceVersion, PriceID: billing.PriceID(r.PriceID), MeterKey: r.MeterKey, EventType: eventType, ValueProperty: r.ValueProperty, Aggregation: catalog.Aggregation(r.Aggregation)}
+		card := ratingCard{Version: r.PriceVersion, PriceID: billing.PriceID(r.PriceID), MeterKey: r.MeterKey, EventType: r.EventType, ValueProperty: r.ValueProperty, Aggregation: catalog.Aggregation(r.Aggregation)}
 		if err := json.Unmarshal(r.Dimensions, &card.Dimensions); err != nil {
 			return nil, fmt.Errorf("decode meter %q dimensions: %w", r.MeterKey, err)
 		}
@@ -90,15 +120,80 @@ func usageCards(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, event
 		if r.Currency != nil {
 			card.Currency = catalog.Currency(*r.Currency)
 		}
-		cards = append(cards, card)
+		p.cards[r.EventType] = append(p.cards[r.EventType], pricedCard{ratingCard: card, product: r.ProductID, plan: r.TierGroup != nil, rank: r.TierRank})
+		if r.TierGroup != nil && !slices.Contains(plans, r.ProductID) {
+			plans = append(plans, r.ProductID)
+		}
 	}
-	priced := cards[:0:0]
-	for _, card := range cards {
+	if len(plans) == 0 || len(customers) == 0 {
+		return p, nil
+	}
+	windows, err := q.ListHeldProductWindows(ctx, gen.ListHeldProductWindowsParams{MerchantID: merchantID, CustomerIds: customers, ProductIds: plans, Since: since, Until: until})
+	if err != nil {
+		return nil, fmt.Errorf("load held plans: %w", err)
+	}
+	for _, w := range windows {
+		end := w.EndsAt
+		if w.RevokedAt != nil && (end == nil || w.RevokedAt.Before(*end)) {
+			end = w.RevokedAt
+		}
+		p.held[w.CustomerID] = append(p.held[w.CustomerID], heldWindow{product: w.ProductID, from: w.StartsAt, until: end})
+	}
+	return p, nil
+}
+
+// meterPrices are the prices a customer's usage of eventType at at rates
+// at, one per meter: the price of the highest-ranked plan it held then that
+// prices the meter, else the meter's default. A meter with neither costs the
+// customer nothing.
+func (p *usagePricing) meterPrices(customer uuid.UUID, eventType string, at time.Time) []ratingCard {
+	var out []ratingCard
+	cards := p.cards[eventType]
+	for i := 0; i < len(cards); {
+		var plan, fallback *pricedCard
+		j := i
+		for ; j < len(cards) && cards[j].MeterKey == cards[i].MeterKey; j++ {
+			c := &cards[j]
+			switch {
+			case !c.plan:
+				if fallback == nil {
+					fallback = c
+				}
+			case (plan == nil || c.rank > plan.rank) && p.holds(customer, c.product, at):
+				plan = c
+			}
+		}
+		if plan == nil {
+			plan = fallback
+		}
+		if plan != nil {
+			out = append(out, plan.ratingCard)
+		}
+		i = j
+	}
+	return out
+}
+
+func (p *usagePricing) holds(customer, product uuid.UUID, at time.Time) bool {
+	return slices.ContainsFunc(p.held[customer], func(w heldWindow) bool {
+		return w.product == product && !at.Before(w.from) && (w.until == nil || at.Before(*w.until))
+	})
+}
+
+// cardsFor are the price versions a customer's usage of eventType in
+// currency at at is stamped with: its meters' prices (meterPrices) in that
+// currency. A price in another currency does not price the usage, and one
+// naming no currency is money: it never prices a merchant's unit. Usage
+// whose meters' prices are all in other currencies is not priced at all.
+func (p *usagePricing) cardsFor(customer uuid.UUID, eventType, currency string, at time.Time) ([]ratingCard, error) {
+	chosen := p.meterPrices(customer, eventType, at)
+	priced := chosen[:0:0]
+	for _, card := range chosen {
 		if c := strings.ToUpper(strings.TrimSpace(string(card.Currency))); c == currency || c == "" && !IsMerchantUnit(currency) {
 			priced = append(priced, card)
 		}
 	}
-	if len(cards) > 0 && len(priced) == 0 {
+	if len(chosen) > 0 && len(priced) == 0 {
 		return nil, usageNotPriced("currency", "no metered price prices %s usage of event type %q", currency, eventType)
 	}
 	return priced, nil

@@ -161,7 +161,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 			return nil, err
 		}
 		// What leaves sale goes first: what takes its place, such as a
-		// meter's one active price, finds it free.
+		// product's one live price on a meter, finds it free.
 		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
 			return nil, err
 		}
@@ -215,7 +215,8 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 
 // applyCatalogObject writes one object of a document in a savepoint of the
 // application's transaction. A write that refuses it (or would let two
-// recurring products grant one key) rolls back that object alone and fails
+// recurring products grant one key, or a customer hold two metered prices on
+// one meter) rolls back that object alone and fails
 // it in the receipt; the others apply. Any other error aborts the whole.
 func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.CatalogApplicationReceipt, obj catalogObject, write func(context.Context, *Service) error) (bool, error) {
 	mid, err := merchant.Require(ctx)
@@ -227,14 +228,14 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 	err = s.catalog.tx.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		inner.catalog.tx = s.catalog.tx.NewWithPgxTx(tx)
 		q := inner.catalog.tx.Gen(ctx)
-		overlaps, err := q.ListRecurringBenefitOverlaps(ctx, mid.UUID())
+		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID())
 		if err != nil {
 			return err
 		}
 		if err := write(ctx, &inner); err != nil {
 			return err
 		}
-		return refuseNewBenefitOverlap(ctx, q, mid.UUID(), overlaps)
+		return overlaps.refuseNew(ctx, q, mid.UUID())
 	})
 	if err == nil {
 		s.catalog.renames = inner.catalog.renames

@@ -37,7 +37,8 @@ import (
 )
 
 // Usage is taken in, not priced: intake stamps each item with its meter
-// cells and quantities under the price version in force, its pricing period,
+// cells and quantities under the price version in force for its customer
+// when it occurred (its plan's, else the meter's default), its pricing period,
 // the rate limits it counts in and, failed, its grace windows, and makes it
 // one event in the event store. The event store's running totals
 // (usage_periods) are the record: pending usage is their price less what
@@ -380,15 +381,18 @@ type stampedItem struct {
 	throttles []admissionstate.Count
 }
 
-// stampItems resolves each item's pricing period, the price versions in
-// force for its event type and currency, and its meter cells' quantities
+// stampItems resolves each item's pricing period, the price versions it is
+// rated at (cardsFor: its plan's when it occurred, else its meters'
+// defaults), and its meter cells' quantities
 // (and stated amounts under a dynamic price). Nothing is priced: postings
 // and reads price the period's totals.
 func (s *MoneyService) stampItems(ctx context.Context, q *gen.Queries, b *UsageIntake, defs []limits.Definition, meters map[string]limits.Meter,
 	granted map[uuid.UUID]map[string]bool, anchors map[account]periodAnchor) ([]stampedItem, error) {
 	stamped := make([]stampedItem, len(b.items))
-	current := map[string][]ratingCard{}
-	cardErr := map[string]error{}
+	pricing, err := b.usagePricing(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	for i, it := range b.items {
 		if b.Results[i].Err != nil {
 			continue
@@ -420,19 +424,12 @@ func (s *MoneyService) stampItems(ctx context.Context, q *gen.Queries, b *UsageI
 		if b.Results[i].Err != nil {
 			continue
 		}
-		key := it.EventType + "\x00" + it.Currency
-		if _, ok := current[key]; !ok && cardErr[key] == nil {
-			current[key], cardErr[key] = usageCards(ctx, q, b.merchant, it.EventType, it.Currency)
-		}
-		if cardErr[key] != nil {
-			var coded *apperr.Error
-			if !errors.As(cardErr[key], &coded) {
-				return nil, cardErr[key]
-			}
-			b.Results[i].Err = cardErr[key]
+		cards, err := pricing.cardsFor(it.Customer.UUID(), it.EventType, it.Currency, it.OccurredAt)
+		if err != nil {
+			b.Results[i].Err = err
 			continue
 		}
-		quantities, err := usageQuantities(current[key], eventFields{Event: catalogrules.Event{Dimensions: it.Dimensions, Metadata: it.Metadata}, Amount: it.Amount})
+		quantities, err := usageQuantities(cards, eventFields{Event: catalogrules.Event{Dimensions: it.Dimensions, Metadata: it.Metadata}, Amount: it.Amount})
 		if err != nil {
 			b.Results[i].Err = settleRefusal(err)
 			continue
@@ -458,6 +455,34 @@ func (s *MoneyService) stampItems(ctx context.Context, q *gen.Queries, b *UsageI
 		stamped[i].charges = charges
 	}
 	return stamped, nil
+}
+
+// usagePricing reads what prices the batch's priced items: the live metered
+// prices of their event types and their customers' plans over their times.
+func (b *UsageIntake) usagePricing(ctx context.Context, q *gen.Queries) (*usagePricing, error) {
+	var eventTypes []string
+	var customers []uuid.UUID
+	var since, until time.Time
+	seen := map[uuid.UUID]bool{}
+	for i, it := range b.items {
+		if b.Results[i].Err != nil || it.Failed {
+			continue
+		}
+		if !slices.Contains(eventTypes, it.EventType) {
+			eventTypes = append(eventTypes, it.EventType)
+		}
+		if c := it.Customer.UUID(); !seen[c] {
+			seen[c] = true
+			customers = append(customers, c)
+		}
+		if since.IsZero() || it.OccurredAt.Before(since) {
+			since = it.OccurredAt
+		}
+		if it.OccurredAt.After(until) {
+			until = it.OccurredAt
+		}
+	}
+	return loadUsagePricing(ctx, q, b.merchant, eventTypes, customers, since, until)
 }
 
 // lockWhereGuarded takes, in one statement in id order, the customer lock

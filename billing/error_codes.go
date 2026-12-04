@@ -276,6 +276,7 @@ const (
 	CodeUsageMeterInvalid         ErrorCode = "usage_meter_invalid"
 	CodeMeterInUse                ErrorCode = "meter_in_use"
 	CodeMeterPriceConflict        ErrorCode = "meter_price_conflict"
+	CodeMeteredPriceOverlap       ErrorCode = "metered_price_overlap"
 	CodePurchaseReviewResolved    ErrorCode = "purchase_review_resolved"
 )
 
@@ -508,6 +509,7 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."},
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
 	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},
+	{CodeMeteredPriceOverlap, 409, invalid, "A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it."},
 	{CodeLimitNotFound, 404, invalid, "The catalog declares no limit under this key."},
 	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
 	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},

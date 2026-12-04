@@ -436,18 +436,18 @@ func (v *viewing) granted(b *viewBuild, eventType string) bool {
 }
 
 // pricing is how a gate costs a request of eventType in currency: how each
-// named-unit limit counts it, and the money cards in force with their price
-// bounds.
+// named-unit limit counts it, and the money cards in force for a customer
+// holding no plan, the meters' defaults, with their price bounds.
 func (v *viewing) pricing(currency, eventType string) (billing.ViewPricing, error) {
-	pinned, err := v.money.CardsInForce(v.ctx, v.q, eventType, currency)
+	prices, err := v.money.PricesInForce(v.ctx, v.q, nil, []string{eventType})
+	if err != nil {
+		return billing.ViewPricing{}, err
+	}
+	pinned, unpriced, err := prices.Cards(uuid.Nil, eventType, currency)
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}
 	cards, bounds, err := money.ViewCards(pinned)
-	if err != nil {
-		return billing.ViewPricing{}, err
-	}
-	unpriced, err := v.money.Unpriced(v.ctx, v.q, eventType)
 	if err != nil {
 		return billing.ViewPricing{}, err
 	}

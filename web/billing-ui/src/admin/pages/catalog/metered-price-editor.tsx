@@ -82,9 +82,13 @@ export function MeteredPriceEditor({
   const confirm = useConfirm()
   const queryClient = useQueryClient()
   const saveDefault = useMutation(adminMutations.createPrice(queryClient))
+  // The meter's default lives on a product outside any tier group; a plan's
+  // metered price is set on the plan.
   const activeProducts = products.filter(
     (product) =>
-      !product.archived && (!price || price.product_id === product.id)
+      !product.archived &&
+      !product.tier_group &&
+      (!price || price.product_id === product.id)
   )
   const existing = price
   const savePending = saveDefault.isPending

@@ -141,6 +141,10 @@ func planDefault(t *testing.T) {
 	free, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{Key: "free", DisplayName: "free", TierGroup: ptr("plans"), TierRank: 0})
 	require.NoError(t, err)
 	onBasic, onFree := planHolder(t, w.alpha, basic.ID), planHolder(t, w.alpha, free.ID)
+	meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "compute")
+	require.NoError(t, err)
+	same(t, &fallback, meter.PriceID, "the meter's default")
+	same(t, []billing.PriceID{basicRate}, meter.PlanPriceIDs, "its plans' prices")
 	nobody := billing.CustomerID(uuid.New())
 	fund(t, w.alpha, nobody, "funded-nobody", 10_000)
 	month, _ := monthOf(w.clock.Now())
@@ -162,7 +166,6 @@ func planDefault(t *testing.T) {
 // defaults. A plan at its own rank of the one group applies.
 func planOverlapRefused(t *testing.T) {
 	w := newWorld(t)
-	overlap := billing.ErrorCode("metered_price_overlap")
 	computeMeter(t, w.alpha)
 	meteredProduct(t, w.alpha, "payg", "", 0, 150)
 	meteredProduct(t, w.alpha, "basic", "plans", 1, 100)
@@ -174,13 +177,13 @@ func planOverlapRefused(t *testing.T) {
 		product, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", refused)
 		require.NoError(t, err)
 		_, err = meterPrice(t, w.alpha, product.ID, 80)
-		requireCode(t, err, overlap)
+		requireCode(t, err, billing.CodeMeteredPriceOverlap)
 	}
 	pro, _ := meteredProduct(t, w.alpha, "pro", "plans", 2, 60)
 
 	// Moving Pro out of its group would make it a second default.
 	_, err := invoke[*billing.Product](t.Context(), w.alpha, "UpdateProduct", pro.ID, billing.UpdateProductParams{TierGroup: catalog.Null[string]()})
-	requireCode(t, err, overlap)
+	requireCode(t, err, billing.CodeMeteredPriceOverlap)
 	require.Equal(t, ptr("plans"), productByKey(t, w.alpha, "pro").TierGroup)
 
 	// A document declaring a second default fails that price alone.

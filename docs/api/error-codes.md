@@ -95,6 +95,7 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `meter_in_use` | 409 | `invalid_request_error` | The meter is referenced and cannot change this way. |
 | `meter_price_conflict` | 409 | `invalid_request_error` | The meter and its metered price disagree. |
 | `meter_priced` | 409 | `invalid_request_error` | A metered price prices the meter: report its usage through a Gate. |
+| `metered_price_overlap` | 409 | `invalid_request_error` | A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it. |
 | `method_not_allowed` | 405 | `invalid_request_error` | The path exists but not for this method; Allow lists its methods. |
 | `metrics_query_invalid` | 400 | `invalid_request_error` | The metrics query is invalid; metadata.errors lists why. |
 | `pay_url_attempts_exhausted` | 409 | `invalid_request_error` | The pay URL took its most card attempts; the merchant creates a new invoice. |

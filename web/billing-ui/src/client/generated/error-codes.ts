@@ -90,6 +90,7 @@ export type OpenRailsErrorCode =
   | "meter_in_use"
   | "meter_price_conflict"
   | "meter_priced"
+  | "metered_price_overlap"
   | "method_not_allowed"
   | "metrics_query_invalid"
   | "pay_url_attempts_exhausted"
@@ -295,6 +296,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   meter_in_use: { status: 409, type: "invalid_request_error", meaning: "The meter is referenced and cannot change this way." },
   meter_price_conflict: { status: 409, type: "invalid_request_error", meaning: "The meter and its metered price disagree." },
   meter_priced: { status: 409, type: "invalid_request_error", meaning: "A metered price prices the meter: report its usage through a Gate." },
+  metered_price_overlap: { status: 409, type: "invalid_request_error", meaning: "A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it." },
   method_not_allowed: { status: 405, type: "invalid_request_error", meaning: "The path exists but not for this method; Allow lists its methods." },
   metrics_query_invalid: { status: 400, type: "invalid_request_error", meaning: "The metrics query is invalid; metadata.errors lists why." },
   pay_url_attempts_exhausted: { status: 409, type: "invalid_request_error", meaning: "The pay URL took its most card attempts; the merchant creates a new invoice." },

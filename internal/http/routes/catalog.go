@@ -9,8 +9,8 @@ import (
 // Error codes of the catalog's nouns. A dashboard write to a catalog that
 // comes from a file is refused with catalog_managed_by_file.
 var (
-	productErrors = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "product_not_found", "product_tier_group_conflict", "product_tier_group_in_use", "resource_conflict", "revision_mismatch"}
-	priceErrors   = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "price_key_cadence_conflict", "price_key_not_found", "price_not_found", "price_not_sellable", "product_not_found", "resource_conflict", "revision_mismatch"}
+	productErrors = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "metered_price_overlap", "product_not_found", "product_tier_group_conflict", "product_tier_group_in_use", "resource_conflict", "revision_mismatch"}
+	priceErrors   = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "metered_price_overlap", "price_key_cadence_conflict", "price_key_not_found", "price_not_found", "price_not_sellable", "product_not_found", "resource_conflict", "revision_mismatch"}
 	meterErrors   = []billing.ErrorCode{
 		"catalog_managed_by_file", "invalid_param", "meter_in_use", "meter_price_conflict",
 		"revision_mismatch", "usage_meter_invalid", "usage_meter_not_found",
@@ -68,7 +68,9 @@ var catalogRoutes = []Route{
 		Query: billing.DeleteProductParams{}, Responses: []Reply{{204, nil}}, Errors: codes(billing.CodeProductInUse, "catalog_managed_by_file", "product_not_found", "revision_mismatch"), Handler: h(handlers.DeleteProduct)},
 	{Method: POST, Path: "/v1/catalog/prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreatePrice", Level: LevelUpdate,
 		Doc: "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and " +
-			"ProductData. A fixed price defines checkout or renewal terms. A metered price defines how measured usage is charged.",
+			"ProductData. A fixed price defines checkout or renewal terms. A metered price defines how a meter's usage is charged: " +
+			"on a product in a tier group (a plan), its holders' usage; on a product outside any, as the meter's default, " +
+			"every other customer's. One that lets a customer hold two prices on one meter is refused with metered_price_overlap.",
 		Request: billing.CreatePriceParams{}, Responses: []Reply{{201, billing.Price{}}}, Errors: codes(append([]billing.ErrorCode{"currency_unsupported", billing.CodeEventStoreRequired, billing.CodeUsageMeterNotFound}, priceErrors...)...), Handler: h(handlers.CreatePrice)},
 	{Method: POST, Path: "/v1/catalog/provider-prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreateProviderPrice", Level: LevelUpdate,
 		Doc: "CreateProviderPrice links a price a provider owns and runs to a product (a legacy NMI plan, a Stripe " +
