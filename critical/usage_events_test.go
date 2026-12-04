@@ -265,7 +265,7 @@ func TestUsageEvents(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		walletMeter(t, w.alpha, 100)
-		store, _ := usageStore(t, w)
+		store, ctx := usageStore(t, w)
 		// The store took req-1, dated eight days back, eight days ago: its
 		// window rolled up and its raw copy expired since.
 		event := walletInput(customer, "req-1", 3)
@@ -287,7 +287,15 @@ func TestUsageEvents(t *testing.T) {
 		require.Equal(t, billing.CodeUsageExpired, refused.Error.Code)
 		require.Equal(t, "events[1].timestamp", *refused.Error.Param)
 		rollUp(t, w)
-		require.Equal(t, billedUsage{Requests: 2, Quantity: 4 * catalog.Unit, PeriodQuantity: 4 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "req-1 counts once")
+		require.Equal(t, billedUsage{Requests: 2, Quantity: 4 * catalog.Unit}, readUsage(t, w, w.alpha.MerchantID()), "req-1 counts once in history")
+		// readUsage reads USD periods; these bill in walletUnit.
+		periods, err := store.UsagePeriods(ctx, []billing.CustomerID{customer}, walletUnit, time.Unix(0, 0).UTC())
+		require.NoError(t, err)
+		var period int64
+		for _, p := range periods {
+			period += p.Quantity
+		}
+		require.EqualValues(t, 4*catalog.Unit, period, "req-1 counts once in its pricing period")
 		walletBalance(t, w.alpha, customer, 600, 400, 1000)
 	})
 
