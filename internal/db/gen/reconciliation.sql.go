@@ -511,13 +511,12 @@ func (q *Queries) ListDeadSubsWithLiveAccess(ctx context.Context, arg ListDeadSu
 const listHealthMerchants = `-- name: ListHealthMerchants :many
 SELECT m.id FROM billing.merchants m
 WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > $1::uuid
-  AND (EXISTS (SELECT 1 FROM billing.payment_attempts a WHERE a.merchant_id = m.id AND a.attempted_at > $2::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.incidents f WHERE f.merchant_id = m.id AND f.type = ANY($3::text[])
+  AND (EXISTS (SELECT 1 FROM billing.incidents f WHERE f.merchant_id = m.id AND f.type = ANY($2::text[])
                AND f.state = 'open')
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.status = 'unverified' AND s.deleted_at IS NULL)
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.collection_policy = 'engine'
-               AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= $4::timestamptz)
-    OR EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = m.id AND i.updated_at > $2::timestamptz)
+               AND s.status IN ('active', 'past_due') AND s.deleted_at IS NULL AND s.current_period_ends_at <= $3::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = m.id AND i.updated_at > $4::timestamptz)
     OR EXISTS (SELECT 1 FROM billing.provider_intents i WHERE i.merchant_id = m.id
                AND i.status IN ('pending', 'in_flight', 'failed_retryable', 'unknown_needs_verify')
                AND CASE WHEN i.status = 'pending' AND i.last_failure_reason IS NULL THEN i.next_attempt_at ELSE i.created_at END <= $5::timestamptz)
@@ -531,9 +530,9 @@ LIMIT $8::int
 
 type ListHealthMerchantsParams struct {
 	AfterMerchantID uuid.UUID
-	ActiveSince     time.Time
 	Types           []string
 	HeldBefore      time.Time
+	ActiveSince     time.Time
 	StuckBefore     time.Time
 	LapsedSince     time.Time
 	Now             time.Time
@@ -541,17 +540,16 @@ type ListHealthMerchantsParams struct {
 }
 
 // CROSS-MERCHANT: the merchants whose health incidents may have changed since
-// the last hourly pass: payment attempts in the spike window, health incidents
-// still open, unverified subscriptions, engine renewals past their earliest
-// allowance, provider operations that changed or aged past the stuck
-// threshold, and timed access windows that lapsed. Index probes per merchant;
-// ids in order after a cursor.
+// the last hourly pass: health incidents still open, unverified
+// subscriptions, engine renewals past their earliest allowance, provider
+// operations that changed or aged past the stuck threshold, and timed access
+// windows that lapsed. Index probes per merchant; ids in order after a cursor.
 func (q *Queries) ListHealthMerchants(ctx context.Context, arg ListHealthMerchantsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listHealthMerchants,
 		arg.AfterMerchantID,
-		arg.ActiveSince,
 		arg.Types,
 		arg.HeldBefore,
+		arg.ActiveSince,
 		arg.StuckBefore,
 		arg.LapsedSince,
 		arg.Now,

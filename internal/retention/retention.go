@@ -39,9 +39,9 @@ const (
 	// no collection 397 days past its expiry: the checkout funnel
 	// compares a month with the same month a year before.
 	AbandonedCheckouts = 397 * Day
-	// MetricCounters keeps a daily webhook-health count 13 months: a month is
-	// compared with a year before.
-	MetricCounters = 397 * Day
+	// SignalCounts keeps a counted signal's hourly count 90 days: a rule's
+	// baseline reaches back 28.
+	SignalCounts = 90 * Day
 	// LimitWindows keeps a first-use window's start a day past its end:
 	// nothing reads a window once it is over (late usage counts toward no
 	// window that ended), and the day covers clock skew between OpenRails and

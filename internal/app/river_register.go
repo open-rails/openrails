@@ -133,6 +133,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.ReplicaSetWorker{DB: r.DB, Log: r.Log}); err != nil {
 		return fmt.Errorf("add replica set worker: %w", err)
 	}
+	// The rules over the signals, for merchants whose signals moved.
+	if err := addWorker(workers, &riverjobs.SignalRulesWorker{DB: r.DB, Clock: clock, Merchants: r.Merchants}); err != nil {
+		return fmt.Errorf("add signal rules worker: %w", err)
+	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{
 		DB: r.DB, Config: r.Config, Clock: clock,
@@ -508,6 +512,7 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 		DataLinkPacing: r.DataLinkPacing(),
 		Verifier:       r.Verifier,
 		Disputes:       r.Disputes,
+		Signals:        r.Signals,
 		RecoverUsagePayment: func(ctx context.Context, psp uuid.UUID, transaction string) error {
 			mid, err := merchant.Require(ctx)
 			if err != nil {

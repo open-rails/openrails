@@ -209,29 +209,31 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 				require.False(t, factEmitted(t, a.alpha, "payment_method_failed", sub.CustomerID))
 				p.money(t, 1, 1000)
 
-				// Include the refusal in the health pass's half-open window.
+				// Include the refusal in the rules' half-open window.
 				a.clock.Advance(time.Second)
 				fleet := hostFleet(t, a.world)
 				fleet.PeriodicJobs().Clear()
 				require.NoError(t, a.engine.Start(t.Context()))
 				require.NoError(t, fleet.Start(t.Context()))
-				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
-				require.Len(t, failing, 1)
-				severity, evidenceKey := "high", "renewal_refusal_codes"
+				runRegistered(t, fleet, "openrails.signal_rules", 1)
+				rule, severity := "renewals_refused:", "high"
 				if code == 410 || code == 411 {
-					severity, evidenceKey = "critical", "credential_codes"
+					rule, severity = "credentials_refused:", "critical"
 				}
+				failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "", "")
+				require.Len(t, failing, 1, "one rule holds for the refusal")
+				require.True(t, strings.HasPrefix(failing[0].Subject, rule), failing[0].Subject)
 				require.Equal(t, severity, failing[0].Severity)
-				require.Equal(t, []any{fmt.Sprint(code)}, failing[0].Evidence["local"].(map[string]any)[evidenceKey])
-				require.EqualValues(t, 26*60, failing[0].Evidence["local"].(map[string]any)["window_minutes"])
+				require.EqualValues(t, 1, failing[0].Evidence["count"])
+				require.Equal(t, map[string]any{fmt.Sprint(code): float64(1)}, failing[0].Evidence["codes"], "the code says what to fix")
+				require.EqualValues(t, 26*60, failing[0].Evidence["window_minutes"])
 				a.clock.Advance(25 * time.Hour)
-				runRegistered(t, fleet, "openrails.merchant_health", 1)
-				failing = incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
+				runRegistered(t, fleet, "openrails.signal_rules", 1)
+				failing = incidentsOf(t, a.alpha, incidents.PaymentsFailing, rule, "")
 				require.Len(t, failing, 1, "the refusal stays open through the longest wait between sends")
 				require.Equal(t, severity, failing[0].Severity)
-				require.Equal(t, []any{fmt.Sprint(code)}, failing[0].Evidence["local"].(map[string]any)[evidenceKey])
 				require.Contains(t, *failing[0].Action, "in the last 26 hours")
+				require.Contains(t, *failing[0].Action, fmt.Sprint(code)+" ")
 				require.NoError(t, fleet.StopAndCancel(t.Context()))
 
 				require.True(t, entitled(t, a.alpha, sub.CustomerID, "nmi:engine"))
@@ -340,11 +342,12 @@ func TestNMIEngineRenewalRecovery(t *testing.T) {
 			fleet.PeriodicJobs().Clear()
 			require.NoError(t, a.engine.Start(t.Context()))
 			require.NoError(t, fleet.Start(t.Context()))
-			runRegistered(t, fleet, "openrails.merchant_health", 1)
-			failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "system_errors:", "")
+			runRegistered(t, fleet, "openrails.signal_rules", 1)
+			failing := incidentsOf(t, a.alpha, incidents.PaymentsFailing, "renewals_refused:", "")
 			require.Len(t, failing, 1)
 			require.Equal(t, "high", failing[0].Severity)
-			require.Equal(t, []any{"440"}, failing[0].Evidence["local"].(map[string]any)["renewal_refusal_codes"])
+			require.EqualValues(t, 1, failing[0].Evidence["count"])
+			require.Equal(t, map[string]any{"440": float64(1)}, failing[0].Evidence["codes"])
 		})
 		t.Run("lost-answer-440", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)

@@ -199,7 +199,7 @@ var merchantCols = map[Family]string{
 	FamEntitlSnapshot: "e.merchant_id",
 	FamCreditsSold:    "cl.merchant_id",
 	FamWebhookHealth:  "wh.merchant_id",
-	FamWebhookDaily:   "whd.merchant_id",
+	FamSignals:        "sg.merchant_id",
 	FamAttempts:       "a.merchant_id",
 	FamPurchases:      "ck.merchant_id",
 	FamFirstPayments:  "a.merchant_id",

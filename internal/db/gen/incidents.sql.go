@@ -383,6 +383,42 @@ func (q *Queries) CountOpenIncidentItems(ctx context.Context, incidentID uuid.UU
 	return column_1, err
 }
 
+const countOpenIncidents = `-- name: CountOpenIncidents :many
+SELECT type, severity, count(*)::bigint AS open
+FROM billing.incidents
+WHERE state = 'open'
+GROUP BY type, severity
+ORDER BY type, severity
+`
+
+type CountOpenIncidentsRow struct {
+	Type     string
+	Severity string
+	Open     int64
+}
+
+// CROSS-MERCHANT: open incidents, every merchant's and the deployment's, by
+// type and severity: the operator's export.
+func (q *Queries) CountOpenIncidents(ctx context.Context) ([]CountOpenIncidentsRow, error) {
+	rows, err := q.db.Query(ctx, countOpenIncidents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountOpenIncidentsRow
+	for rows.Next() {
+		var i CountOpenIncidentsRow
+		if err := rows.Scan(&i.Type, &i.Severity, &i.Open); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dismissIncidentItem = `-- name: DismissIncidentItem :many
 UPDATE billing.incident_items
 SET cleared_at = now(), dismissed_at = now(), dismissed_by = $1::text, updated_at = now(),
@@ -1149,44 +1185,6 @@ func (q *Queries) ListItemsOfIntent(ctx context.Context, arg ListItemsOfIntentPa
 	return items, nil
 }
 
-const listOpenIncidentItemKeys = `-- name: ListOpenIncidentItemKeys :many
-SELECT i.key FROM billing.incident_items i
-JOIN billing.incidents n ON n.id = i.incident_id
-WHERE n.merchant_id = $1::uuid AND n.type = $2::text AND n.state <> 'resolved'
-  AND left(n.subject, length($3::text)) = $3::text
-  AND i.cleared_at IS NULL
-ORDER BY i.key
-`
-
-type ListOpenIncidentItemKeysParams struct {
-	MerchantID uuid.UUID
-	Type       string
-	Prefix     string
-}
-
-// The open items of a merchant's type, of its incidents whose subject begins
-// with prefix: a threshold check holds those it already raised to its lower
-// clear line.
-func (q *Queries) ListOpenIncidentItemKeys(ctx context.Context, arg ListOpenIncidentItemKeysParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listOpenIncidentItemKeys, arg.MerchantID, arg.Type, arg.Prefix)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		items = append(items, key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listOpenIncidentsOfType = `-- name: ListOpenIncidentsOfType :many
 SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, snoozed_by, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
 WHERE merchant_id = $1::uuid AND type = $2::text AND state = 'open'
@@ -1368,6 +1366,42 @@ func (q *Queries) ListOpenItemsToClear(ctx context.Context, arg ListOpenItemsToC
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRuleIncidents = `-- name: ListRuleIncidents :many
+SELECT n.subject FROM billing.incidents n
+WHERE n.merchant_id = $1::uuid AND n.type = $2::text AND n.state <> 'resolved'
+  AND left(n.subject, length($3::text)) = $3::text
+ORDER BY n.subject
+`
+
+type ListRuleIncidentsParams struct {
+	MerchantID uuid.UUID
+	Type       string
+	Prefix     string
+}
+
+// The subjects of a merchant's incidents of a type a rule raised (their
+// subject begins with its prefix), open or dismissed: the rule holds them to
+// its clear level, and resolves them once it no longer holds.
+func (q *Queries) ListRuleIncidents(ctx context.Context, arg ListRuleIncidentsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listRuleIncidents, arg.MerchantID, arg.Type, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var subject string
+		if err := rows.Scan(&subject); err != nil {
+			return nil, err
+		}
+		items = append(items, subject)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

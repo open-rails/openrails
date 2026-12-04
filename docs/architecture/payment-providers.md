@@ -215,7 +215,7 @@ keyed by the provider bill they record (`invoices.source_kind`,
   proxied NMI sale too; an NMI refund does not (v5's refund takes no
   merchant-defined fields).
 
-Other tables: `psp_sync_state`, `webhook_health_daily`. Solana keeps no tables of its own: a Solana Pay collection's watch of its reference is on its collection (`provider_intents.rail_state`); past its end, a watch no read can finish (no RPC armed, a node without the history, or reads failing for a day) stops as an `operation.unsettled` item and settles or expires nothing, a credited transfer is its payment, and money not credited an item of `ledger.unbooked` under the transfer; a Solana subscription is its `subscriptions` row (`rail_subscription_id`, `rail_state`) and its price's binding.
+Other tables: `psp_sync_state`. Solana keeps no tables of its own: a Solana Pay collection's watch of its reference is on its collection (`provider_intents.rail_state`); past its end, a watch no read can finish (no RPC armed, a node without the history, or reads failing for a day) stops as an `operation.unsettled` item and settles or expires nothing, a credited transfer is its payment, and money not credited an item of `ledger.unbooked` under the transfer; a Solana subscription is its `subscriptions` row (`rail_subscription_id`, `rail_state`) and its price's binding.
 
 ## Interfaces
 
@@ -326,7 +326,7 @@ Checks:
 
 ### 8. Abuse protection
 
-Webhooks share the `webhook` rate-limit bucket (1200 a minute) and per-rail body caps (CCBill 16 KiB, NMI 64 KiB, Stripe 256 KiB) before parsing. Unsigned, mis-signed and stale deliveries are refused and counted in `webhook_health_daily`. CCBill is accepted from its published ranges, or from `Deps.ProviderEndpoints.CCBillWebhookSources`, a test seam, only for an account proven non-live. Customer declines from charge operations feed the card-testing ledger (`Runner.recordInvoiceCardDecline`).
+Webhooks share the `webhook` rate-limit bucket (1200 a minute) and per-rail body caps (CCBill 16 KiB, NMI 64 KiB, Stripe 256 KiB) before parsing. Unsigned, mis-signed and stale deliveries are refused and counted (`webhook.rejected`, a delivery naming no known account `webhook.unresolved`) in memory, added to `signal_counts` every few seconds ([incidents](incidents.md#signals-and-rules)). CCBill is accepted from its published ranges, or from `Deps.ProviderEndpoints.CCBillWebhookSources`, a test seam, only for an account proven non-live. Customer declines from charge operations feed the card-testing ledger (`Runner.recordInvoiceCardDecline`).
 
 Checks:
 - `readLimitedWebhookBody` wraps every body in `http.MaxBytesReader` and answers 413.

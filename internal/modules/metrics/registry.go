@@ -72,7 +72,7 @@ const (
 	FamRunoff         Family = "runoff"          // what paid lines will still recognise, folded in Go (revenue.go)
 	FamDepletion      Family = "depletion"       // per-customer balance vs trailing-7d burn
 	FamWebhookHealth  Family = "webhook_health"  // snapshot over psp_sync_state webhook watermarks
-	FamWebhookDaily   Family = "webhook_daily"   // flow over webhook_health_daily counter buckets
+	FamSignals        Family = "signals"         // flow over signal_counts' hourly counts
 	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
 	FamRebillCycles   Family = "rebill_cycles"   // cohort over renewals (due_at: the period that came due)
@@ -866,16 +866,18 @@ var families = map[Family]familySpec{
 			"psp":  `COALESCE('psp_' || wh.psp_id::text, '')`,
 		},
 	},
-	FamWebhookDaily: {
+	// A source's subject is psp_<id> or custodian:<id> (signals.PSP,
+	// signals.Custodian).
+	FamSignals: {
 		Kind: "flow",
-		From: `billing.webhook_health_daily whd
-		LEFT JOIN billing.psps whp ON whp.merchant_id = whd.merchant_id AND whp.id = whd.psp_id
-		LEFT JOIN billing.custodians whc ON whc.merchant_id = whd.merchant_id AND whc.id = whd.custodian_id`,
-		TimeExpr: `whd.day_at`,
-		Calendar: true,
+		From: `billing.signal_counts sg
+		LEFT JOIN billing.psps sgp ON sgp.merchant_id = sg.merchant_id AND 'psp_' || sgp.id::text = sg.subject
+		LEFT JOIN billing.custodians sgc ON sgc.merchant_id = sg.merchant_id AND 'custodian:' || sgc.id::text = sg.subject`,
+		TimeExpr:  `sg.hour_at`,
+		BaseWhere: `sg.signal IN ('webhook.rejected', 'webhook.drift')`,
 		DimExprs: map[string]string{
-			"rail": `COALESCE(whp.rail, whc.kind)`,
-			"psp":  `COALESCE('psp_' || whd.psp_id::text, '')`,
+			"rail": `COALESCE(sgp.rail, sgc.kind)`,
+			"psp":  `CASE WHEN sgp.id IS NULL THEN '' ELSE sg.subject END`,
 		},
 	},
 	FamAttempts: {
@@ -1712,15 +1714,15 @@ var declared = []Measure{
 		Formula:     "t - the last accepted webhook (or the PSP's creation), per PSP",
 		Expr:        `MAX(GREATEST(EXTRACT(EPOCH FROM (edge.bucket - COALESCE(wh.last_webhook_at, wh.created_at))), 0))::float8`,
 		Dims:        webhookDims},
-	{Name: "webhook_rejects", Class: ClassAdditive, Family: FamWebhookDaily, Unit: "count", Group: GroupOps, Direction: DownIsGood,
-		Description: "inbound webhooks that FAILED verification (bad signature / disallowed source), UTC-day buckets — a spike means webhooks arrive but the signing secret is wrong",
-		Formula:     "SUM(daily rejected counters)",
-		Expr:        `COALESCE(SUM(whd.rejected), 0)::bigint`,
+	{Name: "webhook_rejects", Class: ClassAdditive, Family: FamSignals, Unit: "count", Group: GroupOps, Direction: DownIsGood,
+		Description: "inbound webhooks that FAILED verification (bad signature / disallowed source), by hour — a spike means webhooks arrive but the signing secret is wrong",
+		Formula:     "SUM(webhook.rejected counts)",
+		Expr:        `COALESCE(SUM(sg.count) FILTER (WHERE sg.signal = 'webhook.rejected'), 0)::bigint`,
 		Dims:        webhookDims},
-	{Name: "webhook_drift_events", Class: ClassAdditive, Family: FamWebhookDaily, Unit: "count", Group: GroupOps, Direction: DownIsGood,
-		Description: "provider-state corrections that arrived by PULL with no webhook accepted since the previous pull (partial webhook breakage), UTC-day buckets",
-		Formula:     "SUM(daily drift counters)",
-		Expr:        `COALESCE(SUM(whd.drift), 0)::bigint`,
+	{Name: "webhook_drift_events", Class: ClassAdditive, Family: FamSignals, Unit: "count", Group: GroupOps, Direction: DownIsGood,
+		Description: "provider-state corrections that arrived by PULL with no webhook accepted since the previous pull (partial webhook breakage), by hour",
+		Formula:     "SUM(webhook.drift counts)",
+		Expr:        `COALESCE(SUM(sg.count) FILTER (WHERE sg.signal = 'webhook.drift'), 0)::bigint`,
 		Dims:        webhookDims},
 	{Name: "net_new_members", Class: ClassAdditive, Family: FamMemberMoves, Unit: "count", Direction: UpIsGood,
 		Description: "members' change in the bucket: customers who began holding access less those who stopped; by product_id, each product's (a move from one product to another is a leave of the first and a join of the second), filtered to products, holding any of them.: members' change over a period is this, its percentage this over members at the period's end less it. By member_state, customers who entered the state less those who left it: a move between states is a leave of one and an entry into the next",

@@ -231,9 +231,10 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [reconciliation.sql](../internal/db/queries/reconciliation.sql) | 17 | `incident_items`, `incidents`, `payment_attempts`, `payment_methods`, `psp_refresh_watermarks`, `subscriptions` |
 | [refund_access.sql](../internal/db/queries/refund_access.sql) | 1 | `payments` |
 | [replicas.sql](../internal/db/queries/replicas.sql) | 3 | `replicas` |
-| [retention.sql](../internal/db/queries/retention.sql) | 13 | `consumptions`, `usage_streams`, `limit_windows`, `incident_items`, `incidents`, `provider_intents`, `subscription_changes`, `usage_totals`, `webhook_health_daily` |
+| [retention.sql](../internal/db/queries/retention.sql) | 12 | `consumptions`, `usage_streams`, `limit_windows`, `incident_items`, `incidents`, `provider_intents`, `subscription_changes`, `usage_totals` |
 | [revenue.sql](../internal/db/queries/revenue.sql) | 4 | `invoice_lines` |
 | [running_charges.sql](../internal/db/queries/running_charges.sql) | 3 | `running_charges` |
+| [signals.sql](../internal/db/queries/signals.sql) | 3 | `signal_counts` |
 | [solana_pay.sql](../internal/db/queries/solana_pay.sql) | 6 | `provider_intents` |
 | [solana_subscriptions.sql](../internal/db/queries/solana_subscriptions.sql) | 1 | `subscriptions` |
 | [stored_card_refresh.sql](../internal/db/queries/stored_card_refresh.sql) | 5 | `payment_methods`, `stored_card_checks` |
@@ -244,7 +245,7 @@ The source scan matches `INSERT`, `UPDATE`, `DELETE`, and `TRUNCATE` against `bi
 | [usage_invoices.sql](../internal/db/queries/usage_invoices.sql) | 18 | `invoice_lines`, `invoices`, `payments` |
 | [usage_posting.sql](../internal/db/queries/usage_posting.sql) | 4 | `money_accounts`, `usage_totals` |
 | [webhook_events.sql](../internal/db/queries/webhook_events.sql) | 2 | `webhook_events` |
-| [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 5 | `psp_refresh_watermarks`, `psp_sync_state`, `webhook_health_daily` |
+| [webhook_health.sql](../internal/db/queries/webhook_health.sql) | 4 | `psp_refresh_watermarks`, `psp_sync_state` |
 
 The list covers the billing tables declared by the migrations. Usage events live in ClickHouse. The list includes durable support tables that are written by PostgreSQL triggers, Go code, archive restore, or the event log adapter. River has its own schema. [Base billing schema](../internal/migrate/postgres/0001_schema.up.sql) · [Migration runner](../internal/migrate/migrator.go)
 
@@ -260,9 +261,8 @@ The list covers the billing tables declared by the migrations. Usage events live
 - `price_migrations`, `price_psp_bindings`, `prices`, `product_access`, `products`
 - `provider_intents`
 - `psp_customers`, `psp_reads`, `psp_refresh_watermarks`, `psp_sync_state`, `psps`
-- `replicas`, `running_charges`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
+- `replicas`, `running_charges`, `signal_counts`, `solana_crankers`, `solana_pay_receipts`, `solana_pay_references`, `solana_subscriptions`
 - `stored_card_checks`, `subscription_changes`
 - `subscriptions`, `usage_holds`, `usage_totals`, `webhook_events`
-- `webhook_health_daily`
 
 </details>

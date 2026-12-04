@@ -37,8 +37,9 @@ const (
 	SolanaPlanOwner = "hold.solana_plan_owner"
 	// SolanaCranker: a Solana cranker cannot pay its fees (low on SOL).
 	SolanaCranker = "solana.cranker"
-	// PSPWebhooks: a PSP's webhooks are silent, its Stripe endpoint is not
-	// registered, or a signed delivery was refused as a replay.
+	// PSPWebhooks: a PSP's webhooks fall silent, fail verification or miss
+	// what its reads find (internal/signals' rules), its Stripe endpoint is
+	// not registered, or a signed delivery was refused as a replay.
 	PSPWebhooks = "psp.webhooks"
 	// PSPStale: OpenRails cannot read a PSP, past its renewal deadline or with
 	// refused credentials. One per PSP: the writes that act on its stale view
@@ -87,8 +88,9 @@ const (
 	// DisputesReview: a customer with disputes, payment protection waiting, or a
 	// PSP's dispute rate past its program's threshold.
 	DisputesReview = "disputes.review"
-	// PaymentsFailing: new-card declines, rebill failures or provider errors
-	// spiked.
+	// PaymentsFailing: new-card declines, rebill failures or system errors
+	// rose, or NMI refused our account or our renewals (internal/signals'
+	// rules).
 	PaymentsFailing = "payments.failing"
 	// UsageStoreBehind: the event store's usage total for a customer's period
 	// is below what OpenRails already posted (a restore, lost ingestion), so
@@ -157,7 +159,7 @@ var registry = []Type{
 	{Name: SolanaCranker, Label: "Solana cranker low on SOL", Severity: High, Resolver: ByCondition, Exclusive: true,
 		Fix: operator + "top the cranker up with SOL; pulls resume once a pass finds it funded."},
 	{Name: PSPWebhooks, Label: "A PSP's webhooks are not arriving or not trusted", Severity: High, Resolver: ByCondition,
-		Fix: operator + "register the PSP's webhook endpoint and check its delivery; rotate its signing secret when a replay was refused."},
+		Fix: operator + "register the PSP's webhook endpoint and check its delivery and signing secret; rotate the secret when a replay was refused."},
 	{Name: PSPStale, Label: "PSP data is out of date", Severity: High, Resolver: ByCondition, Hold: HoldsPSPActing,
 		Fix: operator + "fix what the incident names (credentials, connection); it resolves once the PSP is read again and its gap caught up."},
 	{Name: ReplicasDisagree, Label: "Replicas disagree", Severity: High, Resolver: ByCondition, Deployment: true, Hold: HoldsWrites,

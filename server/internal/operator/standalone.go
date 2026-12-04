@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/open-rails/authkit/auth"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
@@ -28,6 +29,8 @@ type Surface struct {
 	// there; empty serves none.
 	CheckoutOrigin  string
 	CheckoutHandler http.Handler
+	// Collect reads the engine's OpenTelemetry instruments for /metrics.
+	Collect func(context.Context, *metricdata.ResourceMetrics) error
 }
 
 // StandaloneServer builds the standalone surface over the engine graph a and
@@ -45,6 +48,7 @@ func StandaloneServer(a *app.App, cp *controlplane.ControlPlane, s Surface) (*se
 		ConsoleDisabled:         s.ConsoleDisabled,
 		CheckoutOrigin:          s.CheckoutOrigin,
 		CheckoutHandler:         s.CheckoutHandler,
+		Collect:                 s.Collect,
 		// The console's New merchant provisions as the CLI does.
 		ProvisionMerchant: func(ctx context.Context, req billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error) {
 			return ProvisionMerchant(ctx, cp, req)

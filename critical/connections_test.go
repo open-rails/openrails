@@ -63,8 +63,8 @@ func TestConnections(t *testing.T) {
 		require.NoError(t, err)
 		_ = res.Body.Close()
 		require.GreaterOrEqual(t, res.StatusCode, 400, "a forged webhook is refused")
-		c = connection()
-		require.Equal(t, int64(1), c.Webhooks.Errors)
+		eventually(t, func() bool { c = connection(); return c.Webhooks.Errors == 1 }, 20*time.Second, 50*time.Millisecond,
+			"a refused webhook is counted within a flush")
 		require.Nil(t, c.Webhooks.LastReceivedAt)
 		require.False(t, c.Webhooks.ErrorsSince.After(h.a.clock.Now()))
 
