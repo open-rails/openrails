@@ -47,33 +47,18 @@ func LoadBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, custo
 	return out, nil
 }
 
-// Saved is an allowance grant to store, with the first-use windows of a
-// charge allowance it closed (Settled.Closed): where billing judges usage
-// that reaches one after its fold.
+// Saved is an allowance grant to store.
 type Saved struct {
 	Customer uuid.UUID
 	Meter    string
 	Stored
-	Closed []Window
 }
 
-// savedOf is s settled for def, to store.
-func savedOf(customer uuid.UUID, def Definition, s Settled) Saved {
-	out := Saved{Customer: customer, Meter: def.Meter, Stored: s.Fold(def)}
-	if def.Charge() {
-		out.Closed = s.Closed
-	}
-	return out
-}
-
-// SaveBalances stores allowance grants, and the windows they closed, in a
-// statement each. A window not open is stored ending where it starts.
+// SaveBalances stores allowance grants in one statement. A window not open
+// is stored ending where it starts.
 func SaveBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, saved []Saved) error {
 	if len(saved) == 0 {
 		return nil
-	}
-	if err := saveClosed(ctx, q, merchant, saved); err != nil {
-		return err
 	}
 	p := gen.SaveAllowanceBalancesParams{MerchantID: merchant}
 	for _, s := range saved {
@@ -96,47 +81,6 @@ func SaveBalances(ctx context.Context, q *gen.Queries, merchant uuid.UUID, saved
 		p.WindowEndsAts = append(p.WindowEndsAts, end)
 	}
 	return q.SaveAllowanceBalances(ctx, p)
-}
-
-// saveClosed records the first-use windows of charge allowances that grants
-// closed.
-func saveClosed(ctx context.Context, q *gen.Queries, merchant uuid.UUID, saved []Saved) error {
-	p := gen.SaveAllowanceWindowsParams{MerchantID: merchant}
-	for _, s := range saved {
-		for _, w := range s.Closed {
-			if w.EndsAt == nil || !w.EndsAt.After(w.StartsAt) {
-				continue
-			}
-			p.CustomerIds, p.AllowanceKeys = append(p.CustomerIds, s.Customer), append(p.AllowanceKeys, s.Key)
-			p.StartsAts, p.EndsAts = append(p.StartsAts, w.StartsAt), append(p.EndsAts, *w.EndsAt)
-		}
-	}
-	if len(p.CustomerIds) == 0 {
-		return nil
-	}
-	return q.SaveAllowanceWindows(ctx, p)
-}
-
-// ClosedWindows are customers' first-use windows of charge allowances that
-// folds closed and that end after since, by customer and allowance, by
-// start.
-func ClosedWindows(ctx context.Context, q *gen.Queries, merchant uuid.UUID, customers []uuid.UUID, since time.Time) (map[uuid.UUID]map[string][]Window, error) {
-	out := make(map[uuid.UUID]map[string][]Window, len(customers))
-	if len(customers) == 0 {
-		return out, nil
-	}
-	rows, err := q.ListAllowanceWindows(ctx, gen.ListAllowanceWindowsParams{MerchantID: merchant, CustomerIds: customers, EndedAfter: since})
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		if out[r.CustomerID] == nil {
-			out[r.CustomerID] = map[string][]Window{}
-		}
-		end := r.EndsAt.UTC()
-		out[r.CustomerID][r.AllowanceKey] = append(out[r.CustomerID][r.AllowanceKey], Window{StartsAt: r.StartsAt.UTC(), EndsAt: &end, Open: true})
-	}
-	return out, nil
 }
 
 // UsageStore reads the event store's allowance usage: eventstore.Store.
@@ -383,7 +327,7 @@ func (c Customer) Fold(ctx context.Context, defs []Definition) ([]Saved, []Folde
 		if p, ok := c.Balances[key]; ok {
 			prior = &p
 		}
-		saved = append(saved, savedOf(c.CustomerID, def, s))
+		saved = append(saved, Saved{Customer: c.CustomerID, Meter: def.Meter, Stored: s.Fold(def)})
 		if f, ok := folded(c.CustomerID, def, prior, s); ok {
 			folds = append(folds, f)
 		}
@@ -509,7 +453,7 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			folds = append(folds, f)
 		}
 		s := settled[def.Key].Spent(def, n, c.Now)
-		saved = append(saved, savedOf(c.CustomerID, def, s))
+		saved = append(saved, Saved{Customer: c.CustomerID, Meter: def.Meter, Stored: s.Fold(def)})
 		stored[def.Key] = s.Fold(def)
 		log.MeterKeys, log.AllowanceKeys, log.Units = append(log.MeterKeys, def.Meter), append(log.AllowanceKeys, def.Key), append(log.Units, -n)
 	}

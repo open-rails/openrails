@@ -85,18 +85,18 @@ func TestExcessLevelsFromWhenHeld(t *testing.T) {
 }
 
 // A first-use window opened at 14:20 holds 19:16 and ends at 19:20, where
-// the next use opens the next; usage reaching a window a fold closed is
-// judged in it.
+// the next use opens the next; late usage is judged in the window the usage
+// places it in, whatever a fold stored.
 func TestExcessFirstUseWindows(t *testing.T) {
 	opened := monday.Add(14*time.Hour + 20*time.Minute)
 	only := []Charging{{Def: fiveHours}}
 	require.EqualValues(t, 20, excessOf(t, only, []ChargeUse{use(opened, 60), use(opened.Add(4*time.Hour+56*time.Minute), 60)}, opened.Add(5*time.Hour)))
 	require.EqualValues(t, 0, excessOf(t, only, []ChargeUse{use(opened, 60), use(opened.Add(5*time.Hour+time.Minute), 60)}, opened.Add(6*time.Hour)))
 
-	end := opened.Add(5 * time.Hour)
-	folded := []Charging{{Def: fiveHours, Closed: []Window{{StartsAt: opened, EndsAt: &end, Open: true}}}}
 	late := []ChargeUse{use(opened, 60), use(opened.Add(time.Minute), 30), use(opened.Add(2*time.Minute), 20), use(opened.Add(6*time.Hour), 50)}
-	require.EqualValues(t, 10, excessOf(t, folded, late, opened.Add(7*time.Hour)), "the late 30 fit, 10 of the 20 do not, and a use after opens a new window")
+	require.EqualValues(t, 10, excessOf(t, only, late, opened.Add(7*time.Hour)), "the late 30 fit, 10 of the 20 do not, and a use after opens a new window")
+	earlier := append([]ChargeUse{use(opened.Add(-time.Hour), 10)}, late...)
+	require.EqualValues(t, 20, excessOf(t, only, earlier, opened.Add(7*time.Hour)), "a use an hour before opens the window there: 20 of the 14:22 use are past it")
 }
 
 // What a bucket does not include falls on its latest usage: a later

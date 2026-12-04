@@ -3112,23 +3112,6 @@ COMMENT ON COLUMN billing.allowance_balances.window_ends_at IS 'The window''s en
 CREATE INDEX allowance_balances_allowance_key_idx ON billing.allowance_balances (merchant_id, allowance_key);
 COMMENT ON INDEX billing.allowance_balances_allowance_key_idx IS 'Whether an allowance has balances, before its meter or usage period may change.';
 
-CREATE TABLE billing.allowance_windows (
-    merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
-    customer_id uuid NOT NULL,
-    allowance_key text NOT NULL CHECK (allowance_key ~ '^[a-z][a-z0-9_-]{0,63}$'),
-    starts_at timestamptz NOT NULL,
-    ends_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (merchant_id, customer_id, allowance_key, starts_at),
-    CONSTRAINT allowance_windows_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id) ON DELETE CASCADE,
-    CONSTRAINT allowance_windows_check CHECK (ends_at > starts_at)
-);
-COMMENT ON TABLE billing.allowance_windows IS 'A window of a first-use allowance with overage charge that a fold closed, as the customer''s grant placed it: billing judges usage dated in it there, also usage that reaches it after the fold. Written once, under the customer lock, by the fold. Retention: rows are deleted 180 days after ends_at.';
-COMMENT ON COLUMN billing.allowance_windows.starts_at IS 'The first use''s bucket, where the window opened.';
-
-CREATE INDEX allowance_windows_ends_at_idx ON billing.allowance_windows (merchant_id, ends_at);
-COMMENT ON INDEX billing.allowance_windows_ends_at_idx IS 'The cleanup job''s windows past their retention, oldest first.';
-
 CREATE TABLE billing.charge_checkpoints (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     customer_id uuid NOT NULL,

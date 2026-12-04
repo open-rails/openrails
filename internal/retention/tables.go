@@ -65,7 +65,6 @@ var Tables = map[string]Table{
 	"usage_streams":          {Rows, "rows are deleted 61 days after last_sync_at."},
 	"signal_counts":          {Rows, "rows are deleted 90 days after hour_at."},
 	"usage_totals":           {Rows, "rows are deleted two days after their period is last read, 113 days after period_starts_at."},
-	"allowance_windows":      {Rows, "rows are deleted 180 days after ends_at."},
 
 	"merchants":              {Class: State},
 	"book_identity":          {Class: State},

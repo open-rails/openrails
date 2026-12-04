@@ -979,7 +979,6 @@ Periods are constants, the same for every merchant. Each table's comment states 
 | `idempotency_keys` | at expiry |
 | `allowance_log` | 90 days after `created_at` |
 | `usage_streams` (with their usage holds) | 61 days after the last sync |
-| `allowance_windows` (first-use windows of an allowance with `overage: charge` a fold closed) | 180 days after `ends_at` |
 | `signal_counts` | 90 days after `hour_at` |
 
 The event store's tables expire by their own TTLs: raw usage events `clickhouse.events_kept_days` (7) after they were ingested, a day's partition at a time, a failed-usage grace window's usage a day after it ends, an allowance's usage 40 days after its window ends, and a meter's charged usage (what allowances with `overage: charge` are judged over, per price line, in buckets of at most 15 minutes) 180 days after its bucket ends. Usage periods and history have no TTL; a merchant purge deletes their rows.

@@ -132,7 +132,6 @@ type CleanupResult struct {
 	AllowanceLog         int64
 	UsageStreams         int64
 	UsageTotals          int64
-	AllowanceWindows     int64
 	SignalCounts         int64
 	Incidents            int64
 	ProviderIntents      int64
@@ -200,7 +199,6 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 			AllowanceLogCutoff:        now.Add(-retention.AllowanceLog),
 			ReplayCutoff:              now.Add(-retention.UsageStreams),
 			UsageTotalsCutoff:         now.Add(-retention.UsageTotals),
-			AllowanceWindowsCutoff:    now.Add(-retention.ChargedUsage),
 			After:                     after,
 			MerchantLimit:             limit,
 		})
@@ -232,7 +230,7 @@ func (w CleanupExpiredDataWorker) sweep(ctx context.Context, after *uuid.UUID) (
 	if result == (CleanupResult{}) && cleanupErr == nil && next == nil {
 		level = slog.LevelDebug
 	}
-	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "allowance_windows", result.AllowanceWindows, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
+	logx.EmitMetricAt(ctx, w.Log, level, logx.MetricRetentionSweep, []any{"worker", KindCleanupExpiredData, "merchants_with_work", len(merchantIDs), "merchants_budget_capped", result.MerchantsBudgetCapped, "continued", after != nil, "more_work_queued", next != nil, "duration_ms", clock.Now().Sub(started).Milliseconds(), "checkout_drafts", result.CheckoutDrafts, "idempotency_keys", result.IdempotencyKeys, "event_log", result.EventLog, "webhook_events", result.WebhookEvents, "payment_attempts", result.PaymentAttempts, "subscription_changes", result.SubscriptionChanges, "abandoned_collections", result.AbandonedCollections, "abandoned_checkouts", result.AbandonedCheckouts, "allowance_log", result.AllowanceLog, "usage_streams", result.UsageStreams, "usage_totals", result.UsageTotals, "signal_counts", result.SignalCounts, "incidents", result.Incidents, "provider_intents", result.ProviderIntents, "kept_facts", result.KeptFacts})
 
 	if cleanupErr != nil {
 		return next, fmt.Errorf("cleanup expired data: %w", cleanupErr)
@@ -396,12 +394,6 @@ func (w CleanupExpiredDataWorker) sweepMerchant(
 	sweep("delete closed usage totals", &result.UsageTotals, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
 		return q.DeleteClosedUsageTotals(ctx, gen.DeleteClosedUsageTotalsParams{
 			MerchantID: mid, Cutoff: now.Add(-retention.UsageTotals), RowLimit: limit,
-		})
-	})
-	// Closed first-use windows once no period they hold usage of is read.
-	sweep("delete closed allowance windows", &result.AllowanceWindows, func(ctx context.Context, q *gen.Queries, limit int32) (int64, error) {
-		return q.DeleteAllowanceWindowsBefore(ctx, gen.DeleteAllowanceWindowsBeforeParams{
-			MerchantID: mid, Cutoff: now.Add(-retention.ChargedUsage), RowLimit: limit,
 		})
 	})
 

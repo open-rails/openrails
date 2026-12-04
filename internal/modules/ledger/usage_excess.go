@@ -142,7 +142,8 @@ func (s *Service) ChargeStandings(ctx context.Context, q *gen.Queries, merchantI
 // meter's usage from the event store, from its checkpoint (r.checkpoints)
 // or the windows holding the oldest period still read, under the amounts
 // the definitions in force and the customers' levels gave them as they
-// changed, and the first-use windows folds closed. Without an allowance with
+// changed. Its windows are its own, a function of the usage alone, so when
+// a fold or a posting ran never changes them. Without an allowance with
 // overage charge it reads nothing more.
 func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, customers []uuid.UUID, now time.Time, r chargeRead) (*excess, error) {
 	out := &excess{charged: map[string]bool{}, lines: map[uuid.UUID][]excessLine{},
@@ -202,14 +203,6 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 	if err != nil {
 		return nil, err
 	}
-	stored, err := allowances.LoadBalances(ctx, q, merchantID, customers)
-	if err != nil {
-		return nil, err
-	}
-	closed, err := allowances.ClosedWindows(ctx, q, merchantID, customers, from)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := store.ChargeUsage(merchant.WithID(ctx, billing.MerchantID(merchantID)), floors)
 	if err != nil {
 		return nil, err
@@ -238,11 +231,7 @@ func (s *Service) walkCharged(ctx context.Context, q *gen.Queries, merchantID uu
 				if err != nil {
 					return nil, err
 				}
-				ch := allowances.Charging{Def: d, Anchors: anchors, Amounts: reader.Steps(d, versions[d.Key], history[c], floor, now), Closed: closed[c][d.Key]}
-				if g, ok := stored[c][d.Key]; ok {
-					ch.Stored = &g
-				}
-				charging = append(charging, ch)
+				charging = append(charging, allowances.Charging{Def: d, Anchors: anchors, Amounts: reader.Steps(d, versions[d.Key], history[c], floor, now)})
 			}
 			grid := allowances.ChargeGrid(defs, meter)
 			var state *allowances.ChargeState

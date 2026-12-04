@@ -53,17 +53,6 @@ type BillingAllowanceLog struct {
 	CreatedAt time.Time
 }
 
-// A window of a first-use allowance with overage charge that a fold closed, as the customer's grant placed it: billing judges usage dated in it there, also usage that reaches it after the fold. Written once, under the customer lock, by the fold. Retention: rows are deleted 180 days after ends_at.
-type BillingAllowanceWindow struct {
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	AllowanceKey string
-	// The first use's bucket, where the window opened.
-	StartsAt  time.Time
-	EndsAt    time.Time
-	CreatedAt time.Time
-}
-
 // This database's billing book, one row: the PostgreSQL cluster, database and schema it was armed in, and the id tagged on provider objects it creates. A copy found anywhere else writes nothing to providers until armed.
 type BillingBookIdentity struct {
 	Singleton        bool

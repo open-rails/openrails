@@ -240,15 +240,14 @@ func (c Customer) Steps(def Definition, versions []Version, h History, from, to 
 }
 
 // Charging is one charge allowance as a walk reads it: d unresolved, the
-// anchors of its windows, the amounts it gives the customer over the walk
-// (Steps), the first-use windows folds closed, by start, and its stored
-// grant.
+// anchors of its windows and the amounts it gives the customer over the walk
+// (Steps). Its windows are the walk's own: a first-use window opens at the
+// first use after the last one ended, whatever folds stored, so they are a
+// function of the usage alone.
 type Charging struct {
 	Def     Definition
 	Anchors Anchors
 	Amounts []Step
-	Closed  []Window
-	Stored  *Stored
 }
 
 // ChargeUse is a meter's charged usage in the bucket starting At, on Line.
@@ -475,28 +474,19 @@ func proRata(amount, part, whole int64) int64 {
 type charger struct {
 	c       Charging
 	anchors Anchors
-	// known are the windows folds placed, by start: the closed ones and the
-	// stored grant's open one.
-	known []Window
-	next  int
-	win   Window
-	has   bool
-	used  int64
+	win     Window
+	has     bool
+	used    int64
 }
 
 func newCharger(c Charging) *charger {
-	w := &charger{c: c, anchors: onGrid(c.Def.UsagePeriod, c.Anchors), known: slices.Clone(c.Closed)}
-	if s := c.Stored; s != nil && s.Window.Open && s.Window.EndsAt != nil {
-		w.known = append(w.known, s.Window)
-	}
-	slices.SortFunc(w.known, func(a, b Window) int { return a.StartsAt.Compare(b.StartsAt) })
-	return w
+	return &charger{c: c, anchors: onGrid(c.Def.UsagePeriod, c.Anchors)}
 }
 
 // place moves the walk to the window holding a use at at: the window its
-// usage period and anchors place it in; for a first-use allowance, the
-// window a fold placed it in, else the open one, else one it opens. It
-// reports none before the allowance was declared.
+// usage period and anchors place it in; for a first-use allowance, the open
+// one, else one it opens at its bucket. It reports none before the
+// allowance was declared.
 func (w *charger) place(at time.Time) (bool, error) {
 	d := w.c.Def
 	if at.Before(d.CreatedAt) {
@@ -513,50 +503,28 @@ func (w *charger) place(at time.Time) (bool, error) {
 		w.move(win)
 		return true, nil
 	}
-	if k, ok := w.knownAt(at); ok {
-		w.move(k)
-		return true, nil
-	}
 	if w.holds(at) {
 		return true, nil
 	}
-	// A use no open window holds opens one at its bucket, ending at its
-	// width or where the next a fold placed starts (a use the fold never
-	// saw).
 	start := useBucket(d, at)
 	if w.has && start.Before(*w.win.EndsAt) {
 		start = *w.win.EndsAt
 	}
-	end := start.Add(d.width())
-	if w.next < len(w.known) && w.known[w.next].StartsAt.Before(end) {
-		end = w.known[w.next].StartsAt
-	}
-	w.move(Window{StartsAt: start, EndsAt: &end, Open: true})
+	w.move(span(start, d.width()))
 	return true, nil
 }
 
 // standing is the window a use at at counts in and its usage so far,
 // moving nothing: for a first-use allowance with none open, none.
 func (w *charger) standing(at time.Time) (*Window, int64, error) {
-	d := w.c.Def
-	if FirstUse(d.UsagePeriod) {
-		if k, ok := w.knownAt(at); ok {
-			if w.has && w.win.StartsAt.Equal(k.StartsAt) {
-				return &k, w.used, nil
-			}
-			return &k, 0, nil
-		}
-		if w.holds(at) {
-			win := w.win
-			return &win, w.used, nil
-		}
-		return nil, 0, nil
-	}
 	if w.holds(at) {
 		win := w.win
 		return &win, w.used, nil
 	}
-	win, err := Locate(d.UsagePeriod, w.anchors, at)
+	if FirstUse(w.c.Def.UsagePeriod) {
+		return nil, 0, nil
+	}
+	win, err := Locate(w.c.Def.UsagePeriod, w.anchors, at)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -566,18 +534,6 @@ func (w *charger) standing(at time.Time) (*Window, int64, error) {
 // holds reports at in the walk's window.
 func (w *charger) holds(at time.Time) bool {
 	return w.has && !at.Before(w.win.StartsAt) && (w.win.EndsAt == nil || at.Before(*w.win.EndsAt))
-}
-
-// knownAt is the window a fold placed that holds at, passing those that end
-// by it.
-func (w *charger) knownAt(at time.Time) (Window, bool) {
-	for w.next < len(w.known) && !at.Before(*w.known[w.next].EndsAt) {
-		w.next++
-	}
-	if w.next < len(w.known) && !at.Before(w.known[w.next].StartsAt) {
-		return w.known[w.next], true
-	}
-	return Window{}, false
 }
 
 func (w *charger) move(win Window) {

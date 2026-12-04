@@ -23,23 +23,6 @@ ON CONFLICT (merchant_id, customer_id, allowance_key) DO UPDATE SET
     min_rollover_amount = EXCLUDED.min_rollover_amount, preserve_overage_at_reset = EXCLUDED.preserve_overage_at_reset,
     window_starts_at = EXCLUDED.window_starts_at, window_ends_at = EXCLUDED.window_ends_at, updated_at = now();
 
--- The first-use windows of charge allowances a fold closed, written once.
--- name: SaveAllowanceWindows :exec
-INSERT INTO billing.allowance_windows (merchant_id, customer_id, allowance_key, starts_at, ends_at)
-SELECT sqlc.arg(merchant_id)::uuid, x.customer_id, x.allowance_key, x.starts_at, x.ends_at
-FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(allowance_keys)::text[], sqlc.arg(starts_ats)::timestamptz[], sqlc.arg(ends_ats)::timestamptz[])
-    AS x(customer_id, allowance_key, starts_at, ends_at)
-ORDER BY x.customer_id, x.allowance_key, x.starts_at
-ON CONFLICT (merchant_id, customer_id, allowance_key, starts_at) DO NOTHING;
-
--- Customers' closed first-use windows of charge allowances that end after
--- ended_after.
--- name: ListAllowanceWindows :many
-SELECT customer_id, allowance_key, starts_at, ends_at
-FROM billing.allowance_windows
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = ANY(sqlc.arg(customer_ids)::uuid[]) AND ends_at > sqlc.arg(ended_after)::timestamptz
-ORDER BY customer_id, allowance_key, starts_at;
-
 -- Where customers' charged meters stood at their checkpoints.
 -- name: ListChargeCheckpoints :many
 SELECT customer_id, meter_key, checkpoint_at, windows, excess

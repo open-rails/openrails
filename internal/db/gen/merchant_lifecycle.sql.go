@@ -44,17 +44,6 @@ func (q *Queries) CountMerchantRowsAllowanceLog(ctx context.Context, merchantID 
 	return count, err
 }
 
-const countMerchantRowsAllowanceWindows = `-- name: CountMerchantRowsAllowanceWindows :one
-SELECT count(*) FROM billing.allowance_windows WHERE merchant_id = $1
-`
-
-func (q *Queries) CountMerchantRowsAllowanceWindows(ctx context.Context, merchantID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countMerchantRowsAllowanceWindows, merchantID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countMerchantRowsChargeCheckpoints = `-- name: CountMerchantRowsChargeCheckpoints :one
 SELECT count(*) FROM billing.charge_checkpoints WHERE merchant_id = $1
 `
@@ -335,15 +324,6 @@ DELETE FROM billing.allowance_log WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsAllowanceLog(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsAllowanceLog, merchantID)
-	return err
-}
-
-const purgeMerchantRowsAllowanceWindows = `-- name: PurgeMerchantRowsAllowanceWindows :exec
-DELETE FROM billing.allowance_windows WHERE merchant_id = $1
-`
-
-func (q *Queries) PurgeMerchantRowsAllowanceWindows(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, purgeMerchantRowsAllowanceWindows, merchantID)
 	return err
 }
 

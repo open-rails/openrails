@@ -248,53 +248,6 @@ func (q *Queries) ListAllowanceFoldMerchants(ctx context.Context) ([]ListAllowan
 	return items, nil
 }
 
-const listAllowanceWindows = `-- name: ListAllowanceWindows :many
-SELECT customer_id, allowance_key, starts_at, ends_at
-FROM billing.allowance_windows
-WHERE merchant_id = $1::uuid AND customer_id = ANY($2::uuid[]) AND ends_at > $3::timestamptz
-ORDER BY customer_id, allowance_key, starts_at
-`
-
-type ListAllowanceWindowsParams struct {
-	MerchantID  uuid.UUID
-	CustomerIds []uuid.UUID
-	EndedAfter  time.Time
-}
-
-type ListAllowanceWindowsRow struct {
-	CustomerID   uuid.UUID
-	AllowanceKey string
-	StartsAt     time.Time
-	EndsAt       time.Time
-}
-
-// Customers' closed first-use windows of charge allowances that end after
-// ended_after.
-func (q *Queries) ListAllowanceWindows(ctx context.Context, arg ListAllowanceWindowsParams) ([]ListAllowanceWindowsRow, error) {
-	rows, err := q.db.Query(ctx, listAllowanceWindows, arg.MerchantID, arg.CustomerIds, arg.EndedAfter)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAllowanceWindowsRow
-	for rows.Next() {
-		var i ListAllowanceWindowsRow
-		if err := rows.Scan(
-			&i.CustomerID,
-			&i.AllowanceKey,
-			&i.StartsAt,
-			&i.EndsAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listChargeCheckpoints = `-- name: ListChargeCheckpoints :many
 SELECT customer_id, meter_key, checkpoint_at, windows, excess
 FROM billing.charge_checkpoints
@@ -432,35 +385,6 @@ func (q *Queries) SaveAllowanceBalances(ctx context.Context, arg SaveAllowanceBa
 		arg.PreserveOverages,
 		arg.WindowStartsAts,
 		arg.WindowEndsAts,
-	)
-	return err
-}
-
-const saveAllowanceWindows = `-- name: SaveAllowanceWindows :exec
-INSERT INTO billing.allowance_windows (merchant_id, customer_id, allowance_key, starts_at, ends_at)
-SELECT $1::uuid, x.customer_id, x.allowance_key, x.starts_at, x.ends_at
-FROM unnest($2::uuid[], $3::text[], $4::timestamptz[], $5::timestamptz[])
-    AS x(customer_id, allowance_key, starts_at, ends_at)
-ORDER BY x.customer_id, x.allowance_key, x.starts_at
-ON CONFLICT (merchant_id, customer_id, allowance_key, starts_at) DO NOTHING
-`
-
-type SaveAllowanceWindowsParams struct {
-	MerchantID    uuid.UUID
-	CustomerIds   []uuid.UUID
-	AllowanceKeys []string
-	StartsAts     []time.Time
-	EndsAts       []time.Time
-}
-
-// The first-use windows of charge allowances a fold closed, written once.
-func (q *Queries) SaveAllowanceWindows(ctx context.Context, arg SaveAllowanceWindowsParams) error {
-	_, err := q.db.Exec(ctx, saveAllowanceWindows,
-		arg.MerchantID,
-		arg.CustomerIds,
-		arg.AllowanceKeys,
-		arg.StartsAts,
-		arg.EndsAts,
 	)
 	return err
 }
