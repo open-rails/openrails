@@ -51,6 +51,28 @@ func (q *Queries) GetBookArmed(ctx context.Context) (bool, error) {
 	return book_armed, err
 }
 
+const getBookLocation = `-- name: GetBookLocation :one
+SELECT s.system_identifier::text AS system_identifier, d.oid::bigint AS database_oid,
+    c.relnamespace::bigint AS schema_oid
+FROM pg_control_system() s, pg_database d, pg_class c
+WHERE d.datname = current_database() AND c.oid = 'billing.book_identity'::regclass
+`
+
+type GetBookLocationRow struct {
+	SystemIdentifier *string
+	DatabaseOid      *int64
+	SchemaOid        *int64
+}
+
+// The cluster, database and schema this connection's book is in, as
+// book_identity pins them: a copy's differ.
+func (q *Queries) GetBookLocation(ctx context.Context) (GetBookLocationRow, error) {
+	row := q.db.QueryRow(ctx, getBookLocation)
+	var i GetBookLocationRow
+	err := row.Scan(&i.SystemIdentifier, &i.DatabaseOid, &i.SchemaOid)
+	return i, err
+}
+
 const getBookTag = `-- name: GetBookTag :one
 SELECT book_id, tagging_started_at FROM billing.book_identity WHERE singleton
 `
