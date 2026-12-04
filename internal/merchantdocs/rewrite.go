@@ -8,52 +8,52 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/integrations/vault"
+	"github.com/open-rails/openrails/internal/modules/delinquency"
 )
 
-// RewriteAmounts is a merchant document an earlier build stored, its amounts
-// native beside their currencies and its billing policies named and bound, in
-// the form this build reads: amounts written ("5 USD",
+// RewriteDocument is a merchant document an earlier build stored, its
+// amounts native beside their currencies and its billing policies named and
+// bound, in the form this build reads: amounts written ("5 USD",
 // config.WriteMerchantAmounts) and one billing_policy with levels
-// (policyLevels). It answers the fields it changes, each "path: before ->
-// after"; a document already in that form answers itself and no changes. Its
-// other fields are kept as they are.
-func RewriteAmounts(data []byte) ([]byte, []string, error) {
+// (policyLevels), each customer under the terms it had. It answers the
+// fields it changes, each "path: before -> after", and what the rewrite
+// leaves the operator to do; a document already in that form answers itself
+// and neither. Its other fields are kept as they are. A document whose
+// meaning it cannot keep is refused, naming why.
+func RewriteDocument(data []byte) (out []byte, changes, actions []string, err error) {
 	tree, err := decodeTree(data)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	written, _ := decodeTree(data)
-	leveled, err := policyLevels(written)
+	leveled, actions, err := policyLevels(written)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	probe, _ := decodeTree(mustJSON(written))
 	switch {
 	case config.ReadMerchantAmounts(probe) != nil:
 		if err := config.WriteMerchantAmounts(written); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	case !leveled:
-		return data, nil, nil
+		return data, nil, nil, nil
 	}
-	out, err := json.Marshal(written)
-	if err != nil {
-		return nil, nil, err
-	}
+	out = mustJSON(written)
 	check, _ := decodeTree(out)
 	if err := config.ReadMerchantAmounts(check); err != nil {
-		return nil, nil, fmt.Errorf("the rewritten document does not read: %w", err)
+		return nil, nil, nil, fmt.Errorf("the rewritten document does not read: %w", err)
 	}
 	before, after := map[string]string{}, map[string]string{}
 	flatten(tree, "", before)
 	flatten(written, "", after)
-	var changes []string
 	for _, path := range slices.Sorted(maps.Keys(before)) {
 		if after[path] != before[path] {
 			changes = append(changes, fmt.Sprintf("%s: %s -> %s", path, before[path], or(after[path], "(none)")))
@@ -64,27 +64,213 @@ func RewriteAmounts(data []byte) ([]byte, []string, error) {
 			changes = append(changes, fmt.Sprintf("%s: (none) -> %s", path, after[path]))
 		}
 	}
-	return out, changes, nil
+	return out, changes, actions, nil
 }
 
-// AmountRewrite is one merchant document RewriteMerchantAmounts reads.
-type AmountRewrite struct {
+// policyTerms are a billing policy's terms, as both builds name them.
+var policyTerms = []string{"outstanding_cap_amount", "collection_threshold_amount", "delinquency_grace_days", "delinquency_amount_floor", "bad_spend_windows"}
+
+// policyLevels rewrites an earlier build's named billing_policies and their
+// billing_policy_bindings as one billing_policy: the default binding's
+// policy gives its terms, each tier's binding a level. A tier's policy
+// replaced the default's whole, a term it left unset falling to the
+// merchant's own, while a level inherits the terms below it: so each level
+// states every term the default sets, at the value its tier had. One its
+// tier had that only the old model could say refuses the document. A term
+// that deferred (a zero cap or threshold) is left out, as a deferring term
+// now is. Policies bound to no tier, only ever assigned to customers, are
+// dropped and named in actions. It reports whether it changed tree.
+func policyLevels(tree map[string]any) (changed bool, actions []string, err error) {
+	named, hasPolicies := tree["billing_policies"]
+	bindings, hasBindings := tree["billing_policy_bindings"]
+	if !hasPolicies && !hasBindings {
+		return false, nil, nil
+	}
+	type policy struct {
+		index int
+		value map[string]any
+	}
+	policies := map[string]policy{}
+	list, _ := named.([]any)
+	for i, item := range list {
+		if p, ok := item.(map[string]any); ok {
+			name, _ := p["name"].(string)
+			policies[strings.TrimSpace(name)] = policy{i, p}
+		}
+	}
+	terms := func(name string) map[string]any {
+		out := map[string]any{}
+		for _, key := range policyTerms {
+			value, ok := policies[name].value[key]
+			if !ok || value == nil {
+				continue
+			}
+			switch key {
+			case "outstanding_cap_amount", "collection_threshold_amount":
+				if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(value)), 10, 64); err == nil && n == 0 {
+					continue // deferred to the usage terms
+				}
+			case "bad_spend_windows":
+				if windows, _ := value.([]any); len(windows) == 0 {
+					continue
+				}
+			}
+			out[key] = value
+		}
+		return out
+	}
+	bound, _ := bindings.([]any)
+	defaultName, tiers, used := "", [][2]string{}, map[string]bool{}
+	for i, item := range bound {
+		b, _ := item.(map[string]any)
+		name, _ := b["policy"].(string)
+		tier, _ := b["tier"].(string)
+		name, tier = strings.TrimSpace(name), strings.TrimSpace(tier)
+		if _, ok := policies[name]; !ok {
+			return false, nil, fmt.Errorf("billing_policy_bindings[%d] names policy %q, which billing_policies does not declare", i, name)
+		}
+		used[name] = true
+		if tier == "" {
+			defaultName = name
+		} else {
+			tiers = append(tiers, [2]string{tier, name})
+		}
+	}
+	currency := ""
+	for _, name := range slices.Sorted(maps.Keys(used)) {
+		code, _ := policies[name].value["policy_currency"].(string)
+		code = strings.ToUpper(strings.TrimSpace(code))
+		t := terms(name)
+		_, hasCap := t["outstanding_cap_amount"]
+		_, hasThreshold := t["collection_threshold_amount"]
+		_, hasFloor := t["delinquency_amount_floor"]
+		switch {
+		case code == "" && (hasCap || hasThreshold || hasFloor):
+			return false, nil, fmt.Errorf("billing policy %q names no policy_currency: its amounts bound money in any currency, which one billing_policy cannot say; name its currency, then run again", name)
+		case code == "":
+		case currency != "" && currency != code:
+			return false, nil, fmt.Errorf("billing policies in %s and %s: one billing_policy has one currency; write the policies' amounts in one, then run again", currency, code)
+		default:
+			currency = code
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(policies)) {
+		if !used[name] {
+			actions = append(actions, fmt.Sprintf("billing_policies[%d] %q is bound to no tier: customers assigned this policy lose it; grant them an entitlement level instead", policies[name].index, name))
+		}
+	}
+	base := map[string]any{}
+	if defaultName != "" {
+		base = terms(defaultName)
+	}
+	var levels []any
+	for _, binding := range tiers {
+		tier, name := binding[0], binding[1]
+		level := terms(name)
+		for _, key := range policyTerms {
+			if _, set := base[key]; !set {
+				continue
+			}
+			if _, set := level[key]; set {
+				continue
+			}
+			value, err := merchantTerm(tree, key, currency)
+			if err != nil {
+				return false, nil, fmt.Errorf("tier %q (billing policy %q): %w", tier, name, err)
+			}
+			level[key] = value
+		}
+		level["tier"] = tier
+		levels = append(levels, level)
+	}
+	delete(tree, "billing_policies")
+	delete(tree, "billing_policy_bindings")
+	out := maps.Clone(base)
+	if len(levels) > 0 {
+		out["levels"] = levels
+	}
+	if currency != "" {
+		out["policy_currency"] = currency
+	}
+	if len(out) > 0 {
+		tree["billing_policy"] = out
+	}
+	return true, actions, nil
+}
+
+// merchantTerm is the value the earlier build gave a term a tier's policy
+// left unset: the merchant's own, in the policy's currency.
+func merchantTerm(tree map[string]any, key, currency string) (any, error) {
+	var terms map[string]any
+	if usage, _ := tree["usage_billing"].(map[string]any); usage != nil {
+		list, _ := usage["currencies"].([]any)
+		for _, item := range list {
+			c, _ := item.(map[string]any)
+			if code, _ := c["currency"].(string); strings.EqualFold(code, currency) {
+				terms = c
+			}
+		}
+	}
+	set := func(name string) (any, bool) {
+		if terms == nil || terms[name] == nil {
+			return nil, false
+		}
+		return terms[name], true
+	}
+	switch key {
+	case "outstanding_cap_amount":
+		// The usage terms' credit limit; none without terms in the currency.
+		if v, ok := set("credit_limit"); ok {
+			return v, nil
+		}
+		return "0", nil
+	case "collection_threshold_amount":
+		if v, ok := set("collection_threshold"); ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(v)), 10, 64); err == nil && n > 0 {
+				return v, nil
+			}
+		}
+		return nil, errors.New("its collection threshold was its credit line, which a level cannot say; set the policy's collection_threshold_amount, then run again")
+	case "delinquency_grace_days":
+		if v, ok := tree["arrears_grace_days"]; ok && v != nil {
+			return v, nil
+		}
+		return delinquency.DefaultGraceDays, nil
+	case "delinquency_amount_floor":
+		if v, ok := set("delinquency_floor"); ok {
+			return v, nil
+		}
+		return strconv.FormatInt(delinquency.DefaultAmountFloor(currency), 10), nil
+	case "bad_spend_windows":
+		return []any{}, nil
+	}
+	return nil, fmt.Errorf("%s has no merchant value", key)
+}
+
+// MerchantRewrite is one merchant document a rewrite plan reads: what it
+// changes, what it leaves the operator, why it cannot be rewritten, and the
+// revision it wrote.
+type MerchantRewrite struct {
 	Merchant string
 	Changes  []string
+	Actions  []string
+	Err      error
 	// Revision is the document's revision written; 0 when nothing was.
 	Revision int64
-	Err      error
+	rel      string
+	read     int64
+	data     []byte
 }
 
-// RewriteMerchantAmounts rewrites each merchant document in Vault an earlier
-// build stored with native amounts (RewriteAmounts), with check-and-set;
-// apply false only reports what would change. Run again, it changes nothing.
-func (v *VaultSource) RewriteMerchantAmounts(ctx context.Context, apply bool) ([]AmountRewrite, error) {
+// PlanMerchantRewrites reads each merchant document in Vault an earlier
+// build stored (RewriteDocument) and answers those it would change or
+// cannot, writing nothing.
+func (v *VaultSource) PlanMerchantRewrites(ctx context.Context) ([]MerchantRewrite, error) {
 	names, err := v.kv.ListDocuments(ctx, v.prefix+"/merchants/")
 	if err != nil {
 		return nil, unavailable(err)
 	}
-	var out []AmountRewrite
+	var out []MerchantRewrite
 	for _, name := range names {
 		id := strings.TrimSuffix(name, "/")
 		if _, err := uuid.Parse(id); err != nil {
@@ -98,101 +284,35 @@ func (v *VaultSource) RewriteMerchantAmounts(ctx context.Context, apply bool) ([
 		if !doc.Found {
 			continue
 		}
-		data, changes, err := RewriteAmounts(doc.Data)
-		r := AmountRewrite{Merchant: id, Changes: changes, Err: err}
-		if err == nil && len(changes) > 0 && apply {
-			written, werr := v.kv.WriteDocument(ctx, rel, data, doc.Version)
-			switch {
-			case errors.Is(werr, vault.ErrCASMismatch):
-				r.Err = fmt.Errorf("the document changed while it was rewritten; run again")
-			case werr != nil:
-				return out, unavailable(werr)
-			default:
-				r.Revision = written.Version
-			}
-		}
-		if r.Err != nil || len(r.Changes) > 0 {
-			out = append(out, r)
+		data, changes, actions, err := RewriteDocument(doc.Data)
+		if err != nil || len(changes) > 0 {
+			out = append(out, MerchantRewrite{Merchant: id, Changes: changes, Actions: actions, Err: err, rel: rel, read: doc.Version, data: data})
 		}
 	}
 	return out, nil
 }
 
-// policyLevels rewrites an earlier build's named billing_policies and their
-// billing_policy_bindings as one billing_policy: the default binding's policy
-// gives its terms, each tier's binding a level. Its policies' amounts share
-// one currency. A cap of zero, which deferred to the usage terms, is left
-// out, as a deferring term now is. It reports whether it changed tree.
-func policyLevels(tree map[string]any) (bool, error) {
-	named, hasPolicies := tree["billing_policies"]
-	bindings, hasBindings := tree["billing_policy_bindings"]
-	if !hasPolicies && !hasBindings {
-		return false, nil
-	}
-	policies := map[string]map[string]any{}
-	list, _ := named.([]any)
-	for _, item := range list {
-		if p, ok := item.(map[string]any); ok {
-			name, _ := p["name"].(string)
-			policies[strings.TrimSpace(name)] = p
-		}
-	}
-	terms := func(name string) (map[string]any, error) {
-		p, ok := policies[name]
-		if !ok {
-			return nil, fmt.Errorf("billing_policy_bindings names policy %q, which billing_policies does not declare", name)
-		}
-		out := map[string]any{}
-		for key, value := range p {
-			switch key {
-			case "name", "policy_currency", "collection_cycle_boundary":
-			case "outstanding_cap_amount":
-				if n := strings.TrimSpace(fmt.Sprint(value)); n != "0" && n != "" {
-					out[key] = value
-				}
-			default:
-				out[key] = value
-			}
-		}
-		return out, nil
-	}
-	policy := map[string]any{}
-	var levels []any
-	currency := ""
-	bound, _ := bindings.([]any)
-	for _, item := range bound {
-		b, _ := item.(map[string]any)
-		name, _ := b["policy"].(string)
-		tier, _ := b["tier"].(string)
-		t, err := terms(strings.TrimSpace(name))
-		if err != nil {
-			return false, err
-		}
-		if code, _ := policies[strings.TrimSpace(name)]["policy_currency"].(string); code != "" {
-			if currency != "" && !strings.EqualFold(currency, code) {
-				return false, fmt.Errorf("billing policies in %s and %s: one billing_policy has one currency, name the policies' amounts in one", currency, code)
-			}
-			currency = strings.ToUpper(code)
-		}
-		if strings.TrimSpace(tier) == "" {
-			maps.Copy(policy, t)
+// ApplyMerchantRewrites writes each planned document at the revision it was
+// read at (check-and-set): one changed since is not written, and says so.
+// Run again after, a plan finds nothing to change.
+func (v *VaultSource) ApplyMerchantRewrites(ctx context.Context, plan []MerchantRewrite) ([]MerchantRewrite, error) {
+	out := slices.Clone(plan)
+	for i := range out {
+		r := &out[i]
+		if r.Err != nil || len(r.Changes) == 0 {
 			continue
 		}
-		t["tier"] = strings.TrimSpace(tier)
-		levels = append(levels, t)
+		written, err := v.kv.WriteDocument(ctx, r.rel, r.data, r.read)
+		switch {
+		case errors.Is(err, vault.ErrCASMismatch):
+			r.Err = errors.New("the document changed after it was read; run again")
+		case err != nil:
+			return out, unavailable(err)
+		default:
+			r.Revision = written.Version
+		}
 	}
-	delete(tree, "billing_policies")
-	delete(tree, "billing_policy_bindings")
-	if len(levels) > 0 {
-		policy["levels"] = levels
-	}
-	if currency != "" {
-		policy["policy_currency"] = currency
-	}
-	if len(policy) > 0 {
-		tree["billing_policy"] = policy
-	}
-	return true, nil
+	return out, nil
 }
 
 func mustJSON(v any) []byte {
@@ -216,6 +336,9 @@ func flatten(node any, at string, out map[string]string) {
 			flatten(child, strings.TrimPrefix(at+"."+key, "."), out)
 		}
 	case []any:
+		if len(v) == 0 {
+			out[at] = "[]"
+		}
 		for i, child := range v {
 			flatten(child, fmt.Sprintf("%s[%d]", at, i), out)
 		}

@@ -105,39 +105,70 @@ func vaultMerchantAmounts(t *testing.T) {
 }
 
 // An earlier build's Vault document, a trust tier's amount native beside its
-// currency, is refused. The one-off rewrite prints what it would change and
-// writes nothing; applied, it writes the document once, the merchant serves
-// it, and run again it changes nothing.
+// currency, is refused. While it holds a spend window whose currency it
+// never named, the plan lists it as not rewritable and writes nothing. Once
+// the operator names it, the plan prints what changes and writes nothing; a
+// document edited after the plan read it is not written; a fresh plan
+// applied writes it once, the merchant serves it, and run again it changes
+// nothing.
 func rewriteNativeAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	ctx := t.Context()
+	window := map[string]any{"key": "day", "window_seconds": 86400, "limit": "5000000"}
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
 		doc["trust_tiers"] = []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}}
+		doc["delegated_invoker_wasted_spend_limits"] = []any{window}
 	})
 	eventuallyRefused(t, a, "merchant")
 	source, err := merchantdocs.NewVaultSource(slog.Default(), vault.NewKVv2Adapter(a.deps.Vault, a.cfg.Vault.KVMount), "")
 	require.NoError(t, err)
+	alpha := a.alpha.MerchantID().UUID().String()
 
-	native := vaultVersion(t, a, "merchant")
-	dry, err := source.RewriteMerchantAmounts(ctx, false)
+	stuck, err := source.PlanMerchantRewrites(ctx)
 	require.NoError(t, err)
-	require.Len(t, dry, 1)
-	require.Equal(t, a.alpha.MerchantID().UUID().String(), dry[0].Merchant)
-	require.Contains(t, dry[0].Changes, `trust_tiers[0].requirements[0].net_paid_amount: "5000000" -> "5 USD"`)
-	require.Zero(t, dry[0].Revision, "a dry run writes nothing")
+	require.Len(t, stuck, 1)
+	require.Equal(t, alpha, stuck[0].Merchant)
+	require.ErrorContains(t, stuck[0].Err, "an amount names its currency", "listed for the operator")
+	applied, err := source.ApplyMerchantRewrites(ctx, stuck)
+	require.NoError(t, err)
+	require.Zero(t, applied[0].Revision, "what cannot be rewritten is not written")
+
+	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
+		doc["delegated_invoker_wasted_spend_limits"] = []any{map[string]any{"key": "day", "window_seconds": 86400, "limit": "5000000", "currency": "USD"}}
+	})
+	native := vaultVersion(t, a, "merchant")
+	plan, err := source.PlanMerchantRewrites(ctx)
+	require.NoError(t, err)
+	require.Len(t, plan, 1)
+	require.NoError(t, plan[0].Err)
+	require.Contains(t, plan[0].Changes, `trust_tiers[0].requirements[0].net_paid_amount: "5000000" -> "5 USD"`)
+	require.Zero(t, plan[0].Revision, "a plan writes nothing")
 	require.Equal(t, native, vaultVersion(t, a, "merchant"))
 
-	applied, err := source.RewriteMerchantAmounts(ctx, true)
+	// The operator edits the document after the plan read it.
+	editVaultDoc(t, a, "merchant", func(doc map[string]any) { doc["display_name"] = "Alpha, edited" })
+	moved, err := source.ApplyMerchantRewrites(ctx, plan)
+	require.NoError(t, err)
+	require.ErrorContains(t, moved[0].Err, "the document changed after it was read")
+	require.Zero(t, moved[0].Revision)
+	edited := vaultVersion(t, a, "merchant")
+	require.Equal(t, native+1, edited, "check-and-set wrote nothing over the edit")
+
+	plan, err = source.PlanMerchantRewrites(ctx)
+	require.NoError(t, err)
+	applied, err = source.ApplyMerchantRewrites(ctx, plan)
 	require.NoError(t, err)
 	require.Len(t, applied, 1)
-	require.Equal(t, native+1, applied[0].Revision)
+	require.Equal(t, edited+1, applied[0].Revision)
 	announceReload(t, a)
 	eventuallyRefused(t, a)
-	tier := merchantConfigState(t, a)["trust_tiers"].([]any)[0].(map[string]any)
+	state := merchantConfigState(t, a)
+	require.Equal(t, "Alpha, edited", state["display_name"], "the operator's edit is kept")
+	tier := state["trust_tiers"].([]any)[0].(map[string]any)
 	require.Equal(t, "5000000", tier["requirements"].([]any)[0].(map[string]any)["net_paid_amount"])
 
-	again, err := source.RewriteMerchantAmounts(ctx, true)
+	again, err := source.PlanMerchantRewrites(ctx)
 	require.NoError(t, err)
 	require.Empty(t, again, "run again, it changes nothing")
-	require.Equal(t, native+1, vaultVersion(t, a, "merchant"))
+	require.Equal(t, edited+1, vaultVersion(t, a, "merchant"))
 }

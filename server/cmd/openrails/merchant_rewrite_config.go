@@ -42,7 +42,10 @@ func newMerchantsRewriteConfigCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			results, err := source.RewriteMerchantAmounts(ctx, apply)
+			results, err := source.PlanMerchantRewrites(ctx)
+			if err == nil && apply {
+				results, err = source.ApplyMerchantRewrites(ctx, results)
+			}
 			out := cmd.OutOrStdout()
 			failed := 0
 			for _, r := range results {
@@ -59,15 +62,18 @@ func newMerchantsRewriteConfigCmd() *cobra.Command {
 				for _, change := range r.Changes {
 					fmt.Fprintf(out, "  %s\n", change)
 				}
+				for _, action := range r.Actions {
+					fmt.Fprintf(out, "  needs the operator: %s\n", action)
+				}
 			}
 			if err != nil {
 				return err
 			}
 			if len(results) == 0 {
-				fmt.Fprintln(out, "every merchant document is in the written form")
+				fmt.Fprintln(out, "every merchant document is in this build's form")
 			}
 			if failed > 0 {
-				return fmt.Errorf("%d merchant documents need the operator: name each amount's currency in it, then run again", failed)
+				return fmt.Errorf("%d merchant documents were not rewritten: fix each as its line says, then run again", failed)
 			}
 			return nil
 		},
