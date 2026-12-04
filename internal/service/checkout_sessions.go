@@ -91,14 +91,22 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			return nil, false, false, err
 		}
 	}
-	if !p.DraftID.IsZero() && len(p.Lines) > 0 {
+	switch {
+	case !p.DraftID.IsZero() && len(p.Lines) > 0:
 		return nil, false, false, apperr.Invalidf("send lines or draft_id, not both").WithParam("lines")
+	case !p.DraftID.IsZero() && p.ExpectedRevision == nil:
+		return nil, false, false, apperr.Invalidf("expected_revision is required with draft_id: the draft's revision its customer saw").WithParam("expected_revision")
+	case p.DraftID.IsZero() && p.ExpectedRevision != nil:
+		return nil, false, false, apperr.Invalidf("expected_revision names a draft's revision; send it with draft_id").WithParam("expected_revision")
 	}
 	facts := actor.checkout()
 	facts.Attribution = s.attribution(ctx, p.Attribution)
 	in := checkout.CreateInput{
 		CustomerID: actor.Customer.UUID(), Origin: billing.CheckoutSessionOriginCustomer, Lines: p.Lines, Draft: p.DraftID.UUID(),
 		ExpectedTotal: p.ExpectedTotal, Facts: facts,
+	}
+	if p.ExpectedRevision != nil {
+		in.DraftRevision = *p.ExpectedRevision
 	}
 	if p.Payment != nil {
 		in.CheckPayment = func(ctx context.Context, quote *invoices.Quote) error {

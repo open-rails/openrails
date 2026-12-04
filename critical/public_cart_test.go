@@ -31,7 +31,7 @@ func TestPublicCart(t *testing.T) {
 		var preview billing.Preview
 		require.NoError(t, json.Unmarshal(raw, &preview))
 		require.EqualValues(t, 29_970_000, preview.Total)
-		status, raw = freezeDraft(t, a, draft.ID, 29_970_000, "cart-total")
+		status, raw = freezeDraft(t, a, draft, 29_970_000, "cart-total")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		session := readCheckout(t, raw)
 		require.Equal(t, draft.ID, session.ID)

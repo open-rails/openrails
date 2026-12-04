@@ -1524,6 +1524,7 @@ pkg openrails/billing, type CheckoutSession struct, Origin CheckoutSessionOrigin
 pkg openrails/billing, type CheckoutSession struct, PayURL *string `json:"pay_url"`
 pkg openrails/billing, type CheckoutSession struct, Payment PaymentState `json:"payment"`
 pkg openrails/billing, type CheckoutSession struct, PaymentOptions []PaymentOption `json:"payment_options"`
+pkg openrails/billing, type CheckoutSession struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type CheckoutSession struct, SavedPaymentMethods bool `json:"saved_payment_methods"`
 pkg openrails/billing, type CheckoutSession struct, Status CheckoutSessionStatus `json:"status"`
 pkg openrails/billing, type CheckoutSession struct, SuccessURL *string `json:"success_url"`
@@ -1637,6 +1638,7 @@ pkg openrails/billing, type CreateMerchantParams struct, Name string `json:"name
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Attribution *Attribution `json:"attribution,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, DraftID CheckoutSessionID `json:"draft_id,omitzero"`
+pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, ExpectedTotal *int64 `json:"expected_total,string,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, KeepDefault bool `json:"keep_default,omitempty"`
 pkg openrails/billing, type CreateMyCheckoutSessionParams struct, Lines []LineParams `json:"lines,omitempty"`

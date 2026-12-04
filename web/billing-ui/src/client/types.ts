@@ -529,6 +529,7 @@ export const checkoutSessionSchema = invoiceSchema.pick({
 }).extend({
   origin: z.enum(["customer", "merchant"]),
   status: z.enum(["draft", "open", "complete", "expired"]),
+  revision: z.number().int().nonnegative(),
   invoice_id: z.string().nullable(),
   expires_at: time,
   expired_at: time.nullish(),
@@ -544,7 +545,8 @@ export const checkoutSessionSchema = invoiceSchema.pick({
  * A purchase whose invoice is issued when checkout completes. A `draft` is
  * the customer's cart: one per customer of a merchant, priced on every read,
  * each line's `refusal` saying why it cannot be bought; creating a checkout
- * session with its `draft_id` freezes it (`open`), keeping its id.
+ * session with its `draft_id` and the `revision` read freezes it (`open`),
+ * keeping its id.
  */
 export type CheckoutSession = z.infer<typeof checkoutSessionSchema>
 

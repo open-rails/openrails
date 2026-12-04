@@ -225,7 +225,7 @@ func TestInvoiceExpiryClock(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.InvoiceOpen, merchantInvoice.Status)
 		draft := setDraftLine(t, a, a.aliceToken, forCart, nil)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{DraftID: draft.ID})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedRevision: &draft.Revision})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		cartSession := readCheckout(t, raw)
 		require.Equal(t, billing.CheckoutSessionOpen, cartSession.Status)

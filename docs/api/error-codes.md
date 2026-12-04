@@ -34,8 +34,8 @@ Every `error.code` the API answers, with the HTTP status and `error.type` that a
 | `catalog_managed_by_file` | 409 | `invalid_request_error` | The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard. |
 | `catalog_revision_conflict` | 409 | `invalid_request_error` | The catalog changed during the application; retry. |
 | `checkout_session_not_draft` | 409 | `invalid_request_error` | The checkout session is no longer a draft: it froze when its customer started to pay. |
-| `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or its payment is processing. |
-| `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired. |
+| `checkout_session_not_expirable` | 409 | `invalid_request_error` | The checkout is complete or a draft (deleted, not expired), or its payment is processing. |
+| `checkout_session_not_payable` | 409 | `invalid_request_error` | The checkout is complete or expired, or a draft, which is paid once frozen. |
 | `consumption_not_found` | 404 | `invalid_request_error` | No consumption has this id. |
 | `credential_expired` | 401 | `authentication_error` | The credential has expired. |
 | `credential_revoked` | 401 | `authentication_error` | The credential or its session was revoked. |

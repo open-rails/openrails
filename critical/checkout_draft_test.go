@@ -3,15 +3,21 @@
 package critical_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/stretchr/testify/require"
 )
@@ -39,11 +45,17 @@ func myDraft(t *testing.T, a *authorityWorld, token string) (billing.CheckoutSes
 	return readCheckout(t, raw), true
 }
 
-// freezeDraft starts alice's payment of draft at total: its terms freeze.
-func freezeDraft(t *testing.T, a *authorityWorld, draft billing.CheckoutSessionID, total int64, key string) (int, []byte) {
+// freezeDraft starts alice's payment of draft, as she read it, at total: its
+// terms freeze.
+func freezeDraft(t *testing.T, a *authorityWorld, draft billing.CheckoutSession, total int64, key string) (int, []byte) {
 	t.Helper()
-	return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken,
-		billing.CreateMyCheckoutSessionParams{DraftID: draft, ExpectedTotal: &total}, map[string]string{"Idempotency-Key": key})
+	return a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, freezing(draft, total), map[string]string{"Idempotency-Key": key})
+}
+
+// freezing is the request that freezes draft, as its customer read it, at
+// total.
+func freezing(draft billing.CheckoutSession, total int64) billing.CreateMyCheckoutSessionParams {
+	return billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedRevision: &draft.Revision, ExpectedTotal: &total}
 }
 
 // checkoutLineOf is session's line of price.
@@ -120,7 +132,7 @@ func TestCheckoutDraft(t *testing.T) {
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, ptr(3))
 		require.EqualValues(t, 29_970_000, draft.Total)
 
-		status, raw := freezeDraft(t, a, draft.ID, 19_980_000, "stale-total")
+		status, raw := freezeDraft(t, a, draft, 19_980_000, "stale-total")
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"total_changed"`)
 		still, found := myDraft(t, a, a.aliceToken)
@@ -128,7 +140,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Equal(t, draft.ID, still.ID)
 
 		a.clock.Advance(2 * time.Hour)
-		status, raw = freezeDraft(t, a, draft.ID, 29_970_000, "freeze")
+		status, raw = freezeDraft(t, a, draft, 29_970_000, "freeze")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		frozen := readCheckout(t, raw)
 		require.Equal(t, draft.ID, frozen.ID, "the draft is the checkout")
@@ -144,7 +156,7 @@ func TestCheckoutDraft(t *testing.T) {
 		sameInstant(t, draft.CreatedAt.Add(2*time.Hour), frozen.CreatedAt, "a checkout is created when its draft freezes")
 		sameInstant(t, frozen.CreatedAt.Add(24*time.Hour), frozen.ExpiresAt, "an open checkout's window from its freeze")
 		require.Nil(t, frozen.InvoiceID)
-		status, raw = freezeDraft(t, a, draft.ID, 29_970_000, "freeze")
+		status, raw = freezeDraft(t, a, draft, 29_970_000, "freeze")
 		require.Equal(t, http.StatusOK, status, "a replay answers the frozen checkout: %s", raw)
 		require.Equal(t, frozen.ID, readCheckout(t, raw).ID)
 		_, found = myDraft(t, a, a.aliceToken)
@@ -169,7 +181,7 @@ func TestCheckoutDraft(t *testing.T) {
 		_, after := publicSale(t, a, "draft-after", 2_500_000, nil)
 		laptop := signIn(t, a.auth, a.alice).AccessToken
 		draft := setDraftLine(t, a, a.aliceToken, before.ID, nil)
-		status, raw := freezeDraft(t, a, draft.ID, 9_990_000, "freeze")
+		status, raw := freezeDraft(t, a, draft, 9_990_000, "freeze")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		frozen := readCheckout(t, raw)
 
@@ -187,7 +199,7 @@ func TestCheckoutDraft(t *testing.T) {
 		require.EqualValues(t, 9_990_000, kept.Total)
 
 		// A frozen session does not freeze again.
-		status, raw = freezeDraft(t, a, frozen.ID, 9_990_000, "freeze-again")
+		status, raw = freezeDraft(t, a, frozen, 9_990_000, "freeze-again")
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"checkout_session_not_draft"`)
 
@@ -244,7 +256,7 @@ func TestCheckoutDraft(t *testing.T) {
 		a, p := newPaymentWorld(t)
 		product, price := publicSale(t, a, "draft-repriced", 9_990_000, nil)
 		draft := setDraftLine(t, a, a.aliceToken, price.ID, ptr(2))
-		status, raw := freezeDraft(t, a, draft.ID, 19_980_000, "freeze")
+		status, raw := freezeDraft(t, a, draft, 19_980_000, "freeze")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		frozen := readCheckout(t, raw)
 		p.core.SetDecline("4242", "auth")
@@ -337,7 +349,7 @@ func TestCheckoutDraft(t *testing.T) {
 		draft := setDraftLine(t, a, a.aliceToken, free.ID, nil)
 		require.Zero(t, draft.Total)
 		require.Empty(t, draft.PaymentOptions)
-		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedTotal: ptr(int64(0))})
+		status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, freezing(draft, 0))
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		invoice := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, &draft.ID, invoice.CheckoutSessionID)
@@ -353,14 +365,14 @@ func TestCheckoutDraft(t *testing.T) {
 		require.Equal(t, catalog.Currency("GOLD"), draft.Currency)
 		require.EqualValues(t, 50, draft.Total)
 		require.Empty(t, draft.PaymentOptions, "no provider takes a unit")
-		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{DraftID: draft.ID, ExpectedTotal: ptr(int64(50))})
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, freezing(draft, 50))
 		require.Equal(t, http.StatusBadRequest, status, string(raw))
 		require.Contains(t, string(raw), `"code":"idempotency_key_required"`)
 		still, found := myDraft(t, a, a.aliceToken)
 		require.True(t, found, "a refused freeze spends nothing and keeps the draft")
 		require.Equal(t, draft.ID, still.ID)
 		unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
-		status, raw = freezeDraft(t, a, draft.ID, 50, "spend-draft")
+		status, raw = freezeDraft(t, a, draft, 50, "spend-draft")
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		spent := paidCheckoutInvoice(t, a, raw)
 		require.Equal(t, &draft.ID, spent.CheckoutSessionID)
@@ -371,6 +383,159 @@ func TestCheckoutDraft(t *testing.T) {
 		require.False(t, found)
 		require.Len(t, p.effects(t), 1, "only the pack's card charge")
 	})
+
+	t.Run("OR-J08-S111/a-retried-freeze-racing-the-first-answers-its-checkout", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		_, price := publicSale(t, a, "draft-raced", 9_990_000, nil)
+		draft := setDraftLine(t, a, a.aliceToken, price.ID, nil)
+		// The first freeze holds once written; its retry passes the key
+		// lookup meanwhile, then takes the draft's lock.
+		hold := holdFreeze(t, draft.ID)
+		freeze := func() raced {
+			status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, freezing(draft, 9_990_000), map[string]string{"Idempotency-Key": "raced-freeze"})
+			return raced{status, raw, err}
+		}
+		first, retry := make(chan raced, 1), make(chan raced, 1)
+		go func() { first <- freeze() }()
+		reached(t, hold.held, "the first freeze is written")
+		go func() { retry <- freeze() }()
+		reached(t, hold.locking, "the retry passed its key lookup")
+		hold.release()
+		for _, got := range []struct {
+			raced
+			want int
+		}{{<-first, http.StatusCreated}, {<-retry, http.StatusOK}} {
+			require.NoError(t, got.err)
+			require.Equal(t, got.want, got.status, string(got.raw))
+			require.Equal(t, draft.ID, readCheckout(t, got.raw).ID, "the retry answers the first's checkout")
+		}
+		status, raw := freezeDraft(t, a, draft, 9_990_000, "another-request")
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"checkout_session_not_draft"`)
+		sessions, err := invoke[*billing.ListPage[billing.CheckoutSession]](t.Context(), a.alpha, "ListCheckoutSessions", billing.CheckoutSessionListParams{CustomerID: customerOf(a.alice)})
+		require.NoError(t, err)
+		require.Len(t, sessions.Items, 1)
+		require.Equal(t, billing.CheckoutSessionOpen, sessions.Items[0].Status)
+	})
+
+	t.Run("OR-J08-S112/an-edit-racing-a-freeze-starts-a-new-draft", func(t *testing.T) {
+		a, _ := newPaymentWorld(t)
+		_, book := publicSale(t, a, "race-book", 9_990_000, nil)
+		_, film := publicSale(t, a, "race-film", 2_500_000, nil)
+		laptop := signIn(t, a.auth, a.alice).AccessToken
+		draft := setDraftLine(t, a, a.aliceToken, book.ID, nil)
+		hold := holdFreeze(t, draft.ID)
+		froze, edited := make(chan raced, 1), make(chan raced, 1)
+		go func() {
+			status, raw, err := a.do(t.Context(), http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, freezing(draft, 9_990_000), map[string]string{"Idempotency-Key": "race-freeze"})
+			froze <- raced{status, raw, err}
+		}()
+		reached(t, hold.held, "the freeze is written")
+		go func() {
+			status, raw, err := a.do(t.Context(), http.MethodPut, "/v1/me/checkout-sessions/draft/lines/"+film.ID.String(), laptop, billing.SetDraftLineParams{})
+			edited <- raced{status, raw, err}
+		}()
+		holds(t, func() bool { return len(edited) == 0 }, 300*time.Millisecond, 20*time.Millisecond, "the edit waits for the freeze's lock")
+		hold.release()
+		frozenAnswer, editAnswer := <-froze, <-edited
+		require.NoError(t, frozenAnswer.err)
+		require.Equal(t, http.StatusCreated, frozenAnswer.status, string(frozenAnswer.raw))
+		frozen := readCheckout(t, frozenAnswer.raw)
+		require.Equal(t, draft.ID, frozen.ID)
+		require.NoError(t, editAnswer.err)
+		require.Equal(t, http.StatusOK, editAnswer.status, string(editAnswer.raw))
+		next := readCheckout(t, editAnswer.raw)
+		require.NotEqual(t, draft.ID, next.ID, "the edit started a new draft")
+		require.Len(t, next.Lines, 1)
+		require.Equal(t, film.ID, next.Lines[0].PriceID)
+		kept := myCheckoutSession(t, a, frozen.ID)
+		require.Len(t, kept.Lines, 1)
+		require.Equal(t, book.ID, kept.Lines[0].PriceID, "the frozen terms never take the edit")
+	})
+
+	t.Run("OR-J08-S113/a-freeze-of-a-draft-changed-since-it-was-read-is-refused", func(t *testing.T) {
+		a, p := newPaymentWorld(t)
+		_, book := publicSale(t, a, "stale-book", 9_990_000, nil)
+		_, other := publicSale(t, a, "stale-other", 9_990_000, nil)
+		laptop := signIn(t, a.auth, a.alice).AccessToken
+		onPhone := setDraftLine(t, a, a.aliceToken, book.ID, nil)
+		// The laptop swaps the line for another at the same total.
+		setDraftLine(t, a, laptop, other.ID, nil)
+		swapped := setDraftLine(t, a, laptop, book.ID, ptr(0))
+		require.Equal(t, onPhone.ID, swapped.ID)
+		require.Equal(t, onPhone.Total, swapped.Total)
+		require.Equal(t, onPhone.Revision+2, swapped.Revision)
+
+		status, raw := freezeDraft(t, a, onPhone, 9_990_000, "stale-freeze")
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		require.Contains(t, string(raw), `"code":"revision_mismatch"`)
+		require.Contains(t, string(raw), `"revision":`+strconv.FormatInt(swapped.Revision, 10))
+		unnamed := billing.CreateMyCheckoutSessionParams{DraftID: onPhone.ID, ExpectedTotal: ptr(int64(9_990_000))}
+		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, unnamed, map[string]string{"Idempotency-Key": "unnamed-freeze"})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"param":"expected_revision"`)
+		still, found := myDraft(t, a, a.aliceToken)
+		require.True(t, found, "refused freezes leave the draft")
+		require.Equal(t, swapped.Revision, still.Revision)
+
+		status, raw = freezeDraft(t, a, still, 9_990_000, "current-freeze")
+		require.Equal(t, http.StatusCreated, status, string(raw))
+		frozen := readCheckout(t, raw)
+		require.Len(t, frozen.Lines, 1)
+		require.Equal(t, other.ID, frozen.Lines[0].PriceID, "what the customer read is what froze")
+		require.Equal(t, swapped.Revision, frozen.Revision)
+		require.Empty(t, p.effects(t))
+	})
+}
+
+// freezeHold holds the first freeze of a draft once it is written, until
+// release, and says when a second reaches the draft's lock.
+type freezeHold struct {
+	held, locking chan struct{}
+	release       func()
+}
+
+func holdFreeze(t *testing.T, draft billing.CheckoutSessionID) freezeHold {
+	t.Helper()
+	h := freezeHold{held: make(chan struct{}), locking: make(chan struct{})}
+	release := make(chan struct{})
+	var once, heldOnce sync.Once
+	h.release = func() { once.Do(func() { close(release) }) }
+	var locks atomic.Int32
+	remove := failpoint.Set(func(ctx context.Context, site failpoint.Site) error {
+		if site.Kind != checkout.FreezeFailpointKind || site.Operation != draft.UUID() {
+			return nil
+		}
+		switch site.Point {
+		case failpoint.BeforeLock:
+			if locks.Add(1) == 2 {
+				close(h.locking)
+			}
+		case failpoint.BeforeComplete:
+			first := false
+			heldOnce.Do(func() { first = true; close(h.held) })
+			if first {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		}
+		return nil
+	})
+	t.Cleanup(func() { h.release(); remove() })
+	return h
+}
+
+// reached waits for ch to close.
+func reached(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "not reached in 30s: "+what)
+	}
 }
 
 // raced is one request's reply in a race.

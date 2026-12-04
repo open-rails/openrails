@@ -113,7 +113,9 @@ type BillingCheckoutSession struct {
 	Currency   *string
 	Total      *int64
 	// A draft's lines, [{price_id, quantity, amount}] with quantity and amount optional; NULL once frozen into checkout_session_lines.
-	DraftLines       []byte
+	DraftLines []byte
+	// Counts a draft's changes; a freeze names the revision its customer saw, and the session keeps it. 0 on a session created from lines.
+	Revision         int64
 	IdempotencyKey   *string
 	RequestDigest    []byte
 	LinesDigest      []byte

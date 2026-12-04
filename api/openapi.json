@@ -1363,6 +1363,7 @@
           "quantity_not_allowed",
           "resource_conflict",
           "resource_not_found",
+          "revision_mismatch",
           "service_unavailable",
           "total_changed"
         ],
@@ -17128,6 +17129,9 @@
               "open"
             ]
           },
+          "revision": {
+            "type": "integer"
+          },
           "currency": {
             "type": "string"
           },
@@ -17242,6 +17246,7 @@
           "customer_id",
           "origin",
           "status",
+          "revision",
           "currency",
           "total",
           "lines",
@@ -17696,6 +17701,9 @@
           },
           "draft_id": {
             "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
           },
           "expected_total": {
             "type": "string",
@@ -31124,12 +31132,12 @@
     "checkout_session_not_expirable": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The checkout is complete or its payment is processing."
+      "meaning": "The checkout is complete or a draft (deleted, not expired), or its payment is processing."
     },
     "checkout_session_not_payable": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "The checkout is complete or expired."
+      "meaning": "The checkout is complete or expired, or a draft, which is paid once frozen."
     },
     "consumption_not_found": {
       "status": 404,

@@ -9,7 +9,7 @@ var (
 	checkoutReadErrors   = codes("resource_not_found", "service_unavailable")
 	checkoutExpireErrors = codes("checkout_session_not_expirable", "resource_not_found", "service_unavailable")
 	checkoutPayErrors    = codes(append(append([]billing.ErrorCode{}, invoicePayErrors...), "checkout_session_not_payable")...)
-	checkoutCreateErrors = codes(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), "checkout_session_not_draft")...)
+	checkoutCreateErrors = codes(append(append([]billing.ErrorCode{}, invoiceCreateErrors...), "checkout_session_not_draft", "revision_mismatch")...)
 )
 
 // checkoutSessionRoutes include the customer's draft: their cart, kept across

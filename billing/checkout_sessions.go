@@ -58,11 +58,14 @@ const (
 // it (open): its terms and one payable amount no longer change, and
 // settlement creates its invoice.
 type CheckoutSession struct {
-	ID                  CheckoutSessionID     `json:"id"`
-	CustomerID          CustomerID            `json:"customer_id"`
-	CustomerContact     *CustomerContact      `json:"customer_contact,omitempty"`
-	Origin              CheckoutSessionOrigin `json:"origin"`
-	Status              CheckoutSessionStatus `json:"status"`
+	ID              CheckoutSessionID     `json:"id"`
+	CustomerID      CustomerID            `json:"customer_id"`
+	CustomerContact *CustomerContact      `json:"customer_contact,omitempty"`
+	Origin          CheckoutSessionOrigin `json:"origin"`
+	Status          CheckoutSessionStatus `json:"status"`
+	// Revision counts a draft's changes; freezing names the one its
+	// customer saw (ExpectedRevision).
+	Revision            int64                 `json:"revision"`
 	Currency            catalog.Currency      `json:"currency"`
 	Total               int64                 `json:"total,string"`
 	Lines               []CheckoutSessionLine `json:"lines"`
@@ -119,18 +122,20 @@ type CheckoutPayURLParams struct {
 }
 
 // CreateMyCheckoutSessionParams prepares the authenticated customer's purchase
-// of Lines, or freezes their draft (DraftID): the draft keeps its id and opens.
+// of Lines, or freezes their draft (DraftID) at the revision they saw
+// (ExpectedRevision, required with it): the draft keeps its id and opens.
 // Payment optionally submits it in the same request with ExpectedTotal and an
 // Idempotency-Key; Reusable and KeepDefault are then as PayParams'.
 type CreateMyCheckoutSessionParams struct {
-	Lines         []LineParams            `json:"lines,omitempty"`
-	DraftID       CheckoutSessionID       `json:"draft_id,omitzero"`
-	ExpectedTotal *int64                  `json:"expected_total,string,omitempty"`
-	Payment       *PaymentParams          `json:"payment,omitempty"`
-	Reusable      *bool                   `json:"reusable,omitempty"`
-	KeepDefault   bool                    `json:"keep_default,omitempty"`
-	PayURL        *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
-	Attribution   *Attribution            `json:"attribution,omitempty"`
+	Lines            []LineParams            `json:"lines,omitempty"`
+	DraftID          CheckoutSessionID       `json:"draft_id,omitzero"`
+	ExpectedRevision *int64                  `json:"expected_revision,omitempty"`
+	ExpectedTotal    *int64                  `json:"expected_total,string,omitempty"`
+	Payment          *PaymentParams          `json:"payment,omitempty"`
+	Reusable         *bool                   `json:"reusable,omitempty"`
+	KeepDefault      bool                    `json:"keep_default,omitempty"`
+	PayURL           *MyCheckoutPayURLParams `json:"pay_url,omitempty"`
+	Attribution      *Attribution            `json:"attribution,omitempty"`
 }
 
 // CheckoutSessionListParams selects purchases newest first. A customer's own

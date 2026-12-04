@@ -127,6 +127,7 @@ export function Cart({
       if (!draft) return
       const result = await client.createCheckoutSession({
         draftId: draft.id,
+        expectedRevision: draft.revision,
         expectedTotal: draft.total,
         ...(attribution ? { attribution } : {}),
         idempotencyKey: key,

@@ -1467,6 +1467,7 @@ CREATE TABLE billing.checkout_sessions (
     currency text CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     total bigint CHECK (total >= 0),
     draft_lines jsonb CHECK (jsonb_typeof(draft_lines) = 'array' AND jsonb_array_length(draft_lines) <= 100),
+    revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0),
     idempotency_key text CHECK (octet_length(idempotency_key) BETWEEN 1 AND 512),
     request_digest bytea,
     lines_digest bytea CHECK (octet_length(lines_digest) = 32),
@@ -1532,6 +1533,7 @@ CREATE TABLE billing.checkout_sessions (
 );
 COMMENT ON TABLE billing.checkout_sessions IS 'A purchase in progress: a draft the customer edits (their cart, one per customer, priced on every read), then frozen terms once they start to pay. Settlement makes a paid invoice. Retention: a draft is deleted 30 days after its last change (expires_at); an expired session with no collection or payment is deleted 397 days after expiry; all other sessions are permanent.';
 COMMENT ON COLUMN billing.checkout_sessions.draft_lines IS 'A draft''s lines, [{price_id, quantity, amount}] with quantity and amount optional; NULL once frozen into checkout_session_lines.';
+COMMENT ON COLUMN billing.checkout_sessions.revision IS 'Counts a draft''s changes; a freeze names the revision its customer saw, and the session keeps it. 0 on a session created from lines.';
 COMMENT ON COLUMN billing.checkout_sessions.expires_at IS 'A draft''s deletion, 30 days after its last change; an open session''s payment deadline.';
 COMMENT ON COLUMN billing.checkout_sessions.created_at IS 'When the session was created; for one frozen from a draft, when it froze.';
 

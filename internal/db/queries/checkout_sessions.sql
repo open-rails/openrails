@@ -260,7 +260,7 @@ RETURNING *;
 
 -- name: SetCheckoutDraftLines :exec
 UPDATE billing.checkout_sessions
-SET draft_lines = sqlc.arg(draft_lines)::jsonb, expires_at = sqlc.arg(expires_at)::timestamptz,
+SET draft_lines = sqlc.arg(draft_lines)::jsonb, revision = revision + 1, expires_at = sqlc.arg(expires_at)::timestamptz,
     updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND status = 'draft';
 

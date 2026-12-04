@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/pagination"
@@ -53,6 +54,7 @@ type CreateInput struct {
 	Origin        billing.CheckoutSessionOrigin
 	Lines         []billing.LineParams
 	Draft         uuid.UUID
+	DraftRevision int64
 	ExpectedTotal *int64
 	CheckPayment  func(context.Context, *invoices.Quote) error
 	Key           string
@@ -162,8 +164,11 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		lines := in.Lines
 		if in.Draft != uuid.Nil {
+			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
+				return err
+			}
 			var err error
-			if lines, err = lockDraft(ctx, q, merchantID, in.CustomerID, in.Draft, now); err != nil {
+			if lines, err = lockDraft(ctx, q, merchantID, in, now); err != nil {
 				return err
 			}
 		}
@@ -230,7 +235,10 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		}
 		var row gen.BillingCheckoutSession
 		if in.Draft != uuid.Nil {
-			row, err = q.FreezeCheckoutDraft(ctx, freezeParams(in.Draft, params))
+			// Another request took the key meanwhile: read it by the key.
+			if row, err = q.FreezeCheckoutDraft(ctx, freezeParams(in.Draft, params)); keyTaken(err) {
+				return errRaced
+			}
 		} else if row, err = q.CreateCheckoutSession(ctx, params); db.IsNotFound(err) {
 			return errRaced
 		}
@@ -240,6 +248,11 @@ func (s *Service) create(ctx context.Context, merchantID uuid.UUID, in CreateInp
 		id = row.ID
 		if err := storeLines(ctx, q, row, quote); err != nil {
 			return err
+		}
+		if in.Draft != uuid.Nil {
+			if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeComplete, Kind: FreezeFailpointKind, Operation: in.Draft}); err != nil {
+				return err
+			}
 		}
 		if paidNow {
 			_, err := s.complete(ctx, s.database.NewWithPgxTx(tx), row, nil, now)
@@ -549,7 +562,7 @@ func expire(ctx context.Context, q *gen.Queries, row gen.BillingCheckoutSession,
 func (s *Session) View() billing.CheckoutSession {
 	out := billing.CheckoutSession{
 		ID: billing.CheckoutSessionID(s.ID), CustomerID: billing.CustomerID(s.CustomerID),
-		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status),
+		Origin: billing.CheckoutSessionOrigin(s.Origin), Status: billing.CheckoutSessionStatus(s.Status), Revision: s.Revision,
 		Currency: catalog.Currency(models.DerefStr(s.Currency)), Total: models.DerefInt64(s.Total),
 		CreatedAt: s.CreatedAt, ExpiresAt: s.ExpiresAt, CompletedAt: s.CompletedAt, ExpiredAt: s.ExpiredAt,
 		Payment:        billing.PaymentState{Status: billing.PaymentIntentStatus(s.PaymentStatus)},

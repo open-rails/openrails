@@ -385,6 +385,7 @@ export type CheckoutSession = {
   customer_contact?: CustomerContact
   origin: "customer" | "merchant"
   status: "complete" | "draft" | "expired" | "open"
+  revision: number
   currency: string
   total: string
   lines: CheckoutSessionLine[]
@@ -501,6 +502,7 @@ export type CreateInvoiceParams = {
 export type CreateMyCheckoutSessionParams = {
   lines?: LineParams[]
   draft_id?: string
+  expected_revision?: number
   expected_total?: string
   payment?: PaymentParams
   reusable?: boolean

@@ -3,6 +3,7 @@ package checkout
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"time"
@@ -23,6 +24,10 @@ import (
 // under the draft's row lock; starting to pay freezes it (Create).
 
 var ErrNotDraft = apperr.New(http.StatusConflict, billing.CodeCheckoutSessionNotDraft, "The checkout session is no longer a draft.")
+
+// FreezeFailpointKind marks a draft's freeze: BeforeLock fires after its key
+// lookup, BeforeComplete once it is written, before it commits.
+const FreezeFailpointKind = "checkout_freeze"
 
 // draftLine is one stored line of a draft.
 type draftLine struct {
@@ -198,23 +203,36 @@ func (s *Service) changeDraft(ctx context.Context, q *gen.Queries, merchantID, c
 	return row.ID, q.SetCheckoutDraftLines(ctx, gen.SetCheckoutDraftLinesParams{MerchantID: merchantID, ID: row.ID, DraftLines: raw, ExpiresAt: expires, Now: now})
 }
 
-// lockDraft takes the row lock of the customer's draft id, to freeze it, and
-// reads its lines.
-func lockDraft(ctx context.Context, q *gen.Queries, merchantID, customer, id uuid.UUID, now time.Time) ([]billing.LineParams, error) {
-	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: id})
+// lockDraft takes the row lock of the draft in names, to freeze it at the
+// revision its customer saw, and reads its lines. A draft frozen meanwhile by
+// this request's key is a retry racing it: errRaced reads it by the key.
+func lockDraft(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, in CreateInput, now time.Time) ([]billing.LineParams, error) {
+	row, err := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{MerchantID: merchantID, ID: in.Draft})
 	switch {
-	case db.IsNotFound(err) || err == nil && (row.CustomerID != customer || draftLapsed(row, now)):
+	case db.IsNotFound(err) || err == nil && (row.CustomerID != in.CustomerID || draftLapsed(row, now)):
 		return nil, ErrNotFound
 	case err != nil:
 		return nil, err
+	case row.Status != string(billing.CheckoutSessionDraft) && in.Key != "" && row.IdempotencyKey != nil && *row.IdempotencyKey == in.Key:
+		return nil, errRaced
 	case row.Status != string(billing.CheckoutSessionDraft):
 		return nil, ErrNotDraft
+	case row.Revision != in.DraftRevision:
+		return nil, apperr.New(http.StatusConflict, billing.CodeRevisionMismatch,
+			fmt.Sprintf("the draft is at revision %d, not %d: it changed since it was read", row.Revision, in.DraftRevision)).
+			WithMetadata(map[string]any{"revision": row.Revision})
 	}
 	lines, err := draftParams(ctx, q, row.DraftLines)
 	if err == nil && len(lines) == 0 {
 		err = apperr.Invalidf("the draft has no lines").WithParam("draft_id")
 	}
 	return lines, err
+}
+
+// keyTaken is a unique violation of the session's idempotency key.
+func keyTaken(err error) bool {
+	constraint, ok := db.UniqueViolation(err)
+	return ok && constraint == "checkout_sessions_idempotency_key"
 }
 
 // freezeParams are a new session's terms written onto the draft id.

@@ -452,13 +452,15 @@ export function createBillingClient(options: BillingClientOptions = {}) {
 
     /**
      * Prepares a checkout from selected lines, or freezes the customer's
-     * draft (`draftId`), which keeps its id. Without `idempotencyKey`,
+     * draft (`draftId`) at the `revision` they read (`expectedRevision`,
+     * required with it), which keeps its id. Without `idempotencyKey`,
      * OpenRails answers the customer's open checkout of the same lines, so a
      * second click or a reload reopens it.
      */
     createCheckoutSession(input: {
       lines?: { price_id: string; quantity?: number; amount?: string }[]
       draftId?: string
+      expectedRevision?: number
       expectedTotal?: string
       payUrl?: wire.MyCheckoutPayURLParams
       attribution?: Partial<wire.Attribution>
@@ -468,7 +470,10 @@ export function createBillingClient(options: BillingClientOptions = {}) {
         method: "POST",
         body: {
           ...(input.draftId
-            ? { draft_id: input.draftId }
+            ? {
+                draft_id: input.draftId,
+                expected_revision: input.expectedRevision,
+              }
             : { lines: input.lines ?? [] }),
           expected_total: input.expectedTotal,
           pay_url: input.payUrl,
