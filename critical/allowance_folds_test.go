@@ -348,7 +348,7 @@ products:
 		require.EqualValues(t, 10, line.Remaining, "no rollover before it had the level")
 	})
 
-	t.Run("OR-J24-S188/a-level-bought-by-an-old-customer-pays-out-no-weeks-before-it", func(t *testing.T) {
+	t.Run("OR-J24-S193/a-level-bought-by-an-old-customer-pays-out-no-weeks-before-it", func(t *testing.T) {
 		w := newWorld(t)
 		w.clock.advanceTo(nextWeekday(w, time.Wednesday))
 		applyAllowances(t, w.alpha, `schema_version: 1
@@ -366,7 +366,7 @@ products:
 		require.EqualValues(t, 20, customerAllowance(t, w.alpha, customer, "ai").Remaining, "this week's twenty, not twenty weeks rolled over")
 	})
 
-	t.Run("OR-J24-S189/a-downgrade-under-preserved-overage-drains-past-weeks-at-their-own-amount", func(t *testing.T) {
+	t.Run("OR-J24-S194/a-downgrade-under-preserved-overage-drains-past-weeks-at-their-own-amount", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Monday).Add(time.Hour)
 		w.clock.advanceTo(start)

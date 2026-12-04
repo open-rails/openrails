@@ -216,6 +216,7 @@ func TestTermsRefresh(t *testing.T) {
 	require.EqualValues(t, -15, preserved.Refresh(-25, 1))
 	require.EqualValues(t, 10, preserved.Refresh(-25, 4))
 }
+
 // A reset carries what is left within the rollover amounts and adds the
 // amount: min(max, max(min, ending)) + amount.
 func TestRefilledRollover(t *testing.T) {
