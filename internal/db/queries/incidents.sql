@@ -144,12 +144,18 @@ WHERE i.type = sqlc.arg(type)::text AND i.key = ANY(sqlc.arg(keys)::text[]) AND 
 
 -- name: ClearSelectedItems :many
 -- Clears only items still open and unchanged after their incidents were
--- locked: selected is each item's incident, key and last sighting.
+-- locked: selected is each item's incident, key and last sighting. With
+-- approved_wait, an item a person approved stays open until every operation
+-- its action queued succeeded (one gone counts as done): its work clears it,
+-- or a person does.
 UPDATE billing.incident_items s
 SET cleared_at = now(), updated_at = now()
 FROM jsonb_to_recordset(sqlc.arg(selected)::jsonb) AS selected (incident_id uuid, key text, last_seen_at timestamptz)
 WHERE s.incident_id = selected.incident_id AND s.key = selected.key AND s.last_seen_at = selected.last_seen_at
   AND s.cleared_at IS NULL
+  AND (NOT sqlc.arg(approved_wait)::boolean OR s.acted_by IS NULL OR NOT EXISTS (
+      SELECT 1 FROM billing.provider_intents p
+      WHERE p.merchant_id = s.merchant_id AND p.id = ANY(s.intent_ids) AND p.status <> 'succeeded'))
 RETURNING s.*;
 
 -- name: ClearIncidentItems :many
