@@ -725,24 +725,28 @@ func TestCCBillIdentity(t *testing.T) {
 		armDestructive(t, a, true)
 		price := ccbillMemberPrice(t, a.alpha)
 		bob, carol, dave := customerOf(a.bob), customerOf(authtest.NewUser(t, a.auth)), customerOf(authtest.NewUser(t, a.auth))
+		eve, frank := customerOf(authtest.NewUser(t, a.auth)), customerOf(authtest.NewUser(t, a.auth))
 		now := a.clock.Now().UTC().Truncate(time.Second)
-		paid := now.Add(5 * 24 * time.Hour)
+		paid, due := now.Add(5*24*time.Hour), now.Add(-25*time.Hour)
 		land := importLegacyCCBill(t, a, now)
 		land(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", paid))
-		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", now.Add(-25*time.Hour)))
+		land(legacyCCBillMember(carol, price, "334455667788990011", "0812233445566778803", due))
 		land(legacyCCBillMember(dave, price, "556677889900112233", "0812233445566778805", paid))
+		land(legacyCCBillMember(eve, price, "667788990011223344", "0812233445566778806", paid))
+		land(legacyCCBillMember(frank, price, "778899001122334455", "0812233445566778807", due))
 		notice := func(event string, fields map[string]any) {
 			t.Helper()
 			status, body := ccbillNoticeTo(t, a, account, "0001", event, fields)
 			require.Equal(t, http.StatusOK, status, body, "answered, so CCBill stops retrying it")
 		}
-		cancel := func(sub string, at time.Time) {
+		cancel := func(sub, reason string, at time.Time) {
 			t.Helper()
-			notice("Cancellation", map[string]any{"subscriptionId": sub, "reason": "user", "source": "webAdmin", "timestamp": at.Format(time.DateTime)})
+			notice("Cancellation", map[string]any{"subscriptionId": sub, "reason": reason, "source": reason, "timestamp": at.Format(time.DateTime)})
 		}
+		subOf := func(customer billing.CustomerID) uuid.UUID { return onlySubscription(t, a.alpha, customer).ID.UUID() }
 		queued := func(customer billing.CustomerID) int {
 			t.Helper()
-			return recoveryCount(t, a.world, "psp_reads", "subscription_id = $2 AND 'unverified' = ANY(reasons)", onlySubscription(t, a.alpha, customer).ID.UUID())
+			return recoveryCount(t, a.world, "psp_reads", "subscription_id = $2 AND 'unverified' = ANY(reasons)", subOf(customer))
 		}
 		held := func(customer billing.CustomerID, why string) {
 			t.Helper()
@@ -752,8 +756,17 @@ func TestCCBillIdentity(t *testing.T) {
 			require.True(t, entitledTo(t, a.alpha, customer, "ccbill:member"), "a held cancel keeps access")
 			require.Equal(t, 1, queued(customer), "CCBill's status read is queued")
 			require.Equal(t, 1, recoveryCount(t, a.world, "subscription_changes", "subscription_id = $2 AND kind = 'status' AND to_status = 'unverified' AND decision = 'notice_disputed'", sub.ID.UUID()),
-				"the held cancel is in the subscription's history")
+				"the held cancel is in the subscription's history, once")
 			require.Zero(t, recoveryCount(t, a.world, "provider_intents", "subscription_id = $2", sub.ID.UUID()), "nothing is canceled at CCBill")
+		}
+		ended := func(customer billing.CustomerID, kind, reason string) billing.Subscription {
+			t.Helper()
+			sub := onlySubscription(t, a.alpha, customer)
+			require.Equal(t, billing.SubscriptionStatus("canceled"), sub.Status)
+			require.Equal(t, kind, string(*sub.CancelType), "the end keeps the kind the held notice stated where CCBill's read states none")
+			require.Positive(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'cancel' AND reason = $3", sub.ID.UUID(), reason), "the notice's reason is kept")
+			require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'cancel' AND reason LIKE 'provider_confirmed:%'", sub.ID.UUID()), "not the read's own")
+			return sub
 		}
 
 		// Carol cancels two hours ago and that post fails; CCBill rebills her
@@ -762,48 +775,85 @@ func TestCCBillIdentity(t *testing.T) {
 		notice("RenewalSuccess", map[string]any{"subscriptionId": "0334455667788990011", "transactionId": "0912233445566778803",
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Add(-time.Hour).Format(time.DateTime), "nextRenewalDate": now.Add(720 * time.Hour).Format(time.DateOnly),
 			"cardType": "VISA", "last4": "1111"})
-		cancel("0334455667788990011", now.Add(-2*time.Hour))
-		kept := onlySubscription(t, a.alpha, carol)
-		require.Equal(t, billing.SubscriptionActive, kept.Status, "a cancel older than the rebill it arrives after cancels nothing")
+		cancel("0334455667788990011", "user", now.Add(-2*time.Hour))
+		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, carol).Status, "a cancel older than the rebill it arrives after cancels nothing")
 		require.True(t, entitledTo(t, a.alpha, carol, "ccbill:member"))
 		require.Zero(t, queued(carol), "no read is needed")
-		require.Zero(t, recoveryCount(t, a.world, "provider_intents", "subscription_id = $2", kept.ID.UUID()))
+		require.Zero(t, recoveryCount(t, a.world, "provider_intents", "subscription_id = $2", subOf(carol)))
 
 		// Bob cancels and that post fails; his reactivation finds his row live,
 		// and CCBill retries the cancel after it, dated before it on a clock
-		// OpenRails cannot compare: the cancel is held for CCBill's read.
+		// OpenRails cannot compare: the cancel is held for CCBill's read. A
+		// second one finds the row already unverified and adds nothing.
 		notice("UserReactivation", map[string]any{"subscriptionId": "0223344556677889900", "transactionId": "0912233445566778802"})
-		cancel("0223344556677889900", now.Add(-time.Hour))
+		cancel("0223344556677889900", "user", now.Add(-time.Hour))
 		held(bob, "a cancel dated before the reactivation it arrives after is held")
+		cancel("0223344556677889900", "user", now.Add(-2*time.Hour))
+		held(bob, "an unverified row stays as it is")
 
 		// Dave's cancel lands and his reactivation resumes it; an older cancel
 		// CCBill retried arrives after.
-		cancel("0556677889900112233", now.Add(-2*time.Hour))
+		cancel("0556677889900112233", "user", now.Add(-2*time.Hour))
 		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, dave).Status)
 		notice("UserReactivation", map[string]any{"subscriptionId": "0556677889900112233", "transactionId": "0912233445566778805"})
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, dave).Status)
-		cancel("0556677889900112233", now.Add(-90*time.Minute))
+		cancel("0556677889900112233", "user", now.Add(-90*time.Minute))
 		held(dave, "a cancel dated before the resume it arrives after is held")
 
-		// CCBill's read decides: Bob rebills, Dave stopped rebilling.
+		// Eve reactivates; CCBill's older failed-rebill cancel is held.
+		notice("UserReactivation", map[string]any{"subscriptionId": "0667788990011223344", "transactionId": "0912233445566778806"})
+		cancel("0667788990011223344", "failedRB", now.Add(-time.Hour))
+		held(eve, "a failed-rebill cancel dated before the reactivation is held")
+
+		// Frank's rebill declined; he reactivates while past due, and the
+		// older cancel is held too.
+		notice("RenewalFailure", map[string]any{"subscriptionId": "0778899001122334455", "transactionId": "0912233445566778807",
+			"nextRetryDate": now.Add(24 * time.Hour).Format(time.DateOnly), "renewalDate": due.Format(time.DateOnly)})
+		require.Equal(t, billing.SubscriptionStatus("past_due"), onlySubscription(t, a.alpha, frank).Status)
+		notice("UserReactivation", map[string]any{"subscriptionId": "0778899001122334455", "transactionId": "0912233445566778808"})
+		cancel("0778899001122334455", "user", now.Add(-time.Hour))
+		held(frank, "a past-due row's older cancel is held")
+
+		// CCBill's read decides: Bob rebills, Dave stopped rebilling, Eve's
+		// membership is over.
 		dataLink.SetStatus(ccbillmock.Status{SubscriptionID: "0223344556677889900", Status: 2, Recurring: true, Signup: now.Add(-25 * 24 * time.Hour), Expires: paid})
 		dataLink.SetStatus(ccbillmock.Status{SubscriptionID: "0556677889900112233", Status: 1, Recurring: true, Signup: now.Add(-25 * 24 * time.Hour), Cancel: now.Add(-30 * time.Minute), Expires: paid})
+		dataLink.SetStatus(ccbillmock.Status{SubscriptionID: "0667788990011223344", Status: 0, Recurring: true, Signup: now.Add(-25 * 24 * time.Hour), Expires: now.Add(-time.Hour)})
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		require.NoError(t, err)
 		require.Len(t, psps.Items, 1)
 		verifier := worldVerifier(a.world)
 		verifier.Builder.WireClient = liveDataLink
-		drainReads(t, verifier, a.alpha.MerchantID(), psps.Items[0].ID.UUID())
+		read := func() { drainReads(t, verifier, a.alpha.MerchantID(), psps.Items[0].ID.UUID()) }
+
+		// A read's cancel passes the merchant's destructive gate like any
+		// read-based cancel: while it is unarmed the held rows stay
+		// unverified, access kept.
+		armDestructive(t, a, false)
+		read()
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, bob).Status, "CCBill says Bob rebills")
 		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
 		require.Zero(t, queued(bob))
-		ended := onlySubscription(t, a.alpha, dave)
-		require.Equal(t, billing.SubscriptionStatus("canceled"), ended.Status, "CCBill says Dave stopped rebilling")
+		for _, customer := range []billing.CustomerID{dave, eve} {
+			require.Equal(t, billing.SubscriptionStatus("unverified"), onlySubscription(t, a.alpha, customer).Status, "an unarmed merchant's read cancels nothing")
+			require.True(t, entitledTo(t, a.alpha, customer, "ccbill:member"))
+		}
+
+		// Armed, the next read ends them as the notices said.
+		armDestructive(t, a, true)
+		a.clock.advanceTo(a.clock.Now().Add(2 * time.Hour))
+		read()
+		decided, err := ccbill.ParseDate(now.Add(-30 * time.Minute).UTC().Format(time.DateOnly))
+		require.NoError(t, err)
+		daveEnd := ended(dave, "user", "user")
+		require.NotNil(t, daveEnd.CanceledAt)
+		require.True(t, daveEnd.CanceledAt.Equal(decided), "decided on CCBill's cancel date: %s", daveEnd.CanceledAt)
 		require.True(t, entitledTo(t, a.alpha, dave, "ccbill:member"), "the time paid for is kept")
+		ended(eve, "expired", "failedRB")
 
 		// A cancel dated after the reactivation is the member's newer word.
 		a.clock.advanceTo(a.clock.Now().Add(time.Minute))
-		cancel("0223344556677889900", a.clock.Now().UTC().Truncate(time.Second))
+		cancel("0223344556677889900", "user", a.clock.Now().UTC().Truncate(time.Second))
 		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, bob).Status, "a newer cancel still cancels")
 		require.Equal(t, "user", string(*onlySubscription(t, a.alpha, bob).CancelType))
 	})

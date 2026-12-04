@@ -1776,6 +1776,13 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			}
 			return fmt.Errorf("failed to get subscription: %w", err)
 		}
+		cancel := lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now}
+		switch {
+		case failed:
+			cancel = lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}
+		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
+			cancel = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
+		}
 		if dated {
 			stale, disputed, err := s.ccbillNewerThan(ctx, d, sub, canceled)
 			if err != nil {
@@ -1787,8 +1794,10 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 			}
 			if disputed {
 				// Our record and CCBill's date are on different clocks: CCBill's
-				// own status read decides, the row unverified until then.
+				// own status read decides, the row unverified until then. What
+				// the notice said is kept for the end that read confirms.
 				s.Log.WarnContext(ctx, "Holding a CCBill cancellation dated before a reactivation; CCBill's status read decides", "subscription_id", sub.ID, "canceled_at", canceled, "status", sub.Status)
+				ctx = subscriptionlog.WithHeldNotice(ctx, subscriptionlog.HeldNotice{CancelType: string(cancel.Kind), Reason: data.Reason})
 				_, err := s.ccbillMirrorTransition(ctx, d, sub, lifecycle.NoticeDisputed{}, ccbillNotice{})
 				return err
 			}
@@ -1796,13 +1805,7 @@ func (s *CCBillWebhookService) handleCancel(ctx context.Context) error {
 		if sub.Status != models.StatusCanceled {
 			sub.SetCancelReason(data.Reason)
 		}
-		ev := lifecycle.Event(lifecycle.Cancel{Kind: lifecycle.CancelUnknown, At: now})
-		switch {
-		case failed:
-			ev = lifecycle.Cancel{Kind: lifecycle.CancelExpired, Immediate: true, At: now}
-		case sub.CurrentPeriodEndsAt != nil && ccbillDay(canceled).Before(ccbillDay(*sub.CurrentPeriodEndsAt)):
-			ev = lifecycle.Cancel{Kind: lifecycle.CancelUser, At: now}
-		}
+		ev := lifecycle.Event(cancel)
 		_, err = s.ccbillMirrorTransition(ctx, d, sub, ev, notice)
 		return err
 	})

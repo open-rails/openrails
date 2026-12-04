@@ -323,6 +323,27 @@ func applyAdvisedCard(ctx context.Context, lc *subscriptions.SubscriptionLifecyc
 	return applied && err == nil, err
 }
 
+// heldNotice is the provider cancel notice an unverified row holds for this
+// read (lifecycle.NoticeDisputed), when the read ends it: the kind and
+// reason it stated, which the provider's end keeps where the read states
+// none. Nil otherwise.
+func heldNotice(ctx context.Context, txdb *db.DB, cur *models.Subscription, d Decision) (*gen.LatestStatusChangeRow, error) {
+	if cur.Status != models.StatusUnverified || d.Kind != TransitionCancel || !d.RemoteGone {
+		return nil, nil
+	}
+	row, err := txdb.Gen(ctx).LatestStatusChange(ctx, gen.LatestStatusChangeParams{MerchantID: cur.MerchantID, SubscriptionID: cur.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("apply decision: held notice of %s: %w", cur.ID, err)
+	}
+	if row.Decision == nil || *row.Decision != lifecycle.Name(lifecycle.NoticeDisputed{}) {
+		return nil, nil
+	}
+	return &row, nil
+}
+
 // transition applies one event to the locked row and carries out its
 // effects in the same transaction; notifications go out after commit.
 func transition(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, d Decision, now time.Time) (bool, error) {
@@ -339,6 +360,13 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			return nil
 		}
 		before := subscriptions.SnapshotOf(cur)
+		held, err := heldNotice(ctx, txdb, cur, d)
+		if err != nil {
+			return err
+		}
+		if held != nil && held.CancelType != nil && (d.ProviderKind == "" || d.ProviderKind == lifecycle.CancelUnknown) {
+			d.ProviderKind = lifecycle.CancelKind(*held.CancelType)
+		}
 		if d.Kind == TransitionPastDue && cur.CurrentPeriodEndsAt == nil && d.NewPeriodEnd != nil {
 			// A first read states the paid-through its decline follows.
 			paid := d.NewPeriodEnd.UTC()
@@ -384,6 +412,8 @@ func transition(ctx context.Context, database *db.DB, lc *subscriptions.Subscrip
 			reason := models.ProviderConfirmedNote + d.Reason
 			if d.Certainty == collection.CertaintyResumeCutoff {
 				reason = subscriptions.CancelResumeCutoff
+			} else if held != nil && held.Reason != nil {
+				reason = *held.Reason
 			}
 			cur.SetCancelReason(reason)
 			// The cancel was decided when the provider says, not when it was read.

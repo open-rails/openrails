@@ -42,7 +42,14 @@ type Attribution struct {
 	// CancelReason is a staff member's or the system's reason for a cancel
 	// the write decides, kept on its cancel decision.
 	CancelReason string
+	// Held is the provider cancel notice a write to unverified holds for the
+	// provider's read, kept on its status row.
+	Held *HeldNotice
 }
+
+// HeldNotice is what a held provider cancel notice stated: the cancel kind
+// it would have decided and its reason.
+type HeldNotice struct{ CancelType, Reason string }
 
 // By is the context's attribution with decision.
 func By(ctx context.Context, decision string) Attribution {
@@ -50,7 +57,17 @@ func By(ctx context.Context, decision string) Attribution {
 	if id, ok := ctx.Value(priceMigrationKey{}).(uuid.UUID); ok {
 		by.PriceMigrationID = &id
 	}
+	if held, ok := ctx.Value(heldNoticeKey{}).(HeldNotice); ok {
+		by.Held = &held
+	}
 	return by
+}
+
+type heldNoticeKey struct{}
+
+// WithHeldNotice names the provider cancel notice the writes under ctx hold.
+func WithHeldNotice(ctx context.Context, held HeldNotice) context.Context {
+	return context.WithValue(ctx, heldNoticeKey{}, held)
 }
 
 type priceMigrationKey struct{}
@@ -166,6 +183,9 @@ func statusTransition(ctx context.Context, q *gen.Queries, old, s *gen.BillingSu
 		p.FromStatus, p.FromCurrentPeriodEndsAt = &old.Status, old.CurrentPeriodEndsAt
 	default:
 		return nil
+	}
+	if by.Held != nil && s.Status == string(models.StatusUnverified) {
+		p.CancelType, p.Reason = text(by.Held.CancelType), text(by.Held.Reason)
 	}
 	if err := q.InsertSubscriptionChange(ctx, p); err != nil {
 		return fmt.Errorf("record status transition of %s: %w", s.ID, err)
