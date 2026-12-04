@@ -131,12 +131,10 @@ products:
   proroll: {display_name: Pro rollover, entitlements: [proroll]}
 `
 
-// aiLine is the customer's one line on AI requests.
+// aiLine is the customer's line on AI requests.
 func aiLine(t *testing.T, client *openrails.Client, customer billing.CustomerID) billing.CustomerAllowance {
 	t.Helper()
-	lines := mustAllowances(t, client, customer)
-	require.Len(t, lines, 1)
-	return lines[0]
+	return allowanceLine(t, client, customer, "ai")
 }
 
 // aiSpend consumes n AI requests of the customer's, each refused nothing.
@@ -520,9 +518,7 @@ allowances:
 		customer := billing.CustomerID(uuid.New())
 		line := func() billing.CustomerAllowance {
 			t.Helper()
-			lines := mustAllowances(t, w.alpha, customer)
-			require.Len(t, lines, 1)
-			return lines[0]
+			return allowanceLine(t, w.alpha, customer, "ai-weekly")
 		}
 		spend := func(key string, n int) {
 			t.Helper()

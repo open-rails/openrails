@@ -44,12 +44,15 @@ func trustedTiers(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// capacities are the customer's lines' capacities, by allowance, in whole
+// capacities are the customer's declared allowances' capacities, in whole
 // units of their meters.
 func capacities(t *testing.T, client *openrails.Client, customer billing.CustomerID) map[string]int64 {
 	t.Helper()
 	out := map[string]int64{}
 	for _, line := range mustAllowances(t, client, customer) {
+		if line.Allowance == catalog.BalanceAllowance {
+			continue
+		}
 		require.Zero(t, line.Capacity%catalog.Unit, line.Allowance)
 		out[line.Allowance] = line.Capacity / catalog.Unit
 	}

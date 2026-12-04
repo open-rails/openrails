@@ -110,12 +110,31 @@ func mustAllowances(t *testing.T, client *openrails.Client, customer billing.Cus
 	return page.Items
 }
 
+// allowanceKeys are the keys of the declared allowances among lines, in
+// their order. Balance lines are left out: a customer has one for each
+// wallet, real-currency account and unit it uses or can buy on account.
 func allowanceKeys(lines []billing.CustomerAllowance) []string {
 	out := []string{}
 	for _, l := range lines {
-		out = append(out, l.Allowance)
+		if l.Allowance != catalog.BalanceAllowance {
+			out = append(out, l.Allowance)
+		}
 	}
 	return out
+}
+
+// allowanceLine is the customer's one line on the declared allowance key,
+// whatever balance lines it has beside it.
+func allowanceLine(t *testing.T, client *openrails.Client, customer billing.CustomerID, key string) billing.CustomerAllowance {
+	t.Helper()
+	var out []billing.CustomerAllowance
+	for _, l := range mustAllowances(t, client, customer) {
+		if l.Allowance == key {
+			out = append(out, l)
+		}
+	}
+	require.Len(t, out, 1, "one line on %s", key)
+	return out[0]
 }
 
 func requireCode(t *testing.T, err error, code billing.ErrorCode) *billing.StatusError {
@@ -389,7 +408,9 @@ products:
 		_, err = invoke[*billing.CustomerAllowance](t.Context(), a.betaRemote, "RefillCustomerAllowance", alice, billing.RefillCustomerAllowanceParams{Allowance: "five_hour", SourceID: "foreign", Reason: "support ticket"})
 		requireCode(t, err, billing.CodeAllowanceNotFound)
 		for _, line := range mustAllowances(t, a.alphaRemote, bob) {
-			require.Zero(t, line.Capacity, "%s: a customer's capacity is its own", line.Allowance)
+			if line.Allowance != catalog.BalanceAllowance {
+				require.Zero(t, line.Capacity, "%s: a customer's capacity is its own", line.Allowance)
+			}
 		}
 
 		reader, err := a.auth.CreateAPIKey(t.Context(), iam.SystemIdentity(), a.alphaGroup, iam.NewAPIKey{Name: "customer-reader", Role: a.reader})
@@ -478,9 +499,8 @@ allowances:
 		free := customerAllowance(t, a.alpha, customer, "month")
 		require.EqualValues(t, 55*catalog.Unit, free.Used)
 		same(t, ptr(time.Date(start.Year(), start.Month()+1, 1, 0, 0, 0, 0, time.UTC)), free.ResetsAt)
-		// Settling usage opened the USD account, whose balance is also listed.
 		// The month and the week meter their own units: both bind.
-		require.Equal(t, []string{catalog.BalanceAllowance, "month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)))
+		require.Equal(t, []string{"month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)))
 		pro := customerAllowance(t, a.alpha, customer, "week")
 		require.EqualValues(t, 55*catalog.Unit, pro.Used)
 		require.EqualValues(t, 5*catalog.Unit, pro.Remaining)
@@ -488,7 +508,7 @@ allowances:
 		require.Zero(t, customerAllowance(t, a.alpha, customer, "week").Remaining)
 		require.EqualValues(t, 40*catalog.Unit, customerAllowance(t, a.alpha, customer, "month").Remaining)
 		grantAllowanceProduct(t, a.alphaRemote, customer, "proplus", 24*30)
-		require.Equal(t, []string{catalog.BalanceAllowance, "month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)),
+		require.Equal(t, []string{"month", "week"}, allowanceKeys(mustAllowances(t, a.alpha, customer)),
 			"proplus's level, listed last, raises the week")
 		upgraded := customerAllowance(t, a.alpha, customer, "week")
 		require.EqualValues(t, 100*catalog.Unit, upgraded.Capacity)

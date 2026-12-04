@@ -677,7 +677,7 @@ func TestUsageStreamVersions(t *testing.T) {
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24*30)
 		// Reads compute every refill and write nothing: an idle customer has
 		// no balance.
-		require.Len(t, mustAllowances(t, w.alpha, customer), 9)
+		require.Len(t, allowanceKeys(mustAllowances(t, w.alpha, customer)), 9)
 		require.Empty(t, storedBalances(t, w, customer), "an idle customer stores no balance")
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "first", 10))
 
