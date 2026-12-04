@@ -1,6 +1,7 @@
 package checkout
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -45,6 +46,20 @@ func (s *MoneyService) SetCustodians(reg *custodians.Registry) {
 	if s != nil {
 		s.custodians = reg
 	}
+}
+
+// SetHyperSwitchDeployment is runtime initialization, before serving or workers.
+// The operator URL cannot come from merchant settings or change on a service.
+func (s *MoneyService) SetHyperSwitchDeployment(apiBaseURL string) error {
+	if s.hyperSwitchDeployment != "" {
+		return errors.New("HyperSwitch deployment is already configured")
+	}
+	canonical, err := custodians.CanonicalDeploymentURL(apiBaseURL)
+	if err != nil {
+		return err
+	}
+	s.hyperSwitchDeployment = canonical
+	return nil
 }
 
 func (s *MoneyService) custodiansRegistry() *custodians.Registry {

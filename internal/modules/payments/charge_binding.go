@@ -12,21 +12,29 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
+	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchants"
 )
 
-func custodiansOrStatic(reg *custodians.Registry) *custodians.Registry {
+func custodiansOrDefault(reg *custodians.Registry) *custodians.Registry {
 	if reg != nil {
 		return reg
 	}
-	return custodians.DefaultStatic()
+	return custodians.Default()
+}
+
+// CustodyOf is the custody configuration bound to d (db.MerchantConfig); nil
+// when none is.
+func CustodyOf(d *db.DB) *merchants.Service {
+	custody, _ := d.MerchantConfig().(*merchants.Service)
+	return custody
 }
 
 // RequiresCustodianBinding reports whether custodianKind's descriptor requires
 // an immutable custody policy binding.
 func RequiresCustodianBinding(reg *custodians.Registry, custodianKind string) bool {
-	adapter, ok := custodiansOrStatic(reg).Lookup(custodianKind)
+	adapter, ok := custodiansOrDefault(reg).Lookup(custodianKind)
 	if !ok {
 		return false
 	}
@@ -35,25 +43,19 @@ func RequiresCustodianBinding(reg *custodians.Registry, custodianKind string) bo
 
 // resolveBindingFreezer resolves the BindingFreezer for custodianKind. Whether
 // a binding is required is always decided from the custodian's Descriptor
-// (RequiresBinding). When a binding is required and an explicit registry is
-// supplied, reg must provide a BindingFreezer — static/incomplete registries
-// fail closed rather than silently waiving the binding requirement.
+// (RequiresBinding). Static/incomplete registries without a registered
+// BindingFreezer fail closed rather than silently waiving the requirement.
 func resolveBindingFreezer(reg *custodians.Registry, custodianKind string) (custodians.BindingFreezer, bool, error) {
-	adapter, ok := custodiansOrStatic(reg).Lookup(custodianKind)
+	r := custodiansOrDefault(reg)
+	adapter, ok := r.Lookup(custodianKind)
 	if !ok || !adapter.Descriptor().RequiresBinding {
 		return nil, false, nil
 	}
-	if reg != nil {
-		freezer, ok := custodians.As[custodians.BindingFreezer](reg, custodianKind)
-		if !ok {
-			return nil, true, fmt.Errorf("custodian %s requires a binding freezer", custodianKind)
-		}
-		return freezer, true, nil
+	freezer, ok := custodians.As[custodians.BindingFreezer](r, custodianKind)
+	if !ok {
+		return nil, true, fmt.Errorf("custodian %s requires a binding freezer", custodianKind)
 	}
-	if adapter.Protocol() == custodians.ProtocolHyperSwitch {
-		return hyperSwitchBindingFreezer{}, true, nil
-	}
-	return nil, true, fmt.Errorf("custodian %s requires a binding freezer", custodianKind)
+	return freezer, true, nil
 }
 
 // ValidateCustodianBinding checks that binding matches custodianKind's

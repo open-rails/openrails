@@ -13,7 +13,6 @@ import (
 
 	"go.opentelemetry.io/otel/metric"
 
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -189,9 +188,9 @@ type Runtime struct {
 	// WebhookLiveness records what verifying each webhook found about its
 	// source. Nil-safe: recording never fails a webhook.
 	WebhookLiveness *webhooks.Liveness
-	// BasisTheoryWebhooks verifies Basis Theory deliveries against each money
-	// class's published key, fetched over the Basis Theory wire.
-	BasisTheoryWebhooks *basistheory.WebhookVerifiers
+	// CustodianTransports holds optional test HTTP transports for custodian
+	// adapters wired by the composition root.
+	CustodianTransports custodians.Transports
 
 	MoneyCharger *checkout.ScopedCharger
 	Merchants    *merchants.Service

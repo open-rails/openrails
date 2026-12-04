@@ -62,14 +62,11 @@ func prepareEngineNMICharge(ctx context.Context, resolver *MerchantCollectionAda
 		return nil, err
 	}
 	custodian, ok := resolver.custodiansRegistry().Lookup(method.Custodian)
-	if !ok {
+	if !ok || !custodian.Reaches(models.RailNMI) {
 		return nil, errors.New("engine NMI custody unsupported")
 	}
-	switch custodian.Protocol() {
-	case custodians.ProtocolBasisTheory:
-		return resolver.ResolveBasisTheoryNMICharge(ctx, method, psp)
-	case custodians.ProtocolHyperSwitch:
-		return PrepareHyperSwitchCharge(ctx, resolver, method, psp, binding)
+	if !custodian.Bound() {
+		return resolver.ResolveCustodianProxyCharge(ctx, method, psp, binding)
 	}
 	if method.Custodian != models.CustodianNMI {
 		return nil, errors.New("engine NMI custody unsupported")

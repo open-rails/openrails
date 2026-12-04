@@ -328,7 +328,7 @@ func blockedRenewalMove(ctx context.Context, d *db.DB, sub *models.Subscription,
 // Prepared renewals name the local obligation. Native calls must still match
 // their immutable remote binding; an engine call must carry its prior boundary.
 func lockedRenewalSubscription(ctx context.Context, d *db.DB, params *RenewMembershipParams) (*models.Subscription, error) {
-	if params.PaymentPSPID != uuid.Nil && (params.Prepared == nil || params.PreviousPeriodEnd == nil || params.PaymentCustodian != models.CustodianPlatform || params.ProviderBill != nil) {
+	if desc, ok := custodians.DescriptorOf(params.PaymentCustodian); params.PaymentPSPID != uuid.Nil && (params.Prepared == nil || params.PreviousPeriodEnd == nil || !ok || !desc.PortableAcrossPSPs || params.ProviderBill != nil) {
 		return nil, errors.New("payment account requires an accepted platform renewal")
 	}
 	repo := NewSubscriptionRepo(d)

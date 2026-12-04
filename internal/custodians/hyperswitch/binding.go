@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/url"
 	"strings"
 
 	"github.com/open-rails/openrails/internal/custodians"
@@ -23,12 +22,7 @@ type Binding struct {
 
 // CanonicalDeploymentURL validates and normalizes a HyperSwitch deployment base URL.
 func CanonicalDeploymentURL(raw string) (string, error) {
-	canonical := strings.TrimRight(raw, "/")
-	u, err := url.Parse(canonical)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") || strings.TrimSpace(raw) != raw {
-		return "", fmt.Errorf("%w: HyperSwitch deployment binding is invalid", custodians.ErrInvalidBinding)
-	}
-	return canonical, nil
+	return custodians.CanonicalDeploymentURL(raw)
 }
 
 // Validate checks that b names a canonical HyperSwitch account, profile, and deployment.
@@ -68,11 +62,14 @@ func (c *Custodian) FreezeBinding(creds custodians.Credentials) (custodians.Froz
 	if kind := custodians.Normalize(creds.Kind); kind != "" && kind != models.CustodianHyperSwitch {
 		return nil, fmt.Errorf("%w: unexpected custodian kind %q", custodians.ErrInvalidBinding, creds.Kind)
 	}
+	if c.liveFixtureBlocked(creds.Environment) {
+		return nil, fmt.Errorf("%w: live HyperSwitch cannot use fixture deployment", custodians.ErrInvalidBinding)
+	}
 	parsed, err := custodians.ParseSettings(models.CustodianHyperSwitch, creds.Settings)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", custodians.ErrInvalidBinding, err)
 	}
-	canonical, err := CanonicalDeploymentURL(creds.DeploymentURL)
+	canonical, err := CanonicalDeploymentURL(c.deploymentURL(creds))
 	if err != nil {
 		return nil, err
 	}

@@ -1,5 +1,6 @@
 // Package basistheory provides the concrete Basis Theory custodian adapter,
-// including inbound Basis Theory webhook ingestion.
+// including inbound Basis Theory webhook ingestion, proxy charging, token
+// capture, account updating, network token provisioning, and card removal.
 package basistheory
 
 import (
@@ -7,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	btint "github.com/open-rails/openrails/internal/integrations/basistheory"
@@ -25,6 +28,7 @@ var defaultVerifiers btint.WebhookVerifiers
 
 // Deps supplies the runtime collaborators used by the Basis Theory custodian adapter.
 type Deps struct {
+	Transport http.RoundTripper
 	Verifiers *btint.WebhookVerifiers
 	Log       *slog.Logger
 }
@@ -32,22 +36,37 @@ type Deps struct {
 // Custodian is the concrete Basis Theory neutral vault adapter.
 type Custodian struct {
 	custodians.StaticAdapter
-	deps Deps
+	deps      Deps
+	verifiers *btint.WebhookVerifiers
 }
 
 // New constructs the Basis Theory custodian adapter.
 func New(deps Deps) *Custodian {
+	verifiers := deps.Verifiers
+	if verifiers == nil && deps.Transport != nil {
+		verifiers = &btint.WebhookVerifiers{Transport: deps.Transport}
+	}
 	return &Custodian{
 		StaticAdapter: custodians.StaticAdapterFor(models.CustodianBasisTheory),
 		deps:          deps,
+		verifiers:     verifiers,
 	}
 }
 
-func (c *Custodian) verifiers() *btint.WebhookVerifiers {
-	if c != nil && c.deps.Verifiers != nil {
-		return c.deps.Verifiers
+func (c *Custodian) webhookVerifiers() *btint.WebhookVerifiers {
+	if c != nil && c.verifiers != nil {
+		return c.verifiers
 	}
 	return &defaultVerifiers
+}
+
+// WebhookKeyURL selects Basis Theory's CDN webhook public key for the
+// custodian's money class.
+func WebhookKeyURL(class string) string {
+	if class != config.ClassLive {
+		return btint.TestWebhookKeyURL
+	}
+	return btint.ProdWebhookKeyURL
 }
 
 func (c *Custodian) WebhookSource() models.EventSource   { return models.EventSourceBasisTheory }
@@ -80,7 +99,7 @@ func (c *Custodian) ExtractAccountID(req rails.WebhookRequest) (string, any, *ra
 func (c *Custodian) CheckCandidate(ctx context.Context, req rails.WebhookRequest, candidate rails.WebhookCandidate) (rails.WebhookCheckResult, error) {
 	sig := req.Headers.Get(btint.SignatureHeader)
 	sigVersion := req.Headers.Get(btint.SignatureVersionHeader)
-	err := c.verifiers().For(webhooks.BasisTheoryWebhookKeyURL(candidate.Environment)).Verify(ctx, req.Body, sig, sigVersion)
+	err := c.webhookVerifiers().For(WebhookKeyURL(candidate.Environment)).Verify(ctx, req.Body, sig, sigVersion)
 	return rails.WebhookCheckResult{
 		Verified: sig,
 		Keyed:    true,
@@ -129,7 +148,7 @@ func (c *Custodian) Apply(ctx context.Context, dispatcher any, msg rails.Webhook
 	if !ok || d == nil {
 		return fmt.Errorf("basistheory webhook dispatcher is required")
 	}
-	return d.ApplyBasisTheoryWebhook(ctx, msg)
+	return c.applyWebhook(ctx, d, msg)
 }
 
 var (

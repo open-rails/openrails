@@ -12,7 +12,6 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/integrations/vault"
 	"github.com/open-rails/openrails/internal/logx"
 )
@@ -30,7 +29,7 @@ func (s *Service) CustodianConfig(ctx context.Context, id billing.MerchantID, cu
 	if !ok || c.Archived {
 		return nil, ErrCustodianNotDeclared
 	}
-	if c.Kind == models.CustodianPlatform {
+	if d, ok := custodians.DescriptorOf(c.Kind); ok && d.Hosted {
 		return s.PlatformCustodianConfig(ctx, id, custodianID)
 	}
 	desc, ok := custodians.Get(c.Kind)
@@ -46,29 +45,8 @@ func (s *Service) CustodianConfig(ctx context.Context, id billing.MerchantID, cu
 	if err != nil {
 		return nil, err
 	}
-	base := ""
-	if c.Kind == models.CustodianBasisTheory {
-		base = basistheory.DefaultBaseURL
-		if c.Environment == config.ClassTest {
-			base = "https://api.test.basistheory.com"
-		}
-	}
-	return &config.ResolvedCustodian{Key: c.Key, Custodian: c.Kind, Environment: c.Environment, AccountID: c.AccountID, APIKey: c.Secret(custodians.SecretAPIKey), PublicAPIKey: settings.PublicAPIKey, APIBaseURL: base,
+	return &config.ResolvedCustodian{Key: c.Key, Custodian: c.Kind, Environment: c.Environment, AccountID: c.AccountID, APIKey: c.Secret(custodians.SecretAPIKey), PublicAPIKey: settings.PublicAPIKey, APIBaseURL: desc.DefaultEndpoint(c.Environment),
 		AccountUpdater: settings.AccountUpdater, AccountUpdaterLookaheadDays: settings.LookaheadDays(), NetworkTokens: settings.NetworkTokens}, nil
-}
-
-// BasisTheoryCustodianConfig resolves the saved instrument's original Basis Theory
-// or platform custody. Merchant credentials never fall back to the operator's
-// hosted vault.
-func (s *Service) BasisTheoryCustodianConfig(ctx context.Context, id billing.MerchantID, custodianID uuid.UUID) (*config.ResolvedCustodian, error) {
-	cfg, err := s.CustodianConfig(ctx, id, custodianID)
-	if err != nil {
-		return nil, err
-	}
-	if custodians.ProtocolOf(cfg.Custodian) != custodians.ProtocolBasisTheory {
-		return nil, ErrCustodianNotDeclared
-	}
-	return cfg, nil
 }
 
 // PlatformCustodianConfig reads operator-managed credentials, never a merchant
@@ -121,12 +99,10 @@ func (s *Service) PlatformCustodianConfig(ctx context.Context, id billing.Mercha
 			return nil, errors.New("platform vault collection applications must be merchant-specific")
 		}
 	}
-	base := basistheory.DefaultBaseURL
-	if c.Environment == config.ClassTest {
-		base = "https://api.test.basistheory.com"
-	}
+	desc, _ := custodians.DescriptorOf(c.Kind)
+	base := desc.DefaultEndpoint(c.Environment)
 	armed, lookahead := platformAccountUpdater(ctx, s.Log, prefix+"/platform_vault/"+s.platformVault.TenantID, doc.Data)
-	return &config.ResolvedCustodian{Key: config.PlatformCustodianKey, Custodian: models.CustodianPlatform,
+	return &config.ResolvedCustodian{Key: config.PlatformCustodianKey, Custodian: c.Kind,
 		Environment: c.Environment,
 		APIBaseURL:  base,
 		AccountID:   s.platformVault.TenantID, APIKey: keys.APIKey, PublicAPIKey: app.PublicAPIKey,

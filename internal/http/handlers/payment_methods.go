@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -212,21 +213,25 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 			return
 		}
-		// A PSP storing its cards in Basis Theory, the merchant's tenant or the
-		// hosted vault, saves them through one verified token-intent flow.
-		var tokenVault *merchants.CustodianScope
+		// A PSP storing its cards in a neutral vault dispatches by the
+		// custodian's CaptureMode (token-intent vs session capture).
+		var vault *merchants.CustodianScope
+		var vaultDesc custodians.Descriptor
 		if found && psp.CustodianID != nil {
 			custodian, ok, err := registry.CustodianScopeByID(r.Request.Context(), mid, *psp.CustodianID)
 			if err != nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
 				return
 			}
-			if ok && !custodian.Archived && (custodian.Kind == models.CustodianBasisTheory || custodian.Kind == models.CustodianPlatform) {
-				tokenVault = &custodian
+			if !ok {
+				r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
+				return
 			}
+			vault = &custodian
+			vaultDesc, _ = custodians.DescriptorOf(custodian.Kind)
 		}
-		if tokenVault != nil {
-			if !found || psp.Archived || psp.Rail != string(models.RailNMI) {
+		if vault != nil && !vault.Archived && vaultDesc.CaptureMode == custodians.CaptureTokenIntent {
+			if !found || psp.Archived || !vaultDesc.SupportsRail(models.Rail(psp.Rail)) {
 				r.APIError(api.Coded(billing.CodeInvalidParam, "card setup through a token vault requires an available NMI PSP").WithParam("psp_id"))
 				return
 			}
@@ -239,20 +244,11 @@ func savePaymentMethod(r *httprequest.Request, user *checkout.CustomerIdentity, 
 			}
 			ctx, cancel := r.Budget(createPaymentMethodTimeout)
 			defer cancel()
-			saved, err := r.State.PurchaseService.SaveBasisTheoryCard(db.WithCustodianID(ctx, tokenVault.ID), req, user)
+			saved, err := r.State.PurchaseService.SaveTokenVaultCard(db.WithCustodianID(ctx, vault.ID), req, user)
 			writeSavedCard(r, user, http.StatusCreated, saved, err)
 			return
 		}
-		custodianKind := ""
-		if found && psp.CustodianID != nil {
-			custodian, found, readErr := registry.CustodianScopeByID(r.Request.Context(), mid, *psp.CustodianID)
-			if readErr != nil || !found {
-				r.ErrorCode(billing.CodeServiceUnavailable, "card custody unavailable")
-				return
-			}
-			custodianKind = custodian.Kind
-		}
-		if custodianKind == models.CustodianHyperSwitch {
+		if vault != nil && vaultDesc.CaptureMode == custodians.CaptureSession {
 			if r.State.CollectionService == nil {
 				r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 				return
@@ -393,7 +389,7 @@ func ConfirmPaymentMethod(r *httprequest.Request) {
 	if r.Request.ContentLength != 0 && !r.BindJSON(&req) || refuseCardNumber(r, req) {
 		return
 	}
-	if method.Custodian == models.CustodianHyperSwitch {
+	if desc, ok := custodians.DescriptorOf(method.Custodian); ok && desc.CaptureMode == custodians.CaptureSession {
 		if r.State.CollectionService == nil {
 			r.ErrorCode(billing.CodeServiceUnavailable, "card capture unavailable")
 			return

@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/api"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
@@ -51,18 +52,17 @@ func readLimitedWebhookBody(r *httprequest.Request, maxBytes int64) ([]byte, boo
 }
 
 // canonicalWebhookRail normalizes a webhook URL's rail segment to the rail (or
-// event source) it names.
-func canonicalWebhookRail(rail string) string {
-	rail = strings.Trim(strings.ToLower(rail), " /")
-	// A Basis Theory event's source is the custodian itself, not a rail.
-	if rail == "basistheory" {
-		return string(models.EventSourceBasisTheory)
-	}
-	return rail
+// event source) it names, honoring any custodian WebhookPathAliases.
+func canonicalWebhookRail(reg *custodians.Registry, rail string) string {
+	return reg.CanonicalWebhookSource(rail)
 }
 
 func Webhook(r *httprequest.Request) {
-	provider := canonicalWebhookRail(r.Param("rail"))
+	var custReg *custodians.Registry
+	if r.State != nil {
+		custReg = r.State.Custodians
+	}
+	provider := canonicalWebhookRail(custReg, r.Param("rail"))
 	var ingestor rails.WebhookIngestor
 	hasIngestor := false
 	if r.State != nil {

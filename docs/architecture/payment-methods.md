@@ -36,7 +36,7 @@ agreement, and keeps each card true to its vault.
 - **Stripe** (`SaveStripeCard`): a SetupIntent on the PSP's own Stripe customer
   (`psp_customers`), keyed by the card's deterministic id; a bank challenge
   answers `requires_action`, finished by `POST /v1/me/payment-methods/{id}/confirm`.
-- **Basis Theory or platform vault** (`SaveBasisTheoryCard`), **HyperSwitch**
+- **Basis Theory or platform vault** (`SaveTokenVaultCard`), **HyperSwitch**
   (`SaveCustodianCard`, then confirm with `ConfirmCustodianCard`).
 
 A card saved through a PSP lands in the vault the PSP names (its `custodian`): its own, which makes the card that PSP's alone, or a neutral one. A neutral vault's card has no `psp_id`: a charge no obligation binds to a PSP goes to the one live PSP of its rail that names the vault (`payments.RoutePSP`; none or two is `ErrNoRoute`), and one an obligation binds goes through its PSP when `payments.MayCharge` allows. A save left in `requires_action` is removed after 24 hours (`payment.SetupAbandonAfter`).

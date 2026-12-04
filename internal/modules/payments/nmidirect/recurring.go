@@ -7,9 +7,21 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
 )
+
+// ValidateRecurringAccount keeps NMI references on their source gateway account
+// until cross-account reference handling is confirmed. Vault access alone does
+// not establish that a destination can continue an existing recurring payment.
+func ValidateRecurringAccount(source, destination uuid.UUID) error {
+	if source == uuid.Nil || source != destination {
+		return errors.New("NMI recurring reference requires its original gateway account")
+	}
+	return nil
+}
 
 // ChargeInitialRecurring executes the direct sale leg of an accepted engine
 // enrollment. Its caller owns consent, the durable submission fence, qualified

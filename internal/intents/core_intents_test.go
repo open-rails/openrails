@@ -110,8 +110,68 @@ func TestRefundIntentForAndIrreversibleCatalog(t *testing.T) {
 	}
 }
 
+type stubMethodDeleteAdapter struct {
+	rails []string
+}
+
+func (s *stubMethodDeleteAdapter) Rails() []string { return s.rails }
+func (*stubMethodDeleteAdapter) Refuse(context.Context, *models.PaymentMethod) error {
+	return nil
+}
+func (*stubMethodDeleteAdapter) Admit(context.Context, *Store, *models.PaymentMethod) (gen.BillingProviderIntent, error) {
+	return gen.BillingProviderIntent{}, nil
+}
+func (*stubMethodDeleteAdapter) CheckRelevance(context.Context, gen.BillingProviderIntent) (Relevance, error) {
+	return StillRelevant(), nil
+}
+func (*stubMethodDeleteAdapter) Execute(context.Context, gen.BillingProviderIntent) Outcome {
+	return Succeeded(nil)
+}
+func (*stubMethodDeleteAdapter) Verify(context.Context, gen.BillingProviderIntent) Outcome {
+	return Succeeded(nil)
+}
+func (*stubMethodDeleteAdapter) ValidateRequest(in gen.BillingProviderIntent) error {
+	var p struct {
+		CustomerID      uuid.UUID `json:"customer_id"`
+		PaymentMethodID uuid.UUID `json:"payment_method_id"`
+	}
+	if err := json.Unmarshal(in.Payload, &p); err != nil || p.CustomerID == uuid.Nil || p.PaymentMethodID == uuid.Nil {
+		return payments.ErrPaymentMethodDeleteUnsafe
+	}
+	return nil
+}
+func (*stubMethodDeleteAdapter) MatchesCard(in gen.BillingProviderIntent, pm *models.PaymentMethod) bool {
+	var p struct {
+		CustomerID      uuid.UUID `json:"customer_id"`
+		PaymentMethodID uuid.UUID `json:"payment_method_id"`
+	}
+	return json.Unmarshal(in.Payload, &p) == nil && p.PaymentMethodID == pm.ID && p.CustomerID == pm.CustomerID
+}
+func (*stubMethodDeleteAdapter) TargetCard(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, bool) {
+	var p struct {
+		CustomerID      uuid.UUID `json:"customer_id"`
+		PaymentMethodID uuid.UUID `json:"payment_method_id"`
+	}
+	if json.Unmarshal(in.Payload, &p) != nil || p.PaymentMethodID == uuid.Nil || p.CustomerID == uuid.Nil {
+		return uuid.Nil, uuid.Nil, false
+	}
+	return p.PaymentMethodID, p.CustomerID, true
+}
+func (*stubMethodDeleteAdapter) ValidateArchived(in gen.BillingProviderIntent) (uuid.UUID, uuid.UUID, error) {
+	var p struct {
+		CustomerID      uuid.UUID `json:"customer_id"`
+		PaymentMethodID uuid.UUID `json:"payment_method_id"`
+	}
+	if err := json.Unmarshal(in.Payload, &p); err != nil || p.PaymentMethodID == uuid.Nil || p.CustomerID == uuid.Nil || !DeletedMethodActorMatches(in, p.CustomerID) {
+		return uuid.Nil, uuid.Nil, payments.ErrPaymentMethodDeleteUnsafe
+	}
+	return p.PaymentMethodID, p.CustomerID, nil
+}
+
 func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
-	h := NewMethodDeleteHandler(nil, nil, nil, clockwork.NewFakeClock())
+	platStub := &stubMethodDeleteAdapter{rails: []string{models.CustodianPlatform, models.CustodianBasisTheory}}
+	hsStub := &stubMethodDeleteAdapter{rails: []string{models.CustodianHyperSwitch}}
+	h := NewMethodDeleteHandler(nil, nil, clockwork.NewFakeClock(), hsStub, platStub)
 	if h.Type() != TypeMethodDelete || TypeMethodDelete != custodians.DeleteMethod {
 		t.Fatalf("Type() = %q, want %q", h.Type(), custodians.DeleteMethod)
 	}
@@ -138,19 +198,13 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 		t.Fatal("non-NMI method_delete must never report RemovalNeedsSupport")
 	}
 
-	// Verify DeletedMethod validates platform/basis_theory, hyperswitch, and nmi under TypeMethodDelete.
+	// Verify DeletedMethod, DecodeMethodDeleteRequest, authority and card-matching
+	// dispatch through registered MethodDeleteAdapter codecs.
 	mid, cid, pmid, custID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	actor := cid.String()
-	platPayload, _ := json.Marshal(PlatformMethodDeletePayload{
-		CustomerID:      cid,
-		PaymentMethodID: pmid,
-		Instrument: payments.FrozenInstrument{
-			Custodian:     models.CustodianPlatform,
-			CustodianID:   custID,
-			RailMethodRef: "tok_123",
-		},
-		TenantID:    "tenant_1",
-		Environment: "test",
+	platPayload, _ := json.Marshal(map[string]any{
+		"customer_id":       cid,
+		"payment_method_id": pmid,
 	})
 	platEvidence, _ := json.Marshal(map[string]any{"verified_absent": true, "vendor_method_id": "tok_123"})
 	platRow := gen.BillingProviderIntent{
@@ -165,6 +219,9 @@ func TestMethodDeleteHandlerResolveSupportAndHelpers(t *testing.T) {
 		Status:         StatusSucceeded,
 		Payload:        platPayload,
 		ResultEvidence: platEvidence,
+	}
+	if err := DecodeMethodDeleteRequest(platRow); err != nil {
+		t.Fatalf("DecodeMethodDeleteRequest(platform) = %v", err)
 	}
 	gotPM, gotCust, err := DeletedMethod(platRow)
 	if err != nil || gotPM != pmid || gotCust != cid {

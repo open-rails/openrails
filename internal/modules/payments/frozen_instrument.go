@@ -55,7 +55,7 @@ func (i FrozenInstrument) ValidateCustody() error {
 // ValidateCustodyWith checks a frozen instrument's custody against reg
 // (falling back to the built-in custodians when reg is nil).
 func (i FrozenInstrument) ValidateCustodyWith(reg *custodians.Registry) error {
-	if _, ok := custodiansOrStatic(reg).Lookup(i.Custodian); !ok || i.CustodianID == uuid.Nil {
+	if _, ok := custodiansOrDefault(reg).Lookup(i.Custodian); !ok || i.CustodianID == uuid.Nil {
 		return fmt.Errorf("frozen instrument custody %q is incomplete", i.Custodian)
 	}
 	return nil
