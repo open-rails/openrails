@@ -355,41 +355,41 @@ products:
 		// resend after a lost answer from one after a failed commit, so the
 		// resend charges the failure again. P1 derives both from the stored
 		// events and folds them at refill and posting.
-		for _, path := range []string{"gate-sync", "events-route"} {
-			t.Run(path, func(t *testing.T) {
-				w, _ := exactlyOnceWorld(t)
-				customer, _ := fundedCustomer(t, w)
-				stream := newStream()
-				failed := usageInput(customer, "failed-"+path, 0)
-				failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
-				events := []billing.UsageEvent{usageInput(customer, "used-"+path, 5), failed}
-				send := func(resend bool) error {
-					if path == "events-route" {
-						_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
-						return err
-					}
-					_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: events, Resend: resend})
+		lostAnswer := func(t *testing.T, path string) {
+			w, _ := exactlyOnceWorld(t)
+			customer, _ := fundedCustomer(t, w)
+			stream := newStream()
+			failed := usageInput(customer, "failed-"+path, 0)
+			failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
+			events := []billing.UsageEvent{usageInput(customer, "used-"+path, 5), failed}
+			send := func(resend bool) error {
+				if path == "events-route" {
+					_, err := w.alpha.Usage().Create(t.Context(), billing.CreateUsageEventsParams{Events: events})
 					return err
 				}
-				// The first attempt commits and its answer is lost.
-				var lost sync.Once
-				t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-					if site.Point == failpoint.Committed && (site.Kind == usagestreams.FailpointKind || site.Kind == usagestreams.EventsFailpointKind) {
-						var err error
-						lost.Do(func() { err = errors.New("the answer is lost after the commit") })
-						return err
-					}
-					return nil
-				}))
-				require.Error(t, send(false))
-				// 5 units of quota and 300 of the failure past its grace.
-				require.EqualValues(t, 5, quotaTaken(t, w))
-				balance(t, w.alpha, customer, 695, 5, 700)
-				require.NoError(t, send(true))
-				require.EqualValues(t, 5, quotaTaken(t, w), "the allowance is taken once")
-				balance(t, w.alpha, customer, 695, 5, 700)
-			})
+				_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Events: events, Resend: resend})
+				return err
+			}
+			// The first attempt commits and its answer is lost.
+			var lost sync.Once
+			t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+				if site.Point == failpoint.Committed && (site.Kind == usagestreams.FailpointKind || site.Kind == usagestreams.EventsFailpointKind) {
+					var err error
+					lost.Do(func() { err = errors.New("the answer is lost after the commit") })
+					return err
+				}
+				return nil
+			}))
+			require.Error(t, send(false))
+			// 5 units of quota and 300 of the failure past its grace.
+			require.EqualValues(t, 5, quotaTaken(t, w))
+			balance(t, w.alpha, customer, 695, 5, 700)
+			require.NoError(t, send(true))
+			require.EqualValues(t, 5, quotaTaken(t, w), "the allowance is taken once")
+			balance(t, w.alpha, customer, 695, 5, 700)
 		}
+		t.Run("gate-sync", func(t *testing.T) { lostAnswer(t, "gate-sync") })
+		t.Run("events-route", func(t *testing.T) { lostAnswer(t, "events-route") })
 	})
 
 	t.Run("OR-J24-S164/a-batchs-statements-do-not-grow-with-its-events-and-carry-none-of-them", func(t *testing.T) {
