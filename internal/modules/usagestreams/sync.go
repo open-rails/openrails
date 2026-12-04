@@ -170,24 +170,10 @@ func (s Syncer) Sync(ctx context.Context, p billing.SyncUsageParams) (*billing.S
 			return nil, err
 		}
 	}
-	// A new customer's accounts open, and their postings queue, in a short
-	// transaction of their own: syncs that carry its first usage wait on
-	// each other only for that, never for each other's whole sync. Accounts
-	// the replica opened before write nothing here.
-	if accounts := s.Money.NewUsageAccounts(ctx, mid.UUID(), p.Usage, s.Now()); len(accounts) > 0 {
-		err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			q := gen.New(tx)
-			if err := setLockTimeout(ctx, q, lockBudget); err != nil {
-				return err
-			}
-			return s.Money.WithDatabase(s.DB.NewWithPgxTx(tx)).OpenUsageAccounts(ctx, q, mid.UUID(), accounts)
-		})
-		if lockTimedOut(err) {
-			return nil, errLockBudget
-		}
-		if err != nil {
-			return nil, err
-		}
+	if err := s.openAccounts(ctx, mid.UUID(), p); lockTimedOut(err) {
+		return nil, errLockBudget
+	} else if err != nil {
+		return nil, err
 	}
 	var out *billing.SyncUsageResult
 	var run *syncRun
@@ -369,6 +355,72 @@ func (r *syncRun) sync() (*billing.SyncUsageResult, error) {
 		return nil, err
 	}
 	return r.result, nil
+}
+
+// openAccounts opens a new customer's accounts, and queues their postings,
+// in a short transaction of its own ahead of the sync's: syncs that carry its
+// first usage wait on each other only for that, never for each other's whole
+// sync. Only items the sync will take count: those its checks pass and the
+// ingest window holds, in the run after the stream's settled number, on a
+// stream that is kept, while the event store answers. Accounts the replica
+// queued, not yet due for posting, write nothing.
+func (s Syncer) openAccounts(ctx context.Context, merchantID uuid.UUID, p billing.SyncUsageParams) error {
+	if store := s.DB.EventStore(); store == nil || store.Availability() != nil {
+		return nil
+	}
+	now := s.Now()
+	from, to := now.Add(-retention.UsageIngestWindow), now.Add(retention.UsageClockSkew)
+	check := &syncRun{Syncer: s}
+	takes := func(u billing.UsageItem) bool {
+		return check.checkItem(u) == nil && (u.OccurredAt.IsZero() || !u.OccurredAt.Before(from) && !u.OccurredAt.After(to))
+	}
+	var usable []billing.UsageItem
+	for _, u := range p.Usage {
+		if takes(u) {
+			usable = append(usable, u)
+		}
+	}
+	if len(s.Money.NewUsageAccounts(ctx, merchantID, usable, now)) == 0 {
+		return nil
+	}
+	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if _, err := q.SetConfig(ctx, gen.SetConfigParams{Setting: "transaction_timeout", Value: strconv.Itoa(int(limits.SyncTimeout / time.Millisecond)), IsLocal: true}); err != nil {
+			return err
+		}
+		if err := setLockTimeout(ctx, q, lockBudget); err != nil {
+			return err
+		}
+		id := p.StreamID.UUID()
+		settled, err := q.GetUsageStreamSettled(ctx, gen.GetUsageStreamSettledParams{MerchantID: merchantID, ID: id})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			sec, nsec := id.Time().UnixTime()
+			if time.Unix(sec, nsec).Before(now.Add(-(retention.UsageStreams - streamIDSkew))) {
+				return nil // the sync answers usage_stream_not_found
+			}
+			if len(p.Usage) > 0 {
+				settled = p.Usage[0].N - 1
+			}
+		case err != nil:
+			return err
+		}
+		var taken []billing.UsageItem
+		for next, i := settled+1, 0; i < len(p.Usage); i++ {
+			u := p.Usage[i]
+			if u.N < next {
+				continue
+			}
+			if u.N > next {
+				break // past a gap: refused usage_out_of_order
+			}
+			next++
+			if takes(u) {
+				taken = append(taken, u)
+			}
+		}
+		return s.Money.WithDatabase(s.DB.NewWithPgxTx(tx)).OpenUsageAccounts(ctx, q, merchantID, s.Money.NewUsageAccounts(ctx, merchantID, taken, now))
+	})
 }
 
 // lockStream locks the stream, creating it on its first sync, and renews it
