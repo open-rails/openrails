@@ -9,9 +9,9 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/cadence"
 )
 
@@ -43,7 +43,7 @@ type Group = billing.MetricsGroup
 
 const (
 	GroupBusiness Group = "business" // the health overview and reports
-	GroupOps      Group = "ops"      // operator signals: the ops view and findings
+	GroupOps      Group = "ops"      // operator signals: the ops view and incidents
 )
 
 // Direction is which way a change is good news.
@@ -72,11 +72,11 @@ const (
 	FamRunoff         Family = "runoff"          // what paid lines will still recognise, folded in Go (revenue.go)
 	FamDepletion      Family = "depletion"       // per-customer balance vs trailing-7d burn
 	FamWebhookHealth  Family = "webhook_health"  // snapshot over psp_sync_state webhook watermarks
-	FamWebhookDaily   Family = "webhook_daily"   // flow over webhook_health_daily counter buckets
+	FamSignals        Family = "signals"         // flow over signal_counts' hourly counts
 	FamAttempts       Family = "attempts"        // flow over payment_attempts (attempted_at)
 	FamPurchases      Family = "purchases"       // flow over purchases, one per purchase_id (first attempt)
 	FamRebillCycles   Family = "rebill_cycles"   // cohort over renewals (due_at: the period that came due)
-	FamFindings       Family = "findings"        // snapshot over operator_findings: open at t
+	FamIncidents      Family = "incidents"       // snapshot over incidents: open at t
 	FamCheckouts      Family = "checkouts"       // flow over checkouts: purchases frozen for a customer (created_at)
 	FamSales          Family = "sales"           // flow over paid checkouts (completed_at)
 	FamDisputes       Family = "disputes"        // flow over disputes but fraud warnings (a chargeback when it became one, else disputed_at)
@@ -332,11 +332,11 @@ var Dimensions = []Dimension{
 	{Name: "recovered_by", Description: "what collected a cycle whose first outcome failed: dunning_retry | customer_retry | updated_card | late_provider_charge (empty otherwise)", Values: []string{"", "dunning_retry", "customer_retry", "updated_card", "late_provider_charge"}},
 	{Name: "recovery_attempt", Description: "the attempt that collected a failed cycle, counting the first: 1 (a missed cycle's first attempt) | 2 | 3 | 4 | 5+ (empty otherwise)", Values: []string{"", "1", "2", "3", "4", "5+"}},
 	{Name: "days_to_recover", Description: "whole days from a cycle's first failure to its collection (empty otherwise)"},
-	// Findings: problems OpenRails found.
-	{Name: "finding_type", Description: "finding type, e.g. life.provider_intent.stuck or pull.subscription.mismatch"},
-	{Name: "finding_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
-	{Name: "severity", Description: "finding severity", Values: []string{"critical", "high", "medium", "low"}},
-	{Name: "finding_status", Description: "requires_review (needs a person; the console's bell counts these) | reconcile_required (OpenRails is repairing it)", Values: []string{"requires_review", "reconcile_required"}},
+	// Incidents: problems OpenRails found.
+	{Name: "incident_type", Description: "incident type, e.g. operation.unsettled or pull.subscription.mismatch"},
+	{Name: "incident_group", Description: "orphaned (payment without access) | freeloader (access without payment) | duplicate_coverage (the same coverage paid twice) | other", Values: []string{"orphaned", "freeloader", "duplicate_coverage", "other"}},
+	{Name: "severity", Description: "incident severity", Values: []string{"critical", "high", "medium", "low"}},
+	{Name: "needs_person", Description: "true (a person is told) | false (OpenRails is repairing it)", Values: []string{"true", "false"}},
 	{Name: "member_state", Description: "a member's one state at t, the first that holds: at_risk (dunning, delinquent, or a card expiring before the renewal) | leaving (a decided cancel) | unknown (a subscription its provider has not confirmed) | new (a subscription's first period, first or returning) | stable (a later period) | no_subscription (grants, comps and one-off purchases)", Values: MemberStates},
 	{Name: "risk_reason", Description: "why MRR is at risk: past_due | needs_payment_method | unverified (a read of its provider could not confirm it; awaiting the provider is no risk) | card_expiring (its card expires before the renewal; never before one its source only claims, an unverified provider-run subscription's) | delinquent (its customer, in its currency); card_expiring and delinquent are read now only; on at_risk_recovery_rate, the reason the case entered with", Values: riskReasonValues()},
 }
@@ -866,16 +866,18 @@ var families = map[Family]familySpec{
 			"psp":  `COALESCE('psp_' || wh.psp_id::text, '')`,
 		},
 	},
-	FamWebhookDaily: {
+	// A source's subject is psp_<id> or custodian:<id> (signals.PSP,
+	// signals.Custodian).
+	FamSignals: {
 		Kind: "flow",
-		From: `billing.webhook_health_daily whd
-		LEFT JOIN billing.psps whp ON whp.merchant_id = whd.merchant_id AND whp.id = whd.psp_id
-		LEFT JOIN billing.custodians whc ON whc.merchant_id = whd.merchant_id AND whc.id = whd.custodian_id`,
-		TimeExpr: `whd.day_at`,
-		Calendar: true,
+		From: `billing.signal_counts sg
+		LEFT JOIN billing.psps sgp ON sgp.merchant_id = sg.merchant_id AND 'psp_' || sgp.id::text = sg.subject
+		LEFT JOIN billing.custodians sgc ON sgc.merchant_id = sg.merchant_id AND 'custodian:' || sgc.id::text = sg.subject`,
+		TimeExpr:  `sg.hour_at`,
+		BaseWhere: `sg.signal IN ('webhook.rejected', 'webhook.drift')`,
 		DimExprs: map[string]string{
-			"rail": `COALESCE(whp.rail, whc.kind)`,
-			"psp":  `COALESCE('psp_' || whd.psp_id::text, '')`,
+			"rail": `COALESCE(sgp.rail, sgc.kind)`,
+			"psp":  `CASE WHEN sgp.id IS NULL THEN '' ELSE sg.subject END`,
 		},
 	},
 	FamAttempts: {
@@ -974,17 +976,17 @@ var families = map[Family]familySpec{
 		},
 		DimValues: map[string][]string{"outcome": {"approved", "recovered", "lost", "open"}, "network_transaction_id": {"", "sent", "missing", "none"}},
 	},
-	FamFindings: {
+	FamIncidents: {
 		Kind: "snapshot",
-		From: `billing.operator_findings f`,
-		// Open at t: seen by t and unresolved then. A finding that reopened
+		From: `billing.incidents f`,
+		// Open at t: seen by t and unresolved then. An incident that reopened
 		// counts from its first sighting.
 		BaseWhere: `f.created_at <= edge.bucket AND (f.resolved_at IS NULL OR f.resolved_at > edge.bucket)`,
 		DimExprs: map[string]string{
-			"finding_type":   `f.finding_type`,
-			"finding_group":  findingGroup,
+			"incident_type":  `f.type`,
+			"incident_group": incidentGroup,
 			"severity":       `f.severity`,
-			"finding_status": `CASE WHEN f.resolved_at IS NULL AND f.requires_review OR f.resolved_at IS NOT NULL AND f.resolution <> 'enforced' THEN 'requires_review' ELSE 'reconcile_required' END`,
+			"needs_person":   `CASE WHEN f.needs_person THEN 'true' ELSE 'false' END`,
 		},
 	},
 }
@@ -1024,9 +1026,9 @@ var rebillCycles = fmt.Sprintf(`(SELECT d.merchant_id, d.subscription_id, COALES
 	SELECT s.merchant_id, s.id, s.psp_id, s.rail,
 		'engine'::text, s.current_period_ends_at, pr.currency, s.current_period_ends_at + %[1]s,
 		CASE WHEN s.status = 'awaiting_method' THEN 'method_unusable'
-			WHEN EXISTS (SELECT 1 FROM billing.operator_finding_records fs
-				WHERE fs.merchant_id = s.merchant_id AND fs.finding_type = 'life.due_pass.refused' AND fs.subject_key = s.id::text
-				AND fs.cleared_at IS NULL) THEN 'refused'
+			WHEN EXISTS (SELECT 1 FROM billing.incident_items fs JOIN billing.incidents n ON n.id = fs.incident_id
+				WHERE fs.merchant_id = s.merchant_id AND fs.type = 'renewal.stalled' AND fs.key = s.id::text
+				AND fs.cleared_at IS NULL AND n.subject = 'refused') THEN 'refused'
 			ELSE 'not_attempted' END::text
 		FROM billing.subscriptions s
 		JOIN billing.prices pr ON pr.merchant_id = s.merchant_id AND pr.id = s.price_id
@@ -1114,10 +1116,10 @@ const purchaseOutcome = `CASE WHEN ck.approved AND NOT ck.had_failure THEN 'appr
 	WHEN ck.last_at < @to - interval '1 hour' THEN 'failed'
 	ELSE 'open' END`
 
-// findingGroup sorts open findings into what they mean for the merchant.
-var findingGroup = `CASE WHEN f.finding_type IN (` + quoted(reconcile.OrphanedFindingTypes) + `) THEN 'orphaned'
-	WHEN f.finding_type IN (` + quoted(reconcile.FreeloaderFindingTypes) + `) THEN 'freeloader'
-	WHEN f.finding_type IN (` + quoted(reconcile.DuplicateCoverageFindingTypes) + `) THEN 'duplicate_coverage'
+// incidentGroup sorts open incidents into what they mean for the merchant.
+var incidentGroup = `CASE WHEN f.type IN (` + quoted([]string{incidents.AccessMissing}) + `) THEN 'orphaned'
+	WHEN f.type IN (` + quoted([]string{incidents.AccessUnjustified}) + `) THEN 'freeloader'
+	WHEN f.type IN (` + quoted([]string{incidents.BillingDuplicate, incidents.PullSubscriptionDuplicate}) + `) THEN 'duplicate_coverage'
 	ELSE 'other' END`
 
 func quoted(values []string) string {
@@ -1692,11 +1694,11 @@ var declared = []Measure{
 		Formula:     "COUNT(customers with balance / (7d burn / 7) <= 7 days)",
 		Dims:        []string{}},
 	// --- ops: operator signals, off the business overview ------------------------------
-	{Name: "open_findings", Class: ClassSnapshot, Family: FamFindings, Unit: "count", Group: GroupOps, Direction: DownIsGood,
-		Description: "findings open at t: problems OpenRails found that need a person or that it is repairing (finding_status), by finding_group: orphaned (payment without access; nonzero after a full sweep means the billing state machine is failing), freeloader (access without payment), duplicate_coverage, other",
-		Formula:     "COUNT(findings open at t)",
+	{Name: "open_incidents", Class: ClassSnapshot, Family: FamIncidents, Unit: "count", Group: GroupOps, Direction: DownIsGood,
+		Description: "incidents open at t: problems OpenRails found that need a person or that it is repairing (needs_person), by incident_group: orphaned (payment without access; nonzero after a full sweep means the billing state machine is failing), freeloader (access without payment), duplicate_coverage, other",
+		Formula:     "COUNT(incidents open at t)",
 		Expr:        `COUNT(f.id)`,
-		Dims:        []string{"finding_type", "finding_group", "severity", "finding_status"}},
+		Dims:        []string{"incident_type", "incident_group", "severity", "needs_person"}},
 	{Name: "verification_pressure", Class: ClassSnapshot, Family: FamSubsSnapshot, Unit: "count", Group: GroupOps, Direction: DownIsGood,
 		Description: "subscriptions awaiting provider verification past their paid-through date at t; its age trending up means verification (pull, probe, converge) is down",
 		Formula:     "COUNT(unverified subscriptions past paid-through at t)",
@@ -1712,15 +1714,15 @@ var declared = []Measure{
 		Formula:     "t - the last accepted webhook (or the PSP's creation), per PSP",
 		Expr:        `MAX(GREATEST(EXTRACT(EPOCH FROM (edge.bucket - COALESCE(wh.last_webhook_at, wh.created_at))), 0))::float8`,
 		Dims:        webhookDims},
-	{Name: "webhook_rejects", Class: ClassAdditive, Family: FamWebhookDaily, Unit: "count", Group: GroupOps, Direction: DownIsGood,
-		Description: "inbound webhooks that FAILED verification (bad signature / disallowed source), UTC-day buckets — a spike means webhooks arrive but the signing secret is wrong",
-		Formula:     "SUM(daily rejected counters)",
-		Expr:        `COALESCE(SUM(whd.rejected), 0)::bigint`,
+	{Name: "webhook_rejects", Class: ClassAdditive, Family: FamSignals, Unit: "count", Group: GroupOps, Direction: DownIsGood,
+		Description: "inbound webhooks that FAILED verification (bad signature / disallowed source), by hour — a spike means webhooks arrive but the signing secret is wrong",
+		Formula:     "SUM(webhook.rejected counts)",
+		Expr:        `COALESCE(SUM(sg.count) FILTER (WHERE sg.signal = 'webhook.rejected'), 0)::bigint`,
 		Dims:        webhookDims},
-	{Name: "webhook_drift_events", Class: ClassAdditive, Family: FamWebhookDaily, Unit: "count", Group: GroupOps, Direction: DownIsGood,
-		Description: "provider-state corrections that arrived by PULL with no webhook accepted since the previous pull (partial webhook breakage), UTC-day buckets",
-		Formula:     "SUM(daily drift counters)",
-		Expr:        `COALESCE(SUM(whd.drift), 0)::bigint`,
+	{Name: "webhook_drift_events", Class: ClassAdditive, Family: FamSignals, Unit: "count", Group: GroupOps, Direction: DownIsGood,
+		Description: "provider-state corrections that arrived by PULL with no webhook accepted since the previous pull (partial webhook breakage), by hour",
+		Formula:     "SUM(webhook.drift counts)",
+		Expr:        `COALESCE(SUM(sg.count) FILTER (WHERE sg.signal = 'webhook.drift'), 0)::bigint`,
 		Dims:        webhookDims},
 	{Name: "net_new_members", Class: ClassAdditive, Family: FamMemberMoves, Unit: "count", Direction: UpIsGood,
 		Description: "members' change in the bucket: customers who began holding access less those who stopped; by product_id, each product's (a move from one product to another is a leave of the first and a join of the second), filtered to products, holding any of them.: members' change over a period is this, its percentage this over members at the period's end less it. By member_state, customers who entered the state less those who left it: a move between states is a leave of one and an entry into the next",

@@ -2,11 +2,8 @@ package merchantdocs
 
 import (
 	"maps"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -23,21 +20,12 @@ func Declared(id billing.MerchantID, m billing.MerchantDocument, loaded time.Tim
 		DisplayName:      strings.TrimSpace(m.DisplayName),
 		MerchantSettings: m.MerchantSettings,
 	}
-	for i, w := range m.AlertWebhooks {
-		format := billing.AlertWebhookFormat(strings.ToLower(strings.TrimSpace(string(w.Format))))
-		if format == "" {
-			format = billing.AlertWebhookGeneric
-		}
-		enabled := w.Enabled == nil || *w.Enabled
-		merchant.AlertWebhooks = append(merchant.AlertWebhooks, AlertWebhook{
-			ID:   billing.AlertWebhookID(uuid.NewSHA1(id.UUID(), []byte("alert_webhook/"+strconv.Itoa(i)))),
-			Name: strings.TrimSpace(w.Name), URL: strings.TrimSpace(w.URL), Format: format, Enabled: enabled,
-			CreatedAt: loaded, UpdatedAt: loaded,
-		})
-	}
 	if n := m.Notifications; n != nil {
 		merchant.Notifications = &billing.NotificationsConfig{URL: strings.TrimSpace(n.URL), Producer: strings.TrimSpace(n.Producer),
 			Secrets: billing.NotificationsSecrets{SigningSecret: strings.TrimSpace(n.Secrets.SigningSecret)}}
+		for _, op := range n.Operators {
+			merchant.Notifications.Operators = append(merchant.Notifications.Operators, strings.TrimSpace(op))
+		}
 	}
 	if n := m.EventNotices; n != nil {
 		merchant.EventNotices = &billing.EventNoticesConfig{URL: strings.TrimSpace(n.URL),

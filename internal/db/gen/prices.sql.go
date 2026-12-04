@@ -31,8 +31,7 @@ INSERT INTO billing.prices (
     $12::boolean,
     $13::text[],
     $14::uuid, $15::jsonb, $16::int, $17::boolean,
-    COALESCE(NULLIF($18::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF($19::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    $18::timestamptz, $19::timestamptz,
     $20::bigint, $21::text, $22::text,
     $23::text, $24::jsonb, 0
 FROM billing.products catalog_product

@@ -22,11 +22,12 @@ import (
 const KindCheckoutExpiry = "openrails.checkout_session_expiry"
 
 // CheckoutExpiryWorker expires checkout sessions past their lifetime, invoice
-// collections left waiting on their customer and card saves left waiting for
-// the bank's authentication.
+// collections left waiting on their customer (a Stripe page on Stripe's word)
+// and card saves left waiting for the bank's authentication.
 type CheckoutExpiryWorker struct {
 	DB        *db.DB
 	Checkouts *checkout.Service
+	Pages     *payment.CollectionService
 	Clock     clockwork.Clock
 }
 
@@ -65,13 +66,21 @@ func (w CheckoutExpiryWorker) Pass(ctx context.Context) error {
 				}
 				for {
 					n, err := w.DB.Gen(ctx).ExpireWaitingCollections(ctx, gen.ExpireWaitingCollectionsParams{MerchantID: id, Now: now, RowLimit: checkoutExpiryBatch})
-					if err != nil || n < checkoutExpiryBatch {
+					if err != nil {
 						return err
+					}
+					if n < checkoutExpiryBatch {
+						break
 					}
 					if err := ctx.Err(); err != nil {
 						return err
 					}
 				}
+				if w.Pages == nil {
+					return nil
+				}
+				// One batch a pass: a page Stripe did not answer for is due again.
+				return w.Pages.ExpireLapsedPages(ctx, now, checkoutExpiryBatch)
 			}); err != nil {
 				failed.Add(id.String(), fmt.Errorf("checkout expiry: %w", err))
 			}

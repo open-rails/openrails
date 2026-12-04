@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -66,5 +67,65 @@ func TestSolanaCatalog(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, result.price.ID, again.ID)
 		require.Equal(t, *result.price.SolanaPlan, *again.SolanaPlan, "a retry binds the same plan")
+	})
+
+	t.Run("OR-J37-S88/a-refused-catalog-application-publishes-no-solana-plan", func(t *testing.T) {
+		s := newSolanaWorld(t, true, solanaFixtureOptions{hourly: 1})
+		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
+		require.NoError(t, s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  chain-held:
+    display_name: Chain held
+    prices:
+      weekly:
+        kind: fixed
+        fixed:
+          amount: 10 USD
+          billing_interval: 7 days
+          sell_via: [solana]
+      monthly:
+        kind: fixed
+        fixed:
+          amount: 30 USD
+          billing_interval: 30 days
+          sell_via: [solana]
+`))
+		require.NoError(t, err)
+		s.wire.mu.Lock()
+		before := s.wire.sent
+		s.wire.mu.Unlock()
+		_, err = declare(t, s.alpha, document)
+		require.Equal(t, http.StatusTooManyRequests, requireCode(t, err, billing.CodeRateLimitExceeded).Status, "the hour's budget is spent")
+		s.wire.mu.Lock()
+		after := s.wire.sent
+		s.wire.mu.Unlock()
+		require.Equal(t, before, after, "a refused application sends nothing on chain")
+		require.Empty(t, collect(t, s.alpha.Catalog().ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"chain-held"}})))
+	})
+
+	t.Run("OR-J37-S89/a-plan-no-cranker-can-publish-spends-no-budget", func(t *testing.T) {
+		s := newSolanaWorld(t, false, solanaFixtureOptions{hourly: 1})
+		grants := destructiveAccesses(t, s.authorityWorld, 1, "spent-budget")
+		require.NoError(t, s.alphaRemote.Access().Revoke(t.Context(), grants[0].ID, billing.RevokeProductAccessParams{Reason: "operator correction"}))
+		document, err := catalog.ParseApplicationYAML([]byte(`schema_version: 1
+products:
+  chain-uncranked:
+    display_name: Chain uncranked
+    prices:
+      weekly:
+        kind: fixed
+        fixed:
+          amount: 10 USD
+          billing_interval: 7 days
+          sell_via: [solana]
+`))
+		require.NoError(t, err)
+		receipt, err := declare(t, s.alpha, document)
+		requireCode(t, err, billing.CodeCatalogApplyFailed)
+		require.Len(t, receipt.Failed, 1, "a plan that cannot be published is no destructive change: the price alone fails")
+		require.Equal(t, "weekly", receipt.Failed[0].Key)
+		require.Contains(t, receipt.Failed[0].Message, "solana.crankers")
+		require.Len(t, collect(t, s.alpha.Catalog().ListProducts(t.Context(), billing.ProductListParams{Keys: []string{"chain-uncranked"}})), 1)
 	})
 }

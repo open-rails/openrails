@@ -17,12 +17,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/delinquency"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
@@ -136,10 +135,15 @@ func (r *SubscriptionRepo) Create(ctx context.Context, s *models.Subscription) e
 			return fmt.Errorf("check existing subscription: %w", err)
 		}
 	}
-	// A new row's change is dated by the repo clock, as an update's is: its
-	// MRR and risk take their instant from updated_at.
+	// A new row is dated by the repo clock, as an update's is: its MRR and
+	// risk take their instant from updated_at, and price migrations and
+	// prunes compare created_at with the engine clock's instants.
+	now := r.now()
+	if s.CreatedAt.IsZero() {
+		s.CreatedAt = now
+	}
 	if s.UpdatedAt.IsZero() {
-		s.UpdatedAt = r.now()
+		s.UpdatedAt = now
 	}
 	if err := r.create(ctx, s); err != nil {
 		var pgErr *pgconn.PgError
@@ -289,12 +293,12 @@ func (r *SubscriptionRepo) updateAt(ctx context.Context, s *models.Subscription,
 		}
 		if (s.LoadedStatus() == models.StatusPastDue || s.LoadedStatus() == models.StatusAwaitingMethod || s.LoadedStatus() == models.StatusUnverified) &&
 			(s.Status == models.StatusActive || s.Status == models.StatusCanceled) {
-			if _, err := findings.Clear(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), FindingTerminalHeld, s.ID.String()); err != nil {
+			if _, err := incidents.ClearSubject(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), incidents.RenewalStalled, TerminalHeld, s.ID.String()); err != nil {
 				return fmt.Errorf("resolve held terminal outcome for %s: %w", s.ID, err)
 			}
 			// Ended by any route, it no longer waits on a control.
-			for _, cause := range []blocks.Cause{blocks.MerchantDestructive, blocks.MerchantLimited} {
-				if _, err := findings.Clear(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), cause.FindingType(), heldSubject(s.ID)); err != nil {
+			for _, control := range []string{incidents.ControlDisarmed, incidents.ControlLimited} {
+				if _, err := incidents.ClearSubject(ctx, r.db.Gen(ctx), scopeMerchantID.UUID(), incidents.HoldControls, control, heldSubject(s.ID)); err != nil {
 					return fmt.Errorf("resolve held outcome of %s: %w", s.ID, err)
 				}
 			}
@@ -343,7 +347,7 @@ func (r *SubscriptionRepo) SaveSolanaTierChangeTx(ctx context.Context, txDB *db.
 		return err
 	}
 	rows, err := subscriptionlog.Write(ctx, txDB.Gen(ctx), mid.UUID(), []uuid.UUID{id}, subscriptionlog.By(ctx, ""), func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.SetSubscriptionTierChangeReceipt(ctx, gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded})
+		return q.SetSubscriptionTierChangeReceipt(ctx, gen.SetSubscriptionTierChangeReceiptParams{MerchantID: mid.UUID(), ID: id, Receipt: encoded, Now: r.now()})
 	})
 	if err == nil && len(rows) == 0 {
 		err = fmt.Errorf("%w: subscription %s", ErrSubscriptionMoved, id)

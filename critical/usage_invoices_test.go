@@ -3,6 +3,7 @@
 package critical_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -71,6 +72,22 @@ func meteredLines(t *testing.T, invoice billing.Invoice) []meteredLine {
 	return out
 }
 
+// invoicePaidAmount is the amount the invoice's invoice.paid event states.
+func invoicePaidAmount(t *testing.T, client *openrails.Client, invoice billing.InvoiceID) int64 {
+	t.Helper()
+	page, err := invoke[*billing.EventPage](t.Context(), client, "ListEvents", billing.EventListParams{Types: []string{string(billing.HostEventInvoicePaid)}, Limit: 100})
+	require.NoError(t, err)
+	for _, e := range page.Events {
+		var data billing.InvoiceHostEvent
+		require.NoError(t, json.Unmarshal(e.Data, &data))
+		if data.InvoiceID == invoice {
+			return data.Amount
+		}
+	}
+	t.Fatalf("no invoice.paid for %s", invoice)
+	return 0
+}
+
 // invoiceLegs are the customer's balance movements in currency that name the
 // invoice, by amount.
 func invoiceLegs(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency catalog.Currency, invoice billing.InvoiceID) []int64 {
@@ -131,7 +148,7 @@ func periodBilledOnce(t *testing.T) {
 	require.EqualValues(t, 500, invoice.Total)
 	require.Equal(t, [2]int64{500, 0}, [2]int64{invoice.Usage.AmountPaid, invoice.Usage.AmountDue})
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "the calendar month: %s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
-	require.Equal(t, []meteredLine{{meter: "compute", price: price, period: month, quantity: 5, amount: 500}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: price, period: month, quantity: 5, amount: 500}}, meteredLines(t, invoice))
 	require.Equal(t, []int64{-500}, invoiceLegs(t, w.alpha, customer, "USD", invoice.ID), "the lot it drew names the invoice")
 	g, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grant.ID)
 	require.NoError(t, err)
@@ -165,7 +182,7 @@ func priceVersionSplit(t *testing.T) {
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, invoices, 1)
-	require.Equal(t, []meteredLine{{meter: "compute", price: first, period: month, quantity: 2, amount: 200},
+	same(t, []meteredLine{{meter: "compute", price: first, period: month, quantity: 2, amount: 200},
 		{meter: "compute", price: next.ID, period: month, quantity: 3, amount: 450}}, sortedLines(meteredLines(t, invoices[0])),
 		"each version bills the usage it was in force for")
 	require.EqualValues(t, 650, invoices[0].Total)
@@ -186,7 +203,7 @@ func lapseOnTheDraft(t *testing.T) {
 		Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	lapsing := grants[0]
-	advanceTo(w, lapse.Add(30*time.Minute))
+	w.clock.advanceTo(lapse.Add(30 * time.Minute))
 	before := usageInput(customer, "before", 60)
 	before.OccurredAt = lapse.Add(-30 * time.Minute)
 	after := usageInput(customer, "after", 25)
@@ -197,7 +214,7 @@ func lapseOnTheDraft(t *testing.T) {
 	// the lapsing lot; the rest of the lot expires.
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
-	require.Eventually(t, func() bool { return lotExpired(t, w.alpha, lapsing.ID) > 0 }, 15*time.Second, 50*time.Millisecond)
+	eventually(t, func() bool { return lotExpired(t, w.alpha, lapsing.ID) > 0 }, 15*time.Second, 50*time.Millisecond)
 	g, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lapsing.ID)
 	require.NoError(t, err)
 	require.Equal(t, [2]int64{60, 40}, [2]int64{g.SpentAmount, g.ExpiredAmount}, "the lot paid the usage before its lapse")
@@ -244,7 +261,7 @@ func runningChargeLine(t *testing.T) {
 	require.Len(t, invoices, 1)
 	invoice := invoices[0]
 	charged := int64(end.Sub(started)/time.Hour) * 60
-	require.Equal(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2, amount: 200}}, meteredLines(t, invoice))
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, w.alpha), period: month, quantity: 2, amount: 200}}, meteredLines(t, invoice))
 	var line *billing.InvoiceLine
 	for i, l := range invoice.Lines {
 		if l.Usage != nil && l.Usage.RunningChargeID != nil {
@@ -326,12 +343,14 @@ func lateFallLine(t *testing.T) {
 	require.Equal(t, [4]any{"storage", november, int64(5), int64(15)}, [4]any{lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount})
 	require.EqualValues(t, -5, second.Total, "the fall exceeds the rise")
 	require.Equal(t, billing.InvoicePaid, second.Status, "nothing is due")
+	require.Equal(t, int64(-5), invoicePaidAmount(t, w.alpha, second.ID), "invoice.paid tells the host the credit")
 	require.Equal(t, []int64{5}, invoiceLegs(t, w.alpha, customer, "USD", second.ID), "the net fall is credited")
 	balance(t, w.alpha, customer, 925, 0, 925)
 }
 
 func postpaidCollected(t *testing.T, manual bool) {
 	a, p, customer := usageBillingWorld(t, manual)
+	bill := billDate(a.clock.Now())
 	oneUsage(t, a.alpha, usageInput(customer, "work", 2))
 	fleet := startFleet(t, a.world)
 
@@ -344,9 +363,9 @@ func postpaidCollected(t *testing.T, manual bool) {
 	invoice := invoices[0]
 	require.Equal(t, billing.InvoiceOpen, invoice.Status)
 	require.EqualValues(t, 20_000_000, invoice.Usage.AmountDue)
-	require.Equal(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC), quantity: 2, amount: 20_000_000}},
+	same(t, []meteredLine{{meter: "compute", price: computePrice(t, a.alpha), period: bill.AddDate(0, -1, 0), quantity: 2, amount: 20_000_000}},
 		meteredLines(t, invoice))
-	require.True(t, invoice.Usage.PeriodEndsAt.Equal(time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)
+	require.True(t, invoice.Usage.PeriodEndsAt.Equal(bill), "the period ends on the bill date: %s", invoice.Usage.PeriodEndsAt)
 	require.Equal(t, []int64{20_000_000}, invoiceLegs(t, a.alpha, customer, "USD", invoice.ID), "the owed accrual names the invoice")
 
 	runUsageDue(t, fleet)
@@ -358,7 +377,7 @@ func postpaidCollected(t *testing.T, manual bool) {
 		return
 	}
 	require.Equal(t, billing.CollectChargeAutomatically, invoice.Usage.CollectionMethod)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		return periodUsageInvoices(t, a.alpha, customer)[0].Status == billing.InvoicePaid
 	}, 15*time.Second, 20*time.Millisecond)
 	p.money(t, 1, 2000)

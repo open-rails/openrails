@@ -135,7 +135,7 @@ func (h *CCBillCancelHandler) Execute(ctx context.Context, intent gen.BillingPro
 			return parkedBeforeEffect("ccbill provider writes blocked (readonly write posture)")
 		case errors.Is(err, providerposture.ErrDisarmed):
 			// Refused before the wire: nothing executed, nothing to verify.
-			return parkedBeforeEffect("ccbill cancel held by sandbox posture gate: " + err.Error())
+			return unprovenBeforeEffect(intent, "ccbill cancel held by sandbox posture gate: "+err.Error())
 		case errors.Is(err, ccbill.ErrDataLinkAuth):
 			// An explicit HTTP/authentication rejection did not execute the action.
 			if ccbillDenialExhausted(intent.Attempts) {

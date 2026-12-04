@@ -103,7 +103,7 @@ func answer(ctx context.Context, log *slog.Logger, err error) error {
 func statusError(ctx context.Context, refusal *api.APIError) error {
 	out := &billing.StatusError{Status: refusal.HTTPStatus, ErrorDetails: billing.ErrorDetails{
 		Type: refusal.Type, Code: refusal.Code, Message: refusal.Message, RequestID: history.RequestIDFrom(ctx), Param: refusal.Param,
-		Metadata: refusal.Metadata, Invoice: refusal.Invoice, CheckoutSession: refusal.CheckoutSession,
+		Metadata: refusal.Metadata, Invoice: refusal.Invoice, CheckoutSession: refusal.CheckoutSession, CatalogReceipt: refusal.CatalogReceipt,
 	}}
 	if raw, err := json.Marshal(out.ErrorDetails); err == nil {
 		var wire billing.ErrorDetails

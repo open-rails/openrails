@@ -174,8 +174,8 @@ WITH d AS (
     SELECT d.id, LEAST(d.created_at,
         (SELECT min(s.started_at) FROM billing.subscriptions s
           WHERE s.merchant_id = $1::uuid AND s.customer_id = d.id AND s.deleted_at IS NULL),
-        (SELECT min(p.occurred_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id),
-        (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = $1::uuid AND a.customer_id = d.id)) AS at
+        (SELECT min(p.occurred_at) FROM billing.payments p WHERE p.merchant_id = $1::uuid AND p.customer_id = d.id AND p.deleted_at IS NULL),
+        (SELECT min(a.starts_at) FROM billing.product_access a WHERE a.merchant_id = $1::uuid AND a.customer_id = d.id AND a.deleted_at IS NULL)) AS at
     FROM d
 )
 UPDATE billing.customers c SET created_at = e.at

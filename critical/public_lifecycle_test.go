@@ -100,7 +100,6 @@ func TestPublicLifecycle(t *testing.T) {
 		require.NoError(t, err)
 		_, err = invoke[*billing.ListPage[billing.Product]](t.Context(), w.alpha, "ListProducts", billing.ProductListParams{Keys: []string{product.Key}})
 		require.NoError(t, err)
-		require.Error(t, w.engine.Ready(t.Context()))
 		// The host's own jobs run on its own River, apart from OpenRails'.
 		host, chores := hostRiver(t, w, w.schema+"_host")
 		require.NoError(t, host.Start(context.Background()))

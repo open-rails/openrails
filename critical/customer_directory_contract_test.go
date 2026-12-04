@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/helpers/message"
@@ -206,6 +207,49 @@ func TestCustomerDirectory(t *testing.T) {
 		startFleet(t, a.world)
 		receipt := sentAbout(t, a, mail, receiptEvent, "Your receipt from Alpha")
 		require.Equal(t, message.Recipient{UserID: alice.String(), Email: a.alice.Email}, receipt.To)
+	})
+	t.Run("OR-J07-S24/an-erasure-tombstones-a-contact-never-kept-and-clears-the-customers-billing-details", func(t *testing.T) {
+		a, _ := newPSPWorld(t)
+		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
+		require.NoError(t, err)
+		merchant := a.alpha.MerchantID().UUID()
+		customer, method := uuid.New(), uuid.New()
+		table := func(name string) string { return pgx.Identifier{a.schema, name}.Sanitize() }
+		// OpenRails never kept this customer's contact; the merchant invoices
+		// its accounts payable, and its card carries the holder's details.
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("customers")+`
+			(merchant_id, id, invoice_collection_method, invoice_net_terms_days, invoice_billing_contacts)
+			VALUES ($1, $2, 'send_invoice', 30, '[{"name":"Accounts payable","email":"ap@customer.invalid"}]')`, merchant, customer)
+		require.NoError(t, err)
+		_, err = a.pool.Exec(t.Context(), "INSERT INTO "+table("payment_methods")+`
+			(merchant_id, id, customer_id, rail, psp_id, custodian, custodian_id, charge_via, status, rail_method_ref, billing_details)
+			SELECT $1, $2, $3, 'stripe', c.psp_id, c.kind, c.id, 'pan_proxy', 'active', 'pm_erased_holder', '{"name":"Card Holder","email":"holder@customer.invalid"}'
+			FROM `+table("custodians")+` c WHERE c.merchant_id = $1 AND c.psp_id = $4`, merchant, method, customer, psp.ID.UUID())
+		require.NoError(t, err)
+
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), billing.CustomerID(customer)))
+		var contacts, details bool
+		require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT c.invoice_billing_contacts IS NULL, m.billing_details IS NULL FROM "+table("customers")+" c JOIN "+
+			table("payment_methods")+" m ON m.merchant_id = c.merchant_id AND m.customer_id = c.id WHERE c.merchant_id = $1 AND c.id = $2",
+			merchant, customer).Scan(&contacts, &details))
+		require.True(t, contacts, "the invoice profile's contacts are erased")
+		require.True(t, details, "the card's billing details are erased")
+		// A book reporting a contact afterwards restores nothing.
+		declareContact(t, a.alpha, billing.CustomerID(customer), "late-report", "late@directory.invalid")
+		read, err := a.alpha.Customers().Get(t.Context(), billing.CustomerID(customer))
+		require.NoError(t, err)
+		require.True(t, read.Contact == nil || read.Contact.Email == nil && read.Contact.Username == nil, "an erased customer keeps no contact: %+v", read.Contact)
+
+		// Imports keep only their refs: a record linked to the customer, and
+		// one still unmatched that names its kept email in another case.
+		imported := billing.CustomerID(uuid.New())
+		declareContact(t, a.alpha, imported, "imported", "Imported@Directory.invalid")
+		linked, unmatched, other := importedCopies(t, a.world, imported.UUID(), "imported@directory.invalid")
+		require.NoError(t, a.alpha.Customers().Delete(t.Context(), imported))
+		requireRefsOnly(t, a.world, linked, unmatched)
+		facts, data := importedCopy(t, a.world, other)
+		require.Contains(t, facts, "name", "another person's record keeps its facts")
+		require.Contains(t, data, "evidence")
 	})
 	t.Run("OR-J07-S13/token-claims-never-undo-an-imports-report-or-an-erasure", func(t *testing.T) {
 		mail := &alertMailbox{}
@@ -482,6 +526,62 @@ func TestCustomerDirectory(t *testing.T) {
 // declareContact lands the contact a book declares for customer
 // (ImportBilling, DeclaredCustomer.Contact), ensuring the customer; an empty
 // value keeps the kept one.
+// importedCopies seeds what a PSP import keeps of a customer: its vault's
+// record, linked to customer, and a schedule's still unmatched that names
+// email, each with personal facts beside its refs, the provider's copy with
+// a contact and raw record, and evidence; and one record of another person.
+func importedCopies(t *testing.T, w *world, customer uuid.UUID, email string) (linked, unmatched, other uuid.UUID) {
+	t.Helper()
+	merchant := w.alpha.MerchantID().UUID()
+	table := func(name string) string { return pgx.Identifier{w.schema, name}.Sanitize() }
+	var run uuid.UUID
+	require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+table("imports")+
+		" (merchant_id, kind, status, as_of, imported, updated, skipped, blocked) VALUES ($1, 'book', 'landed', now(), 0, 0, 0, 0) RETURNING id", merchant).Scan(&run))
+	record := func(kind string, customer *uuid.UUID, state, facts, data string) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		require.NoError(t, w.pool.QueryRow(t.Context(), "INSERT INTO "+table("import_records")+
+			" (merchant_id, import_id, kind, source_id, customer_id, state, facts, data) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+			merchant, run, kind, "critical-"+uuid.NewString(), customer, state, facts, data).Scan(&id))
+		return id
+	}
+	linked = record("customer", &customer, "linked",
+		`{"customer_ref": ["v1"], "billing_id": ["b1"], "email": ["`+email+`"], "name": ["Erased Person"], "mdf.affiliate": ["erased-person"]}`,
+		`{"cards": [{"method_ref": "b1", "last4": "4242"}], "remote": [{"customer_vault_id": "v1", "billing_id": "b1", "email": "`+email+`", "raw": {"first_name": "Erased"}}]}`)
+	unmatched = record("subscription", nil, "unmatched",
+		`{"subscription_ref": ["s1"], "customer_ref": ["v9"], "plan": ["gold"], "email": ["`+email+`"], "name": ["Erased Person"], "metadata.note": ["erased"]}`,
+		`{"plan": "gold", "evidence": {"source": "nmi_psp_import", "recurring": {"email": "`+email+`", "first_name": "Erased"}}, "remote": {"rail_subscription_id": "s1", "status": "active", "email": "`+email+`", "username": "erased", "raw": {"x": 1}}}`)
+	other = record("subscription", nil, "unmatched",
+		`{"subscription_ref": ["s2"], "email": ["someone@else.invalid"], "name": ["Someone Else"]}`,
+		`{"evidence": {"recurring": {"email": "someone@else.invalid"}}}`)
+	return linked, unmatched, other
+}
+
+// importedCopy is an import record's facts and data.
+func importedCopy(t *testing.T, w *world, id uuid.UUID) (facts, data map[string]any) {
+	t.Helper()
+	var rawFacts, rawData []byte
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT facts, data FROM "+pgx.Identifier{w.schema, "import_records"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		w.alpha.MerchantID().UUID(), id).Scan(&rawFacts, &rawData))
+	require.NoError(t, json.Unmarshal(rawFacts, &facts))
+	require.NoError(t, json.Unmarshal(rawData, &data))
+	return facts, data
+}
+
+// requireRefsOnly checks importedCopies' records of an erased customer keep
+// only their refs.
+func requireRefsOnly(t *testing.T, w *world, linked, unmatched uuid.UUID) {
+	t.Helper()
+	facts, data := importedCopy(t, w, linked)
+	require.Equal(t, map[string]any{"customer_ref": []any{"v1"}, "billing_id": []any{"b1"}}, facts, "no name, email or merchant field")
+	require.Equal(t, map[string]any{"cards": []any{map[string]any{"method_ref": "b1", "last4": "4242"}},
+		"remote": []any{map[string]any{"customer_vault_id": "v1", "billing_id": "b1"}}}, data, "the vault's copy keeps no contact or raw record")
+	facts, data = importedCopy(t, w, unmatched)
+	require.Equal(t, map[string]any{"subscription_ref": []any{"s1"}, "customer_ref": []any{"v9"}, "plan": []any{"gold"}}, facts)
+	require.Equal(t, map[string]any{"plan": "gold", "remote": map[string]any{"rail_subscription_id": "s1", "status": "active"}}, data,
+		"no evidence, and the schedule's copy keeps no contact or raw record")
+}
+
 func declareContact(t *testing.T, client *openrails.Client, customer billing.CustomerID, username, email string) {
 	t.Helper()
 	res, err := client.Merchant().Import(t.Context(), billing.DeclaredBilling{AsOf: time.Now().UTC(),

@@ -57,8 +57,15 @@ func (s *Service) UpdateMerchantControls(ctx context.Context, params billing.Upd
 		value := f.field.Value
 		*f.to = &value
 	}
+	if params.CatalogSource.Set {
+		source := params.CatalogSource.Value
+		if params.CatalogSource.Null || source != billing.CatalogSourceFile && source != billing.CatalogSourceDashboard {
+			return nil, apperr.Invalidf("catalog_source is file or dashboard").WithParam("catalog_source")
+		}
+		change.CatalogSource = &source
+	}
 	if change == (controls.Change{}) {
-		return nil, apperr.Invalidf("name writes, rebills_held or destructive_armed")
+		return nil, apperr.Invalidf("name writes, rebills_held, destructive_armed or catalog_source")
 	}
 	mid, err := s.controlsMerchant(ctx)
 	if err != nil {
@@ -85,7 +92,7 @@ func (s *Service) controlsMerchant(ctx context.Context) (billing.MerchantID, err
 func merchantControlsView(c controls.Controls) *billing.MerchantControls {
 	out := &billing.MerchantControls{
 		Writes: billing.ProviderWrites(c.Writes.String()), RebillsHeld: c.RebillsHeld, DestructiveArmed: c.DestructiveArmed,
-		BookArmed: c.BookArmed, FirstPullCompletedAt: c.FirstPullCompletedAt,
+		CatalogSource: c.CatalogSource, BookArmed: c.BookArmed, FirstPullCompletedAt: c.FirstPullCompletedAt,
 	}
 	if c.ChangedBy != "" {
 		by, reason, at := c.ChangedBy, c.Reason, c.ChangedAt

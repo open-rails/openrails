@@ -22,8 +22,7 @@ INSERT INTO billing.subscriptions (
     sqlc.narg(payment_method_id),
     sqlc.narg(cancel_type), sqlc.narg(canceled_at),
     sqlc.narg(deletion_scheduled_at), sqlc.narg(provider_order_ref)::text,
-    COALESCE(NULLIF(sqlc.arg(created_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
-    COALESCE(NULLIF(sqlc.arg(updated_at)::timestamptz, '0001-01-01 00:00:00+00'::timestamptz), now()),
+    sqlc.arg(created_at)::timestamptz, sqlc.arg(updated_at)::timestamptz,
     sqlc.arg(psp_id)::uuid,
     COALESCE(NULLIF(sqlc.arg(collection_policy)::text, ''), 'provider'), sqlc.arg(card_subscription)::boolean,
     sqlc.narg(quantity)::int,
@@ -34,7 +33,7 @@ RETURNING *;
 -- name: SetSubscriptionTierChangeReceipt :many
 -- The confirmed Solana plan change that replaced the subscription, written
 -- once in its confirmation's transaction.
-UPDATE billing.subscriptions SET tier_change_receipt = sqlc.arg(receipt)::jsonb, updated_at = now()
+UPDATE billing.subscriptions SET tier_change_receipt = sqlc.arg(receipt)::jsonb, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
 RETURNING *;
 
@@ -169,7 +168,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'stripe' AND psp_id =
 UPDATE billing.subscriptions SET
     payment_method_id = sqlc.narg(payment_method_id)::uuid,
     row_version = row_version + 1,
-    updated_at = now()
+    updated_at = sqlc.arg(now)::timestamptz
 WHERE subscriptions.merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND rail = 'stripe'
   AND psp_id = sqlc.arg(psp_id)::uuid
   AND rail_subscription_key = billing.rail_subscription_key('stripe', sqlc.arg(rail_subscription_id)::text)
@@ -186,7 +185,7 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND rail = 'stripe'
 
 -- name: ClearStripePaymentMethodSubscriptions :many
 -- A detached card leaves the Stripe subscriptions that selected it.
-UPDATE billing.subscriptions SET payment_method_id = NULL, row_version = row_version + 1, updated_at = now()
+UPDATE billing.subscriptions SET payment_method_id = NULL, row_version = row_version + 1, updated_at = sqlc.arg(now)::timestamptz
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = ANY(sqlc.arg(ids)::uuid[]) AND rail = 'stripe'
   AND psp_id = sqlc.arg(psp_id)::uuid AND payment_method_id = sqlc.arg(payment_method_id)::uuid
   AND deleted_at IS NULL

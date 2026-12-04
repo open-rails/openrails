@@ -99,7 +99,7 @@ func (h *StripeResumeHandler) Execute(ctx context.Context, intent gen.BillingPro
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
 		return parkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
 	case errors.Is(err, providerposture.ErrDisarmed):
-		return parkedBeforeEffect("stripe resume held by sandbox posture gate: " + err.Error())
+		return unprovenBeforeEffect(intent, "stripe resume held by sandbox posture gate: "+err.Error())
 	case err != nil:
 		return Ambiguous("stripe resume outcome unknown: " + err.Error())
 	case status < 300:

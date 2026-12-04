@@ -91,7 +91,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 		case key == "":
 			return nil, false, false, apperr.New(http.StatusBadRequest, billing.CodeIdempotencyKeyRequired, "Idempotency-Key header is required with a payment.")
 		}
-		pay, err = readInvoicePayment(p.Payment, p.Reusable)
+		pay, err = readInvoicePayment(p.Payment, p.Reusable, p.KeepDefault)
 		if err != nil {
 			return nil, false, false, err
 		}
@@ -144,7 +144,7 @@ func (s *Service) CreateMyCheckoutSession(ctx context.Context, actor InvoiceActo
 			}
 		}
 		view, failed, err := s.PayCheckoutSession(ctx, actor, billing.CheckoutSessionID(session.ID), billing.PayParams{
-			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable,
+			Payment: *p.Payment, ExpectedTotal: *p.ExpectedTotal, Reusable: p.Reusable, KeepDefault: p.KeepDefault,
 		}, key)
 		return view, replayed, failed, err
 	}
@@ -408,7 +408,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	if session.Total != p.ExpectedTotal {
 		return nil, false, invoices.ErrTotalChanged
 	}
-	pay, err := readInvoicePayment(&p.Payment, p.Reusable)
+	pay, err := readInvoicePayment(&p.Payment, p.Reusable, p.KeepDefault)
 	if err != nil {
 		return nil, false, err
 	}
@@ -432,7 +432,7 @@ func (s *Service) PayCheckoutSession(ctx context.Context, actor InvoiceActor, id
 	user := &payment.CustomerIdentity{ID: session.CustomerID.String(), ClientIP: actor.ClientIP}
 	identify := func(ctx context.Context, user *payment.CustomerIdentity) error { return s.identify(ctx, actor, user) }
 	outcome, err := s.rt.CollectionService.PayCheckout(ctx, session, payment.InvoicePayInput{
-		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana,
+		PaymentMethodID: pay.method, Card: pay.card, Hosted: pay.hosted, Solana: pay.solana, KeepDefault: pay.keepDefault,
 		User: user, Identify: identify, Key: key, Prices: lines.prices, Products: lines.products,
 	})
 	if err != nil {

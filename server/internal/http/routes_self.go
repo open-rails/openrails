@@ -14,5 +14,5 @@ func (s *Server) registerSelfServiceRoutes(mux router.Registrar) {
 		router.NewMuxRecorded(mux, StandaloneV1Prefix+httproutes.SelfRoutePrefix, s.runtime, s.recordBrowserRoute),
 		s.runtime, httproutes.CustomerMount{Auth: s.auth, AdmissionPolicy: s.customerAdmissionPolicy, Providers: embedhttp.ProviderRoutesForRuntime(s.runtime, nil)})
 
-	s.Log.Info("self-service API routes registered on public handler", "prefix", StandaloneV1Prefix+httproutes.SelfRoutePrefix)
+	s.Log.Debug("self-service API routes registered on public handler", "prefix", StandaloneV1Prefix+httproutes.SelfRoutePrefix)
 }

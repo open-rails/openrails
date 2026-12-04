@@ -59,7 +59,7 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 		}
 	})
 	rt := embedded.Graph(w.engine).Runtime
-	wire := stripeMoneyClassWire{live: stripemock.NewUnstarted(stripemock.Options{}), test: stripemock.NewUnstarted(stripemock.Options{})}
+	wire := stripeMoneyClassWire{live: stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now}), test: stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now})}
 	rt.StripeClients = stripeapi.NewWiredFactory(wire, rt.Posture())
 	fleet := engineFleet(t, w, w.engine)
 
@@ -80,7 +80,7 @@ func testStripeProviderPSPIdentity(t *testing.T) {
 	require.NotEqual(t, uuid.Nil, test)
 
 	// Each money class registers its own endpoint with its own key.
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		pending, err := fleet.JobList(ctx, river.NewJobListParams().Kinds(riverjobs.KindStripeWebhookReconcile).States(
 			rivertype.JobStateAvailable, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStateScheduled))
 		return err == nil && len(pending.Jobs) == 0 &&

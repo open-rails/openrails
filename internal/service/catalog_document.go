@@ -15,12 +15,13 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
-// CatalogDocument is the merchant's catalog as the document ApplyCatalog
+// CatalogDocument is the merchant's live catalog as the document ApplyCatalog
 // takes, written from the state an application compares against, so applying
-// it changes nothing. A field at its empty value is left out, as a document
-// that never named it. A price key is its current version; an archived key
-// with earlier versions names that version by id. Without the event store,
-// metered prices, which it could not apply, are left out.
+// it changes nothing: a file. Archived products and price keys are left out,
+// as a file leaves them out, and so is a field at its default. A price key is
+// its current version. Without the event store, metered prices, which it
+// could not apply, are left out. It holds any number of objects: the caps
+// bound a document submitted, not the catalog written.
 func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application, error) {
 	return catalogReadLocked(ctx, s, func(ctx context.Context, scoped *Service) (*catalogwire.Application, error) {
 		mid, err := merchant.Require(ctx)
@@ -31,20 +32,16 @@ func (s *Service) CatalogDocument(ctx context.Context) (*catalogwire.Application
 		if err != nil {
 			return nil, err
 		}
-		revision, err := scoped.catalogDatabase().Gen(ctx).GetCatalogRevision(ctx, mid.UUID())
-		if err != nil {
-			return nil, err
-		}
-		return catalogDocument(state, revision, s.rt.EventStore != nil)
+		return catalogDocument(state, s.rt.EventStore != nil)
 	})
 }
 
-// catalogDocument parses the state written as a document, so the answer is
-// one ApplyCatalog accepts.
-func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwire.Application, error) {
+// catalogDocument is the live state written as a document and decoded as
+// one, without a submitted document's caps.
+func catalogDocument(state catalogState, usage bool) (*catalogwire.Application, error) {
 	type object = map[string]any
 	declared := func(kind billing.CatalogObjectKind, st *catalogObjectState) object {
-		out := object{"expected_revision": st.revision}
+		out := object{}
 		for _, field := range catalogFields[kind] {
 			if !emptyCatalogValue(st.fields[field]) {
 				out[field] = st.fields[field]
@@ -57,6 +54,7 @@ func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwi
 	var defaults json.RawMessage
 	for obj, st := range state {
 		switch {
+		case string(st.fields["archived"]) == "true":
 		case obj.kind == billing.CatalogObjectProduct:
 			products[obj.key] = declared(obj.kind, st)
 		case obj.kind == billing.CatalogObjectMeter:
@@ -72,7 +70,7 @@ func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwi
 	}
 	for obj, st := range state {
 		product := products[obj.key]
-		if obj.kind != billing.CatalogObjectPrice || product == nil {
+		if obj.kind != billing.CatalogObjectPrice || product == nil || string(st.fields["archived"]) == "true" {
 			continue
 		}
 		metered := string(st.fields["kind"]) == `"metered"`
@@ -97,10 +95,9 @@ func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwi
 			prices = object{}
 			product[collection] = prices
 		}
-		value["expected_revision"] = catalogJSON(st.revision)
 		prices[obj.priceKey] = value
 	}
-	document := object{"schema_version": catalogwire.ApplicationSchemaVersion, "expected_catalog_revision": revision}
+	document := object{"schema_version": catalogwire.ApplicationSchemaVersion}
 	if defaults != nil {
 		document["default_entitlements"] = defaults
 	}
@@ -116,16 +113,16 @@ func catalogDocument(state catalogState, revision int64, usage bool) (*catalogwi
 	if err != nil {
 		return nil, err
 	}
-	app, err := catalogwire.ParseApplicationJSON(raw)
-	if err != nil {
+	var app catalogwire.Application
+	if err := json.Unmarshal(raw, &app); err != nil {
 		return nil, fmt.Errorf("catalog document: %w", err)
 	}
-	return app, nil
+	return &app, nil
 }
 
-// documentPrice is a price of ours as a document declares it: its terms, and
-// archived when it is. Access that follows its hourly billing interval is
-// left to follow it.
+// documentPrice is a live price of ours as a document declares it: its
+// terms. Access that follows its hourly billing interval is left to follow
+// it.
 func documentPrice(st *catalogObjectState) map[string]json.RawMessage {
 	f := st.fields
 	out := map[string]json.RawMessage{"kind": f["kind"]}
@@ -146,19 +143,13 @@ func documentPrice(st *catalogObjectState) map[string]json.RawMessage {
 		}
 		out["fixed"] = catalogJSON(fixed)
 	}
-	if string(f["archived"]) == "true" {
-		out["archived"] = f["archived"]
-		if st.versions > 1 {
-			out["id"] = catalogJSON(st.publicID)
-		}
-	}
 	return out
 }
 
-// documentProviderPrice is a provider price as a document declares it: its
-// PSP and the provider's identifiers, the terms CCBill cannot be asked for,
-// its access when declared, and archived when it is. It is nil for a price
-// whose PSP only an id names (a superseded one), which no declaration can.
+// documentProviderPrice is a live provider price as a document declares it:
+// its PSP and the provider's identifiers, the terms CCBill cannot be asked
+// for, and its access when declared. It is nil for a price whose PSP only an
+// id names (a superseded one), which no declaration can.
 func documentProviderPrice(st *catalogObjectState) (map[string]json.RawMessage, error) {
 	f := st.fields
 	var provider map[string]string
@@ -194,9 +185,6 @@ func documentProviderPrice(st *catalogObjectState) (map[string]json.RawMessage, 
 		if string(f["currency"]) != `"USD"` {
 			out["currency"] = f["currency"]
 		}
-	}
-	if string(f["archived"]) == "true" {
-		out["archived"] = f["archived"]
 	}
 	return out, nil
 }

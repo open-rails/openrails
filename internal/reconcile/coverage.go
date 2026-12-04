@@ -54,7 +54,7 @@ func (r *RunResult) AppliedEventCoverage(provider Provider, since, until time.Ti
 // cancellation is not a missing receipt and must not deadlock catching up.
 func (r *RunResult) hasUnapplied(provider string) bool {
 	for _, finding := range r.Findings {
-		if string(finding.Provider) != provider || (finding.Status != FindingStatusReconcileRequired && finding.Status != FindingStatusRequiresReview && finding.Status != FindingStatusIgnored) || finding.Resolution == "foreign" || finding.Quiet() {
+		if string(finding.Provider) != provider || (finding.Status != FindingStatusReconcileRequired && finding.Status != FindingStatusRequiresReview && finding.Status != FindingStatusIgnored) || finding.Quiet() {
 			continue
 		}
 		switch finding.Type {

@@ -22,8 +22,6 @@ type MerchantDocument struct {
 	// way. Omitted fields keep their stored values; a declared list replaces
 	// the stored one.
 	MerchantSettings `yaml:",inline"`
-	// AlertWebhooks are where the merchant's operational alerts are posted.
-	AlertWebhooks []AlertWebhookConfig `yaml:"alert_webhooks,omitempty"`
 	// Messages is the merchant's messages document: which event types send
 	// its customers a message. A document naming an unknown event type is
 	// refused alone. Nil sends the defaults.
@@ -62,23 +60,11 @@ type MerchantDeclaration struct {
 	Binding *MerchantBinding `yaml:"-"`
 }
 
-// AlertWebhookConfig is one destination for the merchant's operational
-// alerts. Its URL is a credential.
-type AlertWebhookConfig struct {
-	// Name labels the webhook in the merchant's configuration.
-	Name string `yaml:"name,omitempty"`
-	// URL is where alerts are posted; it is a credential.
-	URL string `yaml:"url"`
-	// Format is generic (the default), discord or slack.
-	Format AlertWebhookFormat `yaml:"format,omitempty"`
-	// Enabled defaults to true.
-	Enabled *bool `yaml:"enabled,omitempty"`
-}
-
-// NotificationsConfig is a merchant's customer-notice destination: a User
+// NotificationsConfig is a merchant's notice destination: a User
 // Intelligence inbox's producer route, each delivery signed per Standard
 // Webhooks with its signing secret. Every customer of the merchant is
 // addressed by its customer ID; the inbox delivers to the users it knows.
+// Operators are the inbox users told of the merchant's incidents.
 type NotificationsConfig struct {
 	// URL is where the receiving host mounts its inbox handler: https, or
 	// http on a loopback host.
@@ -87,6 +73,9 @@ type NotificationsConfig struct {
 	Producer string `yaml:"producer" json:"producer"`
 	// Secrets are the destination's credentials.
 	Secrets NotificationsSecrets `yaml:"secrets" json:"secrets"`
+	// Operators are the inbox user IDs (UUIDs) told of the merchant's
+	// incidents; none tells no one.
+	Operators []string `yaml:"operators,omitempty" json:"operators,omitempty"`
 }
 
 // NotificationsSecrets are a notice destination's credentials.

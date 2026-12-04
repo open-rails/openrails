@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -27,9 +27,10 @@ import (
 // read names is in scope.
 const historyLookback = 200 * 365 * 24 * time.Hour
 
-// FindingScheduleUnresolved is a live provider schedule whose accepted terms
-// the provider's own recurring record does not prove.
-const FindingScheduleUnresolved = "life.schedule.unresolved"
+// ScheduleUnproven is the subscription.terms subjects of live provider
+// schedules whose accepted terms the provider's own recurring record does
+// not prove, one per cause.
+const ScheduleUnproven = "unproven:"
 
 // scheduleCauses gathers, through one pass over a PSP's unresolved
 // schedules, the subscriptions each cause leaves unresolved.
@@ -40,46 +41,43 @@ func (c scheduleCauses) add(sub *models.Subscription, reason string) error {
 	return nil
 }
 
-// syncScheduleCauses records each schedule the pass left unresolved on its
-// cause's finding, keyed by the PSP and the cause, and clears the PSP's
-// schedules the pass no longer found: a cause with none left closes.
+// syncScheduleCauses records each schedule the pass left unresolved as an
+// item of its cause's incident on the PSP, and clears the PSP's schedules the
+// pass no longer found under a cause: a cause with none left resolves.
 func syncScheduleCauses(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID, causes scheduleCauses) error {
 	seen := map[string]bool{}
 	for reason, subs := range causes {
 		action := fmt.Sprintf("Live schedules of PSP %s: %s. Until the provider's recurring record states terms their price bills, their receipts stay unresolved and no renewal is inferred.", billing.PSPID(psp), reason)
+		cause := ScheduleUnproven + causeKey(reason)
 		for _, id := range subs {
-			subject := subscriptionRecord(id)
-			seen[subject] = true
+			key := subscriptionRecord(id)
+			seen[cause+"\x1f"+key] = true
 			evidence, err := json.Marshal(map[string]any{"subscription_id": billing.SubscriptionID(id).String(), "reason": reason})
 			if err != nil {
 				return err
 			}
-			if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: merchantID, FindingType: FindingScheduleUnresolved, PspID: &psp,
-				CauseKey: causeKey(reason), SubjectKey: subject, Status: string(FindingStatusRequiresReview), RecommendedAction: &action,
-				Evidence: evidence}); err != nil {
+			if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: merchantID, Type: incidents.SubscriptionTerms, PSP: &psp, Subject: cause,
+				Action: action, Evidence: evidence}, incidents.Item{Key: key, Body: evidence}); err != nil {
 				return err
 			}
 		}
 	}
-	open, err := q.ListOpenFindingSubjectsOnPSP(ctx, gen.ListOpenFindingSubjectsOnPSPParams{MerchantID: merchantID, FindingType: FindingScheduleUnresolved, PspID: psp})
+	open, err := q.ListOpenItemsOnPSP(ctx, gen.ListOpenItemsOnPSPParams{MerchantID: merchantID, Type: incidents.SubscriptionTerms, PspID: psp, Prefix: ScheduleUnproven})
 	if err != nil {
 		return err
 	}
-	var gone []string
-	for _, subject := range open {
-		if !seen[subject] {
-			gone = append(gone, subject)
+	var gone []gen.BillingIncidentItem
+	for _, r := range open {
+		if !seen[r.Subject+"\x1f"+r.BillingIncidentItem.Key] {
+			gone = append(gone, r.BillingIncidentItem)
 		}
 	}
-	if len(gone) == 0 {
-		return nil
-	}
-	_, err = findings.ClearMany(ctx, q, merchantID, FindingScheduleUnresolved, gone)
+	_, err = incidents.ClearItems(ctx, q, merchantID, gone)
 	return err
 }
 
 // A live provider schedule without accepted terms (one an import or an
-// adoption landed, or an open life.schedule.unresolved finding) takes them
+// adoption landed, or an open unproven subscription.terms incident) takes them
 // from the provider's own recurring record the next time a pull reads it: the
 // record's amount and cycle, anchored on its next charge date. They are what
 // the provider charges, accepted whatever its price states:
@@ -111,10 +109,10 @@ func providerScheduleSource(rail models.Rail, railSubscriptionID string) string 
 }
 
 type acceptedSchedule struct {
-	sub     *models.Subscription
-	finding uuid.UUID
-	entry   *RemoteSubscription
-	source  string
+	sub      *models.Subscription
+	incident uuid.UUID
+	entry    *RemoteSubscription
+	source   string
 }
 
 // AcceptProviderSchedules evaluates the PSP's subscriptions with an
@@ -144,7 +142,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 		}
 		var accepted []acceptedSchedule
 		for _, row := range page {
-			after = row.SubjectKey
+			after = row.Key
 			sub, err := repo.GetByID(ctx, row.SubscriptionID)
 			if err != nil {
 				return res, fmt.Errorf("load %s: %w", billing.SubscriptionID(row.SubscriptionID), err)
@@ -169,7 +167,7 @@ func (w *PGLocalWriter) AcceptProviderSchedules(ctx context.Context, psp uuid.UU
 				res.Unresolved++
 				continue
 			}
-			accepted = append(accepted, acceptedSchedule{sub: sub, finding: row.FindingID, entry: entry, source: source})
+			accepted = append(accepted, acceptedSchedule{sub: sub, incident: row.IncidentID, entry: entry, source: source})
 		}
 		for len(accepted) > 0 {
 			n := min(len(accepted), receiptReplayChunk)
@@ -338,14 +336,14 @@ func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.U
 	for i, a := range accepted {
 		ids[i] = billing.SubscriptionID(a.sub.ID).String()
 	}
-	rows, err := q.ListUnresolvedReceiptFindings(ctx, gen.ListUnresolvedReceiptFindingsParams{MerchantID: accepted[0].sub.MerchantID, PspID: psp, SubscriptionIds: ids, RowLimit: unresolvedReceiptLimit})
+	rows, err := q.ListUnresolvedReceipts(ctx, gen.ListUnresolvedReceiptsParams{MerchantID: accepted[0].sub.MerchantID, PspID: psp, SubscriptionIds: ids, RowLimit: unresolvedReceiptLimit})
 	if err != nil {
 		return res, fmt.Errorf("list unresolved receipts: %w", err)
 	}
 	if len(rows) == unresolvedReceiptLimit {
 		return res, fmt.Errorf("more than %d unresolved receipts across %d subscriptions", unresolvedReceiptLimit, len(accepted))
 	}
-	receipts := map[string][]gen.ListUnresolvedReceiptFindingsRow{}
+	receipts := map[string][]gen.ListUnresolvedReceiptsRow{}
 	txnIDs := make([]string, 0, len(rows))
 	for _, r := range rows {
 		receipts[r.SubscriptionID] = append(receipts[r.SubscriptionID], r)
@@ -377,7 +375,7 @@ func (w *PGLocalWriter) replayUnresolvedReceipts(ctx context.Context, psp uuid.U
 
 // replaySubscriptionReceipts places one subscription's receipts oldest first;
 // one no accepted bill holds stays a finding and the rest land.
-func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a acceptedSchedule, rows []gen.ListUnresolvedReceiptFindingsRow, read map[string]RemoteTransaction, now time.Time) (int, error) {
+func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a acceptedSchedule, rows []gen.ListUnresolvedReceiptsRow, read map[string]RemoteTransaction, now time.Time) (int, error) {
 	q := w.DB.Gen(ctx)
 	var txns []RemoteTransaction
 	for _, r := range rows {
@@ -429,9 +427,7 @@ func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a accept
 		if t, ok := read[r.TransactionID]; !ok || t.Type == TransactionTypeVoid || unresolved[r.TransactionID] {
 			continue
 		}
-		if _, err := findings.CloseWith(ctx, q, a.sub.MerchantID, func(q *gen.Queries) ([]uuid.UUID, error) {
-			return q.MarkReconciliationFindingVanished(ctx, gen.MarkReconciliationFindingVanishedParams{MerchantID: a.sub.MerchantID, ID: r.ID})
-		}); err != nil {
+		if _, err := incidents.Close(ctx, q, a.sub.MerchantID, r.ID, incidents.StateResolved, "", ""); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return placed, err
 		}
 		placed++
@@ -440,8 +436,8 @@ func (w *PGLocalWriter) replaySubscriptionReceipts(ctx context.Context, a accept
 }
 
 // resolveScheduleFinding clears an accepted schedule from its cause's
-// unresolved-schedule finding.
+// unproven-schedule incident.
 func resolveScheduleFinding(ctx context.Context, q *gen.Queries, a acceptedSchedule) error {
-	_, err := findings.Clear(ctx, q, a.sub.MerchantID, FindingScheduleUnresolved, subscriptionRecord(a.sub.ID))
+	_, err := incidents.ClearPrefix(ctx, q, a.sub.MerchantID, incidents.SubscriptionTerms, ScheduleUnproven, subscriptionRecord(a.sub.ID))
 	return err
 }

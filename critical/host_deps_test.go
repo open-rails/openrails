@@ -24,9 +24,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/modules/metrics"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/vaulttest"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,15 +55,113 @@ func configurationProbe(t *testing.T, engine *openrails.Engine) openrails.Probe 
 }
 
 func TestHostDeps(t *testing.T) {
+	t.Run("OR-J04-S125/a-process-that-only-serves-is-ready-without-start", func(t *testing.T) {
+		w := newWorld(t)
+		// It queues through the producer New bound; the processes that run
+		// the workers work what it queues.
+		require.NoError(t, w.engine.Ready(t.Context()), "an embedded engine that only serves needs no Start")
+
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		t.Cleanup(func() {
+			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
+			require.NoError(t, err)
+		})
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		port := listener.Addr().(*net.TCPAddr).Port
+		require.NoError(t, listener.Close())
+		cmd := hostCLICommand(t, w, map[string]any{"port": port, "public_url": criticalPublicURL,
+			"auth": map[string]any{"keys": map[string]any{"path": keys}}}, "run-server", "--no-workers")
+		log := &lockedBuffer{}
+		cmd.Stdout, cmd.Stderr = log, log
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		eventually(t, func() bool {
+			response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/health/ready", port))
+			if err != nil {
+				return false
+			}
+			_ = response.Body.Close()
+			return response.StatusCode == http.StatusOK
+		}, 90*time.Second, 200*time.Millisecond, "run-server --no-workers is ready: %s", log)
+	})
+	t.Run("OR-J04-S126/postgres-loss-fails-readiness-and-river-recovers-with-bounded-logs", func(t *testing.T) {
+		w := newWorld(t)
+		dsn, err := url.Parse(os.Getenv("OPENRAILS_CRITICAL_DSN"))
+		require.True(t, err == nil && dsn.Host != "", "the PostgreSQL fixture uses a URL")
+		target := dsn.Host
+		proxy := newStorageLink(t, target)
+		address := proxy.listener.Addr().String()
+		dsn.Host = address
+		keys := t.TempDir()
+		writeSigningKeys(t, keys)
+		writeTOTPKey(t, keys)
+		serverURL, log, _ := runServer(t, w, keys, map[string]any{
+			"database":   map[string]string{"url": dsn.String(), "schema": w.schema},
+			"clickhouse": map[string]string{"url": "clickhouse://" + os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR") + "/" + w.schema},
+		})
+		client := &http.Client{Timeout: 5 * time.Second}
+		status := func(path string) int {
+			response, err := client.Get(serverURL + path)
+			if err != nil {
+				return 0
+			}
+			_ = response.Body.Close()
+			return response.StatusCode
+		}
+		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 90*time.Second, 200*time.Millisecond, "the server is ready: %s", log)
+
+		proxy.cut()
+		eventually(t, func() bool { return status("/health/ready") == http.StatusServiceUnavailable }, 15*time.Second, 200*time.Millisecond, "losing PostgreSQL fails readiness: %s", log)
+		require.Equal(t, http.StatusOK, status("/health/live"), "the process stays live")
+		// River polls each queue about once a second.
+		time.Sleep(4 * time.Second)
+		outage := log.String()
+		require.LessOrEqual(t, strings.Count(outage, "producer: Error fetching jobs"), 1, "the same outage is reported once across queues: %s", outage)
+		require.Equal(t, 1, strings.Count(outage, "PostgreSQL unavailable. River will retry"), outage)
+
+		newStorageLink(t, target, address)
+		eventually(t, func() bool { return status("/health/ready") == http.StatusOK }, 45*time.Second, 200*time.Millisecond, "the server is ready again once PostgreSQL returns: %s", log)
+	})
+	t.Run("OR-J04-S127/while-redis-is-down-a-report-is-cached-in-the-process", func(t *testing.T) {
+		options, err := redis.ParseURL(os.Getenv("OPENRAILS_CRITICAL_REDIS_URL"))
+		require.NoError(t, err, "OPENRAILS_CRITICAL_REDIS_URL must name a disposable Redis")
+		link := newStorageLink(t, options.Addr)
+		options.Addr = link.listener.Addr().String()
+		a, _, sub := purchasedMembershipWith(t, 720, func(w *world) {
+			client := redis.NewClient(options)
+			t.Cleanup(func() { _ = client.Close() })
+			w.deps.Redis = client
+		})
+		abuse := embedded.Graph(a.engine).Runtime.AbuseState
+		eventually(t, func() bool { return abuse.RedisErr() == nil }, 30*time.Second, 50*time.Millisecond, "the engine reaches Redis")
+		link.cut()
+		eventually(t, func() bool { return abuse.RedisErr() != nil }, 30*time.Second, 200*time.Millisecond, "the engine notices Redis is gone")
+
+		ahead := &billing.MetricsRange{From: a.clock.Now().Format(time.RFC3339), To: sub.CurrentPeriodEndsAt.Add(time.Second).Format(time.RFC3339)}
+		scheduled := func() map[string]int64 {
+			return split(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"scheduled_mrr"}, By: []string{"movement"}, Range: ahead,
+				Filters: map[string][]string{"currency": {"USD"}}}), "movement", "scheduled_mrr")
+		}
+		require.Empty(t, scheduled())
+		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Empty(t, scheduled(), "the read is served from this process's cache while Redis is down")
+		a.clock.Advance(metrics.CacheTTL)
+		require.Contains(t, scheduled(), "churn", "the cached read expires; the cancel schedules the churn")
+	})
 	t.Run("OR-J04-S119/a-readiness-probe-that-is-refused-and-an-unreachable-Redis-log-nothing-but-structured-lines-and-no-error-per-probe", func(t *testing.T) {
 		w := newWorld(t)
 		t.Cleanup(func() {
 			_, err := w.pool.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+pgx.Identifier{w.schema + "_auth"}.Sanitize()+" CASCADE")
 			require.NoError(t, err)
 		})
+		// Without totp.key staff can enroll no second factor: it never
+		// becomes ready.
 		keys := t.TempDir()
 		writeSigningKeys(t, keys)
-		writeTOTPKey(t, keys)
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		port := listener.Addr().(*net.TCPAddr).Port
@@ -87,7 +189,7 @@ func TestHostDeps(t *testing.T) {
 		t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
 		serverURL := fmt.Sprintf("http://127.0.0.1:%d", port)
 		client := &http.Client{Timeout: 5 * time.Second}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			response, err := client.Get(serverURL + "/health/live")
 			if err != nil {
 				return false
@@ -111,9 +213,9 @@ func TestHostDeps(t *testing.T) {
 				Error billing.ErrorDetails `json:"error"`
 			}
 			require.NoError(t, json.Unmarshal(body, &envelope))
-			require.Equal(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
+			same(t, billing.ErrorDetails{Type: billing.ErrorTypeAPI, Code: billing.CodeServiceUnavailable, Message: "not ready", RequestID: requestID}, envelope.Error)
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return strings.Contains(log.String(), "redis: connection pool: failed to dial after")
 		}, 15*time.Second, 100*time.Millisecond, "unreachable Redis emits an internal pool log: %s", log)
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
@@ -196,20 +298,20 @@ func TestHostDeps(t *testing.T) {
 			status, _ := get(serverURL + "/health/ready")
 			return status == http.StatusOK
 		}
-		require.Eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
+		eventually(t, ready, 90*time.Second, 200*time.Millisecond, "the server becomes ready: %s", log)
 		metric := func(value int) bool {
 			status, body := get(fmt.Sprintf("http://127.0.0.1:%d/metrics", metricsPort))
 			return status == http.StatusOK && strings.Contains(body, fmt.Sprintf("openrails_dependency_up{dependency=\"clickhouse\",class=\"optional\"} %d\n", value))
 		}
-		require.Eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
+		eventually(t, func() bool { return metric(1) }, 30*time.Second, 200*time.Millisecond, "the event store is reported up as optional: %s", log)
 		proxy.cut()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			assert.True(t, ready(), "an event store outage never fails readiness: %s", log)
 			return metric(0)
 		}, 30*time.Second, 200*time.Millisecond, "the event store is reported down: %s", log)
 		require.True(t, ready(), "the server stays ready while the event store is down: %s", log)
 		newStorageLink(t, os.Getenv("OPENRAILS_CRITICAL_CLICKHOUSE_ADDR"), address)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			assert.True(t, ready(), "the server stays ready during recovery: %s", log)
 			return metric(1)
 		}, 45*time.Second, 200*time.Millisecond, "the event store is reported up again: %s", log)
@@ -490,10 +592,10 @@ func TestHostDeps(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close(context.Background())) })
 		probe := configurationProbe(t, engine)
-		require.Eventually(t, func() bool {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.IgnoredFieldFindingType, Status: "requires_review"})
-			return err == nil && len(page.Items) == 1 && page.Items[0].SubjectKey == "merchant: monthly_floor"
+		eventually(t, func() bool {
+			open := incidentsOf(t, w.alpha, incidents.ConfigInvalid, merchantdocs.IgnoredField, "")
+			return len(open) == 1 && open[0].Subject == merchantdocs.IgnoredField+"merchant: monthly_floor" && open[0].NeedsPerson
 		}, 30*time.Second, 50*time.Millisecond, "the unknown key is named")
-		require.Eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
+		eventually(t, func() bool { return probe.Check(t.Context()) == nil }, 30*time.Second, 50*time.Millisecond, "the document serves")
 	})
 }

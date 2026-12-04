@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -40,7 +41,8 @@ func clientModes(a *authorityWorld) []clientMode {
 
 // masked is v as its JSON with what two fresh objects differ in masked:
 // ids, instants, references, request ids and revisions (the modes write one
-// after the other).
+// after the other), and a grant's granted_by, its subject: the host in
+// process, the credential's subject over HTTP.
 func masked(t *testing.T, v any) any {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -52,7 +54,7 @@ func masked(t *testing.T, v any) any {
 		switch v := v.(type) {
 		case map[string]any:
 			for k, e := range v {
-				if k == "id" || k == "reference" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") || k == "revision" || strings.HasSuffix(k, "_revision") {
+				if k == "id" || k == "reference" || k == "granted_by" || k == "request_id" || k == "key" || strings.HasSuffix(k, "_id") || strings.HasSuffix(k, "_at") || strings.HasSuffix(k, "_key") || k == "revision" || strings.HasSuffix(k, "_revision") {
 					v[k] = "*"
 					continue
 				}
@@ -106,7 +108,7 @@ func refusedAlike(t *testing.T, a *authorityWorld, code billing.ErrorCode, op fu
 		failure := requireCode(t, op(m.c), code)
 		got = append(got, billing.StatusError{Status: failure.Status, ErrorDetails: billing.ErrorDetails{Type: failure.Type, Code: failure.Code, Param: failure.Param, Message: failure.Message}})
 	}
-	require.Equal(t, got[0], got[1], "in process and over HTTP")
+	same(t, got[0], got[1], "in process and over HTTP")
 }
 
 // modesCatalog is a monthly plan granting "modes", a credit pack, and a
@@ -149,6 +151,7 @@ type modesWorld struct {
 func newModesWorld(t *testing.T) *modesWorld {
 	t.Helper()
 	s := newCreditShop(t)
+	catalogFromFile(t, s.a.world)
 	doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
 	require.NoError(t, err)
 	_, err = s.a.alpha.Catalog().Apply(t.Context(), doc)
@@ -200,10 +203,14 @@ func TestClientModes(t *testing.T) {
 		payment, _ := m.buy(t, m.pack, 5_000_000, "modes-pack")
 		sub := m.subscribe(t, "modes-plan")
 
-		// Catalog.
+		// Catalog: each mode adds a product to the file.
+		added := map[string]catalog.ApplyProduct{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Catalog().Apply(ctx, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-				Products: map[string]catalog.ApplyProduct{"modes-" + md.name: {DisplayName: catalog.Value("Mode " + md.name)}}})
+			doc, err := catalog.ParseApplicationYAML([]byte(modesCatalog))
+			require.NoError(t, err)
+			added["modes-"+md.name] = catalog.ApplyProduct{DisplayName: catalog.Value("Mode " + md.name)}
+			maps.Copy(doc.Products, added)
+			return md.c.Catalog().Apply(ctx, doc)
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return collect(t, md.c.Catalog().ListProducts(ctx, billing.ProductListParams{Keys: []string{"modes-plan", "modes-pack"}})), nil
@@ -215,12 +222,25 @@ func TestClientModes(t *testing.T) {
 			return md.c.Catalog().PreviewMigration(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.monthly, ToPriceID: m.yearly})
 		})
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.legacy[md.name], ToPriceID: m.yearly})
+			migration, err := md.c.Catalog().Migrate(ctx, billing.CreatePriceMigrationParams{FromPriceID: m.legacy[md.name], ToPriceID: m.yearly})
+			if migration != nil {
+				// Each mode migrates its own legacy price, which its warning
+				// names: the file archives it.
+				for i, warning := range migration.Warnings {
+					migration.Warnings[i] = strings.ReplaceAll(warning, "legacy-"+md.name, "legacy-*")
+				}
+			}
+			return migration, err
 		})
 
-		// Access.
+		// Access. Alice holds the plan, so each comp queues after her paid month.
+		comps := map[string]billing.ProductAccessID{}
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Access().Grant(ctx, "comp-"+md.name, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+			out, err := md.c.Access().Grant(ctx, "comp-"+md.name, []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: m.product, Hours: ptr(24), Reason: billing.GrantReasonComp}})
+			if err == nil && len(out) == 1 {
+				comps[md.name] = out[0].ID
+			}
+			return out, err
 		})
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return md.c.Access().Check(ctx, billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{"modes", "absent"}, Tenure: true})
@@ -228,19 +248,15 @@ func TestClientModes(t *testing.T) {
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return collect(t, md.c.Access().List(ctx, billing.EntitlementListParams{CustomerIDs: []billing.CustomerID{customer}})), nil
 		})
-		grants := collect(t, a.alpha.Access().ListGrants(ctx, billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true}))
 		alike(t, a, false, func(md clientMode) (any, error) {
 			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{CustomerIDs: []billing.CustomerID{customer}, LiveOnly: true})), nil
 		})
-		var comps []billing.ProductAccessGrant
-		for _, g := range grants {
-			if g.SourceType == billing.ProductAccessSourceType("grant") {
-				comps = append(comps, g)
-			}
-		}
 		require.Len(t, comps, 2, "one comp from each mode")
-		for i, md := range clientModes(a) {
-			require.NoError(t, md.c.Access().Revoke(ctx, comps[i].ID, billing.RevokeProductAccessParams{Reason: "mode check"}))
+		alike(t, a, false, func(md clientMode) (any, error) {
+			return collect(t, md.c.Access().ListGrants(ctx, billing.ProductAccessListParams{IDs: []billing.ProductAccessID{comps["embedded"], comps["remote"]}})), nil
+		})
+		for _, md := range clientModes(a) {
+			require.NoError(t, md.c.Access().Revoke(ctx, comps[md.name], billing.RevokeProductAccessParams{Reason: "mode check"}))
 		}
 
 		// Customers.
@@ -332,12 +348,14 @@ func TestClientModes(t *testing.T) {
 			require.Equal(t, "Alpha "+md.name, edited.DisplayName, md.name)
 		}
 
-		// The subscription ends the same way in either mode.
+		// The subscription ends the same way in either mode: at once, since a
+		// plan canceled at its period's end is still owned and is not bought
+		// again.
 		alike(t, a, true, func(md clientMode) (any, error) {
 			if md.name == "remote" {
 				sub = m.subscribe(t, "modes-plan-again")
 			}
-			return md.c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "mode check"})
+			return md.c.Subscriptions().Cancel(ctx, sub, billing.CancelSubscriptionParams{Reason: "mode check", RevokeAccess: true})
 		})
 
 		// A charged-back payment nests its chargeback, read alone and in a
@@ -702,7 +720,7 @@ func TestClientModes(t *testing.T) {
 			raised, err := md.controls.Merchant().UpdateControls(ctx, billing.UpdateMerchantControlsParams{Writes: catalog.Value(billing.ProviderWritesFull), Reason: "review done " + md.name})
 			require.NoError(t, err)
 			require.Equal(t, billing.ProviderWritesFull, raised.Writes)
-			require.Eventually(t, func() bool { return refunds() == before+1 }, 20*time.Second, 50*time.Millisecond, "full: the parked refund runs (%s)", md.name)
+			eventually(t, func() bool { return refunds() == before+1 }, 20*time.Second, 50*time.Millisecond, "full: the parked refund runs (%s)", md.name)
 		}
 	})
 }

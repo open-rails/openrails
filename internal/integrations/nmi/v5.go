@@ -176,7 +176,7 @@ func (c *NMIClient) v5Once(ctx context.Context, pace *pacer, method, path string
 		}
 	}()
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readBounded(resp.Body, maxV5Response)
 	if err != nil {
 		return nil, classify(fmt.Errorf("read v5 response: %w", err))
 	}

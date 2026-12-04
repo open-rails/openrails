@@ -1,13 +1,11 @@
 package routes
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/handlers"
-	"github.com/open-rails/openrails/internal/reconcile/recommend"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 func declared(t *testing.T, key string) Route {
@@ -63,49 +61,18 @@ func TestCatalogRoutesNameTheirPermission(t *testing.T) {
 	}
 }
 
-// Approving a finding's recommendation or a proposal's change asks for the
-// staff routes whose effect it runs: every action and change kind is listed,
-// and each route it names needs customer support's manage permission.
-func TestStaffActionsNeedTheirRoutes(t *testing.T) {
-	actions := map[string]bool{}
-	for _, action := range recommend.Actions() {
-		actions[action] = true
-		if _, ok := handlers.FindingActionRoutes[action]; !ok {
-			t.Errorf("recommendation action %s names no routes", action)
+// An incident action that runs another route's effect spends that route's
+// operation limit: the route is declared and needs the action's own
+// permission pair.
+func TestIncidentActionsNeedTheirRoutes(t *testing.T) {
+	for action, key := range handlers.IncidentActionRoutes {
+		spec, ok := incidents.Spec(action)
+		if !ok {
+			t.Errorf("IncidentActionRoutes lists %s, which is no action", action)
+			continue
 		}
-	}
-	kinds := map[billing.ChangeKind]bool{}
-	for _, kind := range billing.ChangeKinds() {
-		kinds[kind] = true
-		if _, ok := handlers.ProposalChangeRoutes[kind]; !ok {
-			t.Errorf("change kind %s names no routes", kind)
-		}
-	}
-	var keys []string
-	for action, routes := range handlers.FindingActionRoutes {
-		if !actions[action] {
-			t.Errorf("FindingActionRoutes lists %s, which no recommendation names", action)
-		}
-		keys = append(keys, routes...)
-	}
-	for kind, routes := range handlers.ProposalChangeRoutes {
-		if !kinds[kind] {
-			t.Errorf("ProposalChangeRoutes lists %s, which is no change kind", kind)
-		}
-		keys = append(keys, routes...)
-	}
-	for _, key := range keys {
-		if r := declared(t, key); r.Needs() != needAdminUpdate {
-			t.Errorf("%s checks %v, want %v", key, r.Needs().Names(), needAdminUpdate.Names())
-		}
-	}
-	// Only the kinds that record what the provider already did and billed are
-	// the configuration's alone; one that charges or moves a subscription's
-	// price, billing or access is customer support's too.
-	configOnly := []billing.ChangeKind{billing.ChangeCreateSubscription, billing.ChangeRecordCharge, billing.ChangeRecordRefund, billing.ChangeAdoptSubscription, billing.ChangeUpdateCard}
-	for _, kind := range billing.ChangeKinds() {
-		if routes := handlers.ProposalChangeRoutes[kind]; (len(routes) == 0) != slices.Contains(configOnly, kind) {
-			t.Errorf("change kind %s names routes %v; configuration-only kinds are %v", kind, routes, configOnly)
+		if r := declared(t, key); r.Needs() != (Pair{spec.Merchant, spec.Root}) {
+			t.Errorf("%s spends %s, which checks %v, want %v", action, key, r.Needs().Names(), Pair{spec.Merchant, spec.Root}.Names())
 		}
 	}
 }

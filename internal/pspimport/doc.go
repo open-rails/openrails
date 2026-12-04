@@ -35,8 +35,8 @@
 // Reconcile: every import compares what it read with what OpenRails holds of
 // the PSP, against row versions recorded before the roster read. An object
 // already held is held, never landed twice; a rule naming another customer is
-// a conflict. Differences become pull.* proposals a person approves or
-// dismisses. An NMI roster under a tenth of the live book fails with
+// a conflict. A local difference that adopts what the provider states is
+// applied; what needs a person is a pull.* incident. An NMI roster under a tenth of the live book fails with
 // pull_roster_implausible. Provider facts outrank a host's book: a
 // subscription's authority moves one way, host to provider (a host book
 // skips provider rows with provider_authority).

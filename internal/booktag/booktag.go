@@ -1,10 +1,16 @@
-// Package booktag is the billing book's logical identity as provider objects
-// carry it. OpenRails writes it into every object it creates; a pull reads it
-// back to tell an object the database lost from one another book made.
+// Package booktag is the billing book's identity as provider objects carry
+// it. OpenRails writes the book id into every object it creates; a pull reads
+// it back to tell an object the database lost from one another book made.
+// Managed Stripe webhook endpoints also carry the digest of the database the
+// book is in, which tells one deployment's from another's.
 package booktag
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +29,25 @@ const (
 	NMIV5Key = "field_20"
 	// StripeKey is the metadata key Stripe objects carry the book id in.
 	StripeKey = "openrails_book"
+	// StripeDatabaseKey is the metadata key a managed Stripe webhook endpoint
+	// carries its database's digest (Database) in.
+	StripeDatabaseKey = "openrails_database"
 )
+
+// Database is the digest of the cluster, database and schema q reads, as
+// book_identity pins them. Unlike the book id it does not survive a copy: a
+// restore, a clone or another deployment's database has another.
+func Database(ctx context.Context, q *gen.Queries) (string, error) {
+	at, err := q.GetBookLocation(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the book's location: %w", err)
+	}
+	if at.SystemIdentifier == nil || at.DatabaseOid == nil || at.SchemaOid == nil {
+		return "", errors.New("read the book's location: incomplete")
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%d/%d", *at.SystemIdentifier, *at.DatabaseOid, *at.SchemaOid))
+	return hex.EncodeToString(sum[:]), nil
+}
 
 var sources sync.Map // merchant id -> *Source
 

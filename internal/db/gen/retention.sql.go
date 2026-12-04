@@ -51,7 +51,7 @@ type DeleteAbandonedCollectionsBeforeParams struct {
 
 // A Stripe Checkout page or Solana Pay collection that expired with nothing
 // paid: no payment or provider transaction, and no longer watched. Money a
-// transfer brought it uncredited is its finding record's. Its invoice or
+// transfer brought it uncredited is its incident item's. Its invoice or
 // checkout session stays and forgets it. A
 // CCBill FlexForm link never expires: a sale on it can come any time, so its
 // collection is kept for it.
@@ -65,15 +65,11 @@ func (q *Queries) DeleteAbandonedCollectionsBefore(ctx context.Context, arg Dele
 
 const deleteClosedUsageTotals = `-- name: DeleteClosedUsageTotals :execrows
 DELETE FROM billing.usage_totals t
-WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id, t.lapse_at, t.stream_id) IN (
-    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id, e.lapse_at, e.stream_id
+WHERE (t.merchant_id, t.customer_id, t.currency, t.period_starts_at, t.meter_key, t.cell, t.price_id) IN (
+    SELECT e.merchant_id, e.customer_id, e.currency, e.period_starts_at, e.meter_key, e.cell, e.price_id
     FROM billing.usage_totals e
-    WHERE e.merchant_id = $1::uuid AND e.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-      AND e.period_ends_at < $2::timestamptz
-      AND NOT EXISTS (SELECT 1 FROM billing.usage_totals u
-          WHERE u.merchant_id = e.merchant_id AND u.customer_id = e.customer_id AND u.currency = e.currency
-            AND u.period_starts_at = e.period_starts_at AND u.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid)
-    ORDER BY e.period_ends_at
+    WHERE e.merchant_id = $1::uuid AND e.period_starts_at < $2::timestamptz
+    ORDER BY e.period_starts_at
     LIMIT $3::int
     FOR UPDATE SKIP LOCKED
 )
@@ -85,8 +81,8 @@ type DeleteClosedUsageTotalsParams struct {
 	RowLimit   int32
 }
 
-// A period's running totals once its late usage window closed: its posted
-// rows, unless a row of it is still unposted (its posting waits).
+// A period's posted positions two days after it is last read
+// (retention.UsageTotals after its start).
 func (q *Queries) DeleteClosedUsageTotals(ctx context.Context, arg DeleteClosedUsageTotalsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteClosedUsageTotals, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
@@ -208,29 +204,55 @@ func (q *Queries) DeleteLimitWindowsBefore(ctx context.Context, arg DeleteLimitW
 	return result.RowsAffected(), nil
 }
 
-const deleteResolvedFindingsBefore = `-- name: DeleteResolvedFindingsBefore :execrows
-DELETE FROM billing.operator_findings
+const deleteResolvedDeploymentIncidentsBefore = `-- name: DeleteResolvedDeploymentIncidentsBefore :execrows
+DELETE FROM billing.incidents
+WHERE merchant_id IS NULL
+  AND id IN (
+    SELECT rf.id FROM billing.incidents rf
+    WHERE rf.merchant_id IS NULL AND rf.state = 'resolved'
+      AND GREATEST(rf.resolved_at, rf.last_seen_at) < $1::timestamptz
+    ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
+    LIMIT $2::int
+)
+`
+
+type DeleteResolvedDeploymentIncidentsBeforeParams struct {
+	Cutoff   time.Time
+	RowLimit int32
+}
+
+// DeleteResolvedIncidentsBefore for the deployment's incidents.
+func (q *Queries) DeleteResolvedDeploymentIncidentsBefore(ctx context.Context, arg DeleteResolvedDeploymentIncidentsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteResolvedDeploymentIncidentsBefore, arg.Cutoff, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteResolvedIncidentsBefore = `-- name: DeleteResolvedIncidentsBefore :execrows
+DELETE FROM billing.incidents
 WHERE merchant_id = $1::uuid
   AND id IN (
-    SELECT rf.id FROM billing.operator_findings rf
+    SELECT rf.id FROM billing.incidents rf
     WHERE rf.merchant_id = $1::uuid
-      AND rf.resolved_at IS NOT NULL
+      AND rf.state = 'resolved'
       AND GREATEST(rf.resolved_at, rf.last_seen_at) < $2::timestamptz
     ORDER BY GREATEST(rf.resolved_at, rf.last_seen_at)
     LIMIT $3::int
 )
 `
 
-type DeleteResolvedFindingsBeforeParams struct {
+type DeleteResolvedIncidentsBeforeParams struct {
 	MerchantID uuid.UUID
 	Cutoff     time.Time
 	RowLimit   int32
 }
 
-// A finding still being seen is kept however long ago it was resolved: an
-// ignored drift that persists must not come back as new.
-func (q *Queries) DeleteResolvedFindingsBefore(ctx context.Context, arg DeleteResolvedFindingsBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteResolvedFindingsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
+// An incident still being seen is kept however long ago it was resolved: a
+// dismissed one that persists must not come back as new.
+func (q *Queries) DeleteResolvedIncidentsBefore(ctx context.Context, arg DeleteResolvedIncidentsBeforeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteResolvedIncidentsBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -290,33 +312,9 @@ func (q *Queries) DeleteUsageStreamsBefore(ctx context.Context, arg DeleteUsageS
 	return result.RowsAffected(), nil
 }
 
-const deleteWebhookHealthDaysBefore = `-- name: DeleteWebhookHealthDaysBefore :execrows
-DELETE FROM billing.webhook_health_daily
-WHERE ctid IN (
-    SELECT e.ctid FROM billing.webhook_health_daily e
-    WHERE e.merchant_id = $1::uuid AND e.day_at < $2::timestamptz
-    ORDER BY e.day_at
-    LIMIT $3::int
-)
-`
-
-type DeleteWebhookHealthDaysBeforeParams struct {
-	MerchantID uuid.UUID
-	Cutoff     time.Time
-	RowLimit   int32
-}
-
-func (q *Queries) DeleteWebhookHealthDaysBefore(ctx context.Context, arg DeleteWebhookHealthDaysBeforeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteWebhookHealthDaysBefore, arg.MerchantID, arg.Cutoff, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listExpiredKeptFacts = `-- name: ListExpiredKeptFacts :many
-SELECT merchant_id, finding_id, finding_type, subject_key, last_seen_at, cleared_at, evidence, created_at, updated_at, dismissed_at, dismissed_by FROM billing.operator_finding_records
-WHERE merchant_id = $1::uuid AND (evidence ? 'event' OR evidence ? 'transaction')
+SELECT incident_id, merchant_id, type, key, body, last_seen_at, cleared_at, dismissed_at, dismissed_by, action, acted_by, acted_at, intent_ids, created_at, updated_at FROM billing.incident_items
+WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
   AND last_seen_at < $2::timestamptz
 ORDER BY last_seen_at
 LIMIT $3::int
@@ -328,29 +326,33 @@ type ListExpiredKeptFactsParams struct {
 	RowLimit   int32
 }
 
-// The merchant's orphan records holding a kept body last seen before the
+// The merchant's orphan items holding a kept body last seen before the
 // cutoff, oldest first, a batch.
-func (q *Queries) ListExpiredKeptFacts(ctx context.Context, arg ListExpiredKeptFactsParams) ([]BillingOperatorFindingRecord, error) {
+func (q *Queries) ListExpiredKeptFacts(ctx context.Context, arg ListExpiredKeptFactsParams) ([]BillingIncidentItem, error) {
 	rows, err := q.db.Query(ctx, listExpiredKeptFacts, arg.MerchantID, arg.Cutoff, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []BillingOperatorFindingRecord
+	var items []BillingIncidentItem
 	for rows.Next() {
-		var i BillingOperatorFindingRecord
+		var i BillingIncidentItem
 		if err := rows.Scan(
+			&i.IncidentID,
 			&i.MerchantID,
-			&i.FindingID,
-			&i.FindingType,
-			&i.SubjectKey,
+			&i.Type,
+			&i.Key,
+			&i.Body,
 			&i.LastSeenAt,
 			&i.ClearedAt,
-			&i.Evidence,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 			&i.DismissedAt,
 			&i.DismissedBy,
+			&i.Action,
+			&i.ActedBy,
+			&i.ActedAt,
+			&i.IntentIds,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -404,16 +406,16 @@ FROM (
         )
       ORDER BY 1 LIMIT $3::int)
     UNION
-    (SELECT DISTINCT wh.merchant_id AS mid
-       FROM billing.webhook_health_daily wh
-      WHERE ($1::uuid IS NULL OR wh.merchant_id > $1::uuid)
-        AND wh.day_at < $8::timestamptz
+    (SELECT DISTINCT sg.merchant_id AS mid
+       FROM billing.signal_counts sg
+      WHERE ($1::uuid IS NULL OR sg.merchant_id > $1::uuid)
+        AND sg.merchant_id IS NOT NULL AND sg.hour_at < $8::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT rf.merchant_id AS mid
-       FROM billing.operator_findings rf
+       FROM billing.incidents rf
       WHERE ($1::uuid IS NULL OR rf.merchant_id > $1::uuid)
-        AND rf.resolved_at IS NOT NULL
+        AND rf.state = 'resolved' AND rf.merchant_id IS NOT NULL
         AND GREATEST(rf.resolved_at, rf.last_seen_at) < $9::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
@@ -426,9 +428,9 @@ FROM (
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT kr.merchant_id AS mid
-       FROM billing.operator_finding_records kr
+       FROM billing.incident_items kr
       WHERE ($1::uuid IS NULL OR kr.merchant_id > $1::uuid)
-        AND (kr.evidence ? 'event' OR kr.evidence ? 'transaction') AND kr.last_seen_at < $11::timestamptz
+        AND (kr.body ? 'event' OR kr.body ? 'transaction') AND kr.last_seen_at < $11::timestamptz
       ORDER BY 1 LIMIT $3::int)
     UNION
     (SELECT DISTINCT lw.merchant_id AS mid
@@ -458,8 +460,7 @@ FROM (
     (SELECT DISTINCT ut.merchant_id AS mid
        FROM billing.usage_totals ut
       WHERE ($1::uuid IS NULL OR ut.merchant_id > $1::uuid)
-        AND ut.stream_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND ut.period_ends_at < $14::timestamptz
+        AND ut.period_starts_at < $14::timestamptz
       ORDER BY 1 LIMIT $3::int)
 ) q
 ORDER BY q.mid
@@ -474,8 +475,8 @@ type ListRetentionWorkMerchantsParams struct {
 	SubscriptionChangeCutoff  time.Time
 	AbandonedCollectionCutoff time.Time
 	AbandonedCheckoutCutoff   time.Time
-	CounterCutoff             time.Time
-	FindingCutoff             time.Time
+	SignalCutoff              time.Time
+	IncidentCutoff            time.Time
 	ProviderWriteCutoff       time.Time
 	KeptCutoff                time.Time
 	LimitWindowCutoff         time.Time
@@ -496,8 +497,8 @@ func (q *Queries) ListRetentionWorkMerchants(ctx context.Context, arg ListRetent
 		arg.SubscriptionChangeCutoff,
 		arg.AbandonedCollectionCutoff,
 		arg.AbandonedCheckoutCutoff,
-		arg.CounterCutoff,
-		arg.FindingCutoff,
+		arg.SignalCutoff,
+		arg.IncidentCutoff,
 		arg.ProviderWriteCutoff,
 		arg.KeptCutoff,
 		arg.LimitWindowCutoff,

@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
@@ -79,10 +78,6 @@ const (
 	// vault or paused state changed at the provider. Never acted on
 	// automatically; requires_review.
 	FindingProviderScheduleDrift FindingType = "pull.subscription.drift"
-	// FindingSubscriptionFacts: a held provider-run subscription records
-	// another price, schedule or start than the provider's; approving adopts
-	// the provider's (correct_subscription).
-	FindingSubscriptionFacts FindingType = "pull.subscription.facts"
 )
 
 // The entitlement check (derive.grant_effect.mismatch) and stuck-intent check
@@ -152,11 +147,6 @@ type Finding struct {
 	// finding is advisory-only (requires_review types, intent-annotated drift).
 	// Never persisted.
 	Apply *ApplyAction `json:"-"`
-
-	// Change is the proposal approving the finding applies; nil when only
-	// dismissing resolves it. Source is what raised a pull.* finding.
-	Change *Change
-	Source billing.ProposalSource
 }
 
 // ApplyAction is one idempotent local write the enforce mode performs for a
@@ -305,7 +295,6 @@ var stateRosterFindingTypes = []FindingType{
 	FindingPaymentMethodMismatch,
 	FindingDuplicateSubscriptions,
 	FindingProviderScheduleDrift,
-	FindingSubscriptionFacts,
 }
 
 // StateRosterFindingTypes are the finding types a completed read of a

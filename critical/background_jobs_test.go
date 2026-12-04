@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -17,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
+	"github.com/open-rails/openrails/internal/shared/opsmetric"
 	"github.com/redis/go-redis/v9"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -108,7 +111,7 @@ func TestBackgroundJobs(t *testing.T) {
 		case <-time.After(60 * time.Second):
 			t.Fatal("River's rescuer never returned the host's crashed job to work")
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := fleet.JobGet(t.Context(), short.Job.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 60*time.Second, 50*time.Millisecond, "River's rescuer returns a crashed OpenRails job to work after ten minutes")
@@ -170,7 +173,7 @@ func TestBackgroundJobs(t *testing.T) {
 
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			err := progress(t.Context())
 			return err != nil && strings.Contains(err.Error(), "openrails.usage_invoices: 1 running past its 10m0s timeout")
 		}, 20*time.Second, 50*time.Millisecond, "the probe names the job running past its timeout")
@@ -264,28 +267,60 @@ func TestBackgroundJobs(t *testing.T) {
 		_, err = a.alphaRemote.Checkouts().Get(t.Context(), unpaid.ID)
 		require.ErrorIs(t, err, billing.ErrNotFound)
 	})
+	t.Run("OR-J29-S302/empty-retention-sweeps-are-debug-and-deletions-are-info", func(t *testing.T) {
+		var log lockedBuffer
+		w := newWorld(t, func(w *world) {
+			w.deps.Logger = slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		})
+		fleet := quietFleet(t, w)
+		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
+
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+pgx.Identifier{w.schema, "incidents"}.Sanitize()+`
+			(merchant_id, type, subject, severity, state, needs_person, resolved_at, last_seen_at)
+			VALUES ($1, 'config.invalid', 'old', 'low', 'resolved', false, now() - interval '400 days', now() - interval '400 days')`, w.alpha.MerchantID().UUID())
+		require.NoError(t, err)
+		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
+
+		type entry struct {
+			Metric    string `json:"metric"`
+			Level     string `json:"level"`
+			Incidents int64  `json:"incidents"`
+		}
+		var sweeps []entry
+		for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
+			var record entry
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			if record.Metric == opsmetric.MetricRetentionSweep {
+				sweeps = append(sweeps, record)
+			}
+		}
+		require.Equal(t, []entry{
+			{Metric: opsmetric.MetricRetentionSweep, Level: "DEBUG"},
+			{Metric: opsmetric.MetricRetentionSweep, Level: "INFO", Incidents: 1},
+		}, sweeps, "a pass that deleted nothing is routine; one that deleted reports its totals")
+	})
 	t.Run("OR-J29-S40/cleanup-continues-past-a-full-batch-of-merchants", func(t *testing.T) {
 		w := newWorld(t)
 		fleet := hostFleet(t, w)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, w.engine.Start(t.Context()))
 		require.NoError(t, fleet.Start(t.Context()))
-		findings := pgx.Identifier{w.schema, "operator_findings"}.Sanitize()
-		// More merchants than one job's batch each hold a resolved finding
+		resolved := pgx.Identifier{w.schema, "incidents"}.Sanitize()
+		// More merchants than one job's batch each hold a resolved incident
 		// past its retention.
 		_, err := w.pool.Exec(t.Context(), `WITH m AS (INSERT INTO `+pgx.Identifier{w.schema, "merchants"}.Sanitize()+` (slug, status)
 			SELECT 'retention-' || g, 'active' FROM generate_series(1, 201) g RETURNING id)
-			INSERT INTO `+findings+` (merchant_id, finding_type, cause_key, severity, requires_review, resolution, resolved_at, last_seen_at)
-			SELECT id, 'consistency.retention_fixture', 'old', 'low', false, 'admin_fixed', now() - interval '400 days', now() - interval '400 days' FROM m`)
+			INSERT INTO `+resolved+` (merchant_id, type, subject, severity, state, needs_person, resolved_at, last_seen_at)
+			SELECT id, 'config.invalid', 'old', 'low', 'resolved', false, now() - interval '400 days', now() - interval '400 days' FROM m`)
 		require.NoError(t, err)
 		expired := func() int {
 			var n int
-			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+findings+" WHERE resolved_at < now() - interval '399 days'").Scan(&n))
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+resolved+" WHERE resolved_at < now() - interval '399 days'").Scan(&n))
 			return n
 		}
 		require.Equal(t, 201, expired())
 		runRegistered(t, fleet, "openrails.cleanup_expired_data", 1)
-		require.Eventually(t, func() bool { return expired() == 0 }, 30*time.Second, 50*time.Millisecond,
+		eventually(t, func() bool { return expired() == 0 }, 30*time.Second, 50*time.Millisecond,
 			"the pass continues in a new job after its first 200 merchants")
 		rows, err := w.pool.Query(t.Context(), "SELECT max_attempts FROM "+pgx.Identifier{w.schema + "_river", "river_job"}.Sanitize()+" WHERE kind = 'openrails.cleanup_expired_data' AND args ? 'after'")
 		require.NoError(t, err)
@@ -303,9 +338,9 @@ func TestBackgroundJobs(t *testing.T) {
 			return len(renewals.Items)
 		}
 		// Past the due pass's deadline and the Solana one.
-		s.clock.Advance(due.Add(90 * time.Minute).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(90 * time.Minute))
 		require.Zero(t, missed(), "a Solana renewal is pulled by its scheduled operation, not the due pass")
-		s.clock.Advance(due.Add(3*time.Hour + time.Minute).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(3*time.Hour + time.Minute))
 		require.Zero(t, missed(), "the period's pull operation, still owed, decides its cycle")
 	})
 	t.Run("OR-J15-S30/a-failed-nmi-verification-read-waits-for-the-hourly-retry", func(t *testing.T) {
@@ -324,11 +359,11 @@ func TestBackgroundJobs(t *testing.T) {
 			reads.Add(1)
 			return true
 		}, http.StatusServiceUnavailable, 1_000_000)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 25*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(25 * time.Hour))
 		fleet := quietFleet(t, a.world)
 		down.Store(true)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			n, failed := verificationRead(t, a, sub.ID)
 			return n == 1 && failed != ""
 		}, 20*time.Second, 20*time.Millisecond, "a failed read leaves the verification queued")
@@ -338,14 +373,13 @@ func TestBackgroundJobs(t *testing.T) {
 			a.clock.Advance(wait)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			wakeJobs(t, fleet, "openrails.psp_reads")
-			require.Never(t, func() bool { return reads.Load() != failed }, time.Second, 20*time.Millisecond, "a failed read waits for the hourly retry")
+			holds(t, func() bool { return reads.Load() == failed }, time.Second, 20*time.Millisecond, "a failed read waits for the hourly retry")
 		}
 		down.Store(false)
 		a.clock.Advance(time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.rebill.missed"})
-			return err == nil && len(findings.Items) == 1
+		eventually(t, func() bool {
+			return len(incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalMissed, "")) == 1
 		}, 20*time.Second, 20*time.Millisecond, "the hourly retry reads NMI and records the missed cycle")
 		require.Equal(t, "provider_stalled", renewalMiss(t, a, sub.ID))
 		subscriptionState(t, a, sub.ID, "unverified")
@@ -419,7 +453,7 @@ func wakeJobs(t *testing.T, fleet *river.Client[pgx.Tx], kind string) {
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds(kind).States(rivertype.JobStateScheduled, rivertype.JobStateRetryable, rivertype.JobStateAvailable).First(200))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
-		if !jobWaits(job) {
+		if !jobWaits(fleet, job) {
 			continue
 		}
 		_, err = fleet.JobRetry(t.Context(), job.ID)
@@ -447,7 +481,7 @@ func refreshMerchant(t *testing.T, fleet *river.Client[pgx.Tx], merchant uuid.UU
 // read what was due and sleeps until its next row is. It wakes none.
 func readsIdle(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
-	require.Eventually(t, func() bool { return readsQuiet(t, fleet) }, time.Minute, 50*time.Millisecond, "each PSP's reads job reads what is due")
+	eventually(t, func() bool { return readsQuiet(t, fleet) }, time.Minute, 50*time.Millisecond, "each PSP's reads job reads what is due")
 }
 
 // readsQuiet reports that no PSP's reads job runs or is about to.
@@ -458,7 +492,7 @@ func readsQuiet(t *testing.T, fleet *river.Client[pgx.Tx]) bool {
 		return false
 	}
 	for _, job := range jobs.Jobs {
-		if job.State != rivertype.JobStateAvailable || time.Until(job.ScheduledAt) < 2*time.Second {
+		if job.State != rivertype.JobStateAvailable || job.ScheduledAt.Sub(riverNow(fleet)) < 2*time.Second {
 			return false
 		}
 	}

@@ -16,8 +16,9 @@ agreement, and keeps each card true to its vault.
 - **`card_entry`**: an NMI PSP setting: `browser` (a Collect.js token, the default) or `server` (the card is posted to OpenRails).
 - **Status**: `requires_action`, `active`, then `closed`, `replaced` or `removed`; chargeable only when `active` (`paymentmethods.Chargeable`). A card's state is its status: nothing else on the row stops a charge.
 - **Card change**: a card is changed in place. `card_changed_at` and `card_change_source` record its last change of number, expiry, brand, holder handle or network token and who reported it; `version` counts every change and advice (`updated`, `brand_changed`, `closed`, `contact_cardholder`, `gone`), and a decision computed on the card compares it.
+- **Default card** (`customers.default_payment_method_id`): one per customer and merchant. A card subscription without a card of its own (`subscriptions.payment_method_id` null) follows it; a purchase's settlement makes the card paid with the default (`subscriptions.AdoptPurchaseCard`), moving every follower's recurring mandate onto it in the same transaction and queueing each following NMI schedule's payment-source swap there, which the operation executor runs (settlement calls no provider), and the purchase's subscriptions keep the card as their own only when the customer kept their default or the default cannot move there. Only the customer's or staff's explicit choice gives an existing subscription its own card.
 - **Mandate** (`mdt_`, `mandates`): one agreement on one card: `recurring` (a subscription), `unscheduled` (collection on the customer's default card, one per customer) or `card_on_file` (one-click reuse); `active`, `requires_reconsent`, `revoked` or `ended`.
-- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never a finding: separate accounts are not duplicates.
+- **Shared card**: a card two or more customers hold on file (not `requires_action` or `removed`), each with a live subscription: one `fingerprint`, else (NMI stores none) one brand, last four and expiry. `GET /v1/admin/shared-cards` lists them for staff, newest shared subscription first, `customer_id` keeping one customer's: separate accounts that may be one person's. It is a view, never an incident: separate accounts are not duplicates.
 - **Lineage**: the ids of the transaction that stored the card (`initial_transaction_id`, `network_transaction_id`), written once and cited by later charges.
 
 ## How it works
@@ -52,7 +53,7 @@ A card saved through a PSP lands in the vault the PSP names (its `custodian`): i
   lineage is write-once (`guard_mandate_update`). A revoked agreement emits
   `mandate.revoked` ([charge agreements](../client.md#payments-and-refunds)).
 
-An OpenRails-run subscription renews through its `psp_id`, the account holding its recurring mandate. When its customer chooses its card (paying its renewal invoice with another card does too) or the default card it follows, and a Basis Theory vault (the merchant's or `platform`) holds that card, the subscription first moves to the merchant's most preferred PSP for its price (`psp_routing`) that `charge.MayCharge` allows: the agreement is stored there, by a verification when the card has none on that account, and in the same transaction its `psp_id` and its open renewal invoices on the old account follow. The preference is read before that transaction; a verification the preferred PSP refuses leaves the subscription where it is. A card in a PSP's own vault, a provider-run subscription and a staff change stay where they are; a card change waits (`rebill_terms_committed`) while a renewal attempt is unresolved, which finishes on its own account.
+An OpenRails-run subscription renews through its `psp_id`, the account holding its recurring mandate. When its customer chooses its card or the default card it follows (paying its renewal invoice with another card does one of them), and a Basis Theory vault (the merchant's or `platform`) holds that card, the subscription first moves to the merchant's most preferred PSP for its price (`psp_routing`) that `charge.MayCharge` allows: the agreement is stored there, by a verification when the card has none on that account, and in the same transaction its `psp_id` and its open renewal invoices on the old account follow. The preference is read before that transaction; a verification the preferred PSP refuses leaves the subscription where it is. A card in a PSP's own vault, a provider-run subscription and a staff change stay where they are; a card change waits (`rebill_terms_committed`) while a renewal attempt is unresolved, which finishes on its own account.
 
 ### Card changes
 
@@ -61,9 +62,9 @@ An OpenRails-run subscription renews through its `psp_id`, the account holding i
 notices, Basis Theory token events, reconcile and customer edits. Each change
 updates the row and its `version`, `card_changed_at` and `card_change_source`; the
 subscriptions it pays log nothing (their card did not change). A report of what the card
-already holds changes nothing, so a replayed notice is harmless. An update-card
-proposal, and an NMI recurring confirmation, freeze the version they were
-computed on and are refused once it moves.
+already holds changes nothing, so a replayed notice is harmless. An NMI
+recurring confirmation freezes the version it was computed on and is refused
+once it moves.
 
 - A same-brand reissue updates the card and keeps its mandates; waiting
   memberships retry on it.
@@ -71,7 +72,7 @@ computed on and are refused once it moves.
   until the customer pays with the card present.
 - A closed account closes the card and ends its mandates; its memberships wait
   for another card and are never canceled.
-- A vault that reports a card gone (Basis Theory `token.deleted` or `token.expired`) removes it: nothing can charge it again. Its mandates end, its memberships ask for another card and are never canceled, and a `card.vault.card_gone` finding names it.
+- A vault that reports a card gone (Basis Theory `token.deleted` or `token.expired`) removes it: nothing can charge it again. Its mandates end, its memberships ask for another card and are never canceled, and a `card.missing` incident names it.
 
 NMI's Automatic Card Updater replaces vault and schedule cards on its own schedule (monthly by default), never on a decline, and sends a summary (`acu.summary.automaticallyupdated`, `.closedaccount`, `.contactcustomer`) naming each card by vault and billing id or by schedule. A schedule is the card it charges. An updated card's vault is read in an `openrails.nmi_card_update` job, so the stored card takes what NMI holds and a reissue wakes the subscription waiting on it; closed-account and contact-customer advice apply in the webhook. NMI pauses a schedule on that advice: a renewal the pause leaves uncharged past NMI's rebill deadline is a fix-card decline of that period (a pull reads the card's advice; the subscription is `awaiting_method`). A card NMI holds is not reread on a decline: until the updater runs, the vault holds the declined card.
 
@@ -99,9 +100,9 @@ When NMI refuses a schedule move during `SetDefaultPaymentMethod`, the new defau
 `DELETE /v1/admin/customers/{customer_id}/payment-methods/{id}` is refused while a subscription that is not canceled (`unverified` and `awaiting_method` included), an unresolved
 operation or an in-flight charge uses the card. The customer's own removal is admitted against the
 destructive-action breaker with its operation, which counts it; a staff or host removal is admitted as
-`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`POST /v1/merchant/provider-intents/cancel`) or expired before it ran is admitted again and revived. Its type is the card's custodian's (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`, `custodians.Custodian.DeleteOperation`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on `merchant.readonly`; raising the writes runs it once, as the request it was, with no new request.
+`delete_payment_method` instead. The removal is one request-only operation per card, keyed `payment_method_delete:<card id>`, so a person's retry finds and reuses it, never a second; one set aside (`POST /v1/merchant/provider-intents/cancel`) or expired before it ran is admitted again and revived. Its type is the card's custodian's (`nmi_vault_delete`, `hyperswitch_method_delete` or `platform_method_delete`, `custodians.Custodian.DeleteOperation`). The transaction that admits it ends the card (`RemovePaymentMethodForDeletion`): a live card is `removed` and stops being the default, one already final keeps its status. The operation then verifies and erases the card from its vault; on the provider's confirmation its mandates end and the card leaves the customer's list. The row stays, and an erased handle cannot be saved again. A removal the merchant's readonly writes hold waits on their `hold.controls` incident; raising the writes runs it once, as the request it was, with no new request.
 
-An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its stuck finding names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
+An NMI removal that NMI cannot confirm under the key that saw the card answers `needs_support`, and no retry finishes it. Its `operation.unsettled` incident names the command that does: `openrails intents resolve --merchant id:<merchant> --intent <pin_ reference> --receipt <vault id> --reason <evidence>`.
 
 An NMI vault OpenRails will not delete whole is refused before removal is admitted, answering 400 `payment_method_delete_unsupported`, and the card stays usable.
 
@@ -153,13 +154,12 @@ Checks:
 - OR-J12-S13: each Stripe account charges and saves on its own customer.
 - OR-J12-S08, S203: an updater answer changes the card; OR-J12-S204: a throttled vault marks nothing checked.
 - OR-J12-S86: an updater's change sets the card, `card_changed_at`, its source and `version`; the same notice again changes nothing.
-- OR-J12-S87: an update-card proposal computed before a card change is superseded after it.
 - OR-J12-S88: a renewal collected after its card was updated is recovered by the updated card.
 - OR-J12-S20 to S22: NMI's updater summaries, by vault or schedule: a reissue resumes a schedule waiting after an expired-card decline; closed-account and contact-customer advice ask for a card and never cancel, and the schedule NMI paused for it waits for another card.
 - OR-J12-S06: changing new-card custody keeps existing mandates, and the renewal uses the original vault and mandate.
 - OR-J12-S89, S90: an NMI-vault card is charged through its own gateway alone; a neutral-vault card through any PSP its vault reaches.
 - OR-J12-S91: a person retrying a card removal reuses its operation.
-- OR-J12-S92: a card its vault reports gone stops charging with a finding and cancels nothing.
+- OR-J12-S92: a card its vault reports gone stops charging with an incident and cancels nothing.
 - OR-J12-S93: billing details round-trip through the customer edit.
 - OR-J12-S94: a removal set aside keeps a platform card from export until a retry revives it and erases the card.
 - OR-J12-S97 to S104: a card change, a default change (from two PSPs) or paying a renewal with another card moves a merchant-vault card's subscription and its open invoice to the preferred PSP, where it then renews; an attempt in flight finishes on its account; a refused verification, a staff selection, a PSP-vault card, a provider-owned subscription and an account preferred for another currency move nothing.

@@ -91,7 +91,7 @@ func TestCreditExpiry(t *testing.T) {
 		balance(t, w.alpha, customer, 1500, 0, 1500)
 		fleet := quietFleet(t, w)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		w.clock.Advance(endsAt.Add(-time.Second).Sub(w.clock.Now()))
+		w.clock.advanceTo(endsAt.Add(-time.Second))
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		balance(t, w.alpha, customer, 1500, 0, 1500)
 		// At the lapse the lot is still in the balance until expiry posts.

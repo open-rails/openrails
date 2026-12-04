@@ -62,6 +62,7 @@ messages:
 notifications:
   url: https://accounts.example/api/inbox # where the inbox handler is mounted; https, or http on loopback
   producer: billing # OpenRails' producer name there
+  operators: [0193f1a2-7c4e-7d10-9b3a-5f2e8c1d4a60] # inbox users told of incidents
   secrets:
     signing_secret: whsec_eW91ci0yNC10by02NC1yYW5kb20tYnl0ZXM= # whsec_ and the base64 of 24-64 random bytes
 # guide:end

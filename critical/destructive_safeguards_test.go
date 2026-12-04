@@ -21,6 +21,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
 	"github.com/open-rails/openrails/internal/solanafake"
@@ -37,16 +38,14 @@ func TestDestructiveSafeguards(t *testing.T) {
 		s.node.Fund(s.payer.PublicKey(), solanago.MustPublicKeyFromBase58(solanafake.DevnetUSDCMint), 1)
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		sends := s.wire.sends()
 		wakeOperations(t, fleet)
-		require.Eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
-		held := func() []billing.Finding {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
-			require.NoError(t, err)
-			return page.Items
+		eventually(t, func() bool { return s.wire.sends() > sends }, 20*time.Second, 20*time.Millisecond, "the due pull is sent and the chain refuses it")
+		held := func() []billing.Incident {
+			return incidentsOf(t, s.alpha, incidents.HoldControls, incidents.ControlDisarmed, "")
 		}
-		require.Eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
+		eventually(t, func() bool { return len(held()) == 1 }, 20*time.Second, 20*time.Millisecond, "the spent schedule's cancellation is refused")
 		settleOperations(t, fleet)
 		current, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -97,7 +96,7 @@ func TestDestructiveSafeguards(t *testing.T) {
 			res, err := b.a.alpha.Merchant().Import(t.Context(), book)
 			landB <- landed{res, err}
 		}()
-		require.Eventually(t, func() bool { return b.waitingOn("name: LockMerchantImports") }, 30*time.Second, 20*time.Millisecond, "B waits for A's book")
+		eventually(t, func() bool { return b.waitingOn("name: LockMerchantImports") }, 30*time.Second, 20*time.Millisecond, "B waits for A's book")
 		release()
 		a := <-landA
 		require.NoError(t, a.err)
@@ -236,13 +235,9 @@ func TestDestructiveSafeguards(t *testing.T) {
 		status, raw = a.request(t, http.MethodDelete, "/v1/me/payment-methods/"+third.ID.String(), a.aliceToken, nil)
 		require.Equal(t, http.StatusTooManyRequests, status, string(raw))
 		require.Contains(t, string(raw), `"code":"rate_limit_exceeded"`)
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Len(t, holds.Items, 1)
-		require.Equal(t, "merchant", holds.Items[0].Scope)
-		require.Equal(t, "delete_payment_method", holds.Items[0].Action)
-		require.EqualValues(t, 2, holds.Items[0].Observed)
-		require.EqualValues(t, 2, holds.Items[0].Ceiling)
+		trip := onlyTrip(t, a.alpha)
+		requireTrip(t, trip, "merchant", "hour", 2, 2)
+		require.Equal(t, "delete_payment_method", trip.Evidence["kind"])
 		kept, err := invoke[*billing.ListPage[billing.PaymentMethod]](t.Context(), a.alpha, "ListPaymentMethods", third.CustomerID, billing.PaymentMethodListParams{})
 		require.NoError(t, err)
 		index := slices.IndexFunc(kept.Items, func(m billing.PaymentMethod) bool { return m.ID == third.ID })

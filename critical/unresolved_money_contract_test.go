@@ -121,7 +121,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		require.Len(t, p.effects(t), 1)
 	})
 	t.Run("OR-J29-S06/retention-and-export-cannot-discard-unknown-money", func(t *testing.T) {
-		a, p := newPaymentWorld(t, func(w *world) { w.clock.Advance(-400 * 24 * time.Hour) })
+		a, p := newPaymentWorld(t, behindWall(400*24*time.Hour, "PostgreSQL's retention guard judges a row's age on its own clock"))
 		queue, session, _ := unknownSale(t, a, p)
 		require.True(t, session.CreatedAt.Before(time.Now().Add(-399*24*time.Hour)), "the pending checkout must actually predate the retention window")
 		p.mu.Lock()
@@ -150,7 +150,7 @@ func TestUnresolvedMoneyContracts(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, jobs.Jobs)
 		for _, row := range jobs.Jobs {
-			if jobWaits(row) {
+			if jobWaits(queue, row) {
 				_, err = queue.JobRetry(t.Context(), row.ID)
 				require.NoError(t, err)
 			}

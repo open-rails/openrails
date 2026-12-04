@@ -24,28 +24,16 @@ import (
 	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
-// declaredLimit applies a document's fields to one catalog limit.
-func declaredLimit(key string, current *limits.Definition, decl catalogwire.ApplyLimit) (limits.Definition, error) {
-	next := limits.Definition{Key: key, Overrun: catalogwire.OverrunRequireEstimate}
-	if current != nil {
-		next = *current
-	} else if !decl.Meter.Set || !decl.Capacity.Set || !decl.Reset.Set {
-		return next, apperr.Invalidf("new limit %q requires meter, capacity and reset", key)
+// declaredLimit is a limit declaration whole: its unit defaults to its
+// meter's, its overrun to require_estimate.
+func declaredLimit(key string, decl catalogwire.ApplyLimit) (limits.Definition, error) {
+	if !decl.Meter.Set || !decl.Capacity.Set || !decl.Reset.Set {
+		return limits.Definition{}, apperr.Invalidf("limit %q requires meter, capacity and reset", key)
 	}
-	if decl.Meter.Set {
-		next.Meter = decl.Meter.Value
-	}
-	if decl.Unit.Set {
-		next.Unit = decl.Unit.Value
-	}
-	if next.Unit == "" && next.Meter != "" && next.Meter != catalogwire.RatedSpendMeter {
+	next := limits.Definition{Key: key, Meter: decl.Meter.Value, Unit: decl.Unit.Value, Capacity: int64(decl.Capacity.Value),
+		Reset: decl.Reset.Value, Overrun: catalogwire.OverrunRequireEstimate}
+	if next.Unit == "" && next.Meter != catalogwire.RatedSpendMeter {
 		next.Unit = strings.ReplaceAll(next.Meter, "-", "_")
-	}
-	if decl.Capacity.Set {
-		next.Capacity = int64(decl.Capacity.Value)
-	}
-	if decl.Reset.Set {
-		next.Reset = decl.Reset.Value
 	}
 	if decl.Overrun.Set {
 		next.Overrun = decl.Overrun.Value
@@ -137,29 +125,28 @@ func writeLimit(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, curre
 	return q.ShortenLimitSessions(ctx, gen.ShortenLimitSessionsParams{MerchantID: merchantID, LimitKey: next.Key, WindowSeconds: float64(next.Reset.WindowSeconds)})
 }
 
-func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Application) error {
-	if len(doc.Limits) == 0 {
-		return nil
-	}
+func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	q := s.catalogDatabase().Gen(ctx)
 	for _, key := range slices.Sorted(maps.Keys(doc.Limits)) {
-		current, err := limits.Get(ctx, q, mid.UUID(), key)
-		var prior *limits.Definition
-		switch {
-		case err == nil:
-			prior = &current
-		case !errors.Is(err, limits.ErrNotFound):
-			return err
-		}
-		next, err := declaredLimit(key, prior, doc.Limits[key])
-		if err != nil {
-			return err
-		}
-		if err := writeLimit(ctx, q, mid.UUID(), prior, next); err != nil {
+		if _, err := s.applyCatalogObject(ctx, receipt, limitObject(key), func(ctx context.Context, s *Service) error {
+			q := s.catalogDatabase().Gen(ctx)
+			current, err := limits.Get(ctx, q, mid.UUID(), key)
+			var prior *limits.Definition
+			switch {
+			case err == nil:
+				prior = &current
+			case !errors.Is(err, limits.ErrNotFound):
+				return err
+			}
+			next, err := declaredLimit(key, doc.Limits[key])
+			if err != nil {
+				return err
+			}
+			return writeLimit(ctx, q, mid.UUID(), prior, next)
+		}); err != nil {
 			return err
 		}
 	}
@@ -168,27 +155,26 @@ func (s *Service) applyCatalogLimits(ctx context.Context, doc catalogwire.Applic
 
 // applyCatalogGrants stores the document's granted keys: every customer's
 // and each trust tier's.
-func (s *Service) applyCatalogGrants(ctx context.Context, doc catalogwire.Application) error {
-	grants := map[string][]string{}
+func (s *Service) applyCatalogGrants(ctx context.Context, doc catalogwire.Application, receipt *billing.CatalogApplicationReceipt) error {
+	grants := maps.Clone(doc.TierEntitlements)
 	if doc.DefaultEntitlements.Set {
-		grants[""] = doc.DefaultEntitlements.Value
-	}
-	maps.Copy(grants, doc.TierEntitlements)
-	if len(grants) == 0 {
-		return nil
+		grants = putDeclaration(grants, "", doc.DefaultEntitlements.Value)
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	q := s.catalogDatabase().Gen(ctx)
 	for _, tier := range slices.Sorted(maps.Keys(grants)) {
-		keys, err := syntax.NormalizeProductEntitlements(grants[tier])
-		if err != nil {
-			return apperr.Invalidf("%s", err)
-		}
-		if _, err := catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
-			return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Tier: tier, Entitlements: append([]string{}, keys...)})
+		if _, err := s.applyCatalogObject(ctx, receipt, grantObject(tier), func(ctx context.Context, s *Service) error {
+			keys, err := syntax.NormalizeProductEntitlements(grants[tier])
+			if err != nil {
+				return apperr.Invalidf("%s", err)
+			}
+			q := s.catalogDatabase().Gen(ctx)
+			_, err = catalogrev.Write(ctx, q, mid.UUID(), func(q *gen.Queries) (int64, error) {
+				return q.UpsertCatalogGrant(ctx, gen.UpsertCatalogGrantParams{MerchantID: mid.UUID(), Tier: tier, Entitlements: append([]string{}, keys...)})
+			})
+			return err
 		}); err != nil {
 			return err
 		}
@@ -202,11 +188,10 @@ func limitDeclaration(key string, params billing.SetLimitParams) (limits.Definit
 	if params.Overrun != "" {
 		decl.Overrun = catalogwire.Value(params.Overrun)
 	}
-	return declaredLimit(key, nil, decl)
+	return declaredLimit(key, decl)
 }
 
-// SetLimit declares the limit under key whole, as an edit: a document skips
-// a field this sets differently.
+// SetLimit declares the limit under key whole, as a dashboard edit.
 func (s *Service) SetLimit(ctx context.Context, key string, params billing.SetLimitParams) (*billing.Limit, error) {
 	next, err := limitDeclaration(key, params)
 	if err != nil {

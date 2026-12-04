@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/spf13/cobra"
 
@@ -86,6 +87,7 @@ func newMerchantCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "merchant", Short: "Show or set a merchant's controls, forecast what they hold, or purge the merchant"}
 	readonly, limited, full := controls.ReadOnly, controls.Limited, controls.Full
 	held, released, armed, disarmed := true, false, true, false
+	file, dashboard := billing.CatalogSourceFile, billing.CatalogSourceDashboard
 	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantForecastCmd(),
 		controlCmd("writes full|limited|readonly", "Set how much OpenRails writes to a merchant's providers",
 			"full writes everything, charges, refunds and cancellations included; limited holds what the system initiates "+
@@ -102,6 +104,11 @@ func newMerchantCmd() *cobra.Command {
 			"Disarmed (the default), the merchant's provider pulls run advisory, recording findings and changing nothing, "+
 				"and no cancellation, revocation or provider delete runs. Arm once its first pull's findings are reviewed.",
 			map[string]controls.Change{"arm": {DestructiveArmed: &armed}, "disarm": {DestructiveArmed: &disarmed}}),
+		controlCmd("catalog file|dashboard", "Set where a merchant's catalog comes from",
+			"file (the default): `openrails catalog apply` makes the catalog the file, and the dashboard's catalog writes are "+
+				"refused. dashboard: the dashboard edits the catalog, and applying a file is refused. Switching keeps the "+
+				"catalog as it is; back on file, the next apply converges it.",
+			map[string]controls.Change{"file": {CatalogSource: &file}, "dashboard": {CatalogSource: &dashboard}}),
 	)
 	return cmd
 }
@@ -158,7 +165,7 @@ func controlCmd(use, short, long string, values map[string]controls.Change) *cob
 				if changed {
 					state = "changed by " + by
 				}
-				fmt.Fprintf(out, "merchant %s: writes %s, rebills %s, destructive %s (%s)\n", row.Slug, after.Writes, rebillsWord(after.RebillsHeld), armedWord(after.DestructiveArmed), state)
+				fmt.Fprintf(out, "merchant %s: writes %s, rebills %s, destructive %s, catalog from %s (%s)\n", row.Slug, after.Writes, rebillsWord(after.RebillsHeld), armedWord(after.DestructiveArmed), after.CatalogSource, state)
 			}
 			return nil
 		},
@@ -187,7 +194,13 @@ func newMerchantControlsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printControls(cmd.OutOrStdout(), rows)
+			sources := make(map[uuid.UUID]string, len(rows))
+			for _, row := range rows {
+				if sources[row.MerchantID], err = database.GenDirectory().GetCatalogSource(cmd.Context(), row.MerchantID); err != nil {
+					return err
+				}
+			}
+			return printControls(cmd.OutOrStdout(), rows, sources)
 		},
 	}
 	c.Flags().StringVar(&slug, "merchant", "", "merchant public name or id:<uuid>; every merchant when omitted")
@@ -212,9 +225,9 @@ func cliMerchantControls(cmd *cobra.Command, database *db.DB, slug string, all b
 	return nil, fmt.Errorf("merchant %s is not in the directory", mid)
 }
 
-func printControls(w io.Writer, rows []gen.ListMerchantControlsRow) error {
+func printControls(w io.Writer, rows []gen.ListMerchantControlsRow, sources map[uuid.UUID]string) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "MERCHANT\tWRITES\tREBILLS\tDESTRUCTIVE\tFIRST PULL\tCHANGED")
+	fmt.Fprintln(tw, "MERCHANT\tWRITES\tREBILLS\tDESTRUCTIVE\tCATALOG\tFIRST PULL\tCHANGED")
 	for _, row := range rows {
 		pulled, changed := "-", "-"
 		if row.FirstPullCompletedAt != nil {
@@ -223,7 +236,7 @@ func printControls(w io.Writer, rows []gen.ListMerchantControlsRow) error {
 		if row.ChangedAt != nil && row.ChangedBy != nil && row.Reason != nil {
 			changed = fmt.Sprintf("%s by %s: %s", row.ChangedAt.UTC().Format(time.RFC3339), *row.ChangedBy, *row.Reason)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", row.Slug, row.Writes, rebillsWord(row.RebillsHeld), armedWord(row.DestructiveArmed), pulled, changed)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.Slug, row.Writes, rebillsWord(row.RebillsHeld), armedWord(row.DestructiveArmed), sources[row.MerchantID], pulled, changed)
 	}
 	return tw.Flush()
 }

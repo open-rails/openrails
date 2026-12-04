@@ -18,8 +18,8 @@ import (
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/modules/disputes"
 
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 
 	"github.com/jackc/pgx/v5"
 
@@ -648,20 +648,36 @@ func (s *NMIWebhookService) reconcileNMIChargebackEntry(ctx context.Context, rai
 	return match, meta, nil
 }
 
+// unreadableChargebackBatch records a chargeback batch OpenRails cannot read
+// as an event the ledger could not book, then answers it done: a redelivery
+// reads the same. Until the record lands the delivery is retried.
+func (s *NMIWebhookService) unreadableChargebackBatch(ctx context.Context, rail string, parseErr error) error {
+	batch := strings.TrimSpace(s.Data.EventID)
+	key := ""
+	if batch != "" {
+		key = rail + ":chargeback_batch:" + batch
+	}
+	if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+		Provider: rail, Operation: "chargeback_batch", IdempotencyKey: key, Err: parseErr,
+		Metadata: map[string]any{"batch_id": batch, "event_type": s.Data.EventType},
+	}); err != nil {
+		return fmt.Errorf("record unreadable NMI chargeback batch: %w", err)
+	}
+	s.Log.ErrorContext(ctx, "Unreadable NMI chargeback batch recorded", logx.Err(parseErr), "batch_id", batch)
+	return MarkWebhookErrorNonRetryable(parseErr)
+}
+
 func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error {
 	s.Log.InfoContext(ctx, "Processing NMI chargeback batch notification", "eventType", s.Data.EventType)
-
-	body, err := s.parseChargebackBatchEventBody()
-	if err != nil {
-		// Fall back to basic logging if parsing fails
-		s.Log.WarnContext(ctx, "Failed to parse chargeback batch body; logging basic event", logx.Err(err))
-		return nil
-	}
 
 	batchID := s.Data.EventID
 	rail, err := s.normalizedRail()
 	if err != nil {
 		return err
+	}
+	body, err := s.parseChargebackBatchEventBody()
+	if err != nil {
+		return s.unreadableChargebackBatch(ctx, rail, err)
 	}
 
 	chargebackCount := len(body.Chargebacks)
@@ -737,7 +753,7 @@ func (s *NMIWebhookService) handleChargebackComplete(ctx context.Context) error 
 			}
 			cbMetadata["psp_id"] = billing.PSPID(psp).String()
 			// An unmatched chargeback is durable operator work, never a log line.
-			if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+			if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 				Provider:       rail,
 				Operation:      "chargeback_unmatched",
 				IdempotencyKey: unmatchedChargebackKey(cb.ID.Trimmed(), psp),
@@ -988,7 +1004,7 @@ func (s *NMIWebhookService) applyNMIChargeback(ctx context.Context, rail string,
 			// A batch and an operator's attach of one chargeback are one loss.
 			key = "nmi:chargeback_reversal:" + cb.ID.Trimmed() + ":" + psp.String()
 		}
-		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 			Action:            action,
 			Provider:          rail,
 			Operation:         "chargeback_reversal",
@@ -1150,7 +1166,7 @@ func (s *NMIWebhookService) refundAmount(ctx context.Context, body *NMITransacti
 		return amount, nil
 	}
 	txnID := body.TransactionID.Trimmed()
-	if alertErr := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+	if alertErr := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 		Provider:      s.Rail,
 		Operation:     "refund_amount_parse_failed",
 		Action:        fmt.Sprintf("The amount of NMI refund transaction %s could not be read: %v. If NMI's records show it in the charge's currency, read the PSP's transactions again over a window that holds the refund (Read now in the console's Data › Provider imports, or `POST /v1/merchant/provider-reads` with `psp`, `from` and `to`): the read records the refund from NMI's own records. If it is in another currency than the charge, no command books it; escalate it to engineering.", txnID, err),

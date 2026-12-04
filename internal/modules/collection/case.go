@@ -117,8 +117,11 @@ func (c Case) CycleHours() int {
 	if !c.Renewal && c.PeriodStart.IsZero() && c.PeriodEnd.IsZero() {
 		return MonthlyCycleHours
 	}
+	if c.PeriodStart.IsZero() || c.PeriodEnd.IsZero() || !c.PeriodEnd.After(c.PeriodStart) {
+		return 0
+	}
 	hours := CycleHoursBetween(c.PeriodStart, c.PeriodEnd)
-	if c.Renewal || hours == 0 {
+	if c.Renewal {
 		return hours
 	}
 	return max(hours, MinRetryCycleHours)

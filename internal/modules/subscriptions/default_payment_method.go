@@ -57,12 +57,18 @@ func PaymentMethodOf(ctx context.Context, q *gen.Queries, sub *models.Subscripti
 	})
 }
 
-// ownCardAtPurchase is the card a subscription bought with method keeps as
-// its own: none when method is already the customer's default, which it then
-// follows.
-func ownCardAtPurchase(ctx context.Context, d *db.DB, sub *models.Subscription, method uuid.UUID) (*uuid.UUID, error) {
+// ownCardAtPurchase is the card a new subscription keeps as its own: the one
+// its terms choose (OwnCard), else none when the card it was bought with is
+// its customer's default, which it then follows. A purchase makes its card
+// the default first (AdoptPurchaseCard): a card of its own is the customer's
+// choice, or keeps the subscription on the card its agreement is on.
+func ownCardAtPurchase(ctx context.Context, d *db.DB, sub *models.Subscription, terms *InitialMembershipTerms) (*uuid.UUID, error) {
+	method := terms.PaymentMethodID
 	if method == uuid.Nil {
 		return nil, nil
+	}
+	if terms.OwnCard {
+		return &method, nil
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -166,10 +172,10 @@ var ErrSubscriptionNotMoved = apperr.New(http.StatusBadGateway, billing.CodePaym
 var ErrSubscriptionMoveFailed = apperr.New(http.StatusBadGateway, billing.CodePaymentMethodUpdateFailed, "Your default card was changed, but your subscription could not be moved to it.")
 
 // PaymentSourceSwapper repoints an NMI schedule's payment source through the
-// durable swap intent: EnqueueSwap in the caller's transaction, ExecuteSwap
-// once it commits.
+// durable swap intent: EnqueueSwap in the caller's transaction, then
+// ExecuteSwap once it commits (Inline), or the operation executor runs it.
 type PaymentSourceSwapper interface {
-	EnqueueSwap(ctx context.Context, tx pgx.Tx, sub *models.Subscription, target gen.BillingPaymentMethod, swap PaymentSourceSwap) (uuid.UUID, error)
+	EnqueueSwap(ctx context.Context, d *db.DB, sub *models.Subscription, target gen.BillingPaymentMethod, swap PaymentSourceSwap) (uuid.UUID, error)
 	ExecuteSwap(ctx context.Context, intentID uuid.UUID) (refused, failed bool, err error)
 }
 
@@ -184,6 +190,9 @@ type PaymentSourceSwap struct {
 	// transaction the moved agreement cites when the card has no recurring
 	// lineage of its own.
 	Verified string
+	// Inline: its producer runs it (ExecuteSwap) once its transaction
+	// commits; otherwise the operation executor does, at once.
+	Inline bool
 }
 
 // DefaultPaymentMethodChange makes a saved card a customer's default.
@@ -195,7 +204,14 @@ type DefaultPaymentMethodChange struct {
 	Verify RecurringVerifier
 	// Swaps follows NMI schedules onto the card.
 	Swaps PaymentSourceSwapper
+	// ByPayment: paying with the card makes the change, not the customer's
+	// choice of a default; it restores no revoked collection.
+	ByPayment bool
 }
+
+// errCollectionRevoked: the customer revoked their collection agreement; only
+// their own choice of a default restores it.
+var errCollectionRevoked = apperr.Conflictf("the customer revoked their collection agreement")
 
 // SetDefaultPaymentMethod makes a saved card the customer's default: it
 // collects their usage invoices in every fiat currency (its unscheduled
@@ -233,7 +249,12 @@ func (s *SubscriptionLifecycleService) SetDefaultPaymentMethod(ctx context.Conte
 		var swaps []uuid.UUID
 		err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			needs, swaps, err = s.setDefault(ctx, tx, mid.UUID(), c, verified, preferred)
+			d := s.DB.NewWithPgxTx(tx)
+			var plan *defaultPlan
+			if plan, needs, err = s.planDefault(ctx, d, mid.UUID(), c, verified, preferred); err != nil || needs != nil {
+				return err
+			}
+			swaps, err = s.applyDefault(ctx, d, plan, c.Swaps, true)
 			return err
 		})
 		if err != nil {
@@ -278,8 +299,27 @@ type followMove struct {
 	swap    bool
 }
 
-func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx, merchantID uuid.UUID, c DefaultPaymentMethodChange, verified map[uuid.UUID]*charge.Mandate, preferred map[renewalRoute][]uuid.UUID) (*verification, []uuid.UUID, error) {
-	d := s.DB.NewWithPgxTx(tx)
+// defaultPlan is a default change checked under the customer's lock, before
+// anything is written.
+type defaultPlan struct {
+	merchantID, customer uuid.UUID
+	previous             *uuid.UUID
+	method               gen.BillingPaymentMethod
+	psp                  uuid.UUID
+	unscheduled          *charge.Mandate
+	moves                []followMove
+	verified             map[uuid.UUID]*charge.Mandate
+}
+
+// errSwapsUnavailable: an NMI schedule follows the default, and no swap can be
+// queued here.
+var errSwapsUnavailable = errors.New("default payment method: NMI schedule swaps are not wired")
+
+// planDefault checks every move a default change makes; it writes nothing.
+// It returns the verification the change needs first when the card has no
+// recurring lineage on a moving subscription's account and verified has none
+// run there.
+func (s *SubscriptionLifecycleService) planDefault(ctx context.Context, d *db.DB, merchantID uuid.UUID, c DefaultPaymentMethodChange, verified map[uuid.UUID]*charge.Mandate, preferred map[renewalRoute][]uuid.UUID) (*defaultPlan, *verification, error) {
 	q := d.Gen(ctx)
 	notFound := apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "payment method not found")
 	// The customer's spend lock, which its default and collection change under.
@@ -290,7 +330,10 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 	if err != nil {
 		return nil, nil, err
 	}
-	previous := customer.DefaultPaymentMethodID
+	if c.ByPayment && customer.CollectionRevokedAt != nil {
+		return nil, nil, errCollectionRevoked
+	}
+	plan := &defaultPlan{merchantID: merchantID, customer: c.Customer, previous: customer.DefaultPaymentMethodID, verified: verified}
 	method, err := q.GetPaymentMethodForShare(ctx, gen.GetPaymentMethodForShareParams{MerchantID: merchantID, ID: c.PaymentMethodID})
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && method.CustomerID != c.Customer) {
 		return nil, nil, notFound
@@ -298,24 +341,22 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 	if err != nil {
 		return nil, nil, err
 	}
+	plan.method = method
 	card, err := models.PaymentMethodFromGen(method)
 	if err != nil {
 		return nil, nil, err
 	}
 	// The default carries the customer's consent to collection: its
 	// unscheduled mandate cites the card's own lineage.
-	psp, unscheduled, err := DefaultCandidate(ctx, charge.CustodyOf(d), merchantID, card, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
+	if plan.psp, plan.unscheduled, err = DefaultCandidate(ctx, charge.CustodyOf(d), merchantID, card, func(psp uuid.UUID, kinds []string) (*charge.Mandate, error) {
 		return mandates.CitableOf(ctx, q, merchantID, c.Customer, method.ID, psp, kinds)
-	})
-	if err != nil {
+	}); err != nil {
 		return nil, nil, err
 	}
 	rows, err := q.ListSubscriptionsFollowingDefault(ctx, gen.ListSubscriptionsFollowingDefaultParams{MerchantID: merchantID, CustomerID: c.Customer})
 	if err != nil {
 		return nil, nil, err
 	}
-	// Every move is checked before anything is written.
-	moves := make([]followMove, 0, len(rows))
 	for _, row := range rows {
 		sub, err := models.SubscriptionFromGen(row)
 		if err != nil {
@@ -334,7 +375,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 				return nil, nil, err
 			}
 		case models.CollectionPolicyNMISchedule:
-			if !sub.Status.Live() || (previous != nil && *previous == method.ID) {
+			if !sub.Status.Live() || (plan.previous != nil && *plan.previous == method.ID) {
 				continue
 			}
 			if err := ValidatePaymentMethodProviderAccount(ctx, q, card, sub); errors.Is(err, ErrPaymentMethodProviderAccountMismatch) {
@@ -346,7 +387,7 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 				return nil, nil, err
 			}
 			if c.Swaps == nil {
-				return nil, nil, errors.New("default payment method: NMI schedule swaps are not wired")
+				return nil, nil, errSwapsUnavailable
 			}
 			move.swap = true
 		default:
@@ -358,61 +399,131 @@ func (s *SubscriptionLifecycleService) setDefault(ctx context.Context, tx pgx.Tx
 		}
 		if needs != nil {
 			needs.move = sub.PspID != from
-			return needs, nil, nil
+			return nil, needs, nil
 		}
 		move.lineage = lineage
-		moves = append(moves, move)
+		plan.moves = append(plan.moves, move)
 	}
+	return plan, nil, nil
+}
 
+// applyDefault writes a checked default change; it returns the schedule
+// swaps it queued: inline, the caller runs them once it commits; otherwise
+// the operation executor does.
+func (s *SubscriptionLifecycleService) applyDefault(ctx context.Context, d *db.DB, plan *defaultPlan, swapper PaymentSourceSwapper, inline bool) ([]uuid.UUID, error) {
+	q := d.Gen(ctx)
+	merchantID, customer, method := plan.merchantID, plan.customer, plan.method
 	now := s.now()
-	if err := q.SetCustomerDefaultPaymentMethod(ctx, gen.SetCustomerDefaultPaymentMethodParams{MerchantID: merchantID, CustomerID: c.Customer, PaymentMethodID: &method.ID}); err != nil {
-		return nil, nil, err
+	if err := q.SetCustomerDefaultPaymentMethod(ctx, gen.SetCustomerDefaultPaymentMethodParams{MerchantID: merchantID, CustomerID: customer, PaymentMethodID: &method.ID}); err != nil {
+		return nil, err
 	}
-	if err := subscriptionlog.DefaultCardChanged(ctx, q, merchantID, c.Customer, previous, &method.ID, subscriptionlog.By(ctx, "")); err != nil {
-		return nil, nil, err
+	if err := subscriptionlog.DefaultCardChanged(ctx, q, merchantID, customer, plan.previous, &method.ID, subscriptionlog.By(ctx, "")); err != nil {
+		return nil, err
 	}
-	if _, err := mandates.Replace(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: c.Customer, PaymentMethodID: method.ID, PSPID: psp, Rail: method.Rail,
-		Kind: charge.AgreementUnscheduled, Lineage: unscheduled, AcceptedAt: now}, now); err != nil {
-		return nil, nil, err
+	if _, err := mandates.Replace(ctx, q, mandates.Agreement{MerchantID: merchantID, CustomerID: customer, PaymentMethodID: method.ID, PSPID: plan.psp, Rail: method.Rail,
+		Kind: charge.AgreementUnscheduled, Lineage: plan.unscheduled, AcceptedAt: now}, now); err != nil {
+		return nil, err
 	}
 	// A new collection agreement: the merchant's billing modes apply again,
 	// so every balance's thresholds can change.
-	if restored, err := q.RestoreCustomerCollection(ctx, gen.RestoreCustomerCollectionParams{MerchantID: merchantID, CustomerID: c.Customer}); err != nil {
-		return nil, nil, err
+	if restored, err := q.RestoreCustomerCollection(ctx, gen.RestoreCustomerCollectionParams{MerchantID: merchantID, CustomerID: customer}); err != nil {
+		return nil, err
 	} else if restored > 0 {
-		currencies, err := q.ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: merchantID, CustomerID: c.Customer})
+		currencies, err := q.ListMoneyAccountCurrencies(ctx, gen.ListMoneyAccountCurrenciesParams{MerchantID: merchantID, CustomerID: customer})
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for _, currency := range currencies {
-			if err := db.MarkBalanceChanged(ctx, q, merchantID, c.Customer, currency); err != nil {
-				return nil, nil, err
+			if err := db.MarkBalanceChanged(ctx, q, merchantID, customer, currency); err != nil {
+				return nil, err
 			}
 		}
 	}
 	var swaps []uuid.UUID
-	for _, m := range moves {
+	for _, m := range plan.moves {
 		if !m.swap {
 			if err := s.moveRecurring(ctx, d, m.sub, method.ID, m.lineage, now, true); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			continue
 		}
-		swap := PaymentSourceSwap{Follow: true, Old: previous}
-		if v := verified[m.sub.PspID]; v != nil && m.lineage == v {
+		swap := PaymentSourceSwap{Follow: true, Old: plan.previous, Inline: inline}
+		if v := plan.verified[m.sub.PspID]; v != nil && m.lineage == v {
 			swap.Verified = v.InitialTransactionID
 		}
-		id, err := c.Swaps.EnqueueSwap(ctx, tx, m.sub, method, swap)
+		id, err := swapper.EnqueueSwap(ctx, d, m.sub, method, swap)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		swaps = append(swaps, id)
 	}
 	// Choosing a card is what a stopped collection waited for.
-	if _, err := q.ResumeStoppedUsageCollection(ctx, gen.ResumeStoppedUsageCollectionParams{MerchantID: merchantID, CustomerID: c.Customer, Now: now}); err != nil {
-		return nil, nil, err
+	if _, err := q.ResumeStoppedUsageCollection(ctx, gen.ResumeStoppedUsageCollectionParams{MerchantID: merchantID, CustomerID: customer, Now: now}); err != nil {
+		return nil, err
 	}
-	return nil, swaps, nil
+	return swaps, nil
+}
+
+// PurchaseCard is a card a customer just paid a purchase with, settled in
+// the purchase's transaction.
+type PurchaseCard struct {
+	Customer, Card uuid.UUID
+	// PSP charged it. Recurring is the recurring agreement that charge
+	// established on the card there: the lineage subscriptions following the
+	// default on that account move onto; nil for a purchase of no
+	// subscription.
+	PSP       uuid.UUID
+	Recurring *charge.Mandate
+	// KeepDefault: the customer keeps the default card they have.
+	KeepDefault bool
+	// Swaps queues the swap of each NMI schedule following the default onto
+	// the card; the operation executor runs it once the purchase commits.
+	Swaps PaymentSourceSwapper
+}
+
+// AdoptPurchaseCard makes the card a customer just paid with their default
+// when they have none or, unless they keep theirs, in place of it: the most
+// recent card wins, and every subscription following the default moves to
+// it, an NMI schedule by a swap queued here and run by the operation
+// executor. own reports that the purchase's subscriptions keep the card as
+// their own instead: the customer kept their default, or the default cannot
+// move to the card here (it holds no collection agreement, or a subscription
+// following the default needs a verification or another rail's card, a
+// schedule cannot be swapped, or the customer revoked their collection
+// agreement). It makes no provider call and refuses nothing.
+func (s *SubscriptionLifecycleService) AdoptPurchaseCard(ctx context.Context, d *db.DB, p PurchaseCard) (own bool, err error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	customer, err := d.Gen(ctx).LockCustomerCollection(ctx, gen.LockCustomerCollectionParams{MerchantID: mid.UUID(), CustomerID: p.Customer})
+	if err != nil {
+		return false, err
+	}
+	if current := customer.DefaultPaymentMethodID; current != nil && (*current == p.Card || p.KeepDefault) {
+		return *current != p.Card, nil
+	}
+	verified := map[uuid.UUID]*charge.Mandate{}
+	if p.Recurring != nil {
+		verified[p.PSP] = p.Recurring
+	}
+	plan, needs, err := s.planDefault(ctx, d, mid.UUID(), DefaultPaymentMethodChange{Customer: p.Customer, PaymentMethodID: p.Card, ByPayment: true, Swaps: p.Swaps}, verified, nil)
+	if err == nil && needs != nil {
+		err = ErrRecurringAgreementRequired
+	}
+	if err == nil {
+		// In a savepoint: a swap that cannot be queued (another of its
+		// schedule is unresolved) leaves the default as it was.
+		err = d.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.applyDefault(ctx, d.NewWithPgxTx(tx), plan, p.Swaps, false)
+			return err
+		})
+	}
+	if err != nil {
+		s.Log.InfoContext(ctx, "the card paid with stays its purchase's own: the default cannot move to it", logx.Err(err), "payment_method_id", p.Card)
+		return true, nil
+	}
+	return false, nil
 }
 
 // NMIScheduleMove is the move of an NMI schedule onto a card.

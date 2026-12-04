@@ -66,7 +66,7 @@ func availableUnits(ctx context.Context, q *gen.Queries, invoice *Invoice, now t
 	if err != nil || !found {
 		return 0, err
 	}
-	unposted, err := balance.ReadUnposted(ctx, q, invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
+	unposted, err := balance.ReadUnposted(ctx, q, balance.Ledger(q), invoice.MerchantID, invoice.CustomerID, invoice.Currency, now, nil)
 	if err != nil {
 		return 0, err
 	}

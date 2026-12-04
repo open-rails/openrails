@@ -23,6 +23,7 @@ import (
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
@@ -38,9 +39,11 @@ import (
 )
 
 // nmiPrune runs `openrails prune` of alpha's NMI PSP over [since, until]:
-// a plan, or applied with expect.
+// a plan, or applied with expect. It runs a second after what landed before
+// it: only rows older than its read are pruned.
 func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *int, wrap ...func(reconcile.RailFetcher) reconcile.RailFetcher) reconcile.PruneResult {
 	t.Helper()
+	a.clock.Advance(time.Second)
 	psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 	require.NoError(t, err)
 	require.Len(t, psps.Items, 1)
@@ -59,7 +62,7 @@ func nmiPrune(t *testing.T, a *authorityWorld, since, until time.Time, expect *i
 	var res reconcile.PruneResult
 	require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
 		res, err = reconcile.PrunePSPExcess(ctx, database, fetcher, reconcile.ProviderNMI, binding,
-			reconcile.PruneParams{Since: since, Until: until, Apply: expect != nil, ExpectedRows: expect, Actor: "critical operator"})
+			reconcile.PruneParams{Since: since, Until: until, Apply: expect != nil, ExpectedRows: expect, Actor: "critical operator", Clock: a.clock})
 		return err
 	}))
 	return res
@@ -231,10 +234,9 @@ func TestProviderTime(t *testing.T) {
 		// a person is told.
 		sale("evt_replayed_old", a.clock.Now().Add(-91*24*time.Hour))
 		require.Zero(t, converges())
-		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhook.replay_refused"})
-		require.NoError(t, err)
-		require.Len(t, refused.Items, 1)
-		require.Equal(t, "nmi:evt_replayed_old", refused.Items[0].SubjectKey)
+		refused := incidentsOf(t, a.alpha, incidents.PSPWebhooks, incidents.WebhookReplayRefused, "")
+		require.Len(t, refused, 1)
+		require.Equal(t, "nmi:evt_replayed_old", refused[0].ItemKey)
 		sale("evt_recent_new", a.clock.Now().Add(-time.Hour))
 		require.Equal(t, 1, converges(), "a delivery of its own time applies")
 	})
@@ -270,8 +272,7 @@ func TestProviderTime(t *testing.T) {
 	})
 
 	t.Run("OR-J28-S12/an-nmi-chargeback-of-a-sale-120-days-old-is-applied", func(t *testing.T) {
-		// The sale is made 120 days before the world's present.
-		a, p := newNMIWorld(t, func(w *world) { w.clock.Advance(-120 * 24 * time.Hour) })
+		a, p := newNMIWorld(t)
 		sub := nmiMembershipOn(t, a, p, catalog.Field[int]{})
 		receipts, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: sub.CustomerID})
 		require.NoError(t, err)
@@ -291,9 +292,7 @@ func TestProviderTime(t *testing.T) {
 		after, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, after.Status)
-		refused, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.webhook.replay_refused"})
-		require.NoError(t, err)
-		require.Empty(t, refused.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.PSPWebhooks, incidents.WebhookReplayRefused, ""))
 	})
 
 	t.Run("OR-J15-S73/prune-keeps-an-nmi-sale-settled-refunded-or-voided-after-its-window", func(t *testing.T) {
@@ -397,14 +396,14 @@ func TestProviderTime(t *testing.T) {
 		require.Equal(t, billing.PaymentPending, kept.Status)
 		kept, err = a.alpha.Payments().Get(t.Context(), chargeback.ID)
 		require.NoError(t, err)
-		require.Equal(t, *chargeback, *kept)
+		same(t, *chargeback, *kept)
 		after, err := a.alpha.Payments().Get(t.Context(), charge)
 		require.NoError(t, err)
 		require.Equal(t, before.AmountRefunded, after.AmountRefunded)
 		pendingAfter, err := a.alpha.Payments().Get(t.Context(), pendingCharge)
 		require.NoError(t, err)
 		require.Equal(t, pendingBefore.AmountRefunded, pendingAfter.AmountRefunded)
-		require.Equal(t, pendingBefore.Refunds, pendingAfter.Refunds)
+		same(t, pendingBefore.Refunds, pendingAfter.Refunds)
 	})
 
 	t.Run("OR-J15-S74/an-nmi-refresh-backlog-is-read-a-link-at-a-time-by-last-change", func(t *testing.T) {
@@ -497,7 +496,7 @@ func TestProviderTime(t *testing.T) {
 	t.Run("OR-J38-S44/a-ccbill-refresh-reads-datalink-a-day-at-a-time-and-loses-nothing", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		now := w.clock.Now().Truncate(time.Second)
 		// Nine members, each rebilled once, over nine days at drifting
 		// times of day.
@@ -548,8 +547,7 @@ func TestProviderTime(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		// Its own account: DataLink's hour is the account's, kept in Redis.
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		now := w.clock.Now().Truncate(time.Second)
 		times := []time.Time{now.Add(-50 * time.Hour), now.Add(-27 * time.Hour), now.Add(-3 * time.Hour)}
 		members, _ := ccbillRebills(t, w, dataLink, times)
@@ -591,7 +589,6 @@ func TestProviderTime(t *testing.T) {
 
 	t.Run("OR-J38-S46/a-live-ccbill-import-reads-a-day-an-hour-and-resumes-each-time", func(t *testing.T) {
 		iw := bootImportWorld(t, "ccbill")
-		iw.ccbill.SetClock(iw.clock.Now)
 		now := iw.clock.Now().Truncate(time.Second)
 		var txns []string
 		for i, at := range []time.Time{now.Add(-70 * time.Hour), now.Add(-40 * time.Hour), now.Add(-2 * time.Hour)} {
@@ -642,12 +639,12 @@ func TestProviderTime(t *testing.T) {
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		w := newWorld(t, func(w *world) {
 			declareCCBillAccount(w, account, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.posture = "full"
 		})
 		// Lifecycle repairs are armed: what keeps the paid period is the
 		// cancellation's meaning, not a held write.
 		armWorldDestructive(t, w, true)
-		dataLink.SetClock(w.clock.Now)
 		now := w.clock.Now().Truncate(time.Second)
 		customer, sub, paid := importCCBillMember(t, w, "0223344556600000777", now.Add(10*24*time.Hour))
 		start := paid.Add(-720 * time.Hour)
@@ -679,10 +676,10 @@ func TestProviderTime(t *testing.T) {
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		w := newWorld(t, func(w *world) {
 			declareCCBillAccount(w, account, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.posture = "full"
 		})
 		armWorldDestructive(t, w, true)
-		dataLink.SetClock(w.clock.Now)
 		now := w.clock.Now().Truncate(time.Second)
 		customer, sub, lapsed := importCCBillMember(t, w, "0223344556600000778", now.Add(-3*24*time.Hour))
 		// CCBill rebilled the member and the member then canceled: neither
@@ -716,12 +713,10 @@ func TestProviderTime(t *testing.T) {
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
 		w := newWorld(t, func(w *world) {
 			declareCCBillAccount(w, account, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.posture = "full"
-			// The world runs a day behind the wall clock.
-			w.clock.Advance(-24 * time.Hour)
 		})
 		armWorldDestructive(t, w, true)
-		dataLink.SetClock(w.clock.Now)
 		// The member's paid time ends an hour ahead.
 		customer, sub, due := importCCBillMember(t, w, "0223344556600000779", w.clock.Now().Truncate(time.Second).Add(time.Hour))
 		// CCBill rebilled the member when due, and the member canceled ten

@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
@@ -34,7 +35,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		// A merchant's terminal cancel is due immediately; the queue keeps the
 		// provider-delete obligation while destructive actions are disarmed.
 		require.NotNil(t, canceled.DeletionScheduledAt)
-		require.Equal(t, a.clock.Now().Truncate(time.Microsecond), *canceled.DeletionScheduledAt)
+		sameInstant(t, a.clock.Now().Truncate(time.Microsecond), *canceled.DeletionScheduledAt)
 		require.True(t, p.core.ScheduleLive(*sub.RailSubscriptionID))
 		_, err = invoke[*billing.Subscription](t.Context(), a.alpha, "ResumeSubscription", sub.ID)
 		require.Error(t, err, "account deletion cannot resume during its previously paid period")
@@ -47,16 +48,16 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		for _, old := range jobs.Jobs {
 			job, err := queue.Insert(t.Context(), replayedOperation{Payload: old.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 			require.NoError(t, err)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				row, err := queue.JobGet(t.Context(), job.Job.ID)
-				return err == nil && (jobWaits(row) || row.State == rivertype.JobStateCompleted)
+				return err == nil && (jobWaits(queue, row) || row.State == rivertype.JobStateCompleted)
 			}, 15*time.Second, 20*time.Millisecond)
 		}
 		second.kill(t)
 		retained, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, retained.Status)
-		require.Equal(t, canceled.DeletionScheduledAt, retained.DeletionScheduledAt)
+		same(t, canceled.DeletionScheduledAt, retained.DeletionScheduledAt)
 		for _, original := range jobs.Jobs {
 			row, err := queue.JobGet(t.Context(), original.ID)
 			require.NoError(t, err)
@@ -68,12 +69,11 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Error(t, err)
 		p.money(t, 1, 1000)
 		// The delete waits on the merchant's destructive arming, under its
-		// one finding.
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1)
-		require.Equal(t, "merchant.destructive", findings.Items[0].CauseKey)
-		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(1)}, findings.Items[0].Evidence["by_type"])
+		// one incident.
+		held := incidentsOf(t, a.alpha, incidents.HoldControls, "", "")
+		require.Len(t, held, 1)
+		require.Equal(t, incidents.ControlDisarmed, held[0].Subject)
+		require.Equal(t, map[string]any{"nmi_delete_subscription": float64(1)}, held[0].Evidence["by_type"])
 		// This documented operator SQL changes only the owned fixture's
 		// deployment switch, and releases what waited on it. The retained
 		// financial operation is never edited; the actual registered workers
@@ -89,7 +89,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool { return !p.core.ScheduleLive(*sub.RailSubscriptionID) }, 20*time.Second, 20*time.Millisecond)
+		eventually(t, func() bool { return !p.core.ScheduleLive(*sub.RailSubscriptionID) }, 20*time.Second, 20*time.Millisecond)
 		require.Equal(t, 1, p.core.ScheduleDeletes(*sub.RailSubscriptionID), "replayed retained cancellation must delete the provider schedule once")
 		third.kill(t)
 		retained, err = a.alpha.Subscriptions().Get(t.Context(), sub.ID)
@@ -126,13 +126,13 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			status, raw := callback(t, a, "acct_e2e", body, stripeSignature(body, "whsec_critical_fixture"))
 			require.Equal(t, http.StatusOK, status, raw)
 		}
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, current.Status)
-		require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
@@ -143,7 +143,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 	})
 	t.Run("OR-J17-S05/cancel-after-paid-boundary-has-no-resume-or-new-charge", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(time.Hour))
 		status, raw := a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
 		var canceled billing.Subscription
@@ -157,7 +157,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, current.Status)
-		require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+		same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"])
@@ -176,7 +176,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &canceled))
 			require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
 			require.True(t, canceled.Resumable, "the NMI delete is deferred inside the paid period")
-			require.Equal(t, due, *canceled.CurrentPeriodEndsAt)
+			sameInstant(t, due, *canceled.CurrentPeriodEndsAt)
 		}
 		a.clock.Advance(4 * 24 * time.Hour)
 		cancel()
@@ -186,8 +186,8 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		resumed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status)
-		require.Equal(t, due, *resumed.CurrentPeriodEndsAt)
-		require.Equal(t, *sub.CurrentPeriodStartsAt, *resumed.CurrentPeriodStartsAt, "a resume buys no period")
+		sameInstant(t, due, *resumed.CurrentPeriodEndsAt)
+		sameInstant(t, *sub.CurrentPeriodStartsAt, *resumed.CurrentPeriodStartsAt, "a resume buys no period")
 		held, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:member"}, At: due})
 		require.NoError(t, err)
 		require.True(t, held.Entitlements["nmi:member"], "renewal grace returns at the paid boundary")
@@ -213,7 +213,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		path := "/v1/me/subscriptions/" + sub.ID.String()
 		status, raw := a.request(t, http.MethodPost, path+"/cancel", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond,
 			"the cancel reaches Stripe")
 		status, raw = a.request(t, http.MethodPost, path+"/resume", a.aliceToken, map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(raw))
@@ -301,9 +301,9 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, "pending", state)
 		require.Zero(t, attempts)
 		held.Release()
-		require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond, "the cancel lands")
+		eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == true }, 20*time.Second, 20*time.Millisecond, "the cancel lands")
 		a.clock.Advance(2 * time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return stripe.Subscription(remote)["cancel_at_period_end"] == false
 		}, 20*time.Second, 100*time.Millisecond, "the resume follows it, as the two were committed")
@@ -343,7 +343,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		require.Equal(t, "superseded", resume, "the resume never reached Stripe, and the later cancel undoes it")
 		held.Release()
 		a.clock.Advance(2 * time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			var open int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+intents+" WHERE merchant_id = $1 AND subscription_id = $2"+
@@ -401,7 +401,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		cancel := func() { request("cancel", map[string]any{}) }
 		atStripe := func(want bool, why string) {
 			t.Helper()
-			require.Eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == want }, 20*time.Second, 20*time.Millisecond, why)
+			eventually(t, func() bool { return stripe.Subscription(remote)["cancel_at_period_end"] == want }, 20*time.Second, 20*time.Millisecond, why)
 		}
 		cancel()
 		atStripe(true, "the first cancel reaches Stripe")
@@ -470,7 +470,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		atStripe(true, "the cancel in flight lands")
 		a.clock.Advance(2 * time.Minute)
 		operations := pgx.Identifier{a.schema, "provider_intents"}.Sanitize()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			var unsettled int
 			require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+operations+" WHERE merchant_id = $1 AND subscription_id = $2"+
@@ -517,7 +517,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		resumed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, resumed.Status)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *resumed.CurrentPeriodEndsAt)
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *resumed.CurrentPeriodEndsAt)
 		require.Nil(t, resumed.CanceledAt)
 		release()
 		require.NoError(t, <-staff, "the cancel acts on the lifecycle staff saw, not on a count of decisions")
@@ -584,7 +584,7 @@ func TestCancellationRecoveryContracts(t *testing.T) {
 		var canceled billing.Subscription
 		require.NoError(t, json.Unmarshal(raw, &canceled))
 		require.True(t, canceled.Resumable, "decided on what OpenRails knew: paid up")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.provider_operation")
 			return stripe.Subscription(remote)["status"] == "canceled"
 		}, 20*time.Second, 100*time.Millisecond, "the cancel finds it delinquent at Stripe and ends it")

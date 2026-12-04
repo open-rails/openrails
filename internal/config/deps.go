@@ -1,7 +1,7 @@
 package config
 
 import (
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/notify"
 
 	"github.com/open-rails/openrails/billing"
 )
@@ -20,4 +20,6 @@ type NotificationChannels interface {
 type NotificationChannel struct {
 	Publisher notify.Publisher
 	Addresses func(issuer string) bool
+	// Operators are the inbox user IDs told of incidents.
+	Operators []string
 }

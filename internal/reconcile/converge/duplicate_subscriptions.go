@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,10 +15,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/reconcile/recommend"
 )
-
-// FindingDuplicateSubscription is a customer billed by two live subscriptions
-// of one product or tier group: one record per duplicate, on its PSP's finding.
-const FindingDuplicateSubscription = "consistency.subscription.duplicate"
 
 // DuplicateSubject is the record of a duplicate pair: both subscriptions,
 // the lower id first, so a dismissal holds for that pair whichever of them a
@@ -75,12 +72,22 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	if err != nil {
 		return ConvergeFinding{}, fmt.Errorf("con: duplicate subscription %s charges: %w", dup.ID, err)
 	}
+	// DataLink refunds a CCBill subscription's one charge, whole
+	// (intents.CCBillRefundTarget): its charges are counted whenever made.
+	ccbillOne := false
+	if dup.Rail == string(models.RailCCBill) && strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)) != "" {
+		n, err := q.CountSubscriptionCharges(ctx, gen.CountSubscriptionChargesParams{MerchantID: merchantID, SubscriptionID: dup.ID})
+		if err != nil {
+			return ConvergeFinding{}, fmt.Errorf("con: duplicate subscription %s charge count: %w", dup.ID, err)
+		}
+		ccbillOne = n == 1
+	}
 	listed := make([]map[string]any, 0, len(charges))
 	totals, refundable := map[string]int64{}, map[string]int64{}
 	refundableCount := 0
 	for _, c := range charges {
 		left := c.Amount - c.Returned
-		canRefund := left > 0 && models.DerefStr(c.Rail) != string(models.RailCCBill)
+		canRefund := left > 0 && (models.DerefStr(c.Rail) != string(models.RailCCBill) || ccbillOne && c.Returned == 0)
 		listed = append(listed, map[string]any{
 			"payment_id": billing.PaymentID(c.ID).String(), "amount": strconv.FormatInt(c.Amount, 10), "returned": strconv.FormatInt(c.Returned, 10),
 			"currency": c.Currency, "purchased_at": c.OccurredAt.UTC().Format(time.RFC3339), "transaction_id": c.TransactionID, "refundable": canRefund,
@@ -101,7 +108,7 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	}
 	psp := dup.PspID
 	return ConvergeFinding{
-		Type: FindingDuplicateSubscription, Shape: ShapeExcess, Class: ClassAdmin, Severity: SeverityHigh,
+		Kind: KindDuplicateSub, Shape: ShapeExcess, Class: ClassAdmin, Severity: SeverityHigh,
 		SubjectKey: DuplicateSubject(dup.ID, kept.ID), Provider: "self", PSPID: &psp, Evidence: ev,
 		RecommendedAction: fmt.Sprintf("One account (matched by %s) is billed for %s by %s, begun %s, and again by %s, begun %s: cancel %s and refund its %d charges since %s began, or dismiss this record.",
 			match, dup.ProductKey, keptID, kept.StartedAt.UTC().Format(time.DateOnly), dupID, dup.StartedAt.UTC().Format(time.DateOnly), dupID, refundableCount, keptID),

@@ -28,7 +28,7 @@ RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm --config.verify-deps
 
 # Stage 2: build. Cross-compiles on the build platform (the binary needs no cgo),
 # so only the runtime stage runs as the target platform.
-FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.26.11-alpine@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS builder
+FROM --platform=$BUILDPLATFORM ${BASE_REGISTRY}/golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 # Install build dependencies
 RUN apk add --no-cache git ca-certificates
@@ -132,7 +132,8 @@ EXPOSE 3053
 
 # Health check, for compose's service_healthy (Kubernetes uses the chart's
 # probes). It follows the PORT variable only: `port:` in config.yaml does not
-# move it.
+# move it. It is run-server's: a run-worker container has no listener and
+# disables it (docker run --no-healthcheck, or Compose healthcheck: {disable: true}).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget --no-verbose --tries=1 -O /dev/null http://localhost:${PORT:-3053}/health/ready || exit 1
 

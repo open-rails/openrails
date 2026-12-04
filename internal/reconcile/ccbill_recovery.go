@@ -14,7 +14,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices/observed"
@@ -227,7 +227,7 @@ func acceptCCBillRenewalSchedule(ctx context.Context, d *db.DB, sub *models.Subs
 		Currency: price.Currency, FromDue: from, Hours: *price.BillingIntervalHours}, now); err != nil {
 		return false, fmt.Errorf("accept the schedule CCBill's renewal states: %w", err)
 	}
-	if _, err := findings.Clear(ctx, q, sub.MerchantID, FindingScheduleUnresolved, "subscription:"+sub.ID.String()); err != nil {
+	if _, err := incidents.ClearPrefix(ctx, q, sub.MerchantID, incidents.SubscriptionTerms, ScheduleUnproven, "subscription:"+sub.ID.String()); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -265,8 +265,9 @@ func (w *PGLocalWriter) acceptCCBillRebillSchedule(ctx context.Context, sub *mod
 
 // recoverCCBillEndReason gives an end of unknown reason the one CCBill's
 // record states: the subscription, and so its cancel decision (amended, note
-// naming the record); canceledOn dates the decision when the record does.
-func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, kind models.CancelType, canceledOn *time.Time, note string) error {
+// naming the record), at now; canceledOn dates the decision when the record
+// does.
+func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, kind models.CancelType, canceledOn *time.Time, note string, now time.Time) error {
 	m, err := merchant.Require(ctx)
 	if err != nil {
 		return err
@@ -275,7 +276,7 @@ func recoverCCBillEndReason(ctx context.Context, q *gen.Queries, id uuid.UUID, k
 	by := subscriptionlog.By(ctx, "")
 	by.CancelReason = note
 	_, err = subscriptionlog.Write(ctx, q, mid, []uuid.UUID{id}, by, func(q *gen.Queries) ([]gen.BillingSubscription, error) {
-		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, MerchantID: mid, ID: id})
+		return q.RecoverCCBillEndReason(ctx, gen.RecoverCCBillEndReasonParams{CancelType: string(kind), CanceledAt: canceledOn, MerchantID: mid, ID: id, Now: now})
 	})
 	return err
 }
@@ -442,7 +443,7 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 			} else if !within {
 				continue
 			}
-			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly)); err != nil {
+			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeChargeback, &at, "CCBill's DataLink lists a chargeback on "+at.Format(time.DateOnly), now); err != nil {
 				return err
 			}
 		case ccbill.DataLinkTxnCancellation, ccbill.DataLinkTxnExpire:
@@ -451,7 +452,7 @@ func applyCCBillRows(ctx context.Context, d *db.DB, id uuid.UUID, rows []ccbill.
 				continue
 			}
 			note := "CCBill's DataLink lists the member's cancel on " + canceled.Format(time.DateOnly)
-			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeUser, &canceled, note); err != nil {
+			if err := recoverCCBillEndReason(ctx, d.Gen(ctx), sub.ID, models.CancelTypeUser, &canceled, note, now); err != nil {
 				return err
 			}
 		}

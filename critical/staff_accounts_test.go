@@ -318,7 +318,7 @@ func startStaffServer(t *testing.T, w *world, extra ...map[string]any) *staffSer
 func startStaffServerWithKeys(t *testing.T, w *world, keys string, extra ...map[string]any) *staffServer {
 	t.Helper()
 	base, log, _ := runServer(t, w, keys, extra...)
-	require.Eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
+	eventually(t, func() bool { return strings.Contains(log.String(), "OpenRails background work running") }, 90*time.Second, 200*time.Millisecond, "the server starts its background work: %s", log)
 	return &staffServer{base: base, log: log}
 }
 
@@ -538,7 +538,7 @@ func linkFragment(t *testing.T, link, path, name string) string {
 func mailTo(t *testing.T, mail *smtptest.Server, address, about string) smtptest.Message {
 	t.Helper()
 	var found smtptest.Message
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		for _, m := range slices.Backward(mail.Messages()) {
 			if slices.Contains(m.To, address) && strings.Contains(m.Subject, about) {
 				found = m

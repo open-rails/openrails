@@ -34,3 +34,8 @@ UPDATE billing.book_identity SET event_store_id = sqlc.arg(store_id)::uuid, even
 -- One merchant's dormant metered prices.
 SELECT count(*)::bigint AS metered_prices FROM billing.prices
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND kind = 'metered' AND NOT archived AND deleted_at IS NULL;
+
+-- name: EventStoreRecorded :one
+-- Whether the database ever recorded an event store: only then can usage
+-- have been stored.
+SELECT EXISTS (SELECT 1 FROM billing.book_identity WHERE singleton AND event_store_id IS NOT NULL)::boolean AS recorded;

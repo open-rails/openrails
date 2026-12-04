@@ -46,6 +46,25 @@ func (q *Queries) CompleteRefundReservation(ctx context.Context, arg CompleteRef
 	return result.RowsAffected(), nil
 }
 
+const countSubscriptionCharges = `-- name: CountSubscriptionCharges :one
+SELECT count(*)::bigint FROM billing.payments
+WHERE merchant_id = $1::uuid AND subscription_id = $2::uuid
+  AND reversal_kind IS NULL AND deleted_at IS NULL
+`
+
+type CountSubscriptionChargesParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// A subscription's charges, its reversals aside.
+func (q *Queries) CountSubscriptionCharges(ctx context.Context, arg CountSubscriptionChargesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countSubscriptionCharges, arg.MerchantID, arg.SubscriptionID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createPayment = `-- name: CreatePayment :execrows
 
 INSERT INTO billing.payments (
@@ -1101,7 +1120,7 @@ WHERE r.merchant_id = $1::uuid AND r.refunded_payment_id = $2::uuid
   AND EXISTS (
     SELECT 1 FROM billing.provider_intents i
     WHERE i.merchant_id = r.merchant_id AND i.payment_id = r.refunded_payment_id
-      AND i.intent_type IN ('nmi_refund', 'stripe_refund')
+      AND i.intent_type IN ('nmi_refund', 'stripe_refund', 'ccbill_refund')
       AND i.payload->>'reservation_id' = r.id::text
       AND NOT (COALESCE(i.result_evidence, '{}'::jsonb) ? 'refund_sent_at'))
 RETURNING r.id

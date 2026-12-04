@@ -32,9 +32,10 @@ func newCatalogApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply FILE --merchant NAME",
 		Short: "Apply one catalog document to an explicitly selected merchant",
-		Long: "Applies one catalog document and prints the changes, revision conflicts and provider warnings. " +
-			"Read the current catalog before changing an existing object. Omitted objects and equal declarations stay unchanged. " +
-			"Applying a file again reconciles it with the catalog as it is then. Starting OpenRails never applies a catalog.",
+		Long: "Makes the merchant's catalog the file: each object it declares matches its declaration, whole, and each " +
+			"product and price key it does not declare is archived. Applying it again changes nothing. Prints the changes, " +
+			"the objects that failed (the others still apply) and provider warnings. A merchant whose catalog source is the " +
+			"dashboard refuses it. Starting OpenRails never applies a catalog.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runCatalogApply(cmd, strings.TrimSpace(args[0]), opts)
@@ -72,23 +73,10 @@ func runCatalogApply(cmd *cobra.Command, file string, opts catalogApplyOptions) 
 		Merchant:         opts.merchant,
 		MerchantManifest: manifest,
 	})
-	if err != nil {
-		return err
-	}
-	if _, err := io.WriteString(cmd.OutOrStdout(), receipt.String()); err != nil {
-		return fmt.Errorf("write catalog receipt (application committed): %w", err)
-	}
-	if n := len(receipt.Conflicts); n > 0 {
-		return fmt.Errorf("catalog document skipped %d object(s) with changed revisions. Read the current catalog and reapply the intended changes", n)
-	}
-	var refused int
-	for _, w := range receipt.Warnings {
-		if w.Refused {
-			refused++
+	if receipt != nil {
+		if _, werr := io.WriteString(cmd.OutOrStdout(), receipt.String()); werr != nil {
+			return fmt.Errorf("write catalog receipt (application committed): %w", werr)
 		}
 	}
-	if refused > 0 {
-		return fmt.Errorf("catalog document refused %d price(s); fix them and apply again", refused)
-	}
-	return nil
+	return err
 }

@@ -33,7 +33,8 @@ import (
 //   - A tier upgrade, effective now: one engine charge of new price × seats −
 //     unused credit (QuoteModelBUpgrade) on the subscription's saved card, run
 //     as an initial_membership operation for a successor membership that
-//     replaces this one and opens a fresh period of the new cadence.
+//     replaces this one, keeps its own card or follows the default as it did,
+//     and opens a fresh period of the new cadence.
 //   - More seats, effective now: one engine charge of the added seats for the
 //     rest of the period, run as an initial_membership operation that changes
 //     this membership in place; its period and price stay.
@@ -80,7 +81,7 @@ func engineUpgradeQuote(sub *models.Subscription, charged *uuid.UUID, current, t
 	}
 	terms = subscriptions.InitialMembershipTerms{
 		CollectionPolicy: models.CollectionPolicyEngine, SubscriptionID: uuidutil.NewV7(), PaymentID: uuidutil.NewV7(),
-		CustomerID: sub.CustomerID, PSPID: sub.PspID, ProductID: product.ID, PriceID: target.ID, PaymentMethodID: *charged,
+		CustomerID: sub.CustomerID, PSPID: sub.PspID, ProductID: product.ID, PriceID: target.ID, PaymentMethodID: *charged, OwnCard: sub.PaymentMethodID != nil,
 		ProductName: product.DisplayName, Quantity: subscriptions.CloneQuantity(quantity), Amount: quote.ChargeNow, RecurringAmount: upgrade.New.Micros, Currency: target.Currency, AccessDurationHours: target.AccessDurationHours, RecurringIntervalHours: target.BillingIntervalHours,
 		AcceptedAt: quote.PeriodStart, PeriodStart: quote.PeriodStart, PeriodEnd: quote.PeriodEnd,
 		Replaces: &subscriptions.ReplacedMembership{SubscriptionID: sub.ID, PriceID: sub.PriceID, PeriodEnd: sub.CurrentPeriodEndsAt.UTC(), Credit: quote.Credit},

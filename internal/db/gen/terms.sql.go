@@ -121,31 +121,34 @@ func (q *Queries) GetSubscriptionLastLine(ctx context.Context, arg GetSubscripti
 	return i, err
 }
 
-const listPriceMismatchSubjects = `-- name: ListPriceMismatchSubjects :many
-SELECT cause_key::text FROM billing.operator_findings
-WHERE merchant_id = $1::uuid AND finding_type = $2::text AND resolved_at IS NULL
-ORDER BY cause_key
+const listOpenIncidentSubjects = `-- name: ListOpenIncidentSubjects :many
+SELECT substr(subject, length($1::text) + 1)::text AS subject FROM billing.incidents
+WHERE merchant_id = $2::uuid AND type = $3::text AND state = 'open'
+  AND left(subject, length($1::text)) = $1::text
+ORDER BY subject
 `
 
-type ListPriceMismatchSubjectsParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
+type ListOpenIncidentSubjectsParams struct {
+	Prefix     string
+	MerchantID uuid.UUID
+	Type       string
 }
 
-// The subjects of the merchant's open price-mismatch findings.
-func (q *Queries) ListPriceMismatchSubjects(ctx context.Context, arg ListPriceMismatchSubjectsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listPriceMismatchSubjects, arg.MerchantID, arg.FindingType)
+// The subjects of the merchant's open incidents of a type that begin with
+// prefix, the prefix taken off.
+func (q *Queries) ListOpenIncidentSubjects(ctx context.Context, arg ListOpenIncidentSubjectsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listOpenIncidentSubjects, arg.Prefix, arg.MerchantID, arg.Type)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var cause_key string
-		if err := rows.Scan(&cause_key); err != nil {
+		var subject string
+		if err := rows.Scan(&subject); err != nil {
 			return nil, err
 		}
-		items = append(items, cause_key)
+		items = append(items, subject)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -15,6 +15,7 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/providerposture"
@@ -165,6 +166,9 @@ func (h *StripePaymentMethodDomainHandler) classify(intent gen.BillingProviderIn
 	case errors.Is(err, stripeapi.ErrProviderReadOnly):
 		return Parked("stripe provider writes blocked (readonly write posture)"), true
 	case errors.Is(err, providerposture.ErrDisarmed):
+		if intent.PspID != nil {
+			return Blocked(holds.PSPCredentials(intent.MerchantID, *intent.PspID, "stripe domain registration held by sandbox posture gate: "+err.Error())), true
+		}
 		return Parked("stripe domain registration held by sandbox posture gate: " + err.Error()), true
 	case err != nil:
 		return Ambiguous("stripe domain registration outcome unknown: " + err.Error()), true

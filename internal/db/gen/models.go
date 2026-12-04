@@ -315,30 +315,6 @@ type BillingDestructiveAction struct {
 	Result             *string
 }
 
-// Trips of the destructive-action breaker (merchant and deployment quotas) and erasure holds, with how each ended. Retention: permanent, never pruned.
-type BillingDestructiveHold struct {
-	MerchantID  uuid.UUID
-	ID          uuid.UUID
-	Scope       string
-	ScopeKey    string
-	ActorIssuer string
-	ActorID     string
-	Credential  *string
-	ActionKind  string
-	Target      string
-	WindowName  string
-	Observed    int64
-	Requested   int64
-	Ceiling     int64
-	OpenedAt    time.Time
-	// When it ended: a person's reset (cleared_by_*), or a breaker trip's release a day after it opened (no cleared_by).
-	ClearedAt            *time.Time
-	ClearThroughSequence *int64
-	ClearedByIssuer      *string
-	ClearedByID          *string
-	ClearReason          *string
-}
-
 // What a processor reports about a charge, one row per provider case: an inquiry, a chargeback, a dispute resolved before it was filed, or an issuer's fraud warning; with its status, the payments that moved its money and the response OpenRails took. Retention: permanent, never pruned.
 type BillingDispute struct {
 	MerchantID uuid.UUID
@@ -489,6 +465,73 @@ type BillingImportRecord struct {
 	AppliedAsOf *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+}
+
+// Problems that need a person, or that OpenRails is repairing: one row per problem type and subject (a cause, a PSP, a configuration key...), each opening an episode, closing when its last item clears or someone resolves or dismisses it. A merchant's, or the deployment's when merchant_id is NULL. Retention: resolved incidents are deleted 12 months (366 days) after they were resolved and last seen.
+type BillingIncident struct {
+	ID         uuid.UUID
+	MerchantID *uuid.UUID
+	// The problem type (internal/incidents registry): its severity, who resolves it, and the holds and actions it declares.
+	Type  string
+	Rail  *string
+	PspID *uuid.UUID
+	// What the incident is about within its type and PSP: empty for one per type and PSP, else a cause key, a configuration key or a record.
+	Subject  string
+	Severity string
+	// open; resolved (its cause cleared, or a person resolved it); dismissed (a person accepted it, with reason: it stays dismissed while its items stay open, and resolves when they clear).
+	State string
+	// Whether the episode waits on a person; false while OpenRails repairs it. Only an open episode that needs a person is told (a notice); a closed one keeps its last value.
+	NeedsPerson bool
+	Episode     int32
+	// What to do about it, in the raiser's words.
+	Action *string
+	// The latest evidence: provider, local, remote, intent, resolution; never a person's details or card data.
+	Evidence     []byte
+	ItemsDropped int64
+	OpenedAt     time.Time
+	LastSeenAt   time.Time
+	ResolvedAt   *time.Time
+	// Who resolved or dismissed it; NULL when OpenRails did.
+	ResolvedBy *string
+	// Why a person resolved or dismissed it; a failed action's error.
+	Reason *string
+	// When an episode its type resolves by timeout ends by itself (a breaker trip, a day after it tripped), unless a person resolves it sooner.
+	ExpiresAt      *time.Time
+	AcknowledgedAt *time.Time
+	AcknowledgedBy *string
+	// Hides the episode until then, unless it grows graver; a new episode clears it, as it clears an acknowledgement.
+	SnoozedUntil *time.Time
+	SnoozedBy    *string
+	// The PSP read that last raised a pull.* incident: a complete read resolves those it did not raise.
+	LastSeenRun *uuid.UUID
+	// The import an import.review incident names; NULL once it is deleted.
+	ImportID  *uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// The records (subscriptions, payments, operations, provider facts...) an incident is about, each open until it clears; the incident resolves when its last item clears. A body is redacted: provider ids, codes and amounts, never a person's details or card data. An orphan's item keeps the provider fact its cause holds (blocks.Keep). Retention: deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing.
+type BillingIncidentItem struct {
+	IncidentID uuid.UUID
+	MerchantID *uuid.UUID
+	// The incident's type, for lookups of an item by type.
+	Type string
+	// The record, in the raiser's words: a subscription, payment, operation or provider object.
+	Key        string
+	Body       []byte
+	LastSeenAt time.Time
+	ClearedAt  *time.Time
+	// When a person dismissed the item: it stays cleared, and its key seen again raises nothing.
+	DismissedAt *time.Time
+	DismissedBy *string
+	// The incident action a person approved on the item (refund_charge, cancel_provider_schedule...), with who and when.
+	Action  *string
+	ActedBy *string
+	ActedAt *time.Time
+	// The provider operations the approved action queued: the item clears once every one succeeded.
+	IntentIds []uuid.UUID
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a period's usage): its total in one currency, frozen once issued (a draft usage invoice's grows as its period's usage posts), and its payment state. Retention: permanent, never pruned.
@@ -685,7 +728,7 @@ type BillingMandate struct {
 	UpdatedAt  time.Time
 }
 
-// The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held and its destructive actions disarmed until an operator changes them; each change is in merchant_config_changes.
+// The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held, its destructive actions disarmed and its catalog from a file until an operator changes them; each change is in merchant_config_changes.
 type BillingMerchant struct {
 	ID uuid.UUID
 	// Public name, unique among live merchants; a renamed merchant answers only at its new name.
@@ -713,6 +756,8 @@ type BillingMerchant struct {
 	RebillsHeld bool
 	// Destructive convergence (cancellation, revocation, provider deletes, pull overwrites) runs only while set.
 	DestructiveArmed bool
+	// The catalog's one writer: file (catalog documents apply, the dashboard's catalog writes are refused) or dashboard (the reverse).
+	CatalogSource string
 	// When a completed pull first surveyed the merchant; no destructive decision rests on older evidence.
 	FirstPullCompletedAt *time.Time
 	// When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.
@@ -774,8 +819,10 @@ type BillingMoneyAccount struct {
 	UsageMinimumInvoiceAmount *int64
 	// When the usage account is next checked: its bill date, unless a threshold or a reopened debt pulled it to then. NULL while nothing is pending.
 	UsageDueAt *time.Time
-	// When its usage next posts and its draft usage invoice is issued: the end of the period of its draft, else of its oldest unposted usage or running charge. NULL with neither.
+	// When its usage next posts and its draft usage invoice is issued: an hour's grace after the end of the period of its draft, else of its oldest unposted usage or running charge. Set when the event store stores its usage; NULL with neither, so a balance read asks the event store only while it is set.
 	UsagePostDueAt *time.Time
+	// When a posting last found nothing of the account's to post: the account stays queued, and is dequeued only when a check a read lag later finds nothing either. A delivery clears it, so usage a lagging read missed is posted.
+	UsagePostCheckedAt *time.Time
 	// When its low-balance alert was told, the balance at or under its low line; NULL while armed: back above the line, or its line changed.
 	LowAlertedAt *time.Time
 	// When its depleted alert was told, nothing left to spend; NULL while armed: spending capacity back.
@@ -820,86 +867,6 @@ type BillingMrrLog struct {
 	Origin *string
 	// Why its MRR is at risk from its status from now on: past_due, needs_payment_method or unverified (unconfirmed by a read); NULL when healthy. Canceled at its period end it keeps the reason until its MRR ends.
 	RiskReason *string
-}
-
-// Problems needing attention or a decision (a mismatch with a PSP, a stuck operation, a proposed fix...), one incident per cause, with its alerts and resolution; its records are in operator_finding_records. Retention: resolved findings are deleted 12 months (366 days) after they were resolved and last seen.
-type BillingOperatorFinding struct {
-	ID          uuid.UUID
-	MerchantID  uuid.UUID
-	FindingType string
-	Rail        *string
-	// Part of the identity; a pull.* finding's absence is proven only by a complete read of this PSP.
-	PspID *uuid.UUID
-	// What the finding stands for within its type and PSP: empty for one per type and PSP, else a cause or a record.
-	CauseKey string
-	Severity string
-	// Whether the episode needs a person; false while OpenRails repairs it. Open while resolved_at is NULL.
-	RequiresReview    bool
-	RecommendedAction *string
-	// A pass resolves the findings it did not see again.
-	LastSeenRun *uuid.UUID
-	LastSeenAt  time.Time
-	ResolvedAt  *time.Time
-	Resolution  *string
-	// Notes from a manual resolution, and an approve's failures.
-	OperatorNotes *string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	// Optional keys: provider, local, remote, intent, resolution.
-	Evidence []byte
-	// Who resolved it by hand; NULL for an automatic resolution.
-	ResolvedBy *string
-	NotifiedAt *time.Time
-	// The severity notified_episode alerted at; a graver one alerts again.
-	NotifiedSeverity *string
-	// A pull.* proposal's change and what approving it executes; NULL on findings only dismissing resolves. A proposal is its own finding of one record.
-	Change []byte
-	// What raised a pull.* finding: a PSP read (pull) or a by-id read of an uncertain record (verification).
-	Source *string
-	// SHA-256 of the change's kind and evidence; a dismissed proposal returns only with another digest.
-	EvidenceDigest *string
-	// The approval run that applied the proposal.
-	ApprovalRunID *uuid.UUID
-	// The import an import.* finding names; NULL once it is deleted.
-	ImportID *uuid.UUID
-	// 1 when first opened, one more each time it reopens.
-	Episode int32
-	// When the current episode opened.
-	OpenedAt time.Time
-	// When the previous episode closed; reopening soon after one that alerted is a flap.
-	PreviousResolvedAt *time.Time
-	// When this episode's alert became pending; it is sent after the digest window.
-	AlertPendingAt *time.Time
-	// The episode last alerted, or claimed silently.
-	NotifiedEpisode *int32
-	// The episode a person acknowledged.
-	AcknowledgedEpisode *int32
-	AcknowledgedAt      *time.Time
-	AcknowledgedBy      *string
-	// Hides snoozed_episode until then, unless it grows graver than snoozed_severity.
-	SnoozedUntil    *time.Time
-	SnoozedEpisode  *int32
-	SnoozedSeverity *string
-	SnoozedBy       *string
-}
-
-// The individual records (subscriptions, payments, intents...) a finding is about, each open until it clears; the finding closes when its last record clears, and counts and names its records from here. An orphan's record keeps a provider fact for its cause (blocks.Keep), an event's or charge's body as its provider ids, amounts and codes, never a person's details. Retention: deleted with their finding; a kept body is dropped when its record is placed, and 540 days after it was last seen, its open record then clearing.
-type BillingOperatorFindingRecord struct {
-	MerchantID uuid.UUID
-	FindingID  uuid.UUID
-	// The finding's type, for lookups of a record by type.
-	FindingType string
-	// The affected record: a subscription, payment, intent or provider object, in the raiser's words.
-	SubjectKey string
-	LastSeenAt time.Time
-	ClearedAt  *time.Time
-	// The record's own evidence as last seen.
-	Evidence  []byte
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	// When a person dismissed the record: it stays cleared, and its subject seen again raises nothing.
-	DismissedAt *time.Time
-	DismissedBy *string
 }
 
 // Money that moved: one row per charge, refund, chargeback or won dispute at a PSP, or a payment the merchant recorded by hand, each tied to its invoice or checkout session. A charge is written when it settled, never before its provider call: its collection and payment attempts are the record of trying, and of a decline. What a payment bought is its invoice's lines. Retention: permanent, never pruned.
@@ -1255,8 +1222,8 @@ type BillingProviderIntent struct {
 	CancelReason *string
 	// When the destructive-action breaker admitted the customer's own card removal this operation is, on the application's clock: the breaker counts the removal by it.
 	AdmittedAt *time.Time
-	// The cause the operation waits on (blocks.Cause: merchant.readonly, breaker:<scope>, psp.credentials:<psp>...): it has no next attempt of its own until the cause's release wakes it.
-	BlockedBy *string
+	// The holding incident the operation waits on (a merchant control, a breaker trip, a PSP's credentials...), the merchant's or the deployment's: it has no next attempt of its own until the incident closes and wakes it.
+	BlockedBy *uuid.UUID
 	// The customer whose invoice or checkout session a collection pays.
 	CustomerID        *uuid.UUID
 	InvoiceID         *uuid.UUID
@@ -1327,8 +1294,8 @@ type BillingPspRead struct {
 	Attempts   int32
 	LastReadAt *time.Time
 	LastError  *string
-	// The cause the read waits on (blocks.Cause: psp.credentials:<psp>): it is not read, and nothing polls it, until the cause's release.
-	BlockedBy *string
+	// The holding incident the read waits on (a PSP's credentials): it is not read, and nothing polls it, until the incident closes.
+	BlockedBy *uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -1411,6 +1378,17 @@ type BillingRunningCharge struct {
 	UpdatedAt    time.Time
 }
 
+// Hourly counts of counted signals, occurrences nothing else stores (webhooks refused or accepted, changes only a pull found): each process sums them in memory and adds its sums every few seconds. A merchant's, or the deployment's when merchant_id is NULL. Retention: rows are deleted 90 days after hour_at.
+type BillingSignalCount struct {
+	MerchantID *uuid.UUID
+	Signal     string
+	Subject    string
+	HourAt     time.Time
+	Count      int64
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
 // Vault-held cards (Basis Theory or the platform vault) to check for updates before their next renewal, and when each check is due; a row goes when none is due.
 type BillingStoredCardCheck struct {
 	MerchantID      uuid.UUID
@@ -1459,7 +1437,7 @@ type BillingSubscription struct {
 	PspID uuid.UUID
 	// Soft delete: set, the row is invisible to every live read. Set by `openrails prune`.
 	DeletedAt *time.Time
-	// Moves when a column UpdateSubscriptionAt writes back changes: every such write adds one, and a full-row write and a reconcile proposal (its basis) are refused once it has moved past their read; a staff cancel's command is keyed by it (a re-cancel after a resume is a new command) and runs while the lifecycle staff read stands. The cancel and expiry notices are keyed by the version their decision wrote. The pending change and the terms are not written back and their readers re-check them under the row lock; provider_read_at, checkout_session_id, rail_state, tier_change_receipt and a respelling of the same provider id decide nothing: those writes leave it.
+	// Moves when a column UpdateSubscriptionAt writes back changes: every such write adds one, and a full-row write is refused once it has moved past its read; a staff cancel's command is keyed by it (a re-cancel after a resume is a new command) and runs while the lifecycle staff read stands. The cancel and expiry notices are keyed by the version their decision wrote. The pending change and the terms are not written back and their readers re-check them under the row lock; provider_read_at, checkout_session_id, rail_state, tier_change_receipt and a respelling of the same provider id decide nothing: those writes leave it.
 	RowVersion int64
 	// Access duration accepted for the current paid phase in hours; NULL means no scheduled expiry. Retained independently of repricing.
 	AccessDurationHoursSnapshot *int32
@@ -1475,7 +1453,7 @@ type BillingSubscription struct {
 	UnverifiedReason *string
 	// When OpenRails ended the subscription at its provider ahead of its paid period's end: a Stripe subscription canceled while not paid up, or found delinquent when its cancel is sent, is ended at once, which stops the retries of its open invoice. Set, the cancel is final; access still runs to ended_at. NULL otherwise.
 	ProviderEndedAt *time.Time
-	// When a read of its provider last settled the subscription: a webhook's or verification's converge, a pull's decision or an approved proposal. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
+	// When a read of its provider last settled the subscription: a webhook's or verification's converge, or a pull's decision. Set, an import no longer changes its end; NULL, none has (an imported row awaiting its first read).
 	ProviderReadAt *time.Time
 	// With the other terms_ columns, the recurring terms a provider-run subscription's provider last stated (NULL without; an engine-run one bills its price): from terms_due_at, each cycle bills terms_amount in terms_currency for all its seats on terms_price_id, every terms_cadence_hours or terms_cadence_months counted from terms_anchor_at (terms_due_at, or the day a calendar cadence keeps). terms_source is what accepted them (order:<invoice>, the provider's record, a renewal, an upgrade). The terms they replaced are terms changes; the terms in force at a due are the earliest terms change taking effect after it, else these.
 	TermsSource        *string
@@ -1544,6 +1522,10 @@ type BillingUsageDelivery struct {
 	CustomerIds []uuid.UUID
 	Events      []byte
 	CreatedAt   time.Time
+	// When an attempt that may have reached ClickHouse first began: set, before its insert, by every attempt whose store answered its ping, and never cleared. An attempt refused before anything was sent leaves it.
+	AmbiguousSince *time.Time
+	// When it was parked: its first attempt that may have reached ClickHouse is older than the store keeps insert tokens (eventstore.ResendHorizon), so it is never inserted or resent, and stays for an operator.
+	ParkedAt *time.Time
 }
 
 // A gate's upper-bound claims on a customer's balance (limit_key balance, unit its currency), limit or spend window for work it admitted and has not settled, per usage stream; other gates count them against what is left. Retention: rows; each sync replaces its stream's rows, close clears them, and they go with the stream.
@@ -1572,26 +1554,22 @@ type BillingUsageStream struct {
 	Receipts []byte
 }
 
-// Running usage totals per customer, currency, pricing period, meter cell and price version: what is settled but unposted, then what each period posted. Retention: rows are deleted a day after their period's late usage window closes (36 days after period_ends_at), once none of the period's rows is unposted.
+// Posted usage positions per customer, currency, pricing period (its start), meter cell and price version: the quantity and stated amount postings took of the event store's running totals (usage_periods); written only by postings. Retention: rows are deleted two days after their period is last read, 113 days after period_starts_at.
 type BillingUsageTotal struct {
 	MerchantID     uuid.UUID
 	CustomerID     uuid.UUID
 	Currency       string
 	PeriodStartsAt time.Time
-	PeriodEndsAt   time.Time
-	MeterKey       string
+	// The period's end as the last posting billed it, from the account; a period is named by its start.
+	PeriodEndsAt time.Time
+	MeterKey     string
 	// The meter's matrix cell; empty without one.
 	Cell string
-	// The immutable price version that priced the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
+	// The immutable price version in force for the usage: posting prices the period's quantity with its terms, so a later version never re-rates it.
 	PriceID uuid.UUID
-	// The latest lapse of a held credit lot at or before the usage, else the period's start.
-	LapseAt time.Time
-	// The settling usage stream; the nil UUID once posted.
-	StreamID uuid.UUID
-	Quantity int64
-	Stated   int64
-	// Pending: the settled usage at intake's provisional prices; zero once posted.
-	Amount    int64
+	// The running total the postings took: the next takes the event store's total less it.
+	Quantity  int64
+	Stated    int64
 	UpdatedAt time.Time
 }
 
@@ -1605,14 +1583,4 @@ type BillingWebhookEvent struct {
 	EventID     string
 	CreatedAt   time.Time
 	CompletedAt time.Time
-}
-
-// Daily counts per PSP or card vault of webhooks that failed verification and of drift: changes a pull found that no webhook had announced. Retention: rows are deleted 13 months (397 days) after day_at.
-type BillingWebhookHealthDaily struct {
-	MerchantID  uuid.UUID
-	PspID       *uuid.UUID
-	CustodianID *uuid.UUID
-	DayAt       time.Time
-	Rejected    int64
-	Drift       int64
 }

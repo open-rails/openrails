@@ -21,10 +21,17 @@ import (
 )
 
 // GetInvoiceCollection reads the collection one payment request made on the
-// invoice. A nil actor is the already-authorized merchant route; customer
-// callers supply their original scoped actor. No provider, clock expiry or
-// idempotency write runs.
+// invoice, by its Idempotency-Key. A nil actor is the already-authorized
+// merchant route; customer callers supply their original scoped actor. No
+// provider, clock expiry or idempotency write runs.
 func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor, id billing.InvoiceID, key string) (*billing.Collection, error) {
+	if id.IsZero() {
+		return nil, invoices.ErrNotFound
+	}
+	key, err := RequireIdempotencyKey(key)
+	if err != nil {
+		return nil, err
+	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err
@@ -61,8 +68,16 @@ func (s *Service) GetInvoiceCollection(ctx context.Context, actor *InvoiceActor,
 }
 
 // GetCheckoutSessionCollection reads the collection the original checkout
-// payment key made. It performs no provider read or write.
+// payment key made, of a session of the merchant (and of actor's customer
+// when set). It performs no provider read or write.
 func (s *Service) GetCheckoutSessionCollection(ctx context.Context, actor *InvoiceActor, id billing.CheckoutSessionID, key string) (*billing.Collection, error) {
+	if id.IsZero() {
+		return nil, checkout.ErrNotFound
+	}
+	key, err := RequireIdempotencyKey(key)
+	if err != nil {
+		return nil, err
+	}
 	ctx, release, err := s.pin(ctx)
 	if err != nil {
 		return nil, err

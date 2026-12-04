@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -11,10 +12,12 @@ import (
 	"github.com/open-rails/openrails/internal/destructive"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/merchantdocs"
+	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/money"
 	"github.com/open-rails/openrails/internal/modules/payment"
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
+	"github.com/open-rails/openrails/internal/service"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -39,15 +42,22 @@ func setRetryAfter(r *httprequest.Request, err error) {
 
 // Refusal is err as the API answers it, the same over HTTP and in process:
 // merchant configuration out of reach (Vault) as a retryable 503, an invoice
-// line's, card or money refusal, a record not found, and every typed refusal
-// refusalOf knows. Nil is an internal failure.
+// line's, card, money or PSP refusal, a record not found, and every typed
+// refusal refusalOf knows. Nil is an internal failure.
 func Refusal(err error) *api.APIError {
 	var line *invoices.LineError
 	var blocked *payment.CardAttemptsBlockedError
 	var refused *paymentmethods.PaymentMethodError
+	var lastActive *merchants.LastActivePSPError
+	var limited *merchants.ProbeLimitedError
+	var catalogFailed *service.CatalogApplyError
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &catalogFailed):
+		out := api.Coded(billing.CodeCatalogApplyFailed, catalogFailed.Error())
+		out.CatalogReceipt = catalogFailed.Receipt
+		return out
 	case errors.Is(err, merchantdocs.ErrUnavailable):
 		out := api.Coded(billing.CodeServiceUnavailable, "merchant configuration is unavailable").WithCause(err)
 		out.RetryAfter = merchantdocs.UnavailableRetryAfter
@@ -83,6 +93,14 @@ func Refusal(err error) *api.APIError {
 		return api.Coded(billing.CodeInvalidParam, err.Error())
 	case errors.Is(err, billing.ErrMerchantUnresolved):
 		return api.Coded(billing.CodeMerchantUnresolved, "")
+	case errors.As(err, &lastActive):
+		return api.NewAPIError(http.StatusConflict, billing.ErrorTypeInvalidRequest, billing.CodePSPLastActive, err.Error()).
+			WithMetadata(map[string]any{"psp_id": lastActive.PSP.String()})
+	case errors.As(err, &limited):
+		out := api.NewAPIError(http.StatusTooManyRequests, billing.ErrorTypeRateLimit, billing.CodePSPProbeLimited, err.Error()).
+			WithMetadata(map[string]any{"retry_after_seconds": int64((limited.RetryAfter + time.Second - 1) / time.Second)})
+		out.RetryAfter = limited.RetryAfter
+		return out
 	}
 	return refusalOf(err)
 }

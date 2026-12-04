@@ -229,7 +229,7 @@ export const BillingAdminPages = memo(function BillingAdminPages() {
   )
 })
 
-/** The findings bell, for the host shell's top bar. */
+/** The incidents bell, for the host shell's top bar. */
 export function BillingNotifications() {
   const merchantConfig = useMerchantConfig()
   return merchantConfig ? <NotificationBell /> : null
@@ -288,8 +288,8 @@ function areaOf(
       name: "customer support",
       allowed: access.admin === "read" || access.admin === "update",
     }
-  // The inbox is the pending actions' own, without the configuration.
-  if (under("/ops/pending-actions"))
+  // The forecast is the pending actions' own, without the configuration.
+  if (under("/ops/forecast"))
     return {
       name: "pending actions",
       allowed:

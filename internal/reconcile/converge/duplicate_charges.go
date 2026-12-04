@@ -132,17 +132,17 @@ func duplicateChargeFindings(d chargedPeriod) []ConvergeFinding {
 		action := fmt.Sprintf("Payment %s charged bill %s of subscription %s (%q) again: %s of it is past the bill's %s. Refund the extra charge, or dismiss this record.",
 			pay, d.bill, subID, d.productKey, moneyutil.FormatAmount(extra, d.currency), moneyutil.FormatAmount(d.total, d.currency))
 		if refundable {
-			rec := recommend.CancelAndRefundRec(billing.SubscriptionID{}, pay)
+			var amount int64
 			if extra < c.Net {
-				rec.Params["amount"] = strconv.FormatInt(extra, 10)
+				amount = extra
 			}
-			ev[recommend.EvidenceKey] = rec.Map()
+			ev[recommend.EvidenceKey] = recommend.RefundChargeRec(pay, amount, billing.RefundDuplicate).Map()
 		} else {
 			action = fmt.Sprintf("Payment %s charged bill %s of subscription %s (%q) again: %s of it is past the bill's %s. CCBill refunds are made at CCBill: refund it there, then dismiss this record.",
 				pay, d.bill, subID, d.productKey, moneyutil.FormatAmount(extra, d.currency), moneyutil.FormatAmount(d.total, d.currency))
 		}
 		out = append(out, ConvergeFinding{
-			Type: findingDuplicateCharge, Shape: ShapeExcess, Class: ClassAdmin, Severity: "critical",
+			Kind: KindDuplicateCharge, Shape: ShapeExcess, Class: ClassAdmin, Severity: "critical",
 			SubjectKey: DuplicateChargeSubject(c.ID), Provider: "self", PSPID: &psp, Evidence: ev, RecommendedAction: action,
 		})
 	}

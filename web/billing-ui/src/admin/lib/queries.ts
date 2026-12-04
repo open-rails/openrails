@@ -3,14 +3,14 @@ import type { AdminAPI } from "./api"
 import { keepPreviousData, queryOptions } from "@tanstack/react-query"
 import { collectCursorPages } from "#orck/admin/lib/api/client"
 
-import type { ListPage, PendingActionFilter } from "#orck/client/generated/wire"
+import type { ListPage } from "#orck/client/generated/wire"
 import {
   PAGE_MAX,
   type AttemptFilters,
   type CustomerFilter,
   type CycleFilters,
+  type IncidentFilter,
   type PaymentFilters,
-  type ProposalFilter,
   type SubscriptionFilters,
 } from "#orck/admin/lib/api/endpoints"
 import {
@@ -19,7 +19,7 @@ import {
 } from "#orck/admin/lib/api/metrics"
 import { createMetricsBatcher } from "#orck/admin/lib/metrics-batch"
 
-import type { FindingsGauges } from "#orck/admin/lib/api/types"
+import type { IncidentGauges } from "#orck/admin/lib/api/types"
 
 // Complete collections are explicit: selectors need every eligible record,
 // while catalog screens fetch only their visible page.
@@ -36,6 +36,9 @@ export async function collectPages<T>(
   )
   return { data, next_cursor: null }
 }
+
+// BELL_PAGE is how many incidents the bell reads.
+const BELL_PAGE = 100
 
 type MerchantRoot = readonly string[]
 
@@ -55,7 +58,6 @@ const buildQueryKeys = (root: () => MerchantRoot) => ({
   usageMeters: () => [...root(), "catalog", "meters"] as const,
   usageMeter: (key: string) => [...root(), "catalog", "meters", key] as const,
   settings: () => [...root(), "settings"] as const,
-  alerts: () => [...root(), "alerts"] as const,
   ops: () => [...root(), "ops"] as const,
   dashboard: () => [...root(), "dashboard"] as const,
   notifications: () => [...root(), "notifications"] as const,
@@ -87,13 +89,10 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listCustomerProductAccess,
     listCustomers,
     listSharedCards,
-    listFindings,
-    listFindingSubjects,
-    getFindingSummary,
-    listDestructiveHolds,
+    listIncidents,
+    getIncident,
+    listIncidentItems,
     getForecast,
-    listPendingActions,
-    listProposals,
     listPaymentAttempts,
     listPSPs,
     listCustodians,
@@ -110,7 +109,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
     listUsageMeters,
     getAdminAccess,
     getConfig,
-    listWebhooks,
     getDashboard,
     getMetricsSchema,
     metricsQuery,
@@ -504,39 +502,50 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         enabled: Boolean(key),
         meta: { errorAction: "Load usage meter" },
       }),
-    // findings pages the open findings of a class, one per cause.
-    findings: (
-      filters: { class: "issue" | "info"; include_snoozed: boolean },
-      page: { limit: number; cursor?: string },
-      enabled = true
+    // incidents pages the incidents a filter names.
+    incidents: (
+      filter: IncidentFilter,
+      page: { limit: number; cursor?: string }
     ) =>
       queryOptions({
-        queryKey: [...queryKeys.ops(), "findings", { ...filters, ...page }],
+        queryKey: [...queryKeys.ops(), "incidents", "list", filter, page],
         queryFn: ({ signal }) =>
-          listFindings(filters, page.limit, signal, page.cursor || undefined),
-        placeholderData: keepPreviousData,
-        enabled,
-        meta: { errorAction: "Load findings" },
-      }),
-    // findingSubjects pages the records one finding's cause affects.
-    findingSubjects: (id: string, page: { limit: number; cursor?: string }) =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "findings", id, "subjects", page],
-        queryFn: ({ signal }) =>
-          listFindingSubjects(id, page.limit, page.cursor || undefined, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load affected records" },
-      }),
-    destructiveHolds: (enabled = true) =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "destructive-holds"],
-        queryFn: ({ signal }) =>
-          collectPages(
-            (cursor, signal) => listDestructiveHolds(cursor, signal),
+          listIncidents(
+            filter,
+            { limit: page.limit, cursor: page.cursor || undefined },
             signal
           ),
-        enabled,
-        meta: { errorAction: "Load holds" },
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load incidents" },
+      }),
+    // incident is one incident; its page reports one that is not there.
+    incident: (id: string) =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "incidents", id],
+        queryFn: ({ signal }) => getIncident(id, signal),
+        enabled: Boolean(id),
+      }),
+    // incidentItems pages the records one incident is about: the open ones,
+    // or with all every one.
+    incidentItems: (
+      id: string,
+      page: { limit: number; cursor?: string },
+      all = false
+    ) =>
+      queryOptions({
+        queryKey: [...queryKeys.ops(), "incidents", id, "items", all, page],
+        queryFn: ({ signal }) =>
+          listIncidentItems(
+            id,
+            {
+              limit: page.limit,
+              cursor: page.cursor || undefined,
+              include_cleared: all || undefined,
+            },
+            signal
+          ),
+        placeholderData: keepPreviousData,
+        meta: { errorAction: "Load the incident's items" },
       }),
     forecast: () =>
       queryOptions({
@@ -544,43 +553,14 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => getForecast(signal),
         meta: { errorAction: "Load the forecast" },
       }),
-    proposals: (filter: ProposalFilter, limit: number, cursor?: string) =>
+    incidentGauges: () =>
       queryOptions({
-        queryKey: [
-          ...queryKeys.ops(),
-          "pending-actions",
-          "proposals",
-          { filter, limit, cursor },
-        ],
-        queryFn: ({ signal }) =>
-          listProposals(filter, filter.ids ? {} : { limit, cursor }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load proposed changes" },
-      }),
-    pendingActions: (
-      filter: PendingActionFilter,
-      limit: number,
-      cursor?: string
-    ) =>
-      queryOptions({
-        queryKey: [
-          ...queryKeys.ops(),
-          "pending-actions",
-          { filter, limit, cursor },
-        ],
-        queryFn: ({ signal }) =>
-          listPendingActions(filter, { limit, cursor }, signal),
-        placeholderData: keepPreviousData,
-        meta: { errorAction: "Load pending actions" },
-      }),
-    findingSummary: () =>
-      queryOptions({
-        queryKey: [...queryKeys.ops(), "findings", "summary"],
-        queryFn: async ({ signal }): Promise<FindingsGauges> => {
+        queryKey: [...queryKeys.ops(), "incidents", "gauges"],
+        queryFn: async ({ signal }): Promise<IncidentGauges> => {
           const result = await metricsQuery(
             {
-              measures: ["open_findings"],
-              by: ["finding_group"],
+              measures: ["open_incidents"],
+              by: ["incident_group"],
               range: { last: "1d" },
             },
             signal
@@ -595,7 +575,7 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
             duplicate_coverage: group.duplicate_coverage ?? 0,
           }
         },
-        meta: { errorAction: "Load the findings summary" },
+        meta: { errorAction: "Load the incident gauges" },
       }),
     merchantConfiguration: (errorAction?: string) =>
       queryOptions({
@@ -649,12 +629,6 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         staleTime: 5 * 60_000,
         meta: { errorAction: "Load your access" },
       }),
-    webhooks: () =>
-      queryOptions({
-        queryKey: [...queryKeys.alerts(), "webhooks"],
-        queryFn: ({ signal }) => listWebhooks(signal),
-        meta: { errorAction: "Load webhooks" },
-      }),
     dashboard: () =>
       queryOptions({
         queryKey: queryKeys.dashboard(),
@@ -703,22 +677,20 @@ export function createQueries(client: AdminClient, api: AdminAPI) {
         queryFn: ({ signal }) => listDisputePrograms(at, signal),
         meta: { errorAction: "Load dispute programs" },
       }),
-    // The bell lists the open issues that need a person and counts them, one
-    // per cause, without acknowledged or snoozed ones. Nothing polls them: the
-    // bell reads them when it opens, on return to the page and on navigation,
-    // and resolving, acknowledging or snoozing a finding invalidates them.
+    // The bell is the open incidents that need a person, neither
+    // acknowledged nor snoozed: a page of them, the gravest first. Nothing
+    // polls them: the bell reads them on mount, when it opens, on return to
+    // the page and on navigation, and acting on an incident invalidates them.
     notifications: (enabled: boolean) =>
       queryOptions({
         queryKey: queryKeys.notifications(),
         queryFn: ({ signal }) =>
-          listFindings({ status: "requires_review" }, 10, signal),
+          listIncidents(
+            { needs_person: true, acknowledged: false },
+            { limit: BELL_PAGE },
+            signal
+          ),
         enabled,
-      }),
-    unreadNotifications: () =>
-      queryOptions({
-        queryKey: [...queryKeys.notifications(), "count"],
-        queryFn: async ({ signal }) =>
-          (await getFindingSummary(signal)).needs_attention,
         retry: false,
       }),
   }

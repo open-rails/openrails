@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,14 +57,14 @@ func TestCCBillRefunds(t *testing.T) {
 			require.NotEqual(t, paid.Refunds[0].TransactionID, paid.Refunds[1].TransactionID)
 		}
 		booked()
-		unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 		require.NoError(t, err)
 		require.Empty(t, unbooked.Items)
 
 		// More than remains of the sale: nothing is booked and a person is told.
 		refund("5.00", now)
 		booked()
-		unbooked, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+		unbooked, err = invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 		require.NoError(t, err)
 		require.Len(t, unbooked.Items, 1)
 		require.Equal(t, charge().ID.String(), unbooked.Items[0].Evidence["original_payment_id"])

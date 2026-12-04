@@ -24,25 +24,12 @@ type Merchant struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// MerchantSettings are the merchant's settings, beside display_name.
 	billing.MerchantSettings
-	AlertWebhooks []AlertWebhook `json:"alert_webhooks,omitempty"`
-	// Notifications is where its customers' notices go; its signing secret
-	// is a credential.
+	// Notifications is where its customers' notices and its incidents go;
+	// its signing secret is a credential.
 	Notifications *billing.NotificationsConfig `json:"notifications,omitempty"`
 	// EventNotices is where its host is told its event log moved; its signing
 	// secret is a credential.
 	EventNotices *billing.EventNoticesConfig `json:"event_notices,omitempty"`
-}
-
-// AlertWebhook is a destination for the merchant's operational alerts. Its
-// URL is a credential: written, never read back over the API.
-type AlertWebhook struct {
-	ID        billing.AlertWebhookID     `json:"id"`
-	Name      string                     `json:"name,omitempty"`
-	URL       string                     `json:"url"`
-	Format    billing.AlertWebhookFormat `json:"format"`
-	Enabled   bool                       `json:"enabled"`
-	CreatedAt time.Time                  `json:"created_at"`
-	UpdatedAt time.Time                  `json:"updated_at"`
 }
 
 // PSP is one PSP document: the merchant's account on a rail. Its JSON is
@@ -151,18 +138,19 @@ type Set struct {
 	Ignored map[string]string
 }
 
-// RefusedDocumentFindingType is the finding a merchant document the merchant
-// does not serve opens (the console's review queue), until it serves again.
-const RefusedDocumentFindingType = "consistency.merchant_config.not_served"
+// RefusedDocument prefixes the config.invalid subject a merchant document the
+// merchant does not serve opens, until it serves again.
+const RefusedDocument = "not_served:"
 
-// UndeclaredAccountFindingType is the finding an account no document
-// declares opens while it still holds cards in its vault or subscriptions
-// renewing on it. It alerts once per episode.
-const UndeclaredAccountFindingType = "consistency.merchant_config.undeclared_account"
+// UndeclaredAccountSubject prefixes the config.invalid subject an account
+// no document declares opens while it still holds cards in its vault or
+// subscriptions renewing on it.
+const UndeclaredAccountSubject = "undeclared_account:"
 
-// IgnoredFieldFindingType is the finding a field the merchant's configuration
-// declares and OpenRails does not read opens, while the document names it.
-const IgnoredFieldFindingType = "consistency.merchant_config.ignored_field"
+// IgnoredField prefixes the config.invalid subject a field the merchant's
+// configuration declares and OpenRails does not read opens, while the
+// document names it.
+const IgnoredField = "ignored_field:"
 
 // UndeclaredAccount names an undeclared account within a merchant's set.
 func UndeclaredAccount(rail, accountID string) string { return "accounts/" + rail + "/" + accountID }

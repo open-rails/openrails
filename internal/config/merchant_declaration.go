@@ -19,8 +19,8 @@ import (
 
 	"github.com/goccy/go-yaml"
 
-	"github.com/open-rails/user-intelligence/notify"
-	"github.com/open-rails/user-intelligence/notify/webhook"
+	"github.com/open-rails/helpers/notify"
+	"github.com/open-rails/helpers/notify/webhook"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/configdocument"
@@ -280,9 +280,6 @@ func ConfigurationFields(m billing.MerchantDocument) []string {
 			out = append(out, name)
 		}
 	}
-	if len(m.AlertWebhooks) > 0 {
-		out = append(out, "alert_webhooks")
-	}
 	if m.Notifications != nil {
 		out = append(out, "notifications")
 	}
@@ -373,8 +370,9 @@ func DeclaredMerchants(cfg *billing.Config) (out []billing.MerchantDeclaration, 
 }
 
 // ValidateNotifications checks a merchant's notice destination: an https
-// inbox URL (http on a loopback host), a producer name the inbox takes and a
-// signing secret Standard Webhooks takes. Nil is none.
+// inbox URL (http on a loopback host), a producer name the inbox takes, a
+// signing secret Standard Webhooks takes and operators that are inbox user
+// IDs. Nil is none.
 func ValidateNotifications(n *billing.NotificationsConfig) error {
 	if n == nil {
 		return nil
@@ -382,11 +380,16 @@ func ValidateNotifications(n *billing.NotificationsConfig) error {
 	if err := validateIssuer(n.URL); err != nil {
 		return fmt.Errorf("notifications.url: %w", err)
 	}
-	if !notify.ValidProducerName(n.Producer) {
+	if !webhook.ValidProducerName(n.Producer) {
 		return fmt.Errorf("notifications.producer %q: 1-64 of a-z, 0-9, '-' and '_', starting with a letter", n.Producer)
 	}
 	if _, err := webhook.ParseSecret(n.Secrets.SigningSecret); err != nil {
 		return fmt.Errorf("notifications.secrets.signing_secret: %w", err)
+	}
+	for _, op := range n.Operators {
+		if _, err := notify.CanonicalID(op); err != nil {
+			return fmt.Errorf("notifications.operators %q: an inbox user ID (a UUID)", op)
+		}
 	}
 	return nil
 }

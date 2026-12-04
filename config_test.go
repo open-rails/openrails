@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -16,8 +17,9 @@ import (
 	"github.com/open-rails/authkit/auth"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
@@ -63,10 +65,11 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, MerchantGroups: stub{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
 		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
-		Notifications:   Notifications(stub{}, merchant, "https://accounts.example"),
-		CheckoutAssets:  fstest.MapFS{"index.html": {}},
-		StripeTransport: http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
-		Clock: clockwork.NewFakeClock(),
+		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
+		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator-1"}},
+		CheckoutAssets:          fstest.MapFS{"index.html": {}},
+		StripeTransport:         http.DefaultTransport, BasisTheoryTransport: http.DefaultTransport, NMITransport: http.DefaultTransport, FXTransport: http.DefaultTransport,
+		Clock: clockwork.NewFakeClock(), Meter: noop.NewMeterProvider(),
 		ProviderEndpoints: ProviderEndpoints{NMIGatewayURL: "http://127.0.0.1:1", StripeAPIURL: "http://127.0.0.1:2", SolanaRPCURL: "http://127.0.0.1:3",
 			CCBillDataLinkURL: "http://127.0.0.1:4", CCBillWebhookSources: []string{"127.0.0.1/32"}},
 	}
@@ -82,7 +85,10 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	if c := out.Notifications.Channel(merchant); c == nil || c.Publisher == nil || !c.Addresses("https://accounts.example") {
 		t.Errorf("the host's channel reaches the engine as %+v", c)
 	}
-	if none := engineDeps(Deps{}); none.Email != nil || none.Notifications != nil {
+	if c := out.DeploymentNotifications; c == nil || c.Publisher == nil || !slices.Equal(c.Operators, []string{"operator-1"}) {
+		t.Errorf("the deployment's channel reaches the engine as %+v", c)
+	}
+	if none := engineDeps(Deps{}); none.Email != nil || none.Notifications != nil || none.DeploymentNotifications != nil {
 		t.Error("an unset hook must stay nil")
 	}
 }

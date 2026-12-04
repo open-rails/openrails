@@ -23,7 +23,10 @@ export type OpenRailsErrorCode =
   | "card_declined"
   | "card_not_saved"
   | "card_requires_https"
+  | "catalog_apply_failed"
   | "catalog_benefit_overlap"
+  | "catalog_managed_by_dashboard"
+  | "catalog_managed_by_file"
   | "catalog_revision_conflict"
   | "checkout_session_not_expirable"
   | "checkout_session_not_payable"
@@ -45,20 +48,19 @@ export type OpenRailsErrorCode =
   | "database_busy"
   | "default_payment_method_invalid"
   | "default_payment_method_required"
-  | "destructive_actions_held"
   | "embed_origins_required"
   | "entitlement_required"
   | "event_cursor_expired"
   | "event_store_required"
   | "expected_count_mismatch"
-  | "finding_action_failed"
-  | "finding_not_actionable"
-  | "finding_requires_merchant_config"
   | "host_event_not_found"
   | "host_principal_invalid"
   | "idempotency_key_in_use"
   | "idempotency_key_required"
   | "idempotency_key_reused"
+  | "incident_action_failed"
+  | "incident_facts_moved"
+  | "incident_not_actionable"
   | "insufficient_credits"
   | "insufficient_funds"
   | "internal_error"
@@ -129,7 +131,6 @@ export type OpenRailsErrorCode =
   | "provider_outcome_unknown"
   | "provider_price_unreadable"
   | "provider_writes_disabled"
-  | "provider_writes_held"
   | "psp_claim_requires_proof"
   | "psp_credentials_rejected"
   | "psp_environment_refused"
@@ -222,7 +223,10 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   card_declined: { status: 402, type: "card_error", meaning: "The provider declined the card; metadata.decline_reason says why." },
   card_not_saved: { status: 409, type: "api_error", meaning: "The card was not saved; enter it again." },
   card_requires_https: { status: 400, type: "invalid_request_error", meaning: "Card data is accepted only over HTTPS." },
+  catalog_apply_failed: { status: 422, type: "invalid_request_error", meaning: "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed." },
   catalog_benefit_overlap: { status: 409, type: "invalid_request_error", meaning: "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group." },
+  catalog_managed_by_dashboard: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file." },
+  catalog_managed_by_file: { status: 409, type: "invalid_request_error", meaning: "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard." },
   catalog_revision_conflict: { status: 409, type: "invalid_request_error", meaning: "The catalog changed during the application; retry." },
   checkout_session_not_expirable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or its payment is processing." },
   checkout_session_not_payable: { status: 409, type: "invalid_request_error", meaning: "The checkout is complete or expired." },
@@ -244,20 +248,19 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   database_busy: { status: 503, type: "api_error", meaning: "No database connection is available; retry shortly." },
   default_payment_method_invalid: { status: 400, type: "invalid_request_error", meaning: "The card cannot be the customer's default." },
   default_payment_method_required: { status: 400, type: "invalid_request_error", meaning: "The customer has no default card." },
-  destructive_actions_held: { status: 409, type: "invalid_request_error", meaning: "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open." },
   embed_origins_required: { status: 400, type: "invalid_request_error", meaning: "An embedded pay URL needs the origins that may frame it: the merchant's settings checkout.embed_origins." },
   entitlement_required: { status: 403, type: "invalid_request_error", meaning: "A line's product sells only to customers who already hold its required entitlements; param names the line and metadata.missing the keys the customer lacks." },
   event_cursor_expired: { status: 410, type: "invalid_request_error", meaning: "The event cursor is no longer retained; resynchronize current state." },
   event_store_required: { status: 409, type: "invalid_request_error", meaning: "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off." },
-  expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again." },
-  finding_action_failed: { status: 502, type: "api_error", meaning: "Running the finding's recommendation failed; the finding stays open with the error in its notes." },
-  finding_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The finding carries no recommendation to approve; ignore it or fix it out of band." },
-  finding_requires_merchant_config: { status: 409, type: "invalid_request_error", meaning: "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config." },
+  expected_count_mismatch: { status: 409, type: "invalid_request_error", meaning: "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again." },
   host_event_not_found: { status: 404, type: "invalid_request_error", meaning: "The host event does not exist." },
   host_principal_invalid: { status: 401, type: "authentication_error", meaning: "The in-process host principal is bound to no merchant, or names an invalid invoker." },
   idempotency_key_in_use: { status: 409, type: "invalid_request_error", meaning: "The request first sent with this Idempotency-Key is still running; retry once it finishes." },
   idempotency_key_required: { status: 400, type: "invalid_request_error", meaning: "The operation needs an Idempotency-Key header." },
   idempotency_key_reused: { status: 422, type: "invalid_request_error", meaning: "The idempotency key already committed with different terms." },
+  incident_action_failed: { status: 502, type: "api_error", meaning: "Running the incident's action failed; the incident stays open with the error as its reason." },
+  incident_facts_moved: { status: 409, type: "invalid_request_error", meaning: "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it." },
+  incident_not_actionable: { status: 422, type: "invalid_request_error", meaning: "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases." },
   insufficient_credits: { status: 402, type: "card_error", meaning: "The customer's credit balance does not cover the operation." },
   insufficient_funds: { status: 402, type: "card_error", meaning: "The payment instrument lacks funds." },
   internal_error: { status: 500, type: "api_error", meaning: "OpenRails failed; request_id identifies the failure in its logs." },
@@ -328,7 +331,6 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   provider_outcome_unknown: { status: 409, type: "api_error", meaning: "The provider did not confirm the outcome; read the resource before retrying." },
   provider_price_unreadable: { status: 502, type: "api_error", meaning: "The provider did not answer for its prices or a price's terms; retry." },
   provider_writes_disabled: { status: 503, type: "api_error", meaning: "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture." },
-  provider_writes_held: { status: 409, type: "invalid_request_error", meaning: "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open." },
   psp_claim_requires_proof: { status: 403, type: "authorization_error", meaning: "Claiming a provider account needs credentials that prove control of it." },
   psp_credentials_rejected: { status: 400, type: "invalid_request_error", meaning: "The provider rejected the credentials, or answered that they are not in the PSP's declared environment." },
   psp_environment_refused: { status: 409, type: "invalid_request_error", meaning: "A live PSP is refused where the deployment wires fake providers." },
@@ -344,7 +346,7 @@ export const OPENRAILS_ERROR_CODES: Readonly<
   rebill_terms_committed: { status: 409, type: "invalid_request_error", meaning: "An accepted recurring payment owns the pending price terms." },
   refund_failed: { status: 502, type: "api_error", meaning: "The provider refused the refund." },
   refund_rail_unavailable: { status: 409, type: "invalid_request_error", meaning: "The payment's rail cannot accept a refund right now." },
-  refund_unsupported: { status: 400, type: "invalid_request_error", meaning: "The payment's rail has no automatic refund." },
+  refund_unsupported: { status: 400, type: "invalid_request_error", meaning: "The payment's rail cannot refund it automatically." },
   request_body_too_large: { status: 413, type: "invalid_request_error", meaning: "The request body exceeds the deployment's cap." },
   resource_access_denied: { status: 403, type: "authorization_error", meaning: "The credential may not access this resource." },
   resource_conflict: { status: 409, type: "invalid_request_error", meaning: "The request conflicts with the resource's current state." },

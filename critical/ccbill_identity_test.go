@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/config"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -350,6 +351,41 @@ func TestCCBillIdentity(t *testing.T) {
 		})
 	})
 
+	t.Run("OR-J38-S144/an-upgrade-moves-every-access-of-its-subscription-and-a-move-back-reopens-the-first-product", func(t *testing.T) {
+		a := ccbillWebhookWorld(t)
+		price := ccbillMemberPrice(t, a.alpha)
+		bob := customerOf(a.bob)
+		now := a.clock.Now().UTC().Truncate(time.Second)
+		paid := now.Add(5 * 24 * time.Hour)
+		importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, "223344556677889900", "0812233445566778802", paid))
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"))
+		upper, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-plus", DisplayName: "CCBill plus", Entitlements: []string{"ccbill:plus"}})
+		require.NoError(t, err)
+		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreateProviderPrice", billing.CreateProviderPriceParams{ProductID: upper.ID, Key: "ccbill-plus-monthly", PSP: "ccbill", FlexID: "critical-plus-flex",
+			Currency: "USD", UnitAmount: ptr(int64(20_000_000)), BillingIntervalHours: ptr(720)})
+		require.NoError(t, err)
+
+		next := a.clock.Now().UTC().Add(720 * time.Hour)
+		status, body := ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0223344556677889900", "subscriptionId": "0667788990011223344",
+			"transactionId": "0812233445566778810", "flexId": "critical-plus-flex", "billedInitialPrice": "20.00", "billedRecurringPrice": "20.00", "recurringPeriod": "30",
+			"billedCurrencyCode": "840", "nextRenewalDate": next.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "the upgrade ends the first product now")
+		// Past the first product's paid period, where its renewal grace would
+		// have run.
+		a.clock.advanceTo(ccbillPaidThrough(paid).Add(time.Hour))
+		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "the upgrade ended the first product's grace with it")
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+
+		back := a.clock.Now().UTC().Add(720 * time.Hour)
+		status, body = ccbillNotice(t, a, "UpgradeSuccess", map[string]any{"originalSubscriptionId": "0667788990011223344", "subscriptionId": "0778899001122334455",
+			"transactionId": "0812233445566778811", "flexId": "critical-flex", "billedInitialPrice": "10.00", "billedRecurringPrice": "10.00", "recurringPeriod": "30",
+			"billedCurrencyCode": "840", "nextRenewalDate": back.Format(time.DateOnly), "cardType": "VISA", "last4": "1111"})
+		require.Equal(t, http.StatusOK, status, body)
+		require.True(t, entitledTo(t, a.alpha, bob, "ccbill:member"), "a move back opens the first product again")
+		require.False(t, entitledTo(t, a.alpha, bob, "ccbill:plus"))
+	})
 	t.Run("OR-J38-S82/a-postback-names-its-customer-by-a-username-many-others-contain", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		name := "member" + uuid.NewString()[:8]
@@ -397,16 +433,9 @@ func TestCCBillIdentity(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S97/a-second-rebill-past-the-cycles-billing-day-is-an-extra-capture", func(t *testing.T) {
-		// One in the morning UTC, in the past: the cycle fell due the evening
-		// before, so CCBill's next renewal date is a day off the cadence.
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(time.Hour)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		// One in the morning UTC: the cycle fell due the evening before, so
+		// CCBill's next renewal date is a day off the cadence.
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC()
@@ -435,14 +464,7 @@ func TestCCBillIdentity(t *testing.T) {
 	t.Run("OR-J38-S136/a-rebill-at-half-past-one-utc-on-ccbills-own-dates-sets-its-first-terms-and-is-billed", func(t *testing.T) {
 		// Half past one UTC is the evening before in CCBill's Arizona: its
 		// renewal date and the next one are a day behind the charge's UTC day.
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(90 * time.Minute)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(90 * time.Minute)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		now := a.clock.Now().UTC().Truncate(time.Second)
 		day, ended := now.Truncate(24*time.Hour).Add(-24*time.Hour), now.Add(-2*time.Hour)
@@ -495,7 +517,7 @@ func TestCCBillIdentity(t *testing.T) {
 			"its terms bill from the charge's day, which the charge renews")
 	})
 
-	t.Run("OR-J38-S139/a-rebill-on-another-cadence-than-its-accepted-terms-raises-a-finding-never-a-500", func(t *testing.T) {
+	t.Run("OR-J38-S139/a-rebill-on-another-cadence-than-its-accepted-terms-raises-an-incident-never-a-500", func(t *testing.T) {
 		a := ccbillWebhookWorld(t)
 		product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "ccbill-weekly", DisplayName: "CCBill weekly", Entitlements: []string{"ccbill:weekly"}})
 		require.NoError(t, err)
@@ -510,11 +532,9 @@ func TestCCBillIdentity(t *testing.T) {
 		member, sale := legacyCCBillMember(alice, price.ID, ccbillStored, "0812233445566778801", first.Add(-2*time.Hour))
 		member.End = &billing.DeclaredEnd{At: first.Add(-2 * time.Hour)}
 		importLegacyCCBill(t, a, first.Add(-time.Hour))(member, sale)
-		offCadence := func() []billing.Finding {
+		offCadence := func() []billing.Incident {
 			t.Helper()
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.schedule.off_cadence"})
-			require.NoError(t, err)
-			return page.Items
+			return incidentsOf(t, a.alpha, incidents.SubscriptionTerms, "off_cadence:", "")
 		}
 		// The CCBill option bills every 8 days, the price every 7.
 		rebill := func(txn string, at time.Time, dated bool) {
@@ -535,7 +555,7 @@ func TestCCBillIdentity(t *testing.T) {
 		rebill("0912233445566778802", now, true)
 		found := offCadence()
 		require.Len(t, found, 1, "dated by CCBill, the second charge's cycle is 8 days")
-		require.Equal(t, "subscription:"+onlySubscription(t, a.alpha, alice).ID.UUID().String(), found[0].CauseKey)
+		require.Equal(t, "off_cadence:subscription:"+onlySubscription(t, a.alpha, alice).ID.UUID().String(), found[0].Subject)
 		require.EqualValues(t, 10_000_000, ccbillPayments(t, a.world, alice)["912233445566778802"], "the charge is booked")
 		require.Len(t, cycleInvoices(t, a, onlySubscription(t, a.alpha, alice).ID), 2, "on a cycle of its price, as any charge is")
 		next := now.AddDate(0, 0, 8)
@@ -565,9 +585,7 @@ func TestCCBillIdentity(t *testing.T) {
 		cycles := cycleInvoices(t, a, sub.ID)
 		require.True(t, cycles[len(cycles)-1].start.Equal(paid.Truncate(24*time.Hour)), "the charge renews the cycle it was due for, on its price")
 		require.True(t, sub.CurrentPeriodEndsAt.Equal(time.Date(next.Year(), next.Month(), next.Day(), 23, 59, 59, 0, time.UTC)), "paid through CCBill's next date: %s", sub.CurrentPeriodEndsAt)
-		found, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.schedule.off_cadence"})
-		require.NoError(t, err)
-		require.Empty(t, found.Items, "a moved date is no other cadence")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.SubscriptionTerms, "off_cadence:", ""), "a moved date is no other cadence")
 	})
 
 	t.Run("OR-J38-S79/a-ccbill-cancel-the-pull-lands-is-restored-by-its-rebill", func(t *testing.T) {
@@ -676,10 +694,9 @@ func TestCCBillIdentity(t *testing.T) {
 		status, body = ccbillNotice(t, a, "UserReactivation", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778804"})
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, billing.SubscriptionStatus("canceled"), onlySubscription(t, a.alpha, dave).Status)
-		unapplied, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.ccbill.reactivation_unapplied"})
-		require.NoError(t, err)
-		require.Len(t, unapplied.Items, 1)
-		require.Contains(t, findingRecords(t, a.alpha, unapplied.Items[0].ID), "subscription:"+canceled.ID.UUID().String())
+		unapplied := incidentsOf(t, a.alpha, incidents.ProviderUnapplied, "ccbill_reactivation", "")
+		require.Len(t, unapplied, 1)
+		require.Contains(t, incidentItems(t, a.alpha, unapplied[0].ID), "subscription:"+canceled.ID.UUID().String())
 
 		status, body = ccbillNotice(t, a, "RenewalSuccess", map[string]any{"subscriptionId": ref, "transactionId": "0912233445566778805",
 			"billedAmount": "10.00", "billedCurrencyCode": "840", "timestamp": now.Format(time.DateTime), "nextRenewalDate": now.Add(720 * time.Hour).Format(time.DateOnly),
@@ -687,20 +704,13 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, body)
 		require.Equal(t, billing.SubscriptionActive, onlySubscription(t, a.alpha, dave).Status, "the member's reactivation is restored by the rebill")
 		require.True(t, entitledTo(t, a.alpha, dave, "ccbill:member"))
-		closed, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", unapplied.Items[0].ID)
+		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", unapplied[0].ID)
 		require.NoError(t, err)
-		require.NotNil(t, closed.ResolvedAt, "the rebill closes the reactivation's finding")
+		require.Equal(t, billing.IncidentResolved, closed.State, "the rebill resolves the reactivation's incident")
 	})
 
 	t.Run("OR-J38-S48/a-notice-for-a-subscription-openrails-does-not-hold-answers-200-and-a-rebill-retries-until-it-books", func(t *testing.T) {
-		a := ccbillWebhookWorld(t, func(w *world) {
-			now := w.clock.Now().UTC()
-			at := now.Truncate(24 * time.Hour).Add(time.Hour)
-			if at.After(now) {
-				at = at.Add(-24 * time.Hour)
-			}
-			w.clock.Advance(at.Sub(now))
-		})
+		a := ccbillWebhookWorld(t, func(w *world) { w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC).Add(time.Hour)) })
 		price := ccbillMemberPrice(t, a.alpha)
 		alice := customerOf(a.alice)
 		now := a.clock.Now().UTC().Truncate(time.Second)
@@ -728,12 +738,12 @@ func TestCCBillIdentity(t *testing.T) {
 				for range 2 {
 					status, body := ccbillNotice(t, a, notice.event, notice.fields)
 					require.Equal(t, http.StatusOK, status, body)
-					require.Equal(t, before, onlySubscription(t, a.alpha, alice))
+					same(t, before, onlySubscription(t, a.alpha, alice))
 					require.True(t, entitledTo(t, a.alpha, alice, "ccbill:member"))
 					payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{})
 					require.NoError(t, err)
-					require.Equal(t, paymentsBefore.Items, payments.Items, "no payment is recorded")
-					findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+					same(t, paymentsBefore.Items, payments.Items, "no payment is recorded")
+					findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 					require.NoError(t, err)
 					require.Empty(t, findings.Items)
 				}
@@ -748,12 +758,12 @@ func TestCCBillIdentity(t *testing.T) {
 			for range 2 {
 				status, body := ccbillNotice(t, a, "RenewalSuccess", fields)
 				require.NotEqual(t, http.StatusOK, status, body)
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+				findings, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 				require.NoError(t, err)
 				require.Len(t, findings.Items, 1)
 				require.Equal(t, "provider_bill_unresolved", findings.Items[0].Evidence["operation"])
 				require.Equal(t, ccbill.TransactionID(transaction), findings.Items[0].Evidence["transaction_id"])
-				require.Contains(t, *findings.Items[0].RecommendedAction, "only while the PSP's refresh watermark (psp_refresh_watermarks) is still before the rebill")
+				require.Contains(t, *findings.Items[0].Action, "only while the PSP's refresh watermark (psp_refresh_watermarks) is still before the rebill")
 				require.Empty(t, ccbillPayments(t, a.world, bob))
 			}
 			importLegacyCCBill(t, a, now)(legacyCCBillMember(bob, price, unknown[1:], "0812233445566779903", now.Add(-3*time.Hour)))
@@ -864,7 +874,7 @@ func TestCCBillIdentity(t *testing.T) {
 				run := ccbillPull(t, a.world, feed, rebill.Add(-24*time.Hour), pass.mode, pass.mutations)
 				for _, f := range run.Findings {
 					require.NotContains(t, []reconcile.FindingType{reconcile.FindingRemoteSubMissingLocal, reconcile.FindingLocalActiveRemoteDead, reconcile.FindingStatusMismatch},
-						f.Type, "the roster names the held row: %s %s %s", f.Type, f.SubjectKey, f.RecommendedAction)
+						f.Type, "the roster names the held row: %s %s", f.Type, f.CauseKey)
 				}
 				sub := onlySubscription(t, a.alpha, customer)
 				require.Equal(t, billing.SubscriptionStatus("active"), sub.Status)
@@ -875,9 +885,7 @@ func TestCCBillIdentity(t *testing.T) {
 	})
 
 	t.Run("OR-J38-S43/a-late-sale-on-an-invoice-paid-by-card-is-kept-for-refund", func(t *testing.T) {
-		// A payment is never recorded in the database's future.
 		a, provider := newPaymentWorld(t, func(w *world) {
-			w.clock.Advance(-30 * 24 * time.Hour)
 			w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 			m := cfgMerchant(w.cfg, "alpha")
 			m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
@@ -951,17 +959,20 @@ func TestCCBillIdentity(t *testing.T) {
 		require.Equal(t, invoice.InvoiceID, held[0].InvoiceID)
 		require.Nil(t, held[0].SubscriptionID, "the sale grants nothing")
 		require.Equal(t, billing.RailStripe, onlySubscription(t, a.alpha, alice).Rail, "the card's membership is the only one")
-		late, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.invoice.late_payment"})
+		late := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeLateInvoice, "")
+		require.Len(t, late, 1)
+		require.Equal(t, held[0].ID.UUID().String(), late[0].ItemKey)
+		require.True(t, late[0].NeedsPerson)
+		require.Contains(t, *late[0].Action, "queued refund")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""), "its refund is queued, not left to a person")
+		// Its PSP declares no DataLink login: a person refunds and cancels it at CCBill.
+		runToEnd(t, a.world, operationOf(t, a.world, intents.TypeCCBillRefund, held[0].ID), intents.StatusFailedTerminal)
+		unbooked, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 		require.NoError(t, err)
-		require.Len(t, late.Items, 1)
-		require.Equal(t, held[0].ID.UUID().String(), late.Items[0].SubjectKey)
-		require.Equal(t, billing.FindingStatus("requires_review"), late.Items[0].Status)
-		require.Contains(t, *late.Items[0].RecommendedAction, "Refund it at the provider")
-		unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
-		require.NoError(t, err)
-		require.Len(t, unbooked.Items, 1, "one repair: cancel the subscription at CCBill")
-		require.Equal(t, "ccbill_sale_checkout_unpayable", unbooked.Items[0].Evidence["operation"])
+		require.Len(t, unbooked.Items, 1, "one repair: refund and cancel the subscription at CCBill")
+		require.Equal(t, intents.TypeCCBillRefund, unbooked.Items[0].Evidence["operation"])
 		require.Equal(t, "0778899001122334455", unbooked.Items[0].Evidence["metadata"].(map[string]any)["rail_subscription_id"])
+		require.Contains(t, *unbooked.Items[0].Action, "no DataLink credentials")
 		effects := provider.effects(t)
 		require.Len(t, effects, 1, "the card is never refunded for CCBill's charge")
 		require.Equal(t, "charge", effects[0].Kind)
@@ -982,9 +993,7 @@ func TestCCBillIdentity(t *testing.T) {
 // or on a CCBill FlexForm: the lines that buy it and the FlexForm's PSP.
 func ccbillMembership(t *testing.T, configure ...func(*world)) (*authorityWorld, *providerLedger, []billing.LineParams, billing.PSPID) {
 	t.Helper()
-	// A payment is never recorded in the database's future.
 	a, provider := newPaymentWorld(t, append([]func(*world){func(w *world) {
-		w.clock.Advance(-30 * 24 * time.Hour)
 		w.deps.ProviderEndpoints = openrails.ProviderEndpoints{CCBillWebhookSources: []string{"127.0.0.1/32"}}
 		m := cfgMerchant(w.cfg, "alpha")
 		m.PSPs["ccbill"] = openrails.CCBillPSP{ClientAccnum: "999999", ClientSubacc: "0000", Environment: billing.EnvironmentSandbox, Salt: "critical-ccbill-salt"}.PSPConfig()
@@ -1056,7 +1065,7 @@ func secondLateSale(t *testing.T, canceled bool) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 	} else {
 		require.False(t, invoice.ExpiresAt.IsZero())
-		advanceTo(a.world, invoice.ExpiresAt.Add(time.Minute))
+		a.clock.advanceTo(invoice.ExpiresAt.Add(time.Minute))
 	}
 	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{Lines: lines, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
 		Payment: &billing.PaymentParams{Token: provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}, map[string]string{"Idempotency-Key": "card"})
@@ -1065,7 +1074,7 @@ func secondLateSale(t *testing.T, canceled bool) {
 	require.Equal(t, billing.InvoicePaid, bought.Status, string(raw))
 
 	// Both pages are completed after all. Each sale is held for refund
-	// with its repair; the second is not refused as a duplicate.
+	// with its refund queued; the second is not refused as a duplicate.
 	alice := customerOf(a.alice)
 	status, body := ccbillNotice(t, a, "NewSaleSuccess", ccbillLateSale(a, first, "0778899001122334461", "0812233445566778831"))
 	require.Equal(t, http.StatusOK, status, body)
@@ -1100,20 +1109,24 @@ func secondLateSale(t *testing.T, canceled bool) {
 		require.Nil(t, p.SubscriptionID, "a held sale grants nothing")
 	}
 	require.Equal(t, billing.RailStripe, onlySubscription(t, a.alpha, alice).Rail, "the card's membership is the only one")
-	late, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
+	late := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeLateCheckout, "")
+	require.Len(t, late, 1, "late payments are one incident")
+	require.Len(t, incidentItems(t, a.alpha, late[0].ID), 2, "each sale is an item to be refunded")
+	require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""), "each sale's refund is queued")
+	// Its PSP declares no DataLink login: each is refunded and canceled at CCBill by a person.
+	for _, p := range held {
+		runToEnd(t, a.world, operationOf(t, a.world, intents.TypeCCBillRefund, p.ID), intents.StatusFailedTerminal)
+	}
+	unbooked, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
-	require.Len(t, late.Items, 1, "late payments are one finding")
-	require.Len(t, findingRecords(t, a.alpha, late.Items[0].ID), 2, "each sale is a record to be refunded")
-	unbooked, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+	require.Len(t, unbooked.Items, 1, "unbookable events are one incident")
+	repairs, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), a.alpha, "ListIncidentItems", unbooked.Items[0].ID, billing.IncidentItemListParams{})
 	require.NoError(t, err)
-	require.Len(t, unbooked.Items, 1, "unbookable events are one finding")
-	repairs, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), a.alpha, "ListFindingSubjects", unbooked.Items[0].ID, billing.FindingSubjectListParams{})
-	require.NoError(t, err)
-	require.Len(t, repairs.Items, 2, "each CCBill subscription is a record to be canceled")
+	require.Len(t, repairs.Items, 2, "each CCBill subscription is an item to be refunded and canceled")
 	subscriptions := map[any]bool{}
 	for _, repair := range repairs.Items {
-		require.Equal(t, "ccbill_sale_checkout_unpayable", repair.Evidence["operation"])
-		subscriptions[repair.Evidence["metadata"].(map[string]any)["rail_subscription_id"]] = true
+		require.Equal(t, intents.TypeCCBillRefund, repair.Body["operation"])
+		subscriptions[repair.Body["metadata"].(map[string]any)["rail_subscription_id"]] = true
 	}
 	require.True(t, subscriptions["0778899001122334462"], "the second sale's subscription is named")
 }
@@ -1197,21 +1210,15 @@ func lateChallengeBesideSale(t *testing.T, elsewhere bool) {
 		require.Equal(t, billing.CheckoutSessionComplete, closed.Status)
 	}
 	require.Equal(t, membership, onlySubscription(t, a.alpha, alice).Rail, "one membership, never the held charge's")
-	finding := "life.invoice.late_payment"
+	subject := incidents.ChargeLateInvoice
 	if elsewhere {
-		finding = "life.checkout_session.late_payment"
+		subject = incidents.ChargeLateCheckout
 	}
-	late, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: finding})
-	require.NoError(t, err)
-	var refund *billing.Finding
-	for i, f := range late.Items {
-		if f.SubjectKey == card[0].ID.UUID().String() {
-			refund = &late.Items[i]
-		}
-	}
-	require.NotNil(t, refund, "the held charge is to be refunded: %+v", late.Items)
-	require.Equal(t, billing.FindingStatus("requires_review"), refund.Status)
-	require.Contains(t, *refund.RecommendedAction, "queued refund")
+	late := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, subject, "")
+	require.Len(t, late, 1)
+	require.Contains(t, incidentItems(t, a.alpha, late[0].ID), card[0].ID.UUID().String(), "the held charge is to be refunded")
+	require.True(t, late[0].NeedsPerson)
+	require.Contains(t, *late[0].Action, "queued refund")
 }
 
 // completeRoster claims the roster it reads is complete. CCBill's never does:

@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/destructive"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -257,14 +257,14 @@ func (r *Runtime) syncMerchantConfig(ctx context.Context, id billing.MerchantID,
 	return set, nil
 }
 
-// AccountingZoneFindingType is the finding a merchant's accounting.timezone
-// opens while PostgreSQL's zone database lacks it; the merchant's books are
-// dated in UTC meanwhile.
-const AccountingZoneFindingType = "consistency.merchant_config.accounting_timezone"
+// AccountingZone is the config.invalid subject a merchant's
+// accounting.timezone opens while PostgreSQL's zone database lacks it; the
+// merchant's books are dated in UTC meanwhile.
+const AccountingZone = "accounting.timezone"
 
 // recordAccountingZone reports whether PostgreSQL knows zone, which Go
 // already loaded: the metrics group days with PostgreSQL's zone database. A
-// zone it lacks opens a finding until it knows it or the zone changes.
+// zone it lacks opens an incident until it knows it or the zone changes.
 func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, zone string) (bool, error) {
 	known := true
 	if zone != merchantconfig.DefaultAccountingTimezone {
@@ -275,7 +275,7 @@ func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queri
 	}
 	if known {
 		configNoted.Clear(configNote{id, "accounting.timezone"})
-		_, err := findings.ResolveConfig(ctx, q, id.UUID(), AccountingZoneFindingType, "accounting.timezone")
+		_, err := incidents.Resolve(ctx, q, id.UUID(), incidents.ConfigInvalid, nil, AccountingZone)
 		return true, err
 	}
 	action := fmt.Sprintf("accounting.timezone %q is not in PostgreSQL's time zone database, so the merchant's metrics group days and months in UTC. Update the database server's time zone data, or name a zone it has.", zone)
@@ -283,17 +283,15 @@ func recordAccountingZone(ctx context.Context, logger *slog.Logger, q *gen.Queri
 	if err != nil {
 		return false, err
 	}
-	_, err = findings.Raise(ctx, q, findings.Observation{
-		MerchantID: id.UUID(), FindingType: AccountingZoneFindingType, SubjectKey: "accounting.timezone",
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-	})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: id.UUID(), Type: incidents.ConfigInvalid, Subject: AccountingZone,
+		Severity: incidents.Medium, Action: action, Evidence: evidence})
 	if err == nil && configNoted.Changed(configNote{id, "accounting.timezone"}, zone) {
 		logger.WarnContext(ctx, "merchant config: PostgreSQL lacks the accounting timezone; dating the books in UTC", "merchant_id", id.String(), "timezone", zone)
 	}
 	return false, err
 }
 
-// configNoted is the finding each merchant's configuration load last logged:
+// configNoted is the incident each merchant's configuration load last logged:
 // a load that finds the same one again logs nothing.
 var configNoted logx.States
 
@@ -323,20 +321,22 @@ func checkMessages(previous, set merchantdocs.Set) merchantdocs.Set {
 // account still holding billing.
 func configFindings(set merchantdocs.Set) []configFinding {
 	return []configFinding{
-		{merchantdocs.RefusedDocumentFindingType, "The merchant does not serve its %s document: %s. Correct it; it serves once it checks.", set.Rejected},
-		{merchantdocs.UndeclaredAccountFindingType, "%s: %s.", set.Undeclared},
-		{merchantdocs.IgnoredFieldFindingType, "The merchant's configuration declares %s, which OpenRails does not read (%s); the rest of it serves. Remove the field, or use what replaced it.", set.Ignored},
+		{merchantdocs.RefusedDocument, incidents.High, "The merchant does not serve its %s document: %s. Correct it; it serves once it checks.", set.Rejected},
+		{merchantdocs.UndeclaredAccountSubject, incidents.High, "%s: %s.", set.Undeclared},
+		{merchantdocs.IgnoredField, incidents.Low, "The merchant's configuration declares %s, which OpenRails does not read (%s); the rest of it serves. Remove the field, or use what replaced it.", set.Ignored},
 	}
 }
 
 type configFinding struct {
-	findingType, action string
-	open                map[string]string
+	prefix   string
+	severity incidents.Severity
+	action   string
+	open     map[string]string
 }
 
-// recordRefusedDocuments keeps one finding open per configuration problem,
-// naming why (its episode alerts once, through the finding sweep), and closes
-// the findings of problems that are gone. A failure is logged: the state itself is served
+// recordRefusedDocuments keeps one config.invalid incident open per
+// configuration problem, naming why, and resolves those of problems that are
+// gone. A failure is logged: the state itself is served
 // from memory.
 func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.MerchantID, previous, set merchantdocs.Set) {
 	if maps.Equal(previous.Rejected, set.Rejected) && maps.Equal(previous.Undeclared, set.Undeclared) && maps.Equal(previous.Ignored, set.Ignored) && len(previous.Revisions()) > 0 {
@@ -358,22 +358,20 @@ func (r *Runtime) recordRefusedDocuments(ctx context.Context, id billing.Merchan
 				if err != nil {
 					return err
 				}
-				if _, err := findings.Raise(ctx, q, findings.Observation{
-					MerchantID: id.UUID(), FindingType: kind.findingType, SubjectKey: subject,
-					Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-				}); err != nil {
+				if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: id.UUID(), Type: incidents.ConfigInvalid, Subject: kind.prefix + subject,
+					Severity: kind.severity, Action: action, Evidence: evidence}); err != nil {
 					return err
 				}
 			}
-			listed, err := q.ListOpenFindingsOfType(ctx, gen.ListOpenFindingsOfTypeParams{MerchantID: id.UUID(), FindingType: kind.findingType, RowLimit: 1000})
+			listed, err := q.ListOpenIncidentSubjects(ctx, gen.ListOpenIncidentSubjectsParams{MerchantID: id.UUID(), Type: incidents.ConfigInvalid, Prefix: kind.prefix})
 			if err != nil {
 				return err
 			}
-			for _, f := range listed {
-				if _, open := kind.open[f.CauseKey]; open {
+			for _, subject := range listed {
+				if _, open := kind.open[subject]; open {
 					continue
 				}
-				if _, err := findings.ResolveConfig(ctx, q, id.UUID(), kind.findingType, f.CauseKey); err != nil {
+				if _, err := incidents.Resolve(ctx, q, id.UUID(), incidents.ConfigInvalid, nil, kind.prefix+subject); err != nil {
 					return err
 				}
 			}
@@ -397,11 +395,11 @@ func (r *Runtime) reloadMerchantConfig(ctx context.Context, mid billing.Merchant
 	return err
 }
 
-// DanglingPolicyFindingType is the finding a customer assignment to a billing
-// policy the settings no longer declare opens.
-const DanglingPolicyFindingType = "consistency.dangling_billing_policy"
+// DanglingPolicy is the config.invalid subject a customer assignment to a
+// billing policy the settings no longer declare opens.
+const DanglingPolicy = "billing_policies"
 
-// recordDanglingPolicies opens a finding while customers are assigned a
+// recordDanglingPolicies opens an incident while customers are assigned a
 // billing policy the settings no longer declare (an edit outside OpenRails);
 // they fall back to their tier's policy, then the default.
 func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Queries, id billing.MerchantID, settings merchantconfig.Settings) error {
@@ -412,17 +410,15 @@ func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Que
 	missing, err := q.FindAssignedBillingPolicyOutside(ctx, gen.FindAssignedBillingPolicyOutsideParams{MerchantID: id.UUID(), Names: names})
 	if errors.Is(err, pgx.ErrNoRows) {
 		configNoted.Clear(configNote{id, "billing_policies"})
-		_, err := findings.ResolveConfig(ctx, q, id.UUID(), DanglingPolicyFindingType, "billing_policies")
+		_, err := incidents.Resolve(ctx, q, id.UUID(), incidents.ConfigInvalid, nil, DanglingPolicy)
 		return err
 	}
 	if err != nil {
 		return err
 	}
 	action := fmt.Sprintf("Customers are assigned the billing policy %q, which the merchant's settings no longer declare; they follow their tier's policy, then the default. Declare the policy again, or reassign those customers.", missing)
-	_, err = findings.Raise(ctx, q, findings.Observation{
-		MerchantID: id.UUID(), FindingType: DanglingPolicyFindingType, SubjectKey: "billing_policies",
-		Status: "requires_review", RecommendedAction: &action, Evidence: []byte(fmt.Sprintf(`{"policy":%q}`, missing)),
-	})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: id.UUID(), Type: incidents.ConfigInvalid, Subject: DanglingPolicy,
+		Severity: incidents.Medium, Action: action, Evidence: []byte(fmt.Sprintf(`{"policy":%q}`, missing))})
 	if err == nil && configNoted.Changed(configNote{id, "billing_policies"}, missing) {
 		logger.WarnContext(ctx, "merchant config: customers are assigned an undeclared billing policy", "merchant_id", id.String(), "policy", missing)
 	}
@@ -431,7 +427,7 @@ func recordDanglingPolicies(ctx context.Context, logger *slog.Logger, q *gen.Que
 
 // ArmMerchantsService installs the merchants service and wires its
 // credential reader into the request-time consumers (purchase, payment
-// methods, alerting).
+// methods).
 func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	if r == nil || svc == nil {
 		return
@@ -440,9 +436,6 @@ func (r *Runtime) ArmMerchantsService(svc *merchants.Service) {
 	svc.Changed = r.MerchantChanged
 	r.Merchants = svc
 	store := svc.Secrets()
-	if r.AlertService != nil {
-		r.AlertService.SetMerchantConfig(svc.Config())
-	}
 	if r.PurchaseService != nil {
 		r.PurchaseService.SetMerchantSecretStore(store)
 		r.PurchaseService.SetPSPSecretResolver(svc)

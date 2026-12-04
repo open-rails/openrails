@@ -9,9 +9,11 @@ import (
 	"time"
 
 	solanago "github.com/gagliardetto/solana-go"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/solanafake"
 	"github.com/riverqueue/river"
 	"github.com/stretchr/testify/require"
@@ -92,7 +94,7 @@ func (s *solanaWorld) look(t *testing.T, fleet *river.Client[pgx.Tx], delay time
 func (s *solanaWorld) changedTo(t *testing.T, from *billing.Subscription, price *billing.Price) *billing.Subscription {
 	t.Helper()
 	var active *billing.Subscription
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), s.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: from.CustomerID, Status: billing.SubscriptionActive})
 		if err != nil || len(subs.Items) != 1 || *subs.Items[0].PriceID != price.ID {
 			return false
@@ -131,9 +133,9 @@ func (s *solanaWorld) charges(t *testing.T, customer billing.CustomerID, signatu
 	return amounts
 }
 
-func (s *solanaWorld) unbooked(t *testing.T) []billing.Finding {
+func (s *solanaWorld) unbooked(t *testing.T) []billing.Incident {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), s.alpha, "ListFindings", billing.FindingListParams{Type: "consistency.ledger.unbooked"})
+	page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), s.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.LedgerUnbooked})
 	require.NoError(t, err)
 	return page.Items
 }
@@ -157,7 +159,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		// The tab closes: no request names the signature.
 		s.look(t, fleet, 10*time.Second)
 		upgraded := s.changedTo(t, sub, gold)
-		require.Equal(t, landedAt.Add(336*time.Hour), *upgraded.CurrentPeriodEndsAt)
+		sameInstant(t, landedAt.Add(336*time.Hour), *upgraded.CurrentPeriodEndsAt)
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
 		require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()), "the landed transaction is the upgrade's one payment")
 		require.EqualValues(t, 10_000_000+change.AmountDueNow, s.node.Balance(s.treasury.PublicKey(), usdc))
@@ -174,7 +176,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		// The new plan is pulled at its own renewal.
 		due := *upgraded.CurrentPeriodEndsAt
 		s.look(t, fleet, due.Add(pullMargin).Sub(s.clock.Now()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), upgraded.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the new plan renews")
@@ -196,7 +198,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.NoError(t, err)
 		s.look(t, fleet, 10*time.Second)
 		downgraded := s.changedTo(t, sub, basic)
-		require.Equal(t, *sub.CurrentPeriodEndsAt, *downgraded.CurrentPeriodEndsAt, "the lower plan takes over when the paid period ends")
+		sameInstant(t, *sub.CurrentPeriodEndsAt, *downgraded.CurrentPeriodEndsAt, "the lower plan takes over when the paid period ends")
 		require.True(t, s.entitled(t, sub.CustomerID, "chain:basic"))
 		require.Empty(t, s.charges(t, sub.CustomerID, sig.String()), "a downgrade charges nothing")
 		require.EqualValues(t, 10_000_000, s.node.Balance(s.treasury.PublicKey(), usdc))
@@ -205,7 +207,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		due := *downgraded.CurrentPeriodEndsAt
 		sends := s.wire.sends()
 		s.look(t, fleet, due.Add(pullMargin).Sub(s.clock.Now()))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := s.alpha.Subscriptions().Get(t.Context(), downgraded.ID)
 			return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(due)
 		}, 20*time.Second, 20*time.Millisecond, "the lower plan renews")
@@ -231,7 +233,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 		// The cluster finalizes past the last block that could include it.
 		s.node.AdvanceBlocks(200)
 		s.look(t, fleet, time.Minute)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			states := s.changeOperations(t)
 			return len(states) == 1 && states[0] == "superseded"
 		}, 20*time.Second, 20*time.Millisecond, "a change proven never to have landed is released")
@@ -263,7 +265,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 
 		// The operation reads the chain afterwards and finds the change recorded.
 		s.look(t, fleet, 10*time.Second)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			states := s.changeOperations(t)
 			return len(states) == 1 && states[0] == "succeeded"
 		}, 20*time.Second, 20*time.Millisecond, "the chain read settles the same change")
@@ -310,6 +312,56 @@ func TestSolanaPlanChanges(t *testing.T) {
 		require.Equal(t, sends, s.wire.sends(), "the old period is never pulled")
 		require.Empty(t, s.unbooked(t))
 	})
+	t.Run("OR-J37-S91/an-operator-cancel-leaves-a-plan-change-the-wallet-may-still-land", func(t *testing.T) {
+		s := newSolanaWorld(t, true)
+		_, sub := s.subscribe(t)
+		gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
+		fleet := startFleet(t, s.world)
+		settleOperations(t, fleet)
+		operations := pgx.Identifier{s.schema, "provider_intents"}.Sanitize()
+
+		// The wallet holds the transaction: no cancel ends the change.
+		change, tx := s.prepareChange(t, sub, gold)
+		var id uuid.UUID
+		require.NoError(t, s.pool.QueryRow(t.Context(), "SELECT id FROM "+operations+" WHERE intent_type = 'solana_tier_change'").Scan(&id))
+		for _, filter := range []billing.CancelProviderIntentsParams{
+			{Type: "solana_tier_change", Reason: "set aside"},
+			{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(id)}, Reason: "set aside"},
+		} {
+			result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", filter)
+			require.NoError(t, err)
+			require.Empty(t, result.Canceled)
+			require.Len(t, result.Skipped, 1)
+		}
+		require.Equal(t, []string{"pending"}, s.changeOperations(t))
+
+		// It lands after all and is recorded, its charge with it.
+		sig, err := s.node.Land(tx, s.clock.Now())
+		require.NoError(t, err)
+		s.look(t, fleet, 10*time.Second)
+		s.changedTo(t, sub, gold)
+		require.True(t, s.entitled(t, sub.CustomerID, "chain:gold"))
+		require.Equal(t, []int64{change.AmountDueNow}, s.charges(t, sub.CustomerID, sig.String()))
+
+		// One proven never to land is canceled.
+		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), s.alpha, "ListPSPs", billing.PSPListParams{})
+		require.NoError(t, err)
+		var psp billing.PSPID
+		for _, p := range psps.Items {
+			if p.Rail == billing.RailSolana {
+				psp = p.ID
+			}
+		}
+		var expired uuid.UUID
+		require.NoError(t, s.pool.QueryRow(t.Context(), "INSERT INTO "+operations+
+			" (merchant_id, rail, intent_type, idempotency_key, status, next_attempt_at, origin, psp_id, result_evidence)"+
+			" VALUES ($1, 'solana', 'solana_tier_change', $2, 'pending', now() + interval '1 day', 'user', $3, jsonb_build_object('never_landed', now()::text)) RETURNING id",
+			s.alpha.MerchantID().UUID(), "critical-"+uuid.NewString(), psp.UUID()).Scan(&expired))
+		result, err := invoke[*billing.ProviderIntentCancelResult](t.Context(), s.alpha, "CancelProviderIntents", billing.CancelProviderIntentsParams{IDs: []billing.ProviderIntentID{billing.ProviderIntentID(expired)}, Reason: "expired"})
+		require.NoError(t, err)
+		require.Len(t, result.Canceled, 1)
+		require.Empty(t, s.unbooked(t))
+	})
 	t.Run("OR-J37-S79/an-upgrade-after-a-pulled-renewal-credits-what-the-pull-paid", func(t *testing.T) {
 		// The crank pulls the second week's $10; halfway through it the
 		// customer upgrades to $40 a fortnight: its unused half, $5, is credited.
@@ -318,14 +370,14 @@ func TestSolanaPlanChanges(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		fleet := startFleet(t, s.world)
 		settleOperations(t, fleet)
-		s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+		s.clock.advanceTo(due.Add(pullMargin))
 		pulledAt := s.clock.Now()
 		wakeOperations(t, fleet)
 		s.renewed(t, sub, pulledAt.Add(168*time.Hour))
 		settleOperations(t, fleet)
 		renewed, err := s.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, pulledAt, *renewed.CurrentPeriodStartsAt)
+		sameInstant(t, pulledAt, *renewed.CurrentPeriodStartsAt)
 		lines := s.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{s.schema, "invoice_lines"}.Sanitize()+
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND service_starts_at = $3 AND service_ends_at = $4 AND amount = 10000000",
 			s.alpha.MerchantID().UUID(), sub.ID.UUID(), pulledAt, pulledAt.Add(168*time.Hour))
@@ -349,7 +401,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			sends := s.wire.sends()
 			// Thirty seconds past the period end, before its pull is due, the
 			// customer prepares an upgrade.
-			s.clock.Advance(sub.CurrentPeriodEndsAt.Add(30 * time.Second).Sub(s.clock.Now()))
+			s.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(30 * time.Second))
 			change, tx := s.prepareChange(t, sub, gold)
 			// The pull comes due and waits for the pending change.
 			s.look(t, fleet, 30*time.Second)
@@ -374,7 +426,7 @@ func TestSolanaPlanChanges(t *testing.T) {
 			_, sub := s.subscribe(t)
 			gold := s.planTier(t, sub, "gold", 3, 40_000_000, 336)
 			due := *sub.CurrentPeriodEndsAt
-			s.clock.Advance(due.Add(pullMargin).Sub(s.clock.Now()))
+			s.clock.advanceTo(due.Add(pullMargin))
 			gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
 			defer gate.unblock()
 			s.wire.mu.Lock()

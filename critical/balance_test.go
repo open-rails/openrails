@@ -91,7 +91,7 @@ func isOwedType(t billing.BalanceTransactionType) bool {
 // a later pack partly refunded: after each move the balances row, the lots
 // and the transactions agree, and none of them can be rewritten.
 func balanceIsLotsAndTransactions(t *testing.T) {
-	s := newCreditShop(t, func(w *world) { w.clock.Advance(-50 * time.Hour) })
+	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, first := s.buy(t, s.pack(t, "s64-pack", 11_000_000, 10_000_000, 1), 10_000_000, "s64-pack")
 	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s64-gift"}})
@@ -138,7 +138,7 @@ func balanceIsLotsAndTransactions(t *testing.T) {
 // customer spends: the one customer's moves commit one at a time in lock
 // order and never overdraw; the other's never waits for them.
 func concurrentBalanceMoves(t *testing.T) {
-	s := newCreditShop(t, func(w *world) { w.clock.Advance(-50 * time.Hour) })
+	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	mid := w.alpha.MerchantID().UUID()
 	payment, _ := s.buy(t, s.pack(t, "s65-pack", 10_000_000, 10_000_000, 30), 10_000_000, "s65-pack")
@@ -215,7 +215,7 @@ func concurrentBalanceMoves(t *testing.T) {
 	require.GreaterOrEqual(t, left, int64(0))
 	// 10.00 bought, the 2.00 gift lapsed, 5.00 refunded: one 7.00 spend fits
 	// at most, and whichever came first decided which.
-	require.LessOrEqual(t, insufficient, 2)
+	require.GreaterOrEqual(t, insufficient, 1, "at most one of the two 7.00 spends fits")
 	balanceAgrees(t, w, other, "USD")
 
 	// The transactions are in commit order: a running sum never goes below

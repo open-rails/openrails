@@ -71,11 +71,11 @@ SELECT stated.terms FROM (
     WHERE r.merchant_id = $1::uuid AND r.psp_id = $2::uuid AND r.kind = 'subscription'
       AND r.data->>'plan' = $3::text AND r.data ? 'plan_terms'
     UNION ALL
-    SELECT (o.evidence->'terms')::jsonb, o.last_seen_at, 1
-    FROM billing.operator_findings f
-    JOIN billing.operator_finding_records o ON o.merchant_id = f.merchant_id AND o.finding_id = f.id
-    WHERE f.merchant_id = $1::uuid AND f.finding_type = 'catalog.price.unmapped' AND f.psp_id = $2::uuid
-      AND f.cause_key = $4::text AND f.resolved_at IS NULL AND o.cleared_at IS NULL AND o.evidence ? 'terms'
+    SELECT (o.body->'terms')::jsonb, o.last_seen_at, 1
+    FROM billing.incidents f
+    JOIN billing.incident_items o ON o.incident_id = f.id
+    WHERE f.merchant_id = $1::uuid AND f.type = 'orphan.unplaced' AND f.psp_id = $2::uuid
+      AND f.subject = $4::text AND f.state = 'open' AND o.cleared_at IS NULL AND o.body ? 'terms'
 ) stated
 ORDER BY stated.pick, stated.seen_at DESC
 LIMIT 1
@@ -85,18 +85,17 @@ type GetStatedPlanTermsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 	Plan       string
-	CauseKey   string
+	Cause      string
 }
 
 // The terms the newest subscription read from a PSP states for a plan: a
-// staged import record's, else an open record of the plan's unmapped cause
-// (cause_key).
+// staged import record's, else an open item of the plan's unmapped cause.
 func (q *Queries) GetStatedPlanTerms(ctx context.Context, arg GetStatedPlanTermsParams) ([]byte, error) {
 	row := q.db.QueryRow(ctx, getStatedPlanTerms,
 		arg.MerchantID,
 		arg.PspID,
 		arg.Plan,
-		arg.CauseKey,
+		arg.Cause,
 	)
 	var terms []byte
 	err := row.Scan(&terms)
@@ -247,38 +246,38 @@ func (q *Queries) ListPSPImportPlans(ctx context.Context, arg ListPSPImportPlans
 	return items, nil
 }
 
-const listPSPUnmappedPriceFindings = `-- name: ListPSPUnmappedPriceFindings :many
-SELECT f.cause_key, f.id, (count(r.subject_key) FILTER (WHERE r.cleared_at IS NULL AND r.subject_key LIKE 'subscription:%'))::int AS waiting
-FROM billing.operator_findings f
-LEFT JOIN billing.operator_finding_records r ON r.merchant_id = f.merchant_id AND r.finding_id = f.id
-WHERE f.merchant_id = $1::uuid AND f.finding_type = 'catalog.price.unmapped' AND f.psp_id = $2::uuid
-  AND f.resolved_at IS NULL
-GROUP BY f.id, f.cause_key
+const listPSPUnmappedPriceIncidents = `-- name: ListPSPUnmappedPriceIncidents :many
+SELECT f.subject AS cause, f.id, (count(r.key) FILTER (WHERE r.cleared_at IS NULL AND r.key LIKE 'subscription:%'))::int AS waiting
+FROM billing.incidents f
+LEFT JOIN billing.incident_items r ON r.incident_id = f.id
+WHERE f.merchant_id = $1::uuid AND f.type = 'orphan.unplaced' AND f.psp_id = $2::uuid
+  AND left(f.subject, 15) = 'price.unmapped:' AND f.state = 'open'
+GROUP BY f.id, f.subject
 `
 
-type ListPSPUnmappedPriceFindingsParams struct {
+type ListPSPUnmappedPriceIncidentsParams struct {
 	MerchantID uuid.UUID
 	PspID      uuid.UUID
 }
 
-type ListPSPUnmappedPriceFindingsRow struct {
-	CauseKey string
-	ID       uuid.UUID
-	Waiting  int32
+type ListPSPUnmappedPriceIncidentsRow struct {
+	Cause   string
+	ID      uuid.UUID
+	Waiting int32
 }
 
-// A PSP's open unmapped-price findings, each with the provider subscriptions
-// its records hold.
-func (q *Queries) ListPSPUnmappedPriceFindings(ctx context.Context, arg ListPSPUnmappedPriceFindingsParams) ([]ListPSPUnmappedPriceFindingsRow, error) {
-	rows, err := q.db.Query(ctx, listPSPUnmappedPriceFindings, arg.MerchantID, arg.PspID)
+// A PSP's open unmapped-price incidents, each with the provider subscriptions
+// its items hold.
+func (q *Queries) ListPSPUnmappedPriceIncidents(ctx context.Context, arg ListPSPUnmappedPriceIncidentsParams) ([]ListPSPUnmappedPriceIncidentsRow, error) {
+	rows, err := q.db.Query(ctx, listPSPUnmappedPriceIncidents, arg.MerchantID, arg.PspID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListPSPUnmappedPriceFindingsRow
+	var items []ListPSPUnmappedPriceIncidentsRow
 	for rows.Next() {
-		var i ListPSPUnmappedPriceFindingsRow
-		if err := rows.Scan(&i.CauseKey, &i.ID, &i.Waiting); err != nil {
+		var i ListPSPUnmappedPriceIncidentsRow
+		if err := rows.Scan(&i.Cause, &i.ID, &i.Waiting); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

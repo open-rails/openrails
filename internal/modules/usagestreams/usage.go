@@ -117,7 +117,8 @@ func (u *storeUsage) Limit(ctx context.Context, customer uuid.UUID, c limits.Cla
 	if err != nil {
 		return limits.Standing{}, nil, err
 	}
-	h := limits.Holder{Q: v.q, Events: u.store, Loaded: rows, MerchantID: v.run.merchant, CustomerID: customer, Now: v.run.now, ExceptStream: &v.run.stream.ID}
+	h := limits.Holder{Q: v.q, Events: u.store, Loaded: rows, MerchantID: v.run.merchant, CustomerID: customer, Now: v.run.now, ExceptStream: &v.run.stream.ID,
+		Spend: v.spend(customer)}
 	s, err := h.Standing(ctx, c)
 	if err != nil {
 		return s, nil, err

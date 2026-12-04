@@ -12,12 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/convergejob"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failures"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -239,7 +239,7 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 		if arming == PSPUnarmed {
 			// Its credentials are missing: its rows wait on them, polling
 			// nothing, until their release wakes this job.
-			return v.blockReads(ctx, mid.UUID(), psp, blocks.PSPCredentials(psp))
+			return v.blockReads(ctx, holds.PSPCredentials(mid.UUID(), psp, "its credentials are missing"))
 		}
 		// A run of many full reads is a bootstrap's: its reader may read the
 		// provider's rosters whole, once, rather than a record at a time.
@@ -352,26 +352,28 @@ func (v *Verifier) ReadQueued(ctx context.Context, mid billing.MerchantID, psp u
 	return &wait, nil
 }
 
-// BlockReads makes the PSP's queued reads wait on cause, which its owner
-// fixes (a held PSP's credentials): none is read and nothing polls them
-// until the cause's release (blocks.Release) wakes the PSP's job; the cause's
-// finding counts them.
-func (v *Verifier) BlockReads(ctx context.Context, mid billing.MerchantID, psp uuid.UUID, cause blocks.Cause) error {
+// BlockReads makes the PSP's queued reads wait on its hold (a held PSP's
+// credentials, holds.PSPCredentials): none is read and nothing polls them
+// until its incident closes and wakes the PSP's job.
+func (v *Verifier) BlockReads(ctx context.Context, h holds.Hold) error {
 	v.init()
-	return v.DB.RunInMerchantConn(merchant.WithID(ctx, mid), func(ctx context.Context) error {
-		return v.blockReads(ctx, mid.UUID(), psp, cause)
+	return v.DB.RunInMerchantConn(merchant.WithID(ctx, billing.MerchantID(h.Merchant)), func(ctx context.Context) error {
+		return v.blockReads(ctx, h)
 	})
 }
 
-func (v *Verifier) blockReads(ctx context.Context, mid, psp uuid.UUID, cause blocks.Cause) error {
+func (v *Verifier) blockReads(ctx context.Context, h holds.Hold) error {
 	return v.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := v.DB.NewWithPgxTx(tx).Gen(ctx)
-		n, err := q.BlockPSPReads(ctx, gen.BlockPSPReadsParams{MerchantID: mid, PspID: psp, Cause: string(cause)})
-		if err != nil || n == 0 {
+		id, err := holds.Park(ctx, q, h)
+		if err != nil {
 			return err
 		}
-		v.Log.InfoContext(ctx, "psp reads: the PSP's reads wait on their cause until it is released", "psp_id", psp, "cause", cause, "reads", n)
-		return blocks.RaiseOnce(ctx, q, mid, cause)
+		n, err := q.BlockPSPReads(ctx, gen.BlockPSPReadsParams{MerchantID: h.Merchant, PspID: *h.PSP, IncidentID: id})
+		if err == nil && n > 0 {
+			v.Log.InfoContext(ctx, "psp reads: the PSP's reads wait on its holding incident until it closes", "psp_id", *h.PSP, "incident_id", id, "reads", n)
+		}
+		return err
 	})
 }
 

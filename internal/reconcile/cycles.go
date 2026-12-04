@@ -11,7 +11,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/collection"
-	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
 )
 
@@ -49,14 +48,14 @@ func cycleHours(ctx context.Context, database *db.DB, sub *models.Subscription) 
 	if sub.StartedAt != nil {
 		start = *sub.StartedAt
 	}
-	end := start.UTC().AddDate(0, months, 0)
+	end := calendarutil.AddMonths(start, months)
 	switch {
 	case sub.CurrentPeriodEndsAt != nil:
 		end = sub.CurrentPeriodEndsAt.UTC()
 	case sub.EndedAt != nil:
 		end = sub.EndedAt.UTC()
 	}
-	return collection.CycleHoursBetween(end.AddDate(0, -months, 0), end), nil
+	return collection.CycleHoursBetween(calendarutil.AddMonths(end, -months), end), nil
 }
 
 // historyFloor is where a read of a schedule's whole record starts: the
@@ -78,27 +77,4 @@ func addCycle(anchor time.Time, n, hours, months int) time.Time {
 		return calendarutil.AddMonths(anchor, n*months)
 	}
 	return anchor.Add(time.Duration(n*hours) * time.Hour)
-}
-
-// ErrNothingPaid refuses a paid-through at or before the subscription's
-// known start: there is no paid period to place.
-var ErrNothingPaid = errors.New("the provider's record covers nothing since the subscription started")
-
-// CorrectPaidThrough moves sub's paid-through to paid, its provider's
-// record, its period starting at paidFrom, the charge that paid it (nil:
-// unknown, never derived from a cycle; never before a known start); access
-// beyond it ends.
-func CorrectPaidThrough(ctx context.Context, d *db.DB, lc *subscriptions.SubscriptionLifecycleService, sub *models.Subscription, paidFrom *time.Time, paid, now time.Time) (*models.Subscription, error) {
-	if sub.StartedAt != nil && !paid.After(*sub.StartedAt) {
-		return nil, ErrNothingPaid
-	}
-	var start *time.Time
-	if paidFrom != nil && paidFrom.Before(paid) {
-		at := paidFrom.UTC()
-		if sub.StartedAt != nil && at.Before(*sub.StartedAt) {
-			at = sub.StartedAt.UTC()
-		}
-		start = &at
-	}
-	return lc.CorrectPaidThrough(ctx, d, sub.ID, start, paid.UTC(), now)
 }

@@ -792,7 +792,7 @@ jobs:
           family: critical
       - name: Build the critical package, its fixture and the CLI as the shards do
         run: |
-          go test -tags=integration -race -c -o "$RUNNER_TEMP/critical.test" ./critical
+          (cd critical && go test -tags=integration -race -c -o "$RUNNER_TEMP/critical.test" .)
           (cd critical/server-fixture && go test -tags integration -race -c -o "$RUNNER_TEMP/fixture.test" .)
           (cd server && go build -o "$RUNNER_TEMP/openrails" ./cmd/openrails)
       - uses: ./.github/actions/go-cache
@@ -826,7 +826,8 @@ jobs:
         with:
           family: plain
       # gosec takes about ten minutes; it runs before every release (full).
-      # The root module's ./... excludes each nested Go module.
+      # gosec walks every directory under ./..., testdata and nested modules
+      # included; go list names each module's own packages.
       - uses: ./.github/actions/tool
         if: ${{ needs.scope.outputs.tier == 'full' }}
         with:
@@ -835,7 +836,9 @@ jobs:
         if: ${{ needs.scope.outputs.tier == 'full' }}
         run: |
           for module in . server adapters/authkit examples; do
-            (cd "$module" && gosec -severity high -confidence medium ./...)
+            listed=$(go -C "$module" list -f '{{.Dir}}' ./...)
+            mapfile -t packages <<<"$listed"
+            (cd "$module" && gosec -severity high -confidence medium "${packages[@]}")
           done
       - name: Go vulnerability analysis
         run: |

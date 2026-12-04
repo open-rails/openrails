@@ -69,7 +69,7 @@ func TestDelinquency(t *testing.T) {
 		due := oneUsageInvoice(t, a, customer).Usage.DueAt
 		graceEnds := due.Add(48 * time.Hour)
 
-		advanceTo(a.world, due.Add(time.Hour))
+		a.clock.advanceTo(due.Add(time.Hour))
 		require.False(t, runPass(t, fleet))
 		grace := eventsOf(t, a.alpha, "delinquency.grace")
 		require.Len(t, grace, 1, "the pass tells the invoice falling due")
@@ -80,7 +80,7 @@ func TestDelinquency(t *testing.T) {
 		require.Nil(t, delinquencyRefusal(t, a, customer), "grace refuses nothing")
 
 		// Past the grace end, before any pass: every reader computes it.
-		advanceTo(a.world, graceEnds.Add(time.Minute))
+		a.clock.advanceTo(graceEnds.Add(time.Minute))
 		require.True(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "read from the invoice, no pass needed")
 		require.NotNil(t, delinquencyRefusal(t, a, customer), "admission refuses at once")
 		require.Empty(t, eventsOf(t, a.alpha, "delinquency.entered"))
@@ -114,7 +114,7 @@ func TestDelinquency(t *testing.T) {
 				runUsageDue(t, fleet)
 				invoice := oneUsageInvoice(t, a, customer)
 				// Overdue an hour, and no pass has run since its due date.
-				advanceTo(a.world, invoice.Usage.DueAt.Add(time.Hour))
+				a.clock.advanceTo(invoice.Usage.DueAt.Add(time.Hour))
 				var err error
 				switch disposition {
 				case "paid":
@@ -153,6 +153,7 @@ func TestDelinquency(t *testing.T) {
 			m.UsageBilling.Currencies[0].DelinquencyFloor = ptr(int64(20_000_000))
 			setCfgMerchant(&w.cfg, "alpha", m)
 		})
+		start := a.clock.Now()
 		oneUsage(t, a.alpha, usageInput(customer, "below-the-floor", 1))
 		fleet := quietFleet(t, a.world)
 		a.clock.Advance(13 * time.Hour)
@@ -160,7 +161,7 @@ func TestDelinquency(t *testing.T) {
 		first := oneUsageInvoice(t, a, customer)
 		require.EqualValues(t, 10_000_000, first.Total)
 
-		advanceTo(a.world, first.Usage.DueAt.Add(30*time.Minute))
+		a.clock.advanceTo(first.Usage.DueAt.Add(30 * time.Minute))
 		require.False(t, oneUsageInvoice(t, a, customer).Usage.Delinquent, "below the floor its grace end makes no one delinquent")
 		require.Nil(t, delinquencyRefusal(t, a, customer))
 
@@ -169,7 +170,7 @@ func TestDelinquency(t *testing.T) {
 		// once (OR-J26-S56). Its creation tells the grace no pass told.
 		a.clock.Advance(30 * time.Minute)
 		late := usageInput(customer, "reaches-the-floor", 3)
-		late.OccurredAt = time.Date(2026, 9, 24, 13, 0, 0, 0, time.UTC)
+		late.OccurredAt = start.Add(time.Hour)
 		oneUsage(t, a.alpha, late)
 		runUsageDue(t, fleet)
 		invoices := usageInvoicesOf(t, a, customer)
@@ -180,7 +181,7 @@ func TestDelinquency(t *testing.T) {
 		require.Len(t, grace, 1)
 		require.True(t, grace[0].OccurredAt.Equal(first.Usage.DueAt), "dated at the first due date: %s", grace[0].OccurredAt)
 
-		advanceTo(a.world, second.Usage.DueAt.Add(time.Minute))
+		a.clock.advanceTo(second.Usage.DueAt.Add(time.Minute))
 		for _, o := range usageInvoicesOf(t, a, customer) {
 			require.True(t, o.Usage.Delinquent, "each overdue invoice reads its customer delinquent, before any pass")
 		}

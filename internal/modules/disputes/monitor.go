@@ -2,6 +2,7 @@ package disputes
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,17 +14,18 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/disputejob"
 	"github.com/open-rails/openrails/internal/disputerules"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/reconcile"
 )
 
 const (
-	// FindingThreshold is a PSP's ratio at a program's warning or excessive
-	// level in a month.
-	FindingThreshold reconcile.FindingType = disputejob.FindingThreshold
-	// FindingCustomerReview asks staff to review a customer a chargeback was
-	// filed against: only the disputed card is blocked.
-	FindingCustomerReview reconcile.FindingType = "life.disputes.customer_review"
+	// Threshold prefixes the disputes subject of a PSP's ratio at a
+	// program's warning or excessive level in a month.
+	Threshold = disputejob.Threshold
+	// CustomerReview is the disputes subject asking staff to review the
+	// customers a chargeback was filed against, an item each: only the
+	// disputed card is blocked.
+	CustomerReview = "customer_review"
 )
 
 // Evaluate settles the findings of psp's programs in the current month, and
@@ -37,7 +39,7 @@ func (s *Service) Evaluate(ctx context.Context, psp uuid.UUID) error {
 	now := s.now()
 	current := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	months := []time.Time{current}
-	open, err := s.DB.Gen(ctx).ListOpenThresholdFindings(ctx, gen.ListOpenThresholdFindingsParams{MerchantID: mid.UUID(), PspID: psp})
+	open, err := s.DB.Gen(ctx).ListOpenThresholdIncidents(ctx, gen.ListOpenThresholdIncidentsParams{MerchantID: mid.UUID(), PspID: psp})
 	if err != nil {
 		return fmt.Errorf("list open dispute thresholds: %w", err)
 	}
@@ -48,7 +50,6 @@ func (s *Service) Evaluate(ctx context.Context, psp uuid.UUID) error {
 			months = append(months, month)
 		}
 	}
-	store := &reconcile.PGStore{DB: s.DB}
 	for _, month := range months {
 		standings, err := s.standings(ctx, mid, &psp, month)
 		if err != nil {
@@ -57,12 +58,12 @@ func (s *Service) Evaluate(ctx context.Context, psp uuid.UUID) error {
 		for _, st := range standings {
 			subject := thresholdSubject(psp, st.Program, st.Month)
 			if st.Level == billing.DisputeLevelNone {
-				if err := store.ResolveRaisedFinding(ctx, FindingThreshold, subject); err != nil {
+				if _, err := incidents.Resolve(ctx, s.DB.Gen(ctx), mid.UUID(), incidents.DisputesReview, &psp, Threshold+subject); err != nil {
 					return fmt.Errorf("resolve dispute threshold %s: %w", subject, err)
 				}
 				continue
 			}
-			if _, err := store.RaiseFinding(ctx, thresholdFinding(subject, st)); err != nil {
+			if err := incidents.RaiseOn(ctx, s.DB, thresholdIncident(subject, st)); err != nil {
 				return fmt.Errorf("raise dispute threshold %s: %w", subject, err)
 			}
 		}
@@ -74,10 +75,10 @@ func thresholdSubject(psp uuid.UUID, program billing.DisputeProgram, month time.
 	return strings.Join([]string{billing.PSPID(psp).String(), string(program), month.Format("2006-01")}, ":")
 }
 
-func thresholdFinding(subject string, st billing.DisputeStanding) reconcile.RaisedFinding {
-	severity := reconcile.SeverityHigh
+func thresholdIncident(subject string, st billing.DisputeStanding) incidents.Incident {
+	severity := incidents.High
 	if st.Level != billing.DisputeLevelWarning {
-		severity = reconcile.SeverityCritical
+		severity = incidents.Critical
 	}
 	var reached billing.DisputeThreshold
 	for _, t := range st.Thresholds {
@@ -91,14 +92,14 @@ func thresholdFinding(subject string, st billing.DisputeStanding) reconcile.Rais
 		action += " This rail passes on no fraud reports, so the real ratio is higher."
 	}
 	psp := st.PSPID.UUID()
-	return reconcile.RaisedFinding{Type: FindingThreshold, SubjectKey: subject, PSPID: &psp, Severity: severity, RecommendedAction: action,
-		Evidence: map[string]any{
-			"psp_id": st.PSPID.String(), "rail": string(st.Rail), "program": string(st.Program), "month": st.Month.Format("2006-01"),
-			"count": st.Count, "denominator": st.Denominator, "ratio": st.Ratio, "projected_ratio": st.ProjectedRatio,
-			"projected_count": st.ProjectedCount, "level": string(st.Level), "threshold": reached.Ratio,
-			"min_count": reached.MinCount, "min_amount": reached.MinAmount, "min_prior_sales": reached.MinPriorSales,
-			"source": reached.Source, "fraud_reports_visible": st.FraudReportsVisible,
-		}}
+	evidence, _ := json.Marshal(map[string]any{
+		"psp_id": st.PSPID.String(), "rail": string(st.Rail), "program": string(st.Program), "month": st.Month.Format("2006-01"),
+		"count": st.Count, "denominator": st.Denominator, "ratio": st.Ratio, "projected_ratio": st.ProjectedRatio,
+		"projected_count": st.ProjectedCount, "level": string(st.Level), "threshold": reached.Ratio,
+		"min_count": reached.MinCount, "min_amount": reached.MinAmount, "min_prior_sales": reached.MinPriorSales,
+		"source": reached.Source, "fraud_reports_visible": st.FraudReportsVisible,
+	})
+	return incidents.Incident{Type: incidents.DisputesReview, Subject: Threshold + subject, PSP: &psp, Severity: severity, Action: action, Evidence: evidence}
 }
 
 // ListPrograms is every card PSP's standing in each program for the month

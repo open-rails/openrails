@@ -64,6 +64,7 @@ func requireNewMerchantControls(t *testing.T, client *openrails.Client) {
 	require.Equal(t, billing.ProviderWritesReadOnly, c.Writes, "a new merchant writes nothing")
 	require.True(t, c.RebillsHeld, "its renewals wait")
 	require.False(t, c.DestructiveArmed)
+	require.Equal(t, billing.CatalogSourceFile, c.CatalogSource, "its catalog comes from a file")
 	require.Nil(t, c.ChangedBy, "no one changed them")
 }
 
@@ -71,7 +72,7 @@ func requireNewMerchantControls(t *testing.T, client *openrails.Client) {
 func pspArmed(t *testing.T, a *authorityWorld) billing.PSP {
 	t.Helper()
 	var armed billing.PSP
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		psps, err := invoke[*billing.ListPage[billing.PSP]](t.Context(), a.alpha, "ListPSPs", billing.PSPListParams{})
 		if err != nil || len(psps.Items) != 1 || !psps.Items[0].Armed {
 			return false
@@ -96,6 +97,7 @@ func TestReadonlyDefault(t *testing.T) {
 		t.Run("nmi", func(t *testing.T) {
 			a, p := newNMIWorld(t, asCreated)
 			requireNewMerchantControls(t, a.alpha)
+			catalogFromDashboard(t, a.world)
 			require.Regexp(t, `alpha\s+readonly\s+held\s+disarmed`, hostCLI(t, a.world, "merchant", "controls", "--merchant", "alpha"))
 			psp := pspArmed(t, a)
 			card := p.core.Tokenize(nmimock.Card{Brand: "visa", Last4: "4242"})
@@ -116,6 +118,7 @@ func TestReadonlyDefault(t *testing.T) {
 				w.deps.StripeTransport = wire
 			})
 			requireNewMerchantControls(t, a.alpha)
+			catalogFromDashboard(t, a.world)
 			psp := pspArmed(t, a)
 			refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", saleInput(t, a, p), "readonly-stripe-sale")
 			status, raw := a.request(t, http.MethodPost, "/v1/me/payment-methods", a.aliceToken,
@@ -130,6 +133,7 @@ func TestReadonlyDefault(t *testing.T) {
 	t.Run("OR-J06-S90/writes-turn-on-only-explicitly-by-the-go-method-the-console-route-or-the-cli-each-in-the-history", func(t *testing.T) {
 		a, p := newPaymentWorld(t, asCreated)
 		requireNewMerchantControls(t, a.alpha)
+		catalogFromDashboard(t, a.world)
 		pspArmed(t, a)
 		input := saleInput(t, a, p)
 		refusedWrite(t, a, http.MethodPost, "/v1/me/checkout-sessions", input, "before-writes")
@@ -164,7 +168,7 @@ func TestReadonlyDefault(t *testing.T) {
 		require.Equal(t, a.alice.ID, *console.ChangedBy)
 		read, err := invoke[*billing.MerchantControls](t.Context(), a.alphaRemote, "GetMerchantControls")
 		require.NoError(t, err)
-		require.Equal(t, console, *read, "configuration readers see the controls")
+		same(t, console, *read, "configuration readers see the controls")
 		status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, saleInput2(t, a, p), map[string]string{"Idempotency-Key": "after-console-writes"})
 		require.Equal(t, http.StatusCreated, status, string(raw))
 		require.Len(t, p.effects(t), 2)
@@ -209,7 +213,7 @@ func TestReadonlyDefault(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = log, log
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "misplaced keys never stop the boot: %s", log)
+		eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "misplaced keys never stop the boot: %s", log)
 		for _, want := range []string{"ignoring a field OpenRails does not read", "push-auth-bootstrap", "openrails catalog apply", "is its slug"} {
 			require.Contains(t, log.String(), want, "the warning names where each key belongs")
 		}
@@ -232,13 +236,13 @@ func TestReadonlyDefault(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = log, log
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-		require.Eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
+		eventually(t, func() bool { return strings.Contains(log.String(), "merchant startup: manifest applied") }, 90*time.Second, 200*time.Millisecond, "the boot applies its manifest: %s", log)
 		require.Regexp(t, `manifest-shop\s+readonly\s+held\s+disarmed`, hostCLI(t, w, "merchant", "controls", "--merchant", "manifest-shop"),
 			"the merchant the boot created writes nothing until an operator turns writes on")
 	})
 	t.Run("OR-J06-S92/a-stripe-write-that-names-no-merchant-is-refused-before-the-wire", func(t *testing.T) {
 		w := newWorld(t, fullWrites)
-		stripe := stripemock.NewUnstarted(stripemock.Options{})
+		stripe := stripemock.NewUnstarted(stripemock.Options{Clock: w.clock.Now})
 		factory := stripeapi.NewWiredFactory(stripe, controls.View{DB: worldDB(t, w)})
 		name := strings.ReplaceAll(uuid.NewString(), "-", "")
 		key := "sk_test_acct_" + name

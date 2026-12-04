@@ -19,9 +19,9 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	solanaint "github.com/open-rails/openrails/internal/integrations/solana"
 	"github.com/open-rails/openrails/internal/intents"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/solana/recurring"
 	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -34,8 +34,6 @@ const (
 	firstLook   = 5 * time.Second
 	lookFloor   = 5 * time.Second
 	lookCeiling = time.Minute
-	// neverLanded marks an operation whose transaction provably cannot land.
-	neverLanded = "never_landed"
 )
 
 // ErrNoPendingChange: no prepared change of the subscription takes the
@@ -151,7 +149,7 @@ func (h *Handler) CheckRelevance(_ context.Context, intent gen.BillingProviderIn
 	if _, err := solanasubs.DecodeChange(intent); err != nil {
 		return intents.SupersededBy("unusable Solana plan change: " + err.Error()), nil
 	}
-	if intents.EvidenceString(intent, neverLanded) != "" {
+	if intents.EvidenceString(intent, solanasubs.ChangeNeverLanded) != "" {
 		return intents.SupersededBy("the prepared transaction expired without landing"), nil
 	}
 	return intents.StillRelevant(), nil
@@ -198,7 +196,7 @@ func (h *Handler) Execute(ctx context.Context, intent gen.BillingProviderIntent)
 	if closed {
 		// Every block that could hold the transaction is finalized and none
 		// does. The next run ends the operation on this recorded proof.
-		if err := h.Store.RecordProgress(ctx, intent.ID, map[string]any{neverLanded: h.now().Format(time.RFC3339)}); err != nil {
+		if err := h.Store.RecordProgress(ctx, intent.ID, map[string]any{solanasubs.ChangeNeverLanded: h.now().Format(time.RFC3339)}); err != nil {
 			return intents.Retryable("record that the change never landed: " + err.Error())
 		}
 		return intents.Deferred("the prepared transaction expired without landing", h.now())
@@ -224,7 +222,7 @@ func (h *Handler) review(ctx context.Context, c solanasubs.Change, signature str
 	if c.Upgrade {
 		kind = "upgrade"
 	}
-	return alerting.RecordLedgerRepair(ctx, h.DB, h.now(), alerting.LedgerRepair{
+	return incidents.RecordLedgerRepair(ctx, h.DB, h.now(), incidents.LedgerRepair{
 		Provider:       string(models.RailSolana),
 		Operation:      "solana_tier_change_unrecorded",
 		TransactionID:  signature,

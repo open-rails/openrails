@@ -16,6 +16,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	vaultapi "github.com/hashicorp/vault/api"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/open-rails/authkit/userinfo"
 
@@ -50,7 +51,6 @@ import (
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/abuse"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/dashboard"
@@ -68,12 +68,12 @@ import (
 	solanamodule "github.com/open-rails/openrails/internal/modules/solana"
 	solanatokens "github.com/open-rails/openrails/internal/modules/solana/tokens"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/modules/webhookhealth"
 	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/railresolve"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/iputil"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
+	"github.com/open-rails/openrails/internal/signals"
 )
 
 const (
@@ -105,9 +105,11 @@ type runtimeOverrides struct {
 	Email                message.Sender
 	UserInfo             userinfo.Lookup
 	Notifications        config.NotificationChannels
+	Deployment           *config.NotificationChannel
 	Migrations           fs.FS
 	Vault                *vaultapi.Client
 	ClickHouse           driver.Conn
+	Meter                metric.MeterProvider
 }
 
 // devnetParityPriceProvider wraps the Pyth client for a merchant whose
@@ -199,10 +201,11 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		database.SetEventStore(events)
 	}
 	var hostNotices config.NotificationChannels
+	var deployment *config.NotificationChannel
 	if overrides != nil {
-		hostNotices = overrides.Notifications
+		hostNotices, deployment = overrides.Notifications, overrides.Deployment
 	}
-	noticeChannels := notificationinbox.NewChannels(hostNotices, database.MerchantConfig)
+	noticeChannels := notificationinbox.NewChannels(hostNotices, deployment, database.MerchantConfig)
 	database.SetNoticeChannels(noticeChannels)
 
 	if overrides != nil && !nilRedis(overrides.Redis) {
@@ -293,13 +296,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if err != nil {
 		return nil, err
 	}
-	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
-	// minutes), in Redis when configured.
-	if nilRedis(redisClient) {
-		serviceInstances.MetricsService.Cache(nil, clock.Now)
-	} else {
-		serviceInstances.MetricsService.Cache(redisClient, clock.Now)
-	}
 	database.SetUsageLedger(serviceInstances.MoneyService)
 
 	// One sender for all of OpenRails' messages: the host's.
@@ -307,17 +303,14 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if overrides != nil {
 		sender = overrides.Email
 	}
-	alertEmailSender := alerting.NewMailSender(sender, merchantconfig.NewStore(database))
-	alertService := alerting.NewService(alerting.Deps{
-		DB:    database,
-		Email: alertEmailSender,
-		Clock: clock,
-	})
 
 	// Card-abuse guard: the captcha accelerator over the ledger below.
 	// It needs a captcha to solve; nil (safe no-op) otherwise, and the
 	// ledger's blocks are the whole policy.
 	abuseState := abusestate.New(logger, redisClient)
+	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
+	// minutes): in Redis while it answers, in process memory otherwise.
+	serviceInstances.MetricsService.Cache(redisClient, clock.Now, func() bool { return abuseState.RedisErr() == nil })
 	captchaStore := captcha.NewChallengeStore(logger, abuseState)
 	var cardAbuseGuard *abuse.CardAbuseGuard
 	if config.CaptchaEnabled(cfg.Captcha) {
@@ -382,11 +375,18 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		MoneyService:        serviceInstances.MoneyService,
 		MetricsService:      serviceInstances.MetricsService,
 		DashboardService:    serviceInstances.DashboardService,
-		AlertService:        alertService,
-		WebhookHealth:       &webhookhealth.Recorder{DB: database, Clock: clock, Log: logger},
 		MoneyCharger:        moneyCharger,
 		RailCustomerService: serviceInstances.RailCustomerService,
 	}
+
+	var exported metric.Int64Counter
+	if overrides.Meter != nil {
+		if exported, runtime.meterRegistration, err = signals.Export(overrides.Meter.Meter("github.com/open-rails/openrails"), database); err != nil {
+			return nil, fmt.Errorf("register the operator's metrics: %w", err)
+		}
+	}
+	runtime.Signals = signals.NewCounter(database, clock, logger, exported)
+	runtime.WebhookLiveness = &webhooks.Liveness{DB: database, Signals: runtime.Signals, Clock: clock, Log: logger}
 
 	runtime.Checkouts = checkout.New(database, runtime.Invoices, clock, serviceInstances.CollectionService.AbandonCollection)
 	serviceInstances.CollectionService.SetCheckouts(runtime.Checkouts)
@@ -534,6 +534,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	// nmi_payment_source_update intent (ambiguity ⇒ pending_verify, never a
 	// silent local↔remote split).
 	runtime.PaymentSourceUpdateIntents = &intents.PaymentSourceUpdateThrough{Runner: intentRunner, DB: database}
+	runtime.Invoices.Swaps = runtime.PaymentSourceUpdateIntents
 	runtime.Contacts = directory
 	runtime.Messages = &messages.Service{DB: database, Email: sender, Contacts: directory,
 		Profiles: merchantconfig.NewStore(database), Abuse: abuseState, Clock: clock, Log: logger}
@@ -542,6 +543,9 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 	if abuseState.UsesRedis() {
 		runtime.unshareNMIPacing = nmi.SharePacing(abuseState)
 	}
+	// Counted signals reach signal_counts every few seconds, and once more
+	// at Close.
+	runtime.Go("signal counts", runtime.Signals.Run)
 
 	return runtime, nil
 }

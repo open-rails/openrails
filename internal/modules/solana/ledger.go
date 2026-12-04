@@ -15,8 +15,8 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/alerting"
 )
 
 // ReferenceKind says what a landed transaction on a reference means.
@@ -30,6 +30,11 @@ const (
 // watchWindow keeps a purchase's reference watched past its credit deadline,
 // so a second or late transfer to it is recorded rather than lost.
 const watchWindow = 7 * 24 * time.Hour
+
+// subscribeFinality keeps a subscribe's reference watched past its deadline
+// until a subscription landed at the deadline is final: finalized reads list
+// it only then.
+const subscribeFinality = 2 * time.Minute
 
 type Disposition string
 
@@ -202,15 +207,15 @@ func Decide(w Watch, sessionOpen bool, expected uint64, t ObservedTransfer, now 
 
 // StartWatch puts the collection's reference under the poller's watch: a
 // purchase's until a week past its credit deadline, a subscribe's until the
-// deadline. A watched collection keeps its watch.
+// one landed at the deadline is final. A watched collection keeps its watch.
 func StartWatch(ctx context.Context, d *db.DB, kind ReferenceKind, collectionID uuid.UUID, reference string, deadline, now time.Time) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return err
 	}
-	ends := deadline
+	ends := deadline.Add(subscribeFinality)
 	if kind == ReferencePurchase {
-		ends = ends.Add(watchWindow)
+		ends = deadline.Add(watchWindow)
 	}
 	n, err := d.Gen(ctx).WatchSolanaPayCollection(ctx, gen.WatchSolanaPayCollectionParams{MerchantID: mid.UUID(), ID: collectionID,
 		Reference: reference, WatchEndsAt: ends.UTC().Format(time.RFC3339Nano), Now: now})
@@ -295,22 +300,20 @@ func ClaimDue(ctx context.Context, d *db.DB, now, leaseUntil time.Time, batch in
 // TransferSubject is the finding record of a transfer not credited.
 func TransferSubject(signature string) string { return "solana-pay:" + signature }
 
-// TransferRecorded reports a transfer already judged not credited: a record
-// of the merchant's consistency.ledger.unbooked finding, open or not.
+// TransferRecorded reports a transfer already judged not credited: an item
+// of the merchant's ledger.unbooked incident, open or not.
 func TransferRecorded(ctx context.Context, d *db.DB, signature string) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return false, err
 	}
-	return d.Gen(ctx).SolanaTransferRecorded(ctx, gen.SolanaTransferRecordedParams{MerchantID: mid.UUID(),
-		FindingType: string(alerting.FindingLedgerUnbooked), SubjectKey: TransferSubject(signature)})
+	return d.Gen(ctx).IncidentItemRecorded(ctx, gen.IncidentItemRecordedParams{MerchantID: mid.UUID(), Type: incidents.LedgerUnbooked, Key: TransferSubject(signature)})
 }
 
 // RaiseReview records money a transfer brought that was not credited (or an
-// overpayment's excess) as a record of the merchant's
-// consistency.ledger.unbooked finding, under the transfer: its record keeps
-// the chain facts a refund needs. A person settles it and dismisses the
-// record with how. Idempotent per transfer.
+// overpayment's excess) as an item of the merchant's ledger.unbooked
+// incident, under the transfer: its item keeps the chain facts a refund
+// needs. A person settles it and dismisses the item with how. Idempotent per transfer.
 func RaiseReview(ctx context.Context, d *db.DB, r Receipt, customerID string, now time.Time) error {
 	if r.ReviewReason == "" {
 		return nil
@@ -334,7 +337,7 @@ func RaiseReview(ctx context.Context, d *db.DB, r Receipt, customerID string, no
 	} else {
 		action = fmt.Sprintf("Refund what Solana transfer %s is owed from the merchant wallet (for an overpayment, only the excess) or otherwise settle it, then dismiss this record with a note saying how.", r.Signature)
 	}
-	return alerting.RecordLedgerRepair(ctx, d, now, alerting.LedgerRepair{
+	return incidents.RecordLedgerRepair(ctx, d, now, incidents.LedgerRepair{
 		Provider:          string(models.RailSolana),
 		Operation:         "solana_pay_" + r.ReviewReason,
 		Action:            action,
@@ -360,7 +363,7 @@ type LateSettlement struct {
 // RecordLateSettlement surfaces a payment that landed past its quote's late
 // window: it grants nothing, and the operator refunds or grants by hand.
 func RecordLateSettlement(ctx context.Context, database *db.DB, landedAt time.Time, reference, signature string, late LateSettlement) error {
-	if err := alerting.RecordLedgerRepair(ctx, database, landedAt, alerting.LedgerRepair{
+	if err := incidents.RecordLedgerRepair(ctx, database, landedAt, incidents.LedgerRepair{
 		Provider:       string(models.RailSolana),
 		Operation:      "late_quote_settlement",
 		Action:         fmt.Sprintf("Solana transfer %s landed %s after its quote expired, so it granted nothing. Refund it from the merchant wallet, or grant what it paid for by hand.", signature, landedAt.Sub(late.ExpiresAt).Round(time.Second)),
@@ -397,7 +400,7 @@ func toInt64(v uint64) (int64, error) {
 // so the operator refunds it and closes the on-chain subscription. Idempotent
 // per signature.
 func RecordOrphanedFirstPull(ctx context.Context, database *db.DB, now time.Time, signature string, late LateSettlement) error {
-	return alerting.RecordLedgerRepair(ctx, database, now, alerting.LedgerRepair{
+	return incidents.RecordLedgerRepair(ctx, database, now, incidents.LedgerRepair{
 		Provider:       string(models.RailSolana),
 		Operation:      "solana_subscribe_slot_taken",
 		Action:         fmt.Sprintf("Solana first pull %s landed for a product the customer already subscribes to, so OpenRails created no membership. Refund the pulled amount from the merchant wallet and close the new on-chain subscription.", signature),

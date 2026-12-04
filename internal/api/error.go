@@ -25,6 +25,8 @@ type APIError struct {
 	// Invoice is the invoice a failed payment left open.
 	Invoice         *billing.Invoice
 	CheckoutSession *billing.CheckoutSession
+	// CatalogReceipt is a catalog application whose objects did not all apply.
+	CatalogReceipt *billing.CatalogApplicationReceipt
 	// RetryAfter is when to try again: the Retry-After header.
 	RetryAfter time.Duration
 	cause      error
@@ -52,6 +54,7 @@ func (e *APIError) ToResponse() ErrorResponse {
 			Metadata:        e.Metadata,
 			Invoice:         e.Invoice,
 			CheckoutSession: e.CheckoutSession,
+			CatalogReceipt:  e.CatalogReceipt,
 		},
 	}
 }

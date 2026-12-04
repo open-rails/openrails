@@ -23,8 +23,10 @@ import (
 // JobListTx and JobRetryTx wake jobs already queued in a caller's transaction.
 type RiverJobInserter interface {
 	InsertTx(context.Context, pgx.Tx, river.JobArgs, *river.InsertOpts) (*rivertype.JobInsertResult, error)
+	InsertManyTx(context.Context, pgx.Tx, []river.InsertManyParams) ([]*rivertype.JobInsertResult, error)
 	JobRetryTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
 	JobListTx(context.Context, pgx.Tx, *river.JobListParams) (*river.JobListResult, error)
+	JobDeleteTx(context.Context, pgx.Tx, int64) (*rivertype.JobRow, error)
 }
 
 // runtimeBinding is what the runtime composer binds after the handle exists,
@@ -112,6 +114,27 @@ type MerchantConfig interface {
 	// MerchantEventNotices is where the merchant document tells its host of
 	// new events; nil when it names nowhere.
 	MerchantEventNotices(ctx context.Context, id billing.MerchantID) (*billing.EventNoticesConfig, error)
+	// LoadMerchantConfig loads the merchant's configuration unless it has
+	// loaded, waiting within ctx.
+	LoadMerchantConfig(ctx context.Context, id billing.MerchantID) error
+}
+
+// loadMerchantConfig loads merchant id's configuration as work of the
+// merchant begins, before it holds anything. A first load writes in
+// transactions of its own (the merchant's row, for its trust rules), so one
+// first asked for inside a transaction holding that row would wait on the
+// transaction waiting on it. Inside a transaction it is too late to wait. A
+// failed load leaves its error to the reads that need the configuration.
+func (b *runtimeBinding) loadMerchantConfig(ctx context.Context, id billing.MerchantID) {
+	if b == nil || id.IsZero() || InCallerTransaction(ctx) {
+		return
+	}
+	b.mu.RLock()
+	config := b.config
+	b.mu.RUnlock()
+	if config != nil {
+		_ = config.LoadMerchantConfig(ctx, id)
+	}
 }
 
 // SetMerchantConfig binds the merchant configuration every handle derived
@@ -303,6 +326,30 @@ func InsertRiverJobWith(ctx context.Context, q *gen.Queries, args river.JobArgs,
 		return nil, err
 	}
 	return inserter.InsertTx(ctx, tx, args, opts)
+}
+
+// DeleteRiverJobWith deletes a job that is not running in the transaction q
+// runs in: work already done another way.
+func DeleteRiverJobWith(ctx context.Context, q *gen.Queries, id int64) error {
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return err
+	}
+	_, err = inserter.JobDeleteTx(ctx, tx, id)
+	return err
+}
+
+// InsertManyRiverJobsWith enqueues params in one batch in the transaction q
+// runs in; it is ErrNoRiverProducer as InsertRiverJobWith is.
+func InsertManyRiverJobsWith(ctx context.Context, q *gen.Queries, params []river.InsertManyParams) ([]*rivertype.JobInsertResult, error) {
+	if len(params) == 0 {
+		return nil, nil
+	}
+	inserter, tx, err := riverWith(q)
+	if err != nil {
+		return nil, err
+	}
+	return inserter.InsertManyTx(ctx, tx, params)
 }
 
 // ListRiverJobsWith lists River's jobs in the transaction q runs in; it is

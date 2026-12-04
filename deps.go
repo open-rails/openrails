@@ -11,8 +11,9 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit/userinfo"
 	"github.com/open-rails/helpers/message"
-	"github.com/open-rails/user-intelligence/notify"
+	"github.com/open-rails/helpers/notify"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/app"
@@ -69,19 +70,35 @@ type Deps struct {
 	// once by New; OpenRails never changes the default.
 	Logger *slog.Logger
 
+	// Meter is where OpenRails reports its own operation for the
+	// deployment's operator: openrails.signals, each counted signal's
+	// occurrences by signal (webhooks refused, accepted or naming no known
+	// account, changes only a provider read found), and
+	// openrails.incidents.open, the open incidents by type and severity. No
+	// instrument names a merchant, PSP or customer. Nil reports nothing.
+	Meter metric.MeterProvider
+
 	// UserInfo is the host's directory (AuthKit's Client.UserInfo()): who
 	// each customer is, asked whenever OpenRails emails a customer or shows
-	// one, and never copied. Nil reads only the copy OpenRails keeps: what
-	// imports declared and customers' verified token claims. A host without a
-	// directory implements userinfo.Lookup or runs AuthKit's.
+	// one, and never copied. Its Email is an address the person proved: a
+	// PSP import links a provider's cards and subscriptions to whoever holds
+	// it, so an unverified address is answered empty, as AuthKit does. Nil
+	// reads only the copy OpenRails keeps: what imports declared and
+	// customers' verified token claims. A host without a directory implements
+	// userinfo.Lookup or runs AuthKit's.
 	UserInfo userinfo.Lookup
 
 	// Notifications are the host's inbox channels: where each merchant's
-	// customer notices go, in process. A notice is delivered by a job after
-	// the fact that changed it commits; Notifications builds one merchant's
-	// channel. A merchant without one sends its notices where its document's
-	// notifications names, if anywhere.
+	// customer notices go, in process, and its incidents' to its Operators.
+	// A notice is delivered by a job after the change that made it commits;
+	// Notifications builds one merchant's channel. A merchant without one
+	// sends its notices where its document's notifications names, if
+	// anywhere.
 	Notifications NotificationChannels
+
+	// DeploymentNotifications is where the deployment's own incidents (no
+	// merchant's) are told. Nil tells no one.
+	DeploymentNotifications *DeploymentNotifications
 
 	// CheckoutAssets is the built payment page (web/pay) rooted at
 	// index.html, served on Config.CheckoutOrigin. Nil serves no page:
@@ -129,17 +146,26 @@ type NotificationChannels interface {
 	Channel(merchant billing.MerchantID) *NotificationChannel
 }
 
-// NotificationChannel is one merchant's customer notices into the host's
-// inbox. Publisher is the inbox's producer for that merchant (such as
+// NotificationChannel is one merchant's notices into the host's inbox.
+// Publisher is the inbox's producer for that merchant (such as
 // inbox.Inbox.Publisher); OpenRails calls it from the notice's job, in no
 // transaction, with each change's sequence. A customer's ID is its inbox user
 // ID when it is one of the host's own users or comes from one of Issuers,
 // compared exactly; any other customer receives none. Identity is never
-// matched by email or name.
+// matched by email or name. Operators are the inbox user IDs told of the
+// merchant's incidents; none tells no one.
 type NotificationChannel struct {
 	Merchant  billing.MerchantID
 	Publisher notify.Publisher
 	Issuers   []string
+	Operators []string
+}
+
+// DeploymentNotifications are the deployment's incident notices into the
+// host's inbox: Publisher is its producer, Operators the inbox user IDs told.
+type DeploymentNotifications struct {
+	Publisher notify.Publisher
+	Operators []string
 }
 
 // Channel is c when it is merchant's.
@@ -158,7 +184,7 @@ func (h hostNotices) Channel(merchant billing.MerchantID) *config.NotificationCh
 	if c == nil || c.Publisher == nil {
 		return nil
 	}
-	return notificationinbox.HostChannel(c.Publisher, c.Issuers)
+	return notificationinbox.HostChannel(c.Publisher, c.Issuers, c.Operators)
 }
 
 // engineDeps is deps as the engine reads them.
@@ -179,12 +205,16 @@ func engineDeps(deps Deps) engine.Deps {
 			Clock:                deps.Clock,
 			ProviderEndpoints:    config.ProviderEndpoints(deps.ProviderEndpoints),
 			Email:                deps.Email,
+			Meter:                deps.Meter,
 		},
 		MerchantGroups: deps.MerchantGroups,
 		CheckoutAssets: deps.CheckoutAssets,
 	}
 	if deps.Notifications != nil {
 		out.Notifications = hostNotices{deps.Notifications}
+	}
+	if d := deps.DeploymentNotifications; d != nil && d.Publisher != nil {
+		out.DeploymentNotifications = notificationinbox.HostChannel(d.Publisher, nil, d.Operators)
 	}
 	return out
 }

@@ -124,11 +124,11 @@ func calendarMonths(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// nextMonth moves the clock past the start of the next UTC month: under
-// calendar months the month's usage is due to post.
+// nextMonth moves the clock past the start of the next UTC month and the
+// grace after it: under calendar months the month's usage is due to post.
 func nextMonth(w *world) {
 	now := w.clock.Now().UTC()
-	w.clock.Advance(time.Date(now.Year(), now.Month()+1, 1, 0, 1, 0, 0, time.UTC).Sub(now))
+	w.clock.Advance(time.Date(now.Year(), now.Month()+1, 1, 1, 1, 0, 0, time.UTC).Sub(now))
 }
 
 // earlyInMonth moves the clock to the second day of the next UTC month: a
@@ -138,11 +138,11 @@ func earlyInMonth(w *world) {
 	w.clock.Advance(time.Date(now.Year(), now.Month()+1, 2, 12, 0, 0, 0, time.UTC).Sub(now))
 }
 
-// nextDay moves the clock past the start of the next UTC day: a period that
-// ends at that midnight is due to post.
+// nextDay moves the clock past the start of the next UTC day and the grace
+// after it: a period that ends at that midnight is due to post.
 func nextDay(w *world) {
 	now := w.clock.Now().UTC()
-	w.clock.Advance(time.Date(now.Year(), now.Month(), now.Day()+1, 0, 1, 0, 0, time.UTC).Sub(now))
+	w.clock.Advance(time.Date(now.Year(), now.Month(), now.Day()+1, 1, 1, 0, 0, time.UTC).Sub(now))
 }
 
 // postDays runs a billing pass: every usage period that ended posts and its

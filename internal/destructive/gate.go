@@ -15,6 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -56,7 +57,7 @@ func (g *Gate) Check(ctx context.Context, merchantID uuid.UUID) Verdict {
 
 // NotArmedPrefix begins the reason a disarmed merchant's destructive action
 // is refused with: arming it lifts that hold.
-const NotArmedPrefix = "destructive actions are not armed for merchant "
+const NotArmedPrefix = holds.DisarmedPrefix
 
 // verdict is the gate's answer for one merchant's arming: one control gates
 // destructive convergence and enforcing pulls alike.

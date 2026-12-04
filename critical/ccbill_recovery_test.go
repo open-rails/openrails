@@ -199,7 +199,7 @@ func TestCCBillRecovery(t *testing.T) {
 		require.EqualValues(t, 19_000_000, ccbillPayments(t, a.world, alice)["912233445500000101"])
 		id, price := sub.ID.UUID(), priceRow(t, a.world, prices["option-19"])
 		require.Equal(t, 1, recoveryCount(t, a.world, "invoice_lines", "price_id = $2 AND amount = 19000000", price), "the renewal bills the price")
-		require.Equal(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
+		same(t, billing.SubscriptionMRR{Amount: 0, Currency: "USD"}, mrrOf(t, a.alpha, sub.ID),
 			"its MRR takes the price, and adds nothing while no source has recorded its start")
 		require.Zero(t, recoveryCount(t, a.world, "mrr_log", "subscription_id = $2 AND kind = 'level'", id), "no level until DataLink's history states its start")
 		require.Zero(t, mrrCount(t, a.world, a.alpha.MerchantID().UUID(), "mrr_ln", "subscription_id = $2", id), "in no movement until then")
@@ -236,7 +236,7 @@ func TestCCBillRecovery(t *testing.T) {
 				"the renewal is the customer's payment at CCBill's amount on the product")
 			require.NotNil(t, sub.CurrentPeriodEndsAt)
 			require.True(t, sub.CurrentPeriodEndsAt.After(now), "and grants access")
-			require.Equal(t, 1, recoveryCount(t, a.world, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
+			require.Equal(t, 1, recoveryCount(t, a.world, "incident_items", "type = 'import.review' AND cleared_at IS NULL AND key = $2",
 				"subscription:"+sub.ID.UUID().String()), "an operator is told to pick the price, once for the terms")
 		}
 		require.Zero(t, recoveryCount(t, a.world, "subscriptions", "terms_source IS NOT NULL"), "no schedule is inferred")
@@ -245,7 +245,7 @@ func TestCCBillRecovery(t *testing.T) {
 	t.Run("OR-J56-S04/ccbill-datalink-history-names-prices-and-reasons-read-back-to-the-earliest-start-waiting", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000401", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-19", option: "0000000402", amount: 19_000_000, days: 30}, ccbillOption{key: "option-19-quarterly", option: "0000000403", amount: 19_000_000, days: 90},
 			ccbillOption{key: "option-23", option: "0000000404", amount: 23_000_000, days: 30})
@@ -275,7 +275,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink.AddCancellation(ccbillmock.Cancellation{SubscriptionID: "0223344556600000405", At: now.Add(-20 * ccbillDay), Expires: now.Add(-8 * ccbillDay)})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -304,8 +304,7 @@ func TestCCBillRecovery(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		// Its own account: DataLink's hour is the account's.
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000501", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000502", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -391,8 +390,7 @@ func TestCCBillRecovery(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
 		account := fmt.Sprintf("%06d", 100000+rand.IntN(900000))
-		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()) })
-		dataLink.SetClock(w.clock.Now)
+		w := newWorld(t, func(w *world) { declareCCBillAccount(w, account, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-1495", option: "0000000601", amount: 14_950_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000602", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -468,6 +466,7 @@ func TestCCBillRecovery(t *testing.T) {
 		t.Cleanup(dataLink.Close)
 		a := ccbillWebhookWorld(t, func(w *world) {
 			declareCCBill(w, dataLink.URL())
+			dataLink.SetClock(w.clock.Now)
 			w.deps.ProviderEndpoints.CCBillWebhookSources = []string{"127.0.0.1/32"}
 			// Lifecycle repairs need full writes: the merchant's refresh then
 			// reads its unverified rows too.
@@ -512,7 +511,7 @@ func TestCCBillRecovery(t *testing.T) {
 	t.Run("OR-J56-S09/an-unknown-start-bounds-no-history-read-which-goes-back-until-datalinks-history-ends", func(t *testing.T) {
 		dataLink := ccbillmock.New()
 		t.Cleanup(dataLink.Close)
-		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()) })
+		w := newWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); dataLink.SetClock(w.clock.Now) })
 		product, prices := ccbillOptions(t, w.alpha, ccbillOption{key: "option-19", option: "0000000901", amount: 19_000_000, days: 30},
 			ccbillOption{key: "option-23", option: "0000000902", amount: 23_000_000, days: 30})
 		now := w.clock.Now().UTC().Truncate(time.Second)
@@ -530,7 +529,7 @@ func TestCCBillRecovery(t *testing.T) {
 			Initial: "19.00", InitialDays: 30, Recurring: "19.00", RecurringDays: 30})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -568,7 +567,7 @@ func TestCCBillRecovery(t *testing.T) {
 			Initial: "19.95", InitialDays: 30, Recurring: "14.95", RecurringDays: 30})
 
 		fleet := recoveryFleet(t, w)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.ccbill_history").States(rivertype.JobStateCompleted))
 			require.NoError(t, err)
 			return len(jobs.Jobs) == 1
@@ -577,7 +576,7 @@ func TestCCBillRecovery(t *testing.T) {
 		sub := ccbillSubscription(t, w, "0223344556600001101")
 		require.NotNil(t, sub.price, "its recurring terms name a price")
 		require.Equal(t, prices["option-1495"].String(), *sub.price, "the recurring 14.95 every 30 days, not the first charge's 19.95")
-		require.Zero(t, recoveryCount(t, w, "operator_finding_records", "finding_type = 'import.subscription.unreadable' AND cleared_at IS NULL AND subject_key = $2",
+		require.Zero(t, recoveryCount(t, w, "incident_items", "type = 'import.review' AND cleared_at IS NULL AND key = $2",
 			"subscription:"+sub.id.String()), "no operator is asked to pick its price")
 		// The first charge is no term of the price: DataLink's signup names
 		// no transaction, so nothing records it as a payment either.

@@ -24,11 +24,52 @@ ORDER BY (lower(c.contact_user_name) = lower(sqlc.arg(query)::text) OR lower(c.c
 LIMIT sqlc.arg(row_limit)::int;
 
 -- name: EraseCustomerContact :exec
--- Clear the kept contact, dated no earlier than its erasure so an older
--- report cannot restore it.
+-- Clear the kept contact and invoice billing contacts, dated no earlier than
+-- its erasure so an older report cannot restore the contact.
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-  contact_directory_updated_at = GREATEST(contact_directory_updated_at, sqlc.arg(erased_at)::timestamptz), contact_updated_at = now()
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid AND contact_updated_at IS NOT NULL;
+  contact_directory_updated_at = GREATEST(contact_directory_updated_at, sqlc.arg(erased_at)::timestamptz), contact_updated_at = now(),
+  invoice_billing_contacts = NULL
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(customer_id)::uuid;
+
+-- name: EraseCustomerPaymentMethodBillingDetails :exec
+-- Clear stored cardholder billing details for the erased customer.
+UPDATE billing.payment_methods
+SET billing_details = NULL, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND billing_details IS NOT NULL;
+
+-- name: EraseCustomerInvoiceBillingContacts :exec
+-- Clear billing contacts copied onto the customer's invoices while preserving
+-- the usage-invoice non-null array invariant.
+UPDATE billing.invoices
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
+  AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb;
+
+-- name: EraseCustomerImportRecordContacts :exec
+-- The erased customer's imported records keep only their refs, their
+-- provider copies lose its contact and raw record, and their evidence goes:
+-- the records linked to it, and any naming its kept email (an unmatched or
+-- conflicting one names no customer), so it runs before the contact goes.
+WITH erased AS (
+  SELECT c.id, lower(c.contact_email) AS email FROM billing.customers c
+  WHERE c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = sqlc.arg(customer_id)::uuid
+), scrubbed AS (
+  SELECT r.id,
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END AS facts,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END AS data
+  FROM billing.import_records r, erased
+  WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid
+    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id OR lower(r.facts->>'email') = erased.email)
+)
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+FROM scrubbed s
+WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data);
 
 -- name: RecordCustomerContactClaims :exec
 -- Apply the first claims once. Later claims must be as recent as the kept

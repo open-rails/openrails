@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
@@ -26,17 +26,12 @@ import (
 )
 
 func TestCancellationCustody(t *testing.T) {
-	t.Run("OR-J06-S126/a-charge-after-cancellation-is-one-finding-keyed-by-its-payment", func(t *testing.T) {
-		// afterCancel is every charge-after-cancellation finding of alpha.
-		afterCancel := func(t *testing.T, a *authorityWorld) []billing.Finding {
+	t.Run("OR-J06-S126/a-charge-after-cancellation-is-one-item-keyed-by-its-payment", func(t *testing.T) {
+		// afterCancel is every charge-after-cancellation incident of alpha.
+		afterCancel := func(t *testing.T, a *authorityWorld) []billing.Incident {
 			t.Helper()
-			var found []billing.Finding
-			for _, typ := range []string{"life.charge_after_cancel", "pull.charge.after_cancel"} {
-				page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: typ})
-				require.NoError(t, err)
-				found = append(found, page.Items...)
-			}
-			return found
+			found := incidentsOf(t, a.alpha, incidents.ChargeUnexpected, intents.ChargeAfterCancel, "")
+			return append(found, incidentsOf(t, a.alpha, incidents.PullChargeAfterCancel, "", "")...)
 		}
 		t.Run("provider", func(t *testing.T) {
 			a := ccbillWebhookWorld(t)
@@ -56,15 +51,13 @@ func TestCancellationCustody(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, payments.Items, 1)
 			found := afterCancel(t, a)
-			require.Len(t, found, 1, "a provider's charge is one refund proposal, whichever path finds it")
+			require.Len(t, found, 1, "a provider's charge is one refund incident, whichever path finds it")
 			f := found[0]
-			require.Equal(t, "pull.charge.after_cancel", f.Type)
-			require.Equal(t, billing.FindingClassProposal, f.Class)
-			require.Equal(t, "payment:"+payments.Items[0].ID.UUID().String(), f.CauseKey)
+			require.Equal(t, incidents.PullChargeAfterCancel, f.Type)
+			require.Equal(t, "payment:"+payments.Items[0].ID.UUID().String(), f.Subject)
 			require.Equal(t, "critical", f.Severity)
 			require.Equal(t, payments.Items[0].PSPID, f.PSPID)
-			require.NotNil(t, f.Change, "a proposal carries its change")
-			require.Equal(t, billing.ChangeRefundChargeAfterCancel, f.Change.Kind)
+			require.Equal(t, []string{string(incidents.ActionRefundCharge)}, f.Actions, "a person refunds it")
 		})
 		t.Run("engine", func(t *testing.T) {
 			a, p, sub := nmiEngineMembership(t)
@@ -93,137 +86,115 @@ func TestCancellationCustody(t *testing.T) {
 			}
 			require.NotNil(t, payment, "the accepted renewal has a recorded payment")
 
-			// The engine's own charge is an issue, not a proposal: one finding
-			// per PSP, the payment its record, its refund already queued.
+			// The engine's own charge is no pull finding: one incident per PSP,
+			// the payment its item, its refund already queued.
 			found := afterCancel(t, a)
 			require.Len(t, found, 1)
 			f := found[0]
-			require.Equal(t, "life.charge_after_cancel", f.Type)
-			require.Equal(t, billing.FindingClassIssue, f.Class)
-			require.Empty(t, f.CauseKey, "one finding per type and PSP")
+			require.Equal(t, incidents.ChargeUnexpected, f.Type)
+			require.Equal(t, intents.ChargeAfterCancel, f.Subject, "one incident per PSP")
 			require.Equal(t, payment.PSPID, f.PSPID)
 			require.Equal(t, "high", f.Severity, "its refund is queued")
-			require.Nil(t, f.Change)
-			require.Equal(t, []string{"payment:" + payment.ID.UUID().String()}, findingRecords(t, a.alpha, f.ID))
-			// A provider read of the same charge proposes nothing: the queued
+			require.Equal(t, []string{"payment:" + payment.ID.UUID().String()}, incidentItems(t, a.alpha, f.ID))
+			// A provider read of the same charge raises nothing: the queued
 			// refund covers it.
 			require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 				current, err := subscriptions.NewSubscriptionRepo(rt.DB).GetByID(ctx, sub.ID.UUID())
 				if err != nil {
 					return err
 				}
-				return reconcile.ProposeRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID, a.clock.Now())
+				return reconcile.RaiseRefundAfterCancel(ctx, rt.DB, current, payment.TransactionID)
 			}))
 			require.Len(t, afterCancel(t, a), 1)
 
-			// The bell counts it.
-			before, err := invoke[*billing.FindingSummary](t.Context(), a.alpha, "GetFindingSummary")
+			// It needs a person, who may acknowledge it.
+			require.True(t, f.NeedsPerson)
+			acknowledged, err := invoke[*billing.Incident](t.Context(), a.alpha, "AcknowledgeIncident", f.ID)
 			require.NoError(t, err)
-			_, err = invoke[*billing.FindingResults](t.Context(), a.alpha, "AcknowledgeFindings", billing.AcknowledgeFindingsParams{IDs: []billing.FindingID{f.ID}})
-			require.NoError(t, err)
-			after, err := invoke[*billing.FindingSummary](t.Context(), a.alpha, "GetFindingSummary")
-			require.NoError(t, err)
-			require.Equal(t, before.NeedsAttention-1, after.NeedsAttention, "the bell counted the charge")
+			require.NotNil(t, acknowledged.AcknowledgedAt)
 
-			// The refund completes: its record clears and the finding closes.
+			// The refund completes: its item clears and the incident resolves.
 			fleet := startFleet(t, a.world)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
-				closed, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", f.ID)
+				closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", f.ID)
 				require.NoError(t, err)
-				return !findings.IsOpen(string(closed.Status))
-			}, 15*time.Second, 20*time.Millisecond, "the completed refund closes the charge's finding")
-			require.Empty(t, findingRecords(t, a.alpha, f.ID))
+				return closed.State != billing.IncidentOpen
+			}, 15*time.Second, 20*time.Millisecond, "the completed refund resolves the charge's incident")
+			require.Empty(t, incidentItems(t, a.alpha, f.ID))
 			var refunded int64
 			require.NoError(t, p.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(refunded),0) FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()).Scan(&refunded))
 			require.Positive(t, refunded, "NMI refunded the charge")
 		})
 	})
-	t.Run("OR-J06-S127/an-unrecorded-charge-after-cancellation-alerts-through-its-record-charge-proposal", func(t *testing.T) {
-		// Enforced, the pull records the charge and raises its refund proposal.
+	t.Run("OR-J06-S127/an-unrecorded-charge-after-cancellation-is-told-until-a-pull-records-it", func(t *testing.T) {
+		// Enforced, the pull records the charge and raises its refund.
 		a, feed, member, due := canceledCCBillMember(t)
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
-		chargeAfterCancelProposal(t, a, member)
+		chargeAfterCancelRefund(t, a, member)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.PullChargeMissing, "", ""), "a charge the pull recorded raises no record incident")
 
-		// Advisory, the charge waits unrecorded: its record-charge proposal is
-		// a person's and alerts; approving it records the charge.
+		// Advisory, the charge waits unrecorded and is told; the next
+		// enforcing pull records it, and its incident resolves.
 		a, feed, member, due = canceledCCBillMember(t)
 		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
-		missing, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.missing"})
-		require.NoError(t, err)
-		require.Len(t, missing.Items, 1)
-		record := missing.Items[0]
+		record := onlyIncident(t, a.world, incidents.PullChargeMissing)
 		require.Equal(t, "critical", record.Severity)
-		require.NotNil(t, record.Change)
-		after, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.after_cancel"})
-		require.NoError(t, err)
-		require.Empty(t, after.Items, "refund review needs a recorded payment")
+		require.True(t, record.NeedsPerson)
+		require.Empty(t, record.Actions, "recording what the provider billed is no person's action")
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.PullChargeAfterCancel, "", ""), "refund review needs a recorded payment")
 		fleet := hostFleet(t, a.world)
-		sweepAlerts(t, a.world, incidentDB(t, a.world))
-		require.GreaterOrEqual(t, fleetFindingAlerts(t, fleet, record.ID), 1)
-		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "record-after-cancel", billing.ApproveProposalsParams{IDs: []billing.FindingID{record.ID}, Notes: "Record the confirmed provider charge"})
+		require.Equal(t, 1, incidentNoticeJobs(t, fleet, record.ID), "it is told")
+		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
+		closed, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", record.ID)
 		require.NoError(t, err)
-		require.Len(t, approved.Data, 1)
-		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
-		require.NotNil(t, approved.RunID)
-		chargeAfterCancelProposal(t, a, member)
+		require.Equal(t, billing.IncidentResolved, closed.State)
+		require.Nil(t, closed.ResolvedBy, "OpenRails recorded it")
+		chargeAfterCancelRefund(t, a, member)
 	})
 
-	t.Run("OR-J06-S151/a-proposal-closes-as-its-own-finding-approved-with-its-run-or-dismissed-as-ignored", func(t *testing.T) {
+	t.Run("OR-J06-S164/a-pull-incident-is-dismissed-with-its-reason-by-its-person", func(t *testing.T) {
 		a, feed, member, due := canceledCCBillMember(t)
-		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeAdvisory, nil)
-		record := onlyFinding(t, a.world, "pull.charge.missing")
-		require.Nil(t, record.ResolvedAt)
-		require.EqualValues(t, 1, record.SubjectCount, "a proposal is its own finding of one record")
-		require.Equal(t, record.CauseKey, record.SubjectKey)
-		require.Equal(t, []string{record.CauseKey}, findingRecords(t, a.alpha, record.ID))
+		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
+		chargeAfterCancelRefund(t, a, member)
+		refund := onlyIncident(t, a.world, incidents.PullChargeAfterCancel)
+		person := consoleStaff(t, a, "dismissing-person", billing.MerchantConfigManage)
 
-		approved, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "approve-once", billing.ApproveProposalsParams{IDs: []billing.FindingID{record.ID}, Notes: "Record the confirmed provider charge"})
+		// Dismissing says why.
+		status, raw := a.request(t, http.MethodPost, "/v1/merchant/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{})
+		require.Equal(t, http.StatusBadRequest, status, string(raw))
+		require.Contains(t, string(raw), `"param":"reason"`)
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{Reason: "refunded at CCBill"})
+		require.Equal(t, http.StatusOK, status, string(raw))
+		ignored, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund.ID)
 		require.NoError(t, err)
-		require.Len(t, approved.Data, 1)
-		require.Equal(t, billing.ProposalApproved, approved.Data[0].Outcome, "%+v", approved.Data[0])
-		require.NotNil(t, approved.RunID)
-		closed, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", record.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.FindingStatus("fixed"), closed.Status)
-		require.Equal(t, "approved", *closed.Resolution)
-		require.Equal(t, *approved.RunID, *closed.ApprovalRunID, "the approval run that applied it")
-		require.NotNil(t, closed.ResolvedBy)
-		require.Zero(t, closed.SubjectCount, "its record closed with it")
-		require.Equal(t, record.CauseKey, closed.SubjectKey)
-		again, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "ApproveProposals", "approve-again", billing.ApproveProposalsParams{IDs: []billing.FindingID{record.ID}, Notes: "Record it again"})
-		require.NoError(t, err)
-		require.Equal(t, billing.ProposalAlreadyResolved, again.Data[0].Outcome)
+		require.Equal(t, billing.IncidentDismissed, ignored.State)
+		require.Equal(t, "refunded at CCBill", *ignored.Reason)
+		require.NotNil(t, ignored.ResolvedBy, "dismissed as its person's")
+		require.False(t, ignored.NeedsPerson, "a dismissed incident is told no more")
 
-		chargeAfterCancelProposal(t, a, member)
-		refund := onlyFinding(t, a.world, "pull.charge.after_cancel")
-		dismissed, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "DismissProposals", billing.DismissProposalsParams{IDs: []billing.FindingID{refund.ID}, Notes: "refunded at CCBill"})
+		// Dismissed, no action runs on it, and a read that still lists the
+		// charge leaves it dismissed.
+		status, raw = actOn(t, a, consoleStaff(t, a, "refunding-person", billing.MerchantConfigManage, billing.MerchantCustomerManage), refund.ID, incidents.ActionRefundCharge,
+			billing.IncidentActionParams{Reason: "refund it after all"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
+		ccbillPull(t, a.world, feed, due.Add(-time.Hour), reconcile.ModeEnforce, nil)
+		again, err := invoke[*billing.Incident](t.Context(), a.alpha, "GetIncident", refund.ID)
 		require.NoError(t, err)
-		require.Equal(t, billing.ProposalDismissed, dismissed.Data[0].Outcome)
-		ignored, err := invoke[*billing.Finding](t.Context(), a.alpha, "GetFinding", refund.ID)
-		require.NoError(t, err)
-		require.Equal(t, billing.FindingStatus("ignored"), ignored.Status)
-		require.Equal(t, "dismissed", *ignored.Resolution)
-		require.Nil(t, ignored.ApprovalRunID)
-		require.Zero(t, ignored.SubjectCount)
-		listed := func(status billing.FindingStatus) []billing.FindingID {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListProposals", billing.ProposalListParams{Status: status})
+		require.Equal(t, billing.IncidentDismissed, again.State)
+		listed := func(state billing.IncidentState) []billing.IncidentID {
+			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.*", State: state})
 			require.NoError(t, err)
-			var ids []billing.FindingID
+			var ids []billing.IncidentID
 			for _, f := range page.Items {
 				ids = append(ids, f.ID)
 			}
 			return ids
 		}
-		require.NotContains(t, listed(""), record.ID, "the open list holds neither")
-		require.NotContains(t, listed(""), refund.ID)
-		require.Contains(t, listed("ignored"), refund.ID)
-		require.NotContains(t, listed("ignored"), record.ID)
-		require.Contains(t, listed("fixed"), record.ID)
-		require.NotContains(t, listed("fixed"), refund.ID)
-		redismissed, err := invoke[*billing.ProposalResults](t.Context(), a.alpha, "DismissProposals", billing.DismissProposalsParams{IDs: []billing.FindingID{refund.ID}, Notes: "again"})
-		require.NoError(t, err)
-		require.Equal(t, billing.ProposalAlreadyResolved, redismissed.Data[0].Outcome)
+		require.NotContains(t, listed(""), refund.ID, "the open list does not hold it")
+		require.Contains(t, listed(billing.IncidentDismissed), refund.ID)
+		status, raw = a.request(t, http.MethodPost, "/v1/merchant/incidents/"+refund.ID.String()+"/dismiss", person, billing.DismissIncidentParams{Reason: "again"})
+		require.Equal(t, http.StatusConflict, status, string(raw))
 	})
 
 	t.Run("OR-J17-S02/cancel-cannot-discard-an-accepted-renewal", func(t *testing.T) {
@@ -234,7 +205,7 @@ func TestCancellationCustody(t *testing.T) {
 		p.responseGate = gate
 		p.mu.Unlock()
 		defer gate.unblock()
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		select {
@@ -247,17 +218,17 @@ func TestCancellationCustody(t *testing.T) {
 		require.Equal(t, http.StatusOK, status, string(raw))
 		pending, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
-		require.Equal(t, due, *pending.CurrentPeriodEndsAt)
+		sameInstant(t, due, *pending.CurrentPeriodEndsAt)
 		require.Equal(t, billing.SubscriptionCanceled, pending.Status)
 		gate.unblock()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.CurrentPeriodEndsAt.Equal(due.Add(24*time.Hour))
 		}, 20*time.Second, 20*time.Millisecond)
 		canceled, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionCanceled, canceled.Status)
-		require.Equal(t, due.Add(24*time.Hour), *canceled.CurrentPeriodEndsAt)
+		sameInstant(t, due.Add(24*time.Hour), *canceled.CurrentPeriodEndsAt)
 		a.clock.Advance(25 * time.Hour)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		require.Len(t, p.effects(t), 2, "cancellation stops future work without losing the accepted payment")
@@ -323,7 +294,7 @@ func TestCancellationCustody(t *testing.T) {
 					}
 					canceled <- err
 				}()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					var blocked bool
 					err := a.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))", pid).Scan(&blocked)
 					return err == nil && blocked
@@ -397,14 +368,14 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, intents.StatusSucceeded, row.Status)
 				require.Empty(t, intents.EvidenceString(row, "cancel_revoked_access_at"))
 				current := subscriptionState(t, a, sub.ID, "canceled")
-				require.Equal(t, accepted.Renewal.PeriodStart, *current.CurrentPeriodStartsAt)
-				require.Equal(t, accepted.Renewal.PeriodEnd, *current.CurrentPeriodEndsAt)
+				sameInstant(t, accepted.Renewal.PeriodStart, *current.CurrentPeriodStartsAt)
+				sameInstant(t, accepted.Renewal.PeriodEnd, *current.CurrentPeriodEndsAt)
 				end := accepted.Renewal.PeriodEnd
 				if canceled.CanceledAt.After(end) {
 					end = *canceled.CanceledAt
 				}
-				require.Equal(t, end, *current.EndedAt)
-				require.Equal(t, canceled.CanceledAt, current.CanceledAt)
+				sameInstant(t, end, *current.EndedAt)
+				same(t, canceled.CanceledAt, current.CanceledAt)
 				require.Equal(t, canceled.CancelType, current.CancelType)
 				require.Nil(t, current.Dunning)
 				access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
@@ -421,7 +392,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					require.Equal(t, at.Before(accessEnd), access.Entitlements["nmi:engine"])
 				}
 				if a.clock.Now().Before(accessEnd) {
-					a.clock.Advance(accessEnd.Sub(a.clock.Now()) + time.Hour)
+					a.clock.advanceTo(accessEnd.Add(time.Hour))
 				}
 				require.NoError(t, rt.DB.RunInMerchantConn(ctx, func(ctx context.Context) error {
 					_, err := rt.IntentRunner().VerifyByID(ctx, row.ID)
@@ -434,9 +405,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FILTER (WHERE intent_type='subscription_collection'),count(*) FILTER (WHERE intent_type='nmi_refund') FROM "+pgx.Identifier{a.schema, "provider_intents"}.Sanitize()+" WHERE subscription_id=$1", sub.ID.UUID()).Scan(&collections, &refunds))
 				require.Equal(t, 1, collections)
 				require.Zero(t, refunds)
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.ChargeAfterCancelFindingType})
-				require.NoError(t, err)
-				require.Empty(t, findings.Items)
+				require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, intents.ChargeAfterCancel, ""))
 				p.money(t, 2, 2000)
 				if tc.name == "customer-expired-long-access" {
 					archiveBytes(t, a.alpha)
@@ -497,9 +466,9 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 					require.Equal(t, intents.StatusSucceeded, row.Status)
 				}
 				current := subscriptionState(t, a, sub.ID, "canceled")
-				require.Equal(t, canceled.CurrentPeriodStartsAt, current.CurrentPeriodStartsAt)
-				require.Equal(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
-				require.Equal(t, canceled.EndedAt, current.EndedAt)
+				same(t, canceled.CurrentPeriodStartsAt, current.CurrentPeriodStartsAt)
+				same(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+				same(t, canceled.EndedAt, current.EndedAt)
 				var windows int
 				require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{a.schema, "product_access"}.Sanitize()+" WHERE source_id=$1 AND source_type='subscription' AND starts_at=$2", sub.ID.String(), accepted.Renewal.PeriodStart).Scan(&windows))
 				require.Zero(t, windows)
@@ -507,7 +476,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoiceVoid, oldInvoice.Status)
 				fleet := startFleet(t, a.world)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					wakeJobs(t, fleet, "openrails.provider_operation")
 					var refunded int64
 					err := p.pool.QueryRow(t.Context(), "SELECT refunded FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()+" WHERE id=$1", intents.EvidenceString(row, "transaction_id")).Scan(&refunded)
@@ -515,7 +484,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				}, 15*time.Second, 20*time.Millisecond)
 				require.NoError(t, fleet.Stop(context.Background()))
 				unchanged := subscriptionState(t, a, replacement.ID, replacementState)
-				require.Equal(t, replacement, unchanged)
+				same(t, replacement, unchanged)
 				paidInvoice, err := a.alpha.Invoices().Get(t.Context(), invoice.ID)
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoicePaid, paidInvoice.Status)
@@ -552,7 +521,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 			}))
 			require.Equal(t, intents.StatusSucceeded, row.Status)
 			current := subscriptionState(t, a, sub.ID, "canceled")
-			require.Equal(t, accepted.Renewal.PeriodEnd, *current.CurrentPeriodEndsAt, "the late charge buys its period: an open checkout claims no slot")
+			sameInstant(t, accepted.Renewal.PeriodEnd, *current.CurrentPeriodEndsAt, "the late charge buys its period: an open checkout claims no slot")
 			paid, err := a.alpha.Invoices().Get(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 			require.NoError(t, err)
 			require.Equal(t, billing.InvoicePaid, paid.Status)
@@ -601,7 +570,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 						require.Equal(t, http.StatusOK, status, string(raw))
 						canceled = subscriptionState(t, a, sub.ID, "canceled")
 						if !tc.periodEndFirst {
-							require.Equal(t, a.clock.Now().Truncate(time.Microsecond), *canceled.EndedAt)
+							sameInstant(t, a.clock.Now().Truncate(time.Microsecond), *canceled.EndedAt)
 						}
 						access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"nmi:engine"}})
 						require.NoError(t, err)
@@ -622,17 +591,15 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				require.Equal(t, a.clock.Now().UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano), intents.EvidenceString(row, "cancel_revoked_access_at"))
 				require.NoError(t, intents.ValidateSubscriptionCollectionTerminal(row))
 				current := subscriptionState(t, a, sub.ID, "canceled")
-				require.Equal(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
-				require.Equal(t, canceled.EndedAt, current.EndedAt)
-				require.Equal(t, canceled.CanceledAt, current.CanceledAt)
+				same(t, canceled.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+				same(t, canceled.EndedAt, current.EndedAt)
+				same(t, canceled.CanceledAt, current.CanceledAt)
 				invoice, err := a.alpha.Invoices().Get(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 				require.NoError(t, err)
 				require.Equal(t, billing.InvoiceVoid, invoice.Status)
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.ChargeAfterCancelFindingType})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
+				require.Len(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, intents.ChargeAfterCancel, ""), 1)
 				fleet := startFleet(t, a.world)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					wakeJobs(t, fleet, "openrails.provider_operation")
 					var refunded int64
 					err := p.pool.QueryRow(t.Context(), "SELECT COALESCE(sum(refunded),0) FROM "+pgx.Identifier{p.schema, "transactions"}.Sanitize()).Scan(&refunded)
@@ -679,7 +646,7 @@ func TestCanceledUnknownRenewal(t *testing.T) {
 				}))
 				require.Equal(t, intents.StatusFailedTerminal, row.Status)
 				current := subscriptionState(t, a, sub.ID, "canceled")
-				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
+				same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt)
 				require.Nil(t, current.Dunning)
 				invoice, err := a.alpha.Invoices().Get(t.Context(), billing.InvoiceID(accepted.InvoiceID))
 				require.NoError(t, err)
@@ -707,7 +674,6 @@ func canceledCCBillMember(t *testing.T) (*authorityWorld, *httptest.Server, bill
 		rebill = w.clock.Now().Truncate(time.Second).Add(-time.Hour)
 		feed = dataLinkFeedFor(t, ccbillProvider, "0912233445566778801", rebill)
 		declareCCBill(w, feed.URL)
-		alertEmail(w)
 	})
 	price := ccbillMemberPrice(t, a.alpha)
 	due := rebill.Add(-time.Hour)
@@ -717,21 +683,17 @@ func canceledCCBillMember(t *testing.T) (*authorityWorld, *httptest.Server, bill
 	return a, feed, member, due
 }
 
-// chargeAfterCancelProposal checks member's one charge has its refund
-// proposal and no engine issue.
-func chargeAfterCancelProposal(t *testing.T, a *authorityWorld, member billing.DeclaredSubscription) {
+// chargeAfterCancelRefund checks member's one charge has its refund
+// incident and no engine issue.
+func chargeAfterCancelRefund(t *testing.T, a *authorityWorld, member billing.DeclaredSubscription) {
 	t.Helper()
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: member.Customer})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 1)
-	after, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "pull.charge.after_cancel"})
-	require.NoError(t, err)
-	require.Len(t, after.Items, 1)
-	require.Equal(t, "payment:"+payments.Items[0].ID.UUID().String(), after.Items[0].CauseKey)
-	require.Equal(t, "critical", after.Items[0].Severity)
-	require.NotNil(t, after.Items[0].Change)
-	require.Equal(t, billing.ChangeRefundChargeAfterCancel, after.Items[0].Change.Kind)
-	engine, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.charge_after_cancel"})
-	require.NoError(t, err)
-	require.Empty(t, engine.Items, "a provider's charge is never the engine's issue")
+	after := incidentsOf(t, a.alpha, incidents.PullChargeAfterCancel, "", "")
+	require.Len(t, after, 1)
+	require.Equal(t, "payment:"+payments.Items[0].ID.UUID().String(), after[0].Subject)
+	require.Equal(t, "critical", after[0].Severity)
+	require.Equal(t, []string{string(incidents.ActionRefundCharge)}, after[0].Actions)
+	require.Empty(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, intents.ChargeAfterCancel, ""), "a provider's charge is never the engine's own")
 }

@@ -92,7 +92,7 @@ engine's jobs run on its own River and AuthKit's on AuthKit's.
 
 - `server/cmd/openrails`: `run-server` (`--no-workers`, `--merchant-manifest`),
   `run-worker`, `migrate up|pg|status`, `version`, and the operator commands
-  (`merchants`, `merchant`, `book`, `billing`, `catalog`, `destructive-holds`,
+  (`merchants`, `merchant`, `book`, `billing`, `catalog`, `holds`,
   `admin-lockouts`, `workers`, …). `applyStandaloneMigrations` runs `engine.Migrate`,
   then `authkit.Migrate` with River's schema.
 - `Dockerfile`: builds billing-ui, the console and the payment page, embeds them, cross-compiles with `CGO_ENABLED=0`, and runs as uid 1001 on Alpine with `EXPOSE 3053`, a `/health/ready` healthcheck on the `PORT` variable's port (3053 unset; `port:` in `config.yaml` does not move it) and `CMD ["run-server"]`.
@@ -102,7 +102,7 @@ engine's jobs run on its own River and AuthKit's on AuthKit's.
 
 ## Interfaces
 
-- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)), including `ListOpenDestructiveHolds`; `console.FS`.
+- Go: `server.New`, `Run`, `Serve`, `Start`, `Handler`, `Routes`, `MetricsHandler`, `Engine`, `AuthKit`, and the control-plane methods ([server package](../../server/doc.go)); `console.FS`.
 - HTTP: the engine's catalog ([routes](../api/routes.md)), AuthKit's routes under its
   issuer path, `/admin`, `/health/live`, `/health/ready`; `/metrics` on the metrics port.
 - Configuration: `config.yaml` keys ([configuration](../standalone.md#configuration-reference)), the
@@ -182,7 +182,7 @@ Checks:
 
 ### 9. Destructive-action safeguards
 `PurgeMerchant` uses the engine's gated purge, `DeleteUnusedMerchant` refuses any
-activity, and the merchant handle's `POST /v1/merchant/destructive-holds/{id}/clear` (`ActingFor` the
+activity, and the merchant handle's `POST /v1/merchant/incidents/{id}/resolve` on a breaker trip or erasure hold (`ActingFor` the
 operator in process) needs a reason and a person other than the hold's opener. Gap:
 `DeleteMerchant`, `RestoreMerchant` and an operator's `RenameMerchant` record no
 actor; the caller audits them.

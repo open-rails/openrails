@@ -31,7 +31,7 @@ func TestProviderTermVersions(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the first read settles it")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
@@ -42,7 +42,7 @@ func TestProviderTermVersions(t *testing.T) {
 			t.Helper()
 			_, err := invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: psp, Subscriptions: []billing.SubscriptionID{sub.ID}})
 			require.NoError(t, err)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.psp_reads")
 				return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 			}, 2*time.Minute, 100*time.Millisecond, why)
@@ -61,7 +61,7 @@ func TestProviderTermVersions(t *testing.T) {
 
 		// Past the change, a read of the same terms adds no version and
 		// writes the history again.
-		c.a.clock.Advance(changed.Add(3 * claimDay).Sub(c.a.clock.Now()))
+		c.a.clock.advanceTo(changed.Add(3 * claimDay))
 		c.p.core.EditSchedule(m.schedule, func(s *nmimock.Schedule) { s.NextBilling = changed.Add(7 * claimDay) })
 		readAgain("the read past the change settles it")
 		require.Equal(t, 1, c.count(t, "subscription_changes", "subscription_id = $2 AND kind = 'terms'", id), "the same terms are no new version")
@@ -76,8 +76,8 @@ func TestProviderTermVersions(t *testing.T) {
 			"no stretch before the change counts the new amount")
 		require.EqualValues(t, weeklyTwelveMRR, mrrOf(t, c.a.alpha, sub.ID).Amount, "its MRR now is its current terms")
 
-		// NMI bills other terms than its price: one finding says so.
-		require.Equal(t, 1, c.count(t, "operator_findings", "finding_type = 'life.subscription.price_mismatch' AND resolved_at IS NULL AND cause_key LIKE 'price:%:12000000:USD:168H'"+
+		// NMI bills other terms than its price: one incident says so.
+		require.Equal(t, 1, c.count(t, "incidents", "type = 'subscription.terms' AND state = 'open' AND subject LIKE 'price_mismatch:price:%:12000000:USD:168H'"+
 			" AND evidence->>'subscriptions' = '1'"))
 		require.Empty(t, c.p.core.Calls(), "no Direct Post and no v5 write")
 	})
@@ -93,7 +93,7 @@ func TestProviderTermVersions(t *testing.T) {
 		setWritePosture(t, c.a.world, "readonly", c.a.alpha.MerchantID())
 		fleet := quietFleet(t, c.a.world)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return c.stored(t, m).Read != nil && c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the first read accepts NMI's $10.00 a week")
 		sub := onlySubscription(t, c.a.alpha, m.customer)
@@ -118,7 +118,7 @@ func TestProviderTermVersions(t *testing.T) {
 		// A read restates its history: its old period at the terms in force then.
 		_, err = invoke[*billing.ProviderReadRequest](t.Context(), c.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: readOf(t, c, "nmi").PSP.ID, Subscriptions: []billing.SubscriptionID{sub.ID}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, fleet, "openrails.psp_reads")
 			return c.count(t, "psp_reads", "reasons <> '{unverified}'") == 0
 		}, 2*time.Minute, 100*time.Millisecond, "the read settles it")

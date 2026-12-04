@@ -136,14 +136,16 @@ LEFT JOIN LATERAL (SELECT sum(p.amount)::bigint AS captured FROM billing.payment
 WHERE (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner <> 'engine')) AND b.total > COALESCE(c.captured, 0)`
 
 	// revenueMovesSQL: the balance movements that happened in [$2, $3), with the lot
-	// each names and, for a reversal's withdrawal, whether the lot is the
-	// reversed purchase's own (its cash returns the money).
-	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.owed, x.occurred_at, x.invoice_id IS NOT NULL,
+	// each names, whether it pays a bill (an invoice not of usage: a usage
+	// invoice's postings name it too) and, for a reversal's withdrawal, whether
+	// the lot is the reversed purchase's own (its cash returns the money).
+	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.owed, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
        lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, COALESCE(lot.source, ''), COALESCE('prod_' || lot.product_id::text, ''),
        COALESCE((SELECT sum(y.amount) FROM billing.balance_transactions y
         WHERE y.merchant_id = x.merchant_id AND y.lot_id = x.lot_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint,
        COALESCE(r.refunded_payment_id = lot.payment_id AND ri.origin <> 'usage', false)
 FROM billing.balance_transactions x
+LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
 LEFT JOIN billing.credit_lots lot ON lot.merchant_id = x.merchant_id AND lot.id = x.lot_id
 LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id AND x.type = 'refund'
 LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
@@ -448,7 +450,7 @@ func lotMoney(paid *int64, units int64, source, currency string, before, after i
 }
 
 // foldMoves folds the money of balance movements dated in the range: a
-// lot's spend outside an invoice is usage revenue at the lot's rate, a lapse
+// lot's spend that pays no bill is usage revenue at the lot's rate, a lapse
 // or a withdrawal from a lot other than the reversed purchase's own is
 // breakage, usage given back and owed written off are adjustments, and owed
 // repaid from a lot below its face is a discount; usage owed is revenue as it
@@ -463,7 +465,7 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		typ, currency   string
 		amount, owed    int64
 		at              time.Time
-		intoInvoice     bool
+		paysBill        bool
 		paid            *int64
 		lotCurrency     *string
 		units           *int64
@@ -474,7 +476,7 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 	var moves []move
 	for rows.Next() {
 		var m move
-		if err := rows.Scan(&m.typ, &m.currency, &m.amount, &m.owed, &m.at, &m.intoInvoice, &m.paid, &m.lotCurrency, &m.units, &m.source, &m.product, &m.before, &m.ownRefund); err != nil {
+		if err := rows.Scan(&m.typ, &m.currency, &m.amount, &m.owed, &m.at, &m.paysBill, &m.paid, &m.lotCurrency, &m.units, &m.source, &m.product, &m.before, &m.ownRefund); err != nil {
 			rows.Close()
 			return err
 		}
@@ -498,7 +500,7 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 			continue
 		}
 		switch {
-		case m.typ == "spend" && m.amount < 0 && !m.intoInvoice:
+		case m.typ == "spend" && m.amount < 0 && !m.paysBill:
 			post(currency, m.product, m.at, revenue.UsageRevenue, money)
 		case m.typ == "spend" && m.amount > 0:
 			// Usage given back: the revenue taken back, as a lot at face.

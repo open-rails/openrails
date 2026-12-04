@@ -144,7 +144,7 @@ func TestMerchantCustodyConfiguration(t *testing.T) {
 		require.Zero(t, redirected.Load(), "provider redirects cannot forward a private key to another endpoint")
 		after, err := invoke[*billing.ListPage[billing.Custodian]](t.Context(), a.alphaRemote, "ListCustodians")
 		require.NoError(t, err)
-		require.Equal(t, before, after)
+		same(t, before, after)
 		for _, check := range []struct {
 			merchant billing.MerchantID
 			key      string

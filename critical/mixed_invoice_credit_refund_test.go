@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -88,9 +89,7 @@ func (m *mixedSale) notice(t *testing.T, id, kind string, object stripemock.Obje
 }
 
 func mixedPendingRefund(t *testing.T) {
-	// Begun an hour ago: the refund settles twenty minutes on, never in the
-	// future.
-	m := newMixedSale(t, func(w *world) { w.clock.Advance(-time.Hour) })
+	m := newMixedSale(t)
 	a, p := m.a, m.p
 	payment := m.buy(t, "mixed-pending-refund")
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
@@ -153,7 +152,7 @@ func mixedPendingRefund(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
@@ -221,7 +220,7 @@ func mixedRefusedRefund(t *testing.T) {
 }
 
 func mixedRefundRefusedAcrossLapse(t *testing.T) {
-	m := newMixedSale(t, func(w *world) { w.clock.Advance(-366 * 24 * time.Hour) })
+	m := newMixedSale(t)
 	a, p := m.a, m.p
 	payment := m.buy(t, "mixed-refused-refund-across-lapse")
 	lot := paymentLot(t, a.alpha, m.customer, payment)
@@ -245,7 +244,7 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 		t.Fatal("refund did not reach the provider barrier")
 	}
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-	a.clock.Advance(grant.ExpiresAt.Add(time.Second).Sub(a.clock.Now()))
+	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	balance(t, a.alpha, m.customer, 0, 0, 0)
@@ -268,14 +267,15 @@ func mixedRefundRefusedAcrossLapse(t *testing.T) {
 	require.Equal(t, billing.CreditGrantExpired, grant.State)
 	require.Equal(t, []int64{-25_000_000}, lotTransactions(t, a.world, lot, "expire"))
 	require.Empty(t, lotTransactions(t, a.world, lot, "refund"))
-	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the lapsed pack; its sale was a year back")
+	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000}, revenueIn(t, a.alpha, instants(*grant.ExpiresAt, a.clock.Now().Add(time.Hour)), "USD"),
+		"from the lapse on, the lapsed pack; its sale was a year before")
 	require.Zero(t, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)))
 	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 25_000_000, billing.BalanceTransactionExpire: -25_000_000},
 		balanceMoves(t, a.alpha, m.customer, "USD"))
 }
 
 func mixedArrearsRefusedRefund(t *testing.T) {
-	m := newMixedSale(t, func(w *world) { w.clock.Advance(-366 * 24 * time.Hour) })
+	m := newMixedSale(t)
 	a, p := m.a, m.p
 	_, err := a.alpha.Customers().Update(t.Context(), m.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
 	require.NoError(t, err)
@@ -318,7 +318,7 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 		a.alpha.MerchantID().UUID(), payment.UUID()).Scan(&status))
 	require.Equal(t, "failed", status)
 	balance(t, a.alpha, m.customer, 25_000_000, 0, 25_000_000)
-	a.clock.Advance(grant.ExpiresAt.Add(time.Second).Sub(a.clock.Now()))
+	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	grant, err = invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", lot)
 	require.NoError(t, err)
@@ -330,7 +330,7 @@ func mixedArrearsRefusedRefund(t *testing.T) {
 }
 
 func mixedRefundExcessAcrossLapse(t *testing.T) {
-	m := newMixedSale(t, func(w *world) { w.clock.Advance(-366 * 24 * time.Hour) })
+	m := newMixedSale(t)
 	a, p := m.a, m.p
 	pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "small-pack", DisplayName: "Small pack", Ownership: catalog.OwnershipConsumable,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(7)), ExpiresAfterDays: ptr(365)}})
@@ -370,7 +370,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 		t.Fatal("refund did not reach the provider barrier")
 	}
 	balance(t, a.alpha, m.customer, 7, 0, 7)
-	a.clock.Advance(grant.ExpiresAt.Add(time.Second).Sub(a.clock.Now()))
+	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	fleet := quietFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	gate.unblock()
@@ -385,8 +385,9 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	p.core.ClearIntercepts()
 	// A verify of the first refund may still be reading behind the intercept:
 	// it ends, and schedules its next read, before the clock moves past it.
+	// Submitted a year before that read, it waits the backoff's cap.
 	settleOperations(t, fleet)
-	a.clock.Advance(20 * time.Minute)
+	a.clock.Advance(intents.DefaultBackoff.Cap + time.Minute)
 	jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
 	for _, job := range jobs.Jobs {
@@ -395,7 +396,7 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		read, err := a.alpha.Payments().Get(t.Context(), payment)
 		return err == nil && read.AmountRefunded == 10_000_000
 	}, 20*time.Second, 20*time.Millisecond)
@@ -406,14 +407,14 @@ func mixedRefundExcessAcrossLapse(t *testing.T) {
 	require.Equal(t, []int64{-7}, lotTransactions(t, a.world, lot, "expire"))
 	require.Empty(t, lotTransactions(t, a.world, lot, "refund"), "nothing was left for the refunds to withdraw")
 	booksAudited(t, a.world)
-	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000, "refunds": -10_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
-		"the pack lapsed whole, then both refunds settled against it; its sale was a year back")
+	require.Equal(t, map[string]int64{"breakage_revenue": 10_000_000, "refunds": -10_000_000}, revenueIn(t, a.alpha, instants(*grant.ExpiresAt, a.clock.Now().Add(time.Hour)), "USD"),
+		"from the lapse on, the pack lapsed whole, then both refunds settled against it; its sale was a year before")
 	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 7, billing.BalanceTransactionExpire: -7},
 		balanceMoves(t, a.alpha, m.customer, "USD"))
 }
 
 func mixedArrearsRefundExcess(t *testing.T) {
-	m := newMixedSale(t, func(w *world) { w.clock.Advance(-366 * 24 * time.Hour) })
+	m := newMixedSale(t)
 	a, p := m.a, m.p
 	_, err := a.alpha.Customers().Update(t.Context(), m.customer, billing.UpdateCustomerParams{CreditLimits: []billing.CreditLimit{{Currency: "USD", Amount: 5000}}})
 	require.NoError(t, err)
@@ -471,7 +472,7 @@ func mixedArrearsRefundExcess(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 6_000_000, read.AmountRefunded)
 	balance(t, a.alpha, m.customer, 3, 0, 3)
-	a.clock.Advance(grant.ExpiresAt.Add(time.Second).Sub(a.clock.Now()))
+	a.clock.advanceTo(grant.ExpiresAt.Add(time.Second))
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	grant, err = invoke[*billing.CreditGrant](t.Context(), a.alpha, "GetCreditGrant", lot)
 	require.NoError(t, err)

@@ -203,6 +203,7 @@ export const ko: BillingUiMessageBundle = {
     usedBy: "{names}에서 사용 중",
     makeDefault: "기본으로 설정",
     defaultUpdated: "기본 카드를 업데이트했습니다.",
+    keepDefault: "{card}을(를) 기본 카드로 유지",
     remove: "삭제",
     removeLabel: "{label} 삭제",
     removeTitle: "{label}을(를) 삭제할까요?",

@@ -19,16 +19,17 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
-// FindingTermsMismatch is one cause of misconfiguration for an operator: a
-// price whose live subscriptions their provider bills on other terms (amount
-// for the seats, currency or cycle) than it states. One finding per price
-// and terms, its subscriptions counted as reads settle them, resolved when
-// none remain. Their MRR is the provider's terms meanwhile.
-const FindingTermsMismatch = "life.subscription.price_mismatch"
+// TermsMismatch prefixes the subscription.terms subject of one cause of
+// misconfiguration for an operator: a price whose live subscriptions their
+// provider bills on other terms (amount for the seats, currency or cycle)
+// than it states. One incident per price and terms, its subscriptions
+// counted as reads settle them, resolved when none remain. Their MRR is the
+// provider's terms meanwhile.
+const TermsMismatch = "price_mismatch:"
 
 // mismatch is one cause: a price and the other terms its provider bills.
 type mismatch struct {
@@ -87,7 +88,7 @@ func syncMismatches(ctx context.Context, q *gen.Queries, merchant uuid.UUID, sub
 			causes[m] = true
 		}
 	}
-	open, err := q.ListPriceMismatchSubjects(ctx, gen.ListPriceMismatchSubjectsParams{MerchantID: merchant, FindingType: FindingTermsMismatch})
+	open, err := q.ListOpenIncidentSubjects(ctx, gen.ListOpenIncidentSubjectsParams{MerchantID: merchant, Type: incidents.SubscriptionTerms, Prefix: TermsMismatch})
 	if err != nil {
 		return err
 	}
@@ -150,7 +151,7 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 		}
 	}
 	if count == 0 {
-		_, err := findings.Clear(ctx, q, merchant, FindingTermsMismatch, m.subject())
+		_, err := incidents.Resolve(ctx, q, merchant, incidents.SubscriptionTerms, nil, TermsMismatch+m.subject())
 		return err
 	}
 	slices.Sort(psps)
@@ -169,8 +170,8 @@ func syncMismatch(ctx context.Context, q *gen.Queries, merchant uuid.UUID, m mis
 		"Map them to the price they are charged, or correct the price. Their MRR counts what the provider charges.",
 		count, price.PublicID, moneyutil.FormatAmount(m.amount, m.currency), every(m.cycle),
 		moneyutil.FormatAmount(models.DerefInt64(price.Amount), models.DerefStr(price.Currency)), every(priceCycle))
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: merchant, FindingType: FindingTermsMismatch, SubjectKey: m.subject(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: merchant, Type: incidents.SubscriptionTerms, Subject: TermsMismatch + m.subject(),
+		Action: action, Evidence: evidence}, incidents.Item{Key: m.subject(), Body: evidence})
 	return err
 }
 

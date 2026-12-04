@@ -33,15 +33,10 @@ func membershipOnCard(t *testing.T, a *authorityWorld, p *providerLedger, hours 
 }
 
 func TestExpiringCard(t *testing.T) {
-	// A 45-day term bought on the first of a month three months back, on a
-	// card whose month ends before the renewal, in the next month: every
-	// instant stays in the past.
+	// A 45-day term bought on the first of a month, on a card whose month
+	// ends before the renewal, in the next month.
 	const hours = 45 * 24
-	monthStart := func(w *world) {
-		now := w.clock.Now()
-		first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -3, 0)
-		w.clock.Advance(first.Sub(now))
-	}
+	monthStart := func(w *world) { w.clock.advanceTo(w.clock.nextMonthStart(time.UTC)) }
 	expiring := func(a *authorityWorld) stripemock.Card {
 		now := a.clock.Now()
 		return stripemock.Card{Brand: "visa", Last4: "4242", ExpMonth: int(now.Month()), ExpYear: now.Year()}
@@ -51,12 +46,12 @@ func TestExpiringCard(t *testing.T) {
 			a, p := newPaymentWorld(t, monthStart)
 			sub := membershipOnCard(t, a, p, hours, expiring(a))
 			fleet := startFleet(t, a.world)
-			a.clock.Advance(sub.CurrentPeriodEndsAt.Add(-8 * 24 * time.Hour).Sub(a.clock.Now()))
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-8 * 24 * time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Zero(t, noticeCount(t, a, "payment_method_update_required"), "eight days out the updaters still have their turn")
 			a.clock.Advance(24 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
-			require.Eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
+			eventually(t, func() bool { return noticeCount(t, a, "payment_method_update_required") == 1 }, 20*time.Second, 20*time.Millisecond,
 				"a week before the renewal the card still expires before it: its member is asked")
 			a.clock.Advance(24 * time.Hour)
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
@@ -69,7 +64,7 @@ func TestExpiringCard(t *testing.T) {
 			a, p := newPaymentWorld(t, monthStart)
 			sub := membershipOnCard(t, a, p, hours, stripemock.Card{Brand: "visa", Last4: "4242"})
 			fleet := startFleet(t, a.world)
-			a.clock.Advance(sub.CurrentPeriodEndsAt.Add(-6 * 24 * time.Hour).Sub(a.clock.Now()))
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-6 * 24 * time.Hour))
 			runRegistered(t, fleet, "openrails.billing_pass", 1)
 			require.Zero(t, noticeCount(t, a, "payment_method_update_required"))
 		})

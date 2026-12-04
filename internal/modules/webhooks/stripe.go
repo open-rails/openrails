@@ -16,7 +16,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payment"
 
-	"github.com/open-rails/openrails/internal/modules/alerting"
+	"github.com/open-rails/openrails/internal/incidents"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -27,7 +27,6 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/disputerules"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/findings"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -38,7 +37,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/paymentmethods"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
-	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 	"github.com/open-rails/openrails/internal/shared/normalize"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
@@ -536,7 +534,7 @@ func (s *StripeWebhookService) handlePaymentMethodDetached(ctx context.Context, 
 			}
 			return MarkWebhookProcessedInTx(ctx, tx)
 		}
-		method, err := payments.RemoveDetachedStripePaymentMethod(ctx, txdb, pm.ID)
+		method, err := payments.RemoveDetachedStripePaymentMethod(ctx, txdb, pm.ID, s.now())
 		if err != nil {
 			return err
 		}
@@ -707,18 +705,12 @@ func recordStripeDetachedPaymentMethodFinding(ctx context.Context, database *db.
 		"customer_id":       method.CustomerID.String(),
 	})
 	if err != nil {
-		return fmt.Errorf("marshal detached stripe payment-method finding: %w", err)
+		return fmt.Errorf("marshal detached stripe payment-method incident: %w", err)
 	}
 	action := "Collect a replacement payment method in Stripe and verify the subscription default before resuming collection."
-	if _, err := findings.Raise(ctx, database.Gen(ctx), findings.Observation{
-		MerchantID:        merchantID.UUID(),
-		FindingType:       "consistency.stripe_payment_method_detached",
-		SubjectKey:        method.HoldingPSP().String() + ":" + method.RailMethodRef,
-		Status:            "requires_review",
-		RecommendedAction: &action,
-		Evidence:          evidence,
-	}); err != nil {
-		return fmt.Errorf("record detached stripe payment-method finding: %w", err)
+	if _, err := incidents.Raise(ctx, database.Gen(ctx), incidents.Incident{Merchant: merchantID.UUID(), Type: incidents.CardMissing, Subject: "stripe_detached",
+		Action: action, Evidence: evidence}, incidents.Item{Key: method.HoldingPSP().String() + ":" + method.RailMethodRef, Body: evidence}); err != nil {
+		return fmt.Errorf("record detached stripe payment-method incident: %w", err)
 	}
 	return nil
 }
@@ -794,10 +786,6 @@ func (s *StripeWebhookService) handleCheckoutSessionCompleted(ctx context.Contex
 	return s.refuseUnknownCheckout(ctx, sess)
 }
 
-// StripeCheckoutUnhonored is the refusal code for a paid Checkout Session
-// that names no collection of OpenRails'.
-const StripeCheckoutUnhonored = "stripe_checkout_unhonored"
-
 // refuseUnknownCheckout raises the repair a paid page with no collection
 // needs, as an unhonored CCBill sale does, and refuses the event for good.
 func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess stripeCheckoutSession) error {
@@ -807,16 +795,16 @@ func (s *StripeWebhookService) refuseUnknownCheckout(ctx context.Context, sess s
 	if transaction == "" {
 		transaction = sess.ID
 	}
-	if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
-		Provider: string(models.RailStripe), Operation: StripeCheckoutUnhonored, TransactionID: transaction,
-		IdempotencyKey: StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
+	if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
+		Provider: string(models.RailStripe), Operation: payment.StripeCheckoutUnhonored, TransactionID: transaction,
+		IdempotencyKey: payment.StripeCheckoutUnhonored + ":" + sess.ID, Err: refused,
 		Action:   fmt.Sprintf("Stripe Checkout Session %s was paid, but OpenRails has no collection for it, so nothing was granted. Refund payment %s in Stripe.", sess.ID, transaction),
 		Metadata: map[string]any{"checkout_session_id": sess.ID, "order_attempt_id": named, "payable_id": strings.TrimSpace(sess.Metadata["order_id"])},
 	}); err != nil {
 		return fmt.Errorf("record unhonored Stripe checkout repair alert: %w", err)
 	}
 	s.Log.ErrorContext(ctx, "Paid Stripe Checkout Session names no collection: refund it in Stripe", "checkout_session_id", sess.ID, "payment_intent", sess.PaymentIntent)
-	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: StripeCheckoutUnhonored, Err: refused})
+	return MarkWebhookErrorNonRetryable(&WebhookRefusal{Code: payment.StripeCheckoutUnhonored, Err: refused})
 }
 
 func (s *StripeWebhookService) handleCheckoutSessionAsyncPaymentFailed(ctx context.Context, obj json.RawMessage) error {
@@ -1038,7 +1026,7 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 	}
 	if reversal != nil {
 		// A later notice booked what an earlier one could not.
-		if err := (&reconcile.PGStore{DB: s.DB}).ResolveRaisedFinding(ctx, alerting.FindingLedgerUnbooked, stripeDisputeRepairKey(disputeID)); err != nil {
+		if err := incidents.ClearOn(ctx, s.DB, incidents.LedgerUnbooked, "", stripeDisputeRepairKey(disputeID)); err != nil {
 			return fmt.Errorf("resolve stripe dispute ledger repair: %w", err)
 		}
 	}
@@ -1061,7 +1049,7 @@ func (s *StripeWebhookService) handleDispute(ctx context.Context, eventType stri
 			action = fmt.Sprintf("Stripe dispute %s is on charge %s (transaction %s), whose refunds leave less than the charged amount to reverse, so OpenRails books no second reversal. Contest the dispute in Stripe and cite the refund; if a refund of it is still unresolved, resolve that first. If you lose the dispute, the loss is outside OpenRails' books.", disputeID, billing.PaymentID(original.ID).String(), original.TransactionID)
 		}
 		// Every notice of one dispute is the same loss: one finding, refreshed.
-		if err := alerting.RecordLedgerRepair(ctx, s.DB, s.now(), alerting.LedgerRepair{
+		if err := incidents.RecordLedgerRepair(ctx, s.DB, s.now(), incidents.LedgerRepair{
 			Action:            action,
 			Provider:          "stripe",
 			Operation:         "dispute_reversal",

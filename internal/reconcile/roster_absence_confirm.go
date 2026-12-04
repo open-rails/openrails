@@ -10,7 +10,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/logx"
 )
 
@@ -69,11 +69,8 @@ func recordProviderRecordAbsent(ctx context.Context, q *gen.Queries, sub *models
 	if err != nil {
 		return err
 	}
-	action := providerAbsentAction(string(sub.Rail), sub.RailSubscriptionID)
-	source := string(billing.ProposalSourceVerification)
-	_, err = findings.Raise(ctx, q, findings.Observation{MerchantID: sub.MerchantID, PspID: &sub.PspID, Source: &source,
-		FindingType: FindingProviderRecordAbsent, SubjectKey: "subscription:" + sub.ID.String(),
-		Status: string(FindingStatusRequiresReview), RecommendedAction: &action, Evidence: evidence})
+	_, err = incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, PSP: &sub.PspID,
+		Type: FindingProviderRecordAbsent, Subject: "subscription:" + sub.ID.String(), Action: providerAbsentAction(string(sub.Rail), sub.RailSubscriptionID), Evidence: evidence})
 	return err
 }
 

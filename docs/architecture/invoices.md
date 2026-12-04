@@ -50,12 +50,12 @@ Checks:
 `ConfirmInvoice` reads the provider, never trusting the browser. A lost sale answer
 is settled by reads (`collect`, `absentSale`). NMI's definitive decline under
 its order ends it unpaid. An empty order search keeps its payment `processing` with a
-high `life.sale.unresolved` finding until 24 hours after `submitted_at`, then
+high `operation.unsettled` incident until 24 hours after `submitted_at`, then
 releases it unpaid. A retained payment receipt prevents release. An operator may
 release an empty order earlier with
 `intents resolve --not-executed`, an actor and a reason. Both releases reopen
-the invoice with a processing failure, resolve the unresolved finding and raise
-`life.sale.released_unconfirmed`: search absence is not proof that no money moved.
+the invoice with a processing failure, clear the unsettled item and raise one
+released unconfirmed: search absence is not proof that no money moved.
 Failed searches and orders containing unqualified transactions stay processing.
 A released checkout becomes eligible for expiry. A terminal released intent stops
 verification and cannot accept a receipt resolution; later money is refunded
@@ -76,14 +76,14 @@ Checks:
 
 An approved new-card sale whose card cannot be read still pays the invoice and
 grants access. The intent retains its receipt and retries storage without charging
-again; `life.sale.card_not_saved` identifies the customer, invoice and any opened
+again; a `card.missing` incident identifies the customer, invoice and any opened
 subscription until storage recovers. The subscription waits for its method. Late
 storage also records the accepted card-on-file agreement for a reusable card,
 including a one-time purchase, once. Gateway refusals retain `request_refused` and
 `gateway_refused` evidence and use the response code for `last_payment_error`;
 they do not count as card declines. A saved NMI card refused 300 "Invalid Customer
 Vault Id" whose vault NMI then answers missing is kept, not parked: a key for
-another gateway account answers the same. `life.sale.vault_missing`, under the
+another gateway account answers the same. A `card.missing` incident, under the
 card's PSP, asks the operator to check the PSP credentials, then the customer for a
 new card; a successful sale on the card closes it (OR-J09-S79).
 
@@ -95,6 +95,7 @@ currency differs from the invoice. NMI sales, Stripe sales and Stripe Checkout g
 Checkout payment of such a total is refused `payment_option_unavailable` before anything is sent;
 a purchase with payment supplied on creation rejects it before starting a charge. An
 off-channel payment must equal the total (`payment_exceeds_due`).
+A Stripe Checkout session turns Adaptive Pricing off (`adaptive_pricing[enabled]=false`), whatever the account's dashboard says: the customer pays the invoice's currency, never a local one the ledger would have to convert.
 
 Checks:
 - OR-J09-S01 pins 29,970,000 micros as 2997 `usd` cents at Stripe; OR-J09-S06
@@ -102,6 +103,7 @@ Checks:
 - OR-J08-S01: cart and preview return literal line totals.
 - OR-J09-S77: a card payment of a sub-cent total is refused before any charge.
 - OR-J09-S78: Stripe Checkout of a sub-cent total is refused before any session.
+- OR-J08-S102: a Stripe Checkout session asks the bill's currency and amount, with Adaptive Pricing off.
 
 ### 4. Access control and tenant isolation
 `/v1/me` routes act on the authenticated customer. Paying needs an interactive customer credential or a pay URL tied to that exact invoice and checkout origin. The application routes require `merchant:invoices:manage` or `root:invoices:manage`. Staff invoice reads use customer-support permissions. Invoice queries use the merchant scope.

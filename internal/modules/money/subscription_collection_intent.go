@@ -19,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failpoint"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -103,10 +103,8 @@ func (h *SubscriptionCollectionHandler) Execute(ctx context.Context, in gen.Bill
 		if errors.Is(err, nmi.ErrV5Missing) {
 			evidence, _ := json.Marshal(map[string]any{"operation_id": in.ID, "subscription_id": p.Renewal.SubscriptionID, "payment_method_id": p.PaymentMethodID, "psp_id": p.Instrument.PSPID})
 			action := fmt.Sprintf("NMI answers the saved card %s of subscription %s missing under this PSP's current key, so its renewal cannot be charged and keeps retrying; check the PSP credentials, then ask the customer to add a new card. This closes when the renewal completes", p.PaymentMethodID, p.Renewal.SubscriptionID)
-			if _, err := findings.Raise(ctx, h.DB.Gen(ctx), findings.Observation{
-				MerchantID: in.MerchantID, FindingType: FindingRenewalVaultMissing, PspID: &p.Instrument.PSPID, SubjectKey: in.ID.String(),
-				Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-			}); err != nil {
+			if _, err := incidents.Raise(ctx, h.DB.Gen(ctx), incidents.Incident{Merchant: in.MerchantID, Type: incidents.CardMissing, PSP: &p.Instrument.PSPID,
+				Subject: RenewalVaultMissing, Action: action, Evidence: evidence}, incidents.Item{Key: in.ID.String(), Body: evidence}); err != nil {
 				h.Log.ErrorContext(ctx, "engine collection: could not record the missing-renewal-vault finding", logx.Err(err), "operation_id", in.ID)
 			}
 		}
@@ -538,10 +536,10 @@ func (h *SubscriptionCollectionHandler) completion(ctx context.Context, in gen.B
 				return err
 			}
 		}
-		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, FindingSubmissionUnresolved, in.ID.String()); err != nil {
+		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.OperationUnsettled, SubmissionUnresolved, in.ID.String()); err != nil {
 			return err
 		}
-		if _, err := findings.Clear(ctx, d.Gen(ctx), in.MerchantID, FindingRenewalVaultMissing, in.ID.String()); err != nil {
+		if _, err := incidents.ClearSubject(ctx, d.Gen(ctx), in.MerchantID, incidents.CardMissing, RenewalVaultMissing, in.ID.String()); err != nil {
 			return err
 		}
 		return intents.NewStore(d).CompleteSubscriptionCollection(ctx, in, outcome, h.now())
@@ -715,7 +713,7 @@ func (h *SubscriptionCollectionHandler) completeDecline(ctx context.Context, in 
 			if gate := destructive.New(d).Check(ctx, in.MerchantID); !gate.Allowed {
 				blocked = gate.Reason
 			}
-			return h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Prepared: &p.Renewal, DeclinedMethodRef: p.Instrument.RailMethodRef, Rail: models.Rail(in.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, RetryAfter: verdict.RetryAfter, DeclinedAt: declined, CustomerAttempt: p.Initiator == charge.InitiatorCustomer})
+			return h.lifecycle(d).FailMembership(ctx, &subscriptions.FailMembershipParams{Prepared: &p.Renewal, DeclinedMethodRef: p.Instrument.RailMethodRef, Rail: models.Rail(in.Rail), SubscriptionID: &p.Renewal.SubscriptionID, FailureID: in.ID, FailureCode: &code, FailureReason: &reason, Classified: &verdict, Decline: action, AttemptRecorded: true, TerminalCertainty: certainty, TerminalBlocked: blocked, RetryAfter: verdict.RetryAfter, DeclinedAt: declined, CustomerAttempt: p.Initiator == charge.InitiatorCustomer})
 		}
 		return nil
 	})

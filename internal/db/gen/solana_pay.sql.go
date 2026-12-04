@@ -238,30 +238,6 @@ func (q *Queries) ScheduleSolanaPayWatch(ctx context.Context, arg ScheduleSolana
 	return err
 }
 
-const solanaTransferRecorded = `-- name: SolanaTransferRecorded :one
-SELECT EXISTS (
-    SELECT 1 FROM billing.operator_findings f
-    JOIN billing.operator_finding_records r ON r.merchant_id = f.merchant_id AND r.finding_id = f.id
-    WHERE f.merchant_id = $1::uuid AND f.finding_type = $2::text
-      AND f.psp_id IS NULL AND f.cause_key = '' AND r.subject_key = $3::text
-)::boolean AS recorded
-`
-
-type SolanaTransferRecordedParams struct {
-	MerchantID  uuid.UUID
-	FindingType string
-	SubjectKey  string
-}
-
-// Whether a transfer is already a record of the merchant's finding of
-// finding_type (one finding per type), in any state.
-func (q *Queries) SolanaTransferRecorded(ctx context.Context, arg SolanaTransferRecordedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, solanaTransferRecorded, arg.MerchantID, arg.FindingType, arg.SubjectKey)
-	var recorded bool
-	err := row.Scan(&recorded)
-	return recorded, err
-}
-
 const solanaTransferSettledElsewhere = `-- name: SolanaTransferSettledElsewhere :one
 SELECT EXISTS (
     SELECT 1 FROM billing.provider_intents

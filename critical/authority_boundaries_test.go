@@ -34,7 +34,7 @@ func TestAuthorityBoundaries(t *testing.T) {
 		require.Equal(t, "Owned product", read.DisplayName)
 		merchant, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", product.ID)
 		require.NoError(t, err)
-		require.Equal(t, read, merchant)
+		same(t, read, merchant)
 		// An admin write's authority is its permission: a stale session updates a customer.
 		stale := a.remote(t, a.alpha.MerchantID(), authtest.StaleSession(t, a.auth, a.aliceToken))
 		_, err = stale.Customers().Update(t.Context(), billing.CustomerID(uuid.New()), billing.UpdateCustomerParams{})
@@ -43,12 +43,14 @@ func TestAuthorityBoundaries(t *testing.T) {
 	t.Run("OR-J01-S02/every-route-refuses-a-missing-malformed-or-foreign-credential", func(t *testing.T) {
 		// The payment world arms Stripe, so its customer routes mount; one
 		// with Vault-held configuration mounts the configuration edits.
-		a, _ := newPaymentWorld(t)
+		// Neither limits a buyer: the sweep sends each route three times
+		// from one address, and the purchase bucket counts before the gate.
+		a, _ := newPaymentWorld(t, buyerLimitsOff)
 		probed := credentialSweep(t, a)
 		t.Setenv(vaulttest.AddrEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_ADDR"))
 		t.Setenv(vaulttest.TokenEnv, os.Getenv("OPENRAILS_CRITICAL_VAULT_TOKEN"))
 		vault := vaulttest.New(t)
-		edits := newAuthorityWorld(t, func(w *world) {
+		edits := newAuthorityWorld(t, buyerLimitsOff, func(w *world) {
 			w.cfg.Vault = vault.Config()
 			w.deps.Vault = vault.Client()
 		})

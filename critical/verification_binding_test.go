@@ -20,9 +20,11 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
+	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/stripemock"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 	"github.com/riverqueue/river"
@@ -179,17 +181,17 @@ func TestVerificationBinding(t *testing.T) {
 		// never heard of the subscription.
 		old.RenewSubscription(remote, true)
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+remote)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
+		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond,
 			"the unverified row must be read from the account that owns it")
-		require.Never(t, func() bool {
+		holds(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err != nil || current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status != billing.SubscriptionCanceled
 		}, 2*time.Second, 50*time.Millisecond, "another account's absence is no evidence about this subscription")
 		require.False(t, accounts.read("sk_test_new", "/v1/subscriptions/"+remote), "a sibling account is never asked about a subscription it does not own")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionActive && current.CurrentPeriodStartsAt.Equal(*sub.CurrentPeriodEndsAt)
 		}, 20*time.Second, 20*time.Millisecond, "the owning account's renewal is the evidence the row converges on")
@@ -204,7 +206,7 @@ func TestVerificationBinding(t *testing.T) {
 		// The owning account really ended the subscription, but the deployment
 		// has not enabled destructive convergence.
 		old.CancelSubscription(remote)
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()) + 49*time.Hour)
+		a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(49 * time.Hour))
 		// The flag commits while the fleet and its listener are stopped. The
 		// next billing pass recovers the durable row even though it missed NOTIFY.
 		database, err := producerDB(a.pool, a.schema)
@@ -223,10 +225,10 @@ func TestVerificationBinding(t *testing.T) {
 		asked := accounts.count("sk_test_old", "/v1/subscriptions/"+remote)
 		fleet := quietFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
-		require.Eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
-		require.Never(t, func() bool {
+		eventually(t, func() bool { return accounts.count("sk_test_old", "/v1/subscriptions/"+remote) > asked }, 20*time.Second, 20*time.Millisecond)
+		holds(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
-			return err != nil || current.Status == billing.SubscriptionCanceled
+			return err == nil && current.Status != billing.SubscriptionCanceled
 		}, 2*time.Second, 50*time.Millisecond, "the kill switch holds every convergence cancel")
 		held, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
@@ -237,7 +239,7 @@ func TestVerificationBinding(t *testing.T) {
 		armDestructive(t, a, true)
 		a.clock.Advance(time.Hour + time.Minute)
 		wakeJobs(t, fleet, "openrails.psp_reads")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 20*time.Second, 50*time.Millisecond, "once enabled, the same subscription converges on targeted retry")
@@ -251,7 +253,7 @@ func TestVerificationBinding(t *testing.T) {
 		body := stripeNotice(t, "evt_held_cancel", "customer.subscription.deleted", old.Subscription(remote))
 		status, raw := callback(t, a, "acct_old", body, stripeSignature(body, "whsec_acct_old"))
 		require.Equal(t, http.StatusOK, status, raw)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionStatus("unverified")
 		}, 30*time.Second, 50*time.Millisecond, "a cancel the switch holds parks the row for another read")
@@ -260,7 +262,7 @@ func TestVerificationBinding(t *testing.T) {
 		require.True(t, access.Entitlements["stripe:member"], "a held cancel keeps access")
 		armDestructive(t, a, true)
 		refreshMerchant(t, fleet, a.alpha.MerchantID().UUID())
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			return err == nil && current.Status == billing.SubscriptionCanceled
 		}, 30*time.Second, 50*time.Millisecond, "once allowed, the held cancel converges without another webhook")
@@ -308,7 +310,7 @@ func TestVerificationBinding(t *testing.T) {
 		// records suffice even when the flag arrives in a large import burst.
 		for _, i := range []int{0, members - 1} {
 			customer := book.Customers[i].Customer
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				subs, err := invoke[*billing.ListPage[billing.Subscription]](t.Context(), a.alpha, "ListSubscriptions", billing.SubscriptionListParams{CustomerID: customer})
 				return err == nil && len(subs.Items) == 1 && subs.Items[0].Status == billing.SubscriptionActive && subs.Items[0].CurrentPeriodEndsAt.After(now)
 			}, 2*time.Minute, 50*time.Millisecond, "the archived account's flagged renewals are read with its own credentials")
@@ -336,7 +338,7 @@ func TestVerificationBinding(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		renewal := p.core.RenewSchedule(*sub.RailSubscriptionID, true)
 		require.True(t, renewal.At.Equal(due), "NMI bills the renewal at the period's end, not %s", renewal.At)
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		// A pull reads in links, a run each, and each run reads the switch
 		// as it starts. The run of the link holding the renewal reads it on,
 		// then the operator turns it off while that run reads NMI's
@@ -385,10 +387,9 @@ func TestVerificationBinding(t *testing.T) {
 		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: customer, Entitlements: []string{key}})
 		require.NoError(t, err)
 		require.True(t, access.Entitlements[key], "a switch turned off before the pull's convergence holds its retractions")
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "derive.grant_effect.mismatch"})
-		require.NoError(t, err)
-		require.Len(t, findings.Items, 1, "the pull's convergence saw the drift")
-		require.Equal(t, billing.FindingStatus("reconcile_required"), findings.Items[0].Status)
+		drift := incidentsOf(t, a.alpha, incidents.AccessUnjustified, converge.KindGrantEffect.Subject, "")
+		require.Len(t, drift, 1, "the pull's convergence saw the drift")
+		require.False(t, drift[0].NeedsPerson, "OpenRails repairs it once the switch allows")
 	})
 }
 
@@ -442,9 +443,7 @@ func nmiAccountsWorld(t *testing.T) (*authorityWorld, *nmiAccounts) {
 	t.Helper()
 	accounts := &nmiAccounts{cores: map[string]*nmimock.Mock{}}
 	a := newAuthorityWorld(t, func(w *world) {
-		w.clock.Advance(-30 * 24 * time.Hour)
-		now := w.clock.Now()
-		w.clock.Advance(now.Truncate(24 * time.Hour).Sub(now))
+		w.clock.advanceTo(w.clock.nextLocalMidnight(time.UTC))
 		for _, key := range []string{"nmi-old-key", "nmi-new-key"} {
 			accounts.cores[key] = nmimock.NewUnstarted(nmimock.Options{Clock: w.clock.Now})
 		}

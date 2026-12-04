@@ -299,6 +299,17 @@ func (c *Cache) Forget(id billing.MerchantID) {
 // forced one waits for a load begun after it was asked for. Each caller waits
 // within its own ctx.
 func (c *Cache) load(ctx context.Context, id billing.MerchantID, e *entry, force bool) (Set, error) {
+	if ctx.Value(loadOf{c, id}) != nil {
+		// A read by the load's own reconciliation (an incident it raises
+		// reading the merchant's settings) answers what is served, never
+		// waiting on itself.
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		if e.loaded {
+			return e.set, nil
+		}
+		return e.set, fmt.Errorf("%w: its first load is reading it", ErrUnavailable)
+	}
 	e.mu.Lock()
 	asked := e.begun
 	for {
@@ -338,6 +349,12 @@ func (c *Cache) load(ctx context.Context, id billing.MerchantID, e *entry, force
 	}
 }
 
+// loadOf marks the context of a load of one merchant.
+type loadOf struct {
+	cache *Cache
+	id    billing.MerchantID
+}
+
 // begin starts a load of the merchant; e.mu is held.
 func (c *Cache) begin(id billing.MerchantID, e *entry) (*loading, error) {
 	c.mu.Lock()
@@ -352,7 +369,7 @@ func (c *Cache) begin(id billing.MerchantID, e *entry) (*loading, error) {
 	e.loading = l
 	go func() {
 		defer c.reloads.Done()
-		ctx, cancel := context.WithTimeout(c.base, loadTimeout)
+		ctx, cancel := context.WithTimeout(context.WithValue(c.base, loadOf{c, id}, true), loadTimeout)
 		defer cancel()
 		l.set, l.err = c.loadNow(ctx, id, e)
 		e.mu.Lock()

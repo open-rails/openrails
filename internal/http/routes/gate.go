@@ -702,6 +702,64 @@ func (e *Env) staffCan(r *httprequest.Request, routeKey string, items int64) err
 	return nil
 }
 
+// permCan answers whether the request's admitted staff member holds a
+// permission pair at the merchant this route admitted it for, acting in
+// person (handlers.PermCan): what an incident action needs besides its
+// route. A name the Authenticator does not know is held by no one.
+func (e *Env) permCan(r *httprequest.Request, merchantName, rootName billing.Permission) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !admitted || !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	pair := Pair{merchantName, rootName}
+	switch allowed, err := holds(ctx, v, root, staff.Merchant, asked(e.Auth, pair)); {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, "this also needs "+string(merchantName)+" or "+string(rootName))
+	case !inPerson(staff.Identity):
+		return billingauth.Refusal(billing.CodePersonRequired)
+	}
+	return nil
+}
+
+// rootCan answers whether the request's admitted caller holds its route's
+// root: permission in the Authenticator's root scope (handlers.RootCan): the
+// deployment's incidents are a root's alone. The in-process host does.
+func (e *Env) rootCan(r *httprequest.Request) error {
+	ctx := r.Request.Context()
+	staff, admitted := billingauth.StaffFromContext(ctx)
+	if !admitted {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	if staff.Identity.Issuer == billingauth.HostIssuer && staff.Identity.Subject == hostSubject {
+		return nil
+	}
+	route, ok := routeByKey(staff.Route)
+	v, verified := billingauth.VerifiedFrom(ctx)
+	if !ok || !verified {
+		return billingauth.Refusal(billing.CodeAuthenticationRequired)
+	}
+	root, err := rootScope(ctx, e.Auth)
+	if err != nil {
+		return err
+	}
+	name := asked(e.Auth, route.Needs()).Root
+	switch allowed, err := can(ctx, v, root, string(name)); {
+	case err != nil:
+		return err
+	case !allowed:
+		return billingauth.Refusal(billing.CodePermissionRequired, "the deployment's incidents need "+string(route.Needs().Root))
+	}
+	return nil
+}
+
 // routeByKey reads the catalog at request time: the catalog's declarations
 // refer to staffCan, so it cannot read the index statically.
 var routeByKey func(key string) (Route, bool)
@@ -824,12 +882,15 @@ func adminAccess(e *Env) router.Handler {
 		}
 		g := e.Groups
 		support := has(g.Admin, needAdminRead)
+		// The deployment's incidents are the root: twins' alone.
+		deployment := has(g.MerchantConfig, Pair{Root: needMerchantConfigRead.Root})
 		access := billing.AdminAccess{
 			Admin:                  level(support, support && has(g.Admin, needAdminUpdate)),
 			Catalog:                level(has(g.Catalog, Pair{billing.MerchantCatalogRead, billing.RootCatalogRead}), has(g.Catalog, needCatalog)),
 			MerchantConfig:         level(has(g.MerchantConfig, needMerchantConfigRead), has(g.MerchantConfig, needMerchantConfig)),
 			PendingActions:         level(has(g.MerchantConfig, needPendingActionsRead), has(g.MerchantConfig, needPendingActions)),
 			Metrics:                has(g.Metrics, needMetrics),
+			DeploymentIncidents:    level(deployment, deployment && has(g.MerchantConfig, Pair{Root: needMerchantConfig.Root})),
 			ScopeID:                merchantScope(root, staff.Merchant).ID,
 			ApplicationPermissions: []billing.Permission{},
 		}
@@ -844,6 +905,14 @@ func adminAccess(e *Env) router.Handler {
 		if failed != nil {
 			refuse(r, route, e.Auth, stepCan, failed)
 			return
+		}
+		if !staff.Merchant.IsZero() {
+			source, err := e.Runtime.DB.Gen(merchant.WithID(ctx, staff.Merchant)).GetCatalogSource(ctx, staff.Merchant.UUID())
+			if err != nil {
+				r.InternalError("read the catalog source", err)
+				return
+			}
+			access.CatalogSource = billing.CatalogSource(source)
 		}
 		r.SuccessJSON(access)
 	}

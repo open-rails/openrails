@@ -364,7 +364,7 @@ func (s *StripeService) UpdateSubscriptionPrice(ctx context.Context, subscriptio
 // the same seats and releases. key (the move's id) makes both writes
 // idempotent: a retry after a lost answer replays them instead of finding the
 // schedule its first attempt attached.
-func (s *StripeService) ScheduleSubscriptionPriceChange(ctx context.Context, key, subscriptionID, currentPriceID, newPriceID string, currentPeriodStart, currentPeriodEnd time.Time, billingCycleDays *int) error {
+func (s *StripeService) ScheduleSubscriptionPriceChange(ctx context.Context, key, subscriptionID, currentPriceID, newPriceID string, currentPeriodStart, currentPeriodEnd time.Time, billingCycleDays, billingIntervalMonths *int) error {
 	subscriptionID = strings.TrimSpace(subscriptionID)
 	currentPriceID = strings.TrimSpace(currentPriceID)
 	newPriceID = strings.TrimSpace(newPriceID)
@@ -397,7 +397,7 @@ func (s *StripeService) ScheduleSubscriptionPriceChange(ctx context.Context, key
 	if current.StartDate <= 0 || current.EndDate <= current.StartDate {
 		return fmt.Errorf("stripe subscription schedule %s has no open current phase", created.ID)
 	}
-	if _, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(created.ID), schedulePhasesForm(current, newPriceID, billingCycleDays), key+":phases"); err != nil {
+	if _, err := s.stripePostForm(ctx, "/v1/subscription_schedules/"+url.PathEscape(created.ID), schedulePhasesForm(current, newPriceID, billingCycleDays, billingIntervalMonths), key+":phases"); err != nil {
 		return fmt.Errorf("stripe subscription schedule update failed: %w", err)
 	}
 	return nil

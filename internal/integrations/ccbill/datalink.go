@@ -23,7 +23,7 @@ type DataLinkClient struct {
 	Username     string
 	Password     string
 	DevMode      bool
-	// ReadOnly makes every SMS mutation (CancelSubscription) fail with
+	// ReadOnly makes every SMS mutation (cancel, refund) fail with
 	// ErrProviderReadOnly before any HTTP; reads stay available.
 	ReadOnly bool
 	// LoopbackFixture marks an explicitly declared loopback fake DataLink.

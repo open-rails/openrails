@@ -73,7 +73,7 @@ func TestOperationsHistory(t *testing.T) {
 	t.Run("OR-J43-S08/a-provider-writes-claim-commits-before-its-call-and-survives-a-crash", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		// Stripe takes the renewal's charge; its answer is held while the
 		// worker that sent it dies.
 		gate := &wireGate{arrived: make(chan struct{}), release: make(chan struct{})}
@@ -136,9 +136,9 @@ func TestOperationsHistory(t *testing.T) {
 		replay, err := queue.Insert(t.Context(), replayedOperation{Payload: running.EncodedArgs}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)
 		renewalSettled(t, a, p, sub, due)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), replay.Job.ID)
-			if err == nil && jobWaits(job) {
+			if err == nil && jobWaits(queue, job) {
 				_, _ = queue.JobRetry(t.Context(), replay.Job.ID)
 			}
 			return err == nil && job.State == rivertype.JobStateCompleted
@@ -154,7 +154,7 @@ func TestOperationsHistory(t *testing.T) {
 	t.Run("OR-J43-S09/a-subscriptions-history-lists-its-provider-writes-with-their-outcome", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewalSettled(t, a, p, sub, due)
@@ -215,7 +215,7 @@ func TestOperationsHistory(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
 		due := *sub.CurrentPeriodEndsAt
 		p.core.SetDecline("4242", "insufficient_funds")
-		a.clock.Advance(due.Sub(a.clock.Now()))
+		a.clock.advanceTo(due)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		declined := subscriptionState(t, a, sub.ID, "past_due")
@@ -446,7 +446,7 @@ func TestOperationsHistory(t *testing.T) {
 		}
 		require.Len(t, archives, 1, "the archive is recorded once")
 		require.Len(t, retired, 1, "and the key's move to nothing once")
-		require.Equal(t, archives[0], retired[0], "the archive carries its move")
+		same(t, archives[0], retired[0], "the archive carries its move")
 		require.Equal(t, billing.LogActionArchive, entries[0].Action, "the archive is the migration's latest")
 		for _, e := range []billing.LogEntry{archives[0], retired[0]} {
 			require.True(t, strings.HasPrefix(string(e.Actor), "staff:"), "the migration's own actor: %s", e.Actor)

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/open-rails/authkit/auth"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -53,6 +54,9 @@ type Dependencies struct {
 	// there (by Host); empty serves none.
 	CheckoutOrigin  string
 	CheckoutHandler http.Handler
+	// Collect reads the engine's OpenTelemetry instruments for /metrics;
+	// nil when the host reports them elsewhere.
+	Collect func(context.Context, *metricdata.ResourceMetrics) error
 }
 
 type Server struct {
@@ -75,6 +79,7 @@ type Server struct {
 	consoleAssets fs.FS
 	consoleOff    bool
 	provision     func(context.Context, billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error)
+	collect       func(context.Context, *metricdata.ResourceMetrics) error
 	// groups are the route groups the server mounts.
 	groups config.RouteGroups
 
@@ -172,6 +177,7 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 		consoleAssets:           deps.ConsoleAssets,
 		consoleOff:              deps.ConsoleDisabled,
 		provision:               deps.ProvisionMerchant,
+		collect:                 deps.Collect,
 		groups:                  deps.RouteGroups,
 		browserTierRoutes:       middleware.NewBrowserTierRoutes(),
 		Log:                     logger,
@@ -244,7 +250,6 @@ func New(logger *slog.Logger, deps Dependencies) (*Server, error) {
 		return middleware.WithRoutePath(entry.Path)(s.wrapHandler(entry.Handler, func(*http.Request) bool { return entry.Browser }))
 	})
 
-	logger.Info("Billing service initialized successfully")
 	return s, nil
 }
 

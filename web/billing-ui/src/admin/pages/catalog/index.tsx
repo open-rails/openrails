@@ -51,7 +51,6 @@ import {
 import { cn } from "#orck/admin/lib/utils"
 import { toYAML } from "#orck/admin/lib/yaml"
 
-import { CatalogApplicationDialog } from "#orck/admin/pages/catalog/application-dialog"
 import { MapPriceDialog } from "#orck/admin/pages/catalog/map-dialog"
 import {
   priceAmountLabel,
@@ -59,6 +58,7 @@ import {
 } from "#orck/admin/pages/catalog/price-format"
 import { PriceChangeWizard } from "#orck/admin/pages/catalog/price-wizard"
 import {
+  useCatalogFromFile,
   useCatalogWrites,
   useMerchantConfig,
 } from "#orck/admin/lib/capabilities"
@@ -73,6 +73,7 @@ const CatalogWritesContext = React.createContext(false)
 export function CatalogPage() {
   const { text } = useAdminUI()
   const writesAllowed = useCatalogWrites()
+  const fromFile = useCatalogFromFile()
   const [params, setParams] = useSearchParams()
   const view = params.get("view") === "yaml" ? "yaml" : "tree"
   const mapRef = params.get("map")
@@ -106,16 +107,22 @@ export function CatalogPage() {
           </TabsList>
           {writesAllowed && (
             <div className="ml-auto flex gap-2">
-              <CatalogApplicationDialog />
               <ProductDialog />
             </div>
           )}
         </div>
         {!writesAllowed && (
-          <p className="text-sm text-muted-foreground">
-            {text(
-              "Catalog updates are unavailable. You can still browse products and prices."
-            )}
+          <p
+            className="text-sm text-muted-foreground"
+            data-testid="catalog-read-only"
+          >
+            {fromFile
+              ? text(
+                  "This catalog comes from a file: change the file and apply it. You can still browse products and prices."
+                )
+              : text(
+                  "Catalog updates are unavailable. You can still browse products and prices."
+                )}
           </p>
         )}
         <TabsContent value="tree">
@@ -136,7 +143,7 @@ export function CatalogPage() {
   )
 }
 
-// MapFromLink is the Map dialog an unmapped price's finding links to.
+// MapFromLink is the Map dialog an unmapped price's incident links to.
 function MapFromLink({
   priceRef,
   pspId,

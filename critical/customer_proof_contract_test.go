@@ -282,7 +282,7 @@ func TestCustomerProofResolution(t *testing.T) {
 				defer cancel()
 				done := make(chan error, 1)
 				go func() { _, err := a.engine.ResolveCustomer(ctx, provider, verified); done <- err }()
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					var blocked bool
 					err := a.pool.QueryRow(t.Context(), "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation=$1::regclass AND NOT granted)", table).Scan(&blocked)
 					require.NoError(t, err)

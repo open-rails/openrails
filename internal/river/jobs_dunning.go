@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/billing"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
@@ -20,7 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/destructive"
 	"github.com/open-rails/openrails/internal/failures"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/catalog"
@@ -156,11 +155,13 @@ func (w *DunningWorker) due(ctx context.Context) error {
 	}
 
 	// Each merchant's due work is its own job, one at a time per merchant
-	// across every replica: one already queued or running takes it.
+	// across every replica: one queued takes it, and one running, which may
+	// have read before this pass, gets one after it.
 	return w.DB.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := w.DB.NewWithPgxTx(tx).Gen(ctx)
 		for _, mid := range merchantIDs {
-			if _, err := w.DB.InsertRiverJobTx(ctx, tx, blocks.DueArgs{MerchantID: mid}, nil); err != nil {
-				return fmt.Errorf("queue merchant %s's due work: %w", mid, err)
+			if err := controls.QueueDue(ctx, q, mid); err != nil {
+				return fmt.Errorf("merchant %s: %w", mid, err)
 			}
 		}
 		return nil
@@ -463,25 +464,24 @@ func (w *DunningWorker) noteOnce(ctx context.Context, key dunningKey, state stri
 	w.Log.Log(ctx, level, msg, args...)
 }
 
-// FindingDuePassRefused is a subscription the due pass could not process.
-const FindingDuePassRefused = "life.due_pass.refused"
+// DuePassRefused is the renewal.stalled subject of subscriptions the due
+// pass could not process, an item each.
+const DuePassRefused = incidents.RenewalRefused
 
-// recordSubscriptionOutcome raises or resolves the subscription's standing
-// due-pass finding. Only a failure to record it is an error of the pass.
+// recordSubscriptionOutcome raises or clears the subscription's due-pass
+// refusal. Only a failure to record it is an error of the pass.
 func (w *DunningWorker) recordSubscriptionOutcome(ctx context.Context, sub *models.Subscription, processErr error) error {
 	q := w.DB.Gen(ctx)
 	if processErr == nil {
 		dunningNoted.Clear(dunningKey{sub.ID, "refused"})
-		_, err := findings.Clear(ctx, q, sub.MerchantID, FindingDuePassRefused, sub.ID.String())
+		_, err := incidents.ClearSubject(ctx, q, sub.MerchantID, incidents.RenewalStalled, DuePassRefused, sub.ID.String())
 		return err
 	}
 	w.noteOnce(ctx, dunningKey{sub.ID, "refused"}, failures.Cause(processErr), slog.LevelError, "Dunning: subscription refused; recorded for review, the pass continues", logx.Err(processErr), "subscription_id", sub.ID)
 	evidence, _ := json.Marshal(map[string]any{"subscription_id": sub.ID, "collection_policy": sub.CollectionPolicy, "rail": sub.Rail, "status": sub.Status, "error": processErr.Error()})
 	action := fmt.Sprintf("the scheduled due pass could not renew or retry subscription %s (%s). It retries every pass; until the cause is fixed this member is neither charged nor extended: %s", sub.ID, sub.CollectionPolicy, processErr.Error())
-	_, err := findings.Raise(ctx, q, findings.Observation{
-		MerchantID: sub.MerchantID, FindingType: FindingDuePassRefused, SubjectKey: sub.ID.String(),
-		Status: "requires_review", RecommendedAction: &action, Evidence: evidence,
-	})
+	_, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: sub.MerchantID, Type: incidents.RenewalStalled, Subject: DuePassRefused,
+		Action: action, Evidence: evidence}, incidents.Item{Key: sub.ID.String(), Body: evidence})
 	return err
 }
 
@@ -523,7 +523,7 @@ type DueStep struct {
 	// below full, its destructive actions disarmed).
 	End    subscriptions.DueEnd
 	Held   string
-	HeldBy blocks.Cause
+	HeldBy string
 	// Reason says why a DueSkip step leaves the row; Info marks one the pass
 	// expects (a provider bills it itself).
 	Reason string
@@ -545,13 +545,13 @@ func (w *DunningWorker) PlanDue(ctx context.Context, d *db.DB, sub *models.Subsc
 	end := func(e subscriptions.DueEnd) DueStep {
 		step := DueStep{Kind: DueEnd, End: e}
 		if limited {
-			step.HeldBy, step.Held = blocks.MerchantLimited, "a limited write posture holds local terminal cancellations"
+			step.HeldBy, step.Held = incidents.ControlLimited, "a limited write posture holds local terminal cancellations"
 			return step
 		}
 		if gate := destructive.New(d).Check(ctx, sub.MerchantID); !gate.Allowed {
 			step.Held = gate.Reason
 			if c, err := controls.Load(ctx, d.Gen(ctx), sub.MerchantID); err == nil && !c.DestructiveArmed {
-				step.HeldBy = blocks.MerchantDestructive
+				step.HeldBy = incidents.ControlDisarmed
 			}
 		}
 		return step

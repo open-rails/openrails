@@ -105,7 +105,7 @@ func renewalInvoice(t *testing.T, a *authorityWorld, sub billing.SubscriptionID,
 // renewedPast waits for sub's period to end after end.
 func renewedPast(t *testing.T, a *authorityWorld, sub billing.SubscriptionID, end time.Time) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub)
 		return err == nil && current.CurrentPeriodEndsAt != nil && current.CurrentPeriodEndsAt.After(end)
 	}, 20*time.Second, 20*time.Millisecond, "the renewal is collected")
@@ -123,7 +123,7 @@ func TestPreferredPSP(t *testing.T) {
 		// The renewal declines on its account: its invoice waits there.
 		v.journal.core.SetDecline("1111", "202")
 		due := *sub.CurrentPeriodEndsAt
-		v.clock.Advance(due.Sub(v.clock.Now()))
+		v.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, sub.ID, "past_due")
 		open := renewalInvoice(t, v.authorityWorld, sub.ID, due)
@@ -156,7 +156,7 @@ func TestPreferredPSP(t *testing.T) {
 		current, err := v.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		require.NoError(t, err)
 		next := *current.CurrentPeriodEndsAt
-		v.clock.Advance(next.Sub(v.clock.Now()))
+		v.clock.advanceTo(next)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		renewedPast(t, v.authorityWorld, sub.ID, next)
 		require.Len(t, sentWith(v.journal, "sale", backupKey), 2)
@@ -176,7 +176,7 @@ func TestPreferredPSP(t *testing.T) {
 		held := v.journal.core.Hold(func(r *http.Request) bool { return strings.HasSuffix(r.URL.Path, "transact.php") }, nmimock.HoldResponse)
 		defer held.Release()
 		due := *sub.CurrentPeriodEndsAt
-		v.clock.Advance(due.Sub(v.clock.Now()))
+		v.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		select {
 		case <-held.Arrived():
@@ -331,7 +331,7 @@ func TestPreferredPSP(t *testing.T) {
 		fleet := startVaultFleet(t, v)
 		v.journal.core.SetDecline("1111", "202")
 		due := *sub.CurrentPeriodEndsAt
-		v.clock.Advance(due.Sub(v.clock.Now()))
+		v.clock.advanceTo(due)
 		runRegistered(t, fleet, "openrails.billing_pass", 2)
 		subscriptionState(t, v.authorityWorld, sub.ID, "past_due")
 		open := renewalInvoice(t, v.authorityWorld, sub.ID, due)
@@ -343,7 +343,7 @@ func TestPreferredPSP(t *testing.T) {
 		replacement := v.saveCard(t, v.aliceToken, "4242424242424242", "visa", "4242")
 		status, raw := payMyRenewal(t, v.authorityWorld, open, replacement.ID, "pay-on-the-preferred-account")
 		require.Equal(t, http.StatusOK, status, string(raw))
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return renewalInvoice(t, v.authorityWorld, sub.ID, due).Status == billing.InvoicePaid
 		}, 20*time.Second, 20*time.Millisecond, "the renewal is paid")
 		require.Equal(t, &backup, renewalInvoice(t, v.authorityWorld, sub.ID, due).CollectionPSPID)

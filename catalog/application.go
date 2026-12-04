@@ -90,20 +90,20 @@ func (f *Field[T]) UnmarshalJSON(raw []byte) error {
 	return decoder.Decode(&f.Value)
 }
 
-// Application is one atomic merchant catalog batch. Products, prices,
-// meters and limits are maps keyed by their key. Its canonical content hash
-// identifies it in the receipt and history; omitted records and fields are
-// preserved.
+// Application is a merchant's whole catalog, as a file declares it.
+// Products, prices, meters and limits are maps keyed by their key. Applying
+// it makes each declared object match its declaration, whole (an omitted
+// field is its default), and archives the products and price keys it does
+// not declare. Its canonical content hash identifies it in the receipt and
+// history.
 type Application struct {
-	SchemaVersion           int    `json:"schema_version"`
-	ExpectedCatalogRevision *int64 `json:"expected_catalog_revision,omitempty"`
+	SchemaVersion int `json:"schema_version"`
 	// EntitlementReplacements rename or remove a key across every product
 	// granting it, before Products apply.
 	EntitlementReplacements []EntitlementReplacement `json:"entitlement_replacements,omitempty"`
 	// DefaultEntitlements are the keys every customer holds, product or
 	// not; TierEntitlements the keys each trust tier's customers hold. A key
-	// naming a limit grants it. Changing a list that exists takes
-	// ExpectedCatalogRevision.
+	// naming a limit grants it.
 	DefaultEntitlements Field[[]string]         `json:"default_entitlements,omitzero"`
 	TierEntitlements    map[string][]string     `json:"tier_entitlements,omitempty"`
 	Products            map[string]ApplyProduct `json:"products,omitempty"`
@@ -116,13 +116,14 @@ const MaxEntitlementReplacements = 100
 
 // EntitlementReplacement moves every product granting From to grant To
 // instead; an empty To removes From. A key is not both replaced and a
-// replacement in one application.
+// replacement in one application, and no product the application declares
+// grants a key it replaces: the declaration would grant it back.
 type EntitlementReplacement struct {
 	From string `json:"from"`
 	To   string `json:"to,omitempty"`
 }
 
-func validateReplacements(pairs []EntitlementReplacement) error {
+func validateReplacements(pairs []EntitlementReplacement, products map[string]ApplyProduct) error {
 	if len(pairs) > MaxEntitlementReplacements {
 		return fmt.Errorf("at most %d entitlement_replacements", MaxEntitlementReplacements)
 	}
@@ -149,28 +150,33 @@ func validateReplacements(pairs []EntitlementReplacement) error {
 			return fmt.Errorf("entitlement_replacements: key %q is both replaced and a replacement", key)
 		}
 	}
+	for _, key := range slices.Sorted(maps.Keys(products)) {
+		for _, granted := range products[key].Entitlements.Value {
+			if from[granted] {
+				return fmt.Errorf("product %q grants %q, which entitlement_replacements replaces: declare what the product grants after it, or drop the replacement", key, granted)
+			}
+		}
+	}
 	return nil
 }
 
-// ApplyMeter declares the meter its map key names; omitted fields keep their
-// values.
+// ApplyMeter declares the meter its map key names.
 type ApplyMeter struct {
-	ExpectedRevision *int64                   `json:"expected_revision,omitempty"`
-	EventType        Field[string]            `json:"event_type,omitzero"`
-	ValueProperty    Field[string]            `json:"value_property,omitzero"`
-	Aggregation      Field[Aggregation]       `json:"aggregation,omitzero"`
-	Unit             Field[string]            `json:"unit,omitzero"`
-	GroupBy          Field[map[string]string] `json:"group_by,omitzero"`
+	EventType     Field[string]            `json:"event_type,omitzero"`
+	ValueProperty Field[string]            `json:"value_property,omitzero"`
+	Aggregation   Field[Aggregation]       `json:"aggregation,omitzero"`
+	Unit          Field[string]            `json:"unit,omitzero"`
+	GroupBy       Field[map[string]string] `json:"group_by,omitzero"`
 }
 
-// ApplyProduct declares the product its map key names and its prices.
+// ApplyProduct declares the product its map key names and its prices; a
+// price key it does not declare is archived.
 type ApplyProduct struct {
-	ExpectedRevision *int64        `json:"expected_revision,omitempty"`
-	DisplayName      Field[string] `json:"display_name,omitzero"`
-	Description      Field[string] `json:"description,omitzero"`
-	TierGroup        Field[string] `json:"tier_group,omitzero"`
-	TierRank         Field[int]    `json:"tier_rank,omitzero"`
-	Archived         Field[bool]   `json:"archived,omitzero"`
+	DisplayName Field[string] `json:"display_name,omitzero"`
+	Description Field[string] `json:"description,omitzero"`
+	TierGroup   Field[string] `json:"tier_group,omitzero"`
+	TierRank    Field[int]    `json:"tier_rank,omitzero"`
+	Archived    Field[bool]   `json:"archived,omitzero"`
 	// Ownership declares the product's rule; null derives it.
 	Ownership    Field[Ownership] `json:"ownership,omitzero"`
 	Entitlements Field[[]string]  `json:"entitlements,omitzero"`
@@ -191,7 +197,6 @@ type ApplyProduct struct {
 // declaration to one existing price. Currency is fiat or SOL, never a
 // stablecoin.
 type ApplyPrice struct {
-	ExpectedRevision *int64          `json:"expected_revision,omitempty"`
 	ID               string          `json:"id,omitempty"`
 	Kind             PriceKind       `json:"kind"`
 	Currency         Field[Currency] `json:"currency,omitzero"`
@@ -209,8 +214,8 @@ type ApplyFixedPrice struct {
 	CustomerAmount        Field[CustomerAmount] `json:"customer_amount,omitzero"`
 	Quantity              Field[Quantity]       `json:"quantity,omitzero"`
 	// SellVia restricts the methods the price sells through: card (the
-	// merchant's card vault and charge PSPs) and solana. Null or omitted on a
-	// new price: every method the merchant has. It is not a term.
+	// merchant's card vault and charge PSPs) and solana. Null or omitted:
+	// every method the merchant has. It is not a term.
 	SellVia Field[[]SellVia] `json:"sell_via,omitzero"`
 }
 
@@ -220,10 +225,7 @@ func (a Application) Validate() error {
 	if a.SchemaVersion != ApplicationSchemaVersion {
 		return fmt.Errorf("unsupported catalog application schema_version %d", a.SchemaVersion)
 	}
-	if a.ExpectedCatalogRevision != nil && *a.ExpectedCatalogRevision < 0 {
-		return fmt.Errorf("expected_catalog_revision cannot be negative")
-	}
-	if err := validateReplacements(a.EntitlementReplacements); err != nil {
+	if err := validateReplacements(a.EntitlementReplacements, a.Products); err != nil {
 		return err
 	}
 	count := len(a.Products) + len(a.Meters) + len(a.Limits) + len(a.EntitlementReplacements) + len(a.TierEntitlements)
@@ -257,6 +259,9 @@ func (a Application) Validate() error {
 		}
 		if p.DisplayName.Null || p.Description.Null || p.TierRank.Null || p.Archived.Null {
 			return fmt.Errorf("product %q: nonnullable field is null", key)
+		}
+		if strings.TrimSpace(p.DisplayName.Value) == "" {
+			return fmt.Errorf("product %q: display_name is required", key)
 		}
 		if err := p.Ownership.Value.Validate(); err != nil {
 			return fmt.Errorf("product %q: %w", key, err)
@@ -304,10 +309,11 @@ func (a Application) Validate() error {
 				if price.ApplyFixedPrice != nil {
 					return fmt.Errorf("price %q: metered price cannot have fixed terms", priceKey)
 				}
-				if price.Metered != nil {
-					if err := syntax.ValidateApplicationKey(price.Metered.Meter, "meter"); err != nil {
-						return fmt.Errorf("price %q: %w", priceKey, err)
-					}
+				if price.Metered == nil {
+					return fmt.Errorf("price %q: a metered price declares its metered terms", priceKey)
+				}
+				if err := syntax.ValidateApplicationKey(price.Metered.Meter, "meter"); err != nil {
+					return fmt.Errorf("price %q: %w", priceKey, err)
 				}
 				continue
 			case PriceFixed:
@@ -317,8 +323,8 @@ func (a Application) Validate() error {
 			default:
 				return fmt.Errorf("price %q: kind must be fixed or metered", priceKey)
 			}
-			if price.ApplyFixedPrice == nil {
-				continue
+			if price.ApplyFixedPrice == nil || !price.Currency.Set || !price.UnitAmount.Set {
+				return fmt.Errorf("price %q: a fixed price declares its currency and amount", priceKey)
 			}
 			if err := validateApplicationFields(*price.ApplyFixedPrice); err != nil {
 				return fmt.Errorf("price %q: %w", priceKey, err)
@@ -392,23 +398,11 @@ func (a Application) Validate() error {
 func validateApplicationFields(value any) error {
 	v := reflect.ValueOf(value)
 	for i := 0; i < v.NumField(); i++ {
-		if v.Type().Field(i).Name == "ExpectedRevision" {
-			if err := validateExpectedRevision(v.Field(i).Interface().(*int64)); err != nil {
-				return err
-			}
-		}
 		if f, ok := v.Field(i).Interface().(interface{ validateField() error }); ok {
 			if err := f.validateField(); err != nil {
 				return fmt.Errorf("%s: %w", v.Type().Field(i).Name, err)
 			}
 		}
-	}
-	return nil
-}
-
-func validateExpectedRevision(expected *int64) error {
-	if expected != nil && *expected < 0 {
-		return fmt.Errorf("expected_revision cannot be negative")
 	}
 	return nil
 }

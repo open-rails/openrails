@@ -14,6 +14,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/ccbillmock"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/stretchr/testify/require"
 )
@@ -40,9 +41,7 @@ func TestUnarmedCancels(t *testing.T) {
 	// A customer's own cancel never waits on the arming.
 	noHeldCancel := func(t *testing.T, a *authorityWorld) {
 		t.Helper()
-		held, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.destructive"})
-		require.NoError(t, err)
-		require.Empty(t, held.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldControls, incidents.ControlDisarmed, ""))
 	}
 
 	t.Run("OR-J17-S13/a-customers-own-cancel-stops-the-provider-on-an-unarmed-merchant", func(t *testing.T) {
@@ -53,12 +52,12 @@ func TestUnarmedCancels(t *testing.T) {
 			a.clock.Advance(time.Hour)
 			canceled := customerCancel(t, a, sub.ID)
 			require.True(t, canceled.Resumable, "the NMI delete waits inside the paid period")
-			require.Equal(t, due, *canceled.CurrentPeriodEndsAt)
+			sameInstant(t, due, *canceled.CurrentPeriodEndsAt)
 			deleteAt := due.Add(-subscriptions.NMIDeleteSafetyMargin)
-			require.Equal(t, deleteAt, *canceled.DeletionScheduledAt)
+			sameInstant(t, deleteAt, *canceled.DeletionScheduledAt)
 			require.True(t, p.core.ScheduleLive(schedule))
-			a.clock.Advance(deleteAt.Sub(a.clock.Now()) + time.Minute)
-			require.Eventually(t, func() bool {
+			a.clock.advanceTo(deleteAt.Add(time.Minute))
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return !p.core.ScheduleLive(schedule)
 			}, 20*time.Second, 100*time.Millisecond, "the disarmed merchant's NMI schedule is deleted")
@@ -66,7 +65,7 @@ func TestUnarmedCancels(t *testing.T) {
 			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
-			require.Equal(t, due, *ended.CurrentPeriodEndsAt)
+			sameInstant(t, due, *ended.CurrentPeriodEndsAt)
 			require.True(t, accessAt(t, a, sub.CustomerID, "nmi:member", due.Add(-time.Microsecond)), "access runs to the paid boundary")
 			require.False(t, accessAt(t, a, sub.CustomerID, "nmi:member", due), "and ends there")
 			noHeldCancel(t, a)
@@ -76,7 +75,12 @@ func TestUnarmedCancels(t *testing.T) {
 			dataLink := ccbillmock.New()
 			t.Cleanup(dataLink.Close)
 			t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
-			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); ccbillWebhooksFromLoopback(w); fullWrites(w) })
+			a := newAuthorityWorld(t, func(w *world) {
+				declareCCBill(w, dataLink.URL())
+				dataLink.SetClock(w.clock.Now)
+				ccbillWebhooksFromLoopback(w)
+				fullWrites(w)
+			})
 			price := ccbillMemberPrice(t, a.alpha)
 			alice := customerOf(a.alice)
 			now := a.clock.Now().UTC().Truncate(time.Second)
@@ -91,8 +95,8 @@ func TestUnarmedCancels(t *testing.T) {
 			fleet := quietFleet(t, a.world)
 			canceled := customerCancel(t, a, sub.ID)
 			require.False(t, canceled.Resumable, "CCBill has no resume")
-			require.Equal(t, paid, *canceled.CurrentPeriodEndsAt)
-			require.Eventually(t, func() bool {
+			sameInstant(t, paid, *canceled.CurrentPeriodEndsAt)
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return dataLink.Canceled(ref) == 1
 			}, 20*time.Second, 100*time.Millisecond, "the disarmed merchant's CCBill rebilling is stopped")
@@ -100,7 +104,7 @@ func TestUnarmedCancels(t *testing.T) {
 			ended, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 			require.NoError(t, err)
 			require.Equal(t, billing.SubscriptionCanceled, ended.Status)
-			require.Equal(t, paid, *ended.CurrentPeriodEndsAt)
+			sameInstant(t, paid, *ended.CurrentPeriodEndsAt)
 			require.True(t, accessAt(t, a, alice, "ccbill:member", a.clock.Now()), "access runs to the paid boundary")
 			require.False(t, accessAt(t, a, alice, "ccbill:member", paid), "and ends there")
 			noHeldCancel(t, a)
@@ -126,12 +130,8 @@ func TestUnarmedCancels(t *testing.T) {
 			" WHERE merchant_id = $1 AND subscription_id = $2 AND origin = 'user'", a.alpha.MerchantID().UUID(), sub.UUID()).Scan(&operations))
 		require.Equal(t, 1, operations, "the sixth cancel queues its provider stop")
 		// Six cancels an hour are well under the merchant's quota.
-		findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.block.breaker"})
-		require.NoError(t, err)
-		require.Empty(t, findings.Items)
-		holds, err := invoke[*billing.ListPage[billing.DestructiveHold]](t.Context(), a.alpha, "ListDestructiveHolds", billing.DestructiveHoldListParams{})
-		require.NoError(t, err)
-		require.Empty(t, holds.Items)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldBreaker, "", ""))
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.HoldBreaker, "", billing.IncidentResolved))
 	}
 
 	t.Run("OR-J17-S15/six-customers-own-cancels-all-stop-the-provider-without-tripping-the-breaker", func(t *testing.T) {
@@ -154,8 +154,8 @@ func TestUnarmedCancels(t *testing.T) {
 			acceptedCancel(t, a, sub.ID)
 			// Every accepted delete reaches NMI, including the sixth customer's.
 			fleet := quietFleet(t, a.world)
-			a.clock.Advance(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin).Sub(a.clock.Now()) + time.Minute)
-			require.Eventually(t, func() bool {
+			a.clock.advanceTo(sub.CurrentPeriodEndsAt.Add(-subscriptions.NMIDeleteSafetyMargin).Add(time.Minute))
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				for _, schedule := range schedules {
 					if p.core.ScheduleLive(schedule) {
@@ -174,7 +174,12 @@ func TestUnarmedCancels(t *testing.T) {
 			dataLink := ccbillmock.New()
 			t.Cleanup(dataLink.Close)
 			t.Cleanup(func() { require.Empty(t, dataLink.Unexpected()) })
-			a := newAuthorityWorld(t, func(w *world) { declareCCBill(w, dataLink.URL()); ccbillWebhooksFromLoopback(w); fullWrites(w) })
+			a := newAuthorityWorld(t, func(w *world) {
+				declareCCBill(w, dataLink.URL())
+				dataLink.SetClock(w.clock.Now)
+				ccbillWebhooksFromLoopback(w)
+				fullWrites(w)
+			})
 			price := ccbillMemberPrice(t, a.alpha)
 			customers, tokens := others(t, a)
 			now := a.clock.Now().UTC().Truncate(time.Second)
@@ -198,7 +203,7 @@ func TestUnarmedCancels(t *testing.T) {
 			acceptedCancel(t, a, alice)
 			// Every accepted cancel reaches CCBill, including the sixth customer's.
 			fleet := quietFleet(t, a.world)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				wakeJobs(t, fleet, "openrails.provider_operation")
 				return len(dataLink.Mutations()) == len(customers)+1
 			}, 20*time.Second, 100*time.Millisecond, "the accepted cancels reach CCBill")

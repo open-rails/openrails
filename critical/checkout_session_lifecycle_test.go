@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/stripemock"
 )
 
@@ -204,9 +205,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 					require.Equal(t, &session.ID, retried.CheckoutSessionID)
 					require.Nil(t, retried.InvoiceID)
 					require.Equal(t, billing.RailStripe, subscription.Rail)
-					late, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: "life.checkout_session.late_payment"})
-					require.NoError(t, err)
-					require.Len(t, late.Items, 1)
+					require.Len(t, incidentsOf(t, a.alpha, incidents.ChargeUnexpected, incidents.ChargeLateCheckout, ""), 1)
 				} else {
 					require.Equal(t, billing.CheckoutSessionComplete, session.Status)
 					require.NotNil(t, session.InvoiceID)
@@ -226,7 +225,7 @@ func TestCheckoutSessionLifecycle(t *testing.T) {
 		var session billing.CheckoutSession
 		require.NoError(t, json.Unmarshal(raw, &session))
 		path := "/v1/me/checkout-sessions/" + session.ID.String()
-		advanceTo(a.world, session.ExpiresAt.Add(time.Minute))
+		a.clock.advanceTo(session.ExpiresAt.Add(time.Minute))
 		bill := billFor(t, a, "bill-after-session-expiry", price)
 		require.Equal(t, billing.InvoiceOpen, bill.Status, "a bill opens beside the expired session before the pass")
 		require.False(t, runPass(t, fleet))

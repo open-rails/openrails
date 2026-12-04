@@ -14,10 +14,13 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/convergejob"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/nmimock"
 )
 
-const findingDuplicateSubscription = "consistency.subscription.duplicate"
+// duplicateSubscriptions is the billing.duplicate subject of subscriptions
+// one account holds twice.
+const duplicateSubscriptions = "subscription"
 
 // dupWorld is a member NMI bills twice for one product: a schedule begun 30
 // days ago, and a second on the same card begun 12 days ago, both in one
@@ -100,7 +103,7 @@ func (w *dupWorld) read(t *testing.T, schedules ...string) {
 	t.Helper()
 	wakeJobs(t, w.fleet, "openrails.psp_reads")
 	subscriptions := pgx.Identifier{w.a.schema, "subscriptions"}.Sanitize()
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		for _, s := range schedules {
 			if w.count(t, "subscriptions", "rail_subscription_id = $2 AND provider_read_at IS NOT NULL", s) == 0 ||
 				w.count(t, "psp_reads", "reasons <> '{unverified}' AND subscription_id IN (SELECT s.id FROM "+subscriptions+" s WHERE s.merchant_id = $1 AND s.rail_subscription_id = $2)", s) > 0 {
@@ -120,10 +123,10 @@ func (w *dupWorld) subscriptionOf(t *testing.T, schedule string) billing.Subscri
 	return id
 }
 
-// subject is the record the pair raises.
+// subject is the item the pair raises.
 func (w *dupWorld) subject() string { return duplicatePair(w.dupSub, w.keptSub) }
 
-// duplicatePair is the record of two subscriptions, whichever began first:
+// duplicatePair is the item of two subscriptions, whichever began first:
 // the lower id first.
 func duplicatePair(a, b billing.SubscriptionID) string {
 	x, y := a.UUID().String(), b.UUID().String()
@@ -133,18 +136,17 @@ func duplicatePair(a, b billing.SubscriptionID) string {
 	return "duplicate:" + x + ":" + y
 }
 
-// duplicates are the open duplicate findings and the records of the one there
-// may be.
-func (w *dupWorld) duplicates(t *testing.T, status billing.FindingStatus) ([]billing.Finding, []billing.FindingSubject) {
+// duplicates are the duplicate-subscription incidents in state ("" open)
+// and the items of the one there may be.
+func (w *dupWorld) duplicates(t *testing.T, state billing.IncidentState) ([]billing.Incident, []billing.IncidentItem) {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.a.alpha, "ListFindings", billing.FindingListParams{Type: findingDuplicateSubscription, Status: status})
-	require.NoError(t, err)
-	if len(page.Items) != 1 {
-		return page.Items, nil
+	found := incidentsOf(t, w.a.alpha, incidents.BillingDuplicate, duplicateSubscriptions, state)
+	if len(found) != 1 {
+		return found, nil
 	}
-	records, err := invoke[*billing.ListPage[billing.FindingSubject]](t.Context(), w.a.alpha, "ListFindingSubjects", page.Items[0].ID, billing.FindingSubjectListParams{IncludeCleared: true})
+	items, err := invoke[*billing.ListPage[billing.IncidentItem]](t.Context(), w.a.alpha, "ListIncidentItems", found[0].ID, billing.IncidentItemListParams{IncludeCleared: true})
 	require.NoError(t, err)
-	return page.Items, records.Items
+	return found, items.Items
 }
 
 // converge runs the member's converge now.
@@ -172,18 +174,18 @@ func refundedCents(core *nmimock.Mock, sales []nmimock.Sale) []int64 {
 }
 
 func TestDuplicateSubscriptions(t *testing.T) {
-	t.Run("OR-J15-S22/two-live-subscriptions-of-one-product-raise-one-duplicate-record", func(t *testing.T) {
+	t.Run("OR-J15-S22/two-live-subscriptions-of-one-product-raise-one-duplicate-item", func(t *testing.T) {
 		w := newDupWorld(t)
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, w.kept).Status)
 		require.Equal(t, string(billing.SubscriptionActive), w.stored(t, claimed{schedule: w.second}).Status, "both are read live")
 
 		found, records := w.duplicates(t, "")
-		require.Len(t, found, 1, "one finding for the PSP")
+		require.Len(t, found, 1, "one incident for the PSP")
 		require.Equal(t, w.psp, *found[0].PSPID)
-		require.EqualValues(t, 1, found[0].SubjectCount)
-		require.Len(t, records, 1, "one record: the later-begun schedule duplicates the first")
-		require.Equal(t, w.subject(), records[0].SubjectKey)
-		local := records[0].Evidence["local"].(map[string]any)
+		require.EqualValues(t, 1, found[0].OpenItems)
+		require.Len(t, records, 1, "one item: the later-begun schedule duplicates the first")
+		require.Equal(t, w.subject(), records[0].Key)
+		local := records[0].Body["local"].(map[string]any)
 		require.Equal(t, w.dupSub.String(), local["duplicate"].(map[string]any)["subscription_id"])
 		require.Equal(t, w.keptSub.String(), local["kept"].(map[string]any)["subscription_id"])
 		require.NotNil(t, local["kept"].(map[string]any)["last_charge_at"])
@@ -193,7 +195,9 @@ func TestDuplicateSubscriptions(t *testing.T) {
 			require.Equal(t, true, c.(map[string]any)["refundable"])
 		}
 		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
-		require.Equal(t, "cancel_duplicate_and_refund", local["recommendation"].(map[string]any)["action"])
+		rec := local["recommendation"].(map[string]any)
+		require.Equal(t, "cancel_and_refund", rec["action"], "a duplicate subscription is canceled and refunded")
+		require.Equal(t, map[string]any{"subscription_id": w.dupSub.String(), "kept_subscription_id": w.keptSub.String()}, rec["params"])
 
 		// A read that finds the duplicate ended raises nothing more; its end
 		// is a cancellation, which waits for arming.
@@ -201,13 +205,13 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		w.p.core.DeleteSchedule(w.second)
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return w.stored(t, claimed{schedule: w.second}).Status == string(billing.SubscriptionCanceled)
 		},
 			time.Minute, 100*time.Millisecond, "NMI ended it")
 		settle(t, w.fleet, "openrails.psp_reads", "openrails.customer_converge")
 		open, _ := w.duplicates(t, "")
-		require.Empty(t, open, "the record cleared and its finding closed")
+		require.Empty(t, open, "the item cleared and its incident resolved")
 	})
 
 	t.Run("OR-J15-S23/cancel-duplicate-and-refund-refunds-its-charges-and-cancels-it-at-nmi", func(t *testing.T) {
@@ -216,17 +220,17 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "billed twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "billed twice"})
 		require.NoError(t, err)
-		require.Equal(t, "canceled", res.Execution["cancel"])
-		refunds := res.Execution["refunds"].([]any)
+		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
+		refunds := res.Done[0].Execution["refunds"].([]any)
 		require.Len(t, refunds, len(w.secondSales))
 		for _, r := range refunds {
 			require.Contains(t, []any{"completed", "queued"}, r.(map[string]any)["refund"], "%v", r)
 		}
 
 		wakeJobs(t, w.fleet, "openrails.provider_operation")
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
 			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds both duplicate charges and deletes the schedule")
@@ -241,7 +245,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		require.True(t, w.entitled(t), "access continues through the kept subscription")
 		settle(t, w.fleet, "openrails.customer_converge")
 		open, _ := w.duplicates(t, "")
-		require.Empty(t, open, "the record is approved")
+		require.Empty(t, open, "the item is approved")
 	})
 
 	t.Run("OR-J15-S24/a-read-only-merchant-records-the-approval-and-holds-the-writes", func(t *testing.T) {
@@ -251,17 +255,20 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "billed twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "billed twice"})
 		require.NoError(t, err, "the approval stands while writes are held")
-		require.Equal(t, "canceled", res.Execution["cancel"])
-		for _, r := range res.Execution["refunds"].([]any) {
+		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
+		for _, r := range res.Done[0].Execution["refunds"].([]any) {
 			require.Equal(t, "queued", r.(map[string]any)["refund"], "%v", r)
 		}
 		require.Equal(t, string(billing.SubscriptionCanceled), w.stored(t, claimed{schedule: w.second}).Status, "canceled in OpenRails")
-		closed, records := w.duplicates(t, "fixed")
-		require.Len(t, closed, 1)
-		require.NotNil(t, closed[0].ResolvedBy, "closed as the person's")
-		require.NotNil(t, records[0].ClearedAt)
+		// The item names who approved it and waits for its held refund.
+		open, records := w.duplicates(t, "")
+		require.Len(t, open, 1)
+		require.NotNil(t, records[0].Action)
+		require.NotNil(t, records[0].ActedBy)
+		require.Len(t, records[0].Operations, len(w.secondSales)+1, "it waits on each refund and the delete")
+		require.Nil(t, records[0].ClearedAt, "it clears once its refunds and delete ran")
 		require.Nil(t, records[0].DismissedAt)
 
 		// Each held operation sleeps until the writes change.
@@ -274,23 +281,24 @@ func TestDuplicateSubscriptions(t *testing.T) {
 			"each refund and the delete wait on the ledger")
 	})
 
-	t.Run("OR-J15-S25/a-dismissed-record-closes-as-the-persons-and-is-not-raised-again", func(t *testing.T) {
+	t.Run("OR-J15-S25/a-dismissed-item-closes-as-the-persons-and-is-not-raised-again", func(t *testing.T) {
 		w := newDupWorld(t)
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
 
-		_, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, Notes: "no record named"})
-		require.Error(t, err, "a dismissal names its record")
-		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingDismiss, SubjectKey: records[0].SubjectKey, Notes: "both wanted"})
+		_, err := invoke[*billing.Incident](t.Context(), w.a.alphaRemote, "DismissIncident", found[0].ID, billing.DismissIncidentParams{Item: records[0].Key})
+		requireCode(t, err, billing.CodeInvalidParam) // a dismissal says why
+		res, err := invoke[*billing.Incident](t.Context(), w.a.alphaRemote, "DismissIncident", found[0].ID, billing.DismissIncidentParams{Item: records[0].Key, Reason: "both wanted"})
 		require.NoError(t, err)
-		require.Equal(t, billing.FindingStatus("fixed"), res.Finding.Status)
-		require.NotNil(t, res.Finding.ResolvedBy, "closed as the person's")
+		require.Equal(t, billing.IncidentResolved, res.State, "its last item dismissed, it resolved")
+		require.NotNil(t, res.ResolvedBy, "as the person's")
 
 		w.converge(t)
 		open, _ := w.duplicates(t, "")
 		require.Empty(t, open, "seen again, it raises nothing")
-		closed, records := w.duplicates(t, "fixed")
+		closed, records := w.duplicates(t, billing.IncidentResolved)
 		require.Len(t, closed, 1)
+		require.Equal(t, found[0].Episode, closed[0].Episode, "nor opens an episode")
 		require.Len(t, records, 1)
 		require.NotNil(t, records[0].DismissedAt)
 		require.NotNil(t, records[0].DismissedBy)
@@ -302,7 +310,7 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		w.p.core.EditSchedule(w.second, func(s *nmimock.Schedule) { s.Created = w.kept.start.Add(-2 * claimDay) })
 		_, err = invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.dupSub}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			started := w.stored(t, claimed{schedule: w.second}).Started
 			return started != nil && started.Before(w.kept.start)
 		}, time.Minute, 100*time.Millisecond, "the read recovers its earlier start")
@@ -321,16 +329,16 @@ func TestDuplicateSubscriptions(t *testing.T) {
 		w.read(t, third)
 		thirdSub := w.subscriptionOf(t, third)
 		open, records = w.duplicates(t, "")
-		require.Len(t, open, 1, "another pair is a new observation")
+		require.Len(t, open, 1, "another pair is a new sighting")
 		require.Equal(t, found[0].Episode+1, open[0].Episode)
 		require.Len(t, records, 2)
-		for _, record := range records {
-			if record.SubjectKey == w.subject() {
-				require.NotNil(t, record.DismissedAt, "the dismissed pair stays the person's")
+		for _, item := range records {
+			if item.Key == w.subject() {
+				require.NotNil(t, item.DismissedAt, "the dismissed pair stays the person's")
 				continue
 			}
-			require.Nil(t, record.ClearedAt)
-			require.Equal(t, thirdSub.String(), record.Evidence["local"].(map[string]any)["duplicate"].(map[string]any)["subscription_id"])
+			require.Nil(t, item.ClearedAt)
+			require.Equal(t, thirdSub.String(), item.Body["local"].(map[string]any)["duplicate"].(map[string]any)["subscription_id"])
 		}
 	})
 }
@@ -340,10 +348,10 @@ func TestDuplicateSubscriptionMatches(t *testing.T) {
 		w := newDupWorldWith(t, setup)
 		found, records := w.duplicates(t, "")
 		require.Len(t, found, 1)
-		require.Len(t, records, 1, "one record names the later-begun schedule")
-		require.Equal(t, w.subject(), records[0].SubjectKey)
-		local := records[0].Evidence["local"].(map[string]any)
-		require.Equal(t, match, local["match"], "the record states how they match")
+		require.Len(t, records, 1, "one item names the later-begun schedule")
+		require.Equal(t, w.subject(), records[0].Key)
+		local := records[0].Body["local"].(map[string]any)
+		require.Equal(t, match, local["match"], "the item states how they match")
 		require.Equal(t, map[string]any{"USD": "20000000"}, local["refundable_totals"])
 	}
 	t.Run("OR-J15-S26/an-older-and-a-newer-sku-granting-one-entitlement-are-a-duplicate", func(t *testing.T) { duplicateMatch(t, "customer", dupSetup{newSKU: true}) })
@@ -356,13 +364,13 @@ func TestEmailDuplicates(t *testing.T) {
 		armDestructive(t, w.a, true)
 		found, records := w.duplicates(t, "")
 		require.Len(t, records, 1)
-		require.Equal(t, "email", records[0].Evidence["local"].(map[string]any)["match"])
+		require.Equal(t, "email", records[0].Body["local"].(map[string]any)["match"])
 
-		res, err := invoke[*billing.FindingResolution](t.Context(), w.a.alphaRemote, "ResolveFinding", found[0].ID, billing.ResolveFindingParams{Outcome: billing.FindingApprove, SubjectKey: records[0].SubjectKey, Notes: "registered twice"})
+		res, err := invoke[*billing.IncidentActionResult](t.Context(), ownerRemote(t, w.a), "ActOnIncident", found[0].ID, incidents.ActionCancelAndRefund, billing.IncidentActionParams{Items: []string{records[0].Key}, Reason: "registered twice"})
 		require.NoError(t, err, "a shared email is one account")
-		require.Equal(t, "canceled", res.Execution["cancel"])
-		require.Len(t, res.Execution["refunds"].([]any), len(w.secondSales))
-		require.Eventually(t, func() bool {
+		require.Equal(t, "canceled", res.Done[0].Execution["cancel"])
+		require.Len(t, res.Done[0].Execution["refunds"].([]any), len(w.secondSales))
+		eventually(t, func() bool {
 			wakeJobs(t, w.fleet, "openrails.provider_operation")
 			return !w.p.core.ScheduleLive(w.second) && slicesEqual(refundedCents(w.p.core, w.secondSales), []int64{1000, 1000})
 		}, time.Minute, 200*time.Millisecond, "NMI refunds the duplicate's charges and deletes its schedule")
@@ -382,7 +390,7 @@ func TestEmailDuplicates(t *testing.T) {
 		w.p.core.DeleteSchedule(w.kept.schedule)
 		_, err := invoke[*billing.ProviderReadRequest](t.Context(), w.a.alpha, "CreateProviderRead", billing.CreateProviderReadParams{PSP: w.psp, Subscriptions: []billing.SubscriptionID{w.keptSub}})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			return w.stored(t, w.kept).Status == string(billing.SubscriptionCanceled)
 		}, time.Minute, 100*time.Millisecond, "NMI ended it")
 		settle(t, w.fleet, "openrails.psp_reads", "openrails.customer_converge")

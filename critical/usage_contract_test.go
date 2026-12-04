@@ -63,7 +63,7 @@ func TestUsageContracts(t *testing.T) {
 		deductions := usageDeductions(t, w.alpha, customer)
 		require.Len(t, deductions, 1)
 		require.EqualValues(t, -200, deductions[0].Amount)
-		require.Equal(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
+		same(t, []meteredLine{{meter: "compute", quantity: 2, amount: 200}}, periodless(t, used, postedOn(t, w.alpha, deductions[0])))
 		postDays(t, fleet)
 		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "a posted month posts nothing again")
 	})
@@ -302,7 +302,7 @@ func TestUsageContracts(t *testing.T) {
 			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, usageInput(own, "alpha-during-correction", 2))})
 			settled <- err
 		}()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			var waiting int
 			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", correction).Scan(&waiting))
 			return waiting > 0

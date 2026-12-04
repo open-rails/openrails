@@ -2558,7 +2558,7 @@
           "catalog"
         ],
         "operationId": "ApplyCatalog",
-        "description": "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. Applying a document again reconciles it with the catalog as it is then. Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
+        "description": "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole (an omitted field is its default), and each product and price key it does not declare is archived. Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, its error's catalog_receipt naming it in Failed beside what applied. A merchant whose catalog source is the dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2613,22 +2613,16 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
-          "catalog_benefit_overlap",
+          "catalog_apply_failed",
+          "catalog_managed_by_dashboard",
           "catalog_revision_conflict",
           "currency_unsupported",
           "event_store_required",
           "idempotency_key_in_use",
           "idempotency_key_reused",
-          "meter_in_use",
           "meter_price_conflict",
-          "price_not_sellable",
-          "product_not_found",
-          "product_tier_group_conflict",
-          "product_tier_group_in_use",
           "resource_conflict",
-          "revision_mismatch",
-          "service_unavailable",
-          "usage_meter_not_found"
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",
@@ -2642,7 +2636,7 @@
           "catalog"
         ],
         "operationId": "GetCatalogDocument",
-        "description": "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a price key is its current version, and an archived key with earlier versions names that version by id. Each declaration carries its current expected_revision. Without the event store it leaves out meters, limits and metered prices.",
+        "description": "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it changes nothing: a file. Archived products and price keys are left out, as a file leaves them out. Each live product, price key, meter and limit is there with the fields not at their default; a price key is its current version. It reads a catalog of any size, past what a submitted document may hold. Without the event store it leaves out meters, limits and metered prices.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -2819,6 +2813,7 @@
           "root": "root:catalog:read"
         },
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "invalid_param",
           "meter_in_use",
           "meter_price_conflict",
@@ -2891,6 +2886,7 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "currency_unsupported",
           "invalid_param",
           "meter_in_use",
@@ -2960,6 +2956,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "currency_unsupported",
           "product_not_found",
           "product_tier_group_conflict",
@@ -3109,6 +3106,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3174,6 +3172,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "product_not_found",
           "product_tier_group_conflict",
           "product_tier_group_in_use",
@@ -3246,6 +3245,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "currency_unsupported",
           "product_not_found",
           "product_tier_group_conflict",
@@ -3310,6 +3310,7 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "product_in_use",
           "product_not_found",
           "revision_mismatch"
@@ -3375,6 +3376,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "currency_unsupported",
           "event_store_required",
           "price_key_cadence_conflict",
@@ -3534,6 +3536,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3603,6 +3606,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3671,6 +3675,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3745,6 +3750,7 @@
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3812,6 +3818,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -3910,6 +3917,7 @@
         },
         "x-openrails-errors": [
           "catalog_benefit_overlap",
+          "catalog_managed_by_file",
           "price_key_cadence_conflict",
           "price_key_not_found",
           "price_not_found",
@@ -8651,6 +8659,7 @@
         },
         "x-openrails-catalog-update": true,
         "x-openrails-errors": [
+          "catalog_managed_by_file",
           "catalog_revision_conflict",
           "invalid_param",
           "limit_not_found",
@@ -12436,280 +12445,6 @@
         ]
       }
     },
-    "/v1/merchant/alert-webhooks": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListAlertWebhooks",
-        "description": "ListAlertWebhooks returns where the merchant's operational alerts are posted.",
-        "parameters": [
-          {
-            "name": "ids",
-            "in": "query",
-            "style": "form",
-            "explode": false,
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 100
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/AlertWebhook"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      },
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "CreateAlertWebhook",
-        "description": "CreateAlertWebhook adds a destination for the merchant's operational alerts.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateAlertWebhookParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AlertWebhook"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "revision_mismatch",
-          "service_unavailable",
-          "webhook_invalid"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/alert-webhooks/{id}": {
-      "delete": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "DeleteAlertWebhook",
-        "description": "DeleteAlertWebhook removes an alert webhook.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "invalid_param",
-          "resource_not_found",
-          "revision_mismatch",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
-        ]
-      },
-      "patch": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "UpdateAlertWebhook",
-        "description": "UpdateAlertWebhook changes an alert webhook; omitted fields keep their values.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateAlertWebhookParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AlertWebhook"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-mounted-when": "merchant_config_edits",
-        "x-openrails-errors": [
-          "invalid_param",
-          "resource_not_found",
-          "revision_mismatch",
-          "service_unavailable",
-          "webhook_invalid"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/merchant/billing-archive": {
       "get": {
         "tags": [
@@ -13879,252 +13614,6 @@
         ]
       }
     },
-    "/v1/merchant/destructive-holds": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListDestructiveHolds",
-        "description": "ListDestructiveHolds lists the destructive-action breaker's trips and the erasure holds that originated at this merchant, and the deployment's open trip wherever it opened: it refuses this merchant's destructive actions too. An open trip says when it releases, a day after it tripped (EndsAt).",
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "ids",
-            "in": "query",
-            "style": "form",
-            "explode": false,
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 100
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/DestructiveHold"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/destructive-holds/{id}/clear": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ClearDestructiveHold",
-        "description": "ClearDestructiveHold resets a breaker trip, or clears an erasure hold, after review, recording who and why; a reset restarts the scope's windows. It needs a person other than the one whose action opened it: for the merchant's trip one holding merchant:config:manage, for its contact-erasure hold merchant:customer:manage too, for any root:admin-rate-limits:unlock, which alone resets a deployment trip, from any merchant while it is open. Over HTTP a self-acting human's own credential; in process the handle ActingFor names them, once the host has authenticated them.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClearDestructiveHoldParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DestructiveHold"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-errors": [
-          "invalid_param",
-          "permission_required",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/erasure-holds/{id}/clear": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ClearErasureHold",
-        "description": "ClearErasureHold clears the merchant's contact-erasure hold after review, recording who and why; its waiting erasures then run. It needs a person other than the one whose erasure opened it, holding merchant:config:manage and merchant:customer:manage: over HTTP a self-acting human's own credential; in process the handle ActingFor names them.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ClearDestructiveHoldParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DestructiveHold"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "invalid_param",
-          "permission_required",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/admin/access": {
       "get": {
         "tags": [
@@ -14608,24 +14097,19 @@
         ]
       }
     },
-    "/v1/merchant/findings": {
+    "/v1/merchant/incidents": {
       "get": {
         "tags": [
           "merchant_config"
         ],
-        "operationId": "ListFindings",
-        "description": "ListFindings pages the findings queue, one finding per cause: open findings unless params.Status names another, issues unless params.Class or params.Type names others, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one finding type or a prefix ending in \".*\" (\"pull.*\" lists the proposals).",
+        "operationId": "ListIncidents",
+        "description": "ListIncidents pages the merchant's incidents, one per problem and subject: open ones unless params.State names another, snoozed ones only with params.IncludeSnoozed; most severe first, then oldest. params.Type is one incident type or a prefix ending in \".*\" (\"pull.*\" lists what PSP reads found); params.NeedsPerson keeps the open ones that need a person, params.Acknowledged those a person did or did not acknowledge. params.Scope deployment lists the deployment's own incidents instead, which needs the route's root: permission.",
         "parameters": [
           {
-            "name": "class",
+            "name": "acknowledged",
             "in": "query",
             "schema": {
-              "type": "string",
-              "enum": [
-                "info",
-                "issue",
-                "proposal"
-              ]
+              "type": "boolean"
             }
           },
           {
@@ -14664,10 +14148,28 @@
             }
           },
           {
+            "name": "needs_person",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "psp_id",
             "in": "query",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "deployment",
+                "merchant"
+              ]
             }
           },
           {
@@ -14678,10 +14180,15 @@
             }
           },
           {
-            "name": "status",
+            "name": "state",
             "in": "query",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "dismissed",
+                "open",
+                "resolved"
+              ]
             }
           },
           {
@@ -14712,7 +14219,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/Finding"
+                        "$ref": "#/components/schemas/Incident"
                       }
                     },
                     "next_cursor": {
@@ -14747,6 +14254,7 @@
         "x-openrails-errors": [
           "invalid_cursor",
           "invalid_param",
+          "permission_required",
           "service_unavailable"
         ],
         "x-openrails-error-sets": [
@@ -14755,190 +14263,13 @@
         ]
       }
     },
-    "/v1/merchant/findings/summary": {
+    "/v1/merchant/incidents/{id}": {
       "get": {
         "tags": [
           "merchant_config"
         ],
-        "operationId": "GetFindingSummary",
-        "description": "GetFindingSummary counts what the bell shows: open issues that need a person, neither acknowledged nor snoozed.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FindingSummary"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:read",
-          "root": "root:config:read"
-        },
-        "x-openrails-errors": [
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant"
-        ]
-      }
-    },
-    "/v1/merchant/findings/acknowledge": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "AcknowledgeFindings",
-        "description": "AcknowledgeFindings acknowledges the current episode of 1 to 100 open findings, every record of each: they leave the bell and alert no more until one opens again.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AcknowledgeFindingsParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FindingResults"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-errors": [
-          "invalid_param",
-          "invalid_query",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/findings/snooze": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "SnoozeFindings",
-        "description": "SnoozeFindings hides the current episode of 1 to 100 open findings from the bell and the queue until params.Until (null wakes them), unless one grows graver or opens again; an alert not yet sent waits for the end.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SnoozeFindingsParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FindingResults"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-errors": [
-          "invalid_param",
-          "invalid_query",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/findings/{id}": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "GetFinding",
-        "description": "GetFinding returns one finding with its evidence and recommendation.",
+        "operationId": "GetIncident",
+        "description": "GetIncident returns one incident with its evidence, who fixes it and the actions it offers: the merchant's, or with the route's root: permission the deployment's.",
         "parameters": [
           {
             "name": "id",
@@ -14964,7 +14295,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Finding"
+                  "$ref": "#/components/schemas/Incident"
                 }
               }
             }
@@ -14993,13 +14324,13 @@
         ]
       }
     },
-    "/v1/merchant/findings/{id}/subjects": {
+    "/v1/merchant/incidents/{id}/items": {
       "get": {
         "tags": [
           "merchant_config"
         ],
-        "operationId": "ListFindingSubjects",
-        "description": "ListFindingSubjects pages the records a finding's cause affects, the open ones unless params.IncludeCleared, in key order.",
+        "operationId": "ListIncidentItems",
+        "description": "ListIncidentItems pages the records an incident is about, the open ones unless params.IncludeCleared, in key order.",
         "parameters": [
           {
             "name": "id",
@@ -15051,7 +14382,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/FindingSubject"
+                        "$ref": "#/components/schemas/IncidentItem"
                       }
                     },
                     "next_cursor": {
@@ -15086,6 +14417,383 @@
         "x-openrails-errors": [
           "invalid_cursor",
           "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/incidents/{id}/acknowledge": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "AcknowledgeIncident",
+        "description": "AcknowledgeIncident records that someone is handling an open incident.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant"
+        ]
+      }
+    },
+    "/v1/merchant/incidents/{id}/snooze": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "SnoozeIncident",
+        "description": "SnoozeIncident hides an open incident until params.Until (null wakes it), unless it grows graver or opens again.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeIncidentParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "invalid_param",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/incidents/{id}/dismiss": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "DismissIncident",
+        "description": "DismissIncident accepts an open incident, saying why (params.Reason): it is told no more, and resolves when its items clear. params.Item dismisses that one item instead, never raised again: the one way to discard a kept provider fact.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissIncidentParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "incident_not_actionable",
+          "invalid_param",
+          "permission_required",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/incidents/{id}/resolve": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ResolveIncident",
+        "description": "ResolveIncident resolves an open or dismissed incident, or one of its items (params.Item): a person handled its cause. An incident of kept provider facts is never resolved whole: fixing its cause places them. A hold whose cause clears it is not resolved here; resolving a breaker trip or an erasure hold (params.Reason required) releases what it held, restarts its windows or budget, and needs a person other than the one whose action opened it: for the merchant's trip one holding merchant:config:manage, for its erasure hold merchant:customer:manage too, for any root:admin-rate-limits:unlock, which alone resolves the deployment's trip. Over HTTP a self-acting human's own credential; in process the handle ActingFor names them.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveIncidentParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Incident"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-errors": [
+          "authorization_unavailable",
+          "incident_not_actionable",
+          "invalid_param",
+          "permission_required",
+          "resource_conflict",
+          "resource_not_found",
+          "service_unavailable"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
+    "/v1/merchant/incidents/{id}/actions/{action}": {
+      "post": {
+        "tags": [
+          "merchant_config"
+        ],
+        "operationId": "ActOnIncident",
+        "description": "ActOnIncident approves one of the open incident's actions (its actions list them), saying why (params.Reason): refund_charge, cancel_and_refund, cancel_provider_schedule, revoke_access and grant_access act on the items params.Items names (none: its one open item) and need merchant:customer:manage; cancel_operation on the operations its items name, release_held (those params.Operations names, else every one it holds, which must number params.Expect: expected_count_mismatch, releasing nothing, when they do not) and discard_held on the operations a hold holds, and need merchant:pending-actions:manage. Each re-checks the facts it acts on first, re-reading the PSP for a refund or a schedule's stop, and refuses with incident_facts_moved, sending nothing, when they moved. Its provider work runs through provider_intents, admitted as the person's destructive action; each item records who approved it and clears once its work completes. Only a person signed in, or the in-process host, approves.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncidentActionParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:config:manage",
+          "root": "root:config:manage"
+        },
+        "x-openrails-person": true,
+        "x-openrails-errors": [
+          "authorization_unavailable",
+          "expected_count_mismatch",
+          "idempotency_key_reused",
+          "incident_action_failed",
+          "incident_facts_moved",
+          "incident_not_actionable",
+          "invalid_param",
+          "payment_not_found",
+          "payment_not_refundable",
+          "permission_required",
+          "person_required",
+          "rate_limit_exceeded",
+          "rebill_terms_committed",
+          "refund_failed",
+          "refund_rail_unavailable",
+          "refund_unsupported",
+          "resource_conflict",
           "resource_not_found",
           "service_unavailable"
         ],
@@ -15159,88 +14867,6 @@
         ]
       }
     },
-    "/v1/merchant/findings/{id}/resolve": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ResolveFinding",
-        "description": "ResolveFinding approves the recommendation of one open finding, or of one of its records (params.SubjectKey), or resolves the finding's episode: a person handled its cause. Approving a refund, cancellation or product-access recommendation also needs what that action's own route needs: merchant:customer:manage. A finding of kept provider facts (an orphan cause) is never resolved whole: fixing its cause places them, and one is discarded only by dismissing its record with notes saying why.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResolveFindingParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FindingResolution"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:config:manage",
-          "root": "root:config:manage"
-        },
-        "x-openrails-errors": [
-          "finding_action_failed",
-          "finding_not_actionable",
-          "finding_requires_merchant_config",
-          "idempotency_key_reused",
-          "invalid_param",
-          "payment_not_found",
-          "payment_not_refundable",
-          "rebill_terms_committed",
-          "refund_failed",
-          "refund_rail_unavailable",
-          "refund_unsupported",
-          "resource_conflict",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
     "/v1/merchant/forecast": {
       "get": {
         "tags": [
@@ -15301,580 +14927,6 @@
           "request"
         ]
       }
-    },
-    "/v1/merchant/pending-actions": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListPendingActions",
-        "description": "ListPendingActions pages the merchant's provider operations that have not run, oldest first, each with the merchant's controls that hold it (its blockers) and whether a person may approve or deny it; params filter them.",
-        "parameters": [
-          {
-            "name": "approved",
-            "in": "query",
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "blocker",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "destructive_disarmed",
-                "rebills_held",
-                "writes_limited",
-                "writes_readonly"
-              ]
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "origin",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "admin",
-                "provider",
-                "system",
-                "user"
-              ]
-            }
-          },
-          {
-            "name": "origin_reason",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "rail",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "ccbill",
-                "nmi",
-                "solana",
-                "stripe"
-              ]
-            }
-          },
-          {
-            "name": "subscription_id",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "type",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/PendingAction"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:pending-actions:read",
-          "root": "root:pending-actions:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_param",
-          "invalid_query",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/pending-actions/approve": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ApprovePendingActions",
-        "description": "ApprovePendingActions makes each waiting system operation the params name the approver's request, recording who approved it and why on it: it runs under limited writes at once, is no longer held by held rebills, and under readonly runs only once writes are above readonly; destructive arming still holds a destructive one. A filtered approval names the number it approves (Expect); DryRun reports it and changes nothing. Only a person signed in, or the in-process host, approves. Proposals it names are approved as ApproveProposals approves them, needing what that route and each change's own route need.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PendingActionDecisionParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PendingActionDecision"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:pending-actions:manage",
-          "root": "root:pending-actions:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "expected_count_mismatch",
-          "finding_not_actionable",
-          "invalid_param",
-          "permission_required",
-          "person_required",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/pending-actions/deny": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "DenyPendingActions",
-        "description": "DenyPendingActions cancels each operation the params name that never reached its provider, its reason naming who and why, as CancelProviderIntents does; one in flight, unknown, past its submission or a collection is left and reported as skipped. A filtered denial names the number it denies (Expect); DryRun reports it and changes nothing. Proposals it names are dismissed with the reason, as DismissProposals does. Only a person signed in, or the in-process host, denies.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PendingActionDecisionParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PendingActionDecision"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:pending-actions:manage",
-          "root": "root:pending-actions:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "expected_count_mismatch",
-          "invalid_param",
-          "permission_required",
-          "person_required",
-          "resource_not_found",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/pending-actions/proposals": {
-      "get": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ListProposals",
-        "description": "ListProposals pages the changes OpenRails will not make without a person: what a read of the merchant's providers found. Open ones unless Status is set, most severe first, then oldest; params narrow them to a PSP, a change kind or what raised them.",
-        "parameters": [
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "ids",
-            "in": "query",
-            "style": "form",
-            "explode": false,
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "maxItems": 100
-            }
-          },
-          {
-            "name": "kind",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "adopt_subscription",
-                "cancel_provider_schedule",
-                "cancel_subscription",
-                "collect_skipped_renewal",
-                "correct_subscription",
-                "create_subscription",
-                "record_charge",
-                "record_refund",
-                "refund_charge_after_cancel",
-                "revoke_access",
-                "update_card"
-              ]
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "schema": {
-              "type": "integer"
-            }
-          },
-          {
-            "name": "psp_id",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "source",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "pull",
-                "verification"
-              ]
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/Finding"
-                      }
-                    },
-                    "next_cursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "data",
-                    "next_cursor"
-                  ]
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:pending-actions:read",
-          "root": "root:pending-actions:read"
-        },
-        "x-openrails-errors": [
-          "invalid_cursor",
-          "invalid_param",
-          "invalid_query",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/pending-actions/proposals/approve": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "ApproveProposals",
-        "description": "ApproveProposals applies 1 to 100 proposals, each in its own transaction, and records one approval run. Only a person signed in, or the in-process host, approves; a change that refunds, revokes or cancels also needs merchant:customer:manage. idempotencyKey is required: a retry with it answers the first call's results.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApproveProposalsParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProposalResults"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:pending-actions:manage",
-          "root": "root:pending-actions:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "finding_not_actionable",
-          "idempotency_key_in_use",
-          "idempotency_key_required",
-          "idempotency_key_reused",
-          "invalid_param",
-          "person_required",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
-    },
-    "/v1/merchant/pending-actions/proposals/dismiss": {
-      "post": {
-        "tags": [
-          "merchant_config"
-        ],
-        "operationId": "DismissProposals",
-        "description": "DismissProposals closes 1 to 100 proposals without applying them; notes are required. Only a person signed in, or the in-process host, dismisses.",
-        "parameters": [
-          {
-            "name": "OpenRails-Expected-Merchant",
-            "in": "header",
-            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DismissProposalsParams"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProposalResults"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "bearer": []
-          }
-        ],
-        "x-openrails-auth": "merchant",
-        "x-openrails-permission": {
-          "merchant": "merchant:pending-actions:manage",
-          "root": "root:pending-actions:manage"
-        },
-        "x-openrails-person": true,
-        "x-openrails-errors": [
-          "invalid_param",
-          "person_required",
-          "service_unavailable"
-        ],
-        "x-openrails-error-sets": [
-          "tier:merchant",
-          "request"
-        ]
-      }
     }
   },
   "components": {
@@ -15920,17 +14972,6 @@
           }
         }
       },
-      "AcknowledgeFindingsParams": {
-        "type": "object",
-        "properties": {
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        }
-      },
       "AdminAccess": {
         "type": "object",
         "properties": {
@@ -15969,8 +15010,23 @@
           "metrics": {
             "type": "boolean"
           },
+          "deployment_incidents": {
+            "type": "string",
+            "enum": [
+              "none",
+              "read",
+              "update"
+            ]
+          },
           "scope_id": {
             "type": "string"
+          },
+          "catalog_source": {
+            "type": "string",
+            "enum": [
+              "dashboard",
+              "file"
+            ]
           },
           "application_permissions": {
             "type": "array",
@@ -16023,7 +15079,9 @@
           "merchant_config",
           "pending_actions",
           "metrics",
+          "deployment_incidents",
           "scope_id",
+          "catalog_source",
           "application_permissions"
         ]
       },
@@ -16254,62 +15312,10 @@
           "next_charge_at"
         ]
       },
-      "AlertWebhook": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "destination_host": {
-            "type": "string"
-          },
-          "format": {
-            "type": "string",
-            "enum": [
-              "discord",
-              "generic",
-              "slack"
-            ]
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "destination_host",
-          "format",
-          "enabled",
-          "created_at",
-          "updated_at"
-        ]
-      },
       "Application": {
         "type": "object",
         "properties": {
           "schema_version": {
-            "type": "integer"
-          },
-          "expected_catalog_revision": {
             "type": "integer"
           },
           "entitlement_replacements": {
@@ -16448,9 +15454,6 @@
       "ApplyLimit": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "meter": {
             "oneOf": [
               {
@@ -16510,9 +15513,6 @@
       "ApplyMeter": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "event_type": {
             "oneOf": [
               {
@@ -16579,9 +15579,6 @@
       "ApplyPrice": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "id": {
             "type": "string"
           },
@@ -16736,9 +15733,6 @@
       "ApplyProduct": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "display_name": {
             "oneOf": [
               {
@@ -16843,9 +15837,6 @@
       "ApplyProviderPrice": {
         "type": "object",
         "properties": {
-          "expected_revision": {
-            "type": "integer"
-          },
           "psp": {
             "type": "string"
           },
@@ -16898,20 +15889,6 @@
         "required": [
           "psp"
         ]
-      },
-      "ApproveProposalsParams": {
-        "type": "object",
-        "properties": {
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "notes": {
-            "type": "string"
-          }
-        }
       },
       "Attribution": {
         "type": "object",
@@ -17875,10 +16852,10 @@
               "$ref": "#/components/schemas/CatalogChange"
             }
           },
-          "conflicts": {
+          "failed": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/CatalogConflict"
+              "$ref": "#/components/schemas/CatalogFailure"
             }
           },
           "warnings": {
@@ -17896,7 +16873,7 @@
           "prices_changed",
           "entitlement_changes",
           "changes",
-          "conflicts",
+          "failed",
           "warnings"
         ]
       },
@@ -17945,7 +16922,7 @@
           "revision"
         ]
       },
-      "CatalogConflict": {
+      "CatalogFailure": {
         "type": "object",
         "properties": {
           "object": {
@@ -17972,33 +16949,15 @@
               }
             ]
           },
-          "expected_revision": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "current_revision": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "message": {
+            "type": "string"
           }
         },
         "required": [
           "object",
           "key",
           "product_key",
-          "expected_revision",
-          "current_revision"
+          "message"
         ]
       },
       "CatalogWarning": {
@@ -18010,9 +16969,6 @@
           "product_key": {
             "type": "string"
           },
-          "refused": {
-            "type": "boolean"
-          },
           "message": {
             "type": "string"
           }
@@ -18020,105 +16976,7 @@
         "required": [
           "key",
           "product_key",
-          "refused",
           "message"
-        ]
-      },
-      "ChangeBasis": {
-        "type": "object",
-        "properties": {
-          "row_version": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "absent_rail_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "card_version": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "row_version",
-          "absent_rail_id",
-          "card_version"
-        ]
-      },
-      "ChangeEffects": {
-        "type": "object",
-        "properties": {
-          "ends_access": {
-            "type": "boolean"
-          },
-          "moves_money": {
-            "type": "boolean"
-          },
-          "provider_write": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "ends_access",
-          "moves_money",
-          "provider_write"
-        ]
-      },
-      "ChangeEvidence": {
-        "type": "object",
-        "properties": {
-          "read": {
-            "type": "string"
-          },
-          "provider": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "read",
-          "provider"
-        ]
-      },
-      "ChangeSubject": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "type",
-          "id"
         ]
       },
       "ChangeSubscriptionParams": {
@@ -18524,14 +17382,6 @@
           "access_duration_hours"
         ]
       },
-      "ClearDestructiveHoldParams": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string"
-          }
-        }
-      },
       "Collection": {
         "type": "object",
         "properties": {
@@ -18761,35 +17611,6 @@
           "reversed_at"
         ]
       },
-      "CreateAlertWebhookParams": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          },
-          "format": {
-            "type": "string",
-            "enum": [
-              "discord",
-              "generic",
-              "slack"
-            ]
-          },
-          "enabled": {
-            "oneOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
       "CreateCheckoutSessionParams": {
         "type": "object",
         "properties": {
@@ -18922,6 +17743,9 @@
             "$ref": "#/components/schemas/PaymentParams"
           },
           "reusable": {
+            "type": "boolean"
+          },
+          "keep_default": {
             "type": "boolean"
           },
           "pay_url": {
@@ -20453,84 +19277,13 @@
           "payment_method_id"
         ]
       },
-      "DestructiveHold": {
+      "DismissIncidentParams": {
         "type": "object",
         "properties": {
-          "id": {
+          "reason": {
             "type": "string"
           },
-          "merchant_id": {
-            "type": "string"
-          },
-          "scope": {
-            "type": "string"
-          },
-          "action": {
-            "type": "string"
-          },
-          "window": {
-            "type": "string"
-          },
-          "observed": {
-            "type": "integer"
-          },
-          "requested": {
-            "type": "integer"
-          },
-          "ceiling": {
-            "type": "integer"
-          },
-          "opened_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "cleared_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "ends_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "merchant_id",
-          "scope",
-          "action",
-          "window",
-          "observed",
-          "requested",
-          "ceiling",
-          "opened_at",
-          "cleared_at",
-          "ends_at"
-        ]
-      },
-      "DismissProposalsParams": {
-        "type": "object",
-        "properties": {
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "notes": {
+          "item": {
             "type": "string"
           }
         }
@@ -21283,7 +20036,10 @@
               "card_declined",
               "card_not_saved",
               "card_requires_https",
+              "catalog_apply_failed",
               "catalog_benefit_overlap",
+              "catalog_managed_by_dashboard",
+              "catalog_managed_by_file",
               "catalog_revision_conflict",
               "checkout_session_not_expirable",
               "checkout_session_not_payable",
@@ -21305,20 +20061,19 @@
               "database_busy",
               "default_payment_method_invalid",
               "default_payment_method_required",
-              "destructive_actions_held",
               "embed_origins_required",
               "entitlement_required",
               "event_cursor_expired",
               "event_store_required",
               "expected_count_mismatch",
-              "finding_action_failed",
-              "finding_not_actionable",
-              "finding_requires_merchant_config",
               "host_event_not_found",
               "host_principal_invalid",
               "idempotency_key_in_use",
               "idempotency_key_required",
               "idempotency_key_reused",
+              "incident_action_failed",
+              "incident_facts_moved",
+              "incident_not_actionable",
               "insufficient_credits",
               "insufficient_funds",
               "internal_error",
@@ -21389,7 +20144,6 @@
               "provider_outcome_unknown",
               "provider_price_unreadable",
               "provider_writes_disabled",
-              "provider_writes_held",
               "psp_claim_requires_proof",
               "psp_credentials_rejected",
               "psp_environment_refused",
@@ -21472,6 +20226,9 @@
           },
           "checkout_session": {
             "$ref": "#/components/schemas/CheckoutSession"
+          },
+          "catalog_receipt": {
+            "$ref": "#/components/schemas/CatalogApplicationReceipt"
           }
         },
         "required": [
@@ -21569,504 +20326,6 @@
         "required": [
           "type",
           "id"
-        ]
-      },
-      "Finding": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "finding_type": {
-            "type": "string"
-          },
-          "label": {
-            "type": "string"
-          },
-          "class": {
-            "type": "string",
-            "enum": [
-              "info",
-              "issue",
-              "proposal"
-            ]
-          },
-          "provider": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "psp_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "cause_key": {
-            "type": "string"
-          },
-          "subject_key": {
-            "type": "string"
-          },
-          "severity": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          },
-          "subject_count": {
-            "type": "integer"
-          },
-          "episode": {
-            "type": "integer"
-          },
-          "opened_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "notified_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "acknowledged_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "acknowledged_by": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "snoozed_until": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "recommended_action": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "evidence": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "recommendation": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/FindingRecommendation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last_seen_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "resolved_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "resolution": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "resolved_by": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "operator_notes": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "source": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "pull",
-                  "verification"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "import_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "change": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/FindingChange"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "approval_run_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "finding_type",
-          "label",
-          "class",
-          "provider",
-          "psp_id",
-          "cause_key",
-          "subject_key",
-          "severity",
-          "status",
-          "subject_count",
-          "episode",
-          "opened_at",
-          "notified_at",
-          "acknowledged_at",
-          "acknowledged_by",
-          "snoozed_until",
-          "recommended_action",
-          "evidence",
-          "recommendation",
-          "last_seen_at",
-          "resolved_at",
-          "resolution",
-          "resolved_by",
-          "operator_notes",
-          "source",
-          "import_id",
-          "change",
-          "approval_run_id",
-          "created_at",
-          "updated_at"
-        ]
-      },
-      "FindingChange": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "adopt_subscription",
-              "cancel_provider_schedule",
-              "cancel_subscription",
-              "collect_skipped_renewal",
-              "correct_subscription",
-              "create_subscription",
-              "record_charge",
-              "record_refund",
-              "refund_charge_after_cancel",
-              "revoke_access",
-              "update_card"
-            ]
-          },
-          "subject": {
-            "$ref": "#/components/schemas/ChangeSubject"
-          },
-          "customer_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "from": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "to": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "effects": {
-            "$ref": "#/components/schemas/ChangeEffects"
-          },
-          "basis": {
-            "$ref": "#/components/schemas/ChangeBasis"
-          },
-          "observed_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "evidence": {
-            "$ref": "#/components/schemas/ChangeEvidence"
-          }
-        },
-        "required": [
-          "kind",
-          "subject",
-          "customer_id",
-          "from",
-          "to",
-          "effects",
-          "basis",
-          "observed_at",
-          "evidence"
-        ]
-      },
-      "FindingRecommendation": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "params": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "alternatives": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/FindingRecommendation"
-            }
-          }
-        },
-        "required": [
-          "action",
-          "params",
-          "alternatives"
-        ]
-      },
-      "FindingResolution": {
-        "type": "object",
-        "properties": {
-          "finding": {
-            "$ref": "#/components/schemas/Finding"
-          },
-          "execution": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "finding",
-          "execution"
-        ]
-      },
-      "FindingResults": {
-        "type": "object",
-        "properties": {
-          "findings": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            }
-          }
-        },
-        "required": [
-          "findings"
-        ]
-      },
-      "FindingSubject": {
-        "type": "object",
-        "properties": {
-          "subject_key": {
-            "type": "string"
-          },
-          "evidence": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "first_seen_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "last_seen_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "cleared_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "dismissed_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "dismissed_by": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "subject_key",
-          "evidence",
-          "first_seen_at",
-          "last_seen_at",
-          "cleared_at",
-          "dismissed_at",
-          "dismissed_by"
-        ]
-      },
-      "FindingSummary": {
-        "type": "object",
-        "properties": {
-          "needs_attention": {
-            "type": "integer"
-          },
-          "urgent": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "needs_attention",
-          "urgent"
         ]
       },
       "FixedPriceTerms": {
@@ -22469,6 +20728,456 @@
         "required": [
           "keys",
           "truncated"
+        ]
+      },
+      "Incident": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "deployment": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "fix": {
+            "type": "string"
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "psp_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subject": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "dismissed",
+              "open",
+              "resolved"
+            ]
+          },
+          "needs_person": {
+            "type": "boolean"
+          },
+          "item_key": {
+            "type": "string"
+          },
+          "open_items": {
+            "type": "integer"
+          },
+          "items_dropped": {
+            "type": "integer"
+          },
+          "episode": {
+            "type": "integer"
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "acknowledged_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acknowledged_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snoozed_until": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resolved_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolved_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hold": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "import_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "deployment",
+          "type",
+          "label",
+          "fix",
+          "provider",
+          "psp_id",
+          "subject",
+          "severity",
+          "state",
+          "needs_person",
+          "item_key",
+          "open_items",
+          "items_dropped",
+          "episode",
+          "opened_at",
+          "last_seen_at",
+          "acknowledged_at",
+          "acknowledged_by",
+          "snoozed_until",
+          "action",
+          "evidence",
+          "actions",
+          "resolved_at",
+          "resolved_by",
+          "reason",
+          "hold",
+          "expires_at",
+          "import_id",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "IncidentActionDone": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "queued",
+              "skipped"
+            ]
+          },
+          "operation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detail": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "execution": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "outcome",
+          "operation_ids",
+          "detail",
+          "execution"
+        ]
+      },
+      "IncidentActionParams": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expect": {
+            "type": "integer"
+          }
+        }
+      },
+      "IncidentActionResult": {
+        "type": "object",
+        "properties": {
+          "incident": {
+            "$ref": "#/components/schemas/Incident"
+          },
+          "done": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IncidentActionDone"
+            }
+          }
+        },
+        "required": [
+          "incident",
+          "done"
+        ]
+      },
+      "IncidentItem": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "body": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cleared_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dismissed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dismissed_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acted_by": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acted_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operation_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "action_failed": {
+            "type": "boolean"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "body",
+          "first_seen_at",
+          "last_seen_at",
+          "cleared_at",
+          "dismissed_at",
+          "dismissed_by",
+          "action",
+          "acted_by",
+          "acted_at",
+          "operation_ids",
+          "action_failed",
+          "actions"
         ]
       },
       "Invoice": {
@@ -23810,9 +22519,6 @@
           "billing_period_boundary": {
             "type": "string"
           },
-          "alert_email": {
-            "type": "string"
-          },
           "reprice_notice_window_days": {
             "type": "integer"
           },
@@ -23909,6 +22615,13 @@
           "destructive_armed": {
             "type": "boolean"
           },
+          "catalog_source": {
+            "type": "string",
+            "enum": [
+              "dashboard",
+              "file"
+            ]
+          },
           "book_armed": {
             "type": "boolean"
           },
@@ -23959,6 +22672,7 @@
           "writes",
           "rebills_held",
           "destructive_armed",
+          "catalog_source",
           "book_armed",
           "first_pull_completed_at",
           "changed_by",
@@ -25839,6 +24553,9 @@
           },
           "reusable": {
             "type": "boolean"
+          },
+          "keep_default": {
+            "type": "boolean"
           }
         }
       },
@@ -26818,355 +25535,6 @@
           "payment_id"
         ]
       },
-      "PendingAction": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string"
-          },
-          "rail": {
-            "type": "string",
-            "enum": [
-              "ccbill",
-              "nmi",
-              "solana",
-              "stripe"
-            ]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "expired",
-              "failed_retryable",
-              "failed_terminal",
-              "in_flight",
-              "pending",
-              "requires_action",
-              "succeeded",
-              "superseded",
-              "unknown_needs_verify"
-            ]
-          },
-          "psp_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "subscription_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "origin": {
-            "type": "string",
-            "enum": [
-              "admin",
-              "provider",
-              "system",
-              "user"
-            ]
-          },
-          "origin_reason": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last_failure_reason": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "blocked_by": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "change",
-              "charge",
-              "end",
-              "message",
-              "provider_write"
-            ]
-          },
-          "customer_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "currency": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "next_attempt_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "expires_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "blockers": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "destructive_disarmed",
-                "rebills_held",
-                "writes_limited",
-                "writes_readonly"
-              ]
-            }
-          },
-          "approved_by": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "approved_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "approval_reason": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "approvable": {
-            "type": "boolean"
-          },
-          "deniable": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "type",
-          "rail",
-          "status",
-          "psp_id",
-          "subscription_id",
-          "origin",
-          "origin_reason",
-          "last_failure_reason",
-          "blocked_by",
-          "created_at",
-          "category",
-          "customer_id",
-          "amount",
-          "currency",
-          "next_attempt_at",
-          "expires_at",
-          "blockers",
-          "approved_by",
-          "approved_at",
-          "approval_reason",
-          "approvable",
-          "deniable"
-        ]
-      },
-      "PendingActionDecision": {
-        "type": "object",
-        "properties": {
-          "decided": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PendingAction"
-            }
-          },
-          "skipped": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/PendingAction"
-            }
-          },
-          "proposals": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProposalResult"
-            }
-          }
-        },
-        "required": [
-          "decided",
-          "skipped",
-          "proposals"
-        ]
-      },
-      "PendingActionDecisionParams": {
-        "type": "object",
-        "properties": {
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "filter": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/PendingActionFilter"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "expect": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "proposals": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "reason": {
-            "type": "string"
-          },
-          "dry_run": {
-            "type": "boolean"
-          }
-        }
-      },
-      "PendingActionFilter": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string"
-          },
-          "rail": {
-            "type": "string",
-            "enum": [
-              "ccbill",
-              "nmi",
-              "solana",
-              "stripe"
-            ]
-          },
-          "origin": {
-            "type": "string",
-            "enum": [
-              "admin",
-              "provider",
-              "system",
-              "user"
-            ]
-          },
-          "origin_reason": {
-            "type": "string"
-          },
-          "blocker": {
-            "type": "string",
-            "enum": [
-              "destructive_disarmed",
-              "rebills_held",
-              "writes_limited",
-              "writes_readonly"
-            ]
-          },
-          "subscription_id": {
-            "type": "string"
-          },
-          "approved": {
-            "oneOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
       "PerUnitPrice": {
         "type": "object",
         "properties": {
@@ -28097,297 +26465,6 @@
           "archived"
         ]
       },
-      "ProposalError": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string",
-            "enum": [
-              "already_owned",
-              "application_required",
-              "as_of_required",
-              "authentication_required",
-              "authentication_unavailable",
-              "authorization_unavailable",
-              "billing_archive_integrity",
-              "billing_archive_invalid_artifact",
-              "billing_archive_merchant_mismatch",
-              "billing_archive_not_empty",
-              "billing_archive_platform_cards",
-              "billing_archive_unavailable",
-              "billing_archive_unsupported_state",
-              "billing_details_required",
-              "billing_policy_not_found",
-              "cancel_unsupported_on_rail",
-              "captcha_invalid",
-              "captcha_required",
-              "card_attempts_blocked",
-              "card_declined",
-              "card_not_saved",
-              "card_requires_https",
-              "catalog_benefit_overlap",
-              "catalog_revision_conflict",
-              "checkout_session_not_expirable",
-              "checkout_session_not_payable",
-              "consumption_not_found",
-              "credential_expired",
-              "credential_revoked",
-              "credit_grant_not_found",
-              "csrf_origin_denied",
-              "currency_unsupported",
-              "custodian_capture_unavailable",
-              "customer_action_required",
-              "customer_email_required",
-              "customer_issuer_mismatch",
-              "customer_not_found",
-              "customer_payment_unsupported",
-              "customer_session_required",
-              "customer_tenant_mismatch",
-              "dashboard_invalid",
-              "database_busy",
-              "default_payment_method_invalid",
-              "default_payment_method_required",
-              "destructive_actions_held",
-              "embed_origins_required",
-              "entitlement_required",
-              "event_cursor_expired",
-              "event_store_required",
-              "expected_count_mismatch",
-              "finding_action_failed",
-              "finding_not_actionable",
-              "finding_requires_merchant_config",
-              "host_event_not_found",
-              "host_principal_invalid",
-              "idempotency_key_in_use",
-              "idempotency_key_required",
-              "idempotency_key_reused",
-              "insufficient_credits",
-              "insufficient_funds",
-              "internal_error",
-              "invalid_cursor",
-              "invalid_customer_id",
-              "invalid_param",
-              "invalid_payment_method",
-              "invalid_psp_reference",
-              "invalid_query",
-              "invalid_request_body",
-              "invalid_settlement_status_request",
-              "invoice_action_not_allowed",
-              "invoice_has_recurring_line",
-              "invoice_not_payable",
-              "invoice_not_voidable",
-              "invoker_scoped_principal",
-              "limit_not_found",
-              "line_unavailable",
-              "merchant_config_read_only",
-              "merchant_mismatch",
-              "merchant_unit_unsupported",
-              "merchant_unresolved",
-              "meter_in_use",
-              "meter_price_conflict",
-              "meter_priced",
-              "method_not_allowed",
-              "metrics_query_invalid",
-              "pay_url_attempts_exhausted",
-              "pay_url_expired",
-              "pay_url_not_found",
-              "pay_url_unavailable",
-              "payment_duplicate_refused",
-              "payment_exceeds_due",
-              "payment_failed",
-              "payment_idempotency_conflict",
-              "payment_in_progress",
-              "payment_method_delete_failed",
-              "payment_method_delete_unsupported",
-              "payment_method_not_psp_vaulted",
-              "payment_method_not_usable",
-              "payment_method_psp_mismatch",
-              "payment_method_required",
-              "payment_method_same_vault",
-              "payment_method_stale",
-              "payment_method_update_failed",
-              "payment_method_update_unsupported",
-              "payment_not_found",
-              "payment_not_refundable",
-              "payment_not_retryable",
-              "payment_option_unavailable",
-              "payment_provider_rejected",
-              "permission_required",
-              "person_required",
-              "platform_vault_mixed_class",
-              "platform_vault_unavailable",
-              "price_change_currency_mismatch",
-              "price_change_target_archived",
-              "price_key_cadence_conflict",
-              "price_key_not_found",
-              "price_migration_in_progress",
-              "price_migration_not_found",
-              "price_not_found",
-              "price_not_sellable",
-              "product_in_use",
-              "product_not_found",
-              "product_tier_group_conflict",
-              "product_tier_group_in_use",
-              "provider_outcome_unknown",
-              "provider_price_unreadable",
-              "provider_writes_disabled",
-              "provider_writes_held",
-              "psp_claim_requires_proof",
-              "psp_credentials_rejected",
-              "psp_environment_refused",
-              "psp_exists",
-              "psp_import_in_progress",
-              "psp_key_taken",
-              "psp_last_active",
-              "psp_not_found",
-              "psp_probe_limited",
-              "purchase_review_resolved",
-              "quantity_not_allowed",
-              "rate_limit_exceeded",
-              "rebill_terms_committed",
-              "refund_failed",
-              "refund_rail_unavailable",
-              "refund_unsupported",
-              "request_body_too_large",
-              "resource_access_denied",
-              "resource_conflict",
-              "resource_not_found",
-              "revision_mismatch",
-              "route_not_found",
-              "running_charge_not_found",
-              "scheduled_change_exists",
-              "service_credential_customer_scope_denied",
-              "service_unavailable",
-              "solana_rpc_unavailable",
-              "solana_transaction_refused",
-              "step_up_required",
-              "step_up_unavailable",
-              "stored_credential_required",
-              "subscription_change_already_scheduled",
-              "subscription_change_cadence_unsupported",
-              "subscription_change_credit_exceeds_price",
-              "subscription_change_cycle_unknown",
-              "subscription_change_idempotency_conflict",
-              "subscription_change_idempotency_key_required",
-              "subscription_change_in_flight",
-              "subscription_change_period_unknown",
-              "subscription_change_provider_conflict",
-              "subscription_change_refused",
-              "subscription_change_renewal_due",
-              "subscription_change_requires_linked_plan",
-              "subscription_change_target_inactive",
-              "subscription_change_unsupported_on_rail",
-              "subscription_not_active",
-              "subscription_not_found",
-              "subscription_paid_through",
-              "subscription_resumable",
-              "too_many_buckets",
-              "total_changed",
-              "trust_tier_pending",
-              "unknown_field",
-              "unsupported_media_type",
-              "usage_events_expired",
-              "usage_meter_invalid",
-              "usage_meter_not_found",
-              "usage_not_priced",
-              "usage_out_of_order",
-              "usage_stream_not_found",
-              "webhook_account_mismatch",
-              "webhook_invalid"
-            ]
-          },
-          "message": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "code",
-          "message"
-        ]
-      },
-      "ProposalResult": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "already_resolved",
-              "approved",
-              "dismissed",
-              "failed",
-              "foreign",
-              "held",
-              "superseded"
-            ]
-          },
-          "finding": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Finding"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "execution": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": {}
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "error": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/ProposalError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "id",
-          "outcome",
-          "finding",
-          "execution",
-          "error"
-        ]
-      },
-      "ProposalResults": {
-        "type": "object",
-        "properties": {
-          "run_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "data": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProposalResult"
-            }
-          }
-        },
-        "required": [
-          "run_id",
-          "data"
-        ]
-      },
       "ProviderCatalogPrice": {
         "type": "object",
         "properties": {
@@ -28437,7 +26514,7 @@
               }
             ]
           },
-          "finding": {
+          "incident": {
             "oneOf": [
               {
                 "type": "string"
@@ -28458,7 +26535,7 @@
           "retired",
           "terms",
           "price",
-          "finding",
+          "incident",
           "waiting"
         ]
       },
@@ -29346,24 +27423,15 @@
           }
         }
       },
-      "ResolveFindingParams": {
+      "ResolveIncidentParams": {
         "type": "object",
         "properties": {
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "approve",
-              "dismiss",
-              "resolve"
-            ]
-          },
-          "subject_key": {
+          "reason": {
             "type": "string"
           },
-          "notes": {
+          "item": {
             "type": "string"
-          },
-          "override_params": {}
+          }
         }
       },
       "RetrySubscriptionNowParams": {
@@ -29987,15 +28055,9 @@
           "started_at"
         ]
       },
-      "SnoozeFindingsParams": {
+      "SnoozeIncidentParams": {
         "type": "object",
         "properties": {
-          "ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "until": {
             "oneOf": [
               {
@@ -31434,56 +29496,6 @@
           "currency"
         ]
       },
-      "UpdateAlertWebhookParams": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "url": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "format": {
-            "oneOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "discord",
-                  "generic",
-                  "slack"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "enabled": {
-            "oneOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
       "UpdateCustomerParams": {
         "type": "object",
         "properties": {
@@ -31556,9 +29568,6 @@
             "$ref": "#/components/schemas/MerchantProfile"
           },
           "billing_period_boundary": {
-            "type": "string"
-          },
-          "alert_email": {
             "type": "string"
           },
           "reprice_notice_window_days": {
@@ -31667,6 +29676,20 @@
             "oneOf": [
               {
                 "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "catalog_source": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "dashboard",
+                  "file"
+                ]
               },
               {
                 "type": "null"
@@ -33106,10 +31129,25 @@
       "type": "invalid_request_error",
       "meaning": "Card data is accepted only over HTTPS."
     },
+    "catalog_apply_failed": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "Objects of the catalog document did not apply; the rest did. catalog_receipt names them in failed."
+    },
     "catalog_benefit_overlap": {
       "status": 409,
       "type": "invalid_request_error",
       "meaning": "Two recurring products would grant one entitlement outside a shared tier group; put them in one tier group."
+    },
+    "catalog_managed_by_dashboard": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file."
+    },
+    "catalog_managed_by_file": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "The merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard."
     },
     "catalog_revision_conflict": {
       "status": 409,
@@ -33216,11 +31254,6 @@
       "type": "invalid_request_error",
       "meaning": "The customer has no default card."
     },
-    "destructive_actions_held": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The merchant's destructive actions are disarmed (`openrails merchant destructive`) or under a destructive hold, so a change that ends access or writes to a provider waits; the proposal stays open."
-    },
     "embed_origins_required": {
       "status": 400,
       "type": "invalid_request_error",
@@ -33244,22 +31277,7 @@
     "expected_count_mismatch": {
       "status": 409,
       "type": "invalid_request_error",
-      "meaning": "A filtered approval or denial names a different number of pending actions than expect; metadata.count is how many it names now. List them again."
-    },
-    "finding_action_failed": {
-      "status": 502,
-      "type": "api_error",
-      "meaning": "Running the finding's recommendation failed; the finding stays open with the error in its notes."
-    },
-    "finding_not_actionable": {
-      "status": 422,
-      "type": "invalid_request_error",
-      "meaning": "The finding carries no recommendation to approve; ignore it or fix it out of band."
-    },
-    "finding_requires_merchant_config": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The finding is a pull.* proposal: it is approved or dismissed as a proposal, with merchant config."
+      "meaning": "A release of every operation a hold holds found another number held than its expect; nothing was released. Read the incident again."
     },
     "host_event_not_found": {
       "status": 404,
@@ -33285,6 +31303,21 @@
       "status": 422,
       "type": "invalid_request_error",
       "meaning": "The idempotency key already committed with different terms."
+    },
+    "incident_action_failed": {
+      "status": 502,
+      "type": "api_error",
+      "meaning": "Running the incident's action failed; the incident stays open with the error as its reason."
+    },
+    "incident_facts_moved": {
+      "status": 409,
+      "type": "invalid_request_error",
+      "meaning": "Re-checked before it ran, the incident's facts no longer hold (a charge already refunded or disputed at the PSP, a schedule already stopped, a subscription live again); nothing was sent. The incident resolves as its next read finds it."
+    },
+    "incident_not_actionable": {
+      "status": 422,
+      "type": "invalid_request_error",
+      "meaning": "The incident's type offers no such action, its item names nothing the action can act on, it holds kept provider facts that only fixing their cause places (dismiss one with why), or it holds work that its cause clearing releases."
     },
     "insufficient_credits": {
       "status": 402,
@@ -33636,11 +31669,6 @@
       "type": "api_error",
       "meaning": "Provider writes are off for the merchant, so it takes no payment; staff find why in the merchant's write posture."
     },
-    "provider_writes_held": {
-      "status": 409,
-      "type": "invalid_request_error",
-      "meaning": "The merchant's writes are `readonly` (`openrails merchant writes`), so a change that moves money or writes to a provider waits; the proposal stays open."
-    },
     "psp_claim_requires_proof": {
       "status": 403,
       "type": "authorization_error",
@@ -33719,7 +31747,7 @@
     "refund_unsupported": {
       "status": 400,
       "type": "invalid_request_error",
-      "meaning": "The payment's rail has no automatic refund."
+      "meaning": "The payment's rail cannot refund it automatically."
     },
     "request_body_too_large": {
       "status": 413,

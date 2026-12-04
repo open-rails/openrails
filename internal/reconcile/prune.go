@@ -8,12 +8,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/internal/accesslog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/paymentlog"
+	"github.com/open-rails/openrails/internal/shared/timeutil"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
 )
@@ -34,6 +36,9 @@ type PruneParams struct {
 	ExpectedRows *int
 	// Actor is who asked for it; recorded on the run.
 	Actor string
+	// Clock dates the read and the soft deletes, the clock that stamps the
+	// rows' created_at; nil is the wall clock.
+	Clock clockwork.Clock
 }
 
 // PruneResult tallies one PSP's prune pass.
@@ -112,10 +117,8 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 
 	// A row a pull or webhook lands while this reads is not one the provider
 	// dropped: only rows older than the read are pruned.
-	readFrom, err := database.Gen(ctx).PruneReadFrom(ctx)
-	if err != nil {
-		return res, fmt.Errorf("read the database clock: %w", err)
-	}
+	clock := timeutil.FirstClock(params.Clock)
+	readFrom := clock.Now()
 	snap, err := fetcher.Fetch(ctx, FetchParams{Since: params.Since, Until: params.Until, PspID: binding.ID.String()})
 	if err != nil {
 		return res, fmt.Errorf("fetch snapshot: %w", err)
@@ -272,7 +275,7 @@ func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, p
 	}
 	res.RunID = runID
 
-	now := time.Now().UTC().Truncate(time.Microsecond) //openrails:clock audit timestamp
+	now := clock.Now()
 	res.DeletedAt = now
 	for _, subID := range eligibleSubs {
 		// Soft-delete the dependent mirror rows then the subscription

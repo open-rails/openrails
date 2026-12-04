@@ -19,6 +19,10 @@ import (
 // its provider: a Stripe subscription schedule, or an NMI schedule's amount.
 const TypePriceMigrationPush = "price_migration_push"
 
+// pushSentKey marks a push that may have reached its provider: NMI may bill
+// the new amount though the subscription was not moved yet.
+const pushSentKey = "push_sent_at"
+
 // PriceMigrationPushPayload is the stored payload; the subscription is the
 // intent's.
 type PriceMigrationPushPayload struct {
@@ -103,7 +107,10 @@ func (h *PriceMigrationPushHandler) Execute(ctx context.Context, intent gen.Bill
 			return Parked("the NMI schedule waits for " + owner)
 		}
 	}
-	push, err := h.Migrations.PushMove(ctx, migration, subscription)
+	push, err := h.Migrations.PushMove(ctx, migration, subscription, func(ctx context.Context, at time.Time) error {
+		_, err := NewStore(h.DB).RecordProgressIfAbsent(ctx, intent.ID, pushSentKey, at.UTC().Format(time.RFC3339Nano))
+		return err
+	})
 	switch {
 	case err != nil:
 		return Retryable(err.Error())

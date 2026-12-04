@@ -1,22 +1,31 @@
 package money
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+	"maps"
 	"math/big"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/integrations/fx"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/limits"
 	"github.com/open-rails/openrails/internal/shared/calendarutil"
+	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // UsageHistory reads the usage history a filter selects, by day of f.Zone,
 // the merchant's accounting zone when nil (ClickHouse groups the quarter
 // hours as it reads, so a zone change regroups all of it). Each charge row
-// is at the price intake took it at; a volume tier's fall is its Discount.
+// is priced as read (priceBuckets); a volume tier's fall is its Discount.
 func (s *MoneyService) UsageHistory(ctx context.Context, f eventstore.HistoryFilter) ([]eventstore.UsageBucket, error) {
 	if f.Zone == nil {
 		zone, err := s.AccountingZone(ctx)
@@ -48,10 +57,153 @@ func (s *MoneyService) history(ctx context.Context, events bool, f eventstore.Hi
 	if store == nil {
 		return nil, eventstore.Required("usage history")
 	}
+	var rows []eventstore.UsageBucket
+	var err error
 	if events {
-		return store.UsageEvents(ctx, f)
+		rows, err = store.UsageEvents(ctx, f)
+	} else {
+		rows, err = store.UsageHistory(ctx, f)
 	}
-	return store.UsageHistory(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	return rows, s.priceBuckets(ctx, store, f, rows)
+}
+
+// priceBuckets prices the charge rows read, in place: each meter cell of a
+// pricing period bucket by bucket in time order, from what of the period
+// occurred before f.From (history's quarter hours before it), each bucket
+// the price of the cell's total after it less before it (every version's),
+// shared across the bucket's rows by quantity. A positive part
+// is the row's Amount, a negative one (a volume tier's fall) its Discount,
+// so a period's rows less their discounts sum to the price of its total.
+func (s *MoneyService) priceBuckets(ctx context.Context, store *eventstore.Store, f eventstore.HistoryFilter, rows []eventstore.UsageBucket) error {
+	type cell struct {
+		customer         billing.CustomerID
+		currency, period string
+		meter, cell      string
+	}
+	cells := map[cell][]int{}
+	var from time.Time
+	var ids []uuid.UUID
+	for i, r := range rows {
+		if r.Meter == "" {
+			continue
+		}
+		k := cell{r.CustomerID, r.Currency, r.PeriodStartsAt.Format(time.RFC3339Nano), r.Meter, r.Cell}
+		cells[k] = append(cells[k], i)
+		ids = append(ids, r.PriceID)
+		if from.IsZero() || r.PeriodStartsAt.Before(from) {
+			from = r.PeriodStartsAt
+		}
+	}
+	if len(cells) == 0 {
+		return nil
+	}
+	before, err := store.UsagePositions(ctx, f.CustomerID, f.Currency, from, f.From.UTC().Truncate(eventstore.HistoryBucket))
+	if err != nil {
+		return err
+	}
+	start := map[cell]map[uuid.UUID]*versionQuantity{}
+	for _, p := range before {
+		k := cell{p.CustomerID, p.Currency, p.PeriodStartsAt.Format(time.RFC3339Nano), p.Meter, p.Cell}
+		if cells[k] == nil {
+			continue
+		}
+		if start[k] == nil {
+			start[k] = map[uuid.UUID]*versionQuantity{}
+		}
+		start[k][p.PriceID] = &versionQuantity{version: p.PriceID, quantity: p.Quantity, stated: p.Stated}
+		ids = append(ids, p.PriceID)
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	versions, err := loadVersions(ctx, s.db.Gen(ctx), mid.UUID(), ids)
+	if err != nil {
+		return err
+	}
+	for k, idx := range cells {
+		cum := start[k]
+		if cum == nil {
+			cum = map[uuid.UUID]*versionQuantity{}
+		}
+		price := func() (map[uuid.UUID]int64, error) {
+			qs := make([]versionQuantity, 0, len(cum))
+			for _, v := range cum {
+				qs = append(qs, *v)
+			}
+			amounts, err := versions.cellPrice(k.cell, qs)
+			if err != nil {
+				return nil, err
+			}
+			out := make(map[uuid.UUID]int64, len(qs))
+			for i, q := range qs {
+				out[q.version] = amounts[i]
+			}
+			return out, nil
+		}
+		slices.SortStableFunc(idx, func(a, b int) int {
+			x, y := rows[a], rows[b]
+			return cmp.Or(x.BucketAt.Compare(y.BucketAt), strings.Compare(x.EventType, y.EventType), strings.Compare(x.Invoker, y.Invoker),
+				compareUUID(x.PriceID, y.PriceID))
+		})
+		for i := 0; i < len(idx); {
+			j := i
+			for j < len(idx) && rows[idx[j]].BucketAt.Equal(rows[idx[i]].BucketAt) {
+				j++
+			}
+			was, err := price()
+			if err != nil {
+				return err
+			}
+			for _, n := range idx[i:j] {
+				r := rows[n]
+				v := cum[r.PriceID]
+				if v == nil {
+					v = &versionQuantity{version: r.PriceID}
+					cum[r.PriceID] = v
+				}
+				v.quantity, v.stated = addSat(v.quantity, r.Quantity), addSat(v.stated, r.Stated)
+			}
+			now, err := price()
+			if err != nil {
+				return err
+			}
+			// Each version's rows share what its price moved, by quantity (by
+			// stated amount under a dynamic price); what moved of a version
+			// with no row in the bucket (a later version's tiers, as an
+			// earlier one grew) is shared across all of them.
+			bucket := idx[i:j]
+			byVersion := map[uuid.UUID][]int{}
+			for _, n := range bucket {
+				byVersion[rows[n].PriceID] = append(byVersion[rows[n].PriceID], n)
+			}
+			parts := make(map[int]int64, len(bucket))
+			for _, v := range slices.SortedFunc(maps.Keys(now), compareUUID) {
+				members := byVersion[v]
+				if members == nil {
+					members = bucket
+				}
+				weights := make([]int64, len(members))
+				for m, n := range members {
+					weights[m] = rows[n].Quantity
+					if versions.dynamic(rows[n].PriceID) {
+						weights[m] = rows[n].Stated
+					}
+				}
+				for m, part := range share(now[v]-was[v], weights) {
+					parts[members[m]] = addSat(parts[members[m]], part)
+				}
+			}
+			for _, n := range bucket {
+				rows[n].Amount, rows[n].Discount = max(parts[n], 0), max(-parts[n], 0)
+			}
+			i = j
+		}
+	}
+	return nil
 }
 
 // UsageForgiveness is what the usage invoices issued ending in (from, to]
@@ -117,4 +269,127 @@ func largestRemainder(amount int64, weights []int64) []int64 {
 func LocalDays(zone *time.Location, from, to time.Time) (time.Time, time.Time) {
 	l := to.Add(-time.Microsecond).In(zone)
 	return calendarutil.DateStart(from, zone).UTC(), calendarutil.DayStart(l.Year(), l.Month(), l.Day()+1, zone).UTC()
+}
+
+// RatedSpend prices a customer's usage for its rated-spend limits: what its
+// charges that occurred in each span between consecutive edges cost, each
+// currency converted into the limit's at rates' quote. A merchant's unit is
+// never rated spend.
+func (s *MoneyService) RatedSpend(customer uuid.UUID, rates *fx.Rates) limits.SpendFunc {
+	return func(ctx context.Context, unit string, edges []time.Time) ([]int64, error) {
+		spent, err := s.spendSpans(ctx, billing.CustomerID(customer), edges)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]int64, len(edges)-1)
+		for currency, amounts := range spent {
+			for i, amount := range amounts {
+				if amount != 0 && currency != unit {
+					if rates == nil {
+						return nil, fmt.Errorf("FX conversion required for %s -> %s", currency, unit)
+					}
+					quote, err := rates.Quote(ctx, currency, unit)
+					if err != nil {
+						return nil, err
+					}
+					if amount, err = fx.ConvertAtRate(currency, unit, amount, quote.Rate); err != nil {
+						return nil, err
+					}
+				}
+				out[i] = addSat(out[i], amount)
+			}
+		}
+		return out, nil
+	}
+}
+
+// spendSpans is what a customer's charges cost in each span between
+// consecutive edges, by currency. History prices whole quarter hours; a
+// quarter hour an edge falls inside is priced from its raw events, span by
+// span, while they are kept (Store.EventsKept). An older edge falls back to
+// its quarter hour's start. Usage awaiting delivery counts from its
+// envelopes.
+func (s *MoneyService) spendSpans(ctx context.Context, customer billing.CustomerID, edges []time.Time) (map[string][]int64, error) {
+	if len(edges) < 2 {
+		return nil, fmt.Errorf("rated spend needs a span: %d edges", len(edges))
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	store := s.db.EventStore()
+	if store == nil {
+		return nil, eventstore.Required("rated spend")
+	}
+	kept := s.now().Add(-store.EventsKept())
+	edges = slices.Clone(edges)
+	var quarters []time.Time
+	for i, e := range edges {
+		e = e.UTC()
+		switch q := e.Truncate(eventstore.HistoryBucket); {
+		case q.Equal(e):
+		case q.Before(kept):
+			e = q
+		case len(quarters) == 0 || !quarters[len(quarters)-1].Equal(q):
+			quarters = append(quarters, q)
+		}
+		edges[i] = e
+	}
+	f := eventstore.HistoryFilter{CustomerID: customer, From: edges[0].Truncate(eventstore.HistoryBucket), To: ceilQuarter(edges[len(edges)-1])}
+	rows, err := store.UsageHistory(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	inside := func(at time.Time) bool { return slices.ContainsFunc(quarters, at.Equal) }
+	rows = slices.DeleteFunc(rows, func(r eventstore.UsageBucket) bool { return inside(r.BucketAt) })
+	raw, err := store.ChargeSpans(ctx, customer, quarters, edges)
+	if err != nil {
+		return nil, err
+	}
+	rows = append(rows, raw...)
+	// Usage awaiting delivery counts at its instants until the store takes it.
+	awaiting, err := awaitingUsage(ctx, s.db.Gen(ctx), mid.UUID(), []uuid.UUID{customer.UUID()})
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range awaiting[customer.UUID()] {
+		for _, c := range e.Charges {
+			rows = append(rows, eventstore.UsageBucket{CustomerID: e.CustomerID, BucketAt: e.OccurredAt.UTC(), Currency: e.Currency, EventType: e.EventType,
+				Meter: c.Meter, Cell: c.Cell, PriceID: c.PriceID, PeriodStartsAt: e.PeriodStartsAt.UTC(), Requests: 1, Quantity: c.Quantity, Stated: c.Stated})
+		}
+	}
+	if err := s.priceBuckets(ctx, store, f, rows); err != nil {
+		return nil, err
+	}
+	out := map[string][]int64{}
+	for _, r := range rows {
+		if r.Meter == "" || r.Amount == 0 || moneyutil.ValidateCurrency(r.Currency) != nil {
+			continue
+		}
+		// The span a row falls in: the last edge at or before it.
+		i, found := slices.BinarySearchFunc(edges, r.BucketAt, time.Time.Compare)
+		if !found {
+			i--
+		}
+		for found && i+1 < len(edges) && edges[i+1].Equal(r.BucketAt) {
+			i++
+		}
+		if i < 0 || i >= len(edges)-1 {
+			continue
+		}
+		if out[r.Currency] == nil {
+			out[r.Currency] = make([]int64, len(edges)-1)
+		}
+		out[r.Currency][i] = addSat(out[r.Currency][i], r.Amount)
+	}
+	return out, nil
+}
+
+// ceilQuarter is the first quarter hour's start at or after at.
+func ceilQuarter(at time.Time) time.Time {
+	q := at.UTC().Truncate(eventstore.HistoryBucket)
+	if q.Before(at) {
+		q = q.Add(eventstore.HistoryBucket)
+	}
+	return q
 }

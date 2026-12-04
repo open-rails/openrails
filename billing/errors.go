@@ -83,6 +83,9 @@ type ErrorDetails struct {
 	// Stripe's error carries its PaymentIntent.
 	Invoice         *Invoice         `json:"invoice,omitempty"`
 	CheckoutSession *CheckoutSession `json:"checkout_session,omitempty"`
+	// CatalogReceipt is a catalog application some of whose objects did
+	// not apply (catalog_apply_failed): Failed names them beside what did.
+	CatalogReceipt *CatalogApplicationReceipt `json:"catalog_receipt,omitempty"`
 }
 
 // StatusError preserves the full server error and relevant response headers.

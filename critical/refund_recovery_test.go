@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/nmimock"
@@ -178,7 +179,7 @@ func TestRefundRecovery(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			read, err := a.alpha.Payments().Get(t.Context(), payment)
 			return err == nil && read.AmountRefunded == 10_000_000
 		}, 20*time.Second, 20*time.Millisecond)
@@ -218,14 +219,14 @@ func TestRefundRecovery(t *testing.T) {
 				row = refundOperation(t, a, payment, "unseen", true)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.Contains(t, *row.LastFailureReason, "safe Stripe replay window has closed")
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1, "a refund held past the window is named")
-				finding := findings.Items[0]
-				require.Equal(t, row.ID.String(), finding.SubjectKey)
-				require.Contains(t, *finding.RecommendedAction, "Stripe cannot confirm the refund of 10.00 USD")
-				require.Contains(t, *finding.RecommendedAction, "openrails intents resolve --intent "+row.ID.String())
-				require.Equal(t, payment.String(), finding.Evidence["payment_id"])
+				unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, "")
+				require.Len(t, unsettled, 1, "a refund held past the window is named")
+				incident := unsettled[0]
+				require.True(t, incident.NeedsPerson)
+				require.Equal(t, row.ID.String(), incident.ItemKey)
+				require.Contains(t, *incident.Action, "Stripe cannot confirm the refund of 10.00 USD")
+				require.Contains(t, *incident.Action, "openrails intents resolve --intent "+row.ID.String())
+				require.Equal(t, payment.String(), incident.Evidence["payment_id"])
 				p.core.ClearIntercepts()
 
 				rt := embedded.Graph(a.engine).Runtime
@@ -277,13 +278,10 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.Zero(t, read.AmountRefunded, "the released amount is refundable again")
 				}
-				fixed, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "fixed"})
-				require.NoError(t, err)
-				require.Len(t, fixed.Items, 1)
-				require.Equal(t, finding.ID, fixed.Items[0].ID)
-				open, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Empty(t, open.Items)
+				resolved := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, billing.IncidentResolved)
+				require.Len(t, resolved, 1)
+				require.Equal(t, incident.ID, resolved[0].ID)
+				require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, ""))
 			})
 		}
 		t.Run("another-refunds-receipt", func(t *testing.T) {
@@ -383,7 +381,7 @@ func TestRefundRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, billing.SubscriptionActive, current.Status, "a refund never cancels")
 		require.Nil(t, current.CanceledAt)
-		require.Equal(t, due, *current.CurrentPeriodStartsAt, "the refunded period renewed; the next stays scheduled")
+		sameInstant(t, due, *current.CurrentPeriodStartsAt, "the refunded period renewed; the next stays scheduled")
 		access, err := a.alpha.Access().Check(t.Context(), billing.CheckEntitlementsParams{CustomerID: sub.CustomerID, Entitlements: []string{"membership:paid"}})
 		require.NoError(t, err)
 		require.False(t, access.Entitlements["membership:paid"], "the refunded payment's access goes by the default policy")
@@ -513,20 +511,20 @@ func TestRefundRecovery(t *testing.T) {
 				row = refundOperation(t, a, payment, "unknown", true)
 				require.Equal(t, intents.StatusUnknownNeedsVerify, row.Status)
 				require.Equal(t, reason, *row.LastFailureReason)
-				findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
-				finding := findings.Items[0]
-				require.Equal(t, row.ID.String(), finding.SubjectKey)
-				require.Equal(t, "high", finding.Severity)
-				require.Contains(t, *finding.RecommendedAction, "openrails intents resolve")
+				unsettled := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, "")
+				require.Len(t, unsettled, 1)
+				incident := unsettled[0]
+				require.True(t, incident.NeedsPerson)
+				require.Equal(t, row.ID.String(), incident.ItemKey)
+				require.Equal(t, "high", incident.Severity)
+				require.Contains(t, *incident.Action, "openrails intents resolve")
 				if profile == "lost-response" {
-					require.Contains(t, *finding.RecommendedAction, "5.00 USD")
+					require.Contains(t, *incident.Action, "5.00 USD")
 				} else {
-					require.Contains(t, *finding.RecommendedAction, "4.00 USD")
+					require.Contains(t, *incident.Action, "4.00 USD")
 				}
-				require.Equal(t, payment.String(), finding.Evidence["payment_id"])
-				require.Equal(t, reason, finding.Evidence["reason"])
+				require.Equal(t, payment.String(), incident.Evidence["payment_id"])
+				require.Equal(t, reason, incident.Evidence["reason"])
 				rt := embedded.Graph(a.engine).Runtime
 				resolve := func(resolution intents.Resolution) error {
 					return rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
@@ -580,13 +578,10 @@ func TestRefundRecovery(t *testing.T) {
 					require.NoError(t, err)
 					require.EqualValues(t, -4_000_000, remaining.Amount)
 				}
-				findings, err = invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "fixed"})
-				require.NoError(t, err)
-				require.Len(t, findings.Items, 1)
-				require.Equal(t, finding.ID, findings.Items[0].ID)
-				active, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: intents.RefundUnresolvedFinding, Status: "requires_review"})
-				require.NoError(t, err)
-				require.Empty(t, active.Items)
+				resolved := incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, billing.IncidentResolved)
+				require.Len(t, resolved, 1)
+				require.Equal(t, incident.ID, resolved[0].ID)
+				require.Empty(t, incidentsOf(t, a.alpha, incidents.OperationUnsettled, intents.RefundUnresolved, ""))
 			})
 		}
 	})
@@ -629,7 +624,7 @@ func TestRefundRecovery(t *testing.T) {
 				require.Equal(t, billing.SubscriptionActive, current.Status, "a refund never cancels")
 				require.Nil(t, current.EndedAt)
 				require.Nil(t, current.CanceledAt)
-				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "renewal stays scheduled")
+				same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "renewal stays scheduled")
 				notifications := func() int {
 					t.Helper()
 					var count int
@@ -643,15 +638,15 @@ func TestRefundRecovery(t *testing.T) {
 				require.Equal(t, http.StatusOK, status, raw)
 				replayed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				require.NoError(t, err)
-				require.Equal(t, current, replayed)
+				same(t, current, replayed)
 				require.Equal(t, before, notifications())
 				payment, err := a.alpha.Payments().Get(t.Context(), paid.Items[0].ID)
 				require.NoError(t, err)
 				require.Len(t, payment.Refunds, 1)
 				// The next period is charged and grants its own access.
-				a.clock.Advance(due.Sub(a.clock.Now()))
+				a.clock.advanceTo(due)
 				runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
-				require.Eventually(t, func() bool {
+				eventually(t, func() bool {
 					renewed, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 					return err == nil && renewed.CurrentPeriodStartsAt.Equal(due)
 				}, 20*time.Second, 20*time.Millisecond)
@@ -682,9 +677,9 @@ func TestRefundRecovery(t *testing.T) {
 				require.Equal(t, sale.TransactionID, first.TransactionID)
 				if name == "late" {
 					due := *sub.CurrentPeriodEndsAt
-					a.clock.Advance(due.Sub(a.clock.Now()))
+					a.clock.advanceTo(due)
 					runRegistered(t, startFleet(t, a.world), "openrails.billing_pass", 1)
-					require.Eventually(t, func() bool {
+					eventually(t, func() bool {
 						current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 						return err == nil && current.CurrentPeriodStartsAt.Equal(due)
 					}, 20*time.Second, 20*time.Millisecond)
@@ -710,7 +705,7 @@ func TestRefundRecovery(t *testing.T) {
 				require.Equal(t, billing.SubscriptionActive, current.Status, "a void never cancels")
 				require.Nil(t, current.EndedAt)
 				require.Nil(t, current.CanceledAt)
-				require.Equal(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "renewal stays scheduled")
+				same(t, sub.CurrentPeriodEndsAt, current.CurrentPeriodEndsAt, "renewal stays scheduled")
 				payment, err := a.alpha.Payments().Get(t.Context(), first.ID)
 				require.NoError(t, err)
 				require.Len(t, payment.Refunds, 1)

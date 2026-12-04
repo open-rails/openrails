@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 
 	"github.com/open-rails/openrails"
@@ -11,7 +10,8 @@ import (
 
 // applyCatalog is the site's catalog command (go run . catalog apply
 // catalog.yaml): an operator changes what the site sells, like a deploy. It
-// prints what changed and fails when the file contains stale changes; applying the same file again changes nothing.
+// makes the merchant's catalog the file, prints what changed and fails when an
+// object did not apply; applying the same file again changes nothing.
 func applyCatalog(ctx context.Context, shop *openrails.Client, path string, out io.Writer) error {
 	// guide:catalog-apply
 	products, err := catalog.ReadFile(path)
@@ -19,15 +19,11 @@ func applyCatalog(ctx context.Context, shop *openrails.Client, path string, out 
 		return err
 	}
 	receipt, err := shop.Catalog().Apply(ctx, products)
-	if err != nil {
-		return err
+	if receipt != nil {
+		if _, werr := io.WriteString(out, receipt.String()); werr != nil {
+			return werr
+		}
 	}
-	if _, err := io.WriteString(out, receipt.String()); err != nil {
-		return err
-	}
-	if n := len(receipt.Conflicts); n > 0 {
-		return fmt.Errorf("%s skipped %d object(s) with stale revisions", path, n)
-	}
-	return nil
+	return err
 	// guide:end
 }

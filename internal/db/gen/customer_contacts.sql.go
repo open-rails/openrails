@@ -14,8 +14,9 @@ import (
 
 const eraseCustomerContact = `-- name: EraseCustomerContact :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-  contact_directory_updated_at = GREATEST(contact_directory_updated_at, $1::timestamptz), contact_updated_at = now()
-WHERE merchant_id = $2::uuid AND id = $3::uuid AND contact_updated_at IS NOT NULL
+  contact_directory_updated_at = GREATEST(contact_directory_updated_at, $1::timestamptz), contact_updated_at = now(),
+  invoice_billing_contacts = NULL
+WHERE merchant_id = $2::uuid AND id = $3::uuid
 `
 
 type EraseCustomerContactParams struct {
@@ -24,10 +25,83 @@ type EraseCustomerContactParams struct {
 	CustomerID uuid.UUID
 }
 
-// Clear the kept contact, dated no earlier than its erasure so an older
-// report cannot restore it.
+// Clear the kept contact and invoice billing contacts, dated no earlier than
+// its erasure so an older report cannot restore the contact.
 func (q *Queries) EraseCustomerContact(ctx context.Context, arg EraseCustomerContactParams) error {
 	_, err := q.db.Exec(ctx, eraseCustomerContact, arg.ErasedAt, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const eraseCustomerImportRecordContacts = `-- name: EraseCustomerImportRecordContacts :exec
+WITH erased AS (
+  SELECT c.id, lower(c.contact_email) AS email FROM billing.customers c
+  WHERE c.merchant_id = $1::uuid AND c.id = $2::uuid
+), scrubbed AS (
+  SELECT r.id,
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END AS facts,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END AS data
+  FROM billing.import_records r, erased
+  WHERE r.merchant_id = $1::uuid
+    AND (r.customer_id = erased.id OR r.manual_customer_id = erased.id OR lower(r.facts->>'email') = erased.email)
+)
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+FROM scrubbed s
+WHERE r.merchant_id = $1::uuid AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data)
+`
+
+type EraseCustomerImportRecordContactsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// The erased customer's imported records keep only their refs, their
+// provider copies lose its contact and raw record, and their evidence goes:
+// the records linked to it, and any naming its kept email (an unmatched or
+// conflicting one names no customer), so it runs before the contact goes.
+func (q *Queries) EraseCustomerImportRecordContacts(ctx context.Context, arg EraseCustomerImportRecordContactsParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerImportRecordContacts, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const eraseCustomerInvoiceBillingContacts = `-- name: EraseCustomerInvoiceBillingContacts :exec
+UPDATE billing.invoices
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb
+`
+
+type EraseCustomerInvoiceBillingContactsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// Clear billing contacts copied onto the customer's invoices while preserving
+// the usage-invoice non-null array invariant.
+func (q *Queries) EraseCustomerInvoiceBillingContacts(ctx context.Context, arg EraseCustomerInvoiceBillingContactsParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerInvoiceBillingContacts, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const eraseCustomerPaymentMethodBillingDetails = `-- name: EraseCustomerPaymentMethodBillingDetails :exec
+UPDATE billing.payment_methods
+SET billing_details = NULL, updated_at = now()
+WHERE merchant_id = $1::uuid AND customer_id = $2::uuid
+  AND billing_details IS NOT NULL
+`
+
+type EraseCustomerPaymentMethodBillingDetailsParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// Clear stored cardholder billing details for the erased customer.
+func (q *Queries) EraseCustomerPaymentMethodBillingDetails(ctx context.Context, arg EraseCustomerPaymentMethodBillingDetailsParams) error {
+	_, err := q.db.Exec(ctx, eraseCustomerPaymentMethodBillingDetails, arg.MerchantID, arg.CustomerID)
 	return err
 }
 

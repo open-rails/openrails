@@ -85,7 +85,7 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 	require.NoError(t, err)
 	require.NotEmpty(t, jobs.Jobs)
 	for _, row := range jobs.Jobs {
-		if jobWaits(row) {
+		if jobWaits(fleet, row) {
 			_, err := fleet.JobRetry(t.Context(), row.ID)
 			require.NoError(t, err)
 		}
@@ -98,7 +98,7 @@ func recoverSale(t *testing.T, a *authorityWorld, p *providerLedger, fleet *rive
 func waitForCheckoutInvoice(t *testing.T, a *authorityWorld, id billing.CheckoutSessionID) *billing.Invoice {
 	t.Helper()
 	var session *billing.CheckoutSession
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		var err error
 		session, err = a.alpha.Checkouts().Get(t.Context(), id)
 		return err == nil && session.Status == billing.CheckoutSessionComplete && session.InvoiceID != nil
@@ -138,7 +138,7 @@ func callbackSettlesSale(t *testing.T, a *authorityWorld, p *providerLedger, que
 	after, err := queue.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 	require.NoError(t, err)
 	require.Len(t, after.Jobs, len(before.Jobs)+1, "the signed notice must durably wake the original accepted operation")
-	require.Equal(t, at, a.clock.Now())
+	sameInstant(t, at, a.clock.Now())
 	require.NoError(t, a.engine.Start(t.Context()))
 	require.NoError(t, queue.Start(t.Context()))
 	return settledSale(t, a, p, session.ID)
@@ -189,7 +189,7 @@ func TestCallbackContracts(t *testing.T) {
 	t.Run("OR-J28-S05/callback-during-fetch-keeps-a-follow-up-until-new-evidence-is-read", func(t *testing.T) {
 		a, p, sub := nmiMembership(t)
 		due := *sub.CurrentPeriodEndsAt
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		queue := hostFleet(t, a.world)
 		gate := p.core.Hold(func(r *http.Request) bool {
 			if !strings.HasSuffix(r.URL.Path, "/query.php") {
@@ -234,13 +234,13 @@ func TestCallbackContracts(t *testing.T) {
 		require.NoError(t, json.Unmarshal(follow.EncodedArgs, &followArgs))
 		require.Equal(t, first.ID, followArgs.After)
 		gate.Release()
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), first.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)
 		_, err = queue.JobRetry(t.Context(), follow.ID)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			job, err := queue.JobGet(t.Context(), follow.ID)
 			return err == nil && job.State == rivertype.JobStateCompleted
 		}, 20*time.Second, 20*time.Millisecond)

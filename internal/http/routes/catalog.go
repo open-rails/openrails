@@ -6,30 +6,33 @@ import (
 	"github.com/open-rails/openrails/internal/http/handlers"
 )
 
-// Error codes of the catalog's nouns.
+// Error codes of the catalog's nouns. A dashboard write to a catalog that
+// comes from a file is refused with catalog_managed_by_file.
 var (
-	productErrors = []billing.ErrorCode{"catalog_benefit_overlap", "product_not_found", "product_tier_group_conflict", "product_tier_group_in_use", "resource_conflict", "revision_mismatch"}
-	priceErrors   = []billing.ErrorCode{"catalog_benefit_overlap", "price_key_cadence_conflict", "price_key_not_found", "price_not_found", "price_not_sellable", "product_not_found", "resource_conflict", "revision_mismatch"}
+	productErrors = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "product_not_found", "product_tier_group_conflict", "product_tier_group_in_use", "resource_conflict", "revision_mismatch"}
+	priceErrors   = []billing.ErrorCode{"catalog_benefit_overlap", "catalog_managed_by_file", "price_key_cadence_conflict", "price_key_not_found", "price_not_found", "price_not_sellable", "product_not_found", "resource_conflict", "revision_mismatch"}
 	meterErrors   = []billing.ErrorCode{
-		"invalid_param", "meter_in_use", "meter_price_conflict",
+		"catalog_managed_by_file", "invalid_param", "meter_in_use", "meter_price_conflict",
 		"revision_mismatch", "usage_meter_invalid", "usage_meter_not_found",
 	}
 )
 
-// catalogRoutes is what a merchant sells: products, fixed and metered prices, and meters. A document compares object revisions before changing them.
+// catalogRoutes is what a merchant sells: products, fixed and metered prices, and meters. Its one writer is a file applied whole or the dashboard's edits, by the merchant's catalog source.
 var catalogRoutes = []Route{
 	{Method: POST, Path: "/v1/catalog/apply", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ApplyCatalog", Level: LevelUpdate, IdempotencyKey: true,
-		Doc: "ApplyCatalog creates absent objects and applies changes to existing objects only at their expected_revision. " +
-			"Equal declarations do nothing. Stale changes are reported in Conflicts. The rest of the document applies. " +
-			"Entitlement replacements compare expected_catalog_revision as a group. Omitted objects are preserved. " +
-			"Applying a document again reconciles it with the catalog as it is then. Over HTTP, a retry with the first " +
-			"request's Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
-		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes(append([]billing.ErrorCode{"catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "meter_in_use", "meter_price_conflict", "price_not_sellable", "service_unavailable", "usage_meter_not_found"}, productErrors...)...), Handler: h(handlers.ApplyCatalog)},
+		Doc: "ApplyCatalog makes the catalog the document: each object it declares matches its declaration, whole " +
+			"(an omitted field is its default), and each product and price key it does not declare is archived. " +
+			"Applying it again changes nothing. Objects apply independently: one that fails answers catalog_apply_failed, " +
+			"its error's catalog_receipt naming it in Failed beside what applied. A merchant whose catalog source is the " +
+			"dashboard refuses it (catalog_managed_by_dashboard). Over HTTP, a retry with the first request's " +
+			"Idempotency-Key answers its receipt without applying again. Applying a catalog is an operator action.",
+		Request: &catalog.Application{}, Responses: []Reply{{200, billing.CatalogApplicationReceipt{}}}, Errors: codes("catalog_apply_failed", "catalog_managed_by_dashboard", "catalog_revision_conflict", "currency_unsupported", "event_store_required", "idempotency_key_in_use", "idempotency_key_reused", "meter_price_conflict", "resource_conflict", "service_unavailable"), Handler: h(handlers.ApplyCatalog)},
 	{Method: GET, Path: "/v1/catalog/document", Group: CatalogAdmin, Auth: AuthMerchant, Name: "GetCatalogDocument", Level: LevelRead,
-		Doc: "GetCatalogDocument reads the merchant's catalog as the document ApplyCatalog takes, so applying it " +
-			"changes nothing. Each product, price key, meter and limit is there with the fields that are not empty; a " +
-			"price key is its current version, and an archived key with earlier versions names that version by id. Each declaration carries its current expected_revision. " +
-			"Without the event store it leaves out meters, limits and metered prices.",
+		Doc: "GetCatalogDocument reads the merchant's live catalog as the document ApplyCatalog takes, so applying it " +
+			"changes nothing: a file. Archived products and price keys are left out, as a file leaves them out. Each " +
+			"live product, price key, meter and limit is there with the fields not at their default; a price key is its " +
+			"current version. It reads a catalog of any size, past what a submitted document may hold. Without the event " +
+			"store it leaves out meters, limits and metered prices.",
 		Responses: []Reply{{200, catalog.Application{}}}, Handler: h(handlers.GetCatalogDocument)},
 
 	{Method: GET, Path: "/v1/catalog/meters", Group: CatalogAdmin, Auth: AuthMerchant, Name: "ListMeters", Level: LevelRead,
@@ -62,7 +65,7 @@ var catalogRoutes = []Route{
 			"migration, provider write or PSP link refers to is refused (billing.ErrConflict, code " +
 			"product_in_use): archive it with UpdateProduct instead. A stale ExpectedRevision is refused with " +
 			"revision_mismatch.",
-		Query: billing.DeleteProductParams{}, Responses: []Reply{{204, nil}}, Errors: codes(billing.CodeProductInUse, "product_not_found", "revision_mismatch"), Handler: h(handlers.DeleteProduct)},
+		Query: billing.DeleteProductParams{}, Responses: []Reply{{204, nil}}, Errors: codes(billing.CodeProductInUse, "catalog_managed_by_file", "product_not_found", "revision_mismatch"), Handler: h(handlers.DeleteProduct)},
 	{Method: POST, Path: "/v1/catalog/prices", Group: CatalogAdmin, Auth: AuthMerchant, Name: "CreatePrice", Level: LevelUpdate,
 		Doc: "CreatePrice creates a price on the product named by exactly one of ProductID, ProductKey and " +
 			"ProductData. A fixed price defines checkout or renewal terms. A metered price defines how measured usage is charged.",

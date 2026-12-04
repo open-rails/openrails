@@ -44,20 +44,6 @@ var merchantRoutes = []Route{
 			"time range.",
 		Query: billing.LogListParams{}, Responses: []Reply{{200, billing.ListPage[billing.LogEntry]{}}}, Errors: codes("invalid_cursor", "invalid_param", "invalid_query", "service_unavailable"), Handler: h(handlers.ListChanges)},
 
-	// Where the merchant's operational alerts are posted.
-	{Method: GET, Path: "/v1/merchant/alert-webhooks", Group: MerchantConfig, Level: LevelRead, Auth: AuthMerchant, Name: "ListAlertWebhooks",
-		Doc:   "ListAlertWebhooks returns where the merchant's operational alerts are posted.",
-		Query: billing.AlertWebhookListParams{}, Responses: []Reply{{200, billing.ListPage[billing.AlertWebhook]{}}}, Errors: codes("service_unavailable"), Handler: h(handlers.ListAlertWebhooks)},
-	{Method: POST, Path: "/v1/merchant/alert-webhooks", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "CreateAlertWebhook", When: FeatureMerchantConfigManages,
-		Doc:     "CreateAlertWebhook adds a destination for the merchant's operational alerts.",
-		Request: billing.CreateAlertWebhookParams{}, Responses: []Reply{{201, billing.AlertWebhook{}}}, Errors: codes("revision_mismatch", "service_unavailable", "webhook_invalid"), Handler: h(handlers.CreateAlertWebhook)},
-	{Method: DELETE, Path: "/v1/merchant/alert-webhooks/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "DeleteAlertWebhook", When: FeatureMerchantConfigManages,
-		Doc:       "DeleteAlertWebhook removes an alert webhook.",
-		Responses: []Reply{{204, nil}}, Errors: codes("invalid_param", "resource_not_found", "revision_mismatch", "service_unavailable"), Handler: h(handlers.DeleteAlertWebhook)},
-	{Method: PATCH, Path: "/v1/merchant/alert-webhooks/{id}", Group: MerchantConfig, Level: LevelUpdate, Auth: AuthMerchant, Name: "UpdateAlertWebhook", When: FeatureMerchantConfigManages,
-		Doc:     "UpdateAlertWebhook changes an alert webhook; omitted fields keep their values.",
-		Request: billing.UpdateAlertWebhookParams{}, Responses: []Reply{{200, billing.AlertWebhook{}}}, Errors: codes("invalid_param", "resource_not_found", "revision_mismatch", "service_unavailable", "webhook_invalid"), Handler: h(handlers.UpdateAlertWebhook)},
-
 	// The portable billing archive. Archives own their snapshot/restore
 	// transaction and its merchant pin; no outer merchant connection is held
 	// while transferring the artifact.

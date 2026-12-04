@@ -4,8 +4,8 @@ import (
 	"context"
 )
 
-// Ready is the standalone /readyz check: Postgres, the merchants service and
-// OpenRails' own River, running since Start. Optional providers never fail it; see
+// Ready is the standalone /readyz check: Postgres, the merchants service and,
+// once Start ran, OpenRails' own River. Optional providers never fail it; see
 // Probes.
 func (e *Engine) Ready(ctx context.Context) error {
 	_, err := e.App.Runtime.Ready(ctx)

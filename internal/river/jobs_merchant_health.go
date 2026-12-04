@@ -21,15 +21,14 @@ import (
 
 const KindMerchantHealth = "openrails.merchant_health"
 
-// MerchantHealthInterval is the health pass's cadence: its findings are
-// rates over hours and days, and deadlines an hour late changes nothing.
+// MerchantHealthInterval is the health pass's cadence: a deadline an hour
+// late changes nothing.
 const MerchantHealthInterval = time.Hour
 
 // Merchants with activity in these windows, or a deadline passed in them,
-// are looked at: a rate spike needs the last day's attempts, and a lapse or
-// an operation that changed since the pass before last, with room for an
-// outage. Engine renewals are held past an allowance of at least two hours;
-// operations are stuck past two hours.
+// are looked at: a lapse or an operation that changed since the pass before
+// last, with room for an outage. Engine renewals are held past an allowance
+// of at least two hours; operations are stuck past two hours.
 const (
 	healthActiveWindow = 25 * time.Hour
 	heldAllowanceMin   = 2 * time.Hour
@@ -43,10 +42,10 @@ func (MerchantHealthArgs) Kind() string { return KindMerchantHealth }
 
 func (MerchantHealthArgs) InsertOpts() river.InsertOpts { return periodPass(MerchantHealthInterval) }
 
-// MerchantHealthWorker evaluates the health findings (recovery funnel, held
-// renewals, payment health, the unverified backlog, stuck and abandoned
-// provider operations) and timed access lapses, only for merchants with
-// activity, an open health finding or a passed deadline.
+// MerchantHealthWorker evaluates the health findings (held renewals, the
+// unverified backlog, stuck and abandoned provider operations) and timed
+// access lapses, only for merchants with activity, an open health finding or
+// a passed deadline.
 type MerchantHealthWorker struct {
 	WorkerDefaults[MerchantHealthArgs]
 	DB     *db.DB
@@ -64,7 +63,7 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	after := uuid.Nil
 	for {
 		page, err := w.DB.GenDirectory().ListHealthMerchants(ctx, gen.ListHealthMerchantsParams{
-			AfterMerchantID: after, ActiveSince: now.Add(-healthActiveWindow), FindingTypes: converge.HealthFindingTypes(),
+			AfterMerchantID: after, ActiveSince: now.Add(-healthActiveWindow), Types: converge.HealthTypes(),
 			HeldBefore: now.Add(-heldAllowanceMin), StuckBefore: now.Add(-stuckAgeMin), LapsedSince: now.Add(-healthActiveWindow), Now: now,
 			MerchantLimit: healthMerchantPage,
 		})

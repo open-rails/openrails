@@ -116,14 +116,13 @@ func (o Overrun) Validate() error {
 // ApplyLimit declares a metered limit: what it counts, its capacity and
 // window. A customer holds it while granted its key (default_entitlements,
 // tier_entitlements, a product's entitlements). A currency limit uses the
-// rated-spend meter.
+// rated-spend meter. Unit and Overrun take defaults when omitted.
 type ApplyLimit struct {
-	ExpectedRevision *int64            `json:"expected_revision,omitempty"`
-	Meter            Field[string]     `json:"meter,omitzero"`
-	Unit             Field[string]     `json:"unit,omitzero"`
-	Capacity         Field[Capacity]   `json:"capacity,omitzero"`
-	Reset            Field[LimitReset] `json:"reset,omitzero"`
-	Overrun          Field[Overrun]    `json:"overrun,omitzero"`
+	Meter    Field[string]     `json:"meter,omitzero"`
+	Unit     Field[string]     `json:"unit,omitzero"`
+	Capacity Field[Capacity]   `json:"capacity,omitzero"`
+	Reset    Field[LimitReset] `json:"reset,omitzero"`
+	Overrun  Field[Overrun]    `json:"overrun,omitzero"`
 }
 
 // Capacity is a limit's units in one window, in the limit's unit (native
@@ -159,6 +158,9 @@ func (l ApplyLimit) validate() error {
 	}
 	if l.Meter.Null || l.Unit.Null || l.Capacity.Null || l.Reset.Null || l.Overrun.Null {
 		return fmt.Errorf("nonnullable field is null")
+	}
+	if !l.Meter.Set || !l.Capacity.Set || !l.Reset.Set {
+		return fmt.Errorf("a limit declares its meter, capacity and reset")
 	}
 	if l.Unit.Set {
 		if err := syntax.ValidateLimitUnit(l.Unit.Value); err != nil {

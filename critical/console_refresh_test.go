@@ -9,8 +9,9 @@ import (
 	"time"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/reconcile"
+	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,7 +34,7 @@ func TestConsoleRefresh(t *testing.T) {
 	t.Run("OR-J42-S50/the-dashboard-reads-each-figure-once-in-the-currency-it-shows", func(t *testing.T) {
 		// Alice pays by card in USD and holds alpha's CREDITS: the page has
 		// currencies to settle on.
-		s, _ := unitPaymentWorld(t, 0)
+		s, _ := unitPaymentWorld(t)
 		credits := s.pack(t, "credits-20", "CREDITS", 2000, 365, unitPrice{"usd", 20_000_000, "USD"})
 		s.buy(t, credits["usd"], 20_000_000, "console-figures-credits")
 		staff := consoleStaff(t, s.a, "console-figures", billing.MerchantMetricsRead, billing.MerchantConfigRead)
@@ -65,21 +66,25 @@ func TestConsoleRefresh(t *testing.T) {
 		require.Empty(t, writes(counts), "reading members per product writes nothing")
 	})
 
-	t.Run("OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-finding-leaves-it", func(t *testing.T) {
+	t.Run("OR-J38-S50/console-bell-reads-when-opened-and-on-navigation-and-a-resolved-incident-leaves-it", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		database, err := producerDB(a.pool, a.schema)
 		require.NoError(t, err)
-		for _, subject := range []string{"accounts/nmi/1111111", "accounts/nmi/2222222"} {
+		for _, account := range []string{"accounts/nmi/1111111", "accounts/nmi/2222222"} {
 			require.NoError(t, database.RunInMerchantConn(merchant.WithID(t.Context(), a.alpha.MerchantID()), func(ctx context.Context) error {
-				_, err := (&reconcile.PGStore{DB: database, Now: a.clock.Now}).RaiseFinding(ctx, reconcile.RaisedFinding{Type: "consistency.merchant_config.undeclared_account", SubjectKey: subject, Severity: reconcile.SeverityHigh,
-					RecommendedAction: subject + ": declare the account's credentials under any PSP key."})
+				_, err := incidents.Raise(ctx, database.Gen(ctx), incidents.Incident{Merchant: a.alpha.MerchantID().UUID(), Type: incidents.ConfigInvalid,
+					Subject: merchantdocs.UndeclaredAccountSubject + account, Action: account + ": declare the account's credentials under any PSP key."})
 				return err
 			}))
 		}
-		needing := func() []billing.Finding {
-			page, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Status: "requires_review"})
-			require.NoError(t, err)
-			return page.Items
+		needing := func() []billing.Incident {
+			var out []billing.Incident
+			for _, f := range incidentsOf(t, a.alpha, "", "", "") {
+				if f.NeedsPerson {
+					out = append(out, f)
+				}
+			}
+			return out
 		}
 		before := len(needing())
 		require.GreaterOrEqual(t, before, 2)
@@ -87,15 +92,15 @@ func TestConsoleRefresh(t *testing.T) {
 		counts := consoleBrowser(t, a, map[string]any{"tokens": map[string]string{"staff": staff}, "open": before}, nil, "console-bell-reads-when-opened-and-on-navigation")
 		resolved := 0
 		for k, n := range counts {
-			if strings.HasPrefix(k, "POST /v1/merchant/findings/") && strings.HasSuffix(k, "/resolve") {
+			if strings.HasPrefix(k, "POST /v1/merchant/incidents/") && strings.HasSuffix(k, "/resolve") {
 				resolved += n
 			}
 		}
-		require.Equal(t, 1, resolved, "one finding was resolved")
+		require.Equal(t, 1, resolved, "one incident was resolved")
 		left := needing()
 		require.Len(t, left, before-1)
 		for _, f := range left {
-			require.NotEqual(t, "accounts/nmi/1111111", f.SubjectKey)
+			require.NotEqual(t, merchantdocs.UndeclaredAccountSubject+"accounts/nmi/1111111", f.Subject)
 		}
 	})
 

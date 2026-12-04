@@ -57,6 +57,9 @@ type DeclaredCustomer struct {
 
 // DeclaredContact is a customer's contact as its source records it.
 type DeclaredContact struct {
+	// Email is an address the person proved: a PSP import links a provider's
+	// cards and subscriptions to the customer holding it. Omit one your
+	// system never verified.
 	Email    string `json:"email,omitempty"`
 	Username string `json:"username,omitempty"`
 	Name     string `json:"name,omitempty"`
@@ -196,8 +199,10 @@ const (
 // AsOf; a nil EndsAt is indefinite. A later book may change the window (it
 // takes effect from when it lands) or end it; naming only SourceID and EndsAt
 // ends a comp an earlier book landed (an unknown SourceID is skipped). A
-// window that ends by its start grants nothing. Omitting a grant does not
-// remove it.
+// window that ends by its start grants nothing. The comp's current window
+// posted again changes nothing, and a revocation stands; once a book ended the
+// comp, a window posted again, its earlier one included, grants from when it
+// lands. Omitting a grant does not remove it.
 type DeclaredAdminGrant struct {
 	Customer CustomerID `json:"customer"`
 	Product  ProductID  `json:"product"`

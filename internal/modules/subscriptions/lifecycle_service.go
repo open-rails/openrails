@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-rails/openrails/internal/incidents"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jonboulle/clockwork"
@@ -17,13 +19,13 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	catalogwire "github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
 	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/lifecycle"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -512,7 +514,7 @@ func (s *SubscriptionLifecycleService) createMembershipCore(ctx context.Context,
 		if terms := params.Prepared; terms != nil {
 			subscription.ID, subscription.PspID, subscription.Quantity = terms.SubscriptionID, terms.PSPID, CloneQuantity(terms.Quantity)
 			subscription.CollectionPolicy = terms.CollectionPolicy
-			if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms.PaymentMethodID); err != nil {
+			if subscription.PaymentMethodID, err = ownCardAtPurchase(ctx, dbb, subscription, terms); err != nil {
 				return nil, nil, err
 			}
 			subscription.ProviderOrderRef = params.ProviderOrderRef
@@ -1878,8 +1880,9 @@ func (s *SubscriptionLifecycleService) ExpireMembership(ctx context.Context, sub
 	return nil
 }
 
-// FindingTerminalHeld is a terminal decline whose cancellation was refused.
-const FindingTerminalHeld = "life.terminal_outcome.held"
+// TerminalHeld is the renewal.stalled subject of terminal declines whose
+// cancellation was refused, an item each.
+const TerminalHeld = incidents.RenewalEndingsHeld
 
 // FailMembership records a failed charge on a subscription.
 func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, params *FailMembershipParams) error {
@@ -1952,7 +1955,7 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		terminalRefusal := func(leg string) (TerminalHold, error) {
 			switch {
 			case params.TerminalBlocked != "":
-				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Cause: heldByArming(ctx, db, subscription.MerchantID)}, nil
+				return TerminalHold{Reason: params.TerminalBlocked, Remedy: SwitchRemedy, Control: heldByArming(ctx, db, subscription.MerchantID)}, nil
 			case leg == "":
 				return TerminalHold{Reason: "no certainty leg named (collection.Certainty*): terminal cancellation requires provider truth, a non-retryable decline, or exhausted dunning attempts",
 					Remedy: "Verify it at its provider, or end it by hand."}, nil
@@ -2008,7 +2011,12 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		if err != nil {
 			return err
 		}
+		// The provider's whole answer, classified, as the usage engine reads
+		// it; its decline code alone when the caller has no more.
 		classified := decline.Classify(string(subscription.Rail), normalize.FromPtr(params.FailureCode))
+		if params.Classified != nil {
+			classified = *params.Classified
+		}
 		decision, err := collection.Decline(policy, c, collection.Answer{Decline: classified, Action: params.Decline, At: declined,
 			RetryAfter: params.RetryAfter, Customer: params.CustomerAttempt && !params.Terminal, Terminal: params.Terminal,
 			ProviderRetries: subscription.CollectionPolicy == models.CollectionPolicyNMISchedule, ProviderGraceEnds: params.GraceEndsAt.UTC()})
@@ -2107,8 +2115,8 @@ func (s *SubscriptionLifecycleService) FailMembership(ctx context.Context, param
 		// A terminal outcome the operator's switch (or a missing certainty
 		// leg) refused is a standing finding: the member is neither charged
 		// nor canceled until someone decides.
-		if held.Cause != "" {
-			if err := blocks.Raise(ctx, db.Gen(ctx), subscription.MerchantID, held.Cause, heldSubject(subscription.ID),
+		if held.Control != "" {
+			if err := holds.RaiseItem(ctx, db.Gen(ctx), holds.Control(subscription.MerchantID, held.Control, held.Reason), heldSubject(subscription.ID),
 				map[string]any{"subscription_id": subscription.ID, "status": subscription.Status, "refusal": held.Reason, "failure_code": normalize.FromPtr(params.FailureCode)}); err != nil {
 				return err
 			}

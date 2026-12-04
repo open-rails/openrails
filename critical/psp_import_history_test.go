@@ -44,8 +44,7 @@ func TestPSPImportHistory(t *testing.T) {
 		return subs[0]
 	}
 	t.Run("OR-J38-S14/stripe-ended-subscriptions-land-at-their-own-dates-for-their-reason", func(t *testing.T) {
-		// The world starts in the past.
-		iw := bootImportWorldDeclaring(t, true, func(w *world) { w.clock.Advance(-250 * 24 * time.Hour) }, "stripe")
+		iw := bootImportWorldDeclaring(t, true, nil, "stripe")
 		iw.api = iw.alpha
 		iw.stripe.AddProduct("prod_basic", "Basic")
 		iw.stripe.AddPrice(stripemock.Price{ID: "price_basic", Product: "prod_basic", Amount: 999, Interval: "month"})
@@ -53,7 +52,7 @@ func TestPSPImportHistory(t *testing.T) {
 		carol := authtest.NewUser(t, iw.auth)
 		day := 24 * time.Hour
 		t0 := iw.clock.Now().Truncate(time.Second)
-		at := func(d time.Duration) { iw.clock.Advance(t0.Add(d).Sub(iw.clock.Now())) }
+		at := func(d time.Duration) { iw.clock.advanceTo(t0.Add(d)) }
 		// Alice pays two months, moves to Plus, pays it, then her renewal
 		// fails and Stripe ends the subscription for it.
 		alice := iw.stripe.AddSubscription(iw.stripe.AddCustomer(iw.alice.Email, "Alice", nil), "pm_alice", "price_basic", 999, t0, t0.Add(30*day))

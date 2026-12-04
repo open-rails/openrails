@@ -21,7 +21,7 @@ func TestRecurringCredits(t *testing.T) {
 }
 
 func recurringCredits(t *testing.T) {
-	a, provider := newPaymentWorld(t, func(w *world) { w.clock.Advance(-800 * 24 * time.Hour) })
+	a, provider := newPaymentWorld(t)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 		Key: "monthly-credit", DisplayName: "Monthly service credits", Ownership: catalog.OwnershipUnique,
 		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)},
@@ -45,7 +45,7 @@ func recurringCredits(t *testing.T) {
 	require.Len(t, grants.Items, 1)
 	first := grants.Items[0]
 	require.EqualValues(t, 25_000_000, first.Amount)
-	require.Equal(t, first.StartsAt.AddDate(0, 0, 365), *first.ExpiresAt)
+	sameInstant(t, first.StartsAt.AddDate(0, 0, 365), *first.ExpiresAt)
 	require.Len(t, provider.effects(t), 1)
 	require.EqualValues(t, 2000, provider.effects(t)[0].Amount, "Stripe charged $20, not the 25 service credits")
 
@@ -68,7 +68,7 @@ func recurringCredits(t *testing.T) {
 	require.Len(t, provider.effects(t), 1)
 	require.Equal(t, 30*24*time.Hour, due.Sub(*sub.CurrentPeriodStartsAt))
 	provider.core.SetDecline("4242", "insufficient_funds")
-	a.clock.Advance(due.Sub(a.clock.Now()))
+	a.clock.advanceTo(due)
 	fleet := startFleet(t, a.world)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	declined := subscriptionState(t, a, sub.ID, "past_due")
@@ -77,9 +77,9 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
 	require.Len(t, provider.effects(t), 1, "a failed renewal grants no credit and collects no money")
 	provider.core.SetDecline("4242", "")
-	a.clock.Advance(declined.Dunning.NextRetryAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*declined.Dunning.NextRetryAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
-	require.Eventually(t, func() bool {
+	eventually(t, func() bool {
 		current, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 		return err == nil && current.CurrentPeriodStartsAt != nil && current.CurrentPeriodStartsAt.Equal(due)
 	}, 20*time.Second, 20*time.Millisecond)
@@ -91,7 +91,7 @@ func recurringCredits(t *testing.T) {
 	require.Len(t, grants.Items, 2, "each paid cycle funds exactly one credit lot")
 	for _, grant := range grants.Items {
 		require.EqualValues(t, 25_000_000, grant.Amount)
-		require.Equal(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
+		sameInstant(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
 	}
 	require.Len(t, provider.effects(t), 2)
 	for _, effect := range provider.effects(t) {
@@ -121,7 +121,7 @@ func recurringCredits(t *testing.T) {
 	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+sub.ID.String()+"/cancel", a.aliceToken, map[string]any{})
 	require.Equal(t, http.StatusOK, status, string(raw))
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
-	a.clock.Advance(first.ExpiresAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*first.ExpiresAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 1)
 	balance(t, a.alpha, customer, 0, 0, 0)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)

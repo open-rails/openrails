@@ -76,7 +76,7 @@ func TestAllowances(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		line := voteLine(t, a.alphaRemote, customer)
 		reset := mondayAfter(a.clock.Now())
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "votes-free", Meter: "translation-votes", Unit: "translation_votes",
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "votes-free", Meter: "translation-votes", Unit: "translation_votes",
 			Capacity: 1, Remaining: 1, WindowStartsAt: ptr(reset.AddDate(0, 0, -7)), ResetsAt: ptr(reset)}, line)
 
 		first := vote(t, a.alphaRemote, customer, "vote-1")
@@ -91,7 +91,7 @@ func TestAllowances(t *testing.T) {
 		require.NotNil(t, second.Refusal, "the second vote of the week")
 		require.Equal(t, billing.DenyLimitReached, second.Refusal.DenyCode)
 		require.Equal(t, ptr("votes-free"), second.Refusal.Limit)
-		require.Equal(t, ptr(reset), second.Refusal.ResetsAt)
+		same(t, ptr(reset), second.Refusal.ResetsAt)
 		require.NotNil(t, second.Refusal.RetryAfterSeconds)
 		require.Positive(t, *second.Refusal.RetryAfterSeconds)
 		require.True(t, second.ID.IsZero(), "a refusal records nothing")
@@ -157,19 +157,19 @@ func TestAllowances(t *testing.T) {
 		w := newWorld(t)
 		applyLimits(t, w.alpha, votesCatalog)
 		monday := mondayAfter(w.clock.Now())
-		advanceTo(w, monday.Add(-time.Second))
+		w.clock.advanceTo(monday.Add(-time.Second))
 		customer := billing.CustomerID(uuid.New())
 		require.Nil(t, vote(t, w.alpha, customer, "sunday").Refusal)
 		refused := vote(t, w.alpha, customer, "sunday-again")
-		require.Equal(t, ptr(monday), refused.Refusal.ResetsAt)
+		same(t, ptr(monday), refused.Refusal.ResetsAt)
 		require.EqualValues(t, 1, *refused.Refusal.RetryAfterSeconds)
 
-		advanceTo(w, monday)
+		w.clock.advanceTo(monday)
 		line := voteLine(t, w.alpha, customer)
-		require.Equal(t, ptr(monday), line.WindowStartsAt)
+		same(t, ptr(monday), line.WindowStartsAt)
 		require.Zero(t, line.Used)
 		require.Nil(t, vote(t, w.alpha, customer, "monday").Refusal, "the week turned at Monday 00:00 UTC")
-		require.Equal(t, ptr(monday.AddDate(0, 0, 7)), vote(t, w.alpha, customer, "monday-again").Refusal.ResetsAt)
+		same(t, ptr(monday.AddDate(0, 0, 7)), vote(t, w.alpha, customer, "monday-again").Refusal.ResetsAt)
 	})
 
 	t.Run("OR-J23-S63/forty-concurrent-votes-take-exactly-ten", func(t *testing.T) {
@@ -230,7 +230,7 @@ func TestAllowances(t *testing.T) {
 		status, again := consume("vote")
 		require.Equal(t, http.StatusOK, status, "a retry answers the consumption it took")
 		require.Equal(t, first.ID, again.ID)
-		require.Equal(t, first.ConsumedAt, again.ConsumedAt)
+		same(t, first.ConsumedAt, again.ConsumedAt)
 		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used, "once")
 		status, _ = a.request(t, http.MethodPost, "/v1/app/consumptions", a.alphaKey.Secret, body)
 		require.Equal(t, http.StatusBadRequest, status, "the Idempotency-Key is required")
@@ -248,7 +248,7 @@ func TestAllowances(t *testing.T) {
 		require.Zero(t, reversed.Limits[0].Used)
 		again2, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "ReverseConsumption", first.ID)
 		require.NoError(t, err)
-		require.Equal(t, reversed.ReversedAt, again2.ReversedAt, "reversing again answers it reversed")
+		same(t, reversed.ReversedAt, again2.ReversedAt, "reversing again answers it reversed")
 		retried, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "vote", body)
 		require.NoError(t, err)
 		require.Equal(t, first.ID, retried.ID, "a reversed consumption still replays")
@@ -318,7 +318,7 @@ func TestAllowances(t *testing.T) {
 
 	t.Run("OR-J23-S66/restrictions-stack-and-a-meters-windows-both-bind", func(t *testing.T) {
 		w := newWorld(t, goldTrust)
-		advanceTo(w, nextWeekday(w, time.Monday))
+		w.clock.advanceTo(nextWeekday(w, time.Monday))
 		applyLimits(t, w.alpha, `schema_version: 1
 meters:
   translation-votes: {event_type: translation-vote, aggregation: count}
@@ -337,7 +337,7 @@ tier_entitlements: {gold: [spend-gold]}
 		require.Nil(t, vote(t, w.alpha, customer, "one").Refusal)
 		require.Nil(t, vote(t, w.alpha, customer, "two").Refusal)
 		require.Equal(t, ptr("votes-daily"), vote(t, w.alpha, customer, "three").Refusal.Limit)
-		advanceTo(w, w.clock.Now().Add(24*time.Hour+time.Second))
+		w.clock.Advance(24*time.Hour + time.Second)
 		require.Nil(t, vote(t, w.alpha, customer, "next-day").Refusal, "Tuesday opens another day")
 		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Limit, "the week binds too")
 

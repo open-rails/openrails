@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/internal/db/gen"
-	"github.com/open-rails/openrails/internal/findings"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchant"
 )
 
@@ -95,9 +95,9 @@ func (s *Store) RequireClaim(ctx context.Context, id uuid.UUID) error {
 // applied in place of the live claim's.
 var ErrClaimFenced = errors.New("the claim that reached this outcome no longer holds the operation; its answer is kept, not applied")
 
-// FencedOutcomeFinding is a lapsed claim's answer that reports a provider
+// FencedOutcome is the operation.unsettled subject of a lapsed claim's answer that reports a provider
 // effect after its operation finished another way: nothing reads it again.
-const FencedOutcomeFinding = "life.operation.fenced_outcome"
+const FencedOutcome = incidents.OperationFenced
 
 // fenced keeps the outcome (status, reason, evidence) of in's claim when the
 // row no longer carries its token, and answers ErrClaimFenced; when the claim
@@ -132,8 +132,8 @@ func (s *Store) fenced(ctx context.Context, in gen.BillingProviderIntent, status
 		return ErrClaimFenced
 	}
 	action := fmt.Sprintf("Operation %s (%s) finished %s, but an executor that had lost its claim on it then got the provider's answer: %s. Compare the provider's records with the operation and settle the difference by hand.", in.ID, in.IntentType, current, status)
-	if _, err := findings.Raise(ctx, q, findings.Observation{MerchantID: mid.UUID(), PspID: in.PspID, FindingType: FencedOutcomeFinding, SubjectKey: in.ID.String(),
-		Status: findings.StatusRequiresReview, RecommendedAction: &action, Evidence: raw}); err != nil {
+	if _, err := incidents.Raise(ctx, q, incidents.Incident{Merchant: mid.UUID(), PSP: in.PspID, Type: incidents.OperationUnsettled, Subject: FencedOutcome,
+		Action: action, Evidence: raw}, incidents.Item{Key: in.ID.String(), Body: raw}); err != nil {
 		return fmt.Errorf("record a lapsed claim's answer: %w", err)
 	}
 	return ErrClaimFenced

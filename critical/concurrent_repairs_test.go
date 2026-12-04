@@ -59,7 +59,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		arrived, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
 		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.BeforeRepair && site.Kind == "derive.subscription.missing" && site.Subscription == drift {
+			if site.Point == failpoint.BeforeRepair && site.Kind == "subscription.missing" && site.Subscription == drift {
 				once.Do(func() { close(arrived) })
 				<-release
 			}
@@ -241,7 +241,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// finishes or waits on the case's locks.
 		refundDone := deliverStripe(m.a, refundBody)
 		var refund *stripeAnswer
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			select {
 			case answer := <-refundDone:
 				refund = &answer
@@ -305,7 +305,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// batches in one hour would apply six.
 		require.False(t, gate(3), "the first batch's cancellations apply")
 		require.True(t, gate(3), "the hour's cap holds the second batch's")
-		capped, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), w.alpha, "ListFindings", billing.FindingListParams{Type: "pull.cancellation.capped"})
+		capped, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), w.alpha, "ListIncidents", billing.IncidentListParams{Type: "pull.cancellation.capped"})
 		require.NoError(t, err)
 		require.Len(t, capped.Items, 1, "the held batch raises the cancellation cap")
 		// The hour runs on the database's clock: it is over once its start is.

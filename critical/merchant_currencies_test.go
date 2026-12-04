@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/stretchr/testify/require"
 )
@@ -140,7 +141,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.Nil(t, after.UsageBilling)
 
 		// A Vault edit made outside OpenRails that removes the counted unit
-		// keeps serving its declaration, with a finding.
+		// keeps serving its declaration, with an incident.
 		path := a.cfg.Vault.KVMount + "/data/openrails/merchants/" + a.alpha.MerchantID().UUID().String() + "/merchant"
 		stored, err := a.deps.Vault.Logical().ReadWithContext(t.Context(), path)
 		require.NoError(t, err)
@@ -150,13 +151,13 @@ func TestMerchantCurrencies(t *testing.T) {
 		require.NoError(t, err)
 		_, err = a.pool.Exec(t.Context(), "SELECT pg_notify($1, $2)", merchantdocs.Channel(a.schema), a.alpha.MerchantID().UUID().String())
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alphaRemote, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
+		eventually(t, func() bool {
+			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alphaRemote, "ListIncidents", billing.IncidentListParams{Type: incidents.ConfigInvalid})
 			if err != nil {
 				return false
 			}
-			for _, f := range findings.Items {
-				if f.SubjectKey == "currencies" && (f.Status == "reconcile_required" || f.Status == "requires_review") {
+			for _, f := range page.Items {
+				if f.Subject == merchantdocs.RefusedDocument+"currencies" {
 					return true
 				}
 			}
@@ -210,14 +211,14 @@ func TestMerchantCurrencies(t *testing.T) {
 		} {
 			parsed, err := catalog.ParseApplicationYAML([]byte(document))
 			require.NoError(t, err)
-			_, err = a.alphaRemote.Catalog().Apply(t.Context(), parsed)
+			_, err = declare(t, a.alphaRemote, parsed)
 			require.Error(t, err, param)
 			refusal := requireCode(t, err, billing.CodeCurrencyUnsupported)
 			require.Equal(t, param, *refusal.Param)
 		}
 		prices, err = invoke[*billing.ListPage[billing.Price]](t.Context(), a.alphaRemote, "ListPrices", billing.PriceListParams{ProductID: pack.ID})
 		require.NoError(t, err)
-		require.Empty(t, prices.Items, "an invalid stale parent prevents its independently new price from applying")
+		require.Empty(t, prices.Items, "a refused document applies nothing")
 		products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alphaRemote, "ListProducts", billing.ProductListParams{Keys: []string{"sword", "metered"}})
 		require.NoError(t, err)
 		require.Empty(t, products.Items, "a refused document applies nothing")
@@ -265,13 +266,13 @@ func TestMerchantCurrencies(t *testing.T) {
 		alpha.Currencies = []billing.MerchantCurrency{{Code: "GOLD", Name: "Gold bars", Symbol: "🪙", Scale: 2}, creditsUnit}
 		setCfgMerchant(&a.cfg, "alpha", alpha)
 		a.restart(t)
-		require.Eventually(t, func() bool {
-			findings, err := invoke[*billing.ListPage[billing.Finding]](t.Context(), a.alpha, "ListFindings", billing.FindingListParams{Type: merchantdocs.RefusedDocumentFindingType})
+		eventually(t, func() bool {
+			page, err := invoke[*billing.ListPage[billing.Incident]](t.Context(), a.alpha, "ListIncidents", billing.IncidentListParams{Type: incidents.ConfigInvalid})
 			if err != nil {
 				return false
 			}
-			for _, f := range findings.Items {
-				if f.SubjectKey == "currencies" && (f.Status == "reconcile_required" || f.Status == "requires_review") {
+			for _, f := range page.Items {
+				if f.Subject == merchantdocs.RefusedDocument+"currencies" {
 					return true
 				}
 			}

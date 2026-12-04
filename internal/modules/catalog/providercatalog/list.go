@@ -102,15 +102,15 @@ func (c *Catalogs) List(ctx context.Context, p billing.ProviderCatalogListParams
 	for _, b := range bound {
 		mapped[b.Ref] = b.PublicID
 	}
-	open, err := q.ListPSPUnmappedPriceFindings(ctx, gen.ListPSPUnmappedPriceFindingsParams{MerchantID: mid.UUID(), PspID: scope.ID})
+	open, err := q.ListPSPUnmappedPriceIncidents(ctx, gen.ListPSPUnmappedPriceIncidentsParams{MerchantID: mid.UUID(), PspID: scope.ID})
 	if err != nil {
 		return out, err
 	}
-	findings := map[string]gen.ListPSPUnmappedPriceFindingsRow{}
+	unmapped := map[string]gen.ListPSPUnmappedPriceIncidentsRow{}
 	prefix := string(blocks.PriceUnmapped(scope.ID, ""))
 	for _, f := range open {
-		if ref, ok := strings.CutPrefix(f.CauseKey, prefix); ok {
-			findings[ref] = f
+		if ref, ok := strings.CutPrefix(f.Cause, prefix); ok {
+			unmapped[ref] = f
 		}
 	}
 	slices.SortFunc(prices, func(a, b Price) int { return strings.Compare(a.Ref, b.Ref) })
@@ -134,8 +134,8 @@ func (c *Catalogs) List(ctx context.Context, p billing.ProviderCatalogListParams
 		if isMapped {
 			item.Price = new(billing.PriceID(price))
 		}
-		if f, ok := findings[pr.Ref]; ok {
-			item.Finding, item.Waiting = new(billing.FindingID(f.ID)), int(f.Waiting)
+		if f, ok := unmapped[pr.Ref]; ok {
+			item.Incident, item.Waiting = new(billing.IncidentID(f.ID)), int(f.Waiting)
 		}
 		if items = append(items, item); len(items) == fetch {
 			break

@@ -190,10 +190,10 @@ func grantTierKeys(t *testing.T, client *openrails.Client, tier string, keys ...
 	require.NoError(t, err)
 	granted := append(slices.Clone(doc.TierEntitlements[tier]), keys...)
 	slices.Sort(granted)
-	receipt, err := client.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
+	receipt, err := declare(t, client, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		TierEntitlements: map[string][]string{tier: slices.Compact(granted)}})
 	require.NoError(t, err)
-	require.Empty(t, receipt.Conflicts)
+	require.Empty(t, receipt.Failed)
 }
 
 // grantDefaultKeys grants keys to every customer, beside the keys every
@@ -204,10 +204,10 @@ func grantDefaultKeys(t *testing.T, client *openrails.Client, keys ...string) {
 	require.NoError(t, err)
 	granted := append(slices.Clone(doc.DefaultEntitlements.Value), keys...)
 	slices.Sort(granted)
-	receipt, err := client.Catalog().Apply(t.Context(), &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
-		ExpectedCatalogRevision: doc.ExpectedCatalogRevision, DefaultEntitlements: catalog.Value(slices.Compact(granted))})
+	receipt, err := declare(t, client, &catalog.Application{SchemaVersion: catalog.ApplicationSchemaVersion,
+		DefaultEntitlements: catalog.Value(slices.Compact(granted))})
 	require.NoError(t, err)
-	require.Empty(t, receipt.Conflicts)
+	require.Empty(t, receipt.Failed)
 }
 
 func fund(t *testing.T, client *openrails.Client, customer billing.CustomerID, id string, amount int64) {
@@ -351,7 +351,7 @@ func TestLimitDecisions(t *testing.T) {
 		balance(t, w.alpha, customer, 8000, 0, 8000)
 		line := customerLimit(t, w.alpha, customer, "balance")
 		require.Equal(t, "USD", line.Unit)
-		require.Equal(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
+		same(t, billing.CustomerLimit{CustomerID: customer, Limit: "balance", Unit: "USD", Capacity: 8000, Held: 4000, Remaining: 4000}, line,
 			"balance is a limit: the prepaid balance, what is spent, what gates hold and what remains")
 
 		refusal := requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "b", 2000)), "monthly")
@@ -509,6 +509,43 @@ func TestLimitDecisions(t *testing.T) {
 		requireLimitReached(t, admitOne(t, w.alpha, more), "hourly")
 		more.Currency = "EUR"
 		requireLimitReached(t, admitOne(t, w.alpha, more), "hourly")
+	})
+
+	t.Run("OR-J23-S75/rated-spend-counts-what-usage-cost-in-every-reset-to-the-instant", func(t *testing.T) {
+		t.Run("a-session-opens-at-its-first-priced-usage-and-counts-it", func(t *testing.T) {
+			w := newWorld(t)
+			setTierSpendLimit(t, w.alpha, "session", "free", "USD", 500, catalog.LimitReset{Kind: catalog.ResetSession, WindowSeconds: 3600})
+			usageMeter(t, w.alpha, 100)
+			customer, _ := fundedCustomer(t, w)
+			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "in-the-session", 5))...)
+			require.EqualValues(t, 500, customerLimit(t, w.alpha, customer, "session").Used)
+			requireLimitReached(t, admitOne(t, w.alpha, reservation(customer, "over", 100)), "session")
+		})
+		t.Run("a-rate-limit-drains-as-time-passes", func(t *testing.T) {
+			w := newWorld(t)
+			setTierSpendLimit(t, w.alpha, "rate", "free", "USD", 600, catalog.LimitReset{Kind: catalog.ResetRate, WindowSeconds: 3600})
+			usageMeter(t, w.alpha, 100)
+			customer, _ := fundedCustomer(t, w)
+			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "at-the-rate", 6))...)
+			require.EqualValues(t, 600, customerLimit(t, w.alpha, customer, "rate").Used)
+			// Half a window on, about half has drained.
+			w.clock.Advance(30 * time.Minute)
+			used := customerLimit(t, w.alpha, customer, "rate").Used
+			require.Greater(t, used, int64(250))
+			require.Less(t, used, int64(350))
+		})
+		t.Run("a-five-minute-rolling-window-forgets-what-left-it-within-a-quarter-hour", func(t *testing.T) {
+			w := newWorld(t)
+			quarter := w.clock.Now().UTC().Truncate(15 * time.Minute).Add(15 * time.Minute)
+			w.clock.advanceTo(quarter.Add(time.Minute))
+			setTierSpendLimit(t, w.alpha, "rolling", "free", "USD", 500, catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 300})
+			usageMeter(t, w.alpha, 100)
+			customer, _ := fundedCustomer(t, w)
+			settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "in-the-window", 5))...)
+			require.EqualValues(t, 500, customerLimit(t, w.alpha, customer, "rolling").Used)
+			w.clock.advanceTo(quarter.Add(8 * time.Minute))
+			require.Zero(t, customerLimit(t, w.alpha, customer, "rolling").Used, "the usage left the window, within its quarter hour")
+		})
 	})
 
 	t.Run("OR-J23-S42/credit-and-metered-spend-ceilings-are-independent", func(t *testing.T) {

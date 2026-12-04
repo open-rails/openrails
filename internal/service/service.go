@@ -33,9 +33,12 @@ type Service struct {
 	catalogKeyChanges *[]billing.EntitlementChange
 	// catalogBefore is the catalog as the mutation found it, under its lock.
 	catalogBefore catalogState
-	// catalogApplying marks a document application: it records ownership
-	// itself, as the apply manager.
+	// catalogApplying marks a document application, the writer of a
+	// merchant whose catalog comes from a file.
 	catalogApplying bool
+	// catalogSource is where the merchant's catalog comes from, read under
+	// the catalog lock.
+	catalogSource billing.CatalogSource
 	// catalogApplicationID is the application's id, for its history.
 	catalogApplicationID string
 	// catalogRenames are the key renames the mutation made, which history

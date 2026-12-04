@@ -26,15 +26,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND psp_id = sqlc.arg(psp_id)::u
   AND (plan_id = sqlc.arg(ref)::text OR price_ref = sqlc.arg(ref)::text)
   AND (provider_seen_at IS NULL OR provider_seen_at <= sqlc.arg(seen_at)::timestamptz);
 
--- name: ListPSPUnmappedPriceFindings :many
--- A PSP's open unmapped-price findings, each with the provider subscriptions
--- its records hold.
-SELECT f.cause_key, f.id, (count(r.subject_key) FILTER (WHERE r.cleared_at IS NULL AND r.subject_key LIKE 'subscription:%'))::int AS waiting
-FROM billing.operator_findings f
-LEFT JOIN billing.operator_finding_records r ON r.merchant_id = f.merchant_id AND r.finding_id = f.id
-WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = 'catalog.price.unmapped' AND f.psp_id = sqlc.arg(psp_id)::uuid
-  AND f.resolved_at IS NULL
-GROUP BY f.id, f.cause_key;
+-- name: ListPSPUnmappedPriceIncidents :many
+-- A PSP's open unmapped-price incidents, each with the provider subscriptions
+-- its items hold.
+SELECT f.subject AS cause, f.id, (count(r.key) FILTER (WHERE r.cleared_at IS NULL AND r.key LIKE 'subscription:%'))::int AS waiting
+FROM billing.incidents f
+LEFT JOIN billing.incident_items r ON r.incident_id = f.id
+WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.type = 'orphan.unplaced' AND f.psp_id = sqlc.arg(psp_id)::uuid
+  AND left(f.subject, 15) = 'price.unmapped:' AND f.state = 'open'
+GROUP BY f.id, f.subject;
 
 -- name: ListPSPImportPlans :many
 -- The plans an import's staged subscriptions name, after a plan, each with
@@ -58,19 +58,18 @@ LIMIT sqlc.arg(row_limit)::int;
 
 -- name: GetStatedPlanTerms :one
 -- The terms the newest subscription read from a PSP states for a plan: a
--- staged import record's, else an open record of the plan's unmapped cause
--- (cause_key).
+-- staged import record's, else an open item of the plan's unmapped cause.
 SELECT stated.terms FROM (
     SELECT (r.data->'plan_terms')::jsonb AS terms, r.updated_at AS seen_at, 0 AS pick
     FROM billing.import_records r
     WHERE r.merchant_id = sqlc.arg(merchant_id)::uuid AND r.psp_id = sqlc.arg(psp_id)::uuid AND r.kind = 'subscription'
       AND r.data->>'plan' = sqlc.arg(plan)::text AND r.data ? 'plan_terms'
     UNION ALL
-    SELECT (o.evidence->'terms')::jsonb, o.last_seen_at, 1
-    FROM billing.operator_findings f
-    JOIN billing.operator_finding_records o ON o.merchant_id = f.merchant_id AND o.finding_id = f.id
-    WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.finding_type = 'catalog.price.unmapped' AND f.psp_id = sqlc.arg(psp_id)::uuid
-      AND f.cause_key = sqlc.arg(cause_key)::text AND f.resolved_at IS NULL AND o.cleared_at IS NULL AND o.evidence ? 'terms'
+    SELECT (o.body->'terms')::jsonb, o.last_seen_at, 1
+    FROM billing.incidents f
+    JOIN billing.incident_items o ON o.incident_id = f.id
+    WHERE f.merchant_id = sqlc.arg(merchant_id)::uuid AND f.type = 'orphan.unplaced' AND f.psp_id = sqlc.arg(psp_id)::uuid
+      AND f.subject = sqlc.arg(cause)::text AND f.state = 'open' AND o.cleared_at IS NULL AND o.body ? 'terms'
 ) stated
 ORDER BY stated.pick, stated.seen_at DESC
 LIMIT 1;

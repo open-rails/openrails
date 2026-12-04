@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/booktag"
 	"github.com/open-rails/openrails/internal/cardguard"
 	"github.com/open-rails/openrails/internal/decline"
 )
@@ -62,10 +63,10 @@ func (c *NMIClient) vaultCard(ctx context.Context, action, vaultID, billingID st
 			form.Set(key, value)
 		}
 	}
-	// The card is appended as bytes, into capacity reserved up front, so the
-	// one buffer that ever holds it can be wiped.
+	// The card is appended as bytes, into capacity reserved up front (the book
+	// tag's too), so the one buffer that ever holds it can be wiped.
 	encoded := form.Encode()
-	body := make([]byte, 0, len(encoded)+cardFieldsCap)
+	body := make([]byte, 0, len(encoded)+cardFieldsCap+bookTagCap)
 	body = append(body, encoded...)
 	defer func() { clear(body[:cap(body)]) }()
 	if !cardguard.Unseal(card, func(number, cvc []byte, month, year int) {
@@ -106,8 +107,11 @@ func (c *NMIClient) vaultCard(ctx context.Context, action, vaultID, billingID st
 }
 
 // cardFieldsCap bounds "&ccnumber=" + 19 digits + "&ccexp=" + MMYY + "&cvv=" +
-// 4 digits.
-const cardFieldsCap = 64
+// 4 digits; bookTagCap the book tag sendDirectBody appends, a UUID.
+const (
+	cardFieldsCap = 64
+	bookTagCap    = len("&"+booktag.NMIField+"=") + 36
+)
 
 // vaultRefusalText is the gateway's responsetext, or "refused" when it may
 // hold a card number.

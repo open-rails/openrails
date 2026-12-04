@@ -21,7 +21,7 @@ func declinedRenewal(t *testing.T, code string) (*authorityWorld, *providerLedge
 	fleet, held := heldFleet(t, a.world)
 	held.send(t, fleet) // the purchase's messages end on the test PSP
 	p.core.SetDecline("4242", code)
-	a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	subscriptionState(t, a, sub.ID, "past_due")
 	// retry runs the case's next retry, declined with each code, then sends
@@ -33,9 +33,9 @@ func declinedRenewal(t *testing.T, code string) (*authorityWorld, *providerLedge
 			require.NoError(t, err)
 			require.NotNil(t, cur.Dunning)
 			require.NotNil(t, cur.Dunning.NextRetryAt)
-			a.clock.Advance(cur.Dunning.NextRetryAt.Sub(a.clock.Now()))
+			a.clock.advanceTo(*cur.Dunning.NextRetryAt)
 			runRegistered(t, fleet, "openrails.billing_pass", 2)
-			require.Eventually(t, func() bool {
+			eventually(t, func() bool {
 				next, err := a.alpha.Subscriptions().Get(t.Context(), sub.ID)
 				return err == nil && (next.Status != billing.SubscriptionPastDue || next.Dunning != nil && next.Dunning.Attempts > cur.Dunning.Attempts)
 			}, 20*time.Second, 20*time.Millisecond, "the retry is counted")

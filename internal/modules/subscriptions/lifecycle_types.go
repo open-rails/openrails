@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
@@ -222,6 +221,11 @@ type FailMembershipParams struct {
 	SubscriptionID    *uuid.UUID
 	FailureReason     *string
 	FailureCode       *string
+	// Classified is the provider's whole answer classified
+	// (decline.ClassifyEvidence: its issuer code and text with the rail's
+	// code), which decides a try-again answer's quick ladder; nil classifies
+	// FailureCode alone.
+	Classified *decline.Result
 	// FailureID is the durable identity of the provider attempt, intent or
 	// decline, required: a replay keeps the same notification; distinct
 	// retries use distinct IDs.
@@ -281,10 +285,10 @@ type TerminalHold struct {
 	Reason string
 	Remedy string
 	Stale  bool
-	// Cause is the merchant's control that holds it, when one does: the
-	// outcome waits under that cause's finding, and its release runs the
-	// due pass again.
-	Cause blocks.Cause
+	// Control is the merchant's control that holds it (incidents.Control*),
+	// when one does: the outcome waits as an item of that control's hold, and
+	// the control lifting runs the due pass again.
+	Control string
 }
 
 // SwitchRemedy lets an outcome the destructive switch holds apply.

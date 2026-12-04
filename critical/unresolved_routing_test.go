@@ -120,12 +120,12 @@ func TestUnresolvedRouting(t *testing.T) {
 		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.provider_operation"))
 		require.NoError(t, err)
 		for _, job := range jobs.Jobs {
-			if jobWaits(job) {
+			if jobWaits(fleet, job) {
 				_, err = fleet.JobRetry(t.Context(), job.ID)
 				require.NoError(t, err)
 			}
 		}
-		require.Eventually(t, func() bool {
+		eventually(t, func() bool {
 			out, err := a.alpha.Checkouts().Get(t.Context(), session.ID)
 			return err == nil && out.Status == billing.CheckoutSessionComplete
 		}, 20*time.Second, 20*time.Millisecond)

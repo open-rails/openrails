@@ -11,25 +11,40 @@ import (
 	"github.com/google/uuid"
 )
 
-const clearAbandonedCheckoutPaymentMethods = `-- name: ClearAbandonedCheckoutPaymentMethods :exec
-UPDATE billing.checkout_sessions
-SET payment_method_id = NULL
-WHERE merchant_id = $1 AND status = 'expired' AND payment_id IS NULL AND payment_method_id IS NOT NULL
-`
-
-// An abandoned session keeps its funnel history without pinning a card that
-// could no longer be charged through it.
-func (q *Queries) ClearAbandonedCheckoutPaymentMethods(ctx context.Context, merchantID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, clearAbandonedCheckoutPaymentMethods, merchantID)
-	return err
-}
-
 const countMerchantKeptProviderFacts = `-- name: CountMerchantKeptProviderFacts :one
-SELECT count(*) FROM billing.operator_finding_records WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction')
+SELECT count(*) FROM billing.incident_items WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
 `
 
 func (q *Queries) CountMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantKeptProviderFacts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsCheckoutSessionLines = `-- name: CountMerchantRowsCheckoutSessionLines :one
+SELECT count(*) FROM billing.checkout_session_lines l
+JOIN billing.checkout_sessions s ON s.merchant_id = l.merchant_id AND s.id = l.checkout_session_id
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+`
+
+// The inventory counts only lines whose checkout will be deleted.
+func (q *Queries) CountMerchantRowsCheckoutSessionLines(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCheckoutSessionLines, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsCheckoutSessions = `-- name: CountMerchantRowsCheckoutSessions :one
+SELECT count(*) FROM billing.checkout_sessions WHERE merchant_id = $1
+`
+
+func (q *Queries) CountMerchantRowsCheckoutSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsCheckoutSessions, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -47,7 +62,8 @@ func (q *Queries) CountMerchantRowsConsumptions(ctx context.Context, merchantID 
 }
 
 const countMerchantRowsCustomerContacts = `-- name: CountMerchantRowsCustomerContacts :one
-SELECT count(*) FROM billing.customers WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
+SELECT count(*) FROM billing.customers
+WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL)
 `
 
 func (q *Queries) CountMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
@@ -63,6 +79,39 @@ SELECT count(*) FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) CountMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countMerchantRowsDisputes, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsImportRecordContacts = `-- name: CountMerchantRowsImportRecordContacts :one
+SELECT count(*) FROM billing.import_records r
+WHERE r.merchant_id = $1 AND (r.facts, r.data) IS DISTINCT FROM (
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END)
+`
+
+// The imported records holding personal data: facts beyond their refs, a
+// provider copy's contact or raw record, or evidence.
+func (q *Queries) CountMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsImportRecordContacts, merchantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countMerchantRowsInvoiceBillingContacts = `-- name: CountMerchantRowsInvoiceBillingContacts :one
+SELECT count(*) FROM billing.invoices
+WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb
+`
+
+func (q *Queries) CountMerchantRowsInvoiceBillingContacts(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countMerchantRowsInvoiceBillingContacts, merchantID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -173,16 +222,61 @@ func (q *Queries) CountMerchantRowsSubscriptions(ctx context.Context, merchantID
 	return count, err
 }
 
-const purgeMerchantKeptProviderFacts = `-- name: PurgeMerchantKeptProviderFacts :exec
-UPDATE billing.operator_finding_records SET evidence = evidence - 'event' - 'transaction', updated_at = now()
-WHERE merchant_id = $1 AND (evidence ? 'event' OR evidence ? 'transaction')
+const lockMerchantCheckoutSessionsForPurge = `-- name: LockMerchantCheckoutSessionsForPurge :exec
+SELECT id FROM billing.checkout_sessions WHERE merchant_id = $1 ORDER BY id FOR UPDATE
 `
 
-// A purge drops the provider facts orphan records keep; their findings stay
+// Hold parent locks while counting the deleted lines and removing their sessions.
+func (q *Queries) LockMerchantCheckoutSessionsForPurge(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMerchantCheckoutSessionsForPurge, merchantID)
+	return err
+}
+
+const purgeMerchantKeptProviderFacts = `-- name: PurgeMerchantKeptProviderFacts :exec
+UPDATE billing.incident_items SET body = body - 'event' - 'transaction', updated_at = now()
+WHERE merchant_id = $1::uuid AND (body ? 'event' OR body ? 'transaction')
+`
+
+// A purge drops the provider facts orphan items keep; their incidents stay
 // with the tombstoned merchant.
 func (q *Queries) PurgeMerchantKeptProviderFacts(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantKeptProviderFacts, merchantID)
 	return err
+}
+
+const purgeMerchantRowsCheckoutSessionLines = `-- name: PurgeMerchantRowsCheckoutSessionLines :execrows
+DELETE FROM billing.checkout_session_lines l USING billing.checkout_sessions s
+WHERE l.merchant_id = s.merchant_id AND l.checkout_session_id = s.id
+  AND s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+`
+
+func (q *Queries) PurgeMerchantRowsCheckoutSessionLines(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeMerchantRowsCheckoutSessionLines, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeMerchantRowsCheckoutSessions = `-- name: PurgeMerchantRowsCheckoutSessions :execrows
+DELETE FROM billing.checkout_sessions s
+WHERE s.merchant_id = $1 AND s.invoice_id IS NULL AND s.payment_id IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM billing.invoices i WHERE i.merchant_id = s.merchant_id AND i.checkout_session_id = s.id
+  )
+`
+
+// Invoice history can refer to a checkout in either direction. A checkout
+// holding captured funds keeps the payment's existing retained-history guard.
+func (q *Queries) PurgeMerchantRowsCheckoutSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeMerchantRowsCheckoutSessions, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const purgeMerchantRowsConsumptions = `-- name: PurgeMerchantRowsConsumptions :exec
@@ -196,8 +290,8 @@ func (q *Queries) PurgeMerchantRowsConsumptions(ctx context.Context, merchantID 
 
 const purgeMerchantRowsCustomerContacts = `-- name: PurgeMerchantRowsCustomerContacts :exec
 UPDATE billing.customers SET contact_email = NULL, contact_display_name = NULL, contact_user_name = NULL,
-    contact_directory_updated_at = NULL, contact_updated_at = NULL
-WHERE merchant_id = $1 AND contact_updated_at IS NOT NULL
+    contact_directory_updated_at = NULL, contact_updated_at = NULL, invoice_billing_contacts = NULL
+WHERE merchant_id = $1 AND (contact_updated_at IS NOT NULL OR invoice_billing_contacts IS NOT NULL)
 `
 
 func (q *Queries) PurgeMerchantRowsCustomerContacts(ctx context.Context, merchantID uuid.UUID) error {
@@ -211,6 +305,41 @@ DELETE FROM billing.disputes WHERE merchant_id = $1
 
 func (q *Queries) PurgeMerchantRowsDisputes(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsDisputes, merchantID)
+	return err
+}
+
+const purgeMerchantRowsImportRecordContacts = `-- name: PurgeMerchantRowsImportRecordContacts :exec
+WITH scrubbed AS (
+  SELECT r.id,
+    CASE WHEN r.facts IS NULL THEN NULL ELSE coalesce((SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(r.facts) AS f
+      WHERE f.key IN ('customer_ref', 'subscription_ref', 'billing_id', 'shipping_id', 'order_id', 'plan')), '{}'::jsonb) END AS facts,
+    CASE jsonb_typeof(r.data->'remote')
+      WHEN 'array' THEN jsonb_set(r.data - 'evidence', '{remote}', coalesce((SELECT jsonb_agg(CASE WHEN jsonb_typeof(m.e) = 'object' THEN m.e - '{email,username,raw}'::text[] ELSE m.e END ORDER BY m.i)
+        FROM jsonb_array_elements(r.data->'remote') WITH ORDINALITY AS m(e, i)), '[]'::jsonb))
+      WHEN 'object' THEN jsonb_set(r.data - 'evidence', '{remote}', (r.data->'remote') - '{email,username,raw}'::text[])
+      ELSE r.data - 'evidence' END AS data
+  FROM billing.import_records r WHERE r.merchant_id = $1
+)
+UPDATE billing.import_records r SET facts = s.facts, data = s.data, updated_at = now()
+FROM scrubbed s
+WHERE r.merchant_id = $1 AND r.id = s.id AND (r.facts, r.data) IS DISTINCT FROM (s.facts, s.data)
+`
+
+// Each imported record keeps only its refs; its provider copy loses the
+// contact and raw record, and its evidence goes.
+func (q *Queries) PurgeMerchantRowsImportRecordContacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsImportRecordContacts, merchantID)
+	return err
+}
+
+const purgeMerchantRowsInvoiceBillingContacts = `-- name: PurgeMerchantRowsInvoiceBillingContacts :exec
+UPDATE billing.invoices
+SET billing_contacts = CASE WHEN origin = 'usage' THEN '[]'::jsonb ELSE NULL END, updated_at = now()
+WHERE merchant_id = $1 AND billing_contacts IS NOT NULL AND billing_contacts <> '[]'::jsonb
+`
+
+func (q *Queries) PurgeMerchantRowsInvoiceBillingContacts(ctx context.Context, merchantID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, purgeMerchantRowsInvoiceBillingContacts, merchantID)
 	return err
 }
 
@@ -296,4 +425,26 @@ DELETE FROM billing.subscriptions WHERE merchant_id = $1
 func (q *Queries) PurgeMerchantRowsSubscriptions(ctx context.Context, merchantID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, purgeMerchantRowsSubscriptions, merchantID)
 	return err
+}
+
+const scrubMerchantCheckoutSessions = `-- name: ScrubMerchantCheckoutSessions :execrows
+UPDATE billing.checkout_sessions
+SET payment_method_id = NULL, last_payment_error = NULL,
+    idempotency_key = NULL, request_digest = NULL, lines_digest = NULL,
+    pay_url_secret_hash = NULL, success_url = NULL, cancel_url = NULL,
+    saved_payment_methods = NULL, embedded = NULL,
+    customer_type = NULL, purchase_number = NULL, opened_at = NULL, submitted_at = NULL,
+    billing_country = NULL, ip_country = NULL, language = NULL,
+    attribution_source = NULL, attribution_medium = NULL, attribution_campaign = NULL,
+    attribution_term = NULL, attribution_content = NULL, attribution_referrer = NULL,
+    attribution_affiliate = NULL
+WHERE merchant_id = $1
+`
+
+func (q *Queries) ScrubMerchantCheckoutSessions(ctx context.Context, merchantID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, scrubMerchantCheckoutSessions, merchantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

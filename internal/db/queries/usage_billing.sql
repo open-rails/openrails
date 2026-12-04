@@ -55,17 +55,15 @@ LIMIT sqlc.arg(row_limit)::int;
 -- unbilled to bill, or with unbilled charges and no bill date, is checked on
 -- the next pass. Its arrears are what it owes and its pending usage beyond
 -- its balance; what is unbilled, its draft usage invoice's due and that
--- pending usage. accounts holds each account's effective threshold, bound by
--- money.MarkUsageAccountsDue.
+-- pending usage. accounts holds each account's effective threshold and
+-- pending usage, bound by money.MarkUsageAccountsDue.
 WITH s AS (
     SELECT m.merchant_id, m.customer_id, m.currency, m.usage_next_bill_at, m.usage_minimum_invoice_amount, a.effective_threshold, m.owed,
-        GREATEST((SELECT COALESCE(sum(t.amount), 0) FROM billing.usage_totals t
-            WHERE t.merchant_id = m.merchant_id AND t.customer_id = m.customer_id AND t.currency = m.currency
-              AND t.stream_id <> '00000000-0000-0000-0000-000000000000'::uuid) - GREATEST(m.balance, 0), 0) AS pending,
+        GREATEST(a.pending - GREATEST(m.balance, 0), 0) AS pending,
         (SELECT COALESCE(sum(i.total - i.amount_paid), 0) FROM billing.invoices i
             WHERE i.merchant_id = m.merchant_id AND i.customer_id = m.customer_id AND i.currency = m.currency
               AND i.origin = 'usage' AND i.status = 'draft') AS drafted
-    FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint)
+    FROM jsonb_to_recordset(sqlc.arg(accounts)::jsonb) AS a(customer_id uuid, currency text, effective_threshold bigint, pending bigint)
     JOIN billing.money_accounts m ON m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.customer_id = a.customer_id AND m.currency = a.currency
 )
 UPDATE billing.money_accounts m SET usage_due_at = LEAST(m.usage_due_at, sqlc.arg(now)::timestamptz)

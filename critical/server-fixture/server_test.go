@@ -4,7 +4,6 @@ package serverfixture_test
 
 import (
 	"context"
-	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -16,12 +15,15 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	jwt "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	vaultapi "github.com/hashicorp/vault/api"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/authkit"
@@ -29,8 +31,10 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
+	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/hostevents"
@@ -57,7 +61,13 @@ type config struct {
 	PoolMaxConns                               int32
 	Schema, Ready, ControlKey, FXURL, RedisURL string
 	CheckoutOrigin, PaymentAssets              string
-	At                                         time.Time
+	// VaultMount holds merchant configuration in the Vault at VaultAddr
+	// (Config.Vault); NMIURL is a fake NMI gateway the parent runs.
+	VaultAddr, VaultToken, VaultMount, NMIURL string
+	// Notices is a file the host's inbox appends every publication to, one
+	// JSON line each, for one operator of every merchant.
+	Notices string
+	At      time.Time
 }
 type merchant struct {
 	ID                                          billing.MerchantID
@@ -85,6 +95,9 @@ type command struct {
 type answer struct {
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Code and Status are a refusal's (*billing.StatusError).
+	Code   billing.ErrorCode `json:"code,omitempty"`
+	Status int               `json:"status,omitempty"`
 }
 type wire struct {
 	target *url.URL
@@ -96,6 +109,36 @@ func (w wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.URL.Scheme, c.URL.Host, c.Host = w.target.Scheme, w.target.Host, w.target.Host
 	return w.base.RoundTrip(c)
 }
+
+// noticeFile is the host's inbox as a file the parent reads: one operator
+// of every merchant, told of its incidents.
+type noticeFile struct {
+	path string
+	mu   sync.Mutex
+}
+
+func (n *noticeFile) Channel(m billing.MerchantID) *openrails.NotificationChannel {
+	return &openrails.NotificationChannel{Merchant: m, Publisher: n, Operators: []string{"critical-operator"}}
+}
+
+func (n *noticeFile) Publish(_ context.Context, pubs []notify.Publication, _ ...pgx.Tx) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	f, err := os.OpenFile(n.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	enc := json.NewEncoder(f)
+	for _, p := range pubs {
+		if err := enc.Encode(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (n *noticeFile) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) error { return nil }
 
 // Only a parent critical scenario launches this owned process. Setup uses
 // the shipped Server, AuthKit, and merchant client interfaces exclusively.
@@ -153,7 +196,7 @@ func TestServerFixture(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signer, err := keys.SignerFromKey("standalone-fixture", key)
+	signer, err := keys.SignerFromKey("standalone-fixture", "", key)
 	require.NoError(t, err)
 	clock := clockwork.NewFakeClockAt(cfg.At)
 	var shared redis.UniversalClient
@@ -186,8 +229,22 @@ func TestServerFixture(t *testing.T) {
 	totpKey := make([]byte, 32)
 	_, err = rand.Read(totpKey)
 	require.NoError(t, err)
+	engineCfg := openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin}
+	var vault *vaultapi.Client
+	if cfg.VaultMount != "" {
+		vaultCfg := vaultapi.DefaultConfig()
+		vaultCfg.Address = cfg.VaultAddr
+		vault, err = vaultapi.NewClient(vaultCfg)
+		require.NoError(t, err)
+		vault.SetToken(cfg.VaultToken)
+		engineCfg.Vault = billing.VaultConfig{KVMount: cfg.VaultMount}
+	}
+	engineDeps := openrails.Deps{Postgres: pool, Redis: shared, Vault: vault, Clock: clock, FXTransport: wire{fx, transport}, ProviderEndpoints: openrails.ProviderEndpoints{NMIGatewayURL: cfg.NMIURL}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}
+	if cfg.Notices != "" {
+		engineDeps.Notifications = &noticeFile{path: cfg.Notices}
+	}
 	srv, err := server.New(t.Context(), server.Config{
-		Engine: openrails.Config{Database: billing.DatabaseConfig{Schema: cfg.Schema}, PublicURL: httpServer.URL, RateLimits: billing.RateLimitsConfig{Purchase: &billing.RateLimit{}, Payment: &billing.RateLimit{}, Subscribe: &billing.RateLimit{}, Webhook: &billing.RateLimit{}}, CheckoutOrigin: cfg.CheckoutOrigin},
+		Engine: engineCfg,
 		// A hosted product's account policy: a host-owned consent scope and
 		// network terms; a test rig's lifted limits.
 		AuthKit: func(c *authkit.Config) {
@@ -205,7 +262,7 @@ func TestServerFixture(t *testing.T) {
 		},
 		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
 		MerchantCreation: merchantCreation(cfg),
-	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: openrails.Deps{Postgres: pool, Redis: shared, Clock: clock, FXTransport: wire{fx, transport}, CheckoutAssets: hostPaymentAssets(cfg.PaymentAssets)}, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Active: signer, Public: map[string]crypto.PublicKey{signer.KID(): signer.Public()}, TOTP: totpKey}}})
+	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: engineDeps, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
 	handler := srv.Handler()
@@ -225,6 +282,11 @@ func TestServerFixture(t *testing.T) {
 	issuerKeys := map[string]ed25519.PrivateKey{}
 	for _, slug := range []string{"alpha", "beta"} {
 		created, err := srv.ProvisionMerchant(t.Context(), billing.ProvisionMerchantParams{Slug: slug})
+		require.NoError(t, err)
+		// A hosted merchant's catalog is its dashboard's.
+		host, err := srv.Engine().Merchant(created.MerchantID)
+		require.NoError(t, err)
+		_, err = host.Merchant().UpdateControls(t.Context(), billing.UpdateMerchantControlsParams{CatalogSource: catalog.Value(billing.CatalogSourceDashboard), Reason: "a hosted merchant"})
 		require.NoError(t, err)
 		group := iam.GroupByID(created.GroupID)
 		owner, ok := server.MerchantRole("owner")

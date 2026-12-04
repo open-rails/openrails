@@ -22,7 +22,51 @@ var (
 	ErrPriceKeyCadenceConflict = apperr.New(http.StatusConflict, billing.CodePriceKeyCadenceConflict, "default price key is held by a price on another cadence")
 	// ErrCatalogConflict is a unique-constraint collision on a catalog write.
 	ErrCatalogConflict = apperr.New(http.StatusConflict, billing.CodeResourceConflict, "a resource with these attributes already exists")
+	// ErrCatalogManagedByFile refuses a dashboard catalog write of a merchant
+	// whose catalog comes from a file.
+	ErrCatalogManagedByFile = apperr.New(http.StatusConflict, billing.CodeCatalogManagedByFile, "the merchant's catalog comes from a file: change the file and apply it, or switch its catalog source to dashboard")
+	// ErrCatalogManagedByDashboard refuses a catalog document of a merchant
+	// whose catalog the dashboard edits.
+	ErrCatalogManagedByDashboard = apperr.New(http.StatusConflict, billing.CodeCatalogManagedByDashboard, "the merchant's catalog is edited in the dashboard: edit it there, or switch its catalog source to file")
 )
+
+// refuseOtherWriter refuses a catalog write from the writer the merchant's
+// catalog does not come from: a document when the dashboard edits it, any
+// other write when a file declares it. Read under the catalog lock.
+func (s *Service) refuseOtherWriter() error {
+	switch {
+	case s.catalogApplying && s.catalogSource == billing.CatalogSourceDashboard:
+		return ErrCatalogManagedByDashboard
+	case !s.catalogApplying && s.catalogSource == billing.CatalogSourceFile:
+		return ErrCatalogManagedByFile
+	}
+	return nil
+}
+
+// isRefusal reports a registered refusal (a 4xx code): one object of a
+// document fails on it, not the application.
+func isRefusal(err error) bool {
+	code, ok := billing.ErrorCodeFrom(err)
+	if !ok {
+		return false
+	}
+	info, ok := billing.LookupErrorCode(code)
+	return ok && info.Status < http.StatusInternalServerError
+}
+
+// CatalogApplyError is a catalog application some of whose objects did not
+// apply: Receipt names them in Failed, beside what did.
+type CatalogApplyError struct {
+	Receipt *billing.CatalogApplicationReceipt
+}
+
+func (e *CatalogApplyError) Error() string {
+	names := make([]string, len(e.Receipt.Failed))
+	for i, f := range e.Receipt.Failed {
+		names[i] = f.Name() + ": " + f.Message
+	}
+	return fmt.Sprintf("%d catalog object(s) did not apply: %s", len(names), strings.Join(names, "; "))
+}
 
 // productLookup, priceLookup and catalogWrite translate driver outcomes once,
 // at the facade, so handlers classify by type and raw driver text never leaves.

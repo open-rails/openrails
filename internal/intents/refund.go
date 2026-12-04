@@ -17,11 +17,12 @@ import (
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 
+	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/findings"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
+	"github.com/open-rails/openrails/internal/failpoint"
+	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
 	"github.com/open-rails/openrails/internal/logx"
@@ -37,9 +38,9 @@ import (
 // (so the async drain repairs a producer that died mid-call) or releases it
 // (status=failed) on a terminal refusal.
 const (
-	TypeNMIRefund           = "nmi_refund"
-	TypeStripeRefund        = "stripe_refund"
-	RefundUnresolvedFinding = "life.refund.unresolved"
+	TypeNMIRefund    = "nmi_refund"
+	TypeStripeRefund = "stripe_refund"
+	RefundUnresolved = incidents.OperationRefund
 )
 
 // RefundPayload is the stored payload for refund intents.
@@ -58,10 +59,10 @@ type RefundPayload struct {
 	RevokeAccess bool                 `json:"revoke_access"`
 	// ProviderTarget is what the provider refunds against: the Stripe charge /
 	// payment-intent id (ch_/pi_), the NMI transaction id of the original
-	// payment. Existing CCBill payloads retain their subscriptionId for review.
+	// payment, the CCBill subscription whose one charge it is.
 	ProviderTarget string `json:"provider_target"`
-	// ProviderTransactionID preserves the requested charge in existing CCBill
-	// payloads. Its presence never proved the provider honored exact targeting.
+	// ProviderTransactionID is the CCBill charge a subscription refund returns,
+	// as evidence: DataLink's refund names no transaction.
 	ProviderTransactionID string `json:"provider_transaction_id,omitempty"`
 }
 
@@ -146,7 +147,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 	}
 	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txDB := r.DB.NewWithPgxTx(tx)
-		if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String()); err != nil {
+		if _, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String()); err != nil {
 			return err
 		}
 		svc := payments.NewPaymentService(txDB, r.Clock)
@@ -191,7 +192,7 @@ func (r refundReservations) finalize(ctx context.Context, intent gen.BillingProv
 		}
 		// The engine's charge after a cancel is settled by its refund.
 		if p.RefundReason == billing.RefundChargedAfterCancel {
-			if _, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, ChargeAfterCancelFindingType, chargeAfterCancelSubject(p.OriginalPaymentID)); err != nil {
+			if _, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.ChargeUnexpected, ChargeAfterCancel, chargeAfterCancelSubject(p.OriginalPaymentID)); err != nil {
 				return err
 			}
 		}
@@ -246,7 +247,7 @@ func (r refundReservations) raiseUnresolved(ctx context.Context, intent gen.Bill
 		provider, moneyutil.FormatRailMinor(p.AmountCents, p.Currency), evidence.PaymentID, reason, original, provider, intent.ID, receipt, provider, original, intent.ID)
 	wctx, cancel := LedgerWriteContext(ctx)
 	defer cancel()
-	if _, err := findings.Raise(wctx, r.DB.Gen(wctx), findings.Observation{MerchantID: intent.MerchantID, FindingType: RefundUnresolvedFinding, SubjectKey: intent.ID.String(), Status: "requires_review", RecommendedAction: &action, Evidence: raw}); err != nil {
+	if _, err := incidents.Raise(wctx, r.DB.Gen(wctx), incidents.Incident{Merchant: intent.MerchantID, Type: incidents.OperationUnsettled, Subject: RefundUnresolved, Action: action, Evidence: raw}, incidents.Item{Key: intent.ID.String(), Body: raw}); err != nil {
 		r.DB.Log.ErrorContext(ctx, "refund: could not record the unresolved-refund finding", logx.Err(err), "operation_id", intent.ID)
 	}
 }
@@ -284,7 +285,7 @@ func (r refundReservations) terminally(ctx context.Context, intent gen.BillingPr
 		if err := payments.NewPaymentService(txDB, r.Clock).MarkRefundFailed(ctx, p.ReservationID); err != nil {
 			return err
 		}
-		_, err := findings.Clear(ctx, txDB.Gen(ctx), intent.MerchantID, RefundUnresolvedFinding, intent.ID.String())
+		_, err := incidents.ClearSubject(ctx, txDB.Gen(ctx), intent.MerchantID, incidents.OperationUnsettled, RefundUnresolved, intent.ID.String())
 		return err
 	}); err != nil {
 		return Ambiguous(reason + " (and reservation release failed: " + err.Error() + ")")
@@ -300,16 +301,28 @@ func (r refundReservations) terminally(ctx context.Context, intent gen.BillingPr
 // the refund, so it is not sent.
 var errRefundDisputed = errors.New("a dispute of the charge claims what the refund would return; it is not sent")
 
-// fenceSend is a refund's last check before its first provider call, under
-// the charge's lock a chargeback's booking takes: its reservation is still
+// sendFence is a refund's send fence as fenceSend left it: first when this
+// call stamped it, else another claim or an earlier attempt did, at at.
+type sendFence struct {
+	first bool
+	at    time.Time
+}
+
+// fenceSend is a refund's last check before its provider call, under the
+// charge's lock a chargeback's booking takes: its reservation is still
 // pending and, on a first send, what the charge's open or lost disputes claim
 // beyond their booked reversals (PaymentUnbookedDisputeAmount) leaves room for
 // it beside every refund and reversal; the send fence (refund_sent_at, dated
 // at) commits with the check. A won or closed dispute claims nothing. A
 // chargeback booked first released the reservation; one booked after sees
-// the fence and leaves the refund to its provider.
-func (r refundReservations) fenceSend(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, at time.Time) error {
-	return r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+// the fence and leaves the refund to its provider. A fence already stamped is
+// another send's: its caller reads that send back instead of sending blind.
+func (r refundReservations) fenceSend(ctx context.Context, intent gen.BillingProviderIntent, p RefundPayload, at time.Time) (sendFence, error) {
+	fence := sendFence{at: at}
+	err := r.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := failpoint.Hit(ctx, failpoint.Site{Point: failpoint.BeforeLock, Kind: intent.IntentType, Operation: intent.ID}); err != nil {
+			return err
+		}
 		txDB := r.DB.NewWithPgxTx(tx)
 		q := txDB.Gen(ctx)
 		if _, err := q.LockPaymentForRefund(ctx, gen.LockPaymentForRefundParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID}); err != nil {
@@ -327,28 +340,45 @@ func (r refundReservations) fenceSend(ctx context.Context, intent gen.BillingPro
 		if err != nil {
 			return err
 		}
-		if EvidenceString(current, refundSentKey) == "" {
-			svc := payments.NewPaymentService(txDB, r.Clock)
-			original, err := svc.GetByID(ctx, p.OriginalPaymentID)
-			if err != nil {
-				return err
+		if stamped := EvidenceString(current, refundSentKey); stamped != "" {
+			// Fences of one charge are serialized by its lock: this reads the
+			// stamp any other committed.
+			if prior, err := time.Parse(time.RFC3339Nano, stamped); err == nil {
+				fence.at = prior
 			}
-			claimed, err := q.PaymentUnbookedDisputeAmount(ctx, gen.PaymentUnbookedDisputeAmountParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID, ChargeAmount: original.Amount})
-			if err != nil {
-				return err
-			}
-			// The reservation is among the refunds counted.
-			returned, err := svc.GetRefundTotalByPaymentID(ctx, p.OriginalPaymentID)
-			if err != nil {
-				return err
-			}
-			if claimed > 0 && returned+claimed > original.Amount {
-				return errRefundDisputed
-			}
+			return nil
 		}
-		_, err = store.RecordProgressIfAbsent(ctx, intent.ID, refundSentKey, at.UTC().Format(time.RFC3339Nano))
+		svc := payments.NewPaymentService(txDB, r.Clock)
+		original, err := svc.GetByID(ctx, p.OriginalPaymentID)
+		if err != nil {
+			return err
+		}
+		claimed, err := q.PaymentUnbookedDisputeAmount(ctx, gen.PaymentUnbookedDisputeAmountParams{MerchantID: intent.MerchantID, PaymentID: p.OriginalPaymentID, ChargeAmount: original.Amount})
+		if err != nil {
+			return err
+		}
+		// The reservation is among the refunds counted.
+		returned, err := svc.GetRefundTotalByPaymentID(ctx, p.OriginalPaymentID)
+		if err != nil {
+			return err
+		}
+		if claimed > 0 && returned+claimed > original.Amount {
+			return errRefundDisputed
+		}
+		fence.first, err = store.RecordProgressIfAbsent(ctx, intent.ID, refundSentKey, at.UTC().Format(time.RFC3339Nano))
 		return err
 	})
+	return fence, err
+}
+
+// unsent takes back the send fence this claim stamped for a refund its gate
+// refused before the wire, and answers out: nothing left, so a chargeback
+// releases it and its next send checks the charge's disputes again.
+func (r refundReservations) unsent(ctx context.Context, intent gen.BillingProviderIntent, out Outcome) Outcome {
+	if err := NewStore(r.DB).TakeBackProgress(ctx, intent, refundSentKey); err != nil {
+		r.DB.Log.WarnContext(ctx, "refund: the fence of an unsent refund stays", logx.Err(err), "operation_id", intent.ID)
+	}
+	return out
 }
 
 // errReservationReleased: the refund's reservation is no longer pending.
@@ -417,10 +447,17 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	if intent.Attempts > 1 {
 		return h.recoverReceipt(ctx, intent, p)
 	}
-	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
-		return h.refusedSend(ctx, intent, p, err)
+	// Every gate that can hold the refund runs before its send fence: a held
+	// refund stays unsent, so a chargeback releases it.
+	if err := client.RequireWrite(ctx); err != nil {
+		switch {
+		case errors.Is(err, nmi.ErrProviderReadOnly):
+			return parkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+		case errors.Is(err, providerposture.ErrDisarmed):
+			return unprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error())
+		}
+		return parkedBeforeEffect("nmi refund not ready: " + err.Error())
 	}
-
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
@@ -428,14 +465,22 @@ func (h *NMIRefundHandler) Execute(ctx context.Context, intent gen.BillingProvid
 	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID); err != nil {
 		return Ambiguous("nothing sent: " + err.Error())
 	}
+	fence, err := h.fenceSend(ctx, intent, p, h.Clock.Now())
+	if err != nil {
+		return h.refusedSend(ctx, intent, p, err)
+	}
+	if !fence.first {
+		// Another claim fenced it: that claim's send is read back, not repeated.
+		return h.recoverReceipt(ctx, intent, p)
+	}
 	result, err := client.Refund(ctx, nmi.RefundParams{TransactionID: p.ProviderTarget, Amount: p.AmountCents, Currency: p.Currency})
 	if err != nil {
 		if errors.Is(err, nmi.ErrProviderReadOnly) {
-			return parkedBeforeEffect("nmi provider writes blocked (readonly write posture)")
+			return h.unsent(ctx, intent, parkedBeforeEffect("nmi provider writes blocked (readonly write posture)"))
 		}
 		if errors.Is(err, providerposture.ErrDisarmed) {
 			// The posture gate refused before any bytes were sent.
-			return parkedBeforeEffect("nmi refund held by sandbox posture gate: " + err.Error())
+			return h.unsent(ctx, intent, unprovenBeforeEffect(intent, "nmi refund held by sandbox posture gate: "+err.Error()))
 		}
 		var refusal *nmi.V5Error
 		if errors.As(err, &refusal) && refusal.Code != "" && refusal.Status >= 400 && refusal.Status < 500 {
@@ -587,13 +632,18 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	if intent.Attempts > 1 && !h.replaySafe(intent) {
 		return h.Verify(ctx, intent)
 	}
-	if _, _, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails); err != nil {
+	_, secretKey, err := subscriptions.RequireStripeSecretKey(ctx, h.Rails)
+	if err != nil {
 		return parkedBeforeEffect("stripe not configured: " + err.Error())
 	}
-	if err := h.fenceSend(ctx, intent, p, h.Clock.Now()); err != nil {
-		return h.refusedSend(ctx, intent, p, err)
+	// Every gate that can hold the refund runs before its send fence: a held
+	// refund stays unsent, so a chargeback releases it.
+	if (controls.View{DB: h.DB}).Posture(ctx, intent.MerchantID).ReadOnly() {
+		return parkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
 	}
-
+	if err := h.Stripe.StripeClients.WriteDisarmed(ctx, secretKey); err != nil {
+		return unprovenBeforeEffect(intent, "stripe refund held by sandbox posture gate: "+err.Error())
+	}
 	ctx, err = startProtectedEffect(ctx, h.DB, intent, h.Clock)
 	if err != nil {
 		return parkedBeforeEffect(err.Error())
@@ -603,6 +653,15 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 	if err := NewStore(h.DB).RequireClaim(ctx, intent.ID); err != nil {
 		return Ambiguous("nothing sent: " + err.Error())
 	}
+	fence, err := h.fenceSend(ctx, intent, p, h.Clock.Now())
+	if err != nil {
+		return h.refusedSend(ctx, intent, p, err)
+	}
+	// Another claim's fence: its key is sent again only while Stripe holds it,
+	// so the two are one refund; past that it is read back.
+	if !fence.first && !(SubmissionHistory{First: fence.at}).StripeReplaySafe(h.Clock.Now()) {
+		return h.Verify(ctx, intent)
+	}
 	result, err := h.Stripe.CreateRefund(ctx, subscriptions.RefundParams{
 		ChargeID:       p.ProviderTarget,
 		Amount:         p.AmountCents,
@@ -610,11 +669,19 @@ func (h *StripeRefundHandler) Execute(ctx context.Context, intent gen.BillingPro
 		IdempotencyKey: intent.IdempotencyKey,
 	})
 	if err != nil {
+		// A refusal before the wire, or Stripe's 401 to the key, sent
+		// nothing: a fence this claim stamped is taken back.
+		gated := func(out Outcome) Outcome {
+			if fence.first {
+				return h.unsent(ctx, intent, out)
+			}
+			return out
+		}
 		if errors.Is(err, stripeapi.ErrProviderReadOnly) {
-			return parkedBeforeEffect("stripe provider writes blocked (readonly write posture)")
+			return gated(parkedBeforeEffect("stripe provider writes blocked (readonly write posture)"))
 		}
 		if errors.Is(err, providerposture.ErrDisarmed) {
-			return parkedBeforeEffect("stripe refund held by sandbox posture gate: " + err.Error())
+			return gated(unprovenBeforeEffect(intent, "stripe refund held by sandbox posture gate: "+err.Error()))
 		}
 		var apiErr *subscriptions.StripeAPICallError
 		if errors.As(err, &apiErr) {
@@ -809,7 +876,7 @@ func RefundIntentFor(payment *models.Payment, clientKey string) (intentType, pro
 	case models.RailStripe:
 		intentType = TypeStripeRefund
 	case models.RailCCBill:
-		return "", "", "", ccbill.ErrRefundUnsupported
+		intentType = TypeCCBillRefund
 	default:
 		intentType = TypeNMIRefund
 	}

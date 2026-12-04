@@ -41,11 +41,13 @@ WHERE l.merchant_id = sqlc.arg(merchant_id)::uuid AND l.subscription_id = sqlc.a
   AND l.product_id = sqlc.arg(product_id)::uuid AND l.source IS NULL
 ORDER BY o.created_at DESC, l.position DESC LIMIT 1;
 
--- name: ListPriceMismatchSubjects :many
--- The subjects of the merchant's open price-mismatch findings.
-SELECT cause_key::text FROM billing.operator_findings
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND finding_type = sqlc.arg(finding_type)::text AND resolved_at IS NULL
-ORDER BY cause_key;
+-- name: ListOpenIncidentSubjects :many
+-- The subjects of the merchant's open incidents of a type that begin with
+-- prefix, the prefix taken off.
+SELECT substr(subject, length(sqlc.arg(prefix)::text) + 1)::text AS subject FROM billing.incidents
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND type = sqlc.arg(type)::text AND state = 'open'
+  AND left(subject, length(sqlc.arg(prefix)::text)) = sqlc.arg(prefix)::text
+ORDER BY subject;
 
 -- name: ListPriceTermsSubscriptions :many
 -- A price's live subscriptions with provider terms.

@@ -23,15 +23,15 @@ import (
 func TestDoNotRetry(t *testing.T) {
 	t.Run("OR-J16-S40/a-lost-card-renewal-refuses-the-same-card-and-admits-another", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
-		require.NotNil(t, sub.PaymentMethodID)
+		card := chargedCard(t, a, sub)
 		p.core.SetDecline("4242", "lost_card")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		invoice := myRenewalInvoice(t, a, sub.ID)
 		creates := paymentIntentCreates(p)
-		status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "lost-card-again")
+		status, raw := payMyRenewal(t, a, invoice, card, "lost-card-again")
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 		require.Equal(t, creates, paymentIntentCreates(p), "the refused card never reaches the provider")
@@ -52,7 +52,7 @@ func TestDoNotRetry(t *testing.T) {
 		// NMI's catch-all decline; the Query API names the issuer's pick-up
 		// card, a Visa category 1 code.
 		p.core.EditSale(sale.TransactionID, func(s *nmimock.Sale) { s.Declined, s.IssuerCode = "200", "04" })
-		a.clock.Advance(due.Sub(a.clock.Now()) + time.Hour)
+		a.clock.advanceTo(due.Add(time.Hour))
 		fleet := hostFleet(t, a.world)
 		fleet.PeriodicJobs().Clear()
 		require.NoError(t, a.engine.Start(t.Context()))
@@ -107,7 +107,7 @@ func TestDoNotRetry(t *testing.T) {
 				due := *sub.CurrentPeriodEndsAt
 				p.core.SetDecline("4242", "generic_decline")
 				p.core.SetAdvice("4242", tc.advice)
-				a.clock.Advance(due.Sub(a.clock.Now()))
+				a.clock.advanceTo(due)
 				fleet := startFleet(t, a.world)
 				runRegistered(t, fleet, "openrails.billing_pass", 1)
 				waiting := subscriptionState(t, a, sub.ID, "awaiting_method")
@@ -132,16 +132,16 @@ func TestDoNotRetry(t *testing.T) {
 	})
 	t.Run("OR-J16-S43/a-decline-the-cardholder-can-clear-is-retried-on-the-card-up-to-the-cap", func(t *testing.T) {
 		a, p, sub := purchasedMembership(t, 7*24)
-		require.NotNil(t, sub.PaymentMethodID)
+		card := chargedCard(t, a, sub)
 		p.core.SetDecline("4242", "incorrect_zip")
-		a.clock.Advance(sub.CurrentPeriodEndsAt.Sub(a.clock.Now()))
+		a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 		fleet := startFleet(t, a.world)
 		runRegistered(t, fleet, "openrails.billing_pass", 1)
 		subscriptionState(t, a, sub.ID, "awaiting_method")
 		invoice := myRenewalInvoice(t, a, sub.ID)
 		const limit = 3
 		for i := range limit {
-			status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, fmt.Sprintf("corrected-address-%d", i))
+			status, raw := payMyRenewal(t, a, invoice, card, fmt.Sprintf("corrected-address-%d", i))
 			require.Equal(t, http.StatusPaymentRequired, status, string(raw))
 			require.Contains(t, string(raw), `"code":"card_declined"`)
 		}
@@ -149,7 +149,7 @@ func TestDoNotRetry(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, retries.Items, limit)
 		creates := paymentIntentCreates(p)
-		status, raw := payMyRenewal(t, a, invoice, *sub.PaymentMethodID, "past-the-cap")
+		status, raw := payMyRenewal(t, a, invoice, card, "past-the-cap")
 		require.Equal(t, http.StatusConflict, status, string(raw))
 		require.Contains(t, string(raw), `"code":"invoice_not_payable"`)
 		require.Equal(t, creates, paymentIntentCreates(p), "past the cap the card never reaches the provider")

@@ -10,9 +10,9 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/eventnotice"
+	"github.com/open-rails/openrails/internal/holds"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/merchant"
@@ -46,14 +46,14 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	clock := timeutil.FirstClock(r.Clock)
 	// One registry feeds every worker that runs intents; IntentRunner builds
 	// the same set, so per-type semantics never diverge.
-	if err := addWorker(workers, &riverjobs.OperatorAlertWorker{DB: r.DB, Alerts: r.AlertService}); err != nil {
-		return fmt.Errorf("add operator alert worker: %w", err)
+	if err := addWorker(workers, &riverjobs.IncidentNoticeWorker{DB: r.DB, Channels: r.NoticeChannels, ConsoleURL: r.ConsoleURL}); err != nil {
+		return fmt.Errorf("add incident notice worker: %w", err)
 	}
 	intentRegistry := r.buildIntentRegistry(clock)
 	if r.Verifier == nil {
 		r.Verifier = &reconcile.Verifier{
 			DB: r.DB, Clock: clock, DeferDelete: r.DeferredDeletes, Notifications: r.NotificationService,
-			Builder: reconcile.MerchantFetcherBuilder{StripeClients: r.StripeClients, Config: r.Config, Endpoints: r.ProviderEndpoints, Merchants: r.Merchants, DB: r.DB, NMIClients: r.NMIClients, DataLinkPacing: r.DataLinkPacing(), Log: r.Log},
+			Builder: r.PullClients(),
 			Log:     r.Log,
 		}
 		r.Verifier.Start()
@@ -107,6 +107,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.BalanceDeadlineWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
 		return fmt.Errorf("add balance deadline worker: %w", err)
 	}
+	if err := addWorker(workers, &riverjobs.UsageBalancesWorker{DB: r.DB, Money: r.MoneyService}); err != nil {
+		return fmt.Errorf("add usage balances worker: %w", err)
+	}
 	// A customer's convergence, queued by each mutation that changed it.
 	if err := addWorker(workers, &riverjobs.CustomerConvergeWorker{
 		DB: r.DB, Config: r.Config, Clock: clock,
@@ -126,13 +129,13 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.PaymentProtectionWorker{DB: r.DB, Disputes: r.Disputes}); err != nil {
 		return fmt.Errorf("add payment protection worker: %w", err)
 	}
-	// The replica set's finding, as its members' disagreement stands.
+	// The replica set's incidents, as its members' disagreement stands.
 	if err := addWorker(workers, &riverjobs.ReplicaSetWorker{DB: r.DB, Log: r.Log}); err != nil {
 		return fmt.Errorf("add replica set worker: %w", err)
 	}
-	// Findings' alerts, once per episode after the digest window.
-	if err := addWorker(workers, &riverjobs.FindingAlertsWorker{DB: r.DB, Clock: clock}); err != nil {
-		return fmt.Errorf("add finding alerts worker: %w", err)
+	// The rules over the signals, for merchants whose signals moved.
+	if err := addWorker(workers, &riverjobs.SignalRulesWorker{DB: r.DB, Clock: clock, Merchants: r.Merchants}); err != nil {
+		return fmt.Errorf("add signal rules worker: %w", err)
 	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{
@@ -251,13 +254,10 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.MerchantDueWorker{Dunning: dunning}); err != nil {
 		return fmt.Errorf("add merchant due worker: %w", err)
 	}
-	// The causes work waits on, rechecked where their truth lives.
-	truth := blocks.Truth{PSPHeld: r.pspHeld, PlanOwnerUnheld: r.solanaPlanOwnerUnheld}
-	if r.DestructiveAdmissions != nil {
-		truth.EndLapsedTrips = r.DestructiveAdmissions.EndLapsed
-	}
-	if err := addWorker(workers, &riverjobs.BlockRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
-		return fmt.Errorf("add block recheck worker: %w", err)
+	// The open holds, rechecked where their truth lives.
+	truth := holds.Truth{PSPHeld: r.pspHeld, PlanOwnerUnheld: r.solanaPlanOwnerUnheld}
+	if err := addWorker(workers, &riverjobs.HoldRecheckWorker{DB: r.DB, Truth: truth, Clock: clock, Log: r.Log}); err != nil {
+		return fmt.Errorf("add hold recheck worker: %w", err)
 	}
 	// The provider facts a fixed cause held, placed again.
 	if err := addWorker(workers, &riverjobs.OrphanPlaceWorker{DB: r.DB, Replay: r.WebhookDispatcher.Replay, PlaceTransactions: r.Verifier.PlaceTransactions, Clock: clock, Log: r.Log}); err != nil {
@@ -265,7 +265,7 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	}
 	creditExpiry := &riverjobs.CreditExpiryWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	delinquency := &riverjobs.DelinquencyWorker{DB: r.DB, Clock: clock, Log: r.Log}
-	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Clock: clock}
+	expiry := &riverjobs.CheckoutExpiryWorker{DB: r.DB, Checkouts: r.Checkouts, Pages: r.CollectionService, Clock: clock}
 	storedCards := &riverjobs.StoredCardRefreshDueWorker{DB: r.DB, Clock: clock, Merchants: func() *merchants.Service { return r.Merchants }, Posture: r.Posture(), Tokens: r.CollectionResolver, Log: r.Log}
 	posting := &riverjobs.UsagePostingWorker{DB: r.DB, Money: r.MoneyService, Log: r.Log}
 	scans := []riverjobs.Scan{
@@ -338,6 +338,8 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	// CollectionResolver, CCBill and Stripe through RailConfigs.
 	ccbillCancel := intents.NewCCBillCancelHandler(r.DB, r.RailConfigs, clock) // an unarmed rail parks
 	ccbillCancel.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
+	ccbillRefund := intents.NewCCBillRefundHandler(r.DB, r.RailConfigs, clock)
+	ccbillRefund.DataLinkBaseURL = r.ProviderEndpoints.CCBillDataLinkURL
 	rebill := intents.NewManualRebillHandler(r.DB, r.Config, r.CollectionResolver, clock)
 	rebill.DeferDelete = newProviderCancelScheduler(r.DB, intents.OriginSystem, "terminal recurring recovery")
 	registry := intents.NewRegistry(
@@ -346,6 +348,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 		intents.NewNMIPaymentSourceUpdateHandler(r.DB, r.CollectionResolver, clock), // payment-method swap
 		intents.NewNMISchedulePauseHandler(r.DB, r.CollectionResolver, clock),
 		ccbillCancel,
+		ccbillRefund,
 		intents.NewNMIRefundHandler(r.DB, r.CollectionResolver, clock),
 		intents.NewStripeRefundHandler(r.DB, r.RailConfigs, clock, r.StripeClients),
 		intents.NewStripeCancelHandler(r.DB, r.RailConfigs, r.StripeClients, clock),
@@ -509,6 +512,7 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 		DataLinkPacing: r.DataLinkPacing(),
 		Verifier:       r.Verifier,
 		Disputes:       r.Disputes,
+		Signals:        r.Signals,
 		RecoverUsagePayment: func(ctx context.Context, psp uuid.UUID, transaction string) error {
 			mid, err := merchant.Require(ctx)
 			if err != nil {
@@ -530,4 +534,13 @@ func (r *Runtime) refreshWorkers(clock clockwork.Clock) (*riverjobs.ProviderRefr
 		Log: r.Log,
 	}
 	return refresh, &riverjobs.PacedProviderRefreshWorker{Refresh: refresh}
+}
+
+// PullClients arms the merchant's read-only provider clients: what a pull,
+// a PSP read and an incident action's re-check read the provider with.
+func (r *Runtime) PullClients() reconcile.MerchantFetcherBuilder {
+	if r.Verifier != nil {
+		return r.Verifier.Builder
+	}
+	return reconcile.MerchantFetcherBuilder{StripeClients: r.StripeClients, Config: r.Config, Endpoints: r.ProviderEndpoints, Merchants: r.Merchants, DB: r.DB, NMIClients: r.NMIClients, DataLinkPacing: r.DataLinkPacing(), Log: r.Log}
 }

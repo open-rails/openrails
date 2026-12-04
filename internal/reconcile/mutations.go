@@ -2,18 +2,15 @@ package reconcile
 
 import (
 	"fmt"
-
-	"github.com/google/uuid"
 )
 
-func mutationRecordsForFinding(provider Provider, findingID uuid.UUID, f *Finding, evidence map[string]any, phase string) []MutationRecord {
+func mutationRecordsForFinding(provider Provider, f *Finding, evidence map[string]any, phase string) []MutationRecord {
 	if f == nil || f.Apply == nil {
 		return nil
 	}
 	base := MutationRecord{
 		Phase:       phase,
 		Provider:    provider,
-		FindingID:   findingID,
 		FindingType: f.Type,
 		SubjectKey:  f.SubjectKey,
 	}

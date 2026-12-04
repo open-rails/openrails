@@ -124,7 +124,7 @@ func (e *Engine) classifyProvenance(ctx context.Context, pspID uuid.UUID, snap *
 		}
 		f.Quiet = true
 		f.Severity, f.Status, f.RequiresAdmin = SeverityLow, FindingStatusRequiresReview, false
-		f.Apply, f.Change = nil, nil
+		f.Apply = nil
 		f.RecommendedAction = "no record of this merchant names this provider object and this book did not create it (" + string(provenance) + "): informational, it alerts nobody and does not hold provider recovery"
 	}
 	return findings

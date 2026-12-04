@@ -160,32 +160,38 @@ func truncatedRows(t *testing.T) {
 	require.True(t, cut.Truncated, "the rows past the limit are reported, never dropped silently")
 }
 
-// Santiago moved its clocks from midnight to 01:00 on 2026-09-06: that day
+// Santiago moves its clocks from midnight to 01:00 each September: that day
 // starts at the transition. A sale at 01:30 counts on it, and a day chart
 // across it has one row per date, each starting at its first instant.
 func midnightTransition(t *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
 	before, after := time.FixedZone("-04", -4*3600), time.FixedZone("-03", -3*3600)
-	sold := time.Date(2026, 9, 6, 1, 30, 0, 0, after)
+	var shift time.Time
 	a, p := newPaymentWorld(t, func(w *world) {
-		w.clock.Advance(sold.Sub(w.clock.Now()))
+		shift = w.clock.nextZoneShift(santiago, time.Hour)
+		w.clock.advanceTo(shift.Add(30 * time.Minute))
 		m := cfgMerchant(w.cfg, "alpha")
 		m.Accounting = &billing.AccountingSettings{Timezone: "America/Santiago"}
 		setCfgMerchant(&w.cfg, "alpha", m)
 	})
 	sellOnce(t, a, p, "after-the-change", "USD", 10_000_000)
+	y, m, d := shift.In(after).Date()
+	require.True(t, shift.Equal(time.Date(y, m, d, 1, 0, 0, 0, after)), "the day starts at 01:00: %s", shift.In(after))
+	date := func(offset int) string { return time.Date(y, m, d+offset, 0, 0, 0, 0, time.UTC).Format(time.DateOnly) }
 	cash := map[string]int64{}
 	var days []string
 	for _, row := range metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"time"}, Grain: "day",
-		Range: &billing.MetricsRange{From: "2026-09-05", To: "2026-09-07"}, Filters: map[string][]string{"currency": {"USD"}}}) {
+		Range: &billing.MetricsRange{From: date(-1), To: date(1)}, Filters: map[string][]string{"currency": {"USD"}}}) {
 		day := fmt.Sprint(row["time"])
 		days = append(days, day)
 		cash[day] = whole(t, row["cash"])
 	}
 	at := func(day time.Time) string { return day.UTC().Format(time.RFC3339) }
 	require.ElementsMatch(t, []string{
-		at(time.Date(2026, 9, 5, 0, 0, 0, 0, before)), at(time.Date(2026, 9, 6, 1, 0, 0, 0, after)), at(time.Date(2026, 9, 7, 0, 0, 0, 0, after)),
+		at(time.Date(y, m, d-1, 0, 0, 0, 0, before)), at(shift), at(time.Date(y, m, d+1, 0, 0, 0, 0, after)),
 	}, days, "one row per local day, the changed one from its transition")
-	require.Equal(t, int64(10_000_000), cash[at(time.Date(2026, 9, 6, 1, 0, 0, 0, after))])
+	require.Equal(t, int64(10_000_000), cash[at(shift)])
 
 	// Measures read from rollups kept per UTC date say so.
 	schema, err := invoke[*billing.MetricsSchema](t.Context(), a.alpha, "GetMetricsSchema")
@@ -194,7 +200,7 @@ func midnightTransition(t *testing.T) {
 	for _, m := range schema.Measures {
 		utc[m.Name] = m.UTCDays
 	}
-	require.True(t, utc["webhook_rejects"])
+	require.True(t, utc["vamp_ratio"])
 	require.False(t, utc["cash"])
 }
 
@@ -203,10 +209,10 @@ func midnightTransition(t *testing.T) {
 func accountingDays(t *testing.T) {
 	honolulu, err := time.LoadLocation("Pacific/Honolulu")
 	require.NoError(t, err)
-	before := time.Now().In(honolulu).AddDate(0, 0, -2)
-	sold := time.Date(before.Year(), before.Month(), before.Day(), 23, 30, 0, 0, honolulu)
+	var sold time.Time
 	a, p := newPaymentWorld(t, func(w *world) {
-		w.clock.Advance(sold.Sub(w.clock.Now()))
+		sold = w.clock.nextLocalMidnight(honolulu).Add(23*time.Hour + 30*time.Minute)
+		w.clock.advanceTo(sold)
 		m := cfgMerchant(w.cfg, "alpha")
 		m.Accounting = &billing.AccountingSettings{Timezone: "Pacific/Honolulu"}
 		setCfgMerchant(&w.cfg, "alpha", m)

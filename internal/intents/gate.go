@@ -3,12 +3,14 @@ package intents
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 
-	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/controls"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/holds"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
 // RebillHold is the park of a charge its merchant's rebill brake holds: one
@@ -24,7 +26,7 @@ func RebillHold(ctx context.Context, view controls.View, in gen.BillingProviderI
 	case err != nil:
 		return Parked("rebills wait: " + err.Error()), true
 	case c.RebillsHeld:
-		return Blocked(blocks.MerchantRebills, controls.RebillsHeldReason(c)), true
+		return Blocked(holds.Control(in.MerchantID, incidents.ControlRebills, controls.RebillsHeldReason(c))), true
 	}
 	return Outcome{}, false
 }
@@ -41,6 +43,19 @@ func ActingOrigin(in gen.BillingProviderIntent) Origin {
 // ModeView is a merchant's effective writes: its stored control, readonly in
 // a copy of the billing book. controls.View satisfies it.
 type ModeView = controls.Reader
+
+// Work is in as the gate asks of it (holds.Check): a provider write, its PSP,
+// whether it is the system's own, a rebill, a write the merchant's
+// destructive arming holds, and the breaker class it spends from.
+func Work(ctx context.Context, in gen.BillingProviderIntent) holds.Work {
+	system := ActingOrigin(in) == OriginSystem
+	w := holds.Work{Merchant: in.MerchantID, Write: true, PSP: in.PspID, System: system,
+		Rebill: slices.Contains(RebillTypes(), in.IntentType), Armed: WaitsOnArming(in) && !requestedPaymentMethodDelete(ctx, in)}
+	if IsIrreversibleIntentType(in.IntentType) {
+		w.Breaker = string(writeSpend(in).Class)
+	}
+	return w
+}
 
 // GateExecution decides whether an intent of the given origin may attempt a
 // provider write for merchantID under its posture. blocked=true parks the
@@ -70,14 +85,10 @@ func GateExecution(ctx context.Context, mode ModeView, merchantID uuid.UUID, ori
 	}
 	p := mode.Posture(ctx, merchantID)
 	if postureHolds(p, origin) {
-		return true, postureHoldPrefix + p.Mode.String() + ": " + p.Reason
+		return true, holds.PostureHoldPrefix + p.Mode.String() + ": " + p.Reason
 	}
 	return false, ""
 }
-
-// postureHoldPrefix begins every reason the write posture holds an operation
-// for, as its last failure reason records it.
-const postureHoldPrefix = "write posture "
 
 // postureHolds: readonly holds every write, limited the system's own.
 func postureHolds(p controls.Posture, origin Origin) bool {

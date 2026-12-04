@@ -71,10 +71,11 @@ func (s *Server) summaryHandler(w http.ResponseWriter, r *http.Request) {
 	httprequest.New(s.Log, w, r, nil).SuccessJSON(httproutes.ServiceSummary{Service: "openrails", Version: buildinfo.Get().Version, Status: status, Links: links})
 }
 
-// noteReady and noteJobHealth key Server.noted.
+// noteReady, noteJobHealth and noteSignals key Server.noted.
 const (
 	noteReady     = "ready"
 	noteJobHealth = "job health"
+	noteSignals   = "signals"
 )
 
 // errDraining is readiness once the process drains.

@@ -88,6 +88,12 @@ func paymentInsertParams(p *models.Payment, now time.Time) (gen.CreatePaymentPar
 	if err != nil {
 		return gen.CreatePaymentParams{}, err
 	}
+	// Stamped by the engine clock, never the database's: a prune compares it
+	// with the instant its read began.
+	createdAt := p.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
 	return gen.CreatePaymentParams{
 		ID:                p.ID,
 		Channel:           string(channel),
@@ -101,7 +107,7 @@ func paymentInsertParams(p *models.Payment, now time.Time) (gen.CreatePaymentPar
 		RefundedPaymentID: p.RefundedPaymentID,
 		Metadata:          meta,
 		OccurredAt:        occurredAt,
-		CreatedAt:         p.CreatedAt,
+		CreatedAt:         createdAt,
 		CardBrand:         p.CardBrand,
 		CardLast4:         p.CardLast4,
 		CustomerID:        p.CustomerID,
