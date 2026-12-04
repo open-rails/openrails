@@ -125,6 +125,11 @@ through `host-four`; these are placeholders, not customer or repository names.
   between currencies.
 - Every provider money boundary has a test pinning the exact value sent on the wire
   (micros, cents or major units), beside a typed conversion.
+- Quantities are **micro-units** the same way: an `int64` of millionths of a meter's unit
+  (`catalog.Unit` to a unit; a count meter counts an event as one unit), on the wire a decimal
+  string; a catalog document writes them in the unit. An event's value is a decimal (JSON number
+  or numeric string) read exactly by `catalogrules.Meter.Quantity`, at most 6 places and
+  `billing.MaxUsageValue` (2^53 micro-units, the admission store's exact bound) on every path.
 
 ## Rails and PSPs
 - TERMINOLOGY (frozen): a **rail** is the gateway KIND (nmi/ccbill/stripe/solana — the

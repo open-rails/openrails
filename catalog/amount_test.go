@@ -52,7 +52,8 @@ func TestParseAmount(t *testing.T) {
 }
 
 // Every money field of a rate card is an int64 written as a string and named
-// ...amount, the rule a document reads and writes its amounts by.
+// ...amount, and every quantity one rateCardQuantity names: the rules a
+// document reads and writes them by.
 func TestRateCardAmountsAreNamedAmount(t *testing.T) {
 	seen := map[reflect.Type]bool{}
 	var walk func(reflect.Type)
@@ -68,9 +69,13 @@ func TestRateCardAmountsAreNamedAmount(t *testing.T) {
 			field := shape.Field(i)
 			tag := strings.Split(field.Tag.Get("json"), ",")
 			stringed := strings.Contains(field.Tag.Get("json"), ",string")
-			require.Equal(t, stringed, strings.HasSuffix(tag[0], "amount"), "%s.%s", shape.Name(), field.Name)
+			require.Equal(t, stringed, rateCardAmount(tag[0]) || rateCardQuantity(tag[0]), "%s.%s", shape.Name(), field.Name)
 			if stringed {
-				require.Equal(t, reflect.Int64, field.Type.Kind(), "%s.%s", shape.Name(), field.Name)
+				kind := field.Type
+				if kind.Kind() == reflect.Pointer {
+					kind = kind.Elem()
+				}
+				require.Equal(t, reflect.Int64, kind.Kind(), "%s.%s", shape.Name(), field.Name)
 			}
 			walk(field.Type)
 		}
@@ -192,7 +197,7 @@ func TestEachAmountReachesEveryAmount(t *testing.T) {
 	tree, err := decodeTree(raw)
 	require.NoError(t, err)
 	count := 0
-	require.NoError(t, walkRateCard(tree, "pricing", func(path string, value any) (any, error) {
+	require.NoError(t, walkRateCard(tree, "pricing", rateCardAmount, func(path string, value any) (any, error) {
 		require.Equal(t, "7", value, path)
 		count++
 		return value, nil

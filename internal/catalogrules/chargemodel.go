@@ -9,20 +9,21 @@ import (
 	"github.com/open-rails/openrails/catalog"
 )
 
-// A ChargeModel is the shared pricing engine for metered usage rating and
-// variable credit-purchase quoting: it turns an aggregated quantity into a
-// cost in micros.
+// A ChargeModel is the pricing engine of metered usage: it turns a period's
+// quantity, in micro-units (catalog.Unit to a unit), into a cost in native
+// units of money.
 //
-// Money is integer micros, so a rate keeps its natural granularity (micros per
-// hour) and the aggregate is divided once: cost = round(quantity * unit_amount
-// / divide_by). This pro-rates exactly and rounds money once; it never rounds
-// usage up to whole units (use the package model for that).
+// A unit amount is money per unit, so a quantity's price is computed exactly
+// on the period's total and rounded once: cost = round(quantity * unit_amount
+// / (divide_by * catalog.Unit)), by the price's round for per_unit and half up
+// for tiers. It never rounds usage up to whole units (use the package model
+// for that, which counts started packages exactly).
 
 // ChargeModel is a normalized, YAML-independent pricing rule.
 type ChargeModel struct {
 	Kind catalog.Model
 
-	// per_unit: cost = round(quantity * UnitAmount / DivideBy). DivideBy<=0 == 1.
+	// per_unit: cost = round(quantity * UnitAmount / (DivideBy units)). DivideBy<=0 == 1.
 	UnitAmount int64
 	DivideBy   int64
 	Round      catalog.Round
@@ -30,11 +31,12 @@ type ChargeModel struct {
 	// flat: a fixed fee independent of quantity.
 	FlatAmount int64
 
-	// tiered: Mode volume|graduated over Tiers (bounds in the meter's unit).
+	// tiered: Mode volume|graduated over Tiers (bounds in micro-units).
 	Mode  catalog.TierMode
 	Tiers []ChargeTier
 
-	// package: ceil(max(0, quantity-FreeUnits)/PackageSize) * PackageAmount.
+	// package: ceil(max(0, quantity-FreeUnits)/PackageSize) * PackageAmount,
+	// sizes in micro-units.
 	PackageSize   int64
 	PackageAmount int64
 	FreeUnits     int64
@@ -46,12 +48,12 @@ type ChargeModel struct {
 
 // ChargeTier is one band of a tiered price.
 type ChargeTier struct {
-	UpTo       *int64 // inclusive ceiling in units; nil = unbounded (last tier)
-	UnitAmount int64  // per-unit micros within the band
+	UpTo       *int64 // inclusive ceiling in micro-units; nil = unbounded (last tier)
+	UnitAmount int64  // money per unit within the band
 	FlatAmount int64  // flat micros added once when the band is reached
 }
 
-// Rate computes the cost in micros for quantity >= 0 units. It is
+// Rate computes the cost in native units for quantity >= 0 micro-units. It is
 // non-decreasing in quantity for flat/per_unit/package/graduated; volume rates
 // may have tier cliffs.
 func (cm ChargeModel) Rate(quantity int64) (int64, error) {
@@ -86,7 +88,7 @@ func ratePerUnit(quantity, unitAmount, divideBy int64, round catalog.Round) (int
 	if divideBy <= 0 {
 		divideBy = 1
 	}
-	return mulDivRound(quantity, unitAmount, divideBy, round)
+	return mulDivRound(big.NewInt(quantity), unitAmount, new(big.Int).Mul(big.NewInt(divideBy), big.NewInt(catalog.Unit)), round)
 }
 
 func rateTiered(quantity int64, mode catalog.TierMode, tiers []ChargeTier) (int64, error) {
@@ -107,54 +109,64 @@ func rateTiered(quantity int64, mode catalog.TierMode, tiers []ChargeTier) (int6
 func rateVolume(quantity int64, tiers []ChargeTier) (int64, error) {
 	for _, t := range tiers {
 		if t.UpTo == nil || quantity <= *t.UpTo {
-			return tierCost(quantity, t)
+			cost, err := mulDivRound(new(big.Int).Mul(big.NewInt(quantity), big.NewInt(t.UnitAmount)), 1, big.NewInt(catalog.Unit), catalog.RoundHalfUp)
+			if err != nil {
+				return 0, err
+			}
+			return addMoney(cost, t.FlatAmount)
 		}
 	}
 	return 0, fmt.Errorf("no tier matched quantity %d (last tier must be unbounded)", quantity)
 }
 
-// rateGraduated slices the quantity across bands and sums each band's cost.
+// rateGraduated slices the quantity across bands, prices each slice at its
+// band's rate and adds a band's flat amount once it is reached; the slices'
+// sum is rounded once.
 func rateGraduated(quantity int64, tiers []ChargeTier) (int64, error) {
-	total := new(big.Int)
+	units, flat := new(big.Int), int64(0)
 	var lower int64 // previous band ceiling (exclusive lower bound of this band)
 	remaining := quantity
 	for _, t := range tiers {
 		if remaining <= 0 {
 			break
 		}
-		var sliceUnits int64
+		var slice int64
 		if t.UpTo == nil {
-			sliceUnits = remaining
+			slice = remaining
 		} else {
 			width := max(*t.UpTo-lower, 0)
-			sliceUnits = min(remaining, width)
+			slice = min(remaining, width)
 			lower = *t.UpTo
 		}
-		if sliceUnits > 0 {
-			c := new(big.Int).Mul(big.NewInt(sliceUnits), big.NewInt(t.UnitAmount))
-			c.Add(c, big.NewInt(t.FlatAmount)) // flat added once, when band is reached
-			total.Add(total, c)
-			remaining -= sliceUnits
+		if slice > 0 {
+			units.Add(units, new(big.Int).Mul(big.NewInt(slice), big.NewInt(t.UnitAmount)))
+			var err error
+			if flat, err = addMoney(flat, t.FlatAmount); err != nil {
+				return 0, err
+			}
+			remaining -= slice
 		}
 	}
 	if remaining > 0 {
 		return 0, fmt.Errorf("quantity %d exceeds top tier (last tier must be unbounded)", quantity)
 	}
-	if !total.IsInt64() {
-		return 0, fmt.Errorf("graduated cost overflows int64")
+	cost, err := mulDivRound(units, 1, big.NewInt(catalog.Unit), catalog.RoundHalfUp)
+	if err != nil {
+		return 0, err
 	}
-	return total.Int64(), nil
+	return addMoney(cost, flat)
 }
 
-func tierCost(units int64, t ChargeTier) (int64, error) {
-	c := new(big.Int).Mul(big.NewInt(units), big.NewInt(t.UnitAmount))
-	c.Add(c, big.NewInt(t.FlatAmount))
+func addMoney(a, b int64) (int64, error) {
+	c := new(big.Int).Add(big.NewInt(a), big.NewInt(b))
 	if !c.IsInt64() {
 		return 0, fmt.Errorf("tier cost overflows int64")
 	}
 	return c.Int64(), nil
 }
 
+// ratePackage counts the started packages of the quantity past free units
+// exactly.
 func ratePackage(quantity, size, amount, free int64) (int64, error) {
 	if size <= 0 {
 		return 0, fmt.Errorf("package_size must be > 0")
@@ -163,7 +175,10 @@ func ratePackage(quantity, size, amount, free int64) (int64, error) {
 	if billable <= 0 {
 		return 0, nil
 	}
-	packages := (billable + size - 1) / size // ceil
+	packages := billable / size
+	if billable%size != 0 {
+		packages++
+	}
 	c := new(big.Int).Mul(big.NewInt(packages), big.NewInt(amount))
 	if !c.IsInt64() {
 		return 0, fmt.Errorf("package cost overflows int64")
@@ -173,12 +188,11 @@ func ratePackage(quantity, size, amount, free int64) (int64, error) {
 
 // mulDivRound computes round(a*b/denom) in big.Int (overflow-safe), with a,b>=0
 // and denom>0 so truncation == floor.
-func mulDivRound(a, b, denom int64, mode catalog.Round) (int64, error) {
-	if denom <= 0 {
+func mulDivRound(a *big.Int, b int64, d *big.Int, mode catalog.Round) (int64, error) {
+	if d.Sign() <= 0 {
 		return 0, fmt.Errorf("denominator must be positive")
 	}
-	n := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	d := big.NewInt(denom)
+	n := new(big.Int).Mul(a, big.NewInt(b))
 	q, r := new(big.Int).QuoRem(n, d, new(big.Int))
 	if r.Sign() != 0 {
 		switch mode {

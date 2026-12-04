@@ -478,14 +478,15 @@ func subSat(a, b int64) int64 {
 
 const maxInt64 = int64(^uint64(0) >> 1)
 
-// clampHolds caps each usage hold, on the balance too, at limits.MaxUnits. A
+// clampHolds caps each usage hold, on the balance too, at the most the
+// admission store counts (admissionstate.MaxAmount). A
 // hold is short, each sync replaces it and it only makes limits stricter, so
 // an absurd one (open tickets of absurd estimates) holds the most rather than
 // failing the sync, which would leave the gate's every customer unsettled.
 func clampHolds(holds []billing.UsageHold) []billing.UsageHold {
 	out := slices.Clone(holds)
 	for i := range out {
-		out[i].Amount = min(out[i].Amount, limits.MaxUnits)
+		out[i].Amount = min(out[i].Amount, admissionstate.MaxAmount)
 	}
 	return out
 }

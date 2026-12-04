@@ -21612,7 +21612,8 @@
           "quantity": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "string",
+                "description": "A number as a decimal string."
               },
               {
                 "type": "null"
@@ -22903,7 +22904,8 @@
             }
           },
           "included": {
-            "type": "integer"
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "pricing": {
             "$ref": "#/components/schemas/RatePrice"
@@ -24623,10 +24625,12 @@
             "description": "A number as a decimal string."
           },
           "package_size": {
-            "type": "integer"
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "free_units": {
-            "type": "integer"
+            "type": "string",
+            "description": "A number as a decimal string."
           }
         }
       },
@@ -25998,13 +26002,18 @@
           "divide_by": {
             "type": "string",
             "description": "A number as a decimal string."
+          },
+          "package_size": {
+            "type": "string",
+            "description": "A number as a decimal string."
           }
         },
         "required": [
           "meter",
           "cell",
           "unit_amount",
-          "divide_by"
+          "divide_by",
+          "package_size"
         ]
       },
       "PriceKeyMovement": {
@@ -27350,7 +27359,8 @@
           "up_to": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "string",
+                "description": "A number as a decimal string."
               },
               {
                 "type": "null"
@@ -30521,7 +30531,8 @@
           "quantity": {
             "oneOf": [
               {
-                "type": "integer"
+                "type": "string",
+                "description": "A number as a decimal string."
               },
               {
                 "type": "null"
@@ -30839,7 +30850,8 @@
             ]
           },
           "included": {
-            "type": "integer"
+            "type": "string",
+            "description": "A number as a decimal string."
           },
           "price": {
             "$ref": "#/components/schemas/RatePrice"

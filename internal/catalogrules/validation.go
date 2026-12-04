@@ -311,10 +311,10 @@ func validateTiers(where string, tiers []catalog.RateTier) error {
 		case tier.UpTo != nil:
 			if *tier.UpTo <= previous {
 				return fmt.Errorf(
-					"%s: tier up_to values must strictly ascend (got %d after %d)",
+					"%s: tier up_to values must strictly ascend (got %s after %s)",
 					where,
-					*tier.UpTo,
-					previous,
+					catalog.FormatQuantity(*tier.UpTo),
+					catalog.FormatQuantity(previous),
 				)
 			}
 			previous = *tier.UpTo

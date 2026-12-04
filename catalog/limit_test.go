@@ -29,7 +29,7 @@ limits:
 	require.NoError(t, err)
 	limit := app.Limits["weekly"]
 	require.Equal(t, Value("tokens"), limit.Meter)
-	require.Equal(t, Value(Capacity(1000)), limit.Capacity)
+	require.Equal(t, Value(Capacity(1000*Unit)), limit.Capacity, "a named unit's capacity in micro-units")
 	require.Equal(t, Value(LimitReset{Kind: ResetWeek}), limit.Reset)
 	require.Equal(t, Value([]string{"weekly-free"}), app.DefaultEntitlements)
 	require.Equal(t, map[string][]string{"gold": {"spend"}}, app.TierEntitlements)

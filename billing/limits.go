@@ -13,7 +13,8 @@ import (
 // or a product's entitlements grant keys. On a named meter it is a metered
 // entitlement refilled with Capacity each window (with Rollover, added up to
 // MaxBalance), or a rate limit (a rolling or rate reset); on rated-spend a
-// cap on what usage cost.
+// cap on what usage cost. Capacity and MaxBalance count micro-units of a
+// named meter's unit (catalog.Unit to a unit), native units of a currency.
 type Limit struct {
 	Key        string             `json:"key"`
 	Meter      string             `json:"meter"`
@@ -30,7 +31,8 @@ type Limit struct {
 
 // SetLimitParams declares a limit. Meter names a catalog meter or
 // rated-spend. Overrun defaults to require_estimate. Rollover and
-// MaxBalance are declared together, on a metered entitlement.
+// MaxBalance are declared together, on a metered entitlement. Capacity and
+// MaxBalance count as Limit's do: a named meter's at most MaxUsageValue.
 type SetLimitParams struct {
 	Meter            string             `json:"meter"`
 	Unit             string             `json:"unit,omitempty"`
@@ -56,9 +58,10 @@ type CustomerLimitListParams struct {
 // balance, the balance plus any credit line) and Used what usage took (for
 // balance, what is owed, pending and accrued). Held is what live gates'
 // usage holds claim. Remaining is Capacity - Used - Held and may be
-// negative. A window not yet opened (a session or first-use window before
-// its first use), a rate limit and a lifetime limit have no WindowStartsAt;
-// ResetsAt is null when nothing will refill.
+// negative. Each counts in Unit: micro-units of a named meter's unit, native
+// units of a currency. A window not yet opened (a session or first-use
+// window before its first use), a rate limit and a lifetime limit have no
+// WindowStartsAt; ResetsAt is null when nothing will refill.
 type CustomerLimit struct {
 	CustomerID     CustomerID `json:"customer_id"`
 	Limit          string     `json:"limit"`
@@ -145,7 +148,8 @@ func (id *ConsumptionID) UnmarshalText(text []byte) error {
 // Refusal is limit_reached (a line it does not fit, with its reset) or
 // allowance_not_granted (no line on a meter it reads), and then ID is empty
 // and nothing was taken. Units are what it takes of each meter reading its
-// event type, from each meter's metered entitlement balance and rate limits.
+// event type, in micro-units, from each meter's metered entitlement balance
+// and rate limits.
 // Limits are the customer's lines on those meters after it, or as they
 // refused it; a reversal that could not read them answers them empty (the
 // reversal stands). A reversal gives units back to a balance only while the

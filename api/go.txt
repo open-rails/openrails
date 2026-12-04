@@ -761,6 +761,7 @@ pkg openrails/billing, const MaxUsageEventBytes untyped int = 4194304
 pkg openrails/billing, const MaxUsageEvents untyped int = 10000
 pkg openrails/billing, const MaxUsagePageLimit untyped int = 1000
 pkg openrails/billing, const MaxUsagePropertiesBytes untyped int = 4096
+pkg openrails/billing, const MaxUsageValue int64 = 9007199254740992
 pkg openrails/billing, const MerchantActive MerchantStatus = "active"
 pkg openrails/billing, const MerchantCatalogManage Permission = "merchant:catalog:manage"
 pkg openrails/billing, const MerchantCatalogRead Permission = "merchant:catalog:read"
@@ -2390,7 +2391,7 @@ pkg openrails/billing, type InvoiceLineUsage struct, Forgiven int64 `json:"forgi
 pkg openrails/billing, type InvoiceLineUsage struct, MeterKey *string `json:"meter_key"`
 pkg openrails/billing, type InvoiceLineUsage struct, PeriodEndsAt time.Time `json:"period_ends_at"`
 pkg openrails/billing, type InvoiceLineUsage struct, PeriodStartsAt time.Time `json:"period_starts_at"`
-pkg openrails/billing, type InvoiceLineUsage struct, Quantity *int64 `json:"quantity"`
+pkg openrails/billing, type InvoiceLineUsage struct, Quantity *int64 `json:"quantity,string"`
 pkg openrails/billing, type InvoiceLineUsage struct, RunningChargeID *RunningChargeID `json:"running_charge_id"`
 pkg openrails/billing, type InvoiceListParams struct
 pkg openrails/billing, type InvoiceListParams struct, CustomerID CustomerID `form:"customer_id"`
@@ -3275,6 +3276,7 @@ pkg openrails/billing, type PriceBound struct
 pkg openrails/billing, type PriceBound struct, Cell *string `json:"cell"`
 pkg openrails/billing, type PriceBound struct, DivideBy int64 `json:"divide_by,string"`
 pkg openrails/billing, type PriceBound struct, Meter string `json:"meter"`
+pkg openrails/billing, type PriceBound struct, PackageSize int64 `json:"package_size,string"`
 pkg openrails/billing, type PriceBound struct, UnitAmount int64 `json:"unit_amount,string"`
 pkg openrails/billing, type PriceID string
 pkg openrails/billing, type PriceKeyMovement struct
@@ -4062,7 +4064,7 @@ pkg openrails/billing, type UsageCharge struct, Amount int64 `json:"amount,strin
 pkg openrails/billing, type UsageCharge struct, Cell *string `json:"cell"`
 pkg openrails/billing, type UsageCharge struct, MeterKey string `json:"meter_key"`
 pkg openrails/billing, type UsageCharge struct, Model catalog.Model `json:"model"`
-pkg openrails/billing, type UsageCharge struct, Quantity int64 `json:"quantity"`
+pkg openrails/billing, type UsageCharge struct, Quantity int64 `json:"quantity,string"`
 pkg openrails/billing, type UsageEstimate struct
 pkg openrails/billing, type UsageEstimate struct, Amount *int64 `json:"amount,omitempty,string"`
 pkg openrails/billing, type UsageEstimate struct, EventType string `json:"event_type"`
@@ -4104,7 +4106,7 @@ pkg openrails/billing, type UsageRow struct, Amount int64 `json:"amount,string"`
 pkg openrails/billing, type UsageRow struct, Cell *string `json:"cell"`
 pkg openrails/billing, type UsageRow struct, EventCount int64 `json:"event_count"`
 pkg openrails/billing, type UsageRow struct, Key string `json:"key"`
-pkg openrails/billing, type UsageRow struct, Quantity *int64 `json:"quantity"`
+pkg openrails/billing, type UsageRow struct, Quantity *int64 `json:"quantity,string"`
 pkg openrails/billing, type UsageSeries struct
 pkg openrails/billing, type UsageSeries struct, Buckets []UsageBucket `json:"buckets"`
 pkg openrails/billing, type UsageSeries struct, Currency catalog.Currency `json:"currency"`
@@ -4160,7 +4162,7 @@ pkg openrails/billing, type ViewMeteredPrice struct, Currency catalog.Currency `
 pkg openrails/billing, type ViewMeteredPrice struct, Dimensions map[string]string `json:"dimensions"`
 pkg openrails/billing, type ViewMeteredPrice struct, EventType string `json:"event_type"`
 pkg openrails/billing, type ViewMeteredPrice struct, Filter map[string][]string `json:"filter"`
-pkg openrails/billing, type ViewMeteredPrice struct, Included int64 `json:"included"`
+pkg openrails/billing, type ViewMeteredPrice struct, Included int64 `json:"included,string"`
 pkg openrails/billing, type ViewMeteredPrice struct, Meter string `json:"meter"`
 pkg openrails/billing, type ViewMeteredPrice struct, Price catalog.RatePrice `json:"price"`
 pkg openrails/billing, type ViewMeteredPrice struct, PriceID PriceID `json:"price_id,omitzero"`
@@ -4324,15 +4326,18 @@ pkg openrails/catalog, const SellViaCard SellVia = "card"
 pkg openrails/catalog, const SellViaSolana SellVia = "solana"
 pkg openrails/catalog, const TierModeGraduated TierMode = "graduated"
 pkg openrails/catalog, const TierModeVolume TierMode = "volume"
+pkg openrails/catalog, const Unit int64 = 1000000
 pkg openrails/catalog, const UnitScale untyped int = 6
 pkg openrails/catalog, func AmountScale(Currency) (int, error)
 pkg openrails/catalog, func Currencies() []CurrencyUnits
+pkg openrails/catalog, func FormatQuantity(int64) string
 pkg openrails/catalog, func Null[T any]() Field[T]
 pkg openrails/catalog, func ParseAmount(string) (Amount, error)
 pkg openrails/catalog, func ParseAmountIn(string, Currency) (int64, error)
 pkg openrails/catalog, func ParseApplicationJSON([]byte) (*Application, error)
 pkg openrails/catalog, func ParseApplicationYAML([]byte) (*Application, error)
 pkg openrails/catalog, func ParseCurrency(string) (Currency, error)
+pkg openrails/catalog, func ParseQuantity(string) (int64, error)
 pkg openrails/catalog, func ReadFile(string) (*Application, error)
 pkg openrails/catalog, func Value[T any](T) Field[T]
 pkg openrails/catalog, method (*Application) UnmarshalJSON([]byte) error
@@ -4470,15 +4475,15 @@ pkg openrails/catalog, type MeteredPrice struct, Meter string `json:"meter"`
 pkg openrails/catalog, type MeteredPrice struct, embedded MeteredTerms
 pkg openrails/catalog, type MeteredTerms struct
 pkg openrails/catalog, type MeteredTerms struct, Filter map[string][]string `json:"filter,omitempty"`
-pkg openrails/catalog, type MeteredTerms struct, Included int64 `json:"included,omitempty"`
+pkg openrails/catalog, type MeteredTerms struct, Included int64 `json:"included,omitempty,string"`
 pkg openrails/catalog, type MeteredTerms struct, Pricing RatePrice `json:"pricing"`
 pkg openrails/catalog, type Model string
 pkg openrails/catalog, type Overrun string
 pkg openrails/catalog, type Ownership string
 pkg openrails/catalog, type PackagePrice struct
 pkg openrails/catalog, type PackagePrice struct, Amount int64 `json:"amount,omitempty,string"`
-pkg openrails/catalog, type PackagePrice struct, FreeUnits int64 `json:"free_units,omitempty"`
-pkg openrails/catalog, type PackagePrice struct, PackageSize int64 `json:"package_size,omitempty"`
+pkg openrails/catalog, type PackagePrice struct, FreeUnits int64 `json:"free_units,omitempty,string"`
+pkg openrails/catalog, type PackagePrice struct, PackageSize int64 `json:"package_size,omitempty,string"`
 pkg openrails/catalog, type PerUnitPrice struct
 pkg openrails/catalog, type PerUnitPrice struct, DivideBy int64 `json:"divide_by,omitempty"`
 pkg openrails/catalog, type PerUnitPrice struct, Matrix *Matrix `json:"matrix,omitempty"`
@@ -4497,7 +4502,7 @@ pkg openrails/catalog, type RatePrice struct, Tiered *TieredPrice `json:"tiered,
 pkg openrails/catalog, type RateTier struct
 pkg openrails/catalog, type RateTier struct, FlatAmount int64 `json:"flat_amount,omitempty,string"`
 pkg openrails/catalog, type RateTier struct, UnitAmount int64 `json:"unit_amount,omitempty,string"`
-pkg openrails/catalog, type RateTier struct, UpTo *int64 `json:"up_to"`
+pkg openrails/catalog, type RateTier struct, UpTo *int64 `json:"up_to,string"`
 pkg openrails/catalog, type ResetAnchor string
 pkg openrails/catalog, type ResetKind string
 pkg openrails/catalog, type Round string
