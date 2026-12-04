@@ -3,34 +3,35 @@
 package critical_test
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
+	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
-	"github.com/open-rails/openrails/internal/engine"
-	"github.com/open-rails/openrails/internal/eventstore"
-	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/usagedelivery"
+	"github.com/open-rails/openrails/internal/incidents"
 )
 
-// The store takes each delivery once in every table: an envelope is inserted
-// under its token, and every table keeps the tokens it took. The rollups sum
-// and name no event, so these read every table as stored, merges held.
+// A sync stores its usage in usage_events as its last step before it
+// commits. A retry of a sync whose commit failed after the store took it
+// finds the copies stored since the attempt could have been made and takes
+// none again; a copy taken again anyway collapses on its key, the earliest
+// winning. These read the raw events as stored, merges held, so a second
+// copy shows, and billing's reads, the rollups up to their mark and the raw
+// events after it.
 
-// storeTables are the tables intake writes through usage_intake's views.
+// storeTables are the event store's usage tables.
 var storeTables = []string{"usage_events", "usage_periods", "usage_history", "limit_usage"}
 
 // holdMerges stops the world's store merging its tables, so a copy a table
-// took twice stays visible to a read without FINAL.
+// took twice stays visible to a read without FINAL. A mutation waits while
+// merges are held.
 func holdMerges(t *testing.T, w *world) {
 	t.Helper()
 	for _, table := range storeTables {
@@ -38,104 +39,33 @@ func holdMerges(t *testing.T, w *world) {
 	}
 }
 
-// pendingDelivery is the envelope a stream's committed sync left awaiting
-// delivery, and its events.
-func pendingDelivery(t *testing.T, w *world, stream billing.UsageStreamID) (usagedelivery.Args, []eventstore.UsageEvent) {
-	t.Helper()
-	args := usagedelivery.Args{MerchantID: w.alpha.MerchantID().UUID()}
-	var payload []byte
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id, events FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-		" WHERE merchant_id = $1 AND stream_id = $2", args.MerchantID, stream.UUID()).Scan(&args.DeliveryID, &payload))
-	var events []eventstore.UsageEvent
-	require.NoError(t, json.Unmarshal(payload, &events))
-	return args, events
-}
-
-// pendingDeliveries counts alpha's envelopes awaiting delivery.
-func pendingDeliveries(t *testing.T, w *world) (n int) {
-	t.Helper()
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-		" WHERE merchant_id = $1", w.alpha.MerchantID().UUID()).Scan(&n))
-	return n
-}
-
-// deliver is one worker's delivery of an envelope, as River runs it.
-func deliver(ctx context.Context, w *world, args usagedelivery.Args) error {
-	database := engine.Graph(w.engine).Runtime.DB
-	return database.RunInMerchantScope(ctx, billing.MerchantID(args.MerchantID), "critical usage delivery", func(ctx context.Context) error {
-		return usagedelivery.Deliver(ctx, database, args)
-	})
-}
-
-// committedStream syncs items on a new stream whose sync stops after its
-// commit: their envelope awaits delivery.
-func committedStream(t *testing.T, w *world, items []billing.UsageItem) billing.UsageStreamID {
-	t.Helper()
-	stream := newStream()
-	failAfterCommit(t, stream)
-	_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
-	require.Error(t, err)
-	return stream
-}
-
 // exactlyOnceWorld meters compute at 1 a unit with an hourly limit on it,
 // on a ClickHouse whose usage inserts can be refused or lose their
-// acknowledgment, its merges held.
-func exactlyOnceWorld(t *testing.T) (*world, *refusingInserts) {
+// acknowledgment.
+func exactlyOnceWorld(t *testing.T, configure ...func(*world)) (*world, *refusingInserts) {
 	t.Helper()
 	var conn *refusingInserts
-	w := newWorld(t, meteredPolicy, func(w *world) {
-		conn = &refusingInserts{Conn: w.deps.ClickHouse}
-		w.deps.ClickHouse = conn
-	})
+	w := newWorld(t, append(append([]func(*world){meteredPolicy}, configure...), refusable(&conn))...)
 	usageMeter(t, w.alpha, 1)
 	hourlyComputeLimit(t, w.alpha)
-	holdMerges(t, w)
 	return w, conn
 }
 
 // hourlyComputeLimit grants the free tier an hourly limit on the compute
-// meter: usage counts its units in limit_usage.
+// meter: usage counts its units in limit_usage (a fixed hour; a rolling one
+// would be a rate limit, counted in the admission store).
 func hourlyComputeLimit(t *testing.T, client *openrails.Client) {
 	t.Helper()
 	_, err := invoke[*billing.Limit](t.Context(), client, "SetLimit", "hourly", billing.SetLimitParams{Meter: "compute", Capacity: 1_000_000,
-		Reset: catalog.LimitReset{Kind: catalog.ResetRolling, WindowSeconds: 3600}})
+		Reset: catalog.LimitReset{Kind: catalog.ResetFixed, WindowSeconds: 3600, Anchor: catalog.AnchorSubscription}})
 	require.NoError(t, err)
 	grantTierKeys(t, client, "free", "hourly")
-}
-
-// refuseRows makes a store table refuse every row until the returned func
-// takes it back.
-func refuseRows(t *testing.T, w *world, table string) (accept func()) {
-	t.Helper()
-	name := "`" + w.schema + "`." + table
-	require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE "+name+" ADD CONSTRAINT critical_refuses CHECK 0"))
-	return func() {
-		require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), "ALTER TABLE "+name+" DROP CONSTRAINT critical_refuses"))
-	}
-}
-
-// deliverTogether delivers one envelope from two workers at once, the first
-// insert's acknowledgment lost while the other waits on the envelope's lock:
-// one fails, the other delivers it again.
-func deliverTogether(t *testing.T, w *world, conn *refusingInserts, args usagedelivery.Args) {
-	t.Helper()
-	conn.loseAck.Store(1)
-	errs := make([]error, 2)
-	var wg sync.WaitGroup
-	for i := range errs {
-		wg.Go(func() { errs[i] = deliver(t.Context(), w, args) })
-	}
-	wg.Wait()
-	require.True(t, (errs[0] == nil) != (errs[1] == nil), "one worker's acknowledgment is lost, the other's arrives: %v", errs)
-	require.Zero(t, conn.loseAck.Load())
 }
 
 // storeRows are a query's rows, every column as text.
 func storeRows(t *testing.T, w *world, query string) [][]string {
 	t.Helper()
-	query = strings.NewReplacer("{db}", "`"+w.schema+"`", "{m}", "toUUID('"+w.alpha.MerchantID().String()+"')").Replace(query)
-	rows, err := w.deps.ClickHouse.Query(t.Context(), query)
+	rows, err := w.deps.ClickHouse.Query(t.Context(), storeSQL(w, w.alpha.MerchantID(), query))
 	require.NoError(t, err)
 	defer rows.Close()
 	var out [][]string
@@ -152,154 +82,254 @@ func storeRows(t *testing.T, w *world, query string) [][]string {
 	return out
 }
 
-// requireRollupsMatchRaw compares every rollup with the sums of the raw
-// events it is made of (FINAL: one row an event): the periods and history by
-// each of their keys, price version included, and the hourly limit's units
-// with the events' quantities.
-func requireRollupsMatchRaw(t *testing.T, w *world) {
+// settledAgo dates the stream's last settlement ago by the database's
+// clock, as if it had not settled further since.
+func settledAgo(t *testing.T, w *world, stream billing.UsageStreamID, ago time.Duration) {
 	t.Helper()
-	for _, c := range []struct{ what, rollup, raw string }{
-		{"usage_periods' meter cells", `SELECT toString(customer_id), toString(period_starts_at), meter, cell, toString(price_id),
-       toString(sum(quantity)), toString(sum(stated)), toString(sum(requests))
-FROM {db}.usage_periods WHERE merchant_id = {m} AND meter != '' GROUP BY customer_id, period_starts_at, meter, cell, price_id ORDER BY ALL`,
-			`SELECT toString(customer_id), toString(period_starts_at), charges.meter, charges.cell, toString(charges.price_id),
-       toString(sum(toInt128(charges.quantity))), toString(sum(toInt128(charges.stated))), toString(count())
-FROM {db}.usage_events FINAL ARRAY JOIN charges WHERE merchant_id = {m}
-GROUP BY customer_id, period_starts_at, charges.meter, charges.cell, charges.price_id ORDER BY ALL`},
-		{"usage_periods' events", `SELECT toString(customer_id), toString(period_starts_at), toString(sum(requests)), toString(sum(failed_requests)), toString(sum(stated))
-FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = '' GROUP BY customer_id, period_starts_at ORDER BY ALL`,
-			`SELECT toString(customer_id), toString(period_starts_at), toString(count()), toString(countIf(outcome = 'failed')), toString(sum(toInt128(ifNull(stated, 0))))
-FROM {db}.usage_events FINAL WHERE merchant_id = {m} GROUP BY customer_id, period_starts_at ORDER BY ALL`},
-		{"usage_history", `SELECT toString(customer_id), toString(bucket_at), event_type, meter, cell, toString(price_id), toString(period_starts_at),
-       toString(sum(requests)), toString(sum(quantity)), toString(sum(stated)),
-       toString(sum(failed_requests)), toString(sum(failed_amount)), toString(sum(forgiven))
-FROM {db}.usage_history WHERE merchant_id = {m} GROUP BY customer_id, bucket_at, event_type, meter, cell, price_id, period_starts_at ORDER BY ALL`,
-			`SELECT toString(customer_id), toString(bucket_at), event_type, meter, cell, toString(price_id), toString(period_starts_at),
-       toString(sum(requests)), toString(sum(quantity)), toString(sum(stated)),
-       toString(sum(failed_requests)), toString(sum(failed_amount)), toString(sum(forgiven))
-FROM (
-    SELECT customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, event_type, '' AS meter, '' AS cell,
-           toUUID('00000000-0000-0000-0000-000000000000') AS price_id, period_starts_at, toInt64(1) AS requests, toInt128(0) AS quantity,
-           toInt128(ifNull(stated, 0)) AS stated, toInt64(outcome = 'failed') AS failed_requests,
-           charged AS failed_amount, forgiven
-    FROM {db}.usage_events FINAL WHERE merchant_id = {m}
-    UNION ALL
-    SELECT customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')), event_type, charges.meter, charges.cell, charges.price_id,
-           period_starts_at, toInt64(1), toInt128(charges.quantity), toInt128(charges.stated),
-           toInt64(0), toInt64(0), toInt64(0)
-    FROM {db}.usage_events FINAL ARRAY JOIN charges WHERE merchant_id = {m}
-)
-GROUP BY customer_id, bucket_at, event_type, meter, cell, price_id, period_starts_at ORDER BY ALL`},
-		{"limit_usage's hourly limit", `SELECT toString(sum(units)) FROM {db}.limit_usage WHERE merchant_id = {m} AND limit_key = 'hourly'`,
-			`SELECT toString(sum(toInt128(arraySum(charges.quantity)))) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'succeeded'`},
-	} {
-		raw := storeRows(t, w, c.raw)
-		require.NotEmpty(t, raw, c.what)
-		require.Equal(t, raw, storeRows(t, w, c.rollup), "%s equal the raw events' sums", c.what)
+	tag, err := w.pool.Exec(t.Context(), "UPDATE "+booksTable(w, "usage_streams")+" SET settled_at = now() - make_interval(secs => $3) WHERE merchant_id = $1 AND id = $2",
+		w.alpha.MerchantID().UUID(), stream.UUID(), ago.Seconds())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tag.RowsAffected())
+}
+
+// occurredAt dates items at.
+func occurredAt(items []billing.UsageItem, at time.Time) []billing.UsageItem {
+	for i := range items {
+		items[i].OccurredAt = at
 	}
+	return items
 }
 
 func TestUsageExactlyOnce(t *testing.T) {
-	t.Run("OR-J24-S94/an-envelope-whose-acknowledgment-was-lost-is-delivered-again-and-counts-once-in-every-table", func(t *testing.T) {
-		w, conn := exactlyOnceWorld(t)
+	t.Run("OR-J24-S94/a-sync-whose-commit-failed-after-the-store-took-its-usage-is-sent-again-and-counts-and-posts-once", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t, calendarMonthsAtMonthEnd)
+		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
-		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
+		stream := newStream()
+		items := unitItems(customer, 1, 3)
+		failAfterStore(t, stream)
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+		require.Error(t, err)
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt; PostgreSQL settled nothing")
 
-		// ClickHouse takes the envelope into every table and the reply is
-		// lost: the envelope stays.
-		conn.loseAck.Store(1)
-		require.Error(t, deliver(t.Context(), w, args))
-		require.Equal(t, 1, pendingDeliveries(t, w))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "ClickHouse took it")
-
-		// Delivered again, under the same token: every table already holds it.
-		require.NoError(t, deliver(t.Context(), w, args))
-		require.Zero(t, pendingDeliveries(t, w))
+		// Sent again, the sync finds the attempt's copies: it settles the
+		// items and the store takes no second copy.
+		out := settleUsage(t, w.alpha, stream, items...)
+		require.EqualValues(t, 3, out.Usage.ThroughN)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
 		balance(t, w.alpha, customer, 997, 3, 1000)
+		fleet := startFleet(t, w)
+		nextDay(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 997, 0, 997)
+		deductions := usageDeductions(t, w.alpha, customer)
+		require.Len(t, deductions, 1)
+		require.EqualValues(t, -3, deductions[0].Amount)
+		postDays(t, fleet)
+		require.Len(t, usageDeductions(t, w.alpha, customer), 1, "and once")
 	})
 
-	t.Run("OR-J24-S95/a-delivery-that-failed-in-one-view-target-counts-once-in-each-when-retried", func(t *testing.T) {
+	t.Run("OR-J24-S95/two-replicas-syncing-one-batch-at-once-store-it-once-and-both-answer-it-settled", func(t *testing.T) {
 		w, _ := exactlyOnceWorld(t)
+		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
-		// Each table in turn refuses an envelope's rows: the delivery fails,
-		// whatever the other tables took, and the retry adds the envelope to
-		// each table once.
-		for i, table := range storeTables {
-			args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 2)))
-			accept := refuseRows(t, w, table)
-			require.Error(t, deliver(t.Context(), w, args), "%s refuses the envelope", table)
-			accept()
-			require.NoError(t, deliver(t.Context(), w, args))
-			n := uint64(2 * (i + 1))
-			require.Equal(t, [4]uint64{n, n, n, n}, storeCounts(t, w), "after %s refused the envelope once", table)
-		}
-		require.Zero(t, pendingDeliveries(t, w))
-		balance(t, w.alpha, customer, 992, 8, 1000)
-	})
-
-	t.Run("OR-J24-S96/two-workers-delivering-one-envelope-at-once-count-it-once", func(t *testing.T) {
-		w, conn := exactlyOnceWorld(t)
-		customer, _ := fundedCustomer(t, w)
-		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
-		deliverTogether(t, w, conn, args)
-		require.Zero(t, pendingDeliveries(t, w))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-
-		// Two inserts of one envelope with no lock between them, as two
-		// replicas make: stored once, and the worker's delivery adds nothing.
-		args, events := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
-		store := engine.Graph(w.engine).Runtime.DB.EventStore()
-		ctx := merchant.WithID(t.Context(), w.alpha.MerchantID())
-		errs := make([]error, 2)
-		var wg sync.WaitGroup
-		for i := range errs {
-			wg.Go(func() { errs[i] = store.InsertUsage(ctx, args.Token(), events) })
-		}
-		wg.Wait()
-		require.NoError(t, errors.Join(errs...))
-		require.Equal(t, [4]uint64{6, 6, 6, 6}, storeCounts(t, w))
-		require.NoError(t, deliver(t.Context(), w, args))
-		require.Equal(t, [4]uint64{6, 6, 6, 6}, storeCounts(t, w))
-		balance(t, w.alpha, customer, 994, 6, 1000)
-	})
-
-	t.Run("OR-J24-S97/after-a-fault-run-every-rollup-equals-the-raw-events-sums", func(t *testing.T) {
-		w, conn := exactlyOnceWorld(t)
-		alice, _ := fundedCustomer(t, w)
-		bob, _ := fundedCustomer(t, w)
-
-		// The sync's own delivery loses its acknowledgment and delivers again.
-		conn.loseAck.Store(1)
-		settleUsage(t, w.alpha, newStream(), unitItems(alice, 1, 4)...)
-		require.Zero(t, conn.loseAck.Load())
-
-		// The store refuses inserts; the resend delivers once it answers.
 		stream := newStream()
+		together := func(items []billing.UsageItem) {
+			t.Helper()
+			outs := make([]*billing.SyncUsageResult, 2)
+			errs := make([]error, 2)
+			var wg sync.WaitGroup
+			for i := range outs {
+				wg.Go(func() {
+					outs[i], errs[i] = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+				})
+			}
+			wg.Wait()
+			for i := range outs {
+				require.NoError(t, errs[i], "replica %d", i)
+				require.Equal(t, items[len(items)-1].N, outs[i].Usage.ThroughN, "replica %d", i)
+				require.Empty(t, outs[i].Usage.Refused, "replica %d", i)
+			}
+		}
+		// The stream's first sync, which both create, then a later one.
+		together(unitItems(customer, 1, 3))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		together(unitItems(customer, 4, 2))
+		require.Equal(t, [4]uint64{5, 5, 5, 5}, storeCounts(t, w))
+		balance(t, w.alpha, customer, 995, 5, 1000)
+	})
+
+	t.Run("OR-J24-S96/a-retry-hours-after-its-first-attempt-reached-the-store-counts-once", func(t *testing.T) {
+		// The gate admitted three items three hours ago; its sync of them
+		// reached the store two hours ago and its commit failed. The
+		// rollup job has taken that window into its totals since: a second
+		// copy now would count again in the raw events after the mark.
+		// ingested_at cannot be set (the store stamps it, and it is in the
+		// partition key), so the attempt's copies are taken again two hours
+		// earlier and the fresh ones deleted.
+		attempt := func(t *testing.T, w *world, stream billing.UsageStreamID, items []billing.UsageItem) {
+			t.Helper()
+			failAfterStore(t, stream)
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+			require.Error(t, err)
+			ageUsage(t, w, fmt.Sprintf("stream_id = toUUID('%s') AND n >= %d", stream.UUID(), items[0].N), 2*time.Hour)
+		}
+		t.Run("on-a-stream-that-settled-before", func(t *testing.T) {
+			w, _ := exactlyOnceWorld(t)
+			customer, _ := fundedCustomer(t, w)
+			stream := newStream()
+			settleUsage(t, w.alpha, stream, unitItems(customer, 1, 1)...)
+			items := occurredAt(unitItems(customer, 2, 3), w.clock.Now().Add(-3*time.Hour))
+			attempt(t, w, stream, items)
+			settledAgo(t, w, stream, 3*time.Hour)
+			rollUp(t, w)
+			holdMerges(t, w)
+			balance(t, w.alpha, customer, 996, 4, 1000)
+
+			settleUsage(t, w.alpha, stream, items...)
+			require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w), "the resend found the attempt's copies and took none again")
+			balance(t, w.alpha, customer, 996, 4, 1000)
+			rollUp(t, w)
+			balance(t, w.alpha, customer, 996, 4, 1000)
+		})
+		t.Run("on-a-new-stream-whose-first-sync-it-was", func(t *testing.T) {
+			w, _ := exactlyOnceWorld(t)
+			customer, _ := fundedCustomer(t, w)
+			admitted := w.clock.Now().Add(-3 * time.Hour)
+			// The gate started the stream when it admitted them.
+			stream := streamMintedAt(admitted)
+			items := occurredAt(unitItems(customer, 1, 3), admitted)
+			attempt(t, w, stream, items)
+			rollUp(t, w)
+			holdMerges(t, w)
+
+			settleUsage(t, w.alpha, stream, items...)
+			require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the resend found the attempt's copies and took none again")
+			balance(t, w.alpha, customer, 997, 3, 1000)
+			rollUp(t, w)
+			balance(t, w.alpha, customer, 997, 3, 1000)
+		})
+	})
+
+	t.Run("OR-J24-S97/an-insert-outage-longer-than-an-hour-bills-everything-exactly-once-on-recovery", func(t *testing.T) {
+		w, conn := exactlyOnceWorld(t, calendarMonths)
+		holdMerges(t, w)
+		customer, _ := fundedCustomer(t, w)
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 1)...)
+		// The store refuses every usage insert for over two hours: the
+		// gate's syncs of what it admitted meanwhile answer 503 and store
+		// nothing, and the stream settles no further.
+		outage := occurredAt(unitItems(customer, 2, 3), w.clock.Now().Add(-2*time.Hour))
 		conn.refuse.Store(1 << 20)
-		settleUsage(t, w.alpha, stream, unitItems(bob, 1, 3)...)
+		for range 3 {
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: outage})
+			requireUnavailable(t, err)
+		}
+		settledAgo(t, w, stream, 2*time.Hour)
 		conn.refuse.Store(0)
-		settleUsage(t, w.alpha, stream, unitItems(bob, 1, 3)...)
+		storeAnswers(t, w)
+		require.Equal(t, [4]uint64{1, 1, 1, 1}, storeCounts(t, w), "the outage stored nothing")
 
-		// A crash after the commit; the first delivery fails in history, and
-		// two workers then deliver it together.
-		args, _ := pendingDelivery(t, w, committedStream(t, w, append(unitItems(alice, 1, 2), unitItems(bob, 3, 2)...)))
-		accept := refuseRows(t, w, "usage_history")
-		require.Error(t, deliver(t.Context(), w, args))
-		accept()
-		deliverTogether(t, w, conn, args)
-		require.Zero(t, pendingDeliveries(t, w))
+		// The store answers: the resend settles, nothing is parked, and each
+		// item is billed once.
+		settleUsage(t, w.alpha, stream, outage...)
+		require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w))
+		balance(t, w.alpha, customer, 996, 4, 1000)
+		require.Empty(t, incidentsOf(t, w.alpha, incidents.UsageBatchExpired, "", ""))
+		fleet := startFleet(t, w)
+		nextMonth(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 996, 0, 996)
+		var posted int64
+		for _, d := range usageDeductions(t, w.alpha, customer) {
+			posted += d.Amount
+		}
+		require.EqualValues(t, -4, posted, "each item posted once")
+	})
+}
 
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(alice, "large", 40), usageInput(bob, "larger", 70))...)
-		require.Equal(t, [4]uint64{13, 13, 13, 121}, storeCounts(t, w))
-		requireRollupsMatchRaw(t, w)
+func TestUsageRefusedItems(t *testing.T) {
+	t.Run("OR-J24-S115/items-whose-first-attempt-could-predate-raw-retention-less-a-day-are-refused-as-expired-stored-refused-and-billed-nowhere", func(t *testing.T) {
+		w := newWorld(t)
+		usageMeter(t, w.alpha, 100)
+		customer, _ := fundedCustomer(t, w)
+		store, _ := usageStore(t, w)
+		// Older than the store keeps raw events less a day: an attempt then
+		// may have been stored and dropped since.
+		stale := store.EventsKept() - 24*time.Hour + time.Hour
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "settled", 1))...)
+		settledAgo(t, w, stream, stale)
+		expired := occurredAt(numbered(2, usageInput(customer, "expired-a", 2), usageInput(customer, "expired-b", 3)), w.clock.Now().Add(-stale))
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: expired})
+		require.EqualValues(t, 3, out.Usage.ThroughN, "the stream moves past them")
+		require.Len(t, out.Usage.Refused, 2)
+		for _, r := range out.Usage.Refused {
+			require.Equal(t, http.StatusUnprocessableEntity, r.Status)
+			require.Equal(t, billing.CodeUsageExpired, r.Error.Code)
+		}
+		require.Equal(t, [][]string{{"2", "refused", "usage_expired"}, {"3", "refused", "usage_expired"}},
+			storeRows(t, w, "SELECT toString(n), toString(outcome), toString(refusal) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND n >= 2 ORDER BY n"))
+		balance(t, w.alpha, customer, 900, 100, 1000)
+		incident := openIncidentAbout(t, w.alpha, incidents.UsageBatchExpired, stream.String()+":2-3")
+		require.Equal(t, string(incidents.High), incident.Severity)
+		require.True(t, incident.NeedsPerson)
+		require.EqualValues(t, 2, incident.Evidence["items"])
 
-		// The price version intake stamped is the meter's price row.
-		var version string
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT id::text FROM "+pgx.Identifier{w.schema, "prices"}.Sanitize()+
-			" WHERE merchant_id = $1 AND kind = 'metered' AND NOT archived", w.alpha.MerchantID().UUID()).Scan(&version))
-		require.Equal(t, [][]string{{version}}, storeRows(t, w, "SELECT DISTINCT toString(price_id) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter != ''"))
-		balance(t, w.alpha, alice, 954, 46, 1000)
-		balance(t, w.alpha, bob, 925, 75, 1000)
+		// The stream settles on from there.
+		settleUsage(t, w.alpha, stream, numbered(4, usageInput(customer, "after", 1))...)
+		balance(t, w.alpha, customer, 800, 200, 1000)
+
+		// A stream idle as long whose next items are fresh is not refused:
+		// no attempt of them can be that old.
+		idle := newStream()
+		settleUsage(t, w.alpha, idle, numbered(1, usageInput(customer, "idle-first", 1))...)
+		settledAgo(t, w, idle, stale)
+		settleUsage(t, w.alpha, idle, numbered(2, usageInput(customer, "fresh", 1))...)
+		balance(t, w.alpha, customer, 600, 400, 1000)
+		require.Equal(t, billedUsage{Requests: 4, Quantity: 4, PeriodQuantity: 4}, readUsage(t, w, w.alpha.MerchantID()), "the expired items count nowhere")
+		require.Len(t, incidentsOf(t, w.alpha, incidents.UsageBatchExpired, "", ""), 1)
+	})
+
+	t.Run("OR-J24-S116/refused-items-are-kept-in-the-event-store-with-their-codes-and-count-nowhere", func(t *testing.T) {
+		w := newWorld(t)
+		usageMeter(t, w.alpha, 100)
+		hourlyComputeLimit(t, w.alpha)
+		customer, _ := fundedCustomer(t, w)
+		ok := usageInput(customer, "ok", 2)
+		ok.Invoker = "app"
+		over := usageInput(customer, "metadata-too-large", 3)
+		over.Invoker, over.Metadata = "app", map[string]any{"note": strings.Repeat("a", billing.MaxUsageMetadataBytes)}
+		long := usageInput(customer, strings.Repeat("s", 256), 4)
+		long.Invoker = "app"
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, ok, over, long)})
+		require.EqualValues(t, 3, out.Usage.ThroughN)
+		require.Len(t, out.Usage.Refused, 2)
+		for _, n := range []int64{2, 3} {
+			refused := refusedItem(t, out, n)
+			require.Equal(t, http.StatusBadRequest, refused.Status)
+			require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
+		}
+		require.Equal(t, [][]string{{"2", "refused", "invalid_param"}, {"3", "refused", "invalid_param"}},
+			storeRows(t, w, "SELECT toString(n), toString(outcome), toString(refusal) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused' ORDER BY n"))
+
+		counted := func(what string) {
+			t.Helper()
+			balance(t, w.alpha, customer, 800, 200, 1000)
+			require.Equal(t, billedUsage{Requests: 1, Quantity: 2, PeriodQuantity: 2, Units: 2}, readUsage(t, w, w.alpha.MerchantID()), what)
+			now := w.clock.Now()
+			report, err := invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", customer, billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByInvoker,
+				From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+			require.NoError(t, err)
+			require.Len(t, report.Rows, 1, what)
+			require.Equal(t, [3]any{"app", int64(1), int64(200)}, [3]any{report.Rows[0].Key, report.Rows[0].EventCount, report.Rows[0].Amount}, what)
+		}
+		counted("from the raw events")
+		// Their window rolled up, the rollups count them nowhere either.
+		ageUsage(t, w, "1", 10*time.Minute)
+		rollUp(t, w)
+		require.NotZero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_history WHERE ingest_window = 0 AND merchant_id = {m}"), "the window is rolled up")
+		counted("from the rollups")
 	})
 }

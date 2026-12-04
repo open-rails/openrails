@@ -151,10 +151,10 @@ func (o *Opened) degrade(field string, err error) {
 }
 
 // Report reports to rt's readiness what Open left out and the optional
-// Vault session and ClickHouse health, which a supervisor probes until Close.
+// Vault session health, which a supervisor probes until Close.
 func (o *Opened) Report(ctx context.Context, rt *app.Runtime) {
 	rt.RefuseDegraded(o.Degraded)
-	if o.vault == nil && o.Deps.ClickHouse == nil {
+	if o.vault == nil {
 		return
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -169,12 +169,7 @@ func (o *Opened) Report(ctx context.Context, rt *app.Runtime) {
 			return nil
 		})
 	}
-	if o.vault != nil {
-		report("vault_login", o.vault.Probe)
-	}
-	if o.Deps.ClickHouse != nil {
-		report("clickhouse", o.Deps.ClickHouse.Ping)
-	}
+	report("vault_login", o.vault.Probe)
 	sup.Start(ctx)
 }
 

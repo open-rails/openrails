@@ -1,49 +1,22 @@
--- Usage, the first event family. Intake inserts into usage_intake, which
--- stores nothing: its views write the raw event and every rollup. Every key
--- leads with merchant_id. Times are UTC microseconds.
---
--- An insert carries a deduplication token, and every table keeps the tokens
--- of its last 360,000 inserts (7 days at most when replicated), an hour at
--- 100 inserts a second: a resent insert, or one retried after it failed part
--- way through the views, adds to each table once. A delivery is never resent
--- past that hour (eventstore.ResendHorizon). Open refuses a table without that window
--- (eventstore.DedupWindow). The rollups sum and keep no event id, so this is
--- what counts each event once in them.
-
-CREATE TABLE IF NOT EXISTS {database}.usage_intake (
-    merchant_id UUID,
-    event_id UUID,
-    customer_id UUID,
-    currency LowCardinality(String),
-    event_type LowCardinality(String),
-    invoker String,
-    invoker_type LowCardinality(String),
-    outcome Enum8('succeeded' = 1, 'failed' = 2),
-    source LowCardinality(String),
-    source_id String,
-    stream_id UUID,
-    n UInt64,
-    occurred_at DateTime64(6, 'UTC'),
-    admitted_at DateTime64(6, 'UTC'),
-    ingested_at DateTime64(6, 'UTC'),
-    period_starts_at DateTime64(6, 'UTC'),
-    dimensions Map(LowCardinality(String), Int64),
-    metadata String,
-    stated Nullable(Int64),
-    charged Int64,
-    forgiven Int64,
-    charges Nested(meter LowCardinality(String), cell String, price_id UUID, quantity Int64, stated Int64),
-    limits Nested(key String, window_starts_at DateTime64(6, 'UTC'), window_ends_at Nullable(DateTime64(6, 'UTC')), units Int64)
-) ENGINE = Null;
+-- Usage, the first event family. usage_events is the record: a sync inserts
+-- each item into it, and into nothing else. The rollups are derived from it
+-- by the rollup job (rollup.go), one ingest window at a time. Every key leads
+-- with merchant_id. Times are UTC microseconds.
 
 -- Raw usage: what was reported, its identity (event_id: the merchant, usage
--- stream and number, or the request id) and its meter cells, each under the
--- price version in force, in its pricing period: quantities, never prices. Kept the
--- deployment's Config.ClickHouse.EventsKeptDays after ingestion (Open sets
--- the TTL; 7 days here), in whole days: usage dated back to the late window
--- still reaches the rollups, and reads by invoker reach back that far. A copy
--- that outlived the token window, and an erasure's redacted copy, collapse on
--- event_id at merge and FINAL. What varies per event compresses with ZSTD.
+-- stream and number), its meter cells, each under the price version in force,
+-- in its pricing period (quantities, never prices), and the limit windows
+-- that count it. A refused item is kept with its error code and counts
+-- nowhere. ingested_at is when the store took this copy, stamped by
+-- ClickHouse as it writes it: the rollup job's clock. A copy taken again
+-- (a sync retried after its insert landed) collapses on the event's identity
+-- (the sort key, whatever else an attempt stamped, such as the occurred_at
+-- intake dates an item with none), and the earliest copy wins (version), so
+-- an event stays in the window that first took it. Kept the deployment's Config.ClickHouse.EventsKeptDays after
+-- ingestion (Open sets the TTL; 7 days here), whole days at a time: usage
+-- dated back to the late window still reaches the rollups. by_ingest indexes
+-- the rows by ingested_at for the rollup job and the reads of the tail it has
+-- not rolled up yet. What varies per event compresses with ZSTD.
 CREATE TABLE IF NOT EXISTS {database}.usage_events (
     merchant_id UUID,
     event_id UUID,
@@ -52,18 +25,18 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     event_type LowCardinality(String),
     invoker String CODEC(ZSTD(1)),
     invoker_type LowCardinality(String),
-    outcome Enum8('succeeded' = 1, 'failed' = 2),
+    outcome Enum8('succeeded' = 1, 'failed' = 2, 'refused' = 3),
+    refusal LowCardinality(String),
     source LowCardinality(String),
     source_id String CODEC(ZSTD(1)),
     stream_id UUID CODEC(ZSTD(1)),
     n UInt64 CODEC(ZSTD(1)),
     occurred_at DateTime64(6, 'UTC') CODEC(ZSTD(1)),
     admitted_at DateTime64(6, 'UTC') CODEC(ZSTD(1)),
-    ingested_at DateTime64(6, 'UTC') CODEC(ZSTD(1)),
+    ingested_at DateTime64(6, 'UTC') DEFAULT now64(6) CODEC(ZSTD(1)),
     period_starts_at DateTime64(6, 'UTC'),
     dimensions Map(LowCardinality(String), Int64),
     metadata String CODEC(ZSTD(3)),
-    redacted UInt8,
     stated Nullable(Int64),
     charged Int64,
     forgiven Int64,
@@ -71,19 +44,26 @@ CREATE TABLE IF NOT EXISTS {database}.usage_events (
     `charges.cell` Array(String),
     `charges.price_id` Array(UUID) CODEC(ZSTD(1)),
     `charges.quantity` Array(Int64),
-    `charges.stated` Array(Int64)
-) ENGINE = ReplacingMergeTree(redacted)
+    `charges.stated` Array(Int64),
+    `limits.key` Array(String),
+    `limits.window_starts_at` Array(DateTime64(6, 'UTC')),
+    `limits.window_ends_at` Array(Nullable(DateTime64(6, 'UTC'))),
+    `limits.units` Array(Int64),
+    version UInt64 MATERIALIZED 18446744073709551615 - toUInt64(toUnixTimestamp64Micro(ingested_at)),
+    PROJECTION by_ingest (SELECT _part_offset ORDER BY ingested_at)
+) ENGINE = ReplacingMergeTree(version)
 PARTITION BY toDate(ingested_at)
 ORDER BY (merchant_id, customer_id, event_id)
 TTL toDateTime(ingested_at) + INTERVAL 7 DAY
-SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
-    replicated_deduplication_window_seconds = 604800;
+SETTINGS ttl_only_drop_parts = 1, deduplicate_merge_projection_mode = 'rebuild';
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_events_mv TO {database}.usage_events AS
-SELECT merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, stream_id, n,
-       occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, toUInt8(empty(invoker) AND empty(metadata)) AS redacted,
-       stated, charged, forgiven, charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated
-FROM {database}.usage_intake;
+-- Every rollup holds three kinds of row, by ingest_window (minutes since the
+-- epoch). Window 0 is the running total every read sums. A window's own rows
+-- record what the rollup job added from it, kept two days, so rolling it up
+-- again adds only the difference. The row of merchant 0 in window 0 marks the
+-- last window rolled up (rolled_through) and the last checked again
+-- (checked_through): reads add the raw events taken after it. A window's
+-- rows, its total and the mark are one insert, so a read sees all or none.
 
 -- Usage per pricing period, kept indefinitely: per customer, currency,
 -- period (by its start: its end is the account's, in PostgreSQL), meter cell
@@ -92,6 +72,7 @@ FROM {database}.usage_intake;
 -- this less what postings took (PostgreSQL's usage_totals). A row with no
 -- meter counts the period's events and its failed ones.
 CREATE TABLE IF NOT EXISTS {database}.usage_periods (
+    ingest_window UInt32,
     merchant_id UUID,
     customer_id UUID,
     currency LowCardinality(String),
@@ -99,26 +80,16 @@ CREATE TABLE IF NOT EXISTS {database}.usage_periods (
     meter LowCardinality(String),
     cell String,
     price_id UUID,
-    quantity Int128,
-    stated Int128,
-    requests Int64,
-    failed_requests Int64
-) ENGINE = SummingMergeTree((quantity, stated, requests, failed_requests))
-PARTITION BY toYYYYMM(period_starts_at)
-ORDER BY (merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
-    replicated_deduplication_window_seconds = 604800;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_events_mv TO {database}.usage_periods AS
-SELECT merchant_id, customer_id, currency, period_starts_at, '' AS meter, '' AS cell, toUUID('00000000-0000-0000-0000-000000000000') AS price_id,
-       toInt128(0) AS quantity, toInt128(ifNull(stated, 0)) AS stated, toInt64(1) AS requests, toInt64(outcome = 'failed') AS failed_requests
-FROM {database}.usage_intake;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_periods_charges_mv TO {database}.usage_periods AS
-SELECT merchant_id, customer_id, currency, period_starts_at, charges.meter AS meter, charges.cell AS cell, charges.price_id AS price_id,
-       toInt128(charges.quantity) AS quantity, toInt128(charges.stated) AS stated, toInt64(1) AS requests, toInt64(0) AS failed_requests
-FROM {database}.usage_intake
-ARRAY JOIN charges;
+    quantity SimpleAggregateFunction(sum, Int128),
+    stated SimpleAggregateFunction(sum, Int128),
+    requests SimpleAggregateFunction(sum, Int64),
+    failed_requests SimpleAggregateFunction(sum, Int64),
+    rolled_through SimpleAggregateFunction(max, UInt32),
+    checked_through SimpleAggregateFunction(max, UInt32)
+) ENGINE = AggregatingMergeTree
+ORDER BY (ingest_window, merchant_id, customer_id, currency, period_starts_at, meter, cell, price_id)
+TTL toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- Usage history per UTC quarter hour, kept indefinitely: every zone's offset
 -- is a whole number of quarter hours, so its hours, days, weeks and months
@@ -130,6 +101,7 @@ ARRAY JOIN charges;
 -- raw usage. A customer's rows sort by UTC day, then by what they
 -- count, then by bucket. A merchant purge deletes its rows.
 CREATE TABLE IF NOT EXISTS {database}.usage_history (
+    ingest_window UInt32,
     merchant_id UUID,
     customer_id UUID,
     bucket_at DateTime('UTC'),
@@ -139,54 +111,37 @@ CREATE TABLE IF NOT EXISTS {database}.usage_history (
     cell String,
     price_id UUID,
     period_starts_at DateTime64(6, 'UTC'),
-    requests Int64,
-    quantity Int128,
-    stated Int128,
-    failed_requests Int64,
-    failed_amount Int64,
-    forgiven Int64
-) ENGINE = SummingMergeTree((requests, quantity, stated, failed_requests, failed_amount, forgiven))
-PARTITION BY toYYYYMM(bucket_at)
-ORDER BY (merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, price_id, period_starts_at, bucket_at)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
-    replicated_deduplication_window_seconds = 604800;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_history_events_mv TO {database}.usage_history AS
-SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, '' AS meter, '' AS cell,
-       toUUID('00000000-0000-0000-0000-000000000000') AS price_id, period_starts_at, toInt64(1) AS requests, toInt128(0) AS quantity,
-       toInt128(ifNull(stated, 0)) AS stated, toInt64(outcome = 'failed') AS failed_requests,
-       charged AS failed_amount, forgiven
-FROM {database}.usage_intake;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.usage_history_charges_mv TO {database}.usage_history AS
-SELECT merchant_id, customer_id, toStartOfFifteenMinutes(toDateTime(occurred_at, 'UTC')) AS bucket_at, currency, event_type, charges.meter AS meter,
-       charges.cell AS cell, charges.price_id AS price_id, period_starts_at, toInt64(1) AS requests, toInt128(charges.quantity) AS quantity,
-       toInt128(charges.stated) AS stated, toInt64(0) AS failed_requests,
-       toInt64(0) AS failed_amount, toInt64(0) AS forgiven
-FROM {database}.usage_intake
-ARRAY JOIN charges;
+    requests SimpleAggregateFunction(sum, Int64),
+    quantity SimpleAggregateFunction(sum, Int128),
+    stated SimpleAggregateFunction(sum, Int128),
+    failed_requests SimpleAggregateFunction(sum, Int64),
+    failed_amount SimpleAggregateFunction(sum, Int64),
+    forgiven SimpleAggregateFunction(sum, Int64),
+    rolled_through SimpleAggregateFunction(max, UInt32),
+    checked_through SimpleAggregateFunction(max, UInt32)
+) ENGINE = AggregatingMergeTree
+ORDER BY (ingest_window, merchant_id, customer_id, toDate(bucket_at), currency, event_type, meter, cell, price_id, period_starts_at, bucket_at)
+TTL toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- Units per limit window (fixed, session, billing period, lifetime, a rolling
 -- or rate limit's bucket, and failed-usage windows), summed exactly; rated
--- spend is priced from history when read. A
--- finished window's units go a day after it ends: nothing reads a window once
--- it is over, and the day covers clock skew and syncs in flight. A window
--- without an end (a lifetime or rate limit) stays.
+-- spend is priced from history when read. A finished window's units go a day
+-- after it ends: nothing reads a window once it is over, and the day covers
+-- clock skew and syncs in flight. A window without an end (a lifetime or
+-- rate limit) stays.
 CREATE TABLE IF NOT EXISTS {database}.limit_usage (
+    ingest_window UInt32,
     merchant_id UUID,
     customer_id UUID,
     limit_key String,
     window_starts_at DateTime64(6, 'UTC'),
-    window_ends_at Nullable(DateTime64(6, 'UTC')),
-    units Int128
-) ENGINE = SummingMergeTree(units)
-ORDER BY (merchant_id, customer_id, limit_key, window_starts_at)
-TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 360000, replicated_deduplication_window = 360000,
-    replicated_deduplication_window_seconds = 604800;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS {database}.limit_usage_mv TO {database}.limit_usage AS
-SELECT merchant_id, customer_id, limits.key AS limit_key, limits.window_starts_at AS window_starts_at,
-       limits.window_ends_at AS window_ends_at, toInt128(limits.units) AS units
-FROM {database}.usage_intake
-ARRAY JOIN limits;
+    window_ends_at SimpleAggregateFunction(anyLast, Nullable(DateTime64(6, 'UTC'))),
+    units SimpleAggregateFunction(sum, Int128),
+    rolled_through SimpleAggregateFunction(max, UInt32),
+    checked_through SimpleAggregateFunction(max, UInt32)
+) ENGINE = AggregatingMergeTree
+ORDER BY (ingest_window, merchant_id, customer_id, limit_key, window_starts_at)
+TTL toDateTime(ifNull(window_ends_at, window_starts_at)) + INTERVAL 1 DAY DELETE WHERE window_ends_at IS NOT NULL AND ingest_window = 0,
+    toDateTime(toUInt64(ingest_window) * 60) + INTERVAL 2 DAY DELETE WHERE ingest_window != 0
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;

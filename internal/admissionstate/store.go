@@ -1,0 +1,209 @@
+// Package admissionstate keeps what every replica's views count beyond
+// PostgreSQL and the event store: the usage holds syncs report, and rate
+// limits' counters. In Redis when one is configured, otherwise in this
+// process's memory, which serves one node. Never PostgreSQL.
+//
+// Only the server writes it: a sync replaces its stream's holds once it
+// commits, and intake counts rate limits (rolling and rate resets on a named
+// meter) once its sync commits. Every instant is the server's clock, passed
+// in, as stream liveness is.
+package admissionstate
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	// Lease is how long a stream's holds count after its last sync.
+	Lease = 10 * time.Second
+	// idle is how long a customer's records are kept after their last write.
+	idle = 24 * time.Hour
+	// MaxAmount bounds every amount the store takes: Redis's scripts count in
+	// doubles, exact to 2^53.
+	MaxAmount = int64(1) << 53
+)
+
+// Store is the admission state of every merchant.
+type Store struct {
+	rdb redis.UniversalClient
+	mem *memory
+}
+
+// New is the store over rdb; nil keeps it in memory.
+func New(rdb redis.UniversalClient) *Store {
+	if rdb == nil {
+		return &Store{mem: newMemory()}
+	}
+	return &Store{rdb: rdb}
+}
+
+// Throttle is a rate limit's counter: the limits of one named meter with
+// one reset count alike.
+type Throttle struct {
+	Meter string
+	// Rate refills continuously over the window; otherwise the window rolls
+	// over buckets of BucketSeconds.
+	Rate          bool
+	WindowSeconds int
+}
+
+// BucketSeconds is a rolling window's bucket: a sixtieth of it, at least a
+// second.
+func (t Throttle) BucketSeconds() int64 { return int64(max(t.WindowSeconds/60, 1)) }
+
+// Count is units counted in a throttle at an instant: a rolling limit's in
+// the bucket At falls in, a rate limit's level from At, draining at
+// Capacity per window.
+type Count struct {
+	Throttle
+	Capacity int64
+	At       time.Time
+	Units    int64
+}
+
+// Hold is a usage hold a sync reports.
+type Hold struct {
+	Customer    uuid.UUID
+	Limit, Unit string
+	Amount      int64
+}
+
+// HoldKey names what a hold claims: a limit (the balance) in a unit (its
+// currency).
+type HoldKey struct{ Limit, Unit string }
+
+// ReadRequest asks where one customer stands: the holds of every live
+// stream but Except, and the level of each throttle at its capacity.
+type ReadRequest struct {
+	Merchant, Customer uuid.UUID
+	Except             uuid.UUID
+	Throttles          []Throttle
+	Capacities         []int64
+}
+
+// Level is a throttle's level; Oldest is a rolling limit's oldest bucket
+// with usage, nil when none has.
+type Level struct {
+	Used   int64
+	Oldest *time.Time
+}
+
+// Read is where one customer stands.
+type Read struct {
+	Held   map[HoldKey]int64
+	Levels []Level
+}
+
+// HeldOf is what the holds claim of a limit, in any unit.
+func (r Read) HeldOf(limit string) int64 {
+	var out int64
+	for k, v := range r.Held {
+		if k.Limit == limit {
+			out = clamp(out + v)
+		}
+	}
+	return out
+}
+
+// ReplaceHolds makes holds the stream's usage holds at now, each lapsing a
+// Lease after it. No holds clears them.
+func (s *Store) ReplaceHolds(ctx context.Context, merchant, stream uuid.UUID, now time.Time, holds []Hold) error {
+	holds = merged(holds)
+	if s.rdb == nil {
+		s.mem.replace(merchant, stream, now, holds)
+		return nil
+	}
+	return s.redisReplace(ctx, merchant, stream, now, holds)
+}
+
+// Count adds each count to its throttle.
+func (s *Store) Count(ctx context.Context, merchant, customer uuid.UUID, now time.Time, counts []Count) error {
+	if len(counts) == 0 {
+		return nil
+	}
+	if s.rdb == nil {
+		s.mem.count(merchant, customer, now, counts)
+		return nil
+	}
+	return s.redisCount(ctx, merchant, customer, now, counts)
+}
+
+// Read is where each customer stands at now.
+func (s *Store) Read(ctx context.Context, now time.Time, reqs []ReadRequest) ([]Read, error) {
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+	if s.rdb == nil {
+		return s.mem.read(now, reqs), nil
+	}
+	return s.redisRead(ctx, now, reqs)
+}
+
+// merged sums the holds of one customer, limit and unit, and drops empty
+// ones.
+func merged(holds []Hold) []Hold {
+	type key struct {
+		customer    uuid.UUID
+		limit, unit string
+	}
+	at := map[key]int{}
+	var out []Hold
+	for _, h := range holds {
+		if h.Amount <= 0 {
+			continue
+		}
+		k := key{h.Customer, h.Limit, h.Unit}
+		if i, ok := at[k]; ok {
+			out[i].Amount = clamp(out[i].Amount + h.Amount)
+			continue
+		}
+		at[k] = len(out)
+		h.Amount = clamp(h.Amount)
+		out = append(out, h)
+	}
+	return out
+}
+
+// Keys. One customer's keys share a Redis Cluster slot.
+const prefix = "openrails:admission:"
+
+func tag(merchant, customer uuid.UUID) string {
+	return prefix + "{" + merchant.String() + ":" + customer.String() + "}:"
+}
+
+func holdsKey(merchant, customer uuid.UUID) string { return tag(merchant, customer) + "holds" }
+
+func throttleKey(merchant, customer uuid.UUID, t Throttle) string {
+	kind := "rolling:"
+	if t.Rate {
+		kind = "rate:"
+	}
+	return tag(merchant, customer) + kind + t.Meter + ":" + strconv.Itoa(t.WindowSeconds)
+}
+
+// streamKey indexes the customers a stream's holds are on.
+func streamKey(merchant, stream uuid.UUID) string {
+	return prefix + "{" + merchant.String() + "}:stream:" + stream.String()
+}
+
+func clamp(v int64) int64 { return min(max(v, -MaxAmount), MaxAmount) }
+
+// bucketOf is the start (Unix seconds) of the rolling bucket at falls in.
+func bucketOf(t Throttle, at time.Time) int64 {
+	b, sec := t.BucketSeconds(), at.Unix()
+	start := sec / b * b
+	if sec < 0 && sec%b != 0 {
+		start -= b
+	}
+	return start
+}
+
+// fromOf is the start of the oldest bucket a rolling window counts at now.
+func fromOf(t Throttle, now time.Time) int64 {
+	return bucketOf(t, now.Add(-time.Duration(t.WindowSeconds)*time.Second))
+}

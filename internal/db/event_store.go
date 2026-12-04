@@ -62,9 +62,6 @@ type UsageLedger interface {
 	// PendingUsage is what a customer's usage in a currency costs that no
 	// posting took.
 	PendingUsage(ctx context.Context, q *gen.Queries, merchant, customer uuid.UUID, currency string) (int64, error)
-	// StoreUsage has the event store take usage (insert) in q's
-	// transaction, queueing its posting and checking the balances it moved.
-	StoreUsage(ctx context.Context, q *gen.Queries, merchant uuid.UUID, events []eventstore.UsageEvent, insert func() error) error
 }
 
 // SetUsageLedger binds the usage ledger every handle derived from d reaches.

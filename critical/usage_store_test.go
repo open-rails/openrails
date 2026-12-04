@@ -24,6 +24,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantarchive"
 	"github.com/open-rails/openrails/internal/modules/money"
@@ -34,14 +35,125 @@ import (
 // Usage lives in the event store; these read it there only to show what a
 // scenario left, never as a business API.
 
+// storeSQL names the world's database ({db}) and a merchant ({m}) in a query.
+func storeSQL(w *world, mid billing.MerchantID, query string) string {
+	return strings.NewReplacer("{db}", "`"+w.schema+"`", "{m}", "toUUID('"+mid.String()+"')").Replace(query)
+}
+
 // storeCount is a count the world's event store answers; {db} names its
 // database and {m} the alpha merchant.
 func storeCount(t *testing.T, w *world, query string) uint64 {
 	t.Helper()
-	query = strings.NewReplacer("{db}", "`"+w.schema+"`", "{m}", "toUUID('"+w.alpha.MerchantID().String()+"')").Replace(query)
 	var n uint64
-	require.NoError(t, w.deps.ClickHouse.QueryRow(t.Context(), query).Scan(&n))
+	require.NoError(t, w.deps.ClickHouse.QueryRow(t.Context(), storeSQL(w, w.alpha.MerchantID(), query)).Scan(&n))
 	return n
+}
+
+// storeExec runs a statement on the world's event store, as storeCount names
+// it.
+func storeExec(t *testing.T, w *world, stmt string) {
+	t.Helper()
+	require.NoError(t, w.deps.ClickHouse.Exec(t.Context(), storeSQL(w, w.alpha.MerchantID(), stmt)))
+}
+
+// usageStore is the world's event store and a context of alpha.
+func usageStore(t *testing.T, w *world) (*eventstore.Store, context.Context) {
+	t.Helper()
+	store := engine.Graph(w.engine).Runtime.DB.EventStore()
+	require.NotNil(t, store)
+	return store, merchant.WithID(t.Context(), w.alpha.MerchantID())
+}
+
+// storeAnswers waits for the world's health probe to hear the event store
+// again after a refused write marked it down.
+func storeAnswers(t *testing.T, w *world) {
+	t.Helper()
+	store, _ := usageStore(t, w)
+	eventually(t, func() bool { return store.Availability() == nil }, 15*time.Second, 20*time.Millisecond, "the event store probe clears transient unavailability")
+}
+
+// rollUp runs one pass of the rollup job, as openrails.usage_rollup does.
+func rollUp(t *testing.T, w *world) {
+	t.Helper()
+	store, ctx := usageStore(t, w)
+	require.NoError(t, store.RollUp(ctx))
+}
+
+// storeNow is ClickHouse's clock, which stamps ingested_at.
+func storeNow(t *testing.T, w *world) time.Time {
+	t.Helper()
+	var now time.Time
+	require.NoError(t, w.deps.ClickHouse.QueryRow(t.Context(), "SELECT now64(6)").Scan(&now))
+	return now.UTC()
+}
+
+// ageUsage moves alpha's raw usage events that where selects back by, as if
+// the store had taken them that much earlier: ingested_at is in the
+// partition key, so each is taken again earlier and its copy deleted. A
+// mutation waits while merges are held: age before holdMerges.
+func ageUsage(t *testing.T, w *world, where string, by time.Duration) {
+	t.Helper()
+	rows := storeRows(t, w, "SELECT toString(min(ingested_at)), toString(count()) FROM {db}.usage_events WHERE merchant_id = {m} AND ("+where+")")
+	require.NotEqual(t, "0", rows[0][1], "events to age")
+	selected := "merchant_id = {m} AND (" + where + ") AND ingested_at >= toDateTime64('" + rows[0][0] + "', 6, 'UTC')"
+	storeExec(t, w, fmt.Sprintf("INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at - toIntervalMicrosecond(%d) AS ingested_at) FROM {db}.usage_events WHERE %s",
+		by.Microseconds(), selected))
+	storeExec(t, w, "ALTER TABLE {db}.usage_events DELETE WHERE "+selected+" SETTINGS mutations_sync = 2")
+}
+
+// allTime is every quarter hour of usage history.
+var allTime = eventstore.HistoryFilter{From: time.Unix(0, 0).UTC(), To: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)}
+
+// billedUsage is a merchant's usage as billing reads it, the rollups up to
+// their mark and the raw events after it: history's requests (its event
+// rows) and meter quantity, the pricing periods' quantity and the limits'
+// units (failed-usage windows aside).
+type billedUsage struct {
+	Requests, Quantity, PeriodQuantity, Units int64
+}
+
+// readUsage reads a merchant's usage through the event store's reads.
+func readUsage(t *testing.T, w *world, mid billing.MerchantID) billedUsage {
+	t.Helper()
+	store := engine.Graph(w.engine).Runtime.DB.EventStore()
+	require.NotNil(t, store)
+	ctx := merchant.WithID(t.Context(), mid)
+	var out billedUsage
+	history, err := store.UsageHistory(ctx, allTime)
+	require.NoError(t, err)
+	for _, b := range history {
+		if b.Meter == "" {
+			out.Requests += b.Requests
+		} else {
+			out.Quantity += b.Quantity
+		}
+	}
+	rows, err := w.deps.ClickHouse.Query(t.Context(), storeSQL(w, mid, `SELECT DISTINCT toString(customer_id) FROM (
+SELECT customer_id FROM {db}.usage_events WHERE merchant_id = {m}
+UNION ALL SELECT customer_id FROM {db}.usage_periods WHERE ingest_window = 0 AND merchant_id = {m}
+UNION ALL SELECT customer_id FROM {db}.limit_usage WHERE ingest_window = 0 AND merchant_id = {m})`))
+	require.NoError(t, err)
+	var customers []billing.CustomerID
+	for rows.Next() {
+		var id string
+		require.NoError(t, rows.Scan(&id))
+		customers = append(customers, billing.CustomerID(uuid.MustParse(id)))
+	}
+	require.NoError(t, rows.Err())
+	rows.Close()
+	periods, err := store.UsagePeriods(ctx, customers, "USD", time.Unix(0, 0).UTC())
+	require.NoError(t, err)
+	for _, p := range periods {
+		out.PeriodQuantity += p.Quantity
+	}
+	limits, err := store.LimitUsage(ctx, customers, time.Unix(0, 0).UTC())
+	require.NoError(t, err)
+	for _, l := range limits {
+		if !strings.HasPrefix(l.Key, "failed:") {
+			out.Units += l.Units
+		}
+	}
+	return out
 }
 
 // pricedMeter is the compute meter priced by price.
@@ -112,7 +224,9 @@ func (c *downConn) Ping(ctx context.Context) error {
 }
 
 // refusingInserts is the world's ClickHouse refusing its next refuse usage
-// inserts, while it answers everything else.
+// inserts, or losing the acknowledgment of its next loseAck once they
+// landed, while it answers everything else. A sync's insert is the batch
+// into usage_events; an erasure's copies are an Exec and pass.
 type refusingInserts struct {
 	driver.Conn
 	refuse  atomic.Int64
@@ -120,7 +234,7 @@ type refusingInserts struct {
 }
 
 func (c *refusingInserts) PrepareBatch(ctx context.Context, query string, opts ...driver.PrepareBatchOption) (driver.Batch, error) {
-	if !strings.Contains(query, ".usage_intake") {
+	if !strings.HasPrefix(strings.TrimSpace(query), "INSERT INTO") || !strings.Contains(query, ".usage_events (") {
 		return c.Conn.PrepareBatch(ctx, query, opts...)
 	}
 	for n := c.refuse.Load(); n > 0; n = c.refuse.Load() {
@@ -133,6 +247,14 @@ func (c *refusingInserts) PrepareBatch(ctx context.Context, query string, opts .
 		return nil, err
 	}
 	return &usageAckBatch{Batch: batch, lose: &c.loseAck}, nil
+}
+
+// refusable puts a refusingInserts in front of the world's ClickHouse.
+func refusable(conn **refusingInserts) func(*world) {
+	return func(w *world) {
+		*conn = &refusingInserts{Conn: w.deps.ClickHouse}
+		w.deps.ClickHouse = *conn
+	}
 }
 
 type usageAckBatch struct {
@@ -162,16 +284,17 @@ func meteredPolicy(w *world) {
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
-// storeCounts are what each table of the store counts of alpha's usage, read
-// as stored (no FINAL): raw events, history's and the periods' requests, and
-// the hourly compute limit's units. With merges held (holdMerges) a copy any table
-// took twice shows.
+// storeCounts are what the store counts of alpha's usage: its raw copies as
+// stored (with merges held, holdMerges, a second copy of an event shows),
+// its raw events FINAL (one row an event), and as billing reads them,
+// history's requests and the hourly compute limit's units. Refused items
+// count in none.
 func storeCounts(t *testing.T, w *world) [4]uint64 {
 	t.Helper()
-	return [4]uint64{storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"),
-		storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE merchant_id = {m} AND meter = ''"),
-		storeCount(t, w, "SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = {m} AND meter = ''"),
-		storeCount(t, w, "SELECT toUInt64(sum(units)) FROM {db}.limit_usage WHERE merchant_id = {m} AND limit_key = 'hourly'")}
+	read := readUsage(t, w, w.alpha.MerchantID())
+	return [4]uint64{storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND outcome != 'refused'"),
+		storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome != 'refused'"),
+		uint64(read.Requests), uint64(read.Units)}
 }
 
 type downRow struct{}
@@ -187,7 +310,7 @@ func requireUnavailable(t *testing.T, err error) {
 }
 
 func TestUsageStore(t *testing.T) {
-	t.Run("OR-J24-S47/committed-usage-survives-a-crash-and-recovers-without-a-resend", func(t *testing.T) {
+	t.Run("OR-J24-S47/committed-usage-survives-a-crash-and-counts-without-a-resend", func(t *testing.T) {
 		w := newWorld(t, meteredPolicy, calendarMonthsAtMonthEnd)
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
@@ -196,50 +319,28 @@ func TestUsageStore(t *testing.T) {
 		hourlyComputeLimit(t, w.alpha)
 		stream := newStream()
 		items := unitItems(customer, 1, 3)
+		// The sync commits and the process dies before it answers: the store
+		// took its usage before the commit, so it counts at once.
 		failAfterCommit(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.Error(t, err)
-		// Its usage awaits delivery: the balance counts it from its envelope.
 		balance(t, w.alpha, customer, 997, 3, 1000)
-		require.Equal(t, [4]uint64{}, storeCounts(t, w))
-
-		// A separate stream cannot read an incomplete allowance. Its other
-		// customer still gets a view.
-		query := billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer), computeView(other)}}
-		pending := syncUsage(t, w.alpha, query)
-		require.Nil(t, pending.LimitSets[0])
-		require.NotNil(t, pending.LimitSets[1])
-		require.Len(t, pending.Views, 1)
-		require.Equal(t, other, pending.Views[0].CustomerID)
-		failed := usageInput(customer, "wait-for-grace", 1)
-		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(25))
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1, failed)})
-		requireUnavailable(t, err)
-
-		// An attempt of the envelope reached ClickHouse before the crash; the
-		// worker delivers it again under the same token.
-		envelope, events := pendingDelivery(t, w, stream)
-		require.Len(t, events, 3)
-		store := engine.Graph(w.engine).Runtime.DB.EventStore()
-		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), envelope.Token(), events))
-		fleet := quietFleet(t, w)
-		eventually(t, func() bool {
-			var pending int
-			err := w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-				" WHERE merchant_id=$1 AND stream_id=$2", w.alpha.MerchantID().UUID(), stream.UUID()).Scan(&pending)
-			return err == nil && pending == 0
-		}, 10*time.Second, 20*time.Millisecond, "the worker acknowledges delivery without a client resend")
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		count := storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}")
-		require.EqualValues(t, 3, count)
 
+		// Another stream's views of its customer and of another answer at once.
+		views := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{computeView(customer), computeView(other)}})
+		require.NotNil(t, views.LimitSets[0])
+		require.NotNil(t, views.LimitSets[1])
+		require.Len(t, views.Views, 2)
+
+		// The gate resends what it never heard settle: it answers settled and
+		// the store takes nothing again.
 		settleUsage(t, w.alpha, stream, items...)
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		recovered := syncUsage(t, w.alpha, query)
-		require.NotNil(t, recovered.LimitSets[0])
 		settleUsage(t, w.alpha, stream, numbered(4, usageInput(customer, "next", 1))...)
 		require.Equal(t, [4]uint64{4, 4, 4, 4}, storeCounts(t, w))
+		fleet := quietFleet(t, w)
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 996, 0, 996)
@@ -250,30 +351,36 @@ func TestUsageStore(t *testing.T) {
 
 	t.Run("OR-J24-S86/a-missing-acknowledgment-and-an-outage-each-recover-once", func(t *testing.T) {
 		var conn *refusingInserts
-		w := newWorld(t, meteredPolicy, func(w *world) {
-			conn = &refusingInserts{Conn: w.deps.ClickHouse}
-			w.deps.ClickHouse = conn
-		})
+		w := newWorld(t, meteredPolicy, refusable(&conn))
 		holdMerges(t, w)
 		customer, _ := fundedCustomer(t, w)
 		usageMeter(t, w.alpha, 1)
 		hourlyComputeLimit(t, w.alpha)
 		stream := newStream()
-		// ClickHouse applies every view, then the client loses its
-		// acknowledgment. The request delivers the envelope again, under its
-		// token, and every table already holds it.
+		// ClickHouse takes the sync's usage and the reply is lost: the sync
+		// answers 503 and commits nothing. Its resend finds the copies and
+		// takes none again.
+		first := unitItems(customer, 1, 3)
 		conn.loseAck.Store(1)
-		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 3)...)
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: first})
+		requireUnavailable(t, err)
 		require.Zero(t, conn.loseAck.Load())
+		storeAnswers(t, w)
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt")
+		settleUsage(t, w.alpha, stream, first...)
 		balance(t, w.alpha, customer, 997, 3, 1000)
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "its resend took nothing again")
 
+		// The store refuses the insert: the sync answers 503 and stores
+		// nothing; once the store answers, the resend settles it once.
 		conn.refuse.Store(1 << 20)
 		retry := unitItems(customer, 4, 2)
-		settleUsage(t, w.alpha, stream, retry...)
-		balance(t, w.alpha, customer, 995, 5, 1000)
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: retry})
+		requireUnavailable(t, err)
 		conn.refuse.Store(0)
+		storeAnswers(t, w)
+		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
+		balance(t, w.alpha, customer, 997, 3, 1000)
 		settleUsage(t, w.alpha, stream, retry...)
 		balance(t, w.alpha, customer, 995, 5, 1000)
 		require.Equal(t, [4]uint64{5, 5, 5, 5}, storeCounts(t, w))
@@ -309,6 +416,11 @@ func TestUsageStore(t *testing.T) {
 		nextDay(w)
 		runRegisteredFails(t, fleet, "openrails.billing_pass")
 		conn.down.Store(false)
+		// The store answers again once the health probe hears it.
+		eventually(t, func() bool {
+			_, err := invoke[*billing.Balance](t.Context(), w.alpha, "GetBalance", user, billing.GetBalanceParams{Currency: "USD"})
+			return err == nil
+		}, 45*time.Second, 200*time.Millisecond, "usage resumes after the event store's next successful probe")
 		require.Empty(t, usageDeductions(t, w.alpha, user), "nothing posted without the store")
 
 		balance(t, w.alpha, user, 1400, 100, 1500)
@@ -737,12 +849,7 @@ products:
 	})
 
 	t.Run("OR-J24-S53/erasure-clears-invoker-and-metadata-and-keeps-quantities-and-money", func(t *testing.T) {
-		var conn *refusingInserts
-		a := newAuthorityWorld(t, func(w *world) {
-			w.deps.UserInfo = nil
-			conn = &refusingInserts{Conn: w.deps.ClickHouse}
-			w.deps.ClickHouse = conn
-		})
+		a := newAuthorityWorld(t, func(w *world) { w.deps.UserInfo = nil })
 		usageMeter(t, a.alpha, 100)
 		customer := keptCustomer(t, a, "erased")
 		fund(t, a.alpha, customer, "erased-funds", 1000)
@@ -751,28 +858,31 @@ products:
 		w := a.world
 		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND invoker != '' AND metadata != ''"))
 
+		// A sync's commit fails after the store took its usage: its copy,
+		// personal too, waits for the gate's resend.
 		stream := newStream()
 		queued := numbered(1, usageInput(customer, "queued-personal", 1))
-		conn.refuse.Store(1 << 20)
-		failAfterCommit(t, stream)
+		failAfterStore(t, stream)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), a.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: queued})
 		require.Error(t, err)
-		balance(t, a.alpha, customer, 700, 300, 1000)
-		envelope, delayed := pendingDelivery(t, w, stream)
-		require.Len(t, delayed, 1)
 
-		// The store's part is a job River retries until the store answers.
+		// The store's part is a job River retries until the store answers; it
+		// clears every copy the store holds.
 		events := erasureEvents(t, w)
 		require.NoError(t, a.alphaRemote.Customers().Delete(t.Context(), customer))
-		require.Equal(t, river.EventKindJobCompleted, awaitErasure(t, events))
-		conn.refuse.Store(0)
+		for kind := awaitErasure(t, events); kind != river.EventKindJobCompleted; kind = awaitErasure(t, events) {
+			require.Equal(t, river.EventKindJobSnoozed, kind)
+			w.clock.Advance(time.Minute)
+		}
+		personal := "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"
+		require.Zero(t, storeCount(t, w, personal), "no copy as stored keeps them")
+
+		// The gate resends what it carried, invoker and metadata included: the
+		// sync finds the erased copy and takes nothing again.
 		settleUsage(t, a.alpha, stream, queued...)
-		store := engine.Graph(w.engine).Runtime.DB.EventStore()
-		require.NoError(t, store.InsertUsage(merchant.WithID(t.Context(), w.alpha.MerchantID()), envelope.Token(), delayed),
-			"an older attempt of the envelope, made before the erasure, reaches the store late: its token was taken")
+		require.Zero(t, storeCount(t, w, personal), "the resend stored nothing personal again")
 		require.EqualValues(t, 2, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
-		require.Zero(t, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND (invoker != '' OR metadata != '')"))
-		require.EqualValues(t, 3, storeCount(t, w, "SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = {m}"), "quantities stay")
+		require.EqualValues(t, 3, readUsage(t, w, w.alpha.MerchantID()).Quantity, "quantities stay")
 		balance(t, a.alpha, customer, 700, 300, 1000)
 	})
 
@@ -789,19 +899,7 @@ products:
 		initial, err := invoke[*billing.Price](t.Context(), source.alpha, "GetPrice", *meter.PriceID)
 		require.NoError(t, err)
 		customer, _ := fundedCustomer(t, source)
-		stream := newStream()
-		usage := numbered(1, usageInput(customer, "archived", 3))
-		failAfterCommit(t, stream)
-		_, err = invoke[*billing.SyncUsageResult](t.Context(), source.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Close: true, Usage: usage})
-		require.Error(t, err)
-		var partial bytes.Buffer
-		err = exportArchive(t.Context(), source.alpha, &partial)
-		var pending *billing.StatusError
-		require.ErrorAs(t, err, &pending)
-		require.Equal(t, "usage_deliveries", pending.Metadata["table"])
-		_, committed := pendingDelivery(t, source, stream)
-		require.Len(t, committed, 1)
-		settleUsage(t, source.alpha, stream, usage...)
+		settleUsage(t, source.alpha, newStream(), numbered(1, usageInput(customer, "archived", 3))...)
 		balance(t, source.alpha, customer, 700, 300, 1000)
 		archived, err := invoke[*billing.Price](t.Context(), source.alpha, "UpdatePrice", initial.ID, billing.UpdatePriceParams{
 			Archived: catalog.Value(true), ExpectedRevision: &initial.Revision})
@@ -873,16 +971,16 @@ products:
 		require.NoError(t, err)
 		balance(t, client, customer, 700, 300, 1000)
 		require.EqualValues(t, 1, storeCount(t, target, events))
-		// Every rollup arrives as the source holds it.
-		for _, q := range []string{
-			"SELECT toUInt64(sum(requests)) FROM {db}.usage_history WHERE meter = '' AND merchant_id = ",
-			"SELECT toUInt64(sum(quantity)) FROM {db}.usage_history WHERE merchant_id = ",
-			"SELECT toUInt64(sum(quantity)) FROM {db}.usage_periods WHERE merchant_id = ",
-			"SELECT toUInt64(sum(requests)) FROM {db}.usage_periods WHERE merchant_id = ",
-			"SELECT toUInt64(sum(units)) FROM {db}.limit_usage WHERE merchant_id = ",
-		} {
-			require.Equal(t, storeCount(t, source, q+merchantLiteral), storeCount(t, target, q+merchantLiteral), q)
-		}
+		// The destination reads the usage the source does, and still does once
+		// its rollup job has run: the restored events are dated before any
+		// window the job passes over.
+		mid := source.alpha.MerchantID()
+		billed := readUsage(t, source, mid)
+		require.Equal(t, billedUsage{Requests: 1, Quantity: 3, PeriodQuantity: 3, Units: 3}, billed)
+		require.Equal(t, billed, readUsage(t, target, mid))
+		rollUp(t, target)
+		require.Equal(t, billed, readUsage(t, target, mid), "after the destination's rollup job")
+		balance(t, client, customer, 700, 300, 1000)
 		var positions int64
 		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{target.schema, "usage_totals"}.Sanitize()+" WHERE merchant_id = $1",
 			source.alpha.MerchantID().UUID()).Scan(&positions))
@@ -938,8 +1036,17 @@ products:
 		// A stream minted now by the world's clock, a year ahead of the real one.
 		settleUsage(t, a.alpha, streamMintedAt(a.clock.Now()), numbered(1, items...)...)
 		w := a.world
-		require.EqualValues(t, 4, storeCount(t, w, "SELECT uniqExact(bucket_at) FROM {db}.usage_history FINAL WHERE merchant_id = {m} AND meter = ''"), "one row a quarter hour")
-		require.Zero(t, storeCount(t, w, "SELECT countIf(toMinute(bucket_at) % 15 != 0 OR toSecond(bucket_at) != 0) FROM {db}.usage_history WHERE merchant_id = {m}"), "buckets are whole UTC quarter hours")
+		store, ctx := usageStore(t, w)
+		history, err := store.UsageHistory(ctx, allTime)
+		require.NoError(t, err)
+		buckets := map[time.Time]bool{}
+		for _, b := range history {
+			require.True(t, b.BucketAt.Equal(b.BucketAt.Truncate(eventstore.HistoryBucket)), "buckets are whole UTC quarter hours: %s", b.BucketAt)
+			if b.Meter == "" {
+				buckets[b.BucketAt] = true
+			}
+		}
+		require.Len(t, buckets, 4, "one row a quarter hour")
 
 		// Read by day, an hour counts on the day of the zone it starts in.
 		days := func(in *time.Location) map[string]int64 {
@@ -997,8 +1104,10 @@ products:
 		require.Equal(t, http.StatusBadRequest, refused.Status)
 		require.Equal(t, billing.CodeInvalidParam, refused.Error.Code)
 		require.Equal(t, "usage[1].metadata", *refused.Error.Param)
-		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the item that fits settles")
+		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome != 'refused'"), "the item that fits settles")
 		require.EqualValues(t, billing.MaxUsageMetadataBytes, storeCount(t, w, "SELECT toUInt64(max(length(metadata))) FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
+		require.EqualValues(t, 1, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused' AND refusal = 'invalid_param' AND metadata = ''"),
+			"the store keeps the refused item with its code and without what made it too large")
 		balance(t, w.alpha, customer, 900, 100, 1000)
 	})
 }

@@ -97,10 +97,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	if err := addWorker(workers, &riverjobs.NMICardUpdateWorker{DB: r.DB, Updater: &webhooks.NMICardUpdater{DB: r.DB, Clock: clock, NMI: nmiClients, Lifecycle: r.SubscriptionLifecycleService, Log: r.Log}}); err != nil {
 		return fmt.Errorf("add nmi card update worker: %w", err)
 	}
-	usageDelivery := &riverjobs.UsageDeliveryWorker{DB: r.DB, Clock: clock}
-	if err := addWorker(workers, usageDelivery); err != nil {
-		return fmt.Errorf("add usage delivery worker: %w", err)
-	}
 	if err := addWorker(workers, &riverjobs.UsageErasureWorker{DB: r.DB}); err != nil {
 		return fmt.Errorf("add usage erasure worker: %w", err)
 	}
@@ -136,6 +132,9 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	// The rules over the signals, for merchants whose signals moved.
 	if err := addWorker(workers, &riverjobs.SignalRulesWorker{DB: r.DB, Clock: clock, Merchants: r.Merchants}); err != nil {
 		return fmt.Errorf("add signal rules worker: %w", err)
+	}
+	if err := addWorker(workers, &riverjobs.UsageRollupWorker{DB: r.DB}); err != nil {
+		return fmt.Errorf("add usage rollup worker: %w", err)
 	}
 	// Health findings and timed access lapses, for merchants with activity.
 	if err := addWorker(workers, &riverjobs.MerchantHealthWorker{
@@ -270,7 +269,6 @@ func (r *Runtime) addBillingWorkersToRegistry(ctx context.Context, registry *riv
 	scans := []riverjobs.Scan{
 		// A day's usage posts once its day ends, before anything bills it.
 		{Kind: riverjobs.KindUsagePosting, Run: posting.Pass, DueBy: posting.DueBy},
-		{Kind: riverjobs.KindUsageDeliverySweep, Run: usageDelivery.Pass, DueBy: usageDelivery.DueBy},
 		{Kind: riverjobs.KindDunning, Run: dunning.Pass, DueBy: dunning.DueBy},
 		{Kind: riverjobs.KindPSPReadRetry, Run: r.Verifier.RetryDue},
 		{Kind: riverjobs.KindCreditExpiry, Run: creditExpiry.Pass, DueBy: creditExpiry.DueBy},

@@ -189,7 +189,7 @@ func (s *MoneyService) StartRunningChargeInTx(ctx context.Context, txDB *db.DB, 
 
 // queueRunningCharge queues the customer for the posting at due, the grace
 // after the end of the pricing period the charge started in. An account
-// queued no later is left unwritten, so deliveries holding it never wait on
+// queued no later is left unwritten, so syncs holding it never wait on
 // the start.
 func queueRunningCharge(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, currency string, due, now time.Time) error {
 	queued, err := q.GetUsagePosting(ctx, gen.GetUsagePostingParams{MerchantID: merchantID, CustomerID: customer, Currency: currency})

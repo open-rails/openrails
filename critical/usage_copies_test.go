@@ -1,0 +1,123 @@
+//go:build integration
+
+package critical_test
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/retention"
+)
+
+// Copies of an event: however far apart they land, whatever each attempt
+// stamped, the first copy is the one that counts, and a sync settles an item
+// it finds stored as that copy says.
+func TestUsageCopies(t *testing.T) {
+	t.Run("OR-J24-S117/an-item-naming-no-instant-retried-eleven-minutes-after-its-first-attempt-reached-the-store-counts-once", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 1)...)
+		settledAgo(t, w, stream, 20*time.Minute)
+		// The items name no occurred_at: intake dates each attempt's copy.
+		items := unitItems(customer, 2, 3)
+		failAfterStore(t, stream)
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+		require.Error(t, err)
+		ageUsage(t, w, fmt.Sprintf("stream_id = toUUID('%s') AND n >= 2", stream.UUID()), 11*time.Minute)
+
+		settleUsage(t, w.alpha, stream, items...)
+		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "one copy of each counts")
+		require.EqualValues(t, 4, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+		balance(t, w.alpha, customer, 996, 4, 1000)
+		rollUp(t, w)
+		require.EqualValues(t, 4, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+	})
+
+	t.Run("OR-J24-S118/copies-minutes-apart-or-either-side-of-midnight-count-once", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		stream := newStream()
+		settleUsage(t, w.alpha, stream, unitItems(customer, 1, 4)...)
+		// Items 1 and 2 have a second copy three minutes after the first,
+		// items 3 and 4 one taken either side of midnight, as a killed
+		// attempt's queued insert lands after the retry's.
+		now := storeNow(t, w)
+		midnight := now.Truncate(24 * time.Hour)
+		ageUsage(t, w, "n <= 2", 30*time.Minute)
+		ageUsage(t, w, "n >= 3", now.Sub(midnight.Add(-90*time.Second)))
+		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at + toIntervalMinute(3) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND n <= 2)")
+		storeExec(t, w, "INSERT INTO {db}.usage_events SELECT * REPLACE (ingested_at + toIntervalSecond(180) AS ingested_at) FROM (SELECT * FROM {db}.usage_events WHERE merchant_id = {m} AND n >= 3)")
+		require.EqualValues(t, 8, storeCount(t, w, "SELECT count() FROM {db}.usage_events WHERE merchant_id = {m}"), "two copies of each")
+
+		require.EqualValues(t, 4, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+		rollUp(t, w)
+		require.EqualValues(t, 4, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "each counts in its first copy's window, once")
+		require.EqualValues(t, 4, storeCount(t, w, "SELECT count() FROM {db}.usage_events FINAL WHERE merchant_id = {m}"), "the raw reads agree")
+		balance(t, w.alpha, customer, 996, 4, 1000)
+	})
+
+	t.Run("OR-J24-S119/an-item-found-stored-is-settled-as-its-copy-says", func(t *testing.T) {
+		t.Run("an-accepted-copy-is-counted-and-not-refused-when-intake-would-now-refuse-it", func(t *testing.T) {
+			w, _ := exactlyOnceWorld(t)
+			customer, _ := fundedCustomer(t, w)
+			stream := newStream()
+			// Inside the ingest window by a minute: the retry, two minutes
+			// later, would be outside it.
+			items := occurredAt(unitItems(customer, 1, 1), w.clock.Now().Add(-retention.UsageIngestWindow+time.Minute))
+			failAfterStore(t, stream)
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+			require.Error(t, err)
+			w.clock.Advance(2 * time.Minute)
+
+			out := settleUsage(t, w.alpha, stream, items...)
+			require.Empty(t, out.Usage.Refused, "the host is told what the store counts")
+			require.EqualValues(t, 1, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity)
+		})
+		t.Run("a-refused-copy-is-answered-refused-and-never-billed-when-intake-would-now-accept-it", func(t *testing.T) {
+			w, _ := exactlyOnceWorld(t)
+			customer, _ := fundedCustomer(t, w)
+			stream := newStream()
+			// Ten minutes ahead: refused now, acceptable once the clock moves.
+			items := occurredAt(unitItems(customer, 1, 1), w.clock.Now().Add(10*time.Minute))
+			failAfterStore(t, stream)
+			_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
+			require.Error(t, err)
+			w.clock.Advance(10 * time.Minute)
+
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items})
+			require.EqualValues(t, 1, out.Usage.ThroughN)
+			require.Len(t, out.Usage.Refused, 1)
+			require.Equal(t, billing.CodeInvalidParam, out.Usage.Refused[0].Error.Code)
+			require.Zero(t, readUsage(t, w, w.alpha.MerchantID()).PeriodQuantity, "the refused copy counts nowhere")
+			balance(t, w.alpha, customer, 1000, 0, 1000)
+		})
+	})
+
+	t.Run("OR-J24-S120/a-syncs-failed-items-are-charged-in-one-spend-per-customer-and-currency", func(t *testing.T) {
+		w, _ := exactlyOnceWorld(t)
+		customer, _ := fundedCustomer(t, w)
+		// 300 failed items of 1: the hourly grace forgives 100, the rest
+		// is charged once, not item by item.
+		items := make([]billing.UsageItem, 300)
+		for i := range items {
+			items[i] = usageInput(customer, fmt.Sprintf("failed-%d", i), 1)
+			items[i].Outcome, items[i].Amount = billing.UsageFailed, ptr(int64(1))
+		}
+		settleUsage(t, w.alpha, newStream(), numbered(1, items...)...)
+		page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		require.NoError(t, err)
+		var charged, legs int64
+		for _, tx := range page.Items {
+			if tx.Amount < 0 {
+				charged, legs = charged-tx.Amount, legs+1
+			}
+		}
+		require.EqualValues(t, 200, charged, "what the grace left")
+		require.LessOrEqual(t, legs, int64(2), "one spend: its lot leg and any owed beyond it")
+	})
+}

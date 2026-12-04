@@ -234,7 +234,7 @@ func TestBackgroundJobs(t *testing.T) {
 		require.Contains(t, []string{"in_flight", "unknown_needs_verify"}, attempt())
 		// A gate's usage stream that stopped syncing; it is kept 61 days past its last sync.
 		streams := pgx.Identifier{w.schema, "usage_streams"}.Sanitize()
-		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+streams+" (merchant_id, id, created_at, last_sync_at, settled_through_n, receipts) VALUES ($1, $2, $3, $3, 0, '[]')",
+		_, err := w.pool.Exec(t.Context(), "INSERT INTO "+streams+" (merchant_id, id, created_at, last_sync_at, settled_through_n, settled_at) VALUES ($1, $2, $3, $3, 0, now())",
 			w.alpha.MerchantID().UUID(), uuid.New(), w.clock.Now())
 		require.NoError(t, err)
 		streamCount := func() int {

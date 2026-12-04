@@ -54,9 +54,15 @@ func computeUnits(n int64) billing.CaptureUsage {
 	return billing.CaptureUsage{EventType: "compute", Dimensions: map[string]int64{"units": n}}
 }
 
+// withRedis gives a world the Redis its holds and rate limits are kept in.
+func withRedis(t *testing.T) func(*world) {
+	return func(w *world) { w.deps.Redis = criticalRedis(t) }
+}
+
+// Usage holds are kept in the admission store, here in Redis.
 func TestBalanceHolds(t *testing.T) {
 	t.Run("OR-J23-S69/a-long-jobs-balance-hold-reduces-another-gates-available-balance", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, withRedis(t))
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
@@ -79,7 +85,7 @@ func TestBalanceHolds(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S70/a-request-past-the-remainder-is-refused-at-the-second-gate", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, withRedis(t))
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
@@ -99,7 +105,7 @@ func TestBalanceHolds(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S71/a-hold-that-settles-lower-returns-the-difference", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, withRedis(t))
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
@@ -125,7 +131,7 @@ func TestBalanceHolds(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S72/a-lapsed-usage-stream-releases-its-balance-holds", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, withRedis(t))
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
@@ -142,7 +148,7 @@ func TestBalanceHolds(t *testing.T) {
 	})
 
 	t.Run("OR-J23-S73/two-gates-racing-long-jobs-on-a-small-prepaid-balance-overshoot-at-most-the-bound", func(t *testing.T) {
-		w := newWorld(t)
+		w := newWorld(t, withRedis(t))
 		usageMeter(t, w.alpha, 100)
 		customer := billing.CustomerID(uuid.New())
 		const funded = 20_000

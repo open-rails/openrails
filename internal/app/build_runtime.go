@@ -32,6 +32,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/abusestate"
+	"github.com/open-rails/openrails/internal/admissionstate"
 	"github.com/open-rails/openrails/internal/captcha"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
@@ -247,6 +248,14 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		}
 	}()
 	fxRates := fx.NewRates(logger, fx.NewSource(opts.FXTransport), clock.Now)
+	// Usage holds and rate limits' counts: in Redis, shared by every
+	// replica, or in this process's memory on one node.
+	var admission *admissionstate.Store
+	if nilRedis(redisClient) {
+		admission = admissionstate.New(nil)
+	} else {
+		admission = admissionstate.New(redisClient)
+	}
 
 	// One sender for all of OpenRails' messages: the host's.
 	sender := opts.Email
@@ -291,6 +300,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 
 		CardAbuseGuard:    cardAbuseGuard,
 		AbuseState:        abuseState,
+		Admission:         admission,
 		CaptchaStore:      captchaStore,
 		CardFailureLedger: cardFailureLedger,
 		MoneyCharger:      moneyCharger,
@@ -299,6 +309,7 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 		return nil, err
 	}
 	database.SetUsageLedger(runtime.MoneyService)
+	runtime.MoneyService.SetAdmission(admission)
 	// MRR and revenue-runoff reads are cached for metrics.CacheTTL (10
 	// minutes): in Redis while it answers, in process memory otherwise.
 	runtime.MetricsService.Cache(redisClient, clock.Now, func() bool { return abuseState.RedisErr() == nil })

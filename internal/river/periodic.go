@@ -32,6 +32,8 @@ var Periodics = []Periodic{
 	{Args: HoldRecheckArgs{}, Every: HoldRecheckInterval},
 	// The replica set's incidents, as its members' disagreement stands.
 	{Args: ReplicaSetArgs{}, Every: ReplicaSetInterval},
+	// The event store's rollups, by ingest window.
+	{Args: UsageRollupArgs{}, Every: UsageRollupInterval},
 	{Args: CleanupExpiredDataArgs{}, Every: CleanupInterval},
 	// Queues every Stripe PSP's endpoint pass: Stripe disables or deletes an
 	// endpoint without telling us.

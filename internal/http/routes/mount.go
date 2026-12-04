@@ -19,6 +19,7 @@ import (
 	"github.com/open-rails/openrails/internal/billingauth"
 	"github.com/open-rails/openrails/internal/config"
 	"github.com/open-rails/openrails/internal/db"
+	"github.com/open-rails/openrails/internal/eventstore"
 	"github.com/open-rails/openrails/internal/http/middleware"
 	httprequest "github.com/open-rails/openrails/internal/http/request"
 	"github.com/open-rails/openrails/internal/http/router"
@@ -248,13 +249,16 @@ func (e *Env) checkoutSubmission(route Route) []router.Middleware {
 	}}
 }
 
-// eventStore answers event_store_required, after the route's gates, on a
-// deployment without the event store.
+// eventStore refuses usage routes when their store is missing or unavailable.
 func (e *Env) eventStore(route Route) router.Middleware {
 	return func(next router.Handler) router.Handler {
 		return func(r *httprequest.Request) {
 			if err := e.Runtime.RequireEventStore(route.Key()); err != nil {
-				r.AbortAPIError(api.Coded(billing.CodeEventStoreRequired, err.Error()))
+				code := billing.CodeEventStoreRequired
+				if errors.Is(err, eventstore.ErrUnavailable) {
+					code = billing.CodeServiceUnavailable
+				}
+				r.AbortAPIError(api.Coded(code, err.Error()))
 				return
 			}
 			next(r)

@@ -57,7 +57,6 @@ var Tables = map[string]Table{
 	"limit_windows":          {Rows, "rows are deleted a day after window_ends_at, a reset 61 days after window_starts_at."},
 	"consumptions":           {Rows, "rows are deleted a day after window_ends_at; a lifetime limit's go with the customer."},
 	"usage_streams":          {Rows, "rows are deleted 61 days after last_sync_at."},
-	"usage_holds":            {Rows, "rows; each sync replaces its stream's rows, close clears them, and they go with the stream."},
 	"signal_counts":          {Rows, "rows are deleted 90 days after hour_at."},
 	"usage_totals":           {Rows, "rows are deleted two days after their period is last read, 113 days after period_starts_at."},
 
@@ -81,7 +80,6 @@ var Tables = map[string]Table{
 	"subscriptions":          {Class: State},
 	"stored_card_checks":     {Class: State},
 	"product_access":         {Class: State},
-	"usage_deliveries":       {Class: State},
 	"psp_refresh_watermarks": {Class: State},
 	"psp_sync_state":         {Class: State},
 	"psp_reads":              {Class: State},

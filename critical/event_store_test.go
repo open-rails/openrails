@@ -78,7 +78,6 @@ func TestEventStore(t *testing.T) {
 	t.Run("OR-J24-S40/new-migrates-clickhouse-idempotently-and-refuses-another-store", storeMigrationsAndIdentity)
 	t.Run("OR-J24-S66/two-engines-migrating-one-fresh-clickhouse-database-together-both-start", concurrentStoreMigrations)
 	t.Run("OR-J24-S69/the-servers-default-clickhouse-is-optional-and-a-named-one-is-waited-for", serverClickHouseDefault)
-	t.Run("OR-J24-S98/a-store-whose-table-keeps-no-insert-deduplication-window-is-refused", storeWithoutDeduplication)
 	t.Run("OR-J24-S99/raw-usage-events-are-kept-the-deployments-days-from-ingestion", rawEventsKept)
 	t.Run("OR-J24-S41/public-config-reports-whether-usage-is-served", func(t *testing.T) {
 		require.True(t, usageFlag(t, newAuthorityWorld(t)))
@@ -252,8 +251,7 @@ func storeMigrationsAndIdentity(t *testing.T) {
 		require.NoError(t, rows.Err())
 		return names
 	}
-	installed := []string{"limit_usage", "limit_usage_mv", "schema_migrations", "store", "usage_events", "usage_events_mv", "usage_history", "usage_history_charges_mv",
-		"usage_history_events_mv", "usage_intake", "usage_periods", "usage_periods_charges_mv", "usage_periods_events_mv"}
+	installed := []string{"limit_usage", "schema_migrations", "store", "usage_events", "usage_history", "usage_periods"}
 	require.Equal(t, installed, tables())
 
 	// A restart and an explicit migration change nothing.
@@ -280,26 +278,6 @@ func storeMigrationsAndIdentity(t *testing.T) {
 	require.NoError(t, err)
 	_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: billing.UsageStreamID(uuid.Must(uuid.NewV7()))})
 	requireNoStore(t, err)
-}
-
-// storeWithoutDeduplication: a table that keeps no deduplication window
-// could count a retried insert twice, so New and MigrateClickHouse refuse the
-// store until the table keeps one again.
-func storeWithoutDeduplication(t *testing.T) {
-	w := newWorld(t)
-	ctx := t.Context()
-	conn := w.deps.ClickHouse
-	require.NoError(t, w.engine.Close(context.Background()))
-	w.engine = nil
-	history := "`" + w.schema + "`.usage_history"
-	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 10"))
-	require.ErrorContains(t, openrailsNewErr(ctx, w.cfg, w.deps), "usage_history keeps non_replicated_deduplication_window = 10, at least 360000")
-	require.ErrorContains(t, openrails.MigrateClickHouse(ctx, w.pool, conn, w.cfg.ClickHouse), "usage_history keeps non_replicated_deduplication_window")
-
-	require.NoError(t, conn.Exec(ctx, "ALTER TABLE "+history+" MODIFY SETTING non_replicated_deduplication_window = 360000"))
-	engine, err := openrails.New(ctx, w.cfg, w.deps)
-	require.NoError(t, err)
-	w.engine = engine
 }
 
 // rawEventsKept: raw usage events expire the deployment's days after they

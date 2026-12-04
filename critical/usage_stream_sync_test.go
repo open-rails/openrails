@@ -124,7 +124,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		require.Zero(t, customerLimit(t, w.alpha, customer, "quota").Held)
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		// Its successor resends the outbox against the dead stream with close:
-		// the first two answer their receipts, the third settles as late
+		// the first two answer that they settled, the third settles as late
 		// usage, and the close clears its usage holds for good.
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: outbox, Close: true})
 		require.EqualValues(t, 3, out.Usage.ThroughN)
@@ -341,23 +341,16 @@ func TestUsageStreamSyncs(t *testing.T) {
 		again, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: items})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, again.Usage.ThroughN)
-		require.Empty(t, again.Usage.Refused, "a resend answers its receipt")
+		require.Empty(t, again.Usage.Refused, "a resend answers that it settled")
+		// A changed payload under a settled number is not compared: the first
+		// copy stands, alone or beside the others.
 		changed := items[1]
 		changed.Dimensions = map[string]int64{"units": 3}
-		out, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{items[0], changed}})
-		require.NoError(t, err)
-		require.Len(t, out.Usage.Refused, 1)
-		require.Equal(t, billing.CodeIdempotencyKeyReused, refusedItem(t, out, 2).Error.Code)
-		require.Equal(t, http.StatusUnprocessableEntity, out.Usage.Refused[0].Status)
-		require.Equal(t, "usage[1]", *out.Usage.Refused[0].Error.Param)
-		balance(t, w.alpha, customer, 700, 300, 1000)
-		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: []billing.UsageItem{changed}})
-		require.Len(t, out.Usage.Refused, 1)
-		refused := refusedItem(t, out, 2)
-		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
-		require.Equal(t, billing.CodeIdempotencyKeyReused, refused.Error.Code)
-		require.Equal(t, "usage item 2 was settled with other terms", refused.Error.Message)
-		require.Equal(t, "usage[0]", *refused.Error.Param)
+		for _, resend := range [][]billing.UsageItem{{items[0], changed}, {changed}} {
+			out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: resend})
+			require.EqualValues(t, 2, out.Usage.ThroughN)
+			require.Empty(t, out.Usage.Refused)
+		}
 		balance(t, w.alpha, customer, 700, 300, 1000)
 		out = syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: items[:1]})
 		require.Empty(t, out.Usage.Refused)
