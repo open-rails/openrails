@@ -1,44 +1,48 @@
 name: Load qualification
 
-# The usage gate and usage path under load (tools/load): the SDK gate over
-# HTTP against the standalone server and against the embedded engine, on
-# PostgreSQL 18, Redis and ClickHouse 26.8, ramped until something saturates,
-# with the faults it must survive; the storage world measures ClickHouse's
-# bytes per usage event; the scale world ramps one merchant's 30,000
-# customers to 150k events/s on 30 gate processes and holds Postgres's and
-# ClickHouse's work at each step to the load gate. A failed check fails the
-# job. Manual only; one run costs about 45 runner minutes. GitHub-hosted
-# runners are shared hardware: their latency is noisy.
+# The usage path under load, at any OpenRails commit: the workflow, its
+# services and the world come from the dispatched ref; the system under test
+# and the harness built against it (tools/load, scripts/load before it moved)
+# from `ref`. A world is a plan file in tools/load/worlds that pins every
+# setting, so two commits run the same world on the same services and are
+# held to the same checks. a and b run the scale runner: the hot merchant
+# ramps while Postgres's, ClickHouse's and Redis's work is measured at each
+# step. faults runs the http, embedded and posting worlds; storage measures
+# ClickHouse's bytes per usage event. A failed check fails the job. Manual
+# only; one run of b costs about 15 runner minutes. GitHub-hosted runners are
+# shared hardware: their latency is noisy.
 on:
   workflow_dispatch:
     inputs:
-      runs-on:
-        description: Runner label (a dedicated runner for comparable numbers)
-        default: ubuntu-latest
-      ramp:
-        description: Hot merchant rates to step through, events/s (comma separated; empty for the default)
+      ref:
+        description: OpenRails commit (full SHA), branch or tag to measure; empty for the dispatched ref
         default: ""
-      scale_ramp:
-        description: The scale world's hot merchant rates, events/s (comma separated; empty for the default)
+      world:
+        description: "b: one merchant's 30,000 customers on 30 gate processes ramped to 150k events/s beside 4 merchants; a: one merchant's 2,500 customers on 4 gate processes ramped to 16k beside 3; faults; storage"
+        type: choice
+        options: [b, a, faults, storage]
+        default: b
+      ramp:
+        description: The hot merchant's rates, events/s (comma separated; empty for the world's). In a and b the hot gate processes are the top rate over the world's process rate.
         default: ""
       heavy_rows:
-        description: Usage events of the heavy customer in the daily posting at the month's end
-        default: "26000000"
-      worlds:
-        description: Worlds to run (http, embedded, posting, storage, scale)
-        default: http,embedded,posting
+        description: Usage events of the heavy customer in the posting world (empty for the plan's)
+        default: ""
+      runs-on:
+        description: Runner label (the approved 16-core runner, for comparable numbers)
+        default: ubuntu-24.04-16-core
 
 permissions:
   contents: read
 
 concurrency:
-  group: load-${{ github.ref }}
+  group: load-${{ inputs.world }}-${{ inputs.ref || github.sha }}
   cancel-in-progress: false
 
 jobs:
   load:
     name: Load qualification
-    runs-on: ${{ inputs.runs-on || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.runs-on || 'ubuntu-24.04-16-core' }}
     timeout-minutes: 55
     env:
       OPENRAILS_LOAD_DSN: postgres://postgres:postgres@127.0.0.1:5432/openrails_load?sslmode=disable
@@ -79,9 +83,31 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Check out the system under test
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          path: target
+          persist-credentials: false
+      - name: Find its harness
+        id: harness
+        run: |
+          set -euo pipefail
+          for dir in tools/load scripts/load; do
+            if [[ -f "target/$dir/main.go" ]]; then
+              mod="target/$dir/go.mod"
+              [[ -f "$mod" ]] || mod="target/tools/go.mod"
+              printf 'dir=target/%s\ngomod=%s\nsha=%s\n' "$dir" "$mod" "$(git -C target rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "no load harness at ${REF:-the dispatched ref}" >&2
+          exit 1
+        env:
+          REF: ${{ inputs.ref }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: tools/go.mod
+          go-version-file: ${{ steps.harness.outputs.gomod }}
           cache: false
       - uses: ./.github/actions/go-remote-cache
         with:
@@ -90,40 +116,46 @@ jobs:
         with:
           family: critical
       - name: Build the driver
-        working-directory: tools/load
+        working-directory: ${{ steps.harness.outputs.dir }}
         run: GOWORK=off go build -o "$RUNNER_TEMP/load" .
       - name: Run
         timeout-minutes: 45
         env:
+          WORLD: ${{ inputs.world || 'b' }}
           RAMP: ${{ inputs.ramp }}
-          SCALE_RAMP: ${{ inputs.scale_ramp }}
-          HEAVY_ROWS: ${{ inputs.heavy_rows || '26000000' }}
-          WORLDS: ${{ inputs.worlds || 'http,embedded,posting' }}
+          HEAVY_ROWS: ${{ inputs.heavy_rows }}
           OPENRAILS_LOAD_CLICKHOUSE_CONTAINER: ${{ job.services.clickhouse.id }}
           OPENRAILS_LOAD_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           nproc; free -m; df -h /
-          args=(-out "$RUNNER_TEMP/load-results" -heavy-rows "$HEAVY_ROWS" -worlds "$WORLDS")
-          if [[ -n "$RAMP" ]]; then args+=(-ramp "$RAMP"); fi
-          if [[ -n "$SCALE_RAMP" ]]; then args+=(-scale-ramp "$SCALE_RAMP"); fi
+          args=(-out "$RUNNER_TEMP/load-results" -plan "$GITHUB_WORKSPACE/tools/load/worlds/$WORLD.json")
+          if [[ -n "$RAMP" ]]; then args+=(-ramp "$RAMP" -scale-ramp "$RAMP"); fi
+          if [[ -n "$HEAVY_ROWS" ]]; then args+=(-heavy-rows "$HEAVY_ROWS"); fi
           "$RUNNER_TEMP/load" run "${args[@]}"
       - name: Summary and service logs
         if: ${{ always() }}
         env:
+          WORLD: ${{ inputs.world || 'b' }}
+          REF: ${{ inputs.ref }}
+          SHA: ${{ steps.harness.outputs.sha }}
+          HARNESS: ${{ steps.harness.outputs.dir }}
           POSTGRES: ${{ job.services.postgres.id }}
           REDIS: ${{ job.services.redis.id }}
           CLICKHOUSE: ${{ job.services.clickhouse.id }}
         run: |
           out="$RUNNER_TEMP/load-results"
           mkdir -p "$out"
+          printf 'world=%s\nref=%s\nsha=%s\nharness=%s\nworkflow_sha=%s\n' "$WORLD" "${REF:-$GITHUB_REF_NAME}" "$SHA" "${HARNESS#target/}" "$GITHUB_SHA" > "$out/target.txt"
+          printf '# World %s at %s (`%s`)\n\n' "$WORLD" "${REF:-$GITHUB_REF_NAME}" "$SHA" >> "$GITHUB_STEP_SUMMARY"
           if [[ -f "$out/summary.md" ]]; then cat "$out/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
           for c in "postgres $POSTGRES" "redis $REDIS" "clickhouse $CLICKHOUSE"; do docker logs --tail 2000 "${c#* }" > "$out/load-${c%% *}.log" 2>&1 || true; done
+          docker exec "$REDIS" redis-cli INFO commandstats > "$out/redis-commandstats.txt" 2>&1 || true
           docker exec "$CLICKHOUSE" clickhouse-client --query "SELECT event_time, level, logger_name, message FROM system.text_log WHERE level <= 'Warning' ORDER BY event_time DESC LIMIT 500 FORMAT TSV" > "$out/clickhouse-warnings.tsv" 2>&1 || true
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ always() }}
         with:
-          name: load-results
+          name: load-results-${{ inputs.world || 'b' }}-${{ steps.harness.outputs.sha || github.sha }}
           path: ${{ runner.temp }}/load-results/
           if-no-files-found: warn
           retention-days: 30

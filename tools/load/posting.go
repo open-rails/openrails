@@ -283,9 +283,9 @@ func (e *env) syncAll(ctx context.Context, c *openrails.Client, stream billing.U
 
 // cloneHeavy copies the customer's one event n times in ClickHouse, spread
 // back over the month so far: a month of a heavy customer's usage, which the
-// rollups every posting of the customer reads sum. The copies go in as
-// intake inserts them, so every rollup counts them. Each
-// copy keeps the event's pricing period, so it is spread back no further
+// rollups every posting of the customer reads sum. The copies go into
+// usage_events as a sync's do, and the rollup job counts them. Each copy
+// keeps the event's pricing period, so it is spread back no further
 // than that period's start: intake never dates an event before its period
 // (an earlier copy would be usage of the previous period filed under this
 // one, which no posting of either period reads).
@@ -303,12 +303,13 @@ func (e *env) cloneHeavy(ctx context.Context, database string, merchant billing.
 	}
 	spread := max(int64(now.Sub(from).Seconds())-60, 1)
 	back := fmt.Sprintf("toIntervalSecond(number %% %d)", spread)
-	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_intake (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, source, source_id, "+
-		"stream_id, n, occurred_at, admitted_at, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
-		"`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`) "+
-		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, source, concat(source_id, '-', toString(number)), "+
-		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, ingested_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
-		"charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated "+
+	q := fmt.Sprintf("INSERT INTO `%[1]s`.usage_events (merchant_id, event_id, customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, source_id, "+
+		"stream_id, n, occurred_at, admitted_at, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
+		"`charges.meter`, `charges.cell`, `charges.price_id`, `charges.quantity`, `charges.stated`, "+
+		"`limits.key`, `limits.window_starts_at`, `limits.window_ends_at`, `limits.units`) "+
+		"SELECT merchant_id, generateUUIDv4(number), customer_id, currency, event_type, invoker, invoker_type, outcome, refusal, source, concat(source_id, '-', toString(number)), "+
+		"stream_id, n + 1000000 + number, occurred_at - %[2]s, admitted_at - %[2]s, period_starts_at, dimensions, metadata, stated, charged, forgiven, "+
+		"charges.meter, charges.cell, charges.price_id, charges.quantity, charges.stated, limits.key, limits.window_starts_at, limits.window_ends_at, limits.units "+
 		"FROM `%[1]s`.usage_events AS src CROSS JOIN numbers(%[3]d) AS num WHERE src.merchant_id = toUUID('%[4]s') AND src.customer_id = toUUID('%[5]s')",
 		database, back, n, merchant, customer)
 	if err := e.ch.Exec(ctx, q); err != nil {
