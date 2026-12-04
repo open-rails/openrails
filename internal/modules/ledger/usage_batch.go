@@ -205,7 +205,7 @@ func (s *Service) FinishUsageActions(ctx context.Context, q *gen.Queries, change
 // balance deadline, and for usage the collection threshold, account by
 // account in (customer, currency) order, the order every transaction locks
 // money accounts in. With args.Usage only the accounts that can cross an
-// alert are checked: a first usage opens a zero
+// alert are checked: a first usage opens a zero balance.
 func (s *Service) CheckUsageBalances(ctx context.Context, txDB *db.DB, args UsageBalancesArgs) error {
 	merchantID := args.MerchantID
 	ctx = merchant.WithID(ctx, billing.MerchantID(merchantID))

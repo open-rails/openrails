@@ -6,10 +6,11 @@ import (
 	"github.com/open-rails/openrails/internal/eventstore"
 )
 
-// UsageSettlement collects a sync's events, settled and refused, and the
-// balances its failed items took from. The sync has the store take them
-// before it commits.
+// UsageSettlement collects an intake's events, settled and refused, and the
+// balances its failed items took from. Intake has the store take them before
+// it commits. id is the attempt's own, minted when it starts.
 type UsageSettlement struct {
+	id      uuid.UUID
 	store   *eventstore.Store
 	events  []eventstore.UsageEvent
 	changed []UsageAccount
@@ -18,9 +19,9 @@ type UsageSettlement struct {
 	stored map[uuid.UUID]eventstore.UsageEvent
 }
 
-// NewUsageSettlement starts a sync's usage intake into store.
+// NewUsageSettlement starts one attempt of an intake into store.
 func NewUsageSettlement(store *eventstore.Store) *UsageSettlement {
-	return &UsageSettlement{store: store}
+	return &UsageSettlement{id: uuid.Must(uuid.NewV7()), store: store}
 }
 
 // Changed are the balances the settled usage took from.

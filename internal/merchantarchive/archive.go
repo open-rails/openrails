@@ -200,15 +200,7 @@ func Export(ctx context.Context, database *db.DB, clock clockwork.Clock, id bill
 		if err != nil {
 			return err
 		}
-		binding, err := q.GetMerchantTenantBinding(ctx, id.UUID())
-		if err != nil {
-			return err
-		}
-		tenantID := ""
-		if binding.TenantID != nil {
-			tenantID = binding.TenantID.String()
-		}
-		w, err := archivewire.NewWriterWithTenant(out, id.String(), tenantID, plan.SchemaDigest, catalogRevision)
+		w, err := archivewire.NewWriter(out, id.String(), plan.SchemaDigest, catalogRevision)
 		if err != nil {
 			return err
 		}
@@ -275,17 +267,6 @@ func Restore(ctx context.Context, database *db.DB, clock clockwork.Clock, id bil
 			return err
 		}
 		q := gen.New(tx)
-		binding, err := q.GetMerchantTenantBinding(ctx, id.UUID())
-		if err != nil {
-			return err
-		}
-		tenantID := ""
-		if binding.TenantID != nil {
-			tenantID = binding.TenantID.String()
-		}
-		if header.TenantID != tenantID {
-			return &Error{Code: "merchant_mismatch"}
-		}
 		reader := archivewire.NewReader(verified)
 		if _, err := reader.ReadHeader(); err != nil {
 			return err

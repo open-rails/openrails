@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails/internal/custodians"
+	hscust "github.com/open-rails/openrails/internal/custodians/hyperswitch"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments"
@@ -30,13 +31,14 @@ func (mockSpreedlyCustodian) ValidateBinding(raw custodians.FrozenBinding) error
 	return nil
 }
 
-func TestValidateEngineInstrumentRefusesUnknownProtocol(t *testing.T) {
+func TestValidateEngineInstrumentRefusesUnqualifiedCustodian(t *testing.T) {
 	spreedly := mockSpreedlyCustodian{
 		StaticAdapter: custodians.NewStaticAdapter(custodians.Descriptor{
-			Kind:            "spreedly",
-			ProxyRails:      []models.Rail{models.RailNMI},
-			Protocol:        custodians.Protocol("spreedly"),
-			RequiresBinding: true,
+			Kind:                "spreedly",
+			ProxyRails:          []models.Rail{models.RailNMI},
+			CaptureMode:         custodians.CaptureNone,
+			RequiresCustomerRef: true,
+			RequiresBinding:     true,
 		}),
 	}
 	reg := custodians.NewRegistry(spreedly)
@@ -53,8 +55,8 @@ func TestValidateEngineInstrumentRefusesUnknownProtocol(t *testing.T) {
 	require.Error(t, payments.ValidateCustodianBinding(reg, "spreedly", nil))
 	require.NoError(t, payments.ValidateCustodianBinding(reg, "spreedly", validBinding))
 
-	// Admission must refuse an unbound custodian whose protocol execution
-	// cannot charge, even with a valid frozen binding.
+	// Admission must refuse an unbound custodian with no capture/transport mode
+	// even when it carries a valid frozen binding.
 	require.Error(t, payments.ValidateEngineInstrumentWith(reg, string(models.RailNMI), inst, nil))
 	require.Error(t, payments.ValidateEngineInstrumentWith(reg, string(models.RailStripe), inst, validBinding))
 	require.Error(t, payments.ValidateEngineInstrumentWith(reg, string(models.RailNMI), inst, validBinding))
@@ -92,8 +94,17 @@ func TestHyperSwitchBindingFailsClosedWithoutFreezer(t *testing.T) {
 	_, err := payments.FreezeCustodianBindingFromScope(staticReg, scope, "https://hs.example")
 	require.Error(t, err)
 
-	// Nil registry (stateless decoder path) still requires and validates the
-	// HyperSwitch binding.
+	// Runtime registry with concrete HyperSwitch adapter validates the binding.
+	runtimeReg := custodians.NewRegistry(
+		custodians.StaticAdapterFor(models.CustodianNMI),
+		custodians.StaticAdapterFor(models.CustodianStripe),
+		custodians.StaticAdapterFor(models.CustodianBasisTheory),
+		hscust.New(),
+		custodians.StaticAdapterFor(models.CustodianPlatform),
+	)
+	custodians.SetDefault(runtimeReg)
+	t.Cleanup(func() { custodians.SetDefault(nil) })
+
 	require.Error(t, payments.ValidateEngineInstrument(string(models.RailNMI), inst, nil))
 	require.NoError(t, payments.ValidateEngineInstrument(string(models.RailNMI), inst, validBinding))
 }

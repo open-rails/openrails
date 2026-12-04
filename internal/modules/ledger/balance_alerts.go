@@ -277,7 +277,7 @@ func (s *Service) applyBalanceAction(ctx context.Context, q *gen.Queries, change
 }
 
 // CheckBalanceDeadline settles due grants under the customer lock before checking
-// the  An expiry and a threshold crossing can share a deadline.
+// the balance. An expiry and a threshold crossing can share a deadline.
 func (s *Service) CheckBalanceDeadline(ctx context.Context, txDB *db.DB, customer billing.CustomerID, currency string) error {
 	mid, err := merchant.Require(ctx)
 	if err != nil {

@@ -86,7 +86,6 @@ CREATE TABLE billing.merchants (
     tier_rules_revision bigint NOT NULL DEFAULT 0,
     tier_rules_digest text CHECK (tier_rules_digest IS NULL OR length(tier_rules_digest) = 64),
     tier_rules_generation bigint NOT NULL DEFAULT 0 CHECK (tier_rules_generation >= 0),
-    tenant_id uuid,
     writes text NOT NULL DEFAULT 'readonly' CHECK (writes IN ('full', 'limited', 'readonly')),
     rebills_held boolean NOT NULL DEFAULT true,
     destructive_armed boolean NOT NULL DEFAULT false,
@@ -96,14 +95,12 @@ CREATE TABLE billing.merchants (
     cancel_window_started_at timestamptz,
     cancels_in_window integer NOT NULL DEFAULT 0 CHECK (cancels_in_window >= 0),
     PRIMARY KEY (id),
-    CONSTRAINT merchants_tenant_group_check CHECK (tenant_id IS NULL OR (permission_group_id IS NOT NULL AND permission_group_id = id::text)),
     CONSTRAINT merchants_permission_group_deleted_check CHECK (permission_group_deleted_at IS NULL OR (deleted_at IS NOT NULL AND permission_group_id IS NOT NULL))
 );
 COMMENT ON TABLE billing.merchants IS 'The businesses OpenRails bills for, one row per merchant: its public name (slug), status, the AuthKit group that holds its staff permissions and its operator safety switches. A new merchant is readonly, its rebills held, its destructive actions disarmed and its catalog from a file until an operator changes them; each change is in merchant_config_changes.';
 COMMENT ON COLUMN billing.merchants.slug IS 'Public name, unique among live merchants; a renamed merchant answers only at its new name.';
 COMMENT ON COLUMN billing.merchants.permission_group_id IS 'The merchant''s AuthKit permission group, with no foreign key into the auth schema; NULL for a host-owned merchant without a control plane.';
 COMMENT ON COLUMN billing.merchants.permission_group_deleted_at IS 'When a deleted merchant''s permission group was deleted; a deleted merchant with its group and no time here has that deletion pending, and cannot be restored once it is set.';
-COMMENT ON COLUMN billing.merchants.tenant_id IS 'The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.';
 COMMENT ON COLUMN billing.merchants.manifest_bound_at IS 'When the standalone merchant manifest first created or bound this merchant; the manifest configures a merchant found by its name only once it holds this or has no user owner.';
 COMMENT ON COLUMN billing.merchants.tier_rules_revision IS 'The configuration revision whose trust rules are active: an older load cannot publish over them.';
 COMMENT ON COLUMN billing.merchants.tier_rules_digest IS 'The digest of the active trust rules; NULL when there are none.';
@@ -121,7 +118,6 @@ CREATE UNIQUE INDEX merchants_permission_group_id_key ON billing.merchants (perm
 CREATE INDEX merchants_pending_group_deletion_idx ON billing.merchants (deleted_at, id)
     WHERE deleted_at IS NOT NULL AND permission_group_id IS NOT NULL AND permission_group_deleted_at IS NULL;
 CREATE UNIQUE INDEX merchants_slug_key ON billing.merchants (slug) WHERE deleted_at IS NULL;
-CREATE UNIQUE INDEX merchants_tenant_id_key ON billing.merchants (tenant_id) WHERE tenant_id IS NOT NULL;
 
 CREATE FUNCTION billing.guard_merchant_group_binding() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing' AS $$
@@ -133,23 +129,8 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION billing.guard_merchant_tenant_binding() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    IF OLD.tenant_id IS NOT NULL AND (
-        NEW.tenant_id IS DISTINCT FROM OLD.tenant_id OR
-        NEW.permission_group_id IS DISTINCT FROM OLD.permission_group_id
-    ) THEN
-        RAISE EXCEPTION 'merchant tenant binding is immutable';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
 CREATE TRIGGER immutable_merchant_group_binding BEFORE UPDATE OF permission_group_id ON billing.merchants
     FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_group_binding();
-CREATE TRIGGER merchants_tenant_binding_immutable BEFORE UPDATE OF tenant_id, permission_group_id ON billing.merchants
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_merchant_tenant_binding();
 
 CREATE TABLE billing.merchant_config_changes (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
@@ -488,7 +469,7 @@ CREATE TABLE billing.destructive_actions (
     import_record_ids uuid[],
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT destructive_actions_admission_sequence_key UNIQUE (admission_sequence),
-    CONSTRAINT destructive_actions_import_record_ids_check CHECK (kind = 'erase_contact' AND cardinality(import_record_ids) > 0),
+    CONSTRAINT destructive_actions_import_record_ids_check CHECK (import_record_ids IS NULL OR (kind = 'erase_contact' AND cardinality(import_record_ids) > 0)),
     CONSTRAINT destructive_actions_lifecycle_check CHECK (
         (state = 'reserved' AND started_at IS NULL AND finished_at IS NULL)
         OR (state IN ('started', 'uncertain') AND started_at IS NOT NULL AND finished_at IS NULL)
@@ -1670,6 +1651,7 @@ CREATE TABLE billing.invoices (
     psp_id uuid,
     operation_id uuid,
     payment_id uuid,
+    reopens_payment_id uuid,
     last_payment_error jsonb,
     completed_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -1785,6 +1767,7 @@ CREATE TABLE billing.invoices (
 );
 COMMENT ON TABLE billing.invoices IS 'Every bill a customer pays or owes (a paid checkout''s invoice, a merchant invoice, a renewal whoever collects it, a period''s usage): its total in one currency, frozen once issued (a draft usage invoice''s grows as its period''s usage posts), and its payment state. Retention: permanent, never pruned.';
 COMMENT ON COLUMN billing.invoices.origin IS 'checkout (issued paid when its checkout session completed), merchant (a bill the merchant created for the customer), subscription (a renewal of a subscription) or usage (a period''s usage and running charges, billed in arrears).';
+COMMENT ON COLUMN billing.invoices.reopens_payment_id IS 'On a usage invoice of its own, the chargeback whose reopened debt it bills: issued at once, and settled again or voided when its dispute is won. NULL on every other invoice.';
 COMMENT ON COLUMN billing.invoices.status IS 'draft (a usage invoice still taking its period''s usage, issued at the period''s end), open (the bill awaits payment or its payment is in progress), paid (paid and fulfilled), void (withdrawn by the merchant, or a renewal its subscription''s end left unowed), uncollectible (a usage invoice the merchant wrote off; collecting it reopens it).';
 COMMENT ON COLUMN billing.invoices.number IS 'The invoice number, taken from invoice_number_seq when the invoice completes; unique per merchant, not consecutive.';
 COMMENT ON COLUMN billing.invoices.payment_method_id IS 'The card the latest attempt charged; a card the attempt saved from the customer''s token stays as evidence after it is removed.';
@@ -1842,10 +1825,13 @@ CREATE INDEX invoices_dunning_ends_idx ON billing.invoices (dunning_ends_at, mer
 CREATE INDEX invoices_usage_open_idx ON billing.invoices (merchant_id, customer_id, currency, due_at)
     WHERE origin = 'usage' AND status IN ('open', 'uncollectible');
 CREATE UNIQUE INDEX invoices_usage_draft_key ON billing.invoices (merchant_id, customer_id, currency)
-    WHERE origin = 'usage' AND status = 'draft';
+    WHERE origin = 'usage' AND status = 'draft' AND reopens_payment_id IS NULL;
 COMMENT ON INDEX billing.invoices_usage_draft_key IS 'A customer has at most one draft usage invoice in a currency: the period postings bill into.';
 CREATE INDEX invoices_usage_ends_idx ON billing.invoices (merchant_id, period_ends_at)
-    WHERE origin = 'usage' AND status <> 'draft';
+    WHERE origin = 'usage' AND status <> 'draft' AND reopens_payment_id IS NULL;
+CREATE UNIQUE INDEX invoices_reopens_payment_id_key ON billing.invoices (merchant_id, reopens_payment_id)
+    WHERE reopens_payment_id IS NOT NULL;
+COMMENT ON INDEX billing.invoices_reopens_payment_id_key IS 'A chargeback''s reopened debt is one usage invoice of its own.';
 CREATE UNIQUE INDEX invoices_usage_period_key ON billing.invoices (merchant_id, customer_id, currency, period_starts_at, period_ends_at)
     WHERE origin = 'usage';
 
@@ -1936,6 +1922,8 @@ CREATE INDEX payments_subscription_id_idx ON billing.payments (merchant_id, subs
 
 ALTER TABLE billing.invoices ADD CONSTRAINT invoices_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE billing.invoices ADD CONSTRAINT invoices_reopens_payment_id_fkey
+    FOREIGN KEY (merchant_id, customer_id, reopens_payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
 
 ALTER TABLE billing.checkout_sessions ADD CONSTRAINT checkout_sessions_payment_id_fkey
     FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id) DEFERRABLE INITIALLY DEFERRED;
@@ -2322,7 +2310,12 @@ BEGIN
                 WHERE merchant_id = p_merchant AND origin = 'usage' AND status IN ('draft', 'open', 'uncollectible')
                 GROUP BY customer_id, currency) i
               ON i.customer_id = r.customer_id AND i.currency = r.currency
-            WHERE COALESCE(i.due, 0) <> COALESCE(r.amount_due, 0)) THEN
+            WHERE COALESCE(i.due, 0) <> COALESCE(r.amount_due, 0))
+       OR EXISTS (SELECT 1 FROM billing.invoice_lines l
+            JOIN billing.invoices i ON i.merchant_id = l.merchant_id AND i.id = l.invoice_id AND i.origin = 'usage'
+            LEFT JOIN (SELECT line_id, sum(amount) AS amount FROM billing.usage_line_postings
+                WHERE merchant_id = p_merchant GROUP BY line_id) p ON p.line_id = l.id
+            WHERE l.merchant_id = p_merchant AND l.amount <> COALESCE(p.amount, 0)) THEN
         RAISE EXCEPTION 'billing restore balance integrity mismatch' USING ERRCODE = '23514';
     END IF;
 END;
@@ -3071,18 +3064,16 @@ CREATE TABLE billing.usage_streams (
     id uuid NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     last_sync_at timestamptz NOT NULL,
-    settled_through_n bigint NOT NULL CHECK (settled_through_n >= 0),
-    settled_at timestamptz NOT NULL,
+    stored_at timestamptz NOT NULL,
     closed_at timestamptz,
     PRIMARY KEY (merchant_id, id),
     CONSTRAINT usage_streams_last_sync_at_check CHECK (last_sync_at >= created_at),
     CONSTRAINT usage_streams_closed_at_check CHECK (closed_at IS NULL OR closed_at >= created_at)
 );
-COMMENT ON TABLE billing.usage_streams IS 'One reporter''s (a usage gate''s or a batch job''s) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.';
-COMMENT ON COLUMN billing.usage_streams.id IS 'The UUID the client chose; ust_ on the wire.';
-COMMENT ON COLUMN billing.usage_streams.settled_through_n IS 'The highest usage item number settled; items settle in order.';
-COMMENT ON COLUMN billing.usage_streams.settled_at IS 'When the stream was created or last settled further, by the database''s clock. A gate sends its unsettled items from the next number on, the same or more each time, so every attempt of them came after it and after they occurred: an earlier copy in the event store is looked for no further back than the later of the two, and items whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.';
-COMMENT ON COLUMN billing.usage_streams.closed_at IS 'Usage against a closed stream still settles.';
+COMMENT ON TABLE billing.usage_streams IS 'A usage gate''s session: its usage holds, liveness and close, and the bound on what it may resend. Its events are in the event store, identified by their own ids; a sync stores them there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.';
+COMMENT ON COLUMN billing.usage_streams.id IS 'The UUID the gate chose; ust_ on the wire.';
+COMMENT ON COLUMN billing.usage_streams.stored_at IS 'When the stream was created or a first send (a sync not marked as a resend) last stored events, by the database''s clock. A gate marks every sync carrying an event it sent before, so every event a later sync carries was first sent after it: an earlier copy is looked for no further back than it and the events'' timestamps, and events whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.';
+COMMENT ON COLUMN billing.usage_streams.closed_at IS 'Events sent on a closed stream are still stored.';
 
 CREATE INDEX usage_streams_last_sync_at_idx ON billing.usage_streams (merchant_id, last_sync_at);
 

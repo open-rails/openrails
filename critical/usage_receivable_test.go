@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/checkout"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/payments"
 )
@@ -169,7 +170,8 @@ func TestUsageReceivable(t *testing.T) {
 			require.EqualValues(t, 500_000, reopened.Total, "the reopened debt is billed without usage terms")
 			require.Equal(t, billing.InvoiceOpen, reopened.Status)
 			require.Len(t, usageInvoices(t, a.alpha, customer), 2)
-			billed, err := ledger.NewService(configuredDB(t, w), w.clock).BillDueUsageAccount(ctx, customer.UUID(), "USD", w.clock.Now())
+			database := configuredDB(t, w)
+			billed, err := ledger.NewService(database, checkout.NewMoneyService(database, w.clock).CanCollectUsage, w.clock).BillDueUsageAccount(ctx, customer.UUID(), "USD", w.clock.Now())
 			require.NoError(t, err)
 			require.False(t, billed, "nothing is left to bill")
 		})
@@ -217,7 +219,7 @@ func TestUsageReceivable(t *testing.T) {
 		win(t, w, service, payment, chargeback.ID, 14_330_000, "surplus-won")
 		owedIsReceivable(t, a, customer, 0)
 		require.Equal(t, []int64{14_321_000}, reopenedDebt(t, w), "nothing is owed again")
-		require.Equal(t, []int64{14_320_000}, overpaymentRefunds(t, w, payment), "refunded through the rail")
+		require.Equal(t, []int64{14_320_000}, overpaymentRefunds(t, w, customer), "refunded through the rail")
 		noGrants(t, a.alpha, customer)
 		require.Equal(t, map[string]int64{"usage_revenue": 14_321_000}, revenueIn(t, a.alpha, window(w), "USD"), "the loss given back; paying twice is refunded, not revenue")
 		require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
@@ -273,7 +275,7 @@ func TestUsageReceivable(t *testing.T) {
 			owedIsReceivable(t, a, customer, 9_321_000)
 			win(t, w, service, payment, chargeback.ID, 9_330_000, "won-recovery")
 			owedIsReceivable(t, a, customer, 0)
-			require.Empty(t, overpaymentRefunds(t, w, payment))
+			require.Empty(t, overpaymentRefunds(t, w, customer))
 			noGrants(t, a.alpha, customer)
 			require.Equal(t, map[string]int64{"usage_revenue": 14_321_000, "refunds": -5_000_000}, revenueIn(t, a.alpha, window(w), "USD"))
 			booksAudited(t, w)
@@ -308,9 +310,9 @@ func usageLinesAreTheOwedLog(t *testing.T) {
 	a, _, customer := usageBillingWorldAt(t, true, 11*time.Hour)
 	w := a.world
 	priceMeter(t, a.alpha, "storage", "storage", "gb", "USD", catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3_000_000, DivideBy: 1}})
-	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
-		Dimensions: map[string]int64{"gb": 2}, Source: "critical", SourceID: "lines-storage"}
-	settleUsage(t, a.alpha, newStream(), numbered(1, usageInput(customer, "lines-compute", 1), storage)...)
+	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+		Properties: billing.UsageProperties{"gb": 2}, Source: "critical", ID: "lines-storage"}
+	settleUsage(t, a.alpha, newStream(), usageInput(customer, "lines-compute", 1), storage)
 	_, err := a.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lines", CustomerID: customer, Currency: "USD", RatePerHour: 360_000})
 	require.NoError(t, err)
 	fleet := quietFleet(t, w)
@@ -348,7 +350,7 @@ func lateUsageBilledNextOnce(t *testing.T) {
 	// Usage of the billed period, settled late, reaches the threshold: the
 	// check bills it at once on the next period's invoice.
 	late := usageInput(customer, "after-the-bill", 1)
-	late.OccurredAt = start.Add(time.Hour)
+	late.Timestamp = start.Add(time.Hour)
 	oneUsage(t, a.alpha, late)
 	runUsageDue(t, fleet)
 	runUsageDue(t, fleet)
@@ -507,12 +509,12 @@ func usageSettlements(t *testing.T, w *world) []int64 {
 		" WHERE p.merchant_id = $1 AND p.reversal_kind IS NULL ORDER BY p.created_at, p.id")
 }
 
-// overpaymentRefunds are the overpayment refunds of alpha's payment, in the
-// order reserved, whatever their status.
-func overpaymentRefunds(t *testing.T, w *world, payment billing.PaymentID) []int64 {
+// overpaymentRefunds are the overpayment refunds of the customer's payments
+// at alpha, in the order reserved, whatever their status.
+func overpaymentRefunds(t *testing.T, w *world, customer billing.CustomerID) []int64 {
 	t.Helper()
 	rows, err := w.pool.Query(t.Context(), "SELECT -amount FROM "+booksTable(w, "payments")+
-		" WHERE merchant_id = $1 AND refunded_payment_id = $2 AND refund_reason = 'overpayment' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), payment.UUID())
+		" WHERE merchant_id = $1 AND customer_id = $2 AND refund_reason = 'overpayment' ORDER BY created_at, id", w.alpha.MerchantID().UUID(), customer.UUID())
 	require.NoError(t, err)
 	out, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	require.NoError(t, err)

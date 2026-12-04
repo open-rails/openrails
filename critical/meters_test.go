@@ -32,11 +32,10 @@ products:
 `, meter, pricing))
 }
 
-// chatEvent is one chat usage item of the customer's carrying dimensions
-// and metadata.
-func chatEvent(customer billing.CustomerID, id string, dimensions map[string]int64, metadata map[string]any) billing.UsageItem {
-	return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "chat",
-		Dimensions: dimensions, Metadata: metadata, Source: "critical", SourceID: id}
+// chatEvent is one chat usage event of the customer's carrying properties.
+func chatEvent(customer billing.CustomerID, id string, properties billing.UsageProperties) billing.UsageEvent {
+	return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "chat",
+		Properties: properties, Source: "critical", ID: id}
 }
 
 func TestMeters(t *testing.T) {
@@ -46,11 +45,11 @@ func TestMeters(t *testing.T) {
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum, value_property: $.usage.tokens}`,
 			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '10'}}}`)
 		// The top-level tokens is not the property the path names.
-		oneUsage(t, w.alpha, chatEvent(customer, "nested", nil, map[string]any{"usage": map[string]any{"tokens": 12}, "tokens": 99}))
+		oneUsage(t, w.alpha, chatEvent(customer, "nested", billing.UsageProperties{"usage": map[string]any{"tokens": 12}, "tokens": 99}))
 		balance(t, w.alpha, customer, 880, 120, 1000)
 	})
 
-	t.Run("OR-J24-S128/a-meter-naming-no-value-property-reads-value-as-a-number-or-a-numeric-string", func(t *testing.T) {
+	t.Run("OR-J24-S128/a-meter-naming-no-value-property-reads-value-and-refuses-an-event-without-one", func(t *testing.T) {
 		w := newWorld(t)
 		customer, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum}`,
@@ -58,11 +57,17 @@ func TestMeters(t *testing.T) {
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, "value", meter.ValueProperty)
-		settleUsage(t, w.alpha, newStream(), numbered(1,
-			chatEvent(customer, "number", map[string]int64{"value": 7}, nil),
-			chatEvent(customer, "string", nil, map[string]any{"value": "5"}),
-			// The meter's key is no longer where it reads.
-			chatEvent(customer, "keyed", map[string]int64{"tokens": 40}, nil))...)
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{
+			chatEvent(customer, "number", billing.UsageProperties{"value": 7}),
+			chatEvent(customer, "string", billing.UsageProperties{"value": "5"}),
+			// The meter's key is not where it reads: with no value the event
+			// is refused, never counted as zero.
+			chatEvent(customer, "keyed", billing.UsageProperties{"tokens": 40})}})
+		require.Len(t, out.Refused, 1)
+		refused := refusedItem(t, out, 2)
+		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
+		require.Equal(t, billing.CodeUsageValueMissing, refused.Error.Code)
+		require.Equal(t, "events[2].properties.value", *refused.Error.Param)
 		balance(t, w.alpha, customer, 880, 120, 1000)
 	})
 
@@ -74,10 +79,9 @@ func TestMeters(t *testing.T) {
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "requests")
 		require.NoError(t, err)
 		require.Empty(t, meter.ValueProperty, "a count meter reads no value")
-		settleUsage(t, w.alpha, newStream(), numbered(1,
-			chatEvent(customer, "five", map[string]int64{"value": 5}, nil),
-			chatEvent(customer, "zero", nil, map[string]any{"value": "0"}),
-			chatEvent(customer, "none", nil, nil))...)
+		settleUsage(t, w.alpha, newStream(), chatEvent(customer, "five", billing.UsageProperties{"value": 5}),
+			chatEvent(customer, "zero", billing.UsageProperties{"value": "0"}),
+			chatEvent(customer, "none", nil))
 		balance(t, w.alpha, customer, 970, 30, 1000)
 	})
 
@@ -87,12 +91,12 @@ func TestMeters(t *testing.T) {
 		individual, _ := fundedCustomer(t, w)
 		declareMetered(t, w.alpha, `tokens: {event_type: chat, aggregation: sum}`,
 			`{meter: tokens, pricing: {model: per_unit, per_unit: {unit_amount: '3'}}}`)
-		oneUsage(t, w.alpha, chatEvent(aggregated, "window", nil, map[string]any{"value": 100}))
-		var each []billing.UsageItem
+		oneUsage(t, w.alpha, chatEvent(aggregated, "window", billing.UsageProperties{"value": 100}))
+		var each []billing.UsageEvent
 		for i := range 100 {
-			each = append(each, chatEvent(individual, fmt.Sprintf("request-%d", i), map[string]int64{"value": 1}, nil))
+			each = append(each, chatEvent(individual, fmt.Sprintf("request-%d", i), billing.UsageProperties{"value": 1}))
 		}
-		settleUsage(t, w.alpha, newStream(), numbered(1, each...)...)
+		settleUsage(t, w.alpha, newStream(), each...)
 		for _, customer := range []billing.CustomerID{aggregated, individual} {
 			balance(t, w.alpha, customer, 700, 300, 1000)
 		}
@@ -117,21 +121,19 @@ func TestMeters(t *testing.T) {
 		meter, err := invoke[*billing.Meter](t.Context(), w.alpha, "GetMeter", "tokens")
 		require.NoError(t, err)
 		require.Equal(t, map[string]string{"model": "model", "tier": "$.plan.tier"}, meter.Dimensions)
-		pro := func(model string) map[string]any {
-			return map[string]any{"model": model, "plan": map[string]any{"tier": "pro"}}
+		pro := func(model string, tokens int64) billing.UsageProperties {
+			return billing.UsageProperties{"tokens": tokens, "model": model, "plan": map[string]any{"tier": "pro"}}
 		}
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1,
-			chatEvent(customer, "x", map[string]int64{"tokens": 5}, pro("gpt-x")),
-			chatEvent(customer, "y", map[string]int64{"tokens": 2}, pro("gpt-y")),
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{chatEvent(customer, "x", pro("gpt-x", 5)),
+			chatEvent(customer, "y", pro("gpt-y", 2)),
 			// The filter leaves the free tier out: it is not priced.
-			chatEvent(customer, "free", map[string]int64{"tokens": 100}, map[string]any{"model": "gpt-x", "plan": map[string]any{"tier": "free"}}),
-			chatEvent(customer, "unpriced", map[string]int64{"tokens": 1}, pro("gpt-z")))})
-		require.EqualValues(t, 4, out.Usage.ThroughN)
-		require.Len(t, out.Usage.Refused, 1)
-		refused := refusedItem(t, out, 4)
+			chatEvent(customer, "free", billing.UsageProperties{"tokens": 100, "model": "gpt-x", "plan": map[string]any{"tier": "free"}}),
+			chatEvent(customer, "unpriced", pro("gpt-z", 1))}})
+		require.Len(t, out.Refused, 1)
+		refused := refusedItem(t, out, 3)
 		require.Equal(t, http.StatusUnprocessableEntity, refused.Status)
 		require.Equal(t, billing.CodeUsageNotPriced, refused.Error.Code)
-		require.Equal(t, "usage[3].metadata.model", *refused.Error.Param)
+		require.Equal(t, "events[3].properties.model", *refused.Error.Param)
 		balance(t, w.alpha, customer, 890, 110, 1000)
 	})
 }

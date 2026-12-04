@@ -11,7 +11,6 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	nmiint "github.com/open-rails/openrails/internal/integrations/nmi"
-	"github.com/open-rails/openrails/internal/modules/catalog/providercatalog"
 	"github.com/open-rails/openrails/internal/pspimport"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/reconcile"
@@ -45,6 +44,24 @@ func (r *Rail) RequiresPlausibleRoster() bool { return true }
 // IsCredentialsRejected reports whether err indicates NMI rejected the PSP's credentials.
 func (r *Rail) IsCredentialsRejected(err error) bool {
 	return errors.Is(err, nmiint.ErrCredentialsRejected)
+}
+
+// AdoptionSubscriptionID extracts the provider subscription ID from an NMI
+// subscription payload passed to Importer.AdoptNMISubscription.
+func (r *Rail) AdoptionSubscriptionID(sub any) (string, error) {
+	switch v := sub.(type) {
+	case nmiint.V5Subscription:
+		return v.ID, nil
+	case *nmiint.V5Subscription:
+		if v == nil {
+			return "", errors.New("nmi subscription is nil")
+		}
+		return v.ID, nil
+	case string:
+		return v, nil
+	default:
+		return "", fmt.Errorf("nmi: unsupported adoption subscription type %T", sub)
+	}
 }
 
 // importSource reads an NMI gateway: v5 customers (vault ids, billing and
@@ -146,7 +163,7 @@ func nmiCustomer(c nmiint.V5Customer) (rails.ImportRecord, error) {
 			f.Add(name, v)
 		}
 	}
-	remote, err := reconcile.NMIRemotePaymentMethods(c)
+	remote, err := RemotePaymentMethods(c)
 	if err != nil {
 		return rails.ImportRecord{}, err
 	}
@@ -169,7 +186,7 @@ func (s *importSource) subscription(sub nmiint.V5Subscription, row nmiint.Recurr
 		return rails.ImportRecord{}, fmt.Errorf("nmi subscription %s states no amount", ref)
 	}
 	if sub.Plan != nil {
-		if plan := providercatalog.NMIPlan(*sub.Plan); plan.Ref != "" {
+		if plan := NMIPlan(*sub.Plan); plan.Ref != "" {
 			data.PlanTerms = &plan
 		}
 		data.Plan = strings.TrimSpace(sub.Plan.ID)
@@ -184,7 +201,7 @@ func (s *importSource) subscription(sub nmiint.V5Subscription, row nmiint.Recurr
 		data.NextBillingAt = &next
 	}
 	data.Evidence, _ = json.Marshal(map[string]any{"source": "nmi_psp_import", "subscription": sub, "recurring": row})
-	remote, err := reconcile.NMIRemoteSubscription(sub, now)
+	remote, err := RemoteSubscription(sub, now)
 	if err != nil {
 		return rails.ImportRecord{}, err
 	}
@@ -201,7 +218,7 @@ func (s *importSource) History(ctx context.Context, since, until time.Time, last
 	if last {
 		through = time.Time{}
 	}
-	txns, err := reconcile.NMIChangedTransactions(ctx, s.client, since, through, until)
+	txns, err := ChangedTransactions(ctx, s.client, since, through, until)
 	if err != nil {
 		return nil, fmt.Errorf("nmi transactions: %w", err)
 	}

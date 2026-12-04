@@ -217,20 +217,22 @@ func (s *Service) PublicPSPs(ctx context.Context, id billing.MerchantID, armed f
 				continue
 			}
 		}
-		if custodian != nil && custodian.Kind == models.CustodianPlatform {
-			if !platformRead {
-				platformConfig, platformErr = s.PlatformCustodianConfig(ctx, id, custodian.ID)
-				platformRead = true
+		if custodian != nil {
+			if desc, ok := custodians.DescriptorOf(custodian.Kind); ok && desc.Hosted {
+				if !platformRead {
+					platformConfig, platformErr = s.PlatformCustodianConfig(ctx, id, custodian.ID)
+					platformRead = true
+				}
+				cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), Custodian: custodian.Kind, Flow: desc.BrowserFlow, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
+				if platformErr != nil {
+					cfg.Status, cfg.RetryAfter = billing.PSPTemporarilyUnavailable, pspRetryAfterSeconds
+				} else {
+					cfg.Config = map[string]string{"public_api_key": platformConfig.PublicAPIKey}
+				}
+				pspNoted.Clear(scope.ID)
+				out = append(out, cfg)
+				continue
 			}
-			cfg := PublicPSPConfig{PSPID: billing.PSPID(scope.ID), Key: scope.Key, Rail: billing.Rail(scope.Rail), Custodian: models.CustodianPlatform, Flow: FlowTokenize, DisplayName: rails.DisplayName(models.Rail(scope.Rail))}
-			if platformErr != nil {
-				cfg.Status, cfg.RetryAfter = billing.PSPTemporarilyUnavailable, pspRetryAfterSeconds
-			} else {
-				cfg.Config = map[string]string{"public_api_key": platformConfig.PublicAPIKey}
-			}
-			pspNoted.Clear(scope.ID)
-			out = append(out, cfg)
-			continue
 		}
 		cfg, reason, ok := PublicPSPConfigFor(scope, custodian)
 		if !ok {

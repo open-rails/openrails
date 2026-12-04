@@ -80,6 +80,49 @@ func (q *Queries) ListCustomerPeriodAnchors(ctx context.Context, arg ListCustome
 	return items, nil
 }
 
+const listEventTypeCurrencies = `-- name: ListEventTypeCurrencies :many
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, price.currency
+FROM billing.catalog_meters cm
+JOIN billing.prices price
+  ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
+ AND price.kind = 'metered' AND NOT price.archived
+WHERE cm.merchant_id = $1::uuid
+  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY($2::text[])
+`
+
+type ListEventTypeCurrenciesParams struct {
+	MerchantID uuid.UUID
+	EventTypes []string
+}
+
+type ListEventTypeCurrenciesRow struct {
+	EventType string
+	Currency  *string
+}
+
+// The currencies the merchant's metered prices price each event type in, in
+// one read: a usage event naming no currency takes the one its type is
+// priced in. A null currency is a price in any money currency.
+func (q *Queries) ListEventTypeCurrencies(ctx context.Context, arg ListEventTypeCurrenciesParams) ([]ListEventTypeCurrenciesRow, error) {
+	rows, err := q.db.Query(ctx, listEventTypeCurrencies, arg.MerchantID, arg.EventTypes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEventTypeCurrenciesRow
+	for rows.Next() {
+		var i ListEventTypeCurrenciesRow
+		if err := rows.Scan(&i.EventType, &i.Currency); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHeldProductWindows = `-- name: ListHeldProductWindows :many
 SELECT pa.customer_id, pa.product_id, pa.starts_at, pa.ends_at, pa.revoked_at
 FROM billing.product_access pa

@@ -3,7 +3,6 @@ package ledger
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -59,12 +58,4 @@ func (s *Service) GetOutstandingOwed(ctx context.Context, customer billing.Custo
 		return e
 	})
 	return owed, err
-}
-
-func optionalString(v string) *string {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return nil
-	}
-	return &v
 }

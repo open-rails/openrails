@@ -13,6 +13,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/open-rails/openrails/billing"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/merchantdocs"
@@ -58,7 +59,7 @@ func (w *SettingsFollowWorker) Work(ctx context.Context, job *river.Job[merchant
 		due := workerNow(w.Clock).Add(merchantdocs.Recheck)
 		for _, key := range args.Vaults {
 			for after := uuid.Nil; ; {
-				marked, err := w.DB.Gen(ctx).MarkVaultStoredCardChecks(ctx, gen.MarkVaultStoredCardChecksParams{MerchantID: args.MerchantID, CustodianKey: key, DueAt: due, AfterPaymentMethodID: after, RowLimit: storedCardBatch})
+				marked, err := w.DB.Gen(ctx).MarkVaultStoredCardChecks(ctx, gen.MarkVaultStoredCardChecksParams{MerchantID: args.MerchantID, CustodianKey: key, Custodians: custodians.KindsAskingForUpdates(), DueAt: due, AfterPaymentMethodID: after, RowLimit: storedCardBatch})
 				if err != nil {
 					return fmt.Errorf("settings follow: mark vault %s's cards: %w", key, err)
 				}

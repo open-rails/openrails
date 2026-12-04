@@ -301,9 +301,9 @@ func namedItems(r *httprequest.Request, row gen.BillingIncident, keys []string) 
 
 // recorded is what an earlier approval of action on item did, as the item
 // records it: completed, queued while an operation it queued may still run,
-// or skipped once its work ended otherwise. False when none did, or when a
-// retryable action's every operation ended without succeeding (failedApproval):
-// it then runs again, keyed to this attempt (approvalAttempt).
+// or skipped once its work ended without all of it succeeding. False when
+// none did, or when a retryable action's every operation failed: it then runs
+// again, keyed to this attempt (approvalAttempt).
 func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.BillingIncidentItem, action incidents.Action) (billing.IncidentActionDone, bool, error) {
 	d := billing.IncidentActionDone{Key: item.Key, Outcome: billing.IncidentActionCompleted, Operations: incidents.Operations(item.IntentIds), Execution: map[string]any{}}
 	if item.Action == nil || *item.Action != string(action) {
@@ -316,16 +316,16 @@ func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.Billi
 	if err != nil {
 		return d, false, err
 	}
-	if failedApproval(item, status) {
-		if retryable[action] {
-			return d, false, nil
-		}
-		detail := "its work did not complete: dismiss it once handled"
+	switch end := endOf(item, status); {
+	case end.retry && retryable[action]:
+		return d, false, nil
+	case len(end.failed) > 0:
+		detail := "its work did not complete (" + strings.Join(operationNames(end.failed), ", ") + " did not succeed): dismiss it once handled"
 		d.Outcome, d.Detail = billing.IncidentActionSkipped, &detail
 		return d, true, nil
 	}
 	for _, id := range item.IntentIds {
-		if status[id] != intents.StatusSucceeded {
+		if s, found := status[id]; found && s != intents.StatusSucceeded {
 			d.Outcome = billing.IncidentActionQueued
 		}
 	}
@@ -336,7 +336,8 @@ func recorded(ctx context.Context, q *gen.Queries, mid uuid.UUID, item gen.Billi
 // failed: each keys its operations to the attempt (approvalAttempt), a refund
 // by its incident and attempt (incidentRefundKey), a provider stop by its
 // admission (providerStop), so a retry reserves and sends operations of its
-// own. Any other's failed item is dismissed, never retried.
+// own. Any other's failed item, and one whose work partly succeeded, is
+// dismissed, never retried.
 var retryable = map[incidents.Action]bool{incidents.ActionRefundCharge: true, incidents.ActionCancelAndRefund: true,
 	incidents.ActionCancelProviderSchedule: true}
 
@@ -346,19 +347,40 @@ func failedWork(status string) bool {
 	return status == intents.StatusFailedTerminal || status == intents.StatusSuperseded || status == intents.StatusExpired
 }
 
-// failedApproval reports an open, acted item whose every operation ended
-// without succeeding: none may still run, and an operation not found is
-// unknown, never failed.
-func failedApproval(item gen.BillingIncidentItem, status map[uuid.UUID]string) bool {
+// approvalEnd is how an approval's work ended once none of it may still run:
+// failed, its operations that ended without succeeding (none while one may
+// still run, or when every one succeeded), and retry, whether every one did.
+type approvalEnd struct {
+	failed []uuid.UUID
+	retry  bool
+}
+
+// endOf is how the open, acted item's work ended, by its operations'
+// statuses. One gone (retention) counts as done, never as failed.
+func endOf(item gen.BillingIncidentItem, status map[uuid.UUID]string) approvalEnd {
 	if item.Action == nil || item.ClearedAt != nil || len(item.IntentIds) == 0 {
-		return false
+		return approvalEnd{}
 	}
+	var failed []uuid.UUID
 	for _, id := range item.IntentIds {
-		if !failedWork(status[id]) {
-			return false
+		switch s, found := status[id]; {
+		case !found || s == intents.StatusSucceeded:
+		case failedWork(s):
+			failed = append(failed, id)
+		default:
+			return approvalEnd{}
 		}
 	}
-	return true
+	return approvalEnd{failed: failed, retry: len(failed) == len(item.IntentIds)}
+}
+
+// operationNames are ids in their wire spelling.
+func operationNames(ids []uuid.UUID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, billing.ProviderIntentID(id).String())
+	}
+	return out
 }
 
 // operationStatuses are the statuses of the merchant's operations ids
@@ -378,9 +400,9 @@ func operationStatuses(ctx context.Context, q *gen.Queries, mid uuid.UUID, ids [
 	return out, nil
 }
 
-// failedApprovals are the keys of the items whose approval failed
-// (failedApproval), from one read of their operations.
-func failedApprovals(ctx context.Context, q *gen.Queries, mid uuid.UUID, items []gen.BillingIncidentItem) (map[string]bool, error) {
+// approvalEnds are how the items' approvals ended (endOf), by key, from one
+// read of their operations.
+func approvalEnds(ctx context.Context, q *gen.Queries, mid uuid.UUID, items []gen.BillingIncidentItem) (map[string]approvalEnd, error) {
 	var ids []uuid.UUID
 	for _, item := range items {
 		if item.Action != nil && item.ClearedAt == nil {
@@ -391,22 +413,20 @@ func failedApprovals(ctx context.Context, q *gen.Queries, mid uuid.UUID, items [
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]bool{}
+	out := map[string]approvalEnd{}
 	for _, item := range items {
-		if failedApproval(item, status) {
-			out[item.Key] = true
-		}
+		out[item.Key] = endOf(item, status)
 	}
 	return out, nil
 }
 
 // itemOffers are the item actions a person may approve on item now: none
 // on a deployment's or a closed incident, or an item cleared, or acted on
-// unless its approval failed, and then only a retryable action; one its
-// recommendation must name only where it names it.
-func itemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, failed bool) []string {
+// unless every operation of its approval failed (retry), and then only a
+// retryable action; one its recommendation must name only where it names it.
+func itemOffers(row gen.BillingIncident, item gen.BillingIncidentItem, retry bool) []string {
 	out := []string{}
-	if row.MerchantID == nil || row.State != incidents.StateOpen || item.ClearedAt != nil || item.Action != nil && !failed {
+	if row.MerchantID == nil || row.State != incidents.StateOpen || item.ClearedAt != nil || item.Action != nil && !retry {
 		return out
 	}
 	t, _ := incidents.Lookup(row.Type)
@@ -674,6 +694,9 @@ func cancelProviderSchedule(r *httprequest.Request, row gen.BillingIncident, ite
 	if _, ok := intents.ProviderCancelType(sub); !ok {
 		return nil, paramErrorf("no provider schedule bills subscription %s", billing.SubscriptionID(subID))
 	}
+	if err := stopPending(ctx, r.State.DB.Gen(ctx), sub); err != nil {
+		return nil, err
+	}
 	live, err := scheduleBills(r, mid, sub)
 	if err != nil {
 		return nil, err
@@ -698,16 +721,32 @@ func cancelProviderSchedule(r *httprequest.Request, row gen.BillingIncident, ite
 }
 
 // scheduleBills re-reads at its provider whether sub's schedule still bills;
-// a PSP that cannot be read back refuses.
+// a PSP that cannot be read back, or a schedule it states no status for,
+// refuses.
 func scheduleBills(r *httprequest.Request, mid billing.MerchantID, sub *models.Subscription) (bool, error) {
 	live, err := r.State.PullClients().ScheduleLive(r.Request.Context(), mid, sub)
 	switch {
 	case errors.Is(err, reconcile.ErrUnreadable):
 		return false, paramErrorf("its PSP cannot be read back: stop schedule %s at the provider, then dismiss the item", sub.RailSubscriptionID)
+	case errors.Is(err, reconcile.ErrNoStatus):
+		return false, paramErrorf("its provider states no status for schedule %s: stop it there if it bills, then dismiss the item", sub.RailSubscriptionID)
 	case err != nil:
 		return false, fmt.Errorf("re-read schedule %s at its provider: %w", sub.RailSubscriptionID, err)
 	}
 	return live, nil
+}
+
+// stopPending refuses a stop of sub's provider schedule while another may
+// still run (a customer's deferred delete, a cancel's): it would be a second.
+func stopPending(ctx context.Context, q *gen.Queries, sub *models.Subscription) error {
+	id, err := q.PendingProviderStop(ctx, gen.PendingProviderStopParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the pending stops of %s: %w", billing.SubscriptionID(sub.ID), err)
+	}
+	return factsMovedf("a stop of schedule %s is queued already (operation %s)", sub.RailSubscriptionID, billing.ProviderIntentID(id))
 }
 
 // providerStop is the person's admitted stop of sub's provider schedule for
@@ -752,6 +791,9 @@ func stopProviderSchedule(r *httprequest.Request, row gen.BillingIncident, comma
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return false, err
 			}
+		}
+		if err := stopPending(ctx, txdb.Gen(ctx), locked); err != nil {
+			return false, err
 		}
 		why := "incident " + billing.IncidentID(row.ID).String() + ": " + reason
 		if err := intents.NewProviderCancelScheduler(txdb, intents.OriginAdmin, why).ScheduleProviderCancel(ctx, locked, incidentNow(r)); err != nil {

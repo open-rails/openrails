@@ -76,7 +76,7 @@ func (c *ScopedCharger) Prepare(ctx context.Context, req ChargeRequest) (Prepare
 	}
 	// An absent currency is refused here, once, before any credential
 	// is resolved. Registry-validated, not merely non-blank.
-	req.Currency = normalizeCurrency(req.Currency)
+	req.Currency = moneyutil.NormalizeCurrency(req.Currency)
 	if err := moneyutil.RequireFiatCurrency(req.Currency); err != nil {
 		return nil, fmt.Errorf("refusing to charge without an established currency: %w", err)
 	}

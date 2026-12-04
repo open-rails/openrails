@@ -28,7 +28,7 @@ func meterForCapture(t *testing.T, w *world) {
 
 func computeSpend(customer billing.CustomerID, id string, amount int64) billing.AdmitParams {
 	return billing.AdmitParams{RequestID: id, CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
-		Usage: &billing.UsageEstimate{EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(amount)}}
+		Usage: &billing.UsageEstimate{EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount)}}
 }
 
 // spend settles one compute request of amount through a stream of its own,
@@ -41,8 +41,8 @@ func spend(t *testing.T, client *openrails.Client, customer billing.CustomerID, 
 // spendOn is spend through stream, which a host mints on its own clock.
 func spendOn(t *testing.T, client *openrails.Client, stream billing.UsageStreamID, customer billing.CustomerID, id string, amount int64) *billing.SyncUsageResult {
 	t.Helper()
-	return settleUsage(t, client, stream, numbered(1, billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
-		Currency: "USD", EventType: "compute", Dimensions: map[string]int64{"units": 1}, Amount: ptr(amount), Source: "critical", SourceID: id})...)
+	return settleUsage(t, client, stream, billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer,
+		Currency: "USD", EventType: "compute", Properties: billing.UsageProperties{"units": 1}, Amount: ptr(amount), Source: "critical", ID: id})
 }
 
 func TestHostTransactions(t *testing.T) {

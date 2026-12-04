@@ -31,7 +31,7 @@ SELECT pm.merchant_id, pm.id, sqlc.arg(due_at)::timestamptz
 FROM billing.custodians v
 JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
 WHERE v.merchant_id = sqlc.arg(merchant_id)::uuid AND v.key = sqlc.arg(custodian_key)::text
-  AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
+  AND pm.custodian = ANY(sqlc.arg(custodians)::text[]) AND pm.status = 'active'
   AND pm.id > sqlc.arg(after_payment_method_id)::uuid
   AND EXISTS (SELECT 1 FROM billing.subscriptions s
       LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription

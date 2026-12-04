@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 )
 
@@ -75,7 +76,7 @@ func (r *Runtime) followStripeWebhooks(mid billing.MerchantID, previous, current
 					}
 				}
 				for id, doc := range loaded {
-					if at[id] != riverjobs.StripeWebhookDigest(r.Config, database, doc.account, doc.environment, doc.revision) {
+					if at[id] != striperail.WebhookDigest(r.Config, database, doc.account, doc.environment, doc.revision) {
 						changed = append(changed, id)
 					}
 				}

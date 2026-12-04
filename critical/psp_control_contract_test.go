@@ -31,8 +31,8 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchantdocs"
 	"github.com/open-rails/openrails/internal/merchants"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
 	"github.com/open-rails/openrails/internal/providerposture"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	riverjobs "github.com/open-rails/openrails/internal/river"
 	"github.com/open-rails/openrails/internal/shared/httpx"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -643,7 +643,7 @@ func TestPSPControls(t *testing.T) {
 		endpoint := p.provider.core.WebhookEndpoints("acct_e2e")[0]
 		require.Equal(t, stripeWebhookBase+"/v1/webhooks/stripe/acct_e2e", endpoint["url"])
 		require.Equal(t, stripeapi.APIVersion, endpoint["api_version"])
-		require.Equal(t, strings.Join(webhooks.HandledStripeEventTypes, ","), endpoint["enabled_events"])
+		require.Equal(t, strings.Join(striperail.HandledStripeEventTypes, ","), endpoint["enabled_events"])
 	})
 	t.Run("OR-J06-S31/a-dashboard-endpoint-of-a-file-declared-psp-is-managed-not-refused", func(t *testing.T) {
 		a, p := newPaymentWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
@@ -659,13 +659,13 @@ func TestPSPControls(t *testing.T) {
 		eventually(t, func() bool {
 			endpoints := p.core.WebhookEndpoints("acct_e2e")
 			return len(endpoints) == 1 && endpoints[0]["metadata"].(map[string]string)["openrails_managed"] == "true" &&
-				endpoints[0]["enabled_events"] == strings.Join(webhooks.HandledStripeEventTypes, ",")
+				endpoints[0]["enabled_events"] == strings.Join(striperail.HandledStripeEventTypes, ",")
 		}, 20*time.Second, 20*time.Millisecond)
 		endpoints := p.core.WebhookEndpoints("acct_e2e")
 		require.Len(t, endpoints, 1, "a file-declared PSP never mints an endpoint it cannot keep the secret of")
 		require.Equal(t, id, endpoints[0]["id"])
 		require.Equal(t, "true", endpoints[0]["metadata"].(map[string]string)["openrails_managed"])
-		require.Equal(t, strings.Join(webhooks.HandledStripeEventTypes, ","), endpoints[0]["enabled_events"])
+		require.Equal(t, strings.Join(striperail.HandledStripeEventTypes, ","), endpoints[0]["enabled_events"])
 	})
 }
 
@@ -741,7 +741,7 @@ func TestStripeWebhookDueWork(t *testing.T) {
 		a, p := newPSPWorld(t, func(w *world) { w.cfg.PublicURL = stripeWebhookBase })
 		armDestructive(t, a, true)
 		url := stripeWebhookBase + "/v1/webhooks/stripe/acct_e2e"
-		old := p.provider.core.SeedManagedWebhookEndpoint("acct_e2e", url, "2020-08-27", webhooks.HandledStripeEventTypes)
+		old := p.provider.core.SeedManagedWebhookEndpoint("acct_e2e", url, "2020-08-27", striperail.HandledStripeEventTypes)
 		fleet := engineFleet(t, a.world, a.engine)
 		psp, err := invoke[*billing.PSP](t.Context(), a.alphaRemote, "CreatePSP", pspInput())
 		require.NoError(t, err)

@@ -119,7 +119,7 @@ func work(w http.ResponseWriter, r *http.Request, gate *openrails.Gate) {
 	// guide:gate-admit
 	ticket, err := gate.Admit(r.Context(), billing.AdmitParams{
 		RequestID: uuid.Must(uuid.NewV7()).String(), CustomerID: customer, Invoker: customer.String(), Currency: "USD",
-		Usage: &billing.UsageEstimate{EventType: "work", Dimensions: map[string]int64{"units": estimate}},
+		Usage: &billing.UsageEstimate{EventType: "work", Properties: billing.UsageProperties{"units": estimate}},
 	})
 	if err != nil {
 		http.Error(w, err.Error(), status(err))
@@ -141,7 +141,7 @@ func work(w http.ResponseWriter, r *http.Request, gate *openrails.Gate) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Dimensions: map[string]int64{"units": used}}); err != nil {
+	if err := ticket.Capture(r.Context(), &billing.CaptureUsage{Properties: billing.UsageProperties{"units": used}}); err != nil {
 		log.Print(err)
 	}
 	// guide:end

@@ -23,14 +23,12 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/decline"
-	"github.com/open-rails/openrails/internal/integrations/basistheory"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/rails"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/cardholdername"
@@ -91,12 +89,13 @@ func (o InvoiceOption) Solana() bool { return models.Rail(o.Rail) == models.Rail
 // page redirect; or solana_pay. A Basis Theory PSP takes the card its
 // Elements collected.
 func (o InvoiceOption) Accepts() []string {
+	custDesc, _ := custodians.DescriptorOf(o.Custodian)
 	switch {
 	case o.Solana():
 		return []string{"solana_pay"}
 	case models.Rail(o.Rail) == models.RailCCBill:
 		return []string{"redirect"}
-	case custodians.ProtocolOf(o.Custodian) == custodians.ProtocolBasisTheory:
+	case custDesc.CaptureMode == custodians.CaptureTokenIntent:
 		if len(o.SavedPaymentMethodIDs) > 0 {
 			return []string{"new_card", "saved_card"}
 		}
@@ -245,7 +244,7 @@ func (s *CollectionService) CustomerInvoiceOptions(ctx context.Context, customer
 	}
 	var ids []uuid.UUID
 	for _, method := range methods {
-		if custodians.ProtocolOf(method.Custodian) == custodians.ProtocolBasisTheory && method.Rail == string(models.RailNMI) && payments.Chargeable(method) && method.RailMethodRef != nil && *method.RailMethodRef != "" {
+		if desc, ok := custodians.DescriptorOf(method.Custodian); ok && desc.CaptureMode == custodians.CaptureTokenIntent && method.Rail == string(models.RailNMI) && payments.Chargeable(method) && method.RailMethodRef != nil && *method.RailMethodRef != "" {
 			ids = append(ids, method.ID)
 		}
 	}
@@ -584,11 +583,11 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 				return InvoiceCharge{}, err
 			}
 		}
-		protocol := custodians.ProtocolOf(method.Custodian)
+		methodDesc, _ := custodians.DescriptorOf(method.Custodian)
 		switch {
 		case method.InPSPVault():
-		case protocol == custodians.ProtocolHyperSwitch && document.recurring && collected == "":
-		case protocol == custodians.ProtocolBasisTheory:
+		case methodDesc.CaptureMode == custodians.CaptureSession && document.recurring && collected == "":
+		case methodDesc.CaptureMode == custodians.CaptureTokenIntent:
 		default:
 			return InvoiceCharge{}, invoices.ErrOptionMissing
 		}
@@ -596,7 +595,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 			chosen = nil
 			var refused error
 			for i, o := range options {
-				if protocol == custodians.ProtocolBasisTheory {
+				if methodDesc.CaptureMode == custodians.CaptureTokenIntent {
 					if slices.Contains(o.SavedPaymentMethodIDs, methodID) {
 						chosen = &options[i]
 						break
@@ -670,7 +669,8 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 			if document.recurring {
 				agreement = charge.AgreementRecurring
 			}
-			if custodians.ProtocolOf(row.Custodian) == custodians.ProtocolBasisTheory && collected == "" {
+			rowDesc, _ := custodians.DescriptorOf(row.Custodian)
+			if rowDesc.CaptureMode == custodians.CaptureTokenIntent && collected == "" {
 				consent, err := payments.CitableMandateOf(ctx, q, mid.UUID(), document.customer, methodID, chosen.PSPID, []string{string(charge.AgreementCardOnFile)})
 				if err != nil {
 					return err
@@ -700,7 +700,7 @@ func (s *CollectionService) payCard(ctx context.Context, in InvoicePayInput, doc
 			payload.PaymentMethodID, payload.Instrument, payload.Token, charged = methodID, instrument, collected, &methodID
 		}
 		custodianID := uuid.Nil
-		if custodians.ProtocolOf(payload.Instrument.Custodian) == custodians.ProtocolBasisTheory {
+		if instDesc, ok := custodians.DescriptorOf(payload.Instrument.Custodian); ok && instDesc.CaptureMode == custodians.CaptureTokenIntent {
 			custodianID = payload.Instrument.CustodianID
 		}
 		intent, err = intents.NewStore(d).Enqueue(ctx, intents.EnqueueParams{MerchantID: mid.UUID(), Provider: target.Rail, PspID: chosen.PSPID, CustodianID: custodianID,
@@ -774,8 +774,8 @@ func (s *CollectionService) prepareNewCard(ctx context.Context, purchase *Purcha
 	if details != nil && details.Address != nil && details.Address.Country != nil {
 		billingCountry = *details.Address.Country
 	}
-	if custodians.ProtocolOf(option.Custodian) == custodians.ProtocolBasisTheory {
-		return s.prepareBasisTheoryCard(ctx, purchase, in, customer, option, token, billingCountry)
+	if optDesc, ok := custodians.DescriptorOf(option.Custodian); ok && optDesc.CaptureMode == custodians.CaptureTokenIntent {
+		return s.prepareTokenVaultCard(ctx, purchase, in, customer, option, token, billingCountry)
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -855,25 +855,25 @@ func (s *CollectionService) NewCardBilling(ctx context.Context, option InvoiceOp
 	return merchantconfig.AdmitBillingDetails(fields, details, "payment.billing_details")
 }
 
-// prepareBasisTheoryCard is a card the page's Basis Theory Elements
-// collected into a token intent, charged through the custodian's proxy. A
-// number the customer's custodian already holds is that card.
-func (s *CollectionService) prepareBasisTheoryCard(ctx context.Context, purchase *PurchaseService, in InvoicePayInput, customer uuid.UUID, option InvoiceOption, token, billingCountry string) (*newCard, error) {
+// prepareTokenVaultCard is a card the page collected into a token intent,
+// charged through the custodian's proxy. A number the customer's custodian
+// already holds is that card.
+func (s *CollectionService) prepareTokenVaultCard(ctx context.Context, purchase *PurchaseService, in InvoicePayInput, customer uuid.UUID, option InvoiceOption, token, billingCountry string) (*newCard, error) {
 	if option.CustodianID == nil || purchase.CustodianSaleService == nil {
-		return nil, errors.New("Basis Theory custody is not configured")
+		return nil, errors.New("token-vault custody is not configured")
 	}
-	cfg, _, bt, err := purchase.CustodianSaleService.basisTheory(db.WithCustodianID(ctx, *option.CustodianID), option.PSPID)
+	_, creds, capture, err := purchase.CustodianSaleService.tokenCapture(db.WithCustodianID(ctx, *option.CustodianID), option.PSPID)
 	if err != nil {
 		return nil, err
 	}
-	intent, err := bt.GetTokenIntent(ctx, token)
-	if basistheory.IsNotFound(err) {
-		return nil, apperr.Invalidf("payment.token is no live Basis Theory token intent: collect the card again").WithParam("payment.token")
+	intent, err := capture.InspectTokenIntent(ctx, creds, token)
+	if errors.Is(err, custodians.ErrTokenIntentNotFound) {
+		return nil, apperr.Invalidf("payment.token is no live token intent: collect the card again").WithParam("payment.token")
+	}
+	if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+		return nil, apperr.Invalidf("payment.token was not collected in this merchant's vault").WithParam("payment.token")
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := validatePlatformCollection(cfg.Custody, intent); err != nil {
 		return nil, err
 	}
 	mid, err := merchant.Require(ctx)
@@ -893,7 +893,7 @@ func (s *CollectionService) prepareBasisTheoryCard(ctx context.Context, purchase
 	out := &newCard{instrument: payments.FrozenInstrument{PSPID: option.PSPID, Custodian: option.Custodian, CustodianID: *option.CustodianID},
 		token: token, reuse: payments.KeepsNewCard(in.Card.Reusable, billingCountry, "")}
 	if intent.Card != nil {
-		card := models.ParseCard(intent.Card.Brand, intent.Card.Last4, "")
+		card := *intent.Card
 		out.card = &card
 	}
 	return out, nil
@@ -1243,8 +1243,8 @@ func (h *NMISaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billing
 	if err != nil {
 		return nil, err
 	}
-	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolBasisTheory {
-		return h.basisTheoryMethod(ctx, in, p, customer)
+	if desc, ok := custodians.DescriptorOf(p.Instrument.Custodian); ok && desc.CaptureMode == custodians.CaptureTokenIntent {
+		return h.tokenVaultMethod(ctx, in, p, customer)
 	}
 	psp := *in.PspID
 	method := &models.PaymentMethod{ID: p.PaymentMethodID, CustomerID: customer, PspID: &psp, Rail: models.Rail(in.Rail)}
@@ -1277,49 +1277,44 @@ func (h *NMISaleIntentHandler) newCardMethod(ctx context.Context, in gen.Billing
 	return method, nil
 }
 
-// basisTheoryMethod is the card a Basis Theory sale charged, converted to
-// the custodian's durable token. A token intent that expired before its
-// conversion leaves the invoice paid with no card kept.
-func (h *NMISaleIntentHandler) basisTheoryMethod(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID) (*models.PaymentMethod, error) {
-	cfg, _, bt, err := h.Sale.Custody.basisTheory(ctx, *in.PspID)
+// tokenVaultMethod is the card a token-vault sale charged, converted to the
+// custodian's durable token. A token intent that expired before its conversion
+// leaves the invoice paid with no card kept.
+func (h *NMISaleIntentHandler) tokenVaultMethod(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, customer uuid.UUID) (*models.PaymentMethod, error) {
+	_, creds, capture, err := h.Sale.Custody.tokenCapture(ctx, *in.PspID)
 	if err != nil {
 		return nil, err
 	}
 	reference := payments.NMISaleOrderReference(in.ID, p.E2ERunID)
-	opts := basistheory.ConvertOpts{IdempotencyKey: "btconv:" + reference}
-	if cfg.Custody.Custodian == models.CustodianPlatform {
-		opts.Container = cfg.Custody.Container
-	}
-	token, err := bt.ConvertTokenIntent(ctx, p.Token, opts)
-	if basistheory.IsNotFound(err) {
-		h.Log.ErrorContext(ctx, "Basis Theory token intent expired before conversion: the invoice is paid with no card kept", "order_reference", reference)
+	token, err := capture.ConvertTokenIntent(ctx, creds, custodians.ConvertTokenIntentRequest{
+		TokenIntentID:  p.Token,
+		IdempotencyKey: "btconv:" + reference,
+	})
+	if errors.Is(err, custodians.ErrTokenIntentNotFound) {
+		h.Log.ErrorContext(ctx, "custodian token intent expired before conversion: the invoice is paid with no card kept", "order_reference", reference)
 		return nil, nil
+	}
+	if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+		return nil, errors.New("platform vault conversion returned a token outside the merchant container")
 	}
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Custody.Custodian == models.CustodianPlatform && (token.ID == "" || token.Type != "card" || token.TenantID != cfg.Custody.AccountID || len(token.Containers) != 1 || token.Containers[0] != cfg.Custody.Container) {
-		return nil, errors.New("platform vault conversion returned a token outside the merchant container")
+	method := &models.PaymentMethod{
+		ID: p.PaymentMethodID, CustomerID: customer, Rail: models.RailNMI,
+		RailMethodRef: token.ID, Custodian: p.Instrument.Custodian,
+		CustodianID: p.Instrument.CustodianID, Fingerprint: token.Fingerprint, ChargeVia: chargeViaPANProxy,
 	}
-	method := &models.PaymentMethod{ID: p.PaymentMethodID, CustomerID: customer, Rail: models.RailNMI, RailMethodRef: token.ID, Custodian: p.Instrument.Custodian,
-		CustodianID: p.Instrument.CustodianID, Fingerprint: token.Fingerprint, ChargeVia: nmiproxy.ViaPANProxy}
 	if token.Card != nil {
-		method.Card = models.ParseCard(token.Card.Brand, token.Card.Last4, "")
-		if token.Card.ExpirationMonth >= 1 && token.Card.ExpirationMonth <= 12 && token.Card.ExpirationYear >= 2000 {
-			method.Card.ExpMonth, method.Card.ExpYear = token.Card.ExpirationMonth, token.Card.ExpirationYear
-		}
+		method.Card = *token.Card
 	}
 	return method, nil
 }
 
-// provisionNetworkToken gives a new Basis Theory card its network token when
+// provisionNetworkToken gives a new custodian-held card its network token when
 // the custodian provisions them; never load-bearing.
 func (h *NMISaleIntentHandler) provisionNetworkToken(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, saved *models.PaymentMethod) {
-	cfg, _, bt, err := h.Sale.Custody.basisTheory(ctx, *in.PspID)
-	if err != nil || !cfg.Custody.NetworkTokens {
-		return
-	}
-	h.Sale.Custody.provisionNetworkToken(ctx, bt, in.MerchantID, saved.ID, saved.RailMethodRef, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
+	h.Sale.Custody.provisionNetworkToken(ctx, *in.PspID, in.MerchantID, saved.ID, saved.RailMethodRef, payments.NMISaleOrderReference(in.ID, p.E2ERunID))
 }
 
 func evidenceText(evidence map[string]any, key string) string {

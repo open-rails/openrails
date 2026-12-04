@@ -16,9 +16,9 @@ import (
 	"github.com/open-rails/openrails/internal/blocks"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/rails"
+	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
@@ -499,8 +499,9 @@ func (l *lander) priceOf(r gen.BillingImportRecord, plan string, stated *StatedT
 		return priceTerms{}, "it has no rebill: 0 match among this PSP's recurring provider prices; " + pick
 	}
 	var match []priceTerms
+	accountingCurrency := l.accountingCurrency()
 	for _, t := range l.pspPrices {
-		if why := ccbillAccountingMismatch(t.currency); why != "" {
+		if why := accountingCurrencyMismatch(accountingCurrency, t.currency); why != "" {
 			return priceTerms{}, why + "; " + pick
 		}
 		minor, err := moneyutil.DecimalToRailMinor(t.currency, rebill.decimal)
@@ -521,11 +522,27 @@ func (l *lander) priceOf(r gen.BillingImportRecord, plan string, stated *StatedT
 	return match[0], ""
 }
 
-// ccbillAccountingMismatch refuses a DataLink amount, a USD accounting
-// amount, as an amount in another currency: it is no billed amount there.
-func ccbillAccountingMismatch(local string) string {
-	if !strings.EqualFold(local, ccbill.DataLinkAccountingCurrency) {
-		return fmt.Sprintf("CCBill DataLink reports a %s accounting amount, not a billed amount in %s", ccbill.DataLinkAccountingCurrency, local)
+// AccountingCurrencyProvider is optionally implemented by rails whose import
+// exports report amounts in a fixed accounting currency (e.g., CCBill DataLink
+// reporting USD regardless of the billed currency).
+type AccountingCurrencyProvider interface {
+	ImportAccountingCurrency() string
+}
+
+func (l *lander) accountingCurrency() string {
+	if l.im != nil && l.im.Rails != nil {
+		if p, ok := rails.As[AccountingCurrencyProvider](l.im.Rails, models.Rail(l.scope.Rail)); ok {
+			return p.ImportAccountingCurrency()
+		}
+	}
+	return reconcile.CCBillAccountingCurrency
+}
+
+// accountingCurrencyMismatch refuses an export's accounting amount as an
+// amount in another currency: it is no billed amount there.
+func accountingCurrencyMismatch(accountingCurrency, local string) string {
+	if accountingCurrency != "" && !strings.EqualFold(local, accountingCurrency) {
+		return fmt.Sprintf("CCBill DataLink reports a %s accounting amount, not a billed amount in %s", accountingCurrency, local)
 	}
 	return ""
 }

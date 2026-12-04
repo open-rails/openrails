@@ -39,6 +39,18 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) > sqlc.arg(since)::timestamptz
 ORDER BY pa.customer_id, pa.product_id, pa.starts_at;
 
+-- name: ListEventTypeCurrencies :many
+-- The currencies the merchant's metered prices price each event type in, in
+-- one read: a usage event naming no currency takes the one its type is
+-- priced in. A null currency is a price in any money currency.
+SELECT DISTINCT COALESCE(NULLIF(cm.event_type, ''), cm.key)::text AS event_type, price.currency
+FROM billing.catalog_meters cm
+JOIN billing.prices price
+  ON price.merchant_id = cm.merchant_id AND price.meter_key = cm.key
+ AND price.kind = 'metered' AND NOT price.archived
+WHERE cm.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND COALESCE(NULLIF(cm.event_type, ''), cm.key) = ANY(sqlc.arg(event_types)::text[]);
+
 -- name: GetCustomerPeriodAnchor :one
 -- The anchor of a customer's anniversary usage periods: when its usage
 -- account or wallet in the currency opened, whichever first, else when it

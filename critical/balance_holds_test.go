@@ -51,7 +51,7 @@ func balanceHeldReaches(t *testing.T, w *world, observer billing.UsageStreamID, 
 }
 
 func computeUnits(n int64) billing.CaptureUsage {
-	return billing.CaptureUsage{EventType: "compute", Dimensions: map[string]int64{"units": n}}
+	return billing.CaptureUsage{EventType: "compute", Properties: billing.UsageProperties{"units": n}}
 }
 
 // withRedis gives a world the Redis its holds and rate limits are kept in.
@@ -67,7 +67,7 @@ func TestBalanceHolds(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		fund(t, w.alpha, customer, "funded", 1000)
 		// One unit settled is spent for sure.
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "done", 1))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "done", 1))
 		// A gate starts a long job estimated at six units and keeps it open.
 		g := newGate(t, w.alpha, openrails.GateDeps{})
 		long := gateAdmit(t, g, computeWork(customer, "long", 6))

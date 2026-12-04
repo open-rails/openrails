@@ -52,17 +52,30 @@ func (d ReceivableDrift) String() string {
 	return fmt.Sprintf("customer %s %s: amount due %d, usage invoices leave %d due", d.Customer, d.Currency, d.Stored, d.Billed)
 }
 
+// LineDrift is a usage invoice line whose amount disagrees with what the
+// writes that grew it recorded, which revenue reads.
+type LineDrift struct {
+	Line, Invoice  uuid.UUID
+	Stored, Posted int64
+}
+
+func (d LineDrift) String() string {
+	return fmt.Sprintf("usage invoice %s line %s: amount %d, postings %d", d.Invoice, d.Line, d.Stored, d.Posted)
+}
+
 // Report is what balance-audit found for one merchant.
 type Report struct {
 	Grants      []GrantDrift      `json:"grants"`
 	Wallets     []WalletDrift     `json:"wallets"`
 	Receivables []ReceivableDrift `json:"receivables"`
+	Lines       []LineDrift       `json:"usage_lines"`
 }
 
-// OK reports whether every grant and wallet is what its transactions say
-// and every receivable what its invoices leave due.
+// OK reports whether every grant and wallet is what its transactions say,
+// every receivable what its invoices leave due, and every usage line what
+// its postings add up to.
 func (r Report) OK() bool {
-	return len(r.Grants) == 0 && len(r.Wallets) == 0 && len(r.Receivables) == 0
+	return len(r.Grants) == 0 && len(r.Wallets) == 0 && len(r.Receivables) == 0 && len(r.Lines) == 0
 }
 
 // Audit recomputes every grant's remaining amount and every wallet from the
@@ -91,6 +104,13 @@ func Audit(ctx context.Context, q gen.DBTX, merchant uuid.UUID) (Report, error) 
 	}
 	for _, d := range receivables {
 		r.Receivables = append(r.Receivables, ReceivableDrift{Customer: d.CustomerID, Currency: d.Currency, Stored: d.Stored, Billed: d.Billed})
+	}
+	lines, err := g.ListUsageLineDrifts(ctx, merchant)
+	if err != nil {
+		return r, fmt.Errorf("balance: audit usage lines: %w", err)
+	}
+	for _, d := range lines {
+		r.Lines = append(r.Lines, LineDrift{Line: d.ID, Invoice: d.InvoiceID, Stored: d.Stored, Posted: d.Posted})
 	}
 	return r, nil
 }

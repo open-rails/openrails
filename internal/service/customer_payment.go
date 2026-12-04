@@ -48,9 +48,7 @@ func (s *Service) RetrySubscriptionNow(ctx context.Context, customer billing.Cus
 			// Its renewal is an invoice: the customer pays that.
 			return fmt.Errorf("%w: an engine subscription's renewal is paid as its invoice (recovery.invoice_id)", intents.ErrRebillUnsupported)
 		}
-		h := intents.NewManualRebillHandler(rt.DB, rt.Config, rt.CollectionResolver, rt.Clock)
-		h.DeferDelete = rt.DeferredDeletes
-		accepted, replayed, err := h.EnqueueCustomer(ctx, subscription.UUID(), customer.UUID(), idempotencyKey, method)
+		accepted, replayed, err := intents.EnqueueCustomerManualRebill(ctx, rt.DB, rt.Clock, subscription.UUID(), customer.UUID(), idempotencyKey, method)
 		if err != nil {
 			return err
 		}

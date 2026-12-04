@@ -89,7 +89,7 @@ func (s *Service) spendBalanceThenOwedTx(
 
 // spendableUnits is what a customer's grants in a merchant's unit can take now,
 // those live just before a posting's cut: what a charge in the unit forgives
-// beyond it is never
+// beyond it is never owed.
 func (s *Service) spendableUnits(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string) (int64, error) {
 	grants, err := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
 		MerchantID: merchantID, CustomerID: customer, Currency: unit, AsOf: s.now(), LiveAt: s.grantsLiveAt(),

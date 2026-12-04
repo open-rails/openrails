@@ -21,13 +21,10 @@ import (
 // ended and becomes the provider-absent finding. A failed read defers the
 // subscription to the next pass.
 func confirmRosterAbsences(ctx context.Context, logger *slog.Logger, provider Provider, fetcher RailFetcher, findings []Finding) []Finding {
-	if provider != ProviderNMI {
+	confirmer, ok := UnwrapFetcher(fetcher).(RosterAbsenceConfirmer)
+	if !ok {
 		return findings
 	}
-	if k, ok := fetcher.(keyedFetcher); ok {
-		fetcher = k.RailFetcher
-	}
-	reader, _ := fetcher.(*NMIFetcher)
 	out := make([]Finding, 0, len(findings))
 	for _, f := range findings {
 		id, _ := f.RemoteEvidence["rail_subscription_id"].(string)
@@ -35,18 +32,15 @@ func confirmRosterAbsences(ctx context.Context, logger *slog.Logger, provider Pr
 			out = append(out, f)
 			continue
 		}
-		if reader == nil || reader.Client == nil {
-			continue
-		}
-		live, err := reader.Client.GetRecurringLiveness(ctx, id)
+		found, deleted, err := confirmer.ConfirmRosterAbsence(ctx, id)
 		switch {
 		case err != nil:
 			logger.WarnContext(ctx, "reconcile: schedule re-read failed; its absence from the roster waits for the next pass", logx.Err(err), "rail_subscription_id", id)
-		case live.Deleted:
+		case deleted:
 			f.RemoteEvidence = maps.Clone(f.RemoteEvidence)
 			f.RemoteEvidence["deleted"] = true
 			out = append(out, f)
-		case !live.Found:
+		case !found:
 			out = append(out, Finding{Provider: provider, Type: FindingProviderRecordAbsent, SubjectKey: "subscription:" + f.SubjectKey,
 				Severity: SeverityHigh, Status: FindingStatusRequiresReview, LocalEvidence: f.LocalEvidence,
 				RemoteEvidence:    map[string]any{"rail_subscription_id": id, "found": false},

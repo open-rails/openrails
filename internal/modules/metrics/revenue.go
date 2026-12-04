@@ -55,7 +55,7 @@ var accountValues = func() []string {
 // paymentAccount is the revenue account a payment's bill funds: a usage
 // invoice's or a bill of credit lines only is usage revenue (a grant's money is
 // recognised as it is spent or lapses), a subscription's subscription
-// revenue, any other one-time ledger.
+// revenue, any other one-time revenue.
 const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
 		OR (SELECT bool_and(cl.credit_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
 		THEN 'usage_revenue'
@@ -171,11 +171,14 @@ WHERE p.merchant_id = $1 AND p.posted_at >= $2 AND l.source IS DISTINCT FROM 'ch
   AND ` + usageLineAt + ` >= $2 AND ` + usageLineAt + ` < $3`
 
 	// revenueUsageVoidsSQL: what the usage invoices voided in [$2, $3) still
-	// had due: written off.
+	// had due: written off, but a reopened debt its won dispute voided (the
+	// dispute's receivable_change carries it).
 	revenueUsageVoidsSQL = `SELECT i.currency, i.total - i.amount_paid, i.voided_at
 FROM billing.invoices i
 WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid
-  AND i.voided_at >= $2 AND i.voided_at < $3`
+  AND i.voided_at >= $2 AND i.voided_at < $3
+  AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
+    AND d.receivable_change < 0 AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)`
 
 	// revenueUsageReversalsSQL: the reversals of the usage invoice payments
 	// a reversal dated in [$2, $3) reversed, in the order they were stored
@@ -186,10 +189,10 @@ WHERE i.merchant_id = $1 AND i.origin = 'usage' AND i.status = 'void' AND i.tota
     JOIN billing.invoices i ON i.merchant_id = r.merchant_id AND i.id = r.invoice_id AND i.origin = 'usage'
     WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.occurred_at >= $2 AND r.occurred_at < $3
 )
-SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_at, abs(COALESCE(r.receivable_change, 0))::bigint,
-       COALESCE(r.refund_reason, ''),
+SELECT r.refunded_payment_id, r.id, r.currency, r.reversal_kind, r.amount, r.occurred_at, abs(COALESCE(r.receivable_change, 0))::bigint,
+       COALESCE(r.refund_reason, ''), COALESCE(r.metadata ->> 'reverses_payment_id', ''),
        (SELECT COALESCE(sum((o.metadata ->> 'overpayment_excess')::bigint), 0) FROM billing.payments o
-        WHERE o.merchant_id = $1 AND o.refunded_payment_id = r.refunded_payment_id AND o.refund_reason = 'overpayment'
+        WHERE o.merchant_id = $1 AND o.refund_reason = 'overpayment'
           AND o.metadata ->> 'overpayment_of' = r.id::text AND o.status IS DISTINCT FROM 'failed' AND o.deleted_at IS NULL)::bigint
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
@@ -235,6 +238,8 @@ LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount
     UNION ALL
     SELECT i.currency, -(i.total - i.amount_paid), i.voided_at FROM billing.invoices i
     WHERE i.merchant_id = $1 AND i.voided_at >= $3 AND i.origin = 'usage' AND i.status = 'void' AND i.total > i.amount_paid
+    AND NOT EXISTS (SELECT 1 FROM billing.payments d WHERE d.merchant_id = i.merchant_id AND d.reversal_kind = 'dispute_reversal'
+        AND d.receivable_change < 0 AND d.metadata ->> 'reverses_payment_id' = i.reopens_payment_id::text)
 )
 SELECT e.edge, b.currency, (b.due - COALESCE(sum(m.amount), 0))::bigint
 FROM unnest($2::timestamptz[]) AS e(edge)
@@ -243,7 +248,7 @@ LEFT JOIN moves m ON m.currency = b.currency AND m.at >= e.edge
 GROUP BY e.edge, b.currency, b.due`
 )
 
-// revenueRead is what one plan reads of ledger.
+// revenueRead is what one plan reads of revenue.
 type revenueRead struct {
 	plan     *Plan
 	merchant uuid.UUID
@@ -382,7 +387,7 @@ func (r *revenueRead) add(groups map[string]*group, leaf *Measure, bucket time.T
 	g.vals[leaf.Name] = v
 }
 
-// recognize folds a posting into recognized_ledger.
+// recognize folds a posting into recognized_revenue.
 func (r *revenueRead) recognize(groups map[string]*group, currency, product string, p ledger.Posting) {
 	if b, ok := r.bucket(p.At); ok {
 		r.add(groups, r.recognized, b, map[string]string{"currency": currency, "account": string(p.Account), "product_id": product}, p.Amount)
@@ -635,35 +640,27 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		return err
 	}
 	defer revRows.Close()
-	var payment uuid.UUID
-	var lost int64
 	for revRows.Next() {
-		var original uuid.UUID
-		var currency, kind, reason string
+		var original, id uuid.UUID
+		var currency, kind, reason, reverses string
 		var amount, owed, returned int64
 		var at time.Time
-		if err := revRows.Scan(&original, &currency, &kind, &amount, &at, &owed, &reason, &returned); err != nil {
+		if err := revRows.Scan(&original, &id, &currency, &kind, &amount, &at, &owed, &reason, &reverses, &returned); err != nil {
 			return err
-		}
-		if original != payment {
-			payment, lost = original, 0
 		}
 		switch {
 		case kind == "refund" && amount < 0 && reason != string(billing.RefundOverpayment):
 			// An overpayment's refund returns cash no invoice billed.
 			post(currency, "", at, ledger.Refunds, amount)
 		case kind == "chargeback" && amount < 0:
-			loss := -amount - owed
-			lost += loss
-			post(currency, "", at, ledger.Chargebacks, -loss)
+			post(currency, "", at, ledger.Chargebacks, owed+amount)
 		case kind == "dispute_reversal" && amount > 0:
-			// The won money settles the reopened debt, gives back the
-			// chargeback's loss, returns what the customer paid twice, and
-			// the rest (a reopened debt the merchant voided) is its recovery.
-			back := min(amount-owed, lost)
-			lost -= back
-			kept := max(amount-owed-back-returned, 0)
-			post(currency, "", at, ledger.Chargebacks, back+kept)
+			// The won money is the merchant's again: it gives back the
+			// chargeback's loss; of the reopened debt, what the win voided
+			// (owed) and what the customer paid twice, refunded, are no
+			// revenue, and the rest (a debt staff voided first) is its
+			// recovery.
+			post(currency, "", at, ledger.Chargebacks, max(amount-returned-owed, 0))
 		}
 	}
 	return revRows.Err()

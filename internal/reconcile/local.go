@@ -2,10 +2,7 @@ package reconcile
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,25 +13,13 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/identity"
 	"github.com/open-rails/openrails/internal/merchant"
-	"github.com/open-rails/openrails/internal/modules/solana/solanasubs"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
 // localRailNames maps a reconcile Provider onto the rail names local billing
 // rows carry.
 func localRailNames(p Provider) []string {
-	switch p {
-	case ProviderNMI:
-		return []string{string(models.RailNMI)}
-	case ProviderCCBill:
-		return []string{"ccbill"}
-	case ProviderStripe:
-		return []string{"stripe"}
-	case ProviderSolana:
-		return []string{"solana"}
-	default:
-		return []string{string(p)}
-	}
+	return []string{string(p)}
 }
 
 // LocalSubscription is the slice of billing.subscriptions the diff engine
@@ -416,131 +401,4 @@ func (l *PGLocalStateLoader) PaymentsByTransactionIDs(ctx context.Context, provi
 		out = append(out, p)
 	}
 	return out, nil
-}
-
-// SolanaSubscriptionSourceFromDB adapts the merchant's Solana subscriptions
-// into the SolanaFetcher's subscription source.
-func SolanaSubscriptionSourceFromDB(d *db.DB) SolanaSubscriptionSource {
-	return func(ctx context.Context) ([]SolanaSubscriptionRef, error) {
-		scopeMerchantID, scopeErr := merchant.Require(ctx)
-		if scopeErr != nil {
-			return nil, scopeErr
-		}
-		rows, err := d.Gen(ctx).ListSolanaSubscriptionRefs(ctx, scopeMerchantID.UUID())
-		if err != nil {
-			return nil, err
-		}
-		refs := make([]SolanaSubscriptionRef, 0, len(rows))
-		for _, row := range rows {
-			refs = append(refs, SolanaSubscriptionRef{
-				SubscriptionPDA:  row.SubscriptionPda,
-				PlanPDA:          row.PlanPda,
-				SubscriberWallet: row.SubscriberWallet,
-			})
-		}
-		return refs, nil
-	}
-}
-
-// SolanaPlanSourceFromDB lists our plan PDAs for enumeration: locally-known
-// subscription rows plus the catalog's psps["solana"].plan_pda settings, so
-// a fresh DB can still enumerate from the catalog alone.
-func SolanaPlanSourceFromDB(d *db.DB) SolanaPlanSource {
-	return func(ctx context.Context) ([]string, error) {
-		set := map[string]struct{}{}
-		scopeMerchantID, scopeErr := merchant.Require(ctx)
-		if scopeErr != nil {
-			return nil, scopeErr
-		}
-		refs, err := d.Gen(ctx).ListSolanaSubscriptionRefs(ctx, scopeMerchantID.UUID())
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range refs {
-			if pda := strings.TrimSpace(r.PlanPda); pda != "" {
-				set[pda] = struct{}{}
-			}
-		}
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return nil, err
-		}
-		pspID, err := db.RequirePSPID(ctx)
-		if err != nil {
-			return nil, err
-		}
-		bindings, err := d.Gen(ctx).ListPricePSPBindings(ctx, gen.ListPricePSPBindingsParams{MerchantID: mid.UUID(), PspID: &pspID})
-		if err != nil {
-			return nil, err
-		}
-		for _, binding := range bindings {
-			if binding.Rail == string(models.RailSolana) && binding.PlanPda != nil {
-				set[*binding.PlanPda] = struct{}{}
-			}
-		}
-		out := make([]string, 0, len(set))
-		for pda := range set {
-			out = append(out, pda)
-		}
-		sort.Strings(out)
-		return out, nil
-	}
-}
-
-// SolanaDueSubscriptionSourceFromDB is the due-window source: the program
-// accounts of live subscriptions whose next pull is due at or before
-// `before`, filtered server-side so the read is due-proportional. SolanaSubscriptionSourceFromDB stays
-// exhaustive on purpose: narrowed probes and the discovery de-dup set need
-// every locally-known ref.
-func SolanaDueSubscriptionSourceFromDB(d *db.DB) SolanaDueSubscriptionSource {
-	return func(ctx context.Context, before time.Time) (map[string]struct{}, error) {
-		scopeMerchantID, scopeErr := merchant.Require(ctx)
-		if scopeErr != nil {
-			return nil, scopeErr
-		}
-		pdas, err := d.Gen(ctx).ListDueSolanaSubscriptionPDAs(ctx, gen.ListDueSolanaSubscriptionPDAsParams{
-			MerchantID: scopeMerchantID.UUID(),
-			Before:     before.UTC(),
-		})
-		if err != nil {
-			return nil, err
-		}
-		out := make(map[string]struct{}, len(pdas))
-		for _, pda := range pdas {
-			out[pda] = struct{}{}
-		}
-		return out, nil
-	}
-}
-
-// SolanaLocalRecordResolverFromDB resolves pull-intent memo ids. Solana Pay
-// transfers settle through their reference ledger and collections; the
-// retired price-purchase backfill is not reconstructed. (nil,nil) leaves an
-// unmatched wallet scan for operator review.
-func SolanaLocalRecordResolverFromDB(d *db.DB) SolanaLocalRecordResolver {
-	return func(ctx context.Context, localID uuid.UUID) (*SolanaLocalRecord, error) {
-		scopeMerchantID, scopeErr := merchant.Require(ctx)
-		if scopeErr != nil {
-			return nil, scopeErr
-		}
-		intent, err := d.Gen(ctx).GetProviderIntent(ctx, gen.GetProviderIntentParams{MerchantID: scopeMerchantID.UUID(), ID: localID})
-		if err == nil && intent.IntentType != solanasubs.PullType {
-			return nil, nil
-		}
-		if err == nil {
-			rec := &SolanaLocalRecord{Kind: SolanaLocalKindPullIntent, Rail: intent.Rail}
-			var payload struct {
-				SubscriptionPDA string `json:"subscription_pda"`
-			}
-			if len(intent.Payload) > 0 {
-				_ = json.Unmarshal(intent.Payload, &payload)
-			}
-			rec.SubscriptionPDA = strings.TrimSpace(payload.SubscriptionPDA)
-			return rec, nil
-		}
-		if !db.IsNotFound(err) {
-			return nil, err
-		}
-		return nil, nil
-	}
 }

@@ -24,7 +24,7 @@ import (
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
-	"github.com/open-rails/openrails/internal/modules/webhooks"
+	striperail "github.com/open-rails/openrails/internal/rails/stripe"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	riverjobs "github.com/open-rails/openrails/internal/river"
@@ -219,7 +219,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		unblock := func() { released.Do(func() { close(release) }) }
 		defer unblock()
 		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
-			if site.Point == failpoint.BeforeComplete && site.Kind == webhooks.PreventionRefundFailpointKind {
+			if site.Point == failpoint.BeforeComplete && site.Kind == striperail.PreventionRefundFailpointKind {
 				once.Do(func() { close(arrived) })
 				<-release
 			}

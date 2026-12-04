@@ -224,8 +224,8 @@ SELECT pm.merchant_id, pm.id, $1::timestamptz
 FROM billing.custodians v
 JOIN billing.payment_methods pm ON pm.merchant_id = v.merchant_id AND pm.custodian_id = v.id
 WHERE v.merchant_id = $2::uuid AND v.key = $3::text
-  AND pm.custodian IN ('basis_theory', 'platform') AND pm.status = 'active'
-  AND pm.id > $4::uuid
+  AND pm.custodian = ANY($4::text[]) AND pm.status = 'active'
+  AND pm.id > $5::uuid
   AND EXISTS (SELECT 1 FROM billing.subscriptions s
       LEFT JOIN billing.customers cu ON cu.merchant_id = s.merchant_id AND cu.id = s.customer_id AND s.payment_method_id IS NULL AND s.price_id IS NOT NULL AND s.card_subscription
       WHERE s.merchant_id = pm.merchant_id AND s.customer_id = pm.customer_id
@@ -233,7 +233,7 @@ WHERE v.merchant_id = $2::uuid AND v.key = $3::text
         AND s.deleted_at IS NULL AND s.status IN ('active', 'past_due', 'awaiting_method')
         AND s.current_period_ends_at IS NOT NULL)
 ORDER BY pm.id
-LIMIT $5::int
+LIMIT $6::int
 ON CONFLICT (merchant_id, payment_method_id) DO UPDATE SET due_at = LEAST(stored_card_checks.due_at, EXCLUDED.due_at)
 RETURNING payment_method_id
 `
@@ -242,6 +242,7 @@ type MarkVaultStoredCardChecksParams struct {
 	DueAt                time.Time
 	MerchantID           uuid.UUID
 	CustodianKey         string
+	Custodians           []string
 	AfterPaymentMethodID uuid.UUID
 	RowLimit             int32
 }
@@ -254,6 +255,7 @@ func (q *Queries) MarkVaultStoredCardChecks(ctx context.Context, arg MarkVaultSt
 		arg.DueAt,
 		arg.MerchantID,
 		arg.CustodianKey,
+		arg.Custodians,
 		arg.AfterPaymentMethodID,
 		arg.RowLimit,
 	)

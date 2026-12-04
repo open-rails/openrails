@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/open-rails/openrails/internal/cardguard"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/intents"
 	"github.com/open-rails/openrails/internal/logx"
@@ -376,12 +377,14 @@ func (r row) shapeOf(column string) shape {
 	if r.table.Name == "provider_intents" && (column == "payload" || column == "result_evidence") {
 		typ := r.text("intent_type")
 		rail := r.text("rail")
-		if rail == models.CustodianBasisTheory {
-			rail = models.CustodianPlatform
-		}
 		if rail != "" {
 			if s, ok := operationShapes[typ+"."+rail+"."+column]; ok {
 				return s
+			}
+			if desc, ok := custodians.DescriptorOf(rail); ok && desc.CaptureMode != custodians.CaptureNone {
+				if s, ok := operationShapes[typ+"."+string(desc.CaptureMode)+"."+column]; ok {
+					return s
+				}
 			}
 		}
 		if s, ok := operationShapes[typ+"."+column]; ok {
@@ -574,11 +577,11 @@ func decodeCopyRow(line string, n int) ([]*string, error) {
 					i++
 				}
 				b.WriteByte(v)
-			case c == 'x' && i < len(line) && hexDigit(line[i]) >= 0:
-				v := byte(hexDigit(line[i]))
+			case c == 'x' && i < len(line) && isHexDigit(line[i]):
+				v := hexValue(line[i])
 				i++
-				if i < len(line) && hexDigit(line[i]) >= 0 {
-					v = v<<4 | byte(hexDigit(line[i]))
+				if i < len(line) && isHexDigit(line[i]) {
+					v = v<<4 | hexValue(line[i])
 					i++
 				}
 				b.WriteByte(v)
@@ -608,16 +611,19 @@ func decodeCopyRow(line string, n int) ([]*string, error) {
 // character stands for itself.
 var copyEscapes = map[byte]byte{'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v'}
 
-func hexDigit(c byte) int {
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+// hexValue is the value of c, a hexadecimal digit.
+func hexValue(c byte) byte {
 	switch {
-	case c >= '0' && c <= '9':
-		return int(c - '0')
-	case c >= 'a' && c <= 'f':
-		return int(c-'a') + 10
-	case c >= 'A' && c <= 'F':
-		return int(c-'A') + 10
+	case c <= '9':
+		return c - '0'
+	case c >= 'a':
+		return c - 'a' + 10
 	}
-	return -1
+	return c - 'A' + 10
 }
 
 // encodeCopyField writes v in COPY text format.

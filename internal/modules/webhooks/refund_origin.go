@@ -2,11 +2,11 @@ package webhooks
 
 import "github.com/open-rails/openrails/internal/db/models"
 
-// refundDecidedByOpenRails reports a refund OpenRails itself issued. Its
+// RefundDecidedByOpenRails reports a refund OpenRails itself issued. Its
 // access and membership effects were applied with the merchant's explicit
 // revoke_access choice when it completed; the provider's notification of the
 // same refund must not apply a second, different decision.
-func refundDecidedByOpenRails(refund *models.Payment) bool {
+func RefundDecidedByOpenRails(refund *models.Payment) bool {
 	if refund == nil {
 		return false
 	}
@@ -14,9 +14,9 @@ func refundDecidedByOpenRails(refund *models.Payment) bool {
 	return ok
 }
 
-// refundInitiatedByOpenRails reports whether OpenRails asked for the refund:
+// RefundInitiatedByOpenRails reports whether OpenRails asked for the refund:
 // a staff refund or one of its automatic refunds, each marked when reserved.
-func refundInitiatedByOpenRails(refund *models.Payment) bool {
+func RefundInitiatedByOpenRails(refund *models.Payment) bool {
 	if refund == nil {
 		return false
 	}

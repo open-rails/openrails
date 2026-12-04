@@ -26,9 +26,7 @@ import (
 	"github.com/open-rails/openrails/internal/logx"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
 	"github.com/open-rails/openrails/internal/modules/payments/nmidirect"
-	"github.com/open-rails/openrails/internal/modules/payments/nmiproxy"
 	"github.com/open-rails/openrails/internal/shared/moneyutil"
 )
 
@@ -108,47 +106,57 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 	if err != nil {
 		return h.complete(ctx, in, nil, intents.TerminalWithEvidence(err.Error(), map[string]any{"not_executed": true}))
 	}
-	var proxy *hscharge.Charger
-	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolHyperSwitch {
-		if proxy, err = hyperSwitchProxy(ctx, h.Sale.Custodians, h.Sale.Config, h.database(), p.CustodianBinding, p.Instrument, client); err != nil {
+	desc, _ := custodians.DescriptorOf(p.Instrument.Custodian)
+	var sessionProxy *proxyChargeBridge
+	if desc.CaptureMode == custodians.CaptureSession {
+		var transports custodians.Transports
+		if h.Sale != nil && h.Sale.Custody != nil {
+			transports = h.Sale.Custody.CustodianTransports
+		}
+		if sessionProxy, err = armCustodianProxyFromInstrument(ctx, h.Sale.Custodians, h.Sale.Config, h.database(), transports, p.CustodianBinding, p.Instrument, client, true, true); err != nil {
 			return intents.Parked(err.Error())
 		}
 	}
-	var held *nmiproxy.Charger
-	if custodians.ProtocolOf(p.Instrument.Custodian) == custodians.ProtocolBasisTheory {
+	var tokenProxy *proxyChargeBridge
+	if desc.CaptureMode == custodians.CaptureTokenIntent {
 		if h.Sale.Config == nil {
-			return intents.Parked("Basis Theory sale writes unavailable")
+			return intents.Parked("custodian sale writes unavailable")
 		}
 		if posture := (controls.View{DB: h.database()}).Posture(ctx, in.MerchantID); posture.ReadOnly() {
-			return intents.Parked("Basis Theory sale writes unavailable: " + posture.Reason)
+			return intents.Parked("custodian sale writes unavailable: " + posture.Reason)
 		}
 		if p.Instrument.CustodianID == uuid.Nil {
 			return intents.Parked("accepted custody is missing")
 		}
-		cfg, proxy, bt, err := h.Sale.Custody.basisTheory(db.WithCustodianID(ctx, p.Instrument.CustodianID), *in.PspID)
+		cfg, creds, capture, err := h.Sale.Custody.tokenCapture(db.WithCustodianID(ctx, p.Instrument.CustodianID), *in.PspID)
 		if err != nil {
-			return intents.Parked("Basis Theory custody cannot be armed: " + err.Error())
+			return intents.Parked("custodian custody cannot be armed: " + err.Error())
 		}
-		held = proxy
 		if cfg.Custody.Custodian != p.Instrument.Custodian {
 			return intents.Parked("accepted custody kind changed")
 		}
 		if p.Token == "" {
-			token, err := bt.GetToken(ctx, p.Instrument.RailMethodRef)
-			if err != nil {
+			if _, err := capture.InspectStoredToken(ctx, creds, p.Instrument.RailMethodRef); err != nil {
+				if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+					return h.complete(ctx, in, nil, intents.TerminalWithEvidence("platform saved card belongs to another merchant", map[string]any{"not_executed": true}))
+				}
 				return intents.Parked("platform saved card cannot be verified")
 			}
-			if token.ID != p.Instrument.RailMethodRef || token.Type != "card" || token.TenantID != cfg.Custody.AccountID || cfg.Custody.Container != "" && (len(token.Containers) != 1 || token.Containers[0] != cfg.Custody.Container) {
-				return h.complete(ctx, in, nil, intents.TerminalWithEvidence("platform saved card belongs to another merchant", map[string]any{"not_executed": true}))
-			}
 		} else {
-			token, err := bt.GetTokenIntent(ctx, p.Token)
-			if err != nil {
+			if _, err := capture.InspectTokenIntent(ctx, creds, p.Token); err != nil {
+				if errors.Is(err, custodians.ErrTokenOwnershipMismatch) {
+					return h.complete(ctx, in, nil, intents.TerminalWithEvidence("platform collection belongs to another merchant", map[string]any{"not_executed": true}))
+				}
 				return intents.Parked("platform collection cannot be verified")
 			}
-			if err := validatePlatformCollection(cfg.Custody, token); err != nil {
-				return h.complete(ctx, in, nil, intents.TerminalWithEvidence("platform collection belongs to another merchant", map[string]any{"not_executed": true}))
-			}
+		}
+		src := custodians.ProxyChargeSource{TokenIntentID: p.Token}
+		if p.Token == "" {
+			src.MethodRef = p.Instrument.RailMethodRef
+		}
+		tokenProxy, err = h.Sale.Custody.proxyCharger(ctx, cfg, creds, src)
+		if err != nil {
+			return intents.Parked("custodian custody cannot be armed: " + err.Error())
 		}
 	}
 	if outcome, fenced := h.fenceSale(ctx, in, p); !fenced {
@@ -158,11 +166,11 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 	if err != nil {
 		return intents.Ambiguous(err.Error())
 	}
-	if proxy != nil {
-		return h.submitHyperSwitchSale(ctx, in, p, proxy, client, minor)
+	if sessionProxy != nil {
+		return h.submitSessionProxySale(ctx, in, p, sessionProxy, client, minor)
 	}
-	if held != nil {
-		return h.submitBasisTheorySale(ctx, in, p, held, client, minor)
+	if tokenProxy != nil {
+		return h.submitTokenProxySale(ctx, in, p, tokenProxy, client, minor)
 	}
 	params := nmi.SaleParams{CustomerVaultID: p.Instrument.RailCustomerRef, BillingID: p.Instrument.RailMethodRef, Amount: minor, Currency: p.Currency, OrderDescription: p.Description, OrderID: payments.NMISaleOrderReference(in.ID, p.E2ERunID), StoredCredential: credential}
 	if p.Token != "" {
@@ -229,23 +237,23 @@ func (h *NMISaleIntentHandler) Execute(ctx context.Context, in gen.BillingProvid
 	return h.collect(ctx, in, client, response.TransactionID)
 }
 
-// submitHyperSwitchSale charges an invoice's HyperSwitch-held card through the
-// custodian's NMI proxy: the customer-present storing charge of the
+// submitSessionProxySale charges an invoice's session-captured custodian card
+// through the custodian's NMI proxy: the customer-present storing charge of the
 // subscription the invoice opens.
-func (h *NMISaleIntentHandler) submitHyperSwitchSale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *hscharge.Charger, client *nmi.NMIClient, minor moneyutil.Cents) intents.Outcome {
+func (h *NMISaleIntentHandler) submitSessionProxySale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *proxyChargeBridge, client *nmi.NMIClient, minor moneyutil.Cents) intents.Outcome {
 	result, refusal, err := proxy.ChargeInitialRecurring(ctx, charge.Request{Instrument: charge.Instrument{Rail: "nmi", CustomerRef: p.Instrument.RailCustomerRef, MethodRef: p.Instrument.RailMethodRef},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
 	return h.proxyOutcome(ctx, in, client, result, refusal, err)
 }
 
-// submitBasisTheorySale charges a collected or saved Basis Theory card
-// through the custodian's proxy, in the customer's presence.
-func (h *NMISaleIntentHandler) submitBasisTheorySale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *nmiproxy.Charger, client *nmi.NMIClient, minor moneyutil.Cents) intents.Outcome {
-	source := nmiproxy.Source{TokenIntentID: p.Token}
+// submitTokenProxySale charges a collected or saved token-vault card through
+// the custodian's proxy, in the customer's presence.
+func (h *NMISaleIntentHandler) submitTokenProxySale(ctx context.Context, in gen.BillingProviderIntent, p payments.NMISalePayload, proxy *proxyChargeBridge, client *nmi.NMIClient, minor moneyutil.Cents) intents.Outcome {
+	source := custodians.ProxyChargeSource{TokenIntentID: p.Token}
 	if p.Token == "" {
-		source.TokenID = p.Instrument.RailMethodRef
+		source.MethodRef = p.Instrument.RailMethodRef
 	}
-	result, refusal, err := proxy.WithSource(source).Sale(ctx, charge.Request{Instrument: charge.Instrument{Rail: nmiproxy.Rail},
+	result, refusal, err := proxy.WithSource(source).Sale(ctx, charge.Request{Instrument: charge.Instrument{Rail: string(models.RailNMI)},
 		AmountMinor: minor, Currency: p.Currency, Description: p.Description, OrderRef: payments.NMISaleOrderReference(in.ID, p.E2ERunID), Context: p.Instrument.Cites(charge.InitiatorCustomer, p.Agreement())})
 	return h.proxyOutcome(ctx, in, client, result, refusal, err)
 }
@@ -701,8 +709,10 @@ func (h *NMISaleIntentHandler) complete(ctx context.Context, in gen.BillingProvi
 	if storageErr != nil {
 		return intents.Ambiguous("invoice paid; card storage pending: " + storageErr.Error())
 	}
-	if saved != nil && saved.Custodian == models.CustodianBasisTheory {
-		h.provisionNetworkToken(ctx, in, p, saved)
+	if saved != nil {
+		if _, ok := custodians.As[custodians.NetworkTokenProvider](custodiansRegistryOrDefault(h.Sale.Custodians), saved.Custodian); ok {
+			h.provisionNetworkToken(ctx, in, p, saved)
+		}
 	}
 	return outcome
 }

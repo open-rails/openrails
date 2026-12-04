@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/stripemock"
@@ -22,6 +23,9 @@ func TestUnitWallets(t *testing.T) {
 	t.Run("OR-J05-S41/a-second-pay-any-amount-product-for-one-unit-and-currency-is-refused", secondListPriceRefused)
 	t.Run("OR-J22-S305/a-recurring-price-carrying-a-credit-grant-is-refused-at-catalog-apply", recurringCreditRefused)
 	t.Run("OR-J22-S306/a-top-up-grants-what-was-paid-divided-by-its-unit-price", topUpAtUnitPrice)
+	t.Run("OR-J05-S42/a-real-currency-credit-grant-is-refused-over-http-and-by-the-go-client-on-create-and-update", realCurrencyProductRefusedEverywhere)
+	t.Run("OR-J22-S307/a-staff-grant-in-a-real-currency-is-refused-over-http-and-by-the-go-client", realCurrencyStaffGrantRefused)
+	t.Run("OR-J22-S308/a-top-up-declared-over-http-takes-its-unit-price-and-grants-what-was-paid-divided-by-it", topUpDeclaredOverHTTP)
 }
 
 // $10 of USD credit is no unit: the catalog refuses it, as the API does,
@@ -110,6 +114,73 @@ func topUpAtUnitPrice(t *testing.T) {
 	require.EqualValues(t, 37_500_000, held[0].PaidAmount)
 	require.Equal(t, catalog.Currency("USD"), *held[0].PaidCurrency)
 	require.Equal(t, billing.WalletFundingPurchase, held[0].FundingSource)
+	booksAudited(t, a.world)
+}
+
+// A product granting USD is refused over HTTP (the remote client) as by the
+// in-process client, on create and on update, naming the unit to declare; a
+// pack of CREDITS keeps its grant.
+func realCurrencyProductRefusedEverywhere(t *testing.T) {
+	s, _ := unitPaymentWorld(t)
+	a := s.a
+	usd := catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(10_000_000))}
+	for name, client := range map[string]*openrails.Client{"http": a.alphaRemote, "go": a.alpha} {
+		_, err := invoke[*billing.Product](t.Context(), client, "CreateProduct", billing.CreateProductParams{Key: "usd-credit-" + name, DisplayName: "USD credit", CreditGrant: &usd})
+		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit", name)
+	}
+	pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "credits-pack", DisplayName: "Credits",
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", Amount: ptr(int64(10_000))}})
+	require.NoError(t, err)
+	for name, client := range map[string]*openrails.Client{"http": a.alphaRemote, "go": a.alpha} {
+		_, err := invoke[*billing.Product](t.Context(), client, "UpdateProduct", pack.ID, billing.UpdateProductParams{CreditGrant: catalog.Value(usd)})
+		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit", name)
+	}
+	kept, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "GetProduct", pack.ID)
+	require.NoError(t, err)
+	require.Equal(t, catalog.Currency("CREDITS"), kept.CreditGrant.Currency)
+	products, err := invoke[*billing.ListPage[billing.Product]](t.Context(), a.alpha, "ListProducts", billing.ProductListParams{Keys: []string{"usd-credit-http", "usd-credit-go"}})
+	require.NoError(t, err)
+	require.Empty(t, products.Items)
+}
+
+// Staff grant Alice $5 of USD credit, over HTTP and in process: no wallet
+// holds a real currency, so both are refused naming the unit to declare, and
+// nothing is granted; 500 CREDITS are granted both ways.
+func realCurrencyStaffGrantRefused(t *testing.T) {
+	s, _ := unitPaymentWorld(t)
+	a := s.a
+	for name, client := range map[string]*openrails.Client{"http": a.alphaRemote, "go": a.alpha} {
+		_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "USD", Amount: 5_000_000, Source: "critical", SourceID: "s307-usd-" + name}})
+		require.Contains(t, requireCode(t, err, billing.CodeInvalidParam).Message, "declare a unit", name)
+		_, err = client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.alice, Currency: "CREDITS", Amount: 500, Source: "critical", SourceID: "s307-credits-" + name}})
+		require.NoError(t, err, name)
+	}
+	require.Empty(t, grants(t, a.alpha, s.alice, "USD"))
+	require.Len(t, grants(t, a.alpha, s.alice, "CREDITS"), 2)
+	booksAudited(t, a.world)
+}
+
+// A top-up product declared over HTTP at "0.25 USD" a credit: Alice's $10.00
+// buys 40 CREDITS (4000 at CREDITS' scale of 2), paid $10.00.
+func topUpDeclaredOverHTTP(t *testing.T) {
+	s, p := unitPaymentWorld(t)
+	a := s.a
+	product, err := invoke[*billing.Product](t.Context(), a.alphaRemote, "CreateProduct", billing.CreateProductParams{Key: "credits-topup", DisplayName: "Credits", Ownership: catalog.OwnershipConsumable,
+		CreditGrant: &catalog.CreditGrantSpec{Currency: "CREDITS", FromPayment: true, UnitPrice: "0.25 USD"}})
+	require.NoError(t, err)
+	require.Equal(t, "0.25 USD", product.CreditGrant.UnitPrice)
+	price, err := invoke[*billing.Price](t.Context(), a.alphaRemote, "CreatePrice", billing.CreatePriceParams{ProductID: product.ID, Key: "usd", Currency: "USD", Kind: "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{CustomerAmount: &catalog.CustomerAmount{MinAmount: 5_000_000, MaxAmount: 500_000_000}}})
+	require.NoError(t, err)
+	input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price.ID, Amount: ptr(int64(10_000_000))}}, ExpectedTotal: ptr(int64(10_000_000)), Reusable: ptr(true),
+		Payment: &billing.PaymentParams{Token: p.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})}}
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, input, map[string]string{"Idempotency-Key": "s308-top-up"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	require.Equal(t, billing.InvoicePaid, paidCheckoutInvoice(t, a, raw).Status)
+	held := grants(t, a.alpha, s.alice, "CREDITS")
+	require.Len(t, held, 1)
+	require.EqualValues(t, 4000, held[0].Amount, "40 CREDITS")
+	require.EqualValues(t, 10_000_000, held[0].PaidAmount)
 	booksAudited(t, a.world)
 }
 

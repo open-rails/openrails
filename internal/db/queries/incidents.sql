@@ -176,12 +176,18 @@ RETURNING sqlc.embed(n), o.state AS previous_state;
 
 -- name: ResolveIncidentOf :many
 -- A cause that no longer holds: its incident resolves, open or dismissed
--- (ClearIncidentItems clears its items). Returns each with its state before.
+-- (ClearIncidentItems clears its items), unless it holds an item a person
+-- approved whose work has not all succeeded: that work, or a person, clears
+-- it. Returns each with its state before.
 UPDATE billing.incidents n
 SET state = 'resolved', resolved_at = now(), updated_at = now()
-FROM (SELECT id, state FROM billing.incidents
-      WHERE type = sqlc.arg(type)::text AND subject = sqlc.arg(subject)::text
-        AND merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid AND psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid
+FROM (SELECT f.id, f.state FROM billing.incidents f
+      WHERE f.type = sqlc.arg(type)::text AND f.subject = sqlc.arg(subject)::text
+        AND f.merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid AND f.psp_id IS NOT DISTINCT FROM sqlc.narg(psp_id)::uuid
+        AND NOT EXISTS (
+            SELECT 1 FROM billing.incident_items i
+            JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+            WHERE i.incident_id = f.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded')
       FOR UPDATE) o
 WHERE n.id = o.id AND n.state <> 'resolved'
 RETURNING sqlc.embed(n), o.state AS previous_state;
@@ -189,14 +195,19 @@ RETURNING sqlc.embed(n), o.state AS previous_state;
 -- name: CloseIncident :one
 -- Resolves or dismisses one incident as a person's, or as OpenRails' when no
 -- one is named, at at (now when null). Resolving takes an open or dismissed
--- one; dismissing an open one.
-UPDATE billing.incidents
+-- one; dismissing an open one. OpenRails resolves none holding an item a
+-- person approved whose work has not all succeeded.
+UPDATE billing.incidents n
 SET state = sqlc.arg(state)::text,
-    resolved_at = CASE WHEN state = 'open' THEN coalesce(sqlc.narg(at)::timestamptz, now()) ELSE resolved_at END,
+    resolved_at = CASE WHEN n.state = 'open' THEN coalesce(sqlc.narg(at)::timestamptz, now()) ELSE n.resolved_at END,
     resolved_by = sqlc.narg(resolved_by)::text, reason = sqlc.narg(reason)::text,
     updated_at = now()
-WHERE id = sqlc.arg(id)::uuid AND merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid
-  AND (state = 'open' OR (sqlc.arg(state)::text = 'resolved' AND state = 'dismissed'))
+WHERE n.id = sqlc.arg(id)::uuid AND n.merchant_id IS NOT DISTINCT FROM sqlc.narg(merchant_id)::uuid
+  AND (n.state = 'open' OR (sqlc.arg(state)::text = 'resolved' AND n.state = 'dismissed'))
+  AND (sqlc.narg(resolved_by)::text IS NOT NULL OR sqlc.arg(state)::text <> 'resolved' OR NOT EXISTS (
+      SELECT 1 FROM billing.incident_items i
+      JOIN billing.provider_intents p ON p.merchant_id = i.merchant_id AND p.id = ANY(i.intent_ids)
+      WHERE i.incident_id = n.id AND i.cleared_at IS NULL AND i.acted_by IS NOT NULL AND p.status <> 'succeeded'))
 RETURNING *;
 
 -- name: AttributeIncidentClose :exec

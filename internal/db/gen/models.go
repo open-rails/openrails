@@ -504,8 +504,10 @@ type BillingInvoice struct {
 	PaymentMethodID *uuid.UUID
 	PspID           *uuid.UUID
 	// The collection last started for the invoice.
-	OperationID      *uuid.UUID
-	PaymentID        *uuid.UUID
+	OperationID *uuid.UUID
+	PaymentID   *uuid.UUID
+	// On a usage invoice of its own, the chargeback whose reopened debt it bills: issued at once, and settled again or voided when its dispute is won. NULL on every other invoice.
+	ReopensPaymentID *uuid.UUID
 	LastPaymentError []byte
 	CompletedAt      *time.Time
 	CreatedAt        time.Time
@@ -686,8 +688,6 @@ type BillingMerchant struct {
 	TierRulesDigest *string
 	// Counts the changes of the active trust rules: a customer tier computed under an earlier generation awaits recomputation.
 	TierRulesGeneration int64
-	// The business tenant bound one-to-one to this merchant: immutable, never inferred; NULL when unbound.
-	TenantID *uuid.UUID
 	// Provider writes: limited holds what the system initiates; readonly sends nothing.
 	Writes string
 	// While set, merchant-initiated charges (renewals, rebills, dunning retries, usage collection) wait; customer-initiated ones never do.
@@ -1506,18 +1506,16 @@ type BillingUsageLinePosting struct {
 	CreatedAt time.Time
 }
 
-// One reporter's (a usage gate's or a batch job's) numbered stream of usage: each item settles once, in order, and a resend of a settled item answers that it settled. Its usage is in the event store; a sync stores its items there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
+// A usage gate's session: its usage holds, liveness and close, and the bound on what it may resend. Its events are in the event store, identified by their own ids; a sync stores them there before it commits here. It is live 10 seconds after each sync. Retention: rows are deleted 61 days after last_sync_at.
 type BillingUsageStream struct {
 	MerchantID uuid.UUID
-	// The UUID the client chose; ust_ on the wire.
+	// The UUID the gate chose; ust_ on the wire.
 	ID         uuid.UUID
 	CreatedAt  time.Time
 	LastSyncAt time.Time
-	// The highest usage item number settled; items settle in order.
-	SettledThroughN int64
-	// When the stream was created or last settled further, by the database's clock. A gate sends its unsettled items from the next number on, the same or more each time, so every attempt of them came after it and after they occurred: an earlier copy in the event store is looked for no further back than the later of the two, and items whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.
-	SettledAt time.Time
-	// Usage against a closed stream still settles.
+	// When the stream was created or a first send (a sync not marked as a resend) last stored events, by the database's clock. A gate marks every sync carrying an event it sent before, so every event a later sync carries was first sent after it: an earlier copy is looked for no further back than it and the events' timestamps, and events whose later of the two is older than the store keeps raw events (less a day) are refused as usage_expired.
+	StoredAt time.Time
+	// Events sent on a closed stream are still stored.
 	ClosedAt *time.Time
 }
 

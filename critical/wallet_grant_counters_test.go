@@ -248,7 +248,7 @@ func usageInvoiceRoundingStays(t *testing.T) {
 	require.NoError(t, a.pool.QueryRow(t.Context(), "SELECT id, amount, -receivable_change FROM "+booksTable(a.world, "payments")+
 		" WHERE merchant_id = $1 AND invoice_id = $2 AND reversal_kind IS NULL", a.alpha.MerchantID().UUID(), invoice.ID.UUID()).Scan(&payment, &paid, &settled))
 	require.Equal(t, [2]int64{3_710_000, 3_703_701}, [2]int64{paid, settled})
-	require.Empty(t, overpaymentRefunds(t, a.world, billing.PaymentID(payment)))
+	require.Empty(t, overpaymentRefunds(t, a.world, customer))
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))
 	require.Equal(t, map[string]int64{"usage_revenue": 3_703_701}, revenueIn(t, a.alpha, window(a.world), "USD"))
 	require.Zero(t, creditsSoldIn(t, a.alpha, window(a.world), "USD"), "no credit is sold")

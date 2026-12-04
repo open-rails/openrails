@@ -49,6 +49,16 @@ func changed(ctx context.Context, d *db.DB, before, after gen.BillingInvoice, no
 // CreateDraft opens the customer's draft usage invoice in currency for the
 // period [start, end).
 func CreateDraft(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, start, end time.Time, method string, now time.Time) (gen.BillingInvoice, error) {
+	return createDraft(ctx, d, merchantID, customerID, currency, start, end, method, nil, now)
+}
+
+// CreateReopened is a chargeback's reopened debt's own usage invoice, a
+// draft its caller issues at once, over the instant now.
+func CreateReopened(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, chargeback uuid.UUID, method string, now time.Time) (gen.BillingInvoice, error) {
+	return createDraft(ctx, d, merchantID, customerID, currency, now, now.Add(time.Microsecond), method, &chargeback, now)
+}
+
+func createDraft(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID, currency string, start, end time.Time, method string, reopens *uuid.UUID, now time.Time) (gen.BillingInvoice, error) {
 	q := d.Gen(ctx)
 	if customerID == uuid.Nil || !end.After(start) {
 		return gen.BillingInvoice{}, errors.New("a usage invoice needs its customer and period")
@@ -58,7 +68,7 @@ func CreateDraft(ctx context.Context, d *db.DB, merchantID, customerID uuid.UUID
 	}
 	id := uuidutil.NewV7()
 	if err := q.CreateUsageDraft(ctx, gen.CreateUsageDraftParams{MerchantID: merchantID, ID: id, CustomerID: customerID, Currency: currency,
-		PeriodStartsAt: start.UTC(), PeriodEndsAt: end.UTC(), CollectionMethod: method, Now: now}); err != nil {
+		PeriodStartsAt: start.UTC(), PeriodEndsAt: end.UTC(), CollectionMethod: method, ReopensPaymentID: reopens, Now: now}); err != nil {
 		return gen.BillingInvoice{}, err
 	}
 	return q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: id})

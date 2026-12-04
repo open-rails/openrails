@@ -58,10 +58,10 @@ func owedInItsPeriod(t *testing.T) {
 	usageMeter(t, w.alpha, 100)
 	// An unfunded customer: what posts is owed.
 	customer := billing.CustomerID(uuid.New())
-	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-day", 2))...)
+	settleUsage(t, w.alpha, newStream(), usageInput(customer, "last-day", 2))
 	month, boundary := monthOf(w.clock.Now())
 	w.clock.advanceTo(boundary.Add(30 * time.Second))
-	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "first-minute", 3))...)
+	settleUsage(t, w.alpha, newStream(), usageInput(customer, "first-minute", 3))
 	fleet := startFleet(t, w)
 	w.clock.advanceTo(boundary.Add(time.Minute))
 	postDays(t, fleet)
@@ -129,13 +129,13 @@ func fallPaysRise(t *testing.T, currency catalog.Currency) {
 	priceMeter(t, client, "storage", "storage", "gb", currency, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
 	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
 	require.NoError(t, err)
-	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageItem {
-		return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
-			Dimensions: map[string]int64{property: n}, Source: "critical", SourceID: id, OccurredAt: at}
+	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageEvent {
+		return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
+			Properties: billing.UsageProperties{property: n}, Source: "critical", ID: id, Timestamp: at}
 	}
 	last := w.clock.Now().UTC()
 	stream := newStream()
-	settleUsage(t, client, stream, numbered(1, use("eight", "compute", "units", 8, time.Time{}))...)
+	settleUsage(t, client, stream, use("eight", "compute", "units", 8, time.Time{}))
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
@@ -146,7 +146,7 @@ func fallPaysRise(t *testing.T, currency catalog.Currency) {
 	// them: the fall pays the rise and 5 is credited, nothing owed or
 	// forgiven.
 	w.clock.Advance(10 * time.Hour)
-	settleUsage(t, client, stream, numbered(2, use("late", "compute", "units", 4, last.Add(time.Hour)), use("storage", "storage", "gb", 5, time.Time{}))...)
+	settleUsage(t, client, stream, use("late", "compute", "units", 4, last.Add(time.Hour)), use("storage", "storage", "gb", 5, time.Time{}))
 	nextMonth(w)
 	postDays(t, fleet)
 	b := unitBalance(t, client, customer, currency, 5, 0, 5)
@@ -186,7 +186,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 20})
 	require.NoError(t, err)
 	w.clock.Advance(10 * time.Minute)
-	settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "evening-work", 2))...)
+	settleUsage(t, w.alpha, newStream(), usageInput(customer, "evening-work", 2))
 	require.True(t, usagePendingDue(t, w, customer).Equal(end.Add(UsageGrace)), "due the grace after the period's end")
 	fleet := startFleet(t, w)
 
@@ -301,7 +301,7 @@ func invoiceNetsAFall(t *testing.T) {
 	last := w.clock.Now().UTC()
 	october, november := monthOf(last)
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, numbered(1, usageInput(customer, "eight", 8))...)
+	settleUsage(t, w.alpha, stream, usageInput(customer, "eight", 8))
 	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
@@ -311,10 +311,10 @@ func invoiceNetsAFall(t *testing.T) {
 	// 12 at 5: 20 less than billed; the new month's storage costs 30.
 	w.clock.Advance(10 * time.Hour)
 	late := usageInput(customer, "late", 4)
-	late.OccurredAt = last.Add(time.Hour)
-	storage := billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
-		Dimensions: map[string]int64{"gb": 10}, Source: "critical", SourceID: "storage"}
-	settleUsage(t, w.alpha, stream, numbered(2, late, storage)...)
+	late.Timestamp = last.Add(time.Hour)
+	storage := billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD", EventType: "storage",
+		Properties: billing.UsageProperties{"gb": 10}, Source: "critical", ID: "storage"}
+	settleUsage(t, w.alpha, stream, late, storage)
 	balance(t, w.alpha, customer, 890, 30, 920)
 	nextMonth(w)
 	postDays(t, fleet)

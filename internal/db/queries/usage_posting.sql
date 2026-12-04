@@ -42,6 +42,13 @@ SELECT post_due_at::timestamptz AS due_at FROM billing.usage_accounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
   AND post_due_at IS NOT NULL;
 
+-- name: GetPendingUsagePosting :one
+-- When an account's queued usage is due to post, unless a posting found
+-- nothing pending (checked).
+SELECT post_due_at::timestamptz AS due_at FROM billing.usage_accounts
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid AND currency = sqlc.arg(currency)::text
+  AND post_due_at IS NOT NULL AND post_checked_at IS NULL;
+
 -- name: SetUsagePostingDue :exec
 -- NULL dequeues the account: nothing is left to post. checked_at is when a
 -- posting found nothing to post while it stays queued.

@@ -27,7 +27,7 @@ func setKey(t *testing.T, client *openrails.Client, customer billing.CustomerID,
 }
 
 // byKey is input naming its customer by key instead of id.
-func byKey(input billing.UsageItem, key string) billing.UsageItem {
+func byKey(input billing.UsageEvent, key string) billing.UsageEvent {
 	input.CustomerID, input.CustomerKey = billing.CustomerID{}, key
 	return input
 }
@@ -84,7 +84,7 @@ func TestCustomerKeys(t *testing.T) {
 		_, err := setKey(t, w.alpha, customer, catalog.Value("acct-cleared"))
 		require.NoError(t, err)
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, numbered(1, byKey(usageInput(customer, "while-held", 1), "acct-cleared"))...)
+		settleUsage(t, w.alpha, stream, byKey(usageInput(customer, "while-held", 1), "acct-cleared"))
 		balance(t, w.alpha, customer, 900, 100, 1000)
 		report := billing.GetUsageParams{Currency: "USD"}
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", "acct-cleared", report)
@@ -99,12 +99,11 @@ func TestCustomerKeys(t *testing.T) {
 
 		// Usage naming it is refused and charges nothing; a read by it finds
 		// no one.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: numbered(2, byKey(usageInput(customer, "after-clearing", 1), "acct-cleared"))})
-		require.EqualValues(t, 2, out.Usage.ThroughN)
-		refused := refusedItem(t, out, 2)
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Events: []billing.UsageEvent{byKey(usageInput(customer, "after-clearing", 1), "acct-cleared")}})
+		refused := refusedItem(t, out, 0)
 		require.Equal(t, http.StatusNotFound, refused.Status)
 		require.Equal(t, billing.CodeCustomerNotFound, refused.Error.Code)
-		require.Equal(t, "usage[0].customer_key", *refused.Error.Param)
+		require.Equal(t, "events[0].customer_key", *refused.Error.Param)
 		balance(t, w.alpha, customer, 900, 100, 1000)
 		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", "acct-cleared", report)
 		requireCode(t, err, billing.CodeCustomerNotFound)
@@ -139,7 +138,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 
 		// Usage by key is the customer's: pending on its balance and stored
 		// under its id.
-		settleUsage(t, w.alpha, newStream(), numbered(1, byKey(usageInput(customer, "by-key", 2), "acct-billed"))...)
+		settleUsage(t, w.alpha, newStream(), byKey(usageInput(customer, "by-key", 2), "acct-billed"))
 		balance(t, w.alpha, customer, 800, 200, 1000)
 		require.Equal(t, [][]string{{customer.String(), "succeeded"}},
 			storeRows(t, w, "SELECT toString(customer_id), toString(outcome) FROM {db}.usage_events FINAL WHERE merchant_id = {m}"))
@@ -148,7 +147,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 		// 100 forgiven, the 300 left posted at once.
 		failed := byKey(usageInput(customer, "failed-by-key", 0), "acct-billed")
 		failed.Outcome, failed.Amount = billing.UsageFailed, ptr(int64(400))
-		settleUsage(t, w.alpha, newStream(), numbered(1, failed)...)
+		settleUsage(t, w.alpha, newStream(), failed)
 		balance(t, w.alpha, customer, 500, 200, 700)
 
 		// The period's end posts its usage to the customer.
@@ -166,28 +165,25 @@ func TestUsageByCustomerKey(t *testing.T) {
 		require.NoError(t, err)
 		both := byKey(usageInput(customer, "both", 4), "acct-known")
 		both.CustomerID = customer
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: numbered(1,
-			byKey(usageInput(customer, "known", 2), "acct-known"),
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{byKey(usageInput(customer, "known", 2), "acct-known"),
 			byKey(usageInput(customer, "unknown", 3), "acct-unknown"),
 			both,
 			byKey(usageInput(customer, "uuid-shaped", 5), uuid.NewString()),
-			usageInput(customer, "by-id", 1),
-		)})
-		require.EqualValues(t, 5, out.Usage.ThroughN, "refused items settle as refused")
-		require.Len(t, out.Usage.Refused, 3)
+			usageInput(customer, "by-id", 1)}})
+		require.Len(t, out.Refused, 3)
 		for _, want := range []struct {
-			n      int64
+			index  int
 			status int
 			code   billing.ErrorCode
-		}{{2, http.StatusNotFound, billing.CodeCustomerNotFound}, {3, http.StatusBadRequest, billing.CodeInvalidParam}, {4, http.StatusBadRequest, billing.CodeInvalidParam}} {
-			refused := refusedItem(t, out, want.n)
-			require.Equal(t, want.status, refused.Status, "item %d", want.n)
-			require.Equal(t, want.code, refused.Error.Code, "item %d", want.n)
-			require.Equal(t, fmt.Sprintf("usage[%d].customer_key", want.n-1), *refused.Error.Param)
+		}{{1, http.StatusNotFound, billing.CodeCustomerNotFound}, {2, http.StatusBadRequest, billing.CodeInvalidParam}, {3, http.StatusBadRequest, billing.CodeInvalidParam}} {
+			refused := refusedItem(t, out, want.index)
+			require.Equal(t, want.status, refused.Status, "event %d", want.index)
+			require.Equal(t, want.code, refused.Error.Code, "event %d", want.index)
+			require.Equal(t, fmt.Sprintf("events[%d].customer_key", want.index), *refused.Error.Param)
 		}
 		balance(t, w.alpha, customer, 700, 300, 1000)
-		require.Equal(t, [][]string{{"2", "customer_not_found"}, {"3", "invalid_param"}, {"4", "invalid_param"}},
-			storeRows(t, w, "SELECT toString(n), toString(refusal) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused' ORDER BY n"))
+		require.Equal(t, [][]string{{"both", "invalid_param"}, {"unknown", "customer_not_found"}, {"uuid-shaped", "invalid_param"}},
+			storeRows(t, w, "SELECT id, toString(refusal) FROM {db}.usage_events FINAL WHERE merchant_id = {m} AND outcome = 'refused' ORDER BY id"))
 	})
 
 	t.Run("OR-J24-S134/a-usage-read-by-key-answers-what-the-read-by-id-answers", func(t *testing.T) {
@@ -198,7 +194,7 @@ func TestUsageByCustomerKey(t *testing.T) {
 		const key = "org/acct 7?ü"
 		_, err := setKey(t, w.alpha, customer, catalog.Value(key))
 		require.NoError(t, err)
-		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "read-1", 2), byKey(usageInput(customer, "read-2", 3), key))...)
+		settleUsage(t, w.alpha, newStream(), usageInput(customer, "read-1", 2), byKey(usageInput(customer, "read-2", 3), key))
 
 		now := w.clock.Now()
 		report := billing.GetUsageParams{Currency: "USD", GroupBy: billing.UsageByEventType, From: now.Add(-time.Hour), To: now.Add(time.Hour)}

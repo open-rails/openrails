@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/open-rails/openrails/catalog"
 	"github.com/open-rails/openrails/internal/catalogrules"
+	"github.com/open-rails/openrails/internal/custodians"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -170,7 +171,7 @@ func platformRenewalAttempt(ctx context.Context, q *gen.Queries, merchantID uuid
 	if err != nil {
 		return err
 	}
-	if custodian.Kind != models.CustodianPlatform {
+	if desc, ok := custodians.DescriptorOf(custodian.Kind); !ok || !desc.PortableAcrossPSPs {
 		return ErrConflict
 	}
 	return nil

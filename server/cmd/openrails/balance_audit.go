@@ -31,7 +31,7 @@ func newBalanceAuditCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "balance-audit",
 		SilenceUsage: true,
-		Short:        "Verify balances: each wallet grant's remaining units and each customer's balance and owed against their wallet transactions",
+		Short:        "Verify wallets and receivables: each grant's remaining amount and each wallet against its transactions, each receivable against its usage invoices, and each usage line against its postings",
 		Args:         cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return runBalanceAudit(c, merchantSlug, format)
@@ -89,7 +89,7 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 		}
 	} else {
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "MERCHANT\tGRANTS\tWALLETS\tRECEIVABLES\tDETAIL")
+		fmt.Fprintln(w, "MERCHANT\tGRANTS\tWALLETS\tRECEIVABLES\tUSAGE LINES\tDETAIL")
 		for _, res := range results {
 			detail := res.Err
 			if detail == "" {
@@ -103,10 +103,13 @@ func runBalanceAudit(cmd *cobra.Command, merchantSlug, format string) error {
 				for _, d := range res.Report.Receivables {
 					parts = append(parts, d.String())
 				}
+				for _, d := range res.Report.Lines {
+					parts = append(parts, d.String())
+				}
 				detail = strings.Join(parts, "; ")
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", balanceAuditLabel(res), balanceAuditVerdict(len(res.Report.Grants)), balanceAuditVerdict(len(res.Report.Wallets)),
-				balanceAuditVerdict(len(res.Report.Receivables)), detail)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", balanceAuditLabel(res), balanceAuditVerdict(len(res.Report.Grants)), balanceAuditVerdict(len(res.Report.Wallets)),
+				balanceAuditVerdict(len(res.Report.Receivables)), balanceAuditVerdict(len(res.Report.Lines)), detail)
 		}
 		if err := w.Flush(); err != nil {
 			return err

@@ -1807,6 +1807,34 @@ test("console-incident-records-cancel-and-refund-or-dismiss-one-by-one-and-retry
   ).toHaveCount(0)
 })
 
+test("console-incident-record-partly-done-names-what-did-not-succeed-and-is-dismissed", async ({
+  page,
+}) => {
+  const fx = await fixture<{
+    incident: string
+    record: string
+    failed: string
+  }>(page)
+  await open(page, `/ops/incidents/${fx.incident}`)
+  const record = page
+    .getByTestId("incident-items")
+    .locator(`[data-item="${fx.record}"]`)
+  // Its work ended with a refund undone: it says so, names that refund, and
+  // offers its dismissal, not the approval again.
+  await expect(record.locator('[data-item-state="failed"]')).toContainText(
+    "its work did not complete. Dismiss it once you have handled it."
+  )
+  await expect(record.getByTestId("failed-operations")).toContainText(fx.failed)
+  await expect(
+    record.getByRole("button", { name: "Cancel and refund" })
+  ).toHaveCount(0)
+  await record.getByRole("button", { name: "Dismiss" }).click()
+  const why = page.getByRole("dialog")
+  await why.getByRole("textbox").fill("refunded the rest by hand")
+  await why.getByRole("button", { name: "Dismiss", exact: true }).click()
+  await expect(page.getByText("Record dismissed")).toBeVisible()
+})
+
 test("console-incident-record-actions-need-their-own-permission", async ({
   page,
 }) => {

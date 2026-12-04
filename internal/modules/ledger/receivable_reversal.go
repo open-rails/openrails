@@ -2,6 +2,7 @@ package ledger
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -14,6 +15,7 @@ import (
 	unit "github.com/open-rails/openrails/internal/currency"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/invoices/usage"
 	"github.com/open-rails/openrails/internal/shared/timeutil"
 )
 
@@ -22,13 +24,14 @@ import (
 // chargebacks and won disputes of a usage invoice payment, in the caller's
 // transaction. A chargeback reopens what the payment settled, less what its
 // refunds already gave back: the usage was delivered and the network took
-// the cash back, so the debt stands again, a chargeback line on the
-// customer's usage invoice, issued at once whatever its minimum. Its won
-// dispute settles the reopened debt again, the invoices that claim it
-// oldest first; what it brings beyond that and the chargeback's loss is
-// refunded to the payer through the payment's rail up to what the customer
-// paid twice of the reopened debt, and is otherwise the merchant's recovery
-// (a voided reopened debt was never paid). Each reversal
+// the cash back, so the debt stands again, billed at once on a usage invoice
+// of its own (invoices.reopens_payment_id) whatever its minimum. Its won
+// dispute resolves that invoice: what is still due is voided (the network
+// paid it back), and what the customer paid on it in cash, the customer has
+// paid twice, so it is refunded through that payment's rail, up to what the
+// dispute recovered of the debt (never a wallet's credit or a void). A win
+// while its collection is in flight is resolved when the collection ends
+// (ResolveWonReopened). What the merchant keeps is its recovery. Each reversal
 // records what it moved (payments.receivable_change), once: that is the
 // guard every replay meets. A merchant's refund reopens nothing. A payment
 // that settled nothing due has nothing to sync.
@@ -54,11 +57,12 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 	if err != nil {
 		return err
 	}
-	s := reversalSync{d: d, q: q, book: NewBook(q, merchantID, func() time.Time { return now }), merchant: merchantID, p: p, now: now, clock: clock}
-	// What the payment's chargebacks have reopened, its refunds given back
-	// and its chargebacks lost beyond what they reopened, as of each reversal
-	// in turn.
-	var reopened, refunded, lost int64
+	s := reversalSync{d: d, q: q, merchant: merchantID, p: p, now: now, clock: clock}
+	// What the payment's chargebacks have reopened (and each its own) and its
+	// refunds given back, as of each reversal in turn.
+	var reopened, refunded int64
+	reopenedBy, charged := map[uuid.UUID]int64{}, map[uuid.UUID]bool{}
+	var last uuid.UUID
 	for _, r := range reversals {
 		kind := ""
 		if r.ReversalKind != nil {
@@ -75,32 +79,28 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 			} else if err := s.chargeback(ctx, r, owed); err != nil {
 				return err
 			}
-			reopened, lost = reopened+owed, lost+(-r.Amount-owed)
+			reopened += owed
+			reopenedBy[r.ID], charged[r.ID], last = owed, true, r.ID
 		case kind == "dispute_reversal" && r.Amount > 0:
-			done := r.ReceivableChange != nil
-			var settled int64
-			if done {
-				settled = -*r.ReceivableChange
-			} else if settled, err = s.recovery(ctx, r, min(r.Amount, reopened)); err != nil {
-				return err
+			chargeback := last
+			if id, err := uuid.Parse(metadataString(r.Metadata, "reverses_payment_id")); err == nil && charged[id] {
+				chargeback = id
 			}
-			reversed := min(r.Amount-settled, lost)
-			if excess := r.Amount - settled - reversed; excess > 0 && !done {
-				// Only what the customer paid twice goes back: a reopened debt
-				// the merchant voided is no payment, and the won money is the
-				// merchant's recovery.
-				twice, err := s.q.GetReopenedPaidTwice(ctx, gen.GetReopenedPaidTwiceParams{MerchantID: s.merchant, CustomerID: s.p.CustomerID,
-					Currency: s.p.Currency, PaymentID: s.p.ID})
+			debt, open := reopenedBy[chargeback]
+			claim := min(r.Amount, debt)
+			if r.ReceivableChange == nil {
+				// A chargeback's later wins find its debt already resolved.
+				if !open || debt <= 0 {
+					err = s.mark(ctx, r, 0)
+				} else {
+					err = s.recovery(ctx, r, chargeback, claim)
+				}
 				if err != nil {
 					return err
 				}
-				if refund := min(excess, twice); refund > 0 {
-					if err := s.refundExcess(ctx, r.ID, refund); err != nil {
-						return err
-					}
-				}
 			}
-			reopened, lost = reopened-settled, lost-reversed
+			reopened -= reopenedBy[chargeback]
+			delete(reopenedBy, chargeback)
 		}
 	}
 	return nil
@@ -109,7 +109,6 @@ func SyncUsageReversals(ctx context.Context, d *db.DB, merchantID, paymentID uui
 type reversalSync struct {
 	d        *db.DB
 	q        *gen.Queries
-	book     *Book
 	merchant uuid.UUID
 	p        gen.BillingPayment
 	now      time.Time
@@ -125,35 +124,115 @@ func (s reversalSync) mark(ctx context.Context, r gen.BillingPayment, change int
 	return err
 }
 
-// chargeback owes owed again and bills it at once.
+// chargeback owes owed again and bills it at once, on its own invoice.
 func (s reversalSync) chargeback(ctx context.Context, r gen.BillingPayment, owed int64) error {
 	if err := s.mark(ctx, r, owed); err != nil || owed <= 0 {
 		return err
 	}
-	return billReopened(ctx, s.d, s.merchant, s.p.CustomerID, s.p.Currency, owed, s.now)
+	return billReopened(ctx, s.d, s.merchant, s.p.CustomerID, s.p.Currency, owed, r.ID, s.now)
 }
 
-// recovery settles up to reopened of the debt again with the won dispute's
-// cash and returns what it settled.
-func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, reopened int64) (int64, error) {
-	recovery := r.ID
-	settled, err := settle(ctx, s.d, s.merchant, s.p.CustomerID, s.p.Currency, reopened, &recovery, s.now, nil)
+// recovery resolves the reopened debt of chargeback that won dispute r
+// recovered up to claim: it refunds what the customer paid on it in cash and
+// voids what is still due. A win while its collection is in flight stays
+// unresolved until the collection ends (ResolveWonReopened). Nothing it does
+// moves what is owed but the void.
+func (s reversalSync) recovery(ctx context.Context, r gen.BillingPayment, chargeback uuid.UUID, claim int64) error {
+	invoice, err := s.q.GetReopenedInvoice(ctx, gen.GetReopenedInvoiceParams{MerchantID: s.merchant, ChargebackID: chargeback})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.mark(ctx, r, 0)
+	}
+	if err != nil || invoice.PaymentStatus == string(billing.PaymentIntentProcessing) {
+		return err
+	}
+	voided, err := resolveReopened(ctx, s.d, s.merchant, invoice, r.ID, claim, s.now, s.clock)
+	if err != nil {
+		return err
+	}
+	// What the win voided is what it moved of what is owed.
+	return s.mark(ctx, r, -voided)
+}
+
+// resolveReopened refunds, of what the customer paid on a won chargeback's
+// reopened invoice in cash, up to claim (less what was already returned),
+// each payment through its own rail, then voids what the invoice still has
+// due and returns it.
+func resolveReopened(ctx context.Context, d *db.DB, merchantID uuid.UUID, invoice gen.BillingInvoice, recovery uuid.UUID, claim int64, now time.Time, clock clockwork.Clock) (int64, error) {
+	q := d.Gen(ctx)
+	paid, err := q.ListInvoiceCashSettlements(ctx, gen.ListInvoiceCashSettlementsParams{MerchantID: merchantID, InvoiceID: invoice.ID})
 	if err != nil {
 		return 0, err
 	}
-	return settled, s.mark(ctx, r, -settled)
+	left := claim
+	for _, p := range paid {
+		left -= p.Returned
+	}
+	for _, p := range paid {
+		refund := min(max(p.Settled-p.Returned, 0), left)
+		if refund <= 0 {
+			continue
+		}
+		if RefundOverpaid == nil {
+			return 0, errors.New("ledger: no overpayment refunder is installed")
+		}
+		if err := RefundOverpaid(ctx, d, p.ID, recovery, refund, clock); err != nil {
+			return 0, err
+		}
+		left -= refund
+	}
+	due := usage.Due(invoice)
+	if due <= 0 || invoice.Status != string(billing.InvoiceOpen) && invoice.Status != string(billing.InvoiceUncollectible) {
+		return 0, nil
+	}
+	voided, err := usage.VoidInvoice(ctx, d, invoice, now)
+	if err != nil || !voided {
+		return 0, err
+	}
+	return due, nil
+}
+
+// ResolveWonReopened, as a collection of an invoice ends or a payment
+// settles it, resolves a chargeback's reopened debt whose dispute was won
+// while its collection was in flight: what the customer paid on it in cash
+// is refunded through its rail (it was paid twice), and what is still due is
+// voided. Anything else it leaves.
+func ResolveWonReopened(ctx context.Context, d *db.DB, merchantID, invoiceID uuid.UUID, clock clockwork.Clock) error {
+	q := d.Gen(ctx)
+	invoice, err := q.GetInvoice(ctx, gen.GetInvoiceParams{MerchantID: merchantID, ID: invoiceID})
+	if err != nil || invoice.ReopensPaymentID == nil {
+		return err
+	}
+	won, err := q.GetChargebackRecovery(ctx, gen.GetChargebackRecoveryParams{MerchantID: merchantID, ChargebackID: *invoice.ReopensPaymentID})
+	if err != nil || won.Unresolved == 0 {
+		return err
+	}
+	chargeback, err := q.GetPaymentByID(ctx, gen.GetPaymentByIDParams{MerchantID: merchantID, ID: *invoice.ReopensPaymentID})
+	if err != nil {
+		return err
+	}
+	var reopened int64
+	if chargeback.ReceivableChange != nil {
+		reopened = *chargeback.ReceivableChange
+	}
+	voided, err := resolveReopened(ctx, d, merchantID, invoice, won.Latest, min(won.Recovered, reopened), timeutil.FirstClock(clock).Now(), clock)
+	if err != nil {
+		return err
+	}
+	return q.MarkChargebackRecoveries(ctx, gen.MarkChargebackRecoveriesParams{MerchantID: merchantID, ChargebackID: *invoice.ReopensPaymentID, Latest: won.Latest, Change: -voided})
 }
 
 // RefundOverpaid refunds, in d's transaction, excess of a usage invoice
-// payment through its rail, or records it for staff where no rail can; the
-// money module installs it (intents.RefundOverpayment).
+// payment through its rail, or records it for staff where no rail can;
+// checkout installs it (intents.RefundOverpayment).
 var RefundOverpaid func(ctx context.Context, d *db.DB, paymentID, source uuid.UUID, excess int64, clock clockwork.Clock) error
 
-// refundExcess returns to the payer what a won dispute (recovery) brought
-// that the customer had paid twice: cash, never credit.
-func (s reversalSync) refundExcess(ctx context.Context, recovery uuid.UUID, excess int64) error {
-	if RefundOverpaid == nil {
-		return errors.New("ledger: no overpayment refunder is installed")
+// metadataString is the string under key in a payment's metadata, "" when
+// it has none.
+func metadataString(raw []byte, key string) string {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
 	}
-	return RefundOverpaid(ctx, s.d, s.p.ID, recovery, excess, s.clock)
+	v, _ := m[key].(string)
+	return v
 }

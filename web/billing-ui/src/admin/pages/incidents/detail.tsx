@@ -438,7 +438,8 @@ function IncidentItems({ incident }: { incident: Incident }) {
 }
 
 // ItemState is what became of a record: dismissed, approved and waiting for
-// its operations or failed, or cleared.
+// its operations or failed (naming the operations that did not succeed), or
+// cleared.
 function ItemState({ item }: { item: IncidentItem }) {
   const { text } = useAdminUI()
   if (item.dismissed_at)
@@ -450,22 +451,35 @@ function ItemState({ item }: { item: IncidentItem }) {
     )
   if (item.action)
     return (
-      <p
-        className={`text-xs ${item.action_failed ? "text-destructive" : ""}`}
-        data-item-state={item.action_failed ? "failed" : "approved"}
-      >
-        {text(actionLabel(item.action))}
-        {text(" approved by ")}
-        {item.acted_by ?? "—"} · {formatDate(item.acted_at)}
-        {!item.cleared_at &&
-          text(
-            !item.action_failed
-              ? ": it clears once its operations have run."
-              : item.actions.length
-                ? ": its work did not complete. Approve it again, or dismiss it."
-                : ": its work did not complete. Dismiss it once you have handled it."
-          )}
-      </p>
+      <>
+        <p
+          className={`text-xs ${item.action_failed ? "text-destructive" : ""}`}
+          data-item-state={item.action_failed ? "failed" : "approved"}
+        >
+          {text(actionLabel(item.action))}
+          {text(" approved by ")}
+          {item.acted_by ?? "—"} · {formatDate(item.acted_at)}
+          {!item.cleared_at &&
+            text(
+              !item.action_failed
+                ? ": it clears once its operations have run."
+                : item.actions.length
+                  ? ": its work did not complete. Approve it again, or dismiss it."
+                  : ": its work did not complete. Dismiss it once you have handled it."
+            )}
+        </p>
+        {!item.cleared_at && item.failed_operation_ids.length > 0 && (
+          <p
+            className="text-xs [overflow-wrap:anywhere] text-destructive"
+            data-testid="failed-operations"
+          >
+            {text("Did not succeed: ")}
+            <span className="font-mono">
+              {item.failed_operation_ids.join(", ")}
+            </span>
+          </p>
+        )}
+      </>
     )
   if (item.cleared_at)
     return (
