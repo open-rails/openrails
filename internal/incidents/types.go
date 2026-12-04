@@ -134,9 +134,9 @@ const (
 	// refused usage_expired and are not billed. Subject: <stream>:<first>-<last>.
 	UsageBatchExpired = "usage.batch_expired"
 	// UsageFailedWindowStraddles: a billing policy edit changed a grace
-	// window's length, and a window from before it overlaps a longer one
-	// without lying in it, so what it holds beyond its grace is left out of
-	// every charge rather than risk charging it twice. Subject:
+	// window's length, and a window overlaps a longer one without lying in
+	// it, so what it would charge beyond the shorter windows it holds is left
+	// out of the charge rather than risk charging a failure twice. Subject:
 	// <customer>:<currency>.
 	UsageFailedWindowStraddles = "usage.failed_window_straddles"
 )
@@ -256,7 +256,7 @@ var registry = []Type{
 	{Name: UsageBatchExpired, Label: "Usage refused as expired", Severity: High, Resolver: ByPerson,
 		Fix: operator + "find why the host's gate did not settle its usage for that long (an outage, a stopped process kept with its outbox); the refused items are kept in the event store with their code."},
 	{Name: UsageFailedWindowStraddles, Label: "Failed usage left uncharged", Severity: Low, Resolver: ByPerson,
-		Fix: operator + "decide whether to bill the failed usage the evidence names another way: a billing policy edit changed a grace window's length, so a window from before it is left out of the charge; dismiss it once decided."},
+		Fix: operator + "decide whether to bill the failed usage the evidence names another way: a billing policy edit changed a grace window's length, so a window straddling one of another length is left out of the charge; dismiss it once decided."},
 
 	{Name: PullBillUnresolved, Label: "Provider receipt on no schedule", Severity: High, Resolver: ByCondition,
 		Fix: operator + "find the schedule the provider receipt paid at the provider; it resolves when a read places it, or dismiss it saying why."},
