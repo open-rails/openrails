@@ -194,10 +194,14 @@ func settleRefusal(err error) error {
 
 // PrepareUsageTx validates and stamps a batch of the settlement's
 // transaction, counts what its items take of rate limits and metered
-// entitlements and reads its failed items' grace. It locks only the
-// customers whose items take from a metered entitlement or charge a failure,
-// in id order. It writes nothing. An item no price version or meter can stamp is refused alone.
-func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *UsageSettlement, items []UsageItem) (*UsageIntake, error) {
+// entitlements and reads its failed items' grace. stored are copies an
+// earlier attempt of the batch stored (StoredUsage settles them): their
+// attempt rolled back what they took of metered entitlements, so they take
+// it again, at their admission. It locks only the customers whose usage
+// takes from a metered entitlement or whose items charge a failure, in id
+// order. It writes nothing. An item no price version or meter can stamp is
+// refused alone.
+func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *UsageSettlement, items []UsageItem, stored []eventstore.UsageEvent) (*UsageIntake, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
@@ -222,6 +226,12 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 			eventTypes = append(eventTypes, it.EventType)
 		}
 	}
+	stored = slices.DeleteFunc(slices.Clone(stored), func(e eventstore.UsageEvent) bool { return e.Outcome != eventstore.UsageSucceeded })
+	for _, e := range stored {
+		if !slices.Contains(eventTypes, e.EventType) {
+			eventTypes = append(eventTypes, e.EventType)
+		}
+	}
 	// A meter correction cannot slip between reading the meters and the
 	// usage committing.
 	if len(eventTypes) > 0 {
@@ -239,6 +249,12 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 		}
 		a := account{it.Customer.UUID(), it.Currency}
 		if !seen[a] {
+			seen[a] = true
+			accounts = append(accounts, a)
+		}
+	}
+	for _, e := range stored {
+		if a := (account{e.CustomerID.UUID(), e.Currency}); !seen[a] {
 			seen[a] = true
 			accounts = append(accounts, a)
 		}
@@ -291,6 +307,9 @@ func (s *Service) PrepareUsageTx(ctx context.Context, q *gen.Queries, settled *U
 	}
 	b.stamped = stamped
 	if err := s.locateItems(ctx, q, b, defs, stamped); err != nil {
+		return nil, err
+	}
+	if err := b.addStoredUses(defs, meters, stored); err != nil {
 		return nil, err
 	}
 	if err := s.lockWhereGuarded(ctx, q, b, defs); err != nil {
@@ -581,6 +600,38 @@ func (s *Service) locateItems(ctx context.Context, q *gen.Queries, b *UsageIntak
 				taken[def.Meter] = true
 				b.allowance[customer] = addUse(b.allowance[customer], limits.Use{Meter: def.Meter, Units: units, At: at.Truncate(time.Second)})
 			}
+		}
+	}
+	return nil
+}
+
+// addStoredUses adds what copies an earlier attempt stored take of metered
+// entitlements, measured as they were stored, at their admission.
+func (b *UsageIntake) addStoredUses(defs []limits.Definition, meters map[string]limits.Meter, stored []eventstore.UsageEvent) error {
+	for _, e := range stored {
+		// Numbers decode exactly, as a live event's properties do.
+		var properties map[string]any
+		if e.Properties != "" {
+			dec := json.NewDecoder(strings.NewReader(e.Properties))
+			dec.UseNumber()
+			if err := dec.Decode(&properties); err != nil {
+				return fmt.Errorf("stored usage %s: properties: %w", e.EventID, err)
+			}
+		}
+		usage := limits.Usage{EventType: e.EventType, Properties: properties}
+		customer := e.CustomerID.UUID()
+		taken := map[string]bool{}
+		for _, def := range defs {
+			if !def.Allowance() || taken[def.Meter] {
+				continue
+			}
+			// A measurement the store took is not refused now: it takes nothing.
+			units, err := limits.Units(def, meters, usage)
+			if err != nil || units == 0 {
+				continue
+			}
+			taken[def.Meter] = true
+			b.allowance[customer] = addUse(b.allowance[customer], limits.Use{Meter: def.Meter, Units: units, At: e.AdmittedAt.UTC().Truncate(time.Second)})
 		}
 	}
 	return nil

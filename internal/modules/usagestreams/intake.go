@@ -326,8 +326,10 @@ func (r *intake) settle(lookup bool, since time.Time, expired error) error {
 		}
 		r.storedQueued = queued
 	}
-	if len(items) > 0 {
-		in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items)
+	// Copies an earlier attempt stored take again what that attempt's
+	// rollback gave back of metered entitlements, at their admission.
+	if len(items) > 0 || len(copies) > 0 {
+		in, err := r.ledger.PrepareUsageTx(r.ctx, r.q, r.settled, items, copies)
 		if err != nil {
 			return err
 		}
