@@ -198,7 +198,7 @@ func TestBalanceActions(t *testing.T) {
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(100 * time.Second)
 		customer, grant := fundForBalance(t, w, 1000, &lapse)
-		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapse-running-balance", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err)
 		w.clock.advanceTo(lapse.Add(time.Second))
 		require.False(t, runPass(t, fleet))

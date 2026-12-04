@@ -447,7 +447,7 @@ func TestUsageStreamSyncs(t *testing.T) {
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer tx.Rollback(context.Background()) //nolint:errcheck
-		_, err = withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		_, err = withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err)
 		// A sync holding the customer's usage for the first time takes no
 		// lock of the customer and so commits at once.

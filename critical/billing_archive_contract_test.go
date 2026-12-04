@@ -232,7 +232,7 @@ func TestBillingArchive(t *testing.T) {
 		source := newWorld(t, futureNoon)
 		start := source.clock.Now()
 		running, _ := fundedCustomer(t, source)
-		_, err := source.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: "USD", RatePerHour: 100})
+		_, err := source.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "restored-running", CustomerID: running, Currency: walletUnit, RatePerHour: 100})
 		require.NoError(t, err)
 		lapse := start.Add(time.Hour)
 		expiring, grant := fundForBalance(t, source, 1200, &lapse)

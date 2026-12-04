@@ -126,7 +126,7 @@ func TestConcurrentRepairs(t *testing.T) {
 	t.Run("OR-J25-S301/a-stop-naming-no-instant-after-a-replica-ahead-posted-the-charge-stops-where-it-was-posted", func(t *testing.T) {
 		w := runningChargeWorld(t)
 		customer, _ := fundedCustomer(t, w)
-		input := billing.StartRunningChargeParams{Reference: "skewed-stop", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+		input := billing.StartRunningChargeParams{Reference: "skewed-stop", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
 		_, err := w.alpha.Charges().Start(t.Context(), input)
 		require.NoError(t, err)
 		w.clock.Advance(600 * time.Second)
@@ -170,7 +170,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			require.NoError(t, database.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				applied, err = ledger.NewBook(database.NewWithPgxTx(tx).Gen(ctx), w.alpha.MerchantID().UUID(), w.clock.Now).
-					Spend(ctx, customer.UUID(), "USD", 100, customer.String(), "", key)
+					Spend(ctx, customer.UUID(), walletUnit, 100, customer.String(), "", key)
 				return err
 			}))
 			return applied
@@ -179,7 +179,7 @@ func TestConcurrentRepairs(t *testing.T) {
 		// live, at a key of its own.
 		require.True(t, spend())
 		require.False(t, spend(), "a replay at the spend's key is that spend")
-		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.EqualValues(t, 100, b.Balance, "one spend of 100")
 		var legs int

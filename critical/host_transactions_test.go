@@ -67,7 +67,7 @@ func TestHostTransactions(t *testing.T) {
 		require.NoError(t, err)
 		_, err = tx.Exec(t.Context(), "INSERT INTO work(id) VALUES('before-library-call')")
 		require.NoError(t, err)
-		started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		started, err := withTx(t, w.alpha, tx).Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "host-work", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err)
 		require.Equal(t, "host-work", started.Reference)
 		// This is the host's own table. Library calls must restore the caller's

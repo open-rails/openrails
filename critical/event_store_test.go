@@ -183,11 +183,11 @@ func noStorePurchases(t *testing.T) {
 	require.Equal(t, http.StatusCreated, status, string(raw))
 	invoice := paidCheckoutInvoice(t, a, raw)
 	require.Equal(t, billing.InvoicePaid, invoice.Status)
-	b, err := invoke[*billing.Wallet](ctx, a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](ctx, a.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 	require.NoError(t, err)
 	require.EqualValues(t, 25_000_000, b.AvailableAmount)
 
-	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+	charge := billing.StartRunningChargeParams{Reference: "no-store", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
 	_, err = a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(900 * time.Second)
@@ -202,7 +202,7 @@ func noStorePurchases(t *testing.T) {
 func noStoreUsageInvoices(t *testing.T) {
 	a, p, customer := usageBillingAccount(t, false, withoutEventStore)
 	ctx := t.Context()
-	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: "USD", RatePerHour: 10_000_000}
+	charge := billing.StartRunningChargeParams{Reference: "owed", CustomerID: customer, Currency: walletUnit, RatePerHour: 10_000_000}
 	_, err := a.alpha.Charges().Start(ctx, charge)
 	require.NoError(t, err)
 	a.clock.Advance(2 * time.Hour)

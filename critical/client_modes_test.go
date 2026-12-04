@@ -317,7 +317,7 @@ func TestClientModes(t *testing.T) {
 
 		// Charges.
 		alike(t, a, true, func(md clientMode) (any, error) {
-			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+			return md.c.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "rent-" + md.name, CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 		})
 		alike(t, a, false, func(md clientMode) (any, error) { return md.c.Charges().Get(ctx, "rent-embedded") })
 		alike(t, a, false, func(md clientMode) (any, error) {
@@ -589,7 +589,7 @@ func TestClientModes(t *testing.T) {
 		customer := billing.CustomerID(uuid.New())
 		_, err := w.alpha.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: walletUnit, Amount: 10_000_000, Source: "critical", SourceID: "withtx"}})
 		require.NoError(t, err)
-		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: "USD", RatePerHour: 3600}
+		start := billing.StartRunningChargeParams{Reference: "in-tx", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600}
 		tx, err := w.pool.Begin(ctx)
 		require.NoError(t, err)
 		host := withTx(t, w.alpha, tx)
@@ -653,7 +653,7 @@ func TestClientModes(t *testing.T) {
 			held = append(held, conn)
 		}
 		host := withTx(t, w.alpha, tx)
-		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+		_, err = host.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "one-connection", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err)
 		_, err = host.Charges().Stop(ctx, "one-connection", billing.StopRunningChargeParams{})
 		require.NoError(t, err)

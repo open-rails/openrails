@@ -111,7 +111,7 @@ func TestUsageRecovery(t *testing.T) {
 			usageMeter(t, w.alpha, 1)
 			customer := billing.CustomerID(uuid.New())
 			grantID, lapse := lapsing(t, w, customer, 100)
-			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapsing", CustomerID: customer, Currency: "USD", RatePerHour: 30})
+			_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "lapsing", CustomerID: customer, Currency: walletUnit, RatePerHour: 30})
 			require.NoError(t, err)
 			stream := newStream()
 			settleUsage(t, w.alpha, stream, usageInput(customer, "before", 50))

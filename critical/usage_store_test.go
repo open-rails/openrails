@@ -187,7 +187,7 @@ func tiers(mode catalog.TierMode, first, rest, upTo int64) catalog.RatePrice {
 // owed is the customer's owed USD.
 func owed(t *testing.T, client *openrails.Client, customer billing.CustomerID) int64 {
 	t.Helper()
-	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](t.Context(), client, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 	require.NoError(t, err)
 	return owedOf(b)
 }
@@ -419,7 +419,7 @@ func TestUsageStore(t *testing.T) {
 		requireUnavailable(t, err)
 		// Pending usage is the store's: a balance with usage to post waits
 		// for it, while funding still moves it.
-		_, err = invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: "USD"})
+		_, err = invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: walletUnit})
 		requireUnavailable(t, err)
 		fund(t, w.alpha, user, "top-up", 500)
 		// A balance without usage to post is PostgreSQL's alone.
@@ -431,7 +431,7 @@ func TestUsageStore(t *testing.T) {
 		conn.down.Store(false)
 		// The store answers again once the health probe hears it.
 		eventually(t, func() bool {
-			_, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: "USD"})
+			_, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", user, billing.GetWalletParams{Currency: walletUnit})
 			return err == nil
 		}, 45*time.Second, 200*time.Millisecond, "usage resumes after the event store's next successful probe")
 		require.Empty(t, usageDeductions(t, w.alpha, user), "nothing posted without the store")
@@ -819,7 +819,7 @@ products:
 		require.Equal(t, 1, applied.ProductsChanged)
 		_, err = invoke[*billing.SyncUsageResult](ctx, client, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Events: []billing.UsageEvent{usageInput(other, "metered", 1)}})
 		requireNoStore(t, err)
-		_, err = invoke[*billing.Wallet](ctx, client, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+		_, err = invoke[*billing.Wallet](ctx, client, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		requireNoStore(t, err)
 		balance(t, client, other, 500, 0, 500)
 		w.engine = degraded
@@ -831,7 +831,7 @@ products:
 		require.NoError(t, w.pool.QueryRow(ctx, "SELECT post_due_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_accounts"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND currency = 'USD'", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&queued))
 		require.True(t, queued, "the account stays queued")
-		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: "USD", RatePerHour: 3600})
+		_, err = client.Charges().Start(ctx, billing.StartRunningChargeParams{Reference: "without-the-store", CustomerID: other, Currency: walletUnit, RatePerHour: 3600})
 		require.NoError(t, err, "running charges need only PostgreSQL")
 		require.NoError(t, fleet.Stop(ctx))
 		require.NoError(t, degraded.Close(context.Background()))

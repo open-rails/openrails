@@ -250,7 +250,7 @@ func runningChargeLine(t *testing.T) {
 	customer, _ := fundedCustomer(t, w)
 	month, end := monthOf(w.clock.Now())
 	started := w.clock.Now().UTC()
-	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 60})
+	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: walletUnit, RatePerHour: 60})
 	require.NoError(t, err)
 	settleUsage(t, w.alpha, newStream(), usageInput(customer, "work", 2))
 	fleet := startFleet(t, w)

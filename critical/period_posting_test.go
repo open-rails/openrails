@@ -183,7 +183,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	w.clock.advanceTo(start)
 	usageMeter(t, w.alpha, 100)
 	customer, _ := fundedCustomer(t, w)
-	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: "USD", RatePerHour: 20})
+	charge, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "evening", CustomerID: customer, Currency: walletUnit, RatePerHour: 20})
 	require.NoError(t, err)
 	w.clock.Advance(10 * time.Minute)
 	settleUsage(t, w.alpha, newStream(), usageInput(customer, "evening-work", 2))
@@ -224,7 +224,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	running, err = w.alpha.Charges().Get(t.Context(), "evening")
 	require.NoError(t, err)
 	require.Equal(t, charged, running.PostedAmount)
-	b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+	b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 	require.NoError(t, err)
 	require.Equal(t, [3]int64{1000 - 200 - charged, 21, 1000 - 200 - charged - 21}, [3]int64{b.Balance, b.AccruedAmount, b.AvailableAmount},
 		"the grace hour and three minutes since the period's end accrue: 63 minutes at 20 an hour")
@@ -238,7 +238,7 @@ func stopPostsNothing(t *testing.T) {
 	customer, _ := fundedCustomer(t, w)
 	started := w.clock.Now()
 	_, end := monthOf(started)
-	_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "quarter-hour", CustomerID: customer, Currency: "USD", RatePerHour: 3600})
+	_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "quarter-hour", CustomerID: customer, Currency: walletUnit, RatePerHour: 3600})
 	require.NoError(t, err)
 	w.clock.Advance(900 * time.Second)
 	stoppedAt := w.clock.Now()
@@ -248,7 +248,7 @@ func stopPostsNothing(t *testing.T) {
 	require.Equal(t, [2]int64{900, 0}, [2]int64{stopped.ChargedAmount, stopped.PostedAmount}, "the stop posts nothing")
 	accrued := func(balance, accrued, available int64) {
 		t.Helper()
-		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: "USD"})
+		b, err := invoke[*billing.Wallet](t.Context(), w.alpha, "GetWallet", customer, billing.GetWalletParams{Currency: walletUnit})
 		require.NoError(t, err)
 		require.Equal(t, [3]int64{balance, accrued, available}, [3]int64{b.Balance, b.AccruedAmount, b.AvailableAmount})
 	}
