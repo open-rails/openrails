@@ -30,6 +30,13 @@ func (usageDueJob) Kind() string { return "openrails.usage_invoices" }
 
 func runUsageDue(t *testing.T, fleet *river.Client[pgx.Tx]) {
 	t.Helper()
+	// A usage sync's balance check runs on the replica after it answers, and
+	// may queue the usage invoicing a crossing calls for: both finish first.
+	eventually(t, func() bool {
+		jobs, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.usage_balances", "openrails.usage_invoices").
+			States(rivertype.JobStateAvailable, rivertype.JobStateScheduled, rivertype.JobStateRunning, rivertype.JobStateRetryable, rivertype.JobStatePending).First(1))
+		return err == nil && len(jobs.Jobs) == 0
+	}, 30*time.Second, 20*time.Millisecond, "the balance checks and the invoicing they queued finished")
 	for range 2 {
 		job, err := fleet.Insert(t.Context(), usageDueJob{}, &river.InsertOpts{Queue: queueBilling})
 		require.NoError(t, err)

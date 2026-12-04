@@ -238,15 +238,7 @@ export function MeterFormDialog({
               <form.Subscribe selector={(state) => state.values.aggregation}>
                 {(aggregation) =>
                   aggregation === "sum" ? (
-                    <form.Field
-                      name="valueProperty"
-                      validators={{
-                        onBlur: ({ value }) =>
-                          value.trim()
-                            ? undefined
-                            : "Sum meters require a value property.",
-                      }}
-                    >
+                    <form.Field name="valueProperty">
                       {(field) => (
                         <div className="grid gap-1.5">
                           <Label htmlFor={adminId("meter-value-property")}>
@@ -259,9 +251,16 @@ export function MeterFormDialog({
                               field.handleChange(event.target.value)
                             }
                             onBlur={field.handleBlur}
-                            placeholder={adminText("tokens")}
+                            placeholder={adminText("value")}
                             autoComplete="off"
                           />
+                          <p className="text-xs text-muted-foreground">
+                            <AdminMessage
+                              id={
+                                "A property key or a JSONPath such as $.usage.tokens; value when empty."
+                              }
+                            />
+                          </p>
                           <FormFieldErrors errors={field.state.meta.errors} />
                         </div>
                       )}
@@ -277,7 +276,7 @@ export function MeterFormDialog({
               </form.Subscribe>
             </div>
 
-            <form.Field name="groupBy" mode="array">
+            <form.Field name="dimensions" mode="array">
               {(field) => (
                 <fieldset className="grid gap-2">
                   <div className="flex items-center justify-between gap-3">
@@ -313,7 +312,7 @@ export function MeterFormDialog({
                         value={row.key}
                         onChange={(event) =>
                           form.setFieldValue(
-                            `groupBy[${index}].key`,
+                            `dimensions[${index}].key`,
                             event.target.value
                           )
                         }
@@ -325,11 +324,11 @@ export function MeterFormDialog({
                         value={row.value}
                         onChange={(event) =>
                           form.setFieldValue(
-                            `groupBy[${index}].value`,
+                            `dimensions[${index}].value`,
                             event.target.value
                           )
                         }
-                        placeholder={adminText("metadata.model")}
+                        placeholder={adminText("$.model")}
                         autoComplete="off"
                       />
                       <Button

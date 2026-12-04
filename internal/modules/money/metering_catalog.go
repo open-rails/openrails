@@ -90,7 +90,7 @@ func (s *MoneyService) ListUsageMeters(ctx context.Context, page billing.PageReq
 	return out, nil
 }
 
-// GetUsageMeter returns one meter and its optional default rate card.
+// GetUsageMeter returns one meter with its default and plan prices.
 func (s *MoneyService) GetUsageMeter(ctx context.Context, meterKey string) (*billing.Meter, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("money service not initialized")
@@ -136,19 +136,20 @@ type usageMeterRecord struct {
 	valueProperty      string
 	aggregation        string
 	unit               string
-	groupBy            []byte
+	dimensions         []byte
 	revision           int64
 	createdAt          time.Time
 	updatedAt          time.Time
 	priceID            *string
+	planPriceIDs       []string
 }
 
 func usageMeterFromListRow(row gen.ListUsageMetersWithCatalogRow) (billing.Meter, error) {
 	return usageMeterFromRecord(usageMeterRecord{
 		key: row.Key, eventType: row.EventType, effectiveEventType: row.EffectiveEventType,
 		valueProperty: row.ValueProperty, aggregation: row.Aggregation, unit: row.Unit,
-		groupBy: row.GroupBy, revision: row.Revision, createdAt: row.CreatedAt, updatedAt: row.UpdatedAt,
-		priceID: row.PriceID,
+		dimensions: row.Dimensions, revision: row.Revision, createdAt: row.CreatedAt, updatedAt: row.UpdatedAt,
+		priceID: row.PriceID, planPriceIDs: row.PlanPriceIds,
 	})
 }
 
@@ -156,8 +157,8 @@ func usageMeterFromGetRow(row gen.GetUsageMeterWithCatalogRow) (billing.Meter, e
 	return usageMeterFromRecord(usageMeterRecord{
 		key: row.Key, eventType: row.EventType, effectiveEventType: row.EffectiveEventType,
 		valueProperty: row.ValueProperty, aggregation: row.Aggregation, unit: row.Unit,
-		groupBy: row.GroupBy, revision: row.Revision, createdAt: row.CreatedAt, updatedAt: row.UpdatedAt,
-		priceID: row.PriceID,
+		dimensions: row.Dimensions, revision: row.Revision, createdAt: row.CreatedAt, updatedAt: row.UpdatedAt,
+		priceID: row.PriceID, planPriceIDs: row.PlanPriceIds,
 	})
 }
 
@@ -169,15 +170,19 @@ func usageMeterFromRecord(row usageMeterRecord) (billing.Meter, error) {
 		Aggregation: catalog.Aggregation(row.aggregation), Unit: row.unit,
 		Revision: row.revision, CreatedAt: row.createdAt, UpdatedAt: row.updatedAt,
 	}
-	if err := json.Unmarshal(row.groupBy, &meter.GroupBy); err != nil {
-		return meter, fmt.Errorf("decode meter %q group_by: %w", meter.Key, err)
+	if err := json.Unmarshal(row.dimensions, &meter.Dimensions); err != nil {
+		return meter, fmt.Errorf("decode meter %q dimensions: %w", meter.Key, err)
 	}
-	if meter.GroupBy == nil {
-		meter.GroupBy = map[string]string{}
+	if meter.Dimensions == nil {
+		meter.Dimensions = map[string]string{}
 	}
 	meter.BillingSupported = catalogrules.BillingSupported(meter.Aggregation)
 	if row.priceID != nil {
 		meter.PriceID = new(billing.PriceID(*row.priceID))
+	}
+	meter.PlanPriceIDs = make([]billing.PriceID, 0, len(row.planPriceIDs))
+	for _, id := range row.planPriceIDs {
+		meter.PlanPriceIDs = append(meter.PlanPriceIDs, billing.PriceID(id))
 	}
 	return meter, nil
 }
@@ -187,7 +192,7 @@ func usageMeterSemanticsEqual(left, right catalogrules.Meter) bool {
 		left.ValueProperty == right.ValueProperty &&
 		left.Aggregation == right.Aggregation &&
 		left.Unit == right.Unit &&
-		maps.Equal(left.GroupBy, right.GroupBy)
+		maps.Equal(left.Dimensions, right.Dimensions)
 }
 
 // meterActivity sets each meter's latest usage, by its event type, from the
@@ -259,24 +264,24 @@ func effectiveMeterEventType(meter catalogrules.Meter) string {
 	return meter.Key
 }
 
-// ValidateMeteredPriceForMeter checks the currently active Price against the meter definition.
+// ValidateMeteredPriceForMeter checks each live metered price of the meter
+// against its definition.
 func ValidateMeteredPriceForMeter(ctx context.Context, q *gen.Queries, mid uuid.UUID, replacement catalogrules.Meter) error {
-	price, err := q.GetActivePriceForMeter(ctx, gen.GetActivePriceForMeterParams{MerchantID: mid, MeterKey: replacement.Key})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+	prices, err := q.ListActivePricesForMeter(ctx, gen.ListActivePricesForMeterParams{MerchantID: mid, MeterKey: replacement.Key})
 	if err != nil {
 		return err
 	}
-	var terms catalog.MeteredTerms
-	if err := json.Unmarshal(price.MeteredTerms, &terms); err != nil {
-		return fmt.Errorf("decode metered price: %w", err)
-	}
-	if err := catalogrules.ValidateMeterPrice("metered price", replacement.Aggregation, terms.Pricing); err != nil {
-		return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
-	}
-	if err := catalogrules.ValidateDimensions("metered price", replacement.GroupBy, terms.Filter, &terms.Pricing); err != nil {
-		return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
+	for _, price := range prices {
+		var terms catalog.MeteredTerms
+		if err := json.Unmarshal(price.MeteredTerms, &terms); err != nil {
+			return fmt.Errorf("decode metered price: %w", err)
+		}
+		if err := catalogrules.ValidateMeterPrice("metered price", replacement.Aggregation, terms.Pricing); err != nil {
+			return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
+		}
+		if err := catalogrules.ValidateDimensions("metered price", replacement.Dimensions, terms.Filter, &terms.Pricing); err != nil {
+			return fmt.Errorf("%w: %v", ErrMeterPriceConflict, err)
+		}
 	}
 	return nil
 }

@@ -347,6 +347,7 @@ pkg openrails/billing, const CodeCustodianCaptureUnavailable ErrorCode = "custod
 pkg openrails/billing, const CodeCustomerActionRequired ErrorCode = "customer_action_required"
 pkg openrails/billing, const CodeCustomerEmailRequired ErrorCode = "customer_email_required"
 pkg openrails/billing, const CodeCustomerIssuerMismatch ErrorCode = "customer_issuer_mismatch"
+pkg openrails/billing, const CodeCustomerKeyTaken ErrorCode = "customer_key_taken"
 pkg openrails/billing, const CodeCustomerNotFound ErrorCode = "customer_not_found"
 pkg openrails/billing, const CodeCustomerPaymentUnsupported ErrorCode = "customer_payment_unsupported"
 pkg openrails/billing, const CodeCustomerSessionRequired ErrorCode = "customer_session_required"
@@ -393,6 +394,7 @@ pkg openrails/billing, const CodeMerchantUnresolved ErrorCode = "merchant_unreso
 pkg openrails/billing, const CodeMeterInUse ErrorCode = "meter_in_use"
 pkg openrails/billing, const CodeMeterPriceConflict ErrorCode = "meter_price_conflict"
 pkg openrails/billing, const CodeMeterPriced ErrorCode = "meter_priced"
+pkg openrails/billing, const CodeMeteredPriceOverlap ErrorCode = "metered_price_overlap"
 pkg openrails/billing, const CodeMethodNotAllowed ErrorCode = "method_not_allowed"
 pkg openrails/billing, const CodeMetricsQueryInvalid ErrorCode = "metrics_query_invalid"
 pkg openrails/billing, const CodePSPClaimRequiresProof ErrorCode = "psp_claim_requires_proof"
@@ -744,6 +746,7 @@ pkg openrails/billing, const MandateRequiresReconsent MandateStatus = "requires_
 pkg openrails/billing, const MandateRevoked MandateStatus = "revoked"
 pkg openrails/billing, const MandateUnscheduled MandateKind = "unscheduled"
 pkg openrails/billing, const MaxBatchItems untyped int = 100
+pkg openrails/billing, const MaxCustomerKeyBytes untyped int = 255
 pkg openrails/billing, const MaxEntitlementChecks untyped int = 100
 pkg openrails/billing, const MaxEntitlementPrefixes untyped int = 10
 pkg openrails/billing, const MaxHeldEntitlements untyped int = 10000
@@ -1746,6 +1749,7 @@ pkg openrails/billing, type Customer struct, Contact *CustomerContact `json:"con
 pkg openrails/billing, type Customer struct, CreatedAt time.Time `json:"created_at"`
 pkg openrails/billing, type Customer struct, DefaultPaymentMethodID *PaymentMethodID `json:"default_payment_method_id"`
 pkg openrails/billing, type Customer struct, ID CustomerID `json:"id"`
+pkg openrails/billing, type Customer struct, Key *string `json:"key"`
 pkg openrails/billing, type Customer struct, Settings CustomerSettings `json:"settings"`
 pkg openrails/billing, type Customer struct, TrustLevels []EffectiveTrustLevel `json:"trust_levels"`
 pkg openrails/billing, type CustomerAccount struct
@@ -1798,6 +1802,7 @@ pkg openrails/billing, type CustomerSettings struct, TrustLevels []TrustLevel `j
 pkg openrails/billing, type CustomerSettings struct, UsageBilling []UsageBillingAccount `json:"usage_billing,omitempty"`
 pkg openrails/billing, type CustomerSettingsResult struct
 pkg openrails/billing, type CustomerSettingsResult struct, ID CustomerID `json:"id"`
+pkg openrails/billing, type CustomerSettingsResult struct, Key *string `json:"key"`
 pkg openrails/billing, type CustomerSettingsResult struct, Settings CustomerSettings `json:"settings"`
 pkg openrails/billing, type CustomerToken struct
 pkg openrails/billing, type CustomerToken struct, AccessToken string
@@ -2644,11 +2649,12 @@ pkg openrails/billing, type Meter struct
 pkg openrails/billing, type Meter struct, Aggregation catalog.Aggregation `json:"aggregation"`
 pkg openrails/billing, type Meter struct, BillingSupported bool `json:"billing_supported"`
 pkg openrails/billing, type Meter struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/billing, type Meter struct, Dimensions map[string]string `json:"dimensions"`
 pkg openrails/billing, type Meter struct, EventType string `json:"event_type"`
-pkg openrails/billing, type Meter struct, GroupBy map[string]string `json:"group_by"`
 pkg openrails/billing, type Meter struct, HasActivity bool `json:"has_activity"`
 pkg openrails/billing, type Meter struct, Key string `json:"key"`
 pkg openrails/billing, type Meter struct, LastEventAt *time.Time `json:"last_event_at"`
+pkg openrails/billing, type Meter struct, PlanPriceIDs []PriceID `json:"plan_price_ids"`
 pkg openrails/billing, type Meter struct, PriceID *PriceID `json:"price_id"`
 pkg openrails/billing, type Meter struct, Revision int64 `json:"revision"`
 pkg openrails/billing, type Meter struct, Unit string `json:"unit"`
@@ -3663,9 +3669,9 @@ pkg openrails/billing, type SetLowBalanceLineParams struct
 pkg openrails/billing, type SetLowBalanceLineParams struct, Amount *int64 `json:"amount,string"`
 pkg openrails/billing, type SetMeterParams struct
 pkg openrails/billing, type SetMeterParams struct, Aggregation catalog.Aggregation `json:"aggregation"`
+pkg openrails/billing, type SetMeterParams struct, Dimensions map[string]string `json:"dimensions,omitempty"`
 pkg openrails/billing, type SetMeterParams struct, EventType string `json:"event_type,omitempty"`
 pkg openrails/billing, type SetMeterParams struct, ExpectedRevision *int64 `json:"expected_revision,omitempty"`
-pkg openrails/billing, type SetMeterParams struct, GroupBy map[string]string `json:"group_by,omitempty"`
 pkg openrails/billing, type SetMeterParams struct, Unit string `json:"unit,omitempty"`
 pkg openrails/billing, type SetMeterParams struct, ValueProperty string `json:"value_property,omitempty"`
 pkg openrails/billing, type SetSubscriptionPaymentMethodParams struct
@@ -3979,6 +3985,7 @@ pkg openrails/billing, type UpdateCustomerParams struct
 pkg openrails/billing, type UpdateCustomerParams struct, BillingPolicy catalog.Field[string] `json:"billing_policy,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, CreditLimits []CreditLimit `json:"credit_limits,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, InvoiceProfile catalog.Field[InvoiceProfile] `json:"invoice_profile,omitzero"`
+pkg openrails/billing, type UpdateCustomerParams struct, Key catalog.Field[string] `json:"key,omitzero"`
 pkg openrails/billing, type UpdateCustomerParams struct, LowBalanceLines []LowBalanceLine `json:"low_balance_lines,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, TrustLevels []TrustLevel `json:"trust_levels,omitempty"`
 pkg openrails/billing, type UpdateCustomerParams struct, UsageBilling []UsageBillingAccountUpdate `json:"usage_billing,omitempty"`
@@ -4079,6 +4086,7 @@ pkg openrails/billing, type UsageItem struct, AdmittedAt *time.Time `json:"admit
 pkg openrails/billing, type UsageItem struct, Amount *int64 `json:"amount,string"`
 pkg openrails/billing, type UsageItem struct, Currency catalog.Currency `json:"currency"`
 pkg openrails/billing, type UsageItem struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type UsageItem struct, CustomerKey string `json:"customer_key,omitempty"`
 pkg openrails/billing, type UsageItem struct, Dimensions map[string]int64 `json:"dimensions"`
 pkg openrails/billing, type UsageItem struct, EventType string `json:"event_type"`
 pkg openrails/billing, type UsageItem struct, Invoker string `json:"invoker"`
@@ -4173,9 +4181,9 @@ pkg openrails/billing, type ViewLimit struct, WindowStartsAt *time.Time `json:"w
 pkg openrails/billing, type ViewMeteredPrice struct
 pkg openrails/billing, type ViewMeteredPrice struct, Aggregation catalog.Aggregation `json:"aggregation"`
 pkg openrails/billing, type ViewMeteredPrice struct, Currency catalog.Currency `json:"currency,omitempty"`
+pkg openrails/billing, type ViewMeteredPrice struct, Dimensions map[string]string `json:"dimensions"`
 pkg openrails/billing, type ViewMeteredPrice struct, EventType string `json:"event_type"`
 pkg openrails/billing, type ViewMeteredPrice struct, Filter map[string][]string `json:"filter"`
-pkg openrails/billing, type ViewMeteredPrice struct, GroupBy map[string]string `json:"group_by"`
 pkg openrails/billing, type ViewMeteredPrice struct, Included int64 `json:"included"`
 pkg openrails/billing, type ViewMeteredPrice struct, Meter string `json:"meter"`
 pkg openrails/billing, type ViewMeteredPrice struct, Price catalog.RatePrice `json:"price"`
@@ -4192,6 +4200,7 @@ pkg openrails/billing, type ViewParams struct, Roles []uuid.UUID `json:"roles"`
 pkg openrails/billing, type ViewPricing struct
 pkg openrails/billing, type ViewPricing struct, Counts []ViewCount `json:"counts"`
 pkg openrails/billing, type ViewPricing struct, Currency catalog.Currency `json:"currency"`
+pkg openrails/billing, type ViewPricing struct, CustomerID CustomerID `json:"customer_id"`
 pkg openrails/billing, type ViewPricing struct, EventType string `json:"event_type"`
 pkg openrails/billing, type ViewPricing struct, MeteredPrices []ViewMeteredPrice `json:"metered_prices"`
 pkg openrails/billing, type ViewPricing struct, PriceBounds []PriceBound `json:"price_bounds"`
@@ -4397,8 +4406,8 @@ pkg openrails/catalog, type ApplyLimit struct, Rollover Field[bool] `json:"rollo
 pkg openrails/catalog, type ApplyLimit struct, Unit Field[string] `json:"unit,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct
 pkg openrails/catalog, type ApplyMeter struct, Aggregation Field[Aggregation] `json:"aggregation,omitzero"`
+pkg openrails/catalog, type ApplyMeter struct, Dimensions Field[map[string]string] `json:"dimensions,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct, EventType Field[string] `json:"event_type,omitzero"`
-pkg openrails/catalog, type ApplyMeter struct, GroupBy Field[map[string]string] `json:"group_by,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct, Unit Field[string] `json:"unit,omitzero"`
 pkg openrails/catalog, type ApplyMeter struct, ValueProperty Field[string] `json:"value_property,omitzero"`
 pkg openrails/catalog, type ApplyPrice struct

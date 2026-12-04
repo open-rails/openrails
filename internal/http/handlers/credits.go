@@ -19,6 +19,24 @@ func customerParam(r *httprequest.Request) (billing.CustomerID, bool) {
 	return id, requireServiceCustomerScope(r, id)
 }
 
+// customerRefParam reads the {customer_id} path value of a merchant route
+// that names a customer by its id or by the merchant's key for it.
+func customerRefParam(r *httprequest.Request) (billing.CustomerID, bool) {
+	if !requireMerchantRoutePrincipal(r) {
+		return billing.CustomerID{}, false
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return billing.CustomerID{}, false
+	}
+	id, err := svc.CustomerByRef(r.Request.Context(), r.Param("customer_id"))
+	if err != nil {
+		writeRefusal(r, err, "customer lookup failed")
+		return id, false
+	}
+	return id, true
+}
+
 // requireServiceCustomerScope refuses a merchant route the staff gate did
 // not authorize. Staff act on any customer of their merchant.
 func requireServiceCustomerScope(r *httprequest.Request, _ billing.CustomerID) bool {

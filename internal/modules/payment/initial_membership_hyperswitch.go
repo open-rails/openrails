@@ -15,7 +15,7 @@ import (
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/merchants"
 	"github.com/open-rails/openrails/internal/modules/payments/charge"
-	hscharge "github.com/open-rails/openrails/internal/modules/payments/rails/hyperswitch"
+	hscharge "github.com/open-rails/openrails/internal/modules/payments/hsproxy"
 	"github.com/open-rails/openrails/internal/railresolve"
 )
 

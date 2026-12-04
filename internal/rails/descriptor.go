@@ -183,6 +183,16 @@ type Descriptor struct {
 	// such plan or price is evidence that it is retired.
 	CatalogMissingRetires bool
 
+	// QualifiedFinancialRecovery reports whether provider refresh enforces the
+	// applied-watermark financial recovery contract with overlap re-reads and
+	// unresolved-finding holds (NMI, Stripe).
+	QualifiedFinancialRecovery bool
+
+	// SupportsReversalsPullLane reports whether provider refresh runs a
+	// dedicated reversals (refunds/disputes) lane ahead of the full event pull
+	// (Stripe).
+	SupportsReversalsPullLane bool
+
 	// NormalizeRef canonicalizes a provider subscription identifier on the
 	// rail. Nil leaves refs as spelled.
 	NormalizeRef func(string) string
@@ -320,6 +330,8 @@ var descriptors = []Descriptor{
 		[]string{"security_key"},     // ValidationCredentialKeys
 		true,                         // ClaimNeedsProof
 		false,                        // CatalogMissingRetires
+		true,                         // QualifiedFinancialRecovery
+		false,                        // SupportsReversalsPullLane
 		nil,                          // NormalizeRef
 		nil,                          // ValidateCredential
 		&BrowserProfile{
@@ -362,6 +374,8 @@ var descriptors = []Descriptor{
 		[]string{"datalink_username", "datalink_password"}, // ValidationCredentialKeys
 		true,                     // ClaimNeedsProof
 		true,                     // CatalogMissingRetires
+		false,                    // QualifiedFinancialRecovery
+		false,                    // SupportsReversalsPullLane
 		ccbillNormalizeRef,       // NormalizeRef
 		ccbillValidateCredential, // ValidateCredential
 		&BrowserProfile{Flow: BrowserFlowRedirect, DisplayName: "CCBill"},
@@ -395,6 +409,8 @@ var descriptors = []Descriptor{
 		[]string{"secret_key"},      // ValidationCredentialKeys
 		true,                        // ClaimNeedsProof
 		true,                        // CatalogMissingRetires
+		true,                        // QualifiedFinancialRecovery
+		true,                        // SupportsReversalsPullLane
 		nil,                         // NormalizeRef
 		stripeValidateCredential,    // ValidateCredential
 		// Embedded Elements once its publishable key (public by design) is
@@ -435,6 +451,8 @@ var descriptors = []Descriptor{
 		nil,   // ValidationCredentialKeys
 		false, // ClaimNeedsProof
 		true,  // CatalogMissingRetires
+		false, // QualifiedFinancialRecovery
+		false, // SupportsReversalsPullLane
 		nil,   // NormalizeRef
 		nil,   // ValidateCredential
 		// Its browser config (network, chain, mints) is served, fully derived,

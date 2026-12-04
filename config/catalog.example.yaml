@@ -28,17 +28,17 @@ meters:
     event_type: droplet.usage
     value_property: $.seconds
     aggregation: sum
-    group_by: { size_slug: $.size_slug, region: $.region, resource_id: $.droplet_id }
+    dimensions: { size_slug: $.size_slug, region: $.region, resource_id: $.droplet_id }
   public-egress: # outbound bytes per droplet (ingress is free)
     event_type: network.egress
     value_property: $.bytes
     aggregation: sum
-    group_by: { region: $.region, resource_id: $.droplet_id }
+    dimensions: { region: $.region, resource_id: $.droplet_id }
   volume-storage: # GiB held × seconds in the interval
     event_type: volume.usage
     value_property: $.gib_seconds
     aggregation: sum
-    group_by: { resource_id: $.volume_id }
+    dimensions: { resource_id: $.volume_id }
   spaces-storage:
     event_type: spaces.storage
     value_property: $.gib_seconds
@@ -55,12 +55,12 @@ meters:
     event_type: load_balancer.usage
     value_property: $.seconds
     aggregation: sum
-    group_by: { lb_type: $.lb_type, resource_id: $.lb_id }
+    dimensions: { lb_type: $.lb_type, resource_id: $.lb_id }
   db-runtime: # managed-database node uptime seconds
     event_type: database.usage
     value_property: $.seconds
     aggregation: sum
-    group_by: { size_slug: $.size_slug, resource_id: $.db_id }
+    dimensions: { size_slug: $.size_slug, resource_id: $.db_id }
 
 products:
   # Droplets — one meter, priced per SKU by matrix. Per-second (divide_by

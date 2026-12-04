@@ -14,7 +14,7 @@ require (
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/open-rails/authkit v1.65.1-0.20261204065445-5bfe7a6dd3fd
 	github.com/open-rails/helpers v1.28.0
-	github.com/open-rails/openrails v0.287.0
+	github.com/open-rails/openrails v0.288.0
 	github.com/open-rails/user-intelligence v0.4.1-0.20261203235003-a9800e9b16cc
 	github.com/redis/go-redis/v9 v9.23.0
 	github.com/riverqueue/river v0.49.0

@@ -9,17 +9,23 @@ import (
 
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/models"
-	"github.com/open-rails/openrails/internal/integrations/nmi"
 	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 )
 
+// OverdueCycleSettler is an optional capability on a PSPReader for rails whose
+// overdue billing cycles require settlement after a decision read.
+type OverdueCycleSettler interface {
+	IsOverdueCycle(sub *models.Subscription, now time.Time) bool
+	SettleOverdueCycles(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, overdue []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time) (map[uuid.UUID]error, error)
+}
+
 // applyVerified decides every read row of one PSP, passes the batch's
-// cancellations through the cancel gate once, and applies them. With NMI's
-// client, the schedules read past NMIRebillDeadline then settle their cycles
-// (settleNMICycles). It answers each row it could not settle with why; an
+// cancellations through the cancel gate once, and applies them. With an
+// OverdueCycleSettler, schedules read past their rebill deadline then settle
+// their overdue cycles. It answers each row it could not settle with why; an
 // error is the batch's.
-func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, provider Provider, psp uuid.UUID, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, nmiClient *nmi.NMIClient) (map[uuid.UUID]error, error) {
+func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.SubscriptionLifecycleService, provider Provider, psp uuid.UUID, subs []*models.Subscription, snaps map[uuid.UUID]*RemoteSnapshot, now time.Time, settler OverdueCycleSettler) (map[uuid.UUID]error, error) {
 	if len(snaps) == 0 {
 		return nil, nil
 	}
@@ -42,8 +48,8 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 			}
 			if Decide(state, EvidenceBundle{Snapshot: snap, EvidenceFloor: floor}, now, window).Kind == TransitionCancel {
 				cancels++
-			} else if r, ok := ResumeDecision(state, snap, now); nmiClient != nil && ok && r.Kind == TransitionCancel && overdueNMICycle(sub, now) {
-				cancels++ // a skipped cycle's cutoff, which settleNMICycles applies
+			} else if r, ok := ResumeDecision(state, snap, now); settler != nil && ok && r.Kind == TransitionCancel && settler.IsOverdueCycle(sub, now) {
+				cancels++ // a skipped cycle's cutoff, which SettleOverdueCycles applies
 			}
 		}
 	}
@@ -62,12 +68,12 @@ func applyVerified(ctx context.Context, database *db.DB, lc *subscriptions.Subsc
 		}
 		database.Log.DebugContext(ctx, "verify: decided from the provider read", "subscription_id", sub.ID, "transition", res.Decision.Kind.String(), "reason", res.Decision.Reason, "applied", res.Applied)
 		// A cycle without its price is no obligation OpenRails collects.
-		if nmiClient != nil && read.PriceID != uuid.Nil && overdueNMICycle(&read, now) {
+		if settler != nil && read.PriceID != uuid.Nil && settler.IsOverdueCycle(&read, now) {
 			overdue = append(overdue, &read)
 		}
 	}
 	if len(overdue) > 0 {
-		cycles, err := settleNMICycles(ctx, database, lc, nmiClient, overdue, snaps, now)
+		cycles, err := settler.SettleOverdueCycles(ctx, database, lc, overdue, snaps, now)
 		if err != nil {
 			return failed, err
 		}

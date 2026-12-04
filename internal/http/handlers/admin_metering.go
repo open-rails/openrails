@@ -47,7 +47,7 @@ func SetMeter(r *httprequest.Request) {
 	if !ok {
 		return
 	}
-	meter := catalogrules.Meter{Key: key, EventType: params.EventType, ValueProperty: params.ValueProperty, Aggregation: params.Aggregation, Unit: params.Unit, GroupBy: params.GroupBy}
+	meter := catalogrules.Meter{Key: key, EventType: params.EventType, ValueProperty: params.ValueProperty, Aggregation: params.Aggregation, Unit: params.Unit, Dimensions: params.Dimensions}
 	if err := catalogrules.ValidateMeter("meter", &meter); err != nil {
 		writeMeteringValidationError(r, billing.CodeUsageMeterInvalid, err)
 		return

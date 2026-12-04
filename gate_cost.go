@@ -37,13 +37,10 @@ type pricing struct {
 func newPricing(v billing.ViewPricing) *pricing {
 	p := &pricing{currency: normalizeCurrency(string(v.Currency)), unpriced: v.Unpriced, units: map[string]limits.Definition{}, meters: map[string]limits.Meter{},
 		bounds: map[boundKey]billing.PriceBound{}}
-	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, groupBy map[string]string) limits.Meter {
-		m := limits.Meter{Key: key, EventType: eventType, ValueProperty: limits.PropertyKey(valueProperty), Aggregation: aggregation, GroupBy: groupBy}
+	meter := func(key, eventType, valueProperty string, aggregation catalog.Aggregation, dimensions map[string]string) limits.Meter {
+		m := limits.Meter{Key: key, EventType: eventType, ValueProperty: valueProperty, Aggregation: aggregation, Dimensions: dimensions}
 		if m.EventType == "" {
 			m.EventType = key
-		}
-		if m.ValueProperty == "" {
-			m.ValueProperty = key
 		}
 		if m.Aggregation == "" {
 			m.Aggregation = catalog.AggregationSum
@@ -56,7 +53,7 @@ func newPricing(v billing.ViewPricing) *pricing {
 		p.units[c.Limit] = limits.Definition{Key: c.Limit, Meter: c.Meter}
 	}
 	for _, rc := range v.MeteredPrices {
-		m := meter(rc.Meter, rc.EventType, rc.ValueProperty, rc.Aggregation, rc.GroupBy)
+		m := meter(rc.Meter, rc.EventType, rc.ValueProperty, rc.Aggregation, rc.Dimensions)
 		if c := normalizeCurrency(string(rc.Currency)); c == "" || c == p.currency {
 			p.money = append(p.money, moneyCard{meter: m, card: catalog.MeteredPrice{Meter: rc.Meter, MeteredTerms: catalog.MeteredTerms{Filter: rc.Filter, Pricing: rc.Price}}})
 		}

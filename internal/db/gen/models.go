@@ -106,12 +106,12 @@ type BillingCatalogMeter struct {
 	UpdatedAt  time.Time
 	// The usage event type; defaults to key.
 	EventType *string
-	// The event property holding the quantity to aggregate.
+	// The event property holding the quantity to aggregate: a key or a JSONPath; value when the meter names none, NULL for a count.
 	ValueProperty *string
 	Aggregation   *string
 	Unit          *string
-	// Dimension name to event property, for matrix pricing.
-	GroupBy []byte
+	// Dimension name to the event property it reads (a key or a JSONPath), for filters and matrix pricing.
+	Dimensions []byte
 	// Advances on every change to the meter definition.
 	Revision int64
 }
@@ -209,7 +209,9 @@ type BillingCustomer struct {
 	ID         uuid.UUID
 	MerchantID uuid.UUID
 	// The trusted issuer of the subject id, fixed at creation; NULL for the host's own users.
-	Issuer    *string
+	Issuer *string
+	// The merchant's own identifier for the customer, which usage and usage reads may name it by; never a UUID, so an id or key is never ambiguous. An erasure clears it.
+	Key       *string
 	CreatedAt time.Time
 	// The staff-assigned billing policy by name; NULL follows the tier, then the default.
 	BillingPolicy *string
@@ -1023,7 +1025,8 @@ type BillingPrice struct {
 	// Access ends at the verified provider service-period end, not after access_duration_hours.
 	ProviderAccessDefault bool
 	// Methods our price sells through; NULL: every method the merchant has. Not a term.
-	SellVia  []string
+	SellVia []string
+	// The meter a metered price rates: for the holders of its product when the product is in a tier group, else for every other customer (the meter's default). One live price per product and meter.
 	MeterKey *string
 	// Metered pricing, allowance and filter, as accepted in this price version.
 	MeteredTerms []byte

@@ -1,4 +1,4 @@
-package subscriptions
+package stripe
 
 import (
 	"context"
@@ -10,16 +10,27 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/integrations/stripeapi"
-	"github.com/open-rails/openrails/internal/railresolve"
 )
 
-// CreateStripePortalSession opens a Stripe Billing Portal session for
+// CreateBillingPortalSession opens a Stripe Billing Portal session for
 // customerID returning to returnURL.
-func CreateStripePortalSession(ctx context.Context, clients *stripeapi.Factory, rails railresolve.Source, customerID, returnURL string) (string, error) {
-	_, secretKey, err := RequireStripeSecretKey(ctx, rails)
+func (r *Rail) CreateBillingPortalSession(ctx context.Context, customerID, returnURL string) (string, error) {
+	src := r.railConfigs()
+	if src == nil {
+		return "", errors.New("stripe configuration is not available")
+	}
+	proc, err := src.RailConfig(ctx, string(models.RailStripe), "")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("stripe configuration is not available: %w", err)
+	}
+	if proc.Stripe == nil {
+		return "", errors.New("stripe configuration is not available")
+	}
+	secretKey := strings.TrimSpace(proc.Stripe.SecretKey)
+	if secretKey == "" {
+		return "", errors.New("stripe secret key is not configured")
 	}
 	customerID = strings.TrimSpace(customerID)
 	returnURL = strings.TrimSpace(returnURL)
@@ -31,14 +42,14 @@ func CreateStripePortalSession(ctx context.Context, clients *stripeapi.Factory, 
 	values.Set("customer", customerID)
 	values.Set("return_url", returnURL)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.stripe.com/v1/billing_portal/sessions", strings.NewReader(values.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stripeapi.APIBase+"/v1/billing_portal/sessions", strings.NewReader(values.Encode()))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+secretKey)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := clients.Client(0)
+	client := r.stripeClients().Client(0)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("stripe portal failed: %w", err)
@@ -49,7 +60,7 @@ func CreateStripePortalSession(ctx context.Context, clients *stripeapi.Factory, 
 		return "", fmt.Errorf("read stripe portal response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		msg := ParseStripeAPIError(body)
+		msg := parseStripeAPIError(body)
 		if msg == "" {
 			msg = fmt.Sprintf("stripe portal failed (%d)", resp.StatusCode)
 		}
@@ -65,4 +76,16 @@ func CreateStripePortalSession(ctx context.Context, clients *stripeapi.Factory, 
 		return "", errors.New("stripe portal returned empty URL")
 	}
 	return out.URL, nil
+}
+
+func parseStripeAPIError(body []byte) string {
+	var out struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out.Error.Message)
 }

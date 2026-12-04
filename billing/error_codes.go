@@ -252,6 +252,7 @@ const (
 	CodeRunningChargeNotFound          ErrorCode = "running_charge_not_found"
 	CodeInvalidSettlementStatusRequest ErrorCode = "invalid_settlement_status_request"
 	CodeCustomerNotFound               ErrorCode = "customer_not_found"
+	CodeCustomerKeyTaken               ErrorCode = "customer_key_taken"
 	CodeInvalidCustomerID              ErrorCode = "invalid_customer_id"
 	CodeBillingPolicyNotFound          ErrorCode = "billing_policy_not_found"
 	CodeHostEventNotFound              ErrorCode = "host_event_not_found"
@@ -275,6 +276,7 @@ const (
 	CodeUsageMeterInvalid         ErrorCode = "usage_meter_invalid"
 	CodeMeterInUse                ErrorCode = "meter_in_use"
 	CodeMeterPriceConflict        ErrorCode = "meter_price_conflict"
+	CodeMeteredPriceOverlap       ErrorCode = "metered_price_overlap"
 	CodePurchaseReviewResolved    ErrorCode = "purchase_review_resolved"
 )
 
@@ -481,6 +483,7 @@ var errorCodes = []ErrorCodeInfo{
 
 	// Customers.
 	{CodeCustomerNotFound, 404, invalid, "The customer does not exist."},
+	{CodeCustomerKeyTaken, 409, invalid, "Another customer of the merchant holds the key."},
 	{CodeInvalidCustomerID, 400, invalid, "The customer id is missing or malformed."},
 	{CodeBillingPolicyNotFound, 404, invalid, "The billing policy does not exist."},
 	{CodeHostEventNotFound, 404, invalid, "The host event does not exist."},
@@ -503,9 +506,10 @@ var errorCodes = []ErrorCodeInfo{
 	{CodeUsageMeterNotFound, 404, invalid, "The usage meter does not exist."},
 	{CodeUsageMeterInvalid, 400, invalid, "The meter definition is invalid."},
 	{CodeEventStoreRequired, 409, invalid, "The deployment has no event store (ClickHouse): usage reporting, the gate, metered prices, spend windows, failed-usage windows and usage history are off."},
-	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, or no metered price in its currency); param names the field."},
+	{CodeUsageNotPriced, 422, invalid, "A priced meter cannot price the usage (no matrix cell for its value, no metered price in its currency, or a meter only plans the customer does not hold price); param names the field."},
 	{CodeMeterInUse, 409, invalid, "The meter is referenced and cannot change this way."},
 	{CodeMeterPriceConflict, 409, invalid, "The meter and its metered price disagree."},
+	{CodeMeteredPriceOverlap, 409, invalid, "A customer could hold two metered prices on one meter: plans that price a meter share one tier group at distinct tier ranks, and one product outside any tier group may price it."},
 	{CodeLimitNotFound, 404, invalid, "The catalog declares no limit under this key."},
 	{CodeMeterPriced, 409, invalid, "A metered price prices the meter: report its usage through a Gate."},
 	{CodeConsumptionNotFound, 404, invalid, "No consumption has this id."},

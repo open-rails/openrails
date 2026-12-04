@@ -161,7 +161,7 @@ func (s *Service) commitCatalogApplication(ctx context.Context, id string, docum
 			return nil, err
 		}
 		// What leaves sale goes first: what takes its place, such as a
-		// meter's one active price, finds it free.
+		// product's one live price on a meter, finds it free.
 		if err := scoped.archiveUndeclared(ctx, plan.archive, receipt); err != nil {
 			return nil, err
 		}
@@ -227,14 +227,14 @@ func (s *Service) applyCatalogObject(ctx context.Context, receipt *billing.Catal
 	err = s.catalog.tx.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		inner.catalog.tx = s.catalog.tx.NewWithPgxTx(tx)
 		q := inner.catalog.tx.Gen(ctx)
-		overlaps, err := q.ListRecurringBenefitOverlaps(ctx, mid.UUID())
+		overlaps, err := readCatalogOverlaps(ctx, q, mid.UUID(), false)
 		if err != nil {
 			return err
 		}
 		if err := write(ctx, &inner); err != nil {
 			return err
 		}
-		return refuseNewBenefitOverlap(ctx, q, mid.UUID(), overlaps)
+		return overlaps.refuseNew(ctx, q, mid.UUID())
 	})
 	if err == nil {
 		s.catalog.renames = inner.catalog.renames
@@ -523,7 +523,7 @@ func (s *Service) applyCatalogMeters(ctx context.Context, declarations map[strin
 	for _, key := range slices.Sorted(maps.Keys(declarations)) {
 		decl := declarations[key]
 		meter := catalogrules.Meter{Key: key, EventType: decl.EventType.Value, ValueProperty: decl.ValueProperty.Value,
-			Aggregation: decl.Aggregation.Value, Unit: decl.Unit.Value, GroupBy: decl.GroupBy.Value}
+			Aggregation: decl.Aggregation.Value, Unit: decl.Unit.Value, Dimensions: decl.Dimensions.Value}
 		ok, err := s.applyCatalogObject(ctx, receipt, meterObject(key), func(ctx context.Context, s *Service) error {
 			err := s.ensureUsageMeter(ctx, meter, false)
 			if errors.Is(err, ErrMeterInUse) {

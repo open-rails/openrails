@@ -91,7 +91,7 @@ func (q *Queries) EnsureCustomerRows(ctx context.Context, arg EnsureCustomerRows
 }
 
 const getCustomer = `-- name: GetCustomer :one
-SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1 AND id = $2
 `
 
@@ -107,6 +107,7 @@ func (q *Queries) GetCustomer(ctx context.Context, arg GetCustomerParams) (Billi
 		&i.ID,
 		&i.MerchantID,
 		&i.Issuer,
+		&i.Key,
 		&i.CreatedAt,
 		&i.BillingPolicy,
 		&i.SignedInAt,
@@ -171,8 +172,44 @@ func (q *Queries) GetCustomerCollectionForShare(ctx context.Context, arg GetCust
 	return i, err
 }
 
+const listCustomerIDsByKey = `-- name: ListCustomerIDsByKey :many
+SELECT c.key::text AS key, c.id FROM billing.customers c
+WHERE c.merchant_id = $1::uuid AND c.key = ANY($2::text[])
+`
+
+type ListCustomerIDsByKeyParams struct {
+	MerchantID uuid.UUID
+	Keys       []string
+}
+
+type ListCustomerIDsByKeyRow struct {
+	Key string
+	ID  uuid.UUID
+}
+
+// The customers of the merchant holding keys; a key none holds is absent.
+func (q *Queries) ListCustomerIDsByKey(ctx context.Context, arg ListCustomerIDsByKeyParams) ([]ListCustomerIDsByKeyRow, error) {
+	rows, err := q.db.Query(ctx, listCustomerIDsByKey, arg.MerchantID, arg.Keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCustomerIDsByKeyRow
+	for rows.Next() {
+		var i ListCustomerIDsByKeyRow
+		if err := rows.Scan(&i.Key, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCustomers = `-- name: ListCustomers :many
-SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, key, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -206,6 +243,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 			&i.ID,
 			&i.MerchantID,
 			&i.Issuer,
+			&i.Key,
 			&i.CreatedAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
@@ -230,7 +268,7 @@ func (q *Queries) ListCustomers(ctx context.Context, arg ListCustomersParams) ([
 }
 
 const listCustomersByIDRange = `-- name: ListCustomersByIDRange :many
-SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id BETWEEN $2::uuid AND $3::uuid
 ORDER BY created_at DESC, id DESC
 LIMIT $4::int
@@ -263,6 +301,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 			&i.ID,
 			&i.MerchantID,
 			&i.Issuer,
+			&i.Key,
 			&i.CreatedAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
@@ -287,7 +326,7 @@ func (q *Queries) ListCustomersByIDRange(ctx context.Context, arg ListCustomersB
 }
 
 const listCustomersByIDs = `-- name: ListCustomersByIDs :many
-SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
+SELECT id, merchant_id, issuer, key, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers
 WHERE merchant_id = $1::uuid AND id = ANY($2::uuid[])
 ORDER BY created_at DESC, id DESC
 `
@@ -310,6 +349,7 @@ func (q *Queries) ListCustomersByIDs(ctx context.Context, arg ListCustomersByIDs
 			&i.ID,
 			&i.MerchantID,
 			&i.Issuer,
+			&i.Key,
 			&i.CreatedAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
@@ -410,7 +450,7 @@ func (q *Queries) ListMemberCustomerIDs(ctx context.Context, arg ListMemberCusto
 }
 
 const listMemberCustomers = `-- name: ListMemberCustomers :many
-SELECT id, merchant_id, issuer, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers c
+SELECT id, merchant_id, issuer, key, created_at, billing_policy, signed_in_at, invoice_net_terms_days, invoice_collection_method, invoice_po_number, invoice_tax, invoice_billing_contacts, invoice_memo, low_balance_amounts, default_payment_method_id, collection_revoked_at FROM billing.customers c
 WHERE c.merchant_id = $1::uuid
   AND ($2::timestamptz IS NULL
    OR (c.created_at, c.id) < ($2::timestamptz, $3::uuid))
@@ -453,6 +493,7 @@ func (q *Queries) ListMemberCustomers(ctx context.Context, arg ListMemberCustome
 			&i.ID,
 			&i.MerchantID,
 			&i.Issuer,
+			&i.Key,
 			&i.CreatedAt,
 			&i.BillingPolicy,
 			&i.SignedInAt,
@@ -608,5 +649,24 @@ type SetCustomerDefaultPaymentMethodParams struct {
 
 func (q *Queries) SetCustomerDefaultPaymentMethod(ctx context.Context, arg SetCustomerDefaultPaymentMethodParams) error {
 	_, err := q.db.Exec(ctx, setCustomerDefaultPaymentMethod, arg.PaymentMethodID, arg.MerchantID, arg.CustomerID)
+	return err
+}
+
+const setCustomerKey = `-- name: SetCustomerKey :exec
+UPDATE billing.customers SET key = $1::text
+WHERE merchant_id = $2::uuid AND id = $3::uuid
+  AND key IS DISTINCT FROM $1::text
+`
+
+type SetCustomerKeyParams struct {
+	Key        *string
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+}
+
+// The merchant's own key for the customer; NULL clears it. A key another
+// customer of the merchant holds violates customers_key_key.
+func (q *Queries) SetCustomerKey(ctx context.Context, arg SetCustomerKeyParams) error {
+	_, err := q.db.Exec(ctx, setCustomerKey, arg.Key, arg.MerchantID, arg.CustomerID)
 	return err
 }

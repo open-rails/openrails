@@ -65,6 +65,7 @@ func TestEngineDepsCopiesEveryField(t *testing.T) {
 	deps := Deps{
 		Postgres: &pgxpool.Pool{}, PostgresSession: &pgxpool.Config{}, MerchantGroups: stub{}, Redis: redisClient, Vault: &vaultapi.Client{}, ClickHouse: clickHouseStub{},
 		Email: emailCapture{}, Logger: slog.New(slog.DiscardHandler), UserInfo: stub{},
+		Contacts:                message.ContactsFunc(func(context.Context, message.Scope, []string) (map[string]message.Recipient, error) { return nil, nil }),
 		Notifications:           Notifications(stub{}, merchant, "https://accounts.example"),
 		DeploymentNotifications: &DeploymentNotifications{Publisher: stub{}, Operators: []string{"operator-1"}},
 		CheckoutAssets:          fstest.MapFS{"index.html": {}},

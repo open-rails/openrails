@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/mail"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	"github.com/open-rails/openrails/internal/customerkey"
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
@@ -30,7 +32,10 @@ import (
 // maxTrustLevelBytes bounds a stored trust level.
 const maxTrustLevelBytes = 64
 
-// UpdateCustomer changes one customer's settings and returns the saved settings.
+// ErrCustomerKeyTaken is a key another customer of the merchant holds.
+var ErrCustomerKeyTaken = apperr.New(http.StatusConflict, billing.CodeCustomerKeyTaken, "another customer of the merchant holds the key").WithParam("key")
+
+// UpdateCustomer changes one customer's key and settings and returns them.
 // The change is validated whole before anything is written; a customer
 // OpenRails has not seen is created.
 func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerID, params billing.UpdateCustomerParams) (*billing.CustomerSettingsResult, error) {
@@ -115,7 +120,9 @@ func (s *Service) UpdateCustomer(ctx context.Context, customer billing.CustomerI
 			return err
 		}
 		out.Settings = settings[change.customer]
-		return nil
+		row, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: change.customer})
+		out.Key = row.Key
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -170,6 +177,8 @@ func (s *Service) SetLowBalanceLine(ctx context.Context, customer billing.Custom
 // customerSettingsChange is one validated, canonical change.
 type customerSettingsChange struct {
 	customer        uuid.UUID
+	setKey          bool
+	key             *string
 	creditLimits    []billing.CreditLimit
 	trustLevels     []billing.TrustLevel
 	lowBalanceLines []billing.LowBalanceLine
@@ -184,6 +193,15 @@ type customerSettingsChange struct {
 
 func validateCustomerSettings(customer uuid.UUID, params billing.UpdateCustomerParams) (customerSettingsChange, error) {
 	c := customerSettingsChange{customer: customer}
+	if params.Key.Set {
+		c.setKey = true
+		if !params.Key.Null {
+			if err := customerkey.Check(params.Key.Value); err != nil {
+				return c, apperr.Invalidf("%s", err).WithParam("key")
+			}
+			c.key = &params.Key.Value
+		}
+	}
 	usageCurrencies := map[string]bool{}
 	for i, account := range params.UsageBilling {
 		field := fmt.Sprintf("usage_billing[%d]", i)
@@ -309,6 +327,14 @@ func validInvoiceProfile(p billing.InvoiceProfile, param string) (*money.Custome
 // cleared credit limit or trust level on a currency with no account writes
 // nothing: the account's absence already means none.
 func (c customerSettingsChange) apply(ctx context.Context, q *gen.Queries, mid uuid.UUID, now time.Time) error {
+	if c.setKey {
+		if err := q.SetCustomerKey(ctx, gen.SetCustomerKeyParams{MerchantID: mid, CustomerID: c.customer, Key: c.key}); err != nil {
+			if constraint, ok := db.UniqueViolation(err); ok && constraint == "customers_key_key" {
+				return ErrCustomerKeyTaken
+			}
+			return err
+		}
+	}
 	for _, limit := range c.creditLimits {
 		if !limit.Inherit {
 			if _, err := q.ChooseMoneyAccountBillingMode(ctx, gen.ChooseMoneyAccountBillingModeParams{

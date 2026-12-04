@@ -197,6 +197,96 @@ func TestUsageCounting(t *testing.T) {
 		require.Equal(t, billedUsage{Requests: 3, Quantity: 3, PeriodQuantity: 3}, readUsage(t, w, w.alpha.MerchantID()), "both syncs' usage counts once")
 	})
 
+	t.Run("OR-J24-S150/a-sync-opens-accounts-only-for-the-usage-it-takes", func(t *testing.T) {
+		var conn *downConn
+		w := newWorld(t, func(w *world) {
+			conn = &downConn{Conn: w.deps.ClickHouse}
+			w.deps.ClickHouse = conn
+		})
+		usageMeter(t, w.alpha, 1)
+		accounts := func(customer billing.CustomerID) (n int) {
+			t.Helper()
+			require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "money_accounts"}.Sanitize()+
+				" WHERE merchant_id = $1 AND customer_id = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&n))
+			return n
+		}
+		// A stream older than the replay horizon, which no stream row keeps:
+		// the sync takes nothing.
+		forgotten := billing.CustomerID(uuid.New())
+		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{
+			StreamID: streamMintedAt(w.clock.Now().Add(-retention.UsageStreams - time.Hour)), Usage: unitItems(forgotten, 1, 1)})
+		require.Error(t, err)
+		require.Zero(t, accounts(forgotten), "a forgotten stream's customer")
+
+		// Items it refuses: dated outside the ingest window, or past a gap.
+		taken, dated, gapped := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+		old := usageInput(dated, "too-old", 1)
+		old.OccurredAt = w.clock.Now().Add(-retention.UsageIngestWindow - time.Hour)
+		items := append(numbered(1, usageInput(taken, "taken", 1), old), numbered(4, usageInput(gapped, "past-a-gap", 1))...)
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Usage: items})
+		require.EqualValues(t, 2, out.Usage.ThroughN)
+		require.Len(t, out.Usage.Refused, 2)
+		require.Equal(t, 1, accounts(taken), "the taken item's customer")
+		require.Zero(t, accounts(dated), "an item dated outside the ingest window")
+		require.Zero(t, accounts(gapped), "an item past a gap")
+
+		// While the event store is known to be down, a sync settles nothing.
+		conn.down.Store(true)
+		now := w.clock.Now()
+		_, err = invoke[*billing.Usage](t.Context(), w.alpha, "GetUsage", taken, billing.GetUsageParams{Currency: "USD", From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+		require.Error(t, err)
+		store, _ := usageStore(t, w)
+		require.Error(t, store.Availability(), "the failed read marked the store down")
+		down := billing.CustomerID(uuid.New())
+		_, err = invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: newStream(), Usage: unitItems(down, 1, 1)})
+		requireUnavailable(t, err)
+		require.Zero(t, accounts(down), "a sync the store could not take")
+		conn.down.Store(false)
+	})
+
+	t.Run("OR-J24-S151/a-returning-customers-syncs-after-a-posting-do-not-wait-on-each-other", func(t *testing.T) {
+		w := newWorld(t, calendarMonthsAtMonthEnd)
+		usageMeter(t, w.alpha, 100)
+		customer, _ := fundedCustomer(t, w)
+		settleUsage(t, w.alpha, newStream(), numbered(1, usageInput(customer, "last-month", 1))...)
+		// The period ends and its posting takes the account off the queue.
+		fleet := startFleet(t, w)
+		nextDay(w)
+		postDays(t, fleet)
+		balance(t, w.alpha, customer, 900, 0, 900)
+
+		// One sync of the customer's next usage is held inside its
+		// transaction, once the store took its usage.
+		held, other := newStream(), newStream()
+		entered, release := make(chan struct{}), make(chan struct{})
+		var hold, released sync.Once
+		let := func() { released.Do(func() { close(release) }) }
+		t.Cleanup(let)
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.AfterStore && site.Kind == usagestreams.FailpointKind && site.Operation == held.UUID() {
+				hold.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+			return nil
+		}))
+		done := make(chan error, 1)
+		go func() {
+			_, err := invoke[*billing.SyncUsageResult](context.Background(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: held, Usage: numbered(1, usageInput(customer, "held", 1))})
+			done <- err
+		}()
+		<-entered
+		// The account queues again in a short transaction of its own: the
+		// other stream's sync holds it only by key share.
+		started := time.Now()
+		settleUsage(t, w.alpha, other, numbered(1, usageInput(customer, "other", 1))...)
+		require.Less(t, time.Since(started), time.Second, "the second sync waited on the first one's queueing")
+		let()
+		require.NoError(t, <-done)
+		balance(t, w.alpha, customer, 700, 200, 900)
+	})
+
 	t.Run("OR-J24-S105/a-warm-syncs-statements-do-not-grow-with-its-items-or-customers-carry-none-of-its-usage-and-lock-no-customer", func(t *testing.T) {
 		counter := &statementCounter{}
 		w := newWorld(t, traced(t, counter))
