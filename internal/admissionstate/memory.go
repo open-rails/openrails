@@ -22,8 +22,22 @@ type memCustomer struct {
 	holds   map[memHold]int64
 	leases  map[uuid.UUID]time.Time
 	rolling map[Throttle]map[int64]int64
-	rate    map[Throttle]float64 // when the level has drained, Unix ms
+	rate    map[Throttle]memRate
 	written time.Time
+}
+
+// memRate is a rate counter: its level in units at At (Unix ms).
+type memRate struct {
+	level float64
+	at    int64
+}
+
+// levelAt is the level at ms, drained at capacity per window since At.
+func (r memRate) levelAt(ms int64, capacity int64, windowSeconds int) float64 {
+	if capacity <= 0 || ms <= r.at {
+		return math.Max(r.level, 0)
+	}
+	return math.Max(r.level-float64(ms-r.at)*float64(capacity)/(float64(windowSeconds)*1000), 0)
 }
 
 type memHold struct {
@@ -46,7 +60,7 @@ func (m *memory) customer(merchant, customer uuid.UUID, now time.Time, write boo
 	k := [2]uuid.UUID{merchant, customer}
 	c := m.customers[k]
 	if c == nil && write {
-		c = &memCustomer{holds: map[memHold]int64{}, leases: map[uuid.UUID]time.Time{}, rolling: map[Throttle]map[int64]int64{}, rate: map[Throttle]float64{}}
+		c = &memCustomer{holds: map[memHold]int64{}, leases: map[uuid.UUID]time.Time{}, rolling: map[Throttle]map[int64]int64{}, rate: map[Throttle]memRate{}}
 		m.customers[k] = c
 	}
 	if c != nil && write {
@@ -84,16 +98,16 @@ func (m *memory) replace(merchant, stream uuid.UUID, now time.Time, holds []Hold
 func (m *memory) count(merchant, customer uuid.UUID, now time.Time, counts []Count) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.countLocked(merchant, customer, now, counts)
+}
+
+func (m *memory) countLocked(merchant, customer uuid.UUID, now time.Time, counts []Count) {
 	c := m.customer(merchant, customer, now, true)
 	for _, n := range counts {
-		window := float64(n.WindowSeconds) * 1000
 		if n.Rate {
-			if capacity := clamp(n.Capacity); capacity > 0 {
-				tat := math.Max(c.rate[n.Throttle], float64(n.At.UnixMilli())) + float64(clamp(n.Units))*window/float64(capacity)
-				if tat > float64(now.UnixMilli()) {
-					c.rate[n.Throttle] = tat
-				}
-			}
+			r := c.rate[n.Throttle]
+			at := max(r.at, n.At.UnixMilli())
+			c.rate[n.Throttle] = memRate{level: math.Max(r.levelAt(at, clamp(n.Capacity), n.WindowSeconds)+float64(clamp(n.Units)), 0), at: at}
 			continue
 		}
 		start := bucketOf(n.Throttle, n.At)
@@ -131,31 +145,58 @@ func (m *memory) read(now time.Time, reqs []ReadRequest) []Read {
 				}
 			}
 			for j, t := range r.Throttles {
-				if t.Rate {
-					over := c.rate[t] - float64(now.UnixMilli())
-					if capacity := clamp(r.Capacities[j]); capacity > 0 && over > 0 {
-						rd.Levels[j].Used = int64(math.Ceil(over * float64(capacity) / (float64(t.WindowSeconds) * 1000)))
-					}
-					continue
-				}
-				from := fromOf(t, now)
-				var oldest int64 = -1
-				for start, units := range c.rolling[t] {
-					if start < from {
-						continue
-					}
-					rd.Levels[j].Used = clamp(rd.Levels[j].Used + units)
-					if units != 0 && (oldest < 0 || start < oldest) {
-						oldest = start
-					}
-				}
-				if oldest >= 0 {
-					at := time.Unix(oldest, 0).UTC()
-					rd.Levels[j].Oldest = &at
-				}
+				rd.Levels[j] = c.level(t, clamp(r.Capacities[j]), now)
 			}
 		}
 		out[i] = rd
 	}
 	return out
+}
+
+// level is a throttle's level at now at capacity.
+func (c *memCustomer) level(t Throttle, capacity int64, now time.Time) Level {
+	if t.Rate {
+		return Level{Used: int64(math.Ceil(c.rate[t].levelAt(now.UnixMilli(), capacity, t.WindowSeconds) - 1e-6))}
+	}
+	var out Level
+	from := fromOf(t, now)
+	var oldest int64 = -1
+	for start, units := range c.rolling[t] {
+		if start < from {
+			continue
+		}
+		out.Used = clamp(out.Used + units)
+		if units != 0 && (oldest < 0 || start < oldest) {
+			oldest = start
+		}
+	}
+	if oldest >= 0 {
+		at := time.Unix(oldest, 0).UTC()
+		out.Oldest = &at
+	}
+	return out
+}
+
+func (m *memory) take(merchant, customer uuid.UUID, now time.Time, takes []Take) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.customer(merchant, customer, now, true)
+	for i, t := range takes {
+		var held int64
+		for h, amount := range c.holds {
+			if h.key.Allowance == t.Allowance && c.leases[h.stream].After(now) {
+				held = addSat(held, amount)
+			}
+		}
+		left := clamp(t.Capacity) - c.level(t.Throttle, clamp(t.Capacity), now).Used - held
+		if t.AdmitWhilePositive && left <= 0 || !t.AdmitWhilePositive && left < t.Units {
+			return i
+		}
+	}
+	counts := make([]Count, len(takes))
+	for i, t := range takes {
+		counts[i] = Count{Throttle: t.Throttle, Capacity: t.Capacity, At: now, Units: t.Units}
+	}
+	m.countLocked(merchant, customer, now, counts)
+	return -1
 }

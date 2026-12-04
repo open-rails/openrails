@@ -216,3 +216,93 @@ func TestTermsRefresh(t *testing.T) {
 	require.EqualValues(t, -15, preserved.Refresh(-25, 1))
 	require.EqualValues(t, 10, preserved.Refresh(-25, 4))
 }
+// A reset carries what is left within the rollover amounts and adds the
+// amount: min(max, max(min, ending)) + amount.
+func TestRefilledRollover(t *testing.T) {
+	d := Definition{Amount: 10, MaxRolloverAmount: 15, MinRolloverAmount: 2}
+	require.EqualValues(t, 12, d.refilled(0, 1), "the minimum carries")
+	require.EqualValues(t, 17, d.refilled(7, 1))
+	require.EqualValues(t, 25, d.refilled(40, 1), "at most the maximum carries")
+	require.EqualValues(t, 25, d.refilled(7, 5), "refills stop at the most")
+	require.EqualValues(t, 12, d.refilled(-8, 1), "a reset clears an overspend")
+	d.PreserveOverageAtReset = true
+	require.EqualValues(t, 2, d.refilled(-8, 1), "an overspend is kept")
+	require.EqualValues(t, 12, d.refilled(-8, 2))
+	require.EqualValues(t, 25, d.refilled(-8, 9))
+	none := Definition{Amount: 10}
+	require.EqualValues(t, 10, none.refilled(4, 1), "no rollover resets to the amount")
+	require.EqualValues(t, 10, none.Most())
+}
+
+// The last level a customer qualifies for gives its amount, else the base;
+// levels never add up.
+func TestResolveLevels(t *testing.T) {
+	max5 := int64(5)
+	def := Definition{Key: "calls", Meter: "api-calls", Amount: 10, MaxRolloverAmount: 1, Levels: []Level{
+		{Tier: "trusted", Amount: 100, MaxRolloverAmount: &max5},
+		{Entitlement: "premium", Amount: 50},
+	}}
+	order := []string{"trusted", "partner"}
+	at := func(tiers []string, entitlements ...string) Definition {
+		e := Entitled{Entitlements: map[string]bool{}}
+		for _, k := range entitlements {
+			e.Entitlements[k] = true
+		}
+		return Customer{Tiers: tiers, TierOrder: order}.resolve(def, e)
+	}
+	require.EqualValues(t, 10, at([]string{"free"}).Amount)
+	trusted := at([]string{"free", "trusted"})
+	require.EqualValues(t, 100, trusted.Amount)
+	require.EqualValues(t, 5, trusted.MaxRolloverAmount)
+	require.EqualValues(t, 100, at([]string{"free", "partner"}).Amount, "a higher tier qualifies")
+	both := at([]string{"free", "trusted"}, "premium")
+	require.EqualValues(t, 50, both.Amount, "the later level wins")
+	require.EqualValues(t, 1, both.MaxRolloverAmount, "the winning level keeps the base's rollover")
+	require.EqualValues(t, 50, at([]string{"free"}, "premium").Amount)
+	require.EqualValues(t, 10, at([]string{"free", "vip"}).Amount, "an undeclared tier outranks no declared level")
+
+	// Rated spend reads the tier in its own currency.
+	spend := Definition{Key: "cap", Meter: catalog.RatedSpendMeter, Currency: "USD", Amount: 5, Levels: []Level{{Tier: "trusted", Amount: 50}}}
+	c := Customer{Tiers: []string{"free", "trusted"}, CurrencyTiers: map[string]string{"EUR": "trusted"}, TierOrder: order}
+	require.EqualValues(t, 5, c.resolve(spend, Entitled{}).Amount, "a tier earned in EUR lifts no USD cap")
+	c.CurrencyTiers["USD"] = "partner"
+	require.EqualValues(t, 50, c.resolve(spend, Entitled{}).Amount)
+}
+
+// Calendar windows tile from the epoch, a Monday or January; subscription
+// windows from its start, a day the month lacks its last.
+func TestLocate(t *testing.T) {
+	now := time.Date(2026, 12, 3, 14, 37, 20, 0, time.UTC)
+	at := func(interval string, anchor catalog.UsagePeriodAnchor, sub *time.Time) Window {
+		t.Helper()
+		w, err := Locate(catalog.UsagePeriod{Interval: interval, Anchor: anchor, Kind: catalog.PeriodFixed}, Anchors{Subscription: sub}, now)
+		require.NoError(t, err)
+		return w
+	}
+	require.True(t, at("1 minute", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 12, 3, 14, 37, 0, 0, time.UTC)))
+	require.True(t, at("1 hour", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)))
+	require.True(t, at("1 day", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)))
+	require.True(t, at("1 week", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)))
+	month := at("1 month", catalog.AnchorCalendar, nil)
+	require.True(t, month.StartsAt.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)))
+	require.True(t, month.EndsAt.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
+	require.True(t, at("3 months", catalog.AnchorCalendar, nil).StartsAt.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)))
+	jan31 := time.Date(2026, 1, 31, 9, 0, 0, 0, time.UTC)
+	sub := at("1 month", catalog.AnchorSubscription, &jan31)
+	require.True(t, sub.StartsAt.Equal(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)), sub.StartsAt)
+	require.True(t, sub.EndsAt.Equal(time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)), sub.EndsAt)
+	started := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	require.True(t, at("1 day", catalog.AnchorSubscription, &started).StartsAt.Equal(time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)))
+	require.False(t, at("5 hours", catalog.AnchorFirstUse, nil).Open)
+	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "1 day", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}))
+	require.False(t, IsThrottle(catalog.UsagePeriod{Interval: "2 days", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodFixed}))
+	require.False(t, IsThrottle(catalog.UsagePeriod{Interval: "1 hour", Anchor: catalog.AnchorFirstUse, Kind: catalog.PeriodFixed}))
+	require.True(t, IsThrottle(catalog.UsagePeriod{Interval: "1 week", Anchor: catalog.AnchorCalendar, Kind: catalog.PeriodRolling}))
+}
+
+// A meter allowance's unit is a hold's unit for any meter key.
+func TestMeterUnit(t *testing.T) {
+	require.Equal(t, "api_calls", MeterUnit("api-calls"))
+	require.Equal(t, "mixed_case_jobs", MeterUnit("Mixed Case.Jobs"))
+	require.Equal(t, "m9lives", MeterUnit("9lives"))
+}

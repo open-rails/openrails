@@ -189,16 +189,18 @@ type PeriodFunc func(ctx context.Context, unit string, at time.Time) (start, end
 // (Holds, when set, already read), and its rated spend priced by Spend.
 // ExceptStream leaves one stream's holds out of what it reads as held. Tiers
 // are the customer's trust tiers in every currency, the default always;
-// TierOrder the merchant's declared trust tiers, lowest first.
+// CurrencyTiers each currency's; TierOrder the merchant's declared trust
+// tiers, lowest first.
 type Customer struct {
-	Q            *gen.Queries
-	MerchantID   uuid.UUID
-	CustomerID   uuid.UUID
-	Tiers        []string
-	TierOrder    []string
-	Period       PeriodFunc
-	Now          time.Time
-	ExceptStream *uuid.UUID
+	Q             *gen.Queries
+	MerchantID    uuid.UUID
+	CustomerID    uuid.UUID
+	Tiers         []string
+	CurrencyTiers map[string]string
+	TierOrder     []string
+	Period        PeriodFunc
+	Now           time.Time
+	ExceptStream  *uuid.UUID
 	// Spend prices a rated-spend allowance's usage (Holder.Spend).
 	Spend SpendFunc
 	// Admission counts throttles and keeps synced holds (Holder.Admission).
@@ -305,8 +307,9 @@ func LoadEntitled(ctx context.Context, q *gen.Queries, merchant uuid.UUID, at ti
 }
 
 // grants is what the customer gets: each allowance at the amount its levels
-// give it (resolved), since when (nil: unknown), and its lines, those whose
-// amount is not 0. Credit allowances are no lines: wallets issue them.
+// give it (resolved), since when (nil: unknown), and its lines: every
+// allowance on a meter or rated spend, one whose amount is 0 refusing all
+// usage it counts. Credit allowances are no lines: wallets issue them.
 type grants struct {
 	held, lines map[string]bool
 	since       map[string]*time.Time
@@ -341,7 +344,7 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 			}
 			out.since[def.Key] = &since
 		}
-		if r.Amount > 0 && !def.Credit() {
+		if !def.Credit() {
 			out.held[def.Key], out.lines[def.Key] = true, true
 		}
 	}
@@ -353,7 +356,7 @@ func (c Customer) grants(ctx context.Context, defs []Definition) (grants, error)
 func (c Customer) resolve(def Definition, e Entitled) Definition {
 	out := def
 	for _, lv := range def.Levels {
-		if !c.qualifies(lv, e) {
+		if !c.qualifies(def, lv, e) {
 			continue
 		}
 		out.Amount, out.MaxRolloverAmount, out.MinRolloverAmount = lv.Amount, def.MaxRolloverAmount, def.MinRolloverAmount
@@ -367,14 +370,22 @@ func (c Customer) resolve(def Definition, e Entitled) Definition {
 	return out
 }
 
-// qualifies reports a level the customer meets: its highest trust tier in
-// any currency at or above the level's, or the entitlement held.
-func (c Customer) qualifies(lv Level, e Entitled) bool {
+// qualifies reports a level of def the customer meets: the entitlement
+// held, or a trust tier at or above the level's in the merchant's order
+// (for rated spend its tier in the allowance's currency, else any of its
+// tiers). A tier the merchant does not declare meets only a level naming it.
+func (c Customer) qualifies(def Definition, lv Level, e Entitled) bool {
 	if lv.Entitlement != "" {
 		return e.Entitlements[lv.Entitlement]
 	}
-	want := merchantconfig.TierRank(c.TierOrder, lv.Tier)
-	return slices.ContainsFunc(c.Tiers, func(t string) bool { return t == lv.Tier || merchantconfig.TierRank(c.TierOrder, t) >= want })
+	tiers := c.Tiers
+	if def.Restriction() {
+		tiers = []string{cmp.Or(c.CurrencyTiers[def.Currency], merchantconfig.DefaultTrustLevel)}
+	}
+	want := slices.Index(c.TierOrder, lv.Tier)
+	return slices.ContainsFunc(tiers, func(t string) bool {
+		return t == lv.Tier || want >= 0 && slices.Index(c.TierOrder, t) >= want
+	})
 }
 
 // once is c with its grants among defs read, for the reads of one

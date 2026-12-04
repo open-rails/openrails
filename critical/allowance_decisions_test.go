@@ -175,15 +175,18 @@ func requireDenied(t *testing.T, d decided, code billing.DenyCode) *billing.Refu
 }
 
 // setTierSpendAllowance caps rated spend in unit at capacity (native units)
-// per reset for customers at or above tier: none at the base, a tier level.
+// per reset for customers at or above tier: the base for the default tier,
+// else none at the base and a tier level.
 func setTierSpendAllowance(t *testing.T, client *openrails.Client, key, tier, unit string, capacity int64, reset catalog.UsagePeriod) {
 	t.Helper()
 	units, ok := catalog.Currency(unit).Units()
 	require.True(t, ok, unit)
-	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", key, billing.SetAllowanceParams{
-		Meter: catalog.RatedSpendMeter, Amount: catalog.FormatAllowanceAmount(0, unit, units.Decimals), UsagePeriod: &reset,
-		Levels: []catalog.AllowanceLevel{{Tier: &tier, Amount: catalog.FormatAllowanceAmount(capacity, unit, units.Decimals)}},
-	})
+	params := billing.SetAllowanceParams{Meter: catalog.RatedSpendMeter, Amount: catalog.FormatAllowanceAmount(capacity, unit, units.Decimals), UsagePeriod: &reset}
+	if tier != "free" {
+		params.Amount = catalog.FormatAllowanceAmount(0, unit, units.Decimals)
+		params.Levels = []catalog.AllowanceLevel{{Tier: &tier, Amount: catalog.FormatAllowanceAmount(capacity, unit, units.Decimals)}}
+	}
+	_, err := invoke[*billing.Allowance](t.Context(), client, "SetAllowance", key, params)
 	require.NoError(t, err)
 }
 
@@ -455,7 +458,7 @@ func TestAllowanceDecisions(t *testing.T) {
 			return p
 		}
 		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-one", 600), "apiKey:one")).Allowed())
-		requireAllowanceExhausted(t, admitOne(t, w.alpha, key(reservation(customer, "key-two", 600), "apiKey:two")), "free-month")
+		requireAllowanceExhausted(t, admitOne(t, w.alpha, key(reservation(customer, "key-two", 600), "apiKey:two")), "monthly")
 		require.True(t, admitOne(t, w.alpha, key(reservation(customer, "key-two-small", 400), "apiKey:two")).Allowed())
 		// Open tickets hold their windows. No charge is posted before capture.
 		balance(t, w.alpha, customer, 10_000, 0, 10_000)

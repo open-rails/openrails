@@ -40,13 +40,14 @@ var allowancesRoutes = []Route{
 			"reading its event type from params.CustomerID's metered entitlement balances and rate allowances exactly, " +
 			"under the customer's lock, all or none. " +
 			"It answers what it took and the customer's lines on those meters after it. A line the units do not fit " +
-			"is refused allowance_exhausted with its reset, and a customer holding no allowance on them allowance_not_granted, " +
-			"as the consumption's Refusal: nothing is taken. idempotencyKey (a Gate sends the request id) is " +
+			"is refused allowance_exhausted with its reset, and no allowance on them, or one whose amount is 0 for the customer, " +
+			"allowance_not_granted, as the consumption's Refusal: nothing is taken. Counters of a day or less decide and take in " +
+			"the admission store before the consumption commits; when it cannot answer the request is refused service_unavailable. idempotencyKey (a Gate sends the request id) is " +
 			"required: a retry with it for the customer answers the same consumption; with other units it is " +
 			"idempotency_key_reused. A meter a metered price prices is refused meter_priced. Reverse the " +
 			"consumption if the action fails.",
 		Request: billing.AdmitParams{}, Responses: []Reply{{201, billing.Consumption{}}, {200, billing.Consumption{}}},
-		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced), Handler: h(handlers.Consume)},
+		Errors: withCustomer("idempotency_key_required", "idempotency_key_reused", "invalid_param", billing.CodeMeterPriced, billing.CodeServiceUnavailable), Handler: h(handlers.Consume)},
 	{Method: POST, Path: "/v1/app/consumptions/{id}/reverse", Group: App, Auth: AuthApplication, Permission: needUsage, Name: "ReverseConsumption",
 		Doc: "ReverseConsumption reverses a consumption when the action it admitted failed: its units go back " +
 			"to each balance whose window they were taken in still lasts. Reversing it again answers it reversed. " +

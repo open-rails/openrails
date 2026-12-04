@@ -106,12 +106,14 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 			return err
 		}
 		tiers := make(map[uuid.UUID][]string, len(customers))
+		currencyTiers := make(map[uuid.UUID]map[string]string, len(customers))
 		for _, c := range customers {
-			tiers[c] = []string{merchantconfig.DefaultTrustLevel}
+			tiers[c], currencyTiers[c] = []string{merchantconfig.DefaultTrustLevel}, map[string]string{}
 			for _, l := range levels[c] {
 				if !slices.Contains(tiers[c], l.TrustLevel) {
 					tiers[c] = append(tiers[c], l.TrustLevel)
 				}
+				currencyTiers[c][string(l.Currency)] = l.TrustLevel
 			}
 		}
 		entitled, err := allowances.LoadEntitled(ctx, q, merchantID, at, customers, tiers)
@@ -135,7 +137,7 @@ func (s *Service) foldCustomers(ctx context.Context, merchantID uuid.UUID, custo
 			if e, ok := entitled[c]; ok {
 				held = &e
 			}
-			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at, Tiers: tiers[c], TierOrder: order,
+			reader := allowances.Customer{Q: q, MerchantID: merchantID, CustomerID: c, Now: at, Tiers: tiers[c], CurrencyTiers: currencyTiers[c], TierOrder: order,
 				Entitled: held, Subscriptions: subscriptions[c], Balances: stored[c], Uses: uses[c],
 				Period: func(ctx context.Context, unit string, when time.Time) (time.Time, time.Time, error) {
 					return s.PricingPeriod(ctx, q, merchantID, c, unit, when)

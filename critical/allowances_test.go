@@ -186,11 +186,15 @@ func TestAllowances(t *testing.T) {
 		require.Nil(t, second.ConsumedAt)
 		require.EqualValues(t, 1, voteLine(t, a.alphaRemote, customer).Used, "a refusal takes nothing")
 
-		// Premium's level alone gives translation requests: the base is none.
+		// Premium's level alone gives translation requests: a base of 0
+		// refuses them.
 		requests, err := invoke[*billing.Consumption](t.Context(), a.alphaRemote, "Consume", "request-1", strict(customer, "request-1", "translation-request"))
 		require.NoError(t, err)
 		require.Equal(t, billing.DenyAllowanceNotGranted, requests.Refusal.DenyCode)
-		require.Empty(t, requests.Allowances)
+		require.Equal(t, ptr("requests"), requests.Refusal.Allowance)
+		require.Nil(t, requests.Refusal.ResetsAt, "a reset gives none either")
+		require.Len(t, requests.Allowances, 1)
+		require.Zero(t, requests.Allowances[0].Capacity)
 
 		// The signed-in customer reads its own line.
 		alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
@@ -221,7 +225,8 @@ func TestAllowances(t *testing.T) {
 
 		// Losing premium reads the same week's count against the base.
 		require.NoError(t, w.alpha.Access().Revoke(t.Context(), grant.ID, billing.RevokeProductAccessParams{Reason: "plan ended"}))
-		require.Equal(t, []string{"votes"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
+		require.Equal(t, []string{"requests", "votes"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
+		require.Zero(t, customerAllowance(t, w.alpha, customer, "requests").Capacity, "requests are back at the base's 0")
 		free := voteLine(t, w.alpha, customer)
 		require.EqualValues(t, 1, free.Capacity)
 		require.EqualValues(t, 10, free.Used)
@@ -438,13 +443,14 @@ allowances:
   votes-daily: {meter: translation-votes, amount: "2", usage_period: {interval: "1 day", kind: rolling}}
   votes-weekly: {meter: translation-votes, amount: "3", usage_period: {interval: "1 week"}}
   spend-everyone: {meter: rated-spend, amount: "0.003 USD", usage_period: {interval: "1 month"}}
-  spend-gold: {meter: rated-spend, amount: "0 USD", levels: [{tier: gold, amount: "0.001 USD"}], usage_period: {interval: "1 month"}}
+  spend-gold: {meter: rated-spend, amount: "0.003 USD", levels: [{tier: gold, amount: "0.001 USD"}], usage_period: {interval: "1 month"}}
 `)
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		// A rate allowance and an allowance on one meter: the rolling day's two,
 		// then the week's third.
-		require.Equal(t, []string{"spend-everyone", "votes-daily", "votes-weekly"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
+		require.Equal(t, []string{"spend-everyone", "spend-gold", "votes-daily", "votes-weekly"}, allowanceKeys(mustAllowances(t, w.alpha, customer)))
+		require.EqualValues(t, 3000, customerAllowance(t, w.alpha, customer, "spend-gold").Capacity, "below gold, spend-gold's base binds no tighter than everyone's")
 		require.Nil(t, vote(t, w.alpha, customer, "one").Refusal)
 		require.Nil(t, vote(t, w.alpha, customer, "two").Refusal)
 		require.Equal(t, ptr("votes-daily"), vote(t, w.alpha, customer, "three").Refusal.Allowance)
@@ -452,7 +458,7 @@ allowances:
 		require.Nil(t, vote(t, w.alpha, customer, "next-day").Refusal, "the rolling day has passed")
 		require.Equal(t, ptr("votes-weekly"), vote(t, w.alpha, customer, "fourth").Refusal.Allowance, "the week binds too")
 
-		// Rated-spend restrictions all apply: the gold tier's level gives
+		// Rated-spend restrictions all apply: the gold tier's level lowers
 		// spend-gold, whose smaller cap binds beside every customer's.
 		fund(t, w.alpha, customer, "funded", 10_000)
 		setCustomerTier(t, w, customer, "USD", "gold")

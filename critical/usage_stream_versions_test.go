@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -180,6 +181,8 @@ func goldTrust(w *world) {
 	m := cfgMerchant(w.cfg, "alpha")
 	m.BillingPolicies = []billing.BillingPolicy{{Name: "free"}, {Name: "gold"}}
 	m.BillingPolicyBindings = []billing.BillingPolicyBinding{{PolicyName: "free"}, {PolicyName: "gold", Tier: "gold"}}
+	// Declared, so a level may name it; only assignment reaches it.
+	m.TrustTiers = []billing.TrustTier{usdTier("gold", 1_000_000_000_000_000, 0)}
 	setCfgMerchant(&w.cfg, "alpha", m)
 }
 
@@ -603,46 +606,52 @@ func TestUsageStreamVersions(t *testing.T) {
 		goldWork := usageAdmission(gold, "gold-15", "compute", billing.UsageProperties{"units": 15})
 		require.True(t, admitOne(t, w.alpha, goldWork).Allowed())
 	})
-	t.Run("OR-J24-S33/usage-without-a-grant-or-after-it-lapsed-counts-toward-no-allowance", func(t *testing.T) {
+	t.Run("OR-J24-S33/usage-at-an-amount-of-0-counts-so-a-level-gained-or-regained-reads-the-periods-whole-use", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, lapsePlan)
 		customer := billing.CustomerID(uuid.New())
 		every := []string{"quota", "weekly", "recent", "visit", "ever"}
-		// A free customer's heavy use takes from no balance and stores none:
-		// buying the plan mid-week gives its whole capacity, and unpaid use
-		// starts no session.
+		// A customer every key gives 0 reports use anyway (a host's report,
+		// never a gate's admission): every key counts it, so buying the plan
+		// mid-period reads the period's whole use against its amount.
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "free", 500))
-		require.Empty(t, storedBalances(t, w, customer), "usage without a grant stores no balance")
+		require.Empty(t, storedBalances(t, w, customer), "synced usage stores nothing: each balance reads it from the store")
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 1)
 		for _, key := range every {
 			line := customerAllowance(t, w.alpha, customer, key)
-			require.Zero(t, line.Used, "%s counted usage from before any grant", key)
-			require.Equal(t, line.Capacity, line.Remaining, key)
+			require.EqualValues(t, 500, line.Used, "%s counts the use from before the plan", key)
+			require.Equal(t, line.Capacity-500, line.Remaining, key)
 		}
-		require.Nil(t, customerAllowance(t, w.alpha, customer, "visit").WindowStartsAt, "unpaid use started no session")
+		require.NotNil(t, customerAllowance(t, w.alpha, customer, "visit").WindowStartsAt, "the use opened its first-use window")
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "granted", 10))
 		for _, key := range every {
-			require.EqualValues(t, 10, customerAllowance(t, w.alpha, customer, key).Used, "granted usage takes from %s", key)
+			require.EqualValues(t, 510, customerAllowance(t, w.alpha, customer, key).Used, "granted usage takes from %s", key)
 		}
 		w.clock.Advance(2 * time.Hour)
+		// The plan lapsed: every key is back at 0, still listed, and refuses
+		// what it counts.
 		page, err := invoke[*billing.ListPage[billing.CustomerAllowance]](t.Context(), w.alpha, "ListCustomerAllowances", billing.CustomerAllowanceListParams{CustomerID: customer})
 		require.NoError(t, err)
-		require.NotContains(t, allowanceKeys(page.Items), "quota", "a customer reads only the limits it is granted")
-		require.NotContains(t, allowanceKeys(page.Items), "ever")
-		// While the grant has lapsed nothing enforces the allowances, and its
-		// usage counts toward none: a use is placed in an allowance's window
-		// only while the customer holds it.
+		for _, line := range page.Items {
+			if slices.Contains(every, line.Allowance) {
+				require.Zero(t, line.Capacity, "%s lapsed to its base", line.Allowance)
+			}
+		}
 		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{workView(customer)}})
-		require.NotContains(t, out.AllowanceSets[0].Allowances, "quota", "a lapsed grant's limits bind nothing")
+		require.NotNil(t, out.AllowanceSets[0].Refusal, "a lapsed level refuses")
+		require.Equal(t, billing.DenyAllowanceNotGranted, out.AllowanceSets[0].Refusal.DenyCode)
+		require.NotContains(t, out.AllowanceSets[0].Allowances, "quota")
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "lapsed", 30))
-		require.Empty(t, storedBalances(t, w, customer), "synced usage stores no balance")
+		// Each balance reads its use at 0 while lapsed, and the plan back
+		// reads the whole against its amount again.
+		require.Empty(t, storedBalances(t, w, customer), "synced usage stores nothing")
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		quota := customerAllowance(t, w.alpha, customer, "quota")
 		require.EqualValues(t, 100, quota.Capacity)
-		require.EqualValues(t, 10, quota.Used, "the day's window counts the granted use, not the lapsed one")
-		require.EqualValues(t, 10, customerAllowance(t, w.alpha, customer, "weekly").Used)
-		require.EqualValues(t, 10, customerAllowance(t, w.alpha, customer, "ever").Used, "nor did the lifetime allowance")
-		require.Zero(t, customerAllowance(t, w.alpha, customer, "recent").Used, "the granted hour left the rolling window and the lapsed use counted in none")
+		require.EqualValues(t, 540, quota.Used, "the day's balance kept every use")
+		require.EqualValues(t, 540, customerAllowance(t, w.alpha, customer, "weekly").Used)
+		require.EqualValues(t, 540, customerAllowance(t, w.alpha, customer, "ever").Used, "so did the lifetime balance")
+		require.EqualValues(t, 30, customerAllowance(t, w.alpha, customer, "recent").Used, "the earlier hour left the rolling window; the lapsed use counted")
 	})
 
 	t.Run("OR-J24-S91/a-read-or-a-synced-use-stores-nothing-and-a-staff-refill-stores-one-grant", func(t *testing.T) {
@@ -721,36 +730,44 @@ func TestUsageStreamVersions(t *testing.T) {
 	t.Run("OR-J24-S121/a-sync-locks-no-customer-and-its-metered-entitlements-read-its-usage-from-the-store", func(t *testing.T) {
 		w := newWorld(t)
 		applyAllowances(t, w.alpha, crossingQuota)
+		applyAllowances(t, w.alpha, "schema_version: 1\nmeters:\n  pings: {event_type: ping, aggregation: count}\n")
 		customer := billing.CustomerID(uuid.New())
+		ping := func(id string) billing.UsageEvent {
+			return billing.UsageEvent{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
+				EventType: "ping", Source: "critical", ID: id}
+		}
 		stream := newStream()
-		settleUsage(t, w.alpha, stream, workReport(customer, "first", 5))
-		// Another transaction holds the customer's lock. The customer holds
-		// no plan and stores no balance: its sync waits on no lock.
+		settleUsage(t, w.alpha, stream, ping("first"))
+		// Another transaction holds the customer's lock. No balance counts
+		// its pings: its sync waits on no lock.
 		tx, err := w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		var locked uuid.UUID
 		require.NoError(t, tx.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&locked))
-		settleUsage(t, w.alpha, stream, workReport(customer, "second", 5))
-		require.Empty(t, storedBalances(t, w, customer), "no entitlement took it")
+		settleUsage(t, w.alpha, stream, ping("second"))
+		require.Empty(t, storedBalances(t, w, customer), "no balance took it")
 		require.NoError(t, tx.Rollback(t.Context()))
 
-		// A customer holding the plan is not locked either: its use is the
-		// store's, and its balance is read from it.
-		holder := billing.CustomerID(uuid.New())
+		// Customers whose use a balance counts, at the plan's amount or at 0
+		// without it, are not locked either: their use is the store's, and
+		// their balances are read from it.
+		holder, free := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
 		grantAllowanceProduct(t, w.alpha, holder, "plan", 24)
 		tx, err = w.pool.Begin(t.Context())
 		require.NoError(t, err)
 		require.NoError(t, tx.QueryRow(t.Context(), "SELECT id FROM "+pgx.Identifier{w.schema, "customers"}.Sanitize()+
 			" WHERE merchant_id = $1 AND id = $2 FOR NO KEY UPDATE", w.alpha.MerchantID().UUID(), holder.UUID()).Scan(&locked))
-		settleUsage(t, w.alpha, stream, workReport(holder, "held", 4))
+		settleUsage(t, w.alpha, stream, workReport(holder, "held", 4), workReport(free, "free", 4))
 		require.Empty(t, storedBalances(t, w, holder), "the sync stored nothing")
+		require.Empty(t, storedBalances(t, w, free))
 		require.NoError(t, tx.Rollback(t.Context()))
 		require.EqualValues(t, 4, customerAllowance(t, w.alpha, holder, "quota").Used)
+		require.EqualValues(t, -4, customerAllowance(t, w.alpha, free, "quota").Remaining, "a customer at 0 counts its use too")
 	})
 
-	t.Run("OR-J24-S92/a-grant-that-lapsed-unused-takes-nothing-of-the-use-after-it", func(t *testing.T) {
+	t.Run("OR-J24-S92/use-after-a-grant-lapsed-unused-counts-at-0-and-the-grant-back-reads-it", func(t *testing.T) {
 		w := newWorld(t)
 		start := nextWeekday(w, time.Monday)
 		w.clock.advanceTo(start)
@@ -759,18 +776,18 @@ func TestUsageStreamVersions(t *testing.T) {
 		// The customer does not use the plan in the hour it holds it.
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 1)
 
-		// A minute after the grant ends nothing holds a balance for it: the
-		// use counts toward no week, rolling hour or lifetime, and opens no
-		// first-use window or session.
+		// A minute after the grant ends every key is at 0, and still counts
+		// the use: the week, the rolling hour and the lifetime take it, and
+		// it opens the first-use windows.
 		w.clock.advanceTo(start.Add(61 * time.Minute))
 		settleUsage(t, w.alpha, newStream(), workReport(customer, "a-minute-after", 30))
-		require.Empty(t, storedBalances(t, w, customer))
+		require.Empty(t, storedBalances(t, w, customer), "synced usage stores nothing")
 		grantAllowanceProduct(t, w.alpha, customer, "plan", 24)
 		for _, key := range []string{"weekly", "recent", "ever", "quota", "visit"} {
-			require.Zero(t, customerAllowance(t, w.alpha, customer, key).Used, key)
+			require.EqualValues(t, 30, customerAllowance(t, w.alpha, customer, key).Used, "the plan back reads %s's whole use", key)
 		}
-		require.Nil(t, customerAllowance(t, w.alpha, customer, "quota").WindowStartsAt)
-		require.Nil(t, customerAllowance(t, w.alpha, customer, "visit").WindowStartsAt)
+		require.NotNil(t, customerAllowance(t, w.alpha, customer, "quota").WindowStartsAt)
+		require.NotNil(t, customerAllowance(t, w.alpha, customer, "visit").WindowStartsAt)
 		require.Empty(t, storedBalances(t, w, customer), "reading the lines stored nothing")
 	})
 

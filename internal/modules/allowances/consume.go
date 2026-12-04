@@ -2,7 +2,9 @@ package allowances
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/eventstore"
+	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
 // Every write of an allowance grant holds the customer's lock: Consume, a
@@ -308,13 +311,16 @@ type Consumed struct {
 }
 
 // Consume takes units[meter] of each named meter from the customer's
-// allowances and rate allowances exactly, all or none, logged under id and
-// idempotencyKey. Each grant it takes from is first folded through now, its
-// balance derived from the event store's usage. The caller holds the
-// customer's lock. A customer holding no line on the meters is refused
-// allowance_not_granted, a line its meter's units do not fit
-// allowance_exhausted. A rate allowance counts in the admission store once
-// the transaction commits; a reversal leaves its count to its window.
+// allowances exactly, all or none, logged under id and idempotencyKey. Each
+// grant it takes from is first folded through now, its balance derived from
+// the event store's usage. The caller holds the customer's lock. No line on
+// the meters, or one whose amount is 0 for the customer, is refused
+// allowance_not_granted; a line its meter's units do not fit
+// allowance_exhausted. Counters decide in the admission store, in one step
+// that takes from every counter or none less live holds, before the
+// transaction commits; a rollback gives the take back, and a store that
+// cannot answer refuses (ErrAdmissionUnavailable). A reversal leaves a
+// counter's count to its window.
 func (c Customer) Consume(ctx context.Context, defs []Definition, units map[string]int64, id uuid.UUID, idempotencyKey string) (Consumed, error) {
 	c.Now = c.Now.UTC()
 	var counting []Definition
@@ -340,8 +346,15 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 	}
 	h := c.holder()
 	settled := map[string]Settled{}
+	var takes []admissionstate.Take
+	var taking []Line
 	for _, line := range lines {
 		def, want := line.Def, units[line.Def.Meter]
+		if def.Amount == 0 {
+			// An allowance that gives the customer none refuses what it counts.
+			key := def.Key
+			return Consumed{Lines: customerAllowances(lines), Refusal: &billing.Refusal{DenyCode: billing.DenyAllowanceNotGranted, Allowance: &key}}, nil
+		}
 		if def.Balanced() {
 			s, _, err := c.settle(ctx, defs, def, stored, c.Uses)
 			if err != nil {
@@ -349,36 +362,36 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 			}
 			settled[def.Key] = s
 		}
-		// Remaining is what is left less what live streams hold.
 		awp := def.Overrun == catalog.OverrunAdmitWhilePositive
+		if def.Throttle() {
+			// A counter decides in the admission store, with its take.
+			takes = append(takes, admissionstate.Take{Throttle: Counter(def.Meter, def.UsagePeriod), Allowance: def.Key, Capacity: def.Amount, Units: want, AdmitWhilePositive: awp})
+			taking = append(taking, line)
+			continue
+		}
+		// Remaining is what is left less what live streams hold.
 		if awp && line.Remaining > 0 || !awp && line.Remaining >= want {
 			continue
 		}
-		resets := line.ResetsAt
-		if def.Throttle() {
-			w, err := c.window(ctx, def)
-			if err != nil {
-				return Consumed{}, err
-			}
-			claim := Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, UsagePeriod: def.UsagePeriod, Window: w, Capacity: def.Amount, Overrun: def.Overrun}
-			resets = h.ResetsAt(ctx, claim, Standing{Capacity: line.Capacity, Settled: line.Used, Held: line.Held})
+		return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, line)}, nil
+	}
+	if len(takes) > 0 && c.Admission != nil {
+		refused, err := c.Admission.Take(ctx, c.MerchantID, c.CustomerID, c.Now, takes)
+		if err != nil {
+			return Consumed{}, fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
 		}
-		key := def.Key
-		refusal := &billing.Refusal{DenyCode: billing.DenyAllowanceExhausted, Allowance: &key, ResetsAt: resets}
-		if resets != nil {
-			retry := max(int64(resets.Sub(c.Now)+time.Second-1)/int64(time.Second), 0)
-			refusal.RetryAfterSeconds = &retry
+		if refused >= 0 {
+			return Consumed{Lines: customerAllowances(lines), Refusal: c.exhausted(ctx, h, taking[refused])}, nil
 		}
-		return Consumed{Lines: customerAllowances(lines), Refusal: refusal}, nil
+		store, merchant, customer, now := c.Admission, c.MerchantID, c.CustomerID, c.Now
+		db.AfterRollback(c.Q, func(ctx context.Context) { _ = store.Release(ctx, merchant, customer, now, takes) })
 	}
 	var saved []Saved
 	var folds []Folded
-	var counts []admissionstate.Count
 	log := gen.InsertAllowanceLogParams{MerchantID: c.MerchantID, ID: id, CustomerID: c.CustomerID, Type: "consume", IdempotencyKey: &idempotencyKey, CreatedAt: c.Now}
 	for _, line := range lines {
 		def, n := line.Def, units[line.Def.Meter]
 		if def.Throttle() {
-			counts = admissionstate.AddCount(counts, admissionstate.Count{Throttle: Counter(def.Meter, def.UsagePeriod), Capacity: def.Amount, At: c.Now, Units: n})
 			continue
 		}
 		var prior *Stored
@@ -403,9 +416,6 @@ func (c Customer) Consume(ctx context.Context, defs []Definition, units map[stri
 		if err := c.Q.InsertAllowanceLog(ctx, log); err != nil {
 			return Consumed{}, err
 		}
-	}
-	if err := c.count(ctx, counts); err != nil {
-		return Consumed{}, err
 	}
 	after, err := c.Lines(ctx, counting)
 	return Consumed{Lines: after}, err
@@ -490,7 +500,7 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 	if err != nil {
 		return def, false, err
 	}
-	i := slices.IndexFunc(defs, func(d Definition) bool { return d.Key == def.Key && d.Balanced() && g.lines[d.Key] })
+	i := slices.IndexFunc(defs, func(d Definition) bool { return d.Key == def.Key && d.Balanced() && g.lines[d.Key] && d.Amount > 0 })
 	if i < 0 {
 		return def, false, nil
 	}
@@ -520,17 +530,27 @@ func (c Customer) Refill(ctx context.Context, defs []Definition, def Definition,
 		SourceID: &sourceID, CreatedAt: c.Now, MeterKeys: []string{applied.Meter}, AllowanceKeys: []string{applied.Key}, Units: []int64{max(subSat(balance, s.Balance), 0)}})
 }
 
-// count adds counts to the customer's rate allowances once the transaction
-// commits, or at once outside one OpenRails commits.
-func (c Customer) count(ctx context.Context, counts []admissionstate.Count) error {
-	if len(counts) == 0 || c.Admission == nil {
-		return nil
+// ErrAdmissionUnavailable is an exact consumption the admission store could
+// not decide: nothing was taken.
+var ErrAdmissionUnavailable = apperr.New(http.StatusServiceUnavailable, billing.CodeServiceUnavailable, "the admission store is unavailable: nothing was taken")
+
+// exhausted is the refusal of a line the units do not fit, with its reset.
+func (c Customer) exhausted(ctx context.Context, h Holder, line Line) *billing.Refusal {
+	def := line.Def
+	resets := line.ResetsAt
+	if def.Throttle() {
+		if w, err := c.window(ctx, def); err == nil {
+			claim := Claim{Key: def.Key, Meter: def.Meter, Unit: def.Unit, UsagePeriod: def.UsagePeriod, Window: w, Capacity: def.Amount, Overrun: def.Overrun}
+			resets = h.ResetsAt(ctx, claim, Standing{Capacity: line.Capacity, Settled: line.Used, Held: line.Held})
+		}
 	}
-	store, merchant, customer, now := c.Admission, c.MerchantID, c.CustomerID, c.Now
-	if db.AfterCommit(c.Q, func(ctx context.Context) { _ = store.Count(ctx, merchant, customer, now, counts) }) {
-		return nil
+	key := def.Key
+	refusal := &billing.Refusal{DenyCode: billing.DenyAllowanceExhausted, Allowance: &key, ResetsAt: resets}
+	if resets != nil {
+		retry := max(int64(resets.Sub(c.Now)+time.Second-1)/int64(time.Second), 0)
+		refusal.RetryAfterSeconds = &retry
 	}
-	return store.Count(ctx, merchant, customer, now, counts)
+	return refusal
 }
 
 // holder is the customer's Holder.
