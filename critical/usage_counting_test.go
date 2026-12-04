@@ -10,6 +10,8 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,35 +26,62 @@ import (
 	"github.com/open-rails/openrails/catalog"
 	embedded "github.com/open-rails/openrails/internal/engine"
 	"github.com/open-rails/openrails/internal/history"
-	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/retention"
-	"github.com/open-rails/openrails/internal/usagedelivery"
 )
 
 // Usage is counted in the event store: intake stamps and locks no customer,
-// pending usage and postings read the store's totals, and the delivery that
-// has the store take usage checks the balances it moved.
+// pending usage and postings read the store's totals, and the sync that has
+// the store take usage checks the balances it moved once it committed.
 
 // statementCounter counts the statements a pool runs for one request, by
-// name, by the X-Request-ID it was sent with: the route gate binds that id into the
-// context every statement after it runs with, the request's delivery and the
-// checks after its commits included. A client's context values never reach
-// the engine (the in-process transport drops them), and the engine's
-// background loops (the replica heartbeat, the disputes wake loop) share the
-// pool under no request.
+// name, by the X-Request-ID it was sent with: the route gate binds that id
+// into the context every statement after it runs with, the checks after its
+// commit included. A client's context values never reach the engine (the
+// in-process transport drops them), and the engine's background loops (the
+// replica heartbeat, the disputes wake loop) share the pool under no
+// request. Armed with a marker, it names every statement whose text or
+// arguments carry it.
 type statementCounter struct {
 	request atomic.Pointer[string]
+	marker  atomic.Pointer[string]
 	mu      sync.Mutex
 	ran     map[string]int
+	carried map[string]bool
 }
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if want := c.request.Load(); want != nil && history.RequestIDFrom(ctx) == *want {
+		name := statementName(data.SQL)
 		c.mu.Lock()
-		c.ran[statementName(data.SQL)]++
+		c.ran[name]++
+		if marker := c.marker.Load(); marker != nil && (strings.Contains(data.SQL, *marker) || slices.ContainsFunc(data.Args, func(v any) bool { return carries(v, *marker) })) {
+			c.carried[name] = true
+		}
 		c.mu.Unlock()
 	}
 	return ctx
+}
+
+// carries reports a statement argument holding text.
+func carries(v any, text string) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.Contains(x, text)
+	case []byte:
+		return bytes.Contains(x, []byte(text))
+	case []string:
+		return slices.ContainsFunc(x, func(s string) bool { return strings.Contains(s, text) })
+	case [][]byte:
+		return slices.ContainsFunc(x, func(b []byte) bool { return bytes.Contains(b, []byte(text)) })
+	case fmt.Stringer:
+		return strings.Contains(x.String(), text)
+	}
+	if raw, err := json.Marshal(v); err == nil && bytes.Contains(raw, []byte(text)) {
+		return true
+	}
+	return strings.Contains(fmt.Sprintf("%v", v), text)
 }
 
 // statementsDiff lists the statements two counts ran a different number of
@@ -76,7 +105,7 @@ func statementsDiff(a, b map[string]int) []string {
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestUsageCounting(t *testing.T) {
-	t.Run("OR-J24-S105/a-sync-locks-no-customer-and-its-statements-do-not-grow-with-the-customers-it-carries", func(t *testing.T) {
+	t.Run("OR-J24-S105/a-warm-syncs-statements-do-not-grow-with-its-items-or-customers-carry-none-of-its-usage-and-lock-no-customer", func(t *testing.T) {
 		counter := &statementCounter{}
 		w := newWorld(t, func(w *world) {
 			pc := w.pool.Config().Copy()
@@ -86,20 +115,27 @@ func TestUsageCounting(t *testing.T) {
 			t.Cleanup(traced.Close)
 			w.deps.Postgres = traced
 		})
-		usageMeter(t, w.alpha, 100)
-		customers := make([]billing.CustomerID, 100)
+		usageMeter(t, w.alpha, 1)
+		customers := make([]billing.CustomerID, billing.MaxSyncUsageItems/2)
 		warm := make([]billing.UsageItem, len(customers))
 		for i := range customers {
 			customers[i] = billing.CustomerID(uuid.New())
 			warm[i] = usageInput(customers[i], "first-use", 1)
 		}
 		// Every customer's first usage makes its rows and queues its posting.
-		settleUsage(t, w.alpha, newStream(), numbered(1, warm...)...)
+		warmed := newStream()
+		for first := 0; first < len(warm); first += 1000 {
+			settleUsage(t, w.alpha, warmed, numbered(int64(first)+1, warm[first:first+1000]...)...)
+		}
+		// Each item carries the marker in its source id and metadata: no
+		// statement may.
+		marker := "payload-" + uuid.NewString()[:8]
+		counter.marker.Store(&marker)
 		count := func(items []billing.UsageItem) map[string]int {
 			t.Helper()
 			id := uuid.NewString()
 			counter.mu.Lock()
-			counter.ran = map[string]int{}
+			counter.ran, counter.carried = map[string]int{}, map[string]bool{}
 			counter.mu.Unlock()
 			counter.request.Store(&id)
 			defer counter.request.Store(nil)
@@ -116,20 +152,31 @@ func TestUsageCounting(t *testing.T) {
 			counter.mu.Lock()
 			defer counter.mu.Unlock()
 			require.NotEmpty(t, counter.ran, "the sync's statements are counted")
+			require.Empty(t, slices.Sorted(maps.Keys(counter.carried)), "no statement carries an item's payload")
 			ran := maps.Clone(counter.ran)
 			// River wakes a queue's workers on an insert at most once per
-			// fetch cooldown: whether the envelope's job sends that NOTIFY
-			// depends on the time since the last one, not on customers.
+			// fetch cooldown: whether the balance check's job sends that
+			// NOTIFY depends on the time since the last one, not on items.
 			delete(ran, "PGNotifyMany")
 			return ran
 		}
-		one, many := make([]billing.UsageItem, len(customers)), make([]billing.UsageItem, len(customers))
-		for i, c := range customers {
-			one[i] = usageInput(customers[0], fmt.Sprintf("one-%d", i), 1)
-			many[i] = usageInput(c, "many", 1)
+		// Two items a customer: ten of five customers, and the most a sync
+		// carries, of all of them.
+		few, many := make([]billing.UsageItem, 10), make([]billing.UsageItem, billing.MaxSyncUsageItems)
+		for i := range many {
+			many[i] = usageInput(customers[i/2], marker+"-"+strconv.Itoa(i), 1)
+			many[i].Metadata = map[string]any{"note": marker}
 		}
-		ranOne, ranMany := count(one), count(many)
-		require.Empty(t, statementsDiff(ranOne, ranMany), "a hundred items of one customer and of a hundred run the same statements")
+		copy(few, many)
+		ranFew, ranMany := count(few), count(many)
+		total := func(ran map[string]int) (n int) {
+			for _, c := range ran {
+				n += c
+			}
+			return n
+		}
+		t.Logf("a warm sync runs %d statements of %d kinds for %d items and %d of %d kinds for %d", total(ranFew), len(ranFew), len(few), total(ranMany), len(ranMany), len(many))
+		require.Empty(t, statementsDiff(ranFew, ranMany), "ten items of five customers and ten thousand of five thousand run the same statements")
 
 		// A posting or a spend holds the customer's lock: its usage settles
 		// without waiting for it.
@@ -236,102 +283,6 @@ func TestUsageCounting(t *testing.T) {
 		require.EqualValues(t, 50_000_000, billed, "five units, each once")
 	})
 
-	t.Run("OR-J24-S108/an-envelope-whose-insert-may-have-landed-longer-ago-than-the-resend-horizon-is-parked-not-resent", func(t *testing.T) {
-		w, conn := exactlyOnceWorld(t)
-		customer, _ := fundedCustomer(t, w)
-		stream := committedStream(t, w, unitItems(customer, 1, 3))
-		args, _ := pendingDelivery(t, w, stream)
-		// The store takes the envelope and the reply is lost: the attempt may
-		// have counted, and the envelope keeps saying so.
-		conn.loseAck.Store(1)
-		require.Error(t, deliver(t.Context(), w, args))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		ambiguous, parked := deliveryMarks(t, w, args)
-		require.True(t, ambiguous, "an attempt that may have landed marks the envelope")
-		require.False(t, parked)
-		// Over an hour on, its tables may have forgotten its token: a resend
-		// could count it again.
-		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-			" SET ambiguous_since = ambiguous_since - interval '2 hours' WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.DeliveryID)
-		require.NoError(t, err)
-		require.NoError(t, deliver(t.Context(), w, args))
-		_, parked = deliveryMarks(t, w, args)
-		require.True(t, parked, "it stays, parked, for a person")
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "nothing is inserted again")
-		incident := openIncidentAbout(t, w.alpha, incidents.UsageDeliveryParked, stream.String()+":1-3")
-		require.Equal(t, string(incidents.High), incident.Severity)
-		require.True(t, incident.NeedsPerson)
-		require.EqualValues(t, 3, incident.Evidence["events"])
-		// Delivered again it stays parked, never inserted.
-		require.NoError(t, deliver(t.Context(), w, args))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		balance(t, w.alpha, customer, 1000, 0, 1000)
-	})
-
-	t.Run("OR-J24-S109/an-envelope-whose-attempts-could-not-reach-the-store-for-longer-than-the-resend-horizon-is-delivered-and-billed-once", func(t *testing.T) {
-		var conn *downConn
-		w := newWorld(t, meteredPolicy, func(w *world) {
-			conn = &downConn{Conn: w.deps.ClickHouse}
-			w.deps.ClickHouse = conn
-		})
-		usageMeter(t, w.alpha, 1)
-		hourlyComputeLimit(t, w.alpha)
-		holdMerges(t, w)
-		customer, _ := fundedCustomer(t, w)
-		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
-		// The store is out of reach from the first attempt to past the
-		// horizon: no attempt sent anything.
-		conn.down.Store(true)
-		require.Error(t, deliver(t.Context(), w, args))
-		_, err := w.pool.Exec(t.Context(), "UPDATE "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-			" SET created_at = created_at - interval '2 hours' WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.DeliveryID)
-		require.NoError(t, err)
-		require.Error(t, deliver(t.Context(), w, args))
-		ambiguous, parked := deliveryMarks(t, w, args)
-		require.False(t, ambiguous, "an attempt the store never answered marks nothing")
-		require.False(t, parked)
-		// The store returns: the envelope is delivered once, and billed.
-		conn.down.Store(false)
-		require.NoError(t, deliver(t.Context(), w, args))
-		require.Zero(t, pendingDeliveries(t, w))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		require.NoError(t, deliver(t.Context(), w, args))
-		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w))
-		balance(t, w.alpha, customer, 997, 3, 1000)
-		require.Empty(t, incidentsOf(t, w.alpha, incidents.UsageDeliveryParked, "", ""))
-	})
-
-	t.Run("OR-J24-S110/usage-awaiting-delivery-counts-in-its-customers-balance-and-a-lots-expiry-waits-for-it", func(t *testing.T) {
-		w, conn := exactlyOnceWorld(t)
-		customer := billing.CustomerID(uuid.New())
-		expiring, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000,
-			Source: "critical", SourceID: "expiring", ExpiresAt: ptr(w.clock.Now().Add(time.Hour))}})
-		require.NoError(t, err)
-		// The store refuses the envelope: its usage awaits delivery.
-		conn.refuse.Store(1 << 20)
-		args, _ := pendingDelivery(t, w, committedStream(t, w, unitItems(customer, 1, 3)))
-		// The balance counts it from its envelope.
-		balance(t, w.alpha, customer, 997, 3, 1000)
-		// At the lapse the expiry would post the usage before it first: it
-		// waits, and the lot stays.
-		fleet := quietFleet(t, w)
-		w.clock.Advance(time.Hour)
-		require.True(t, runPass(t, fleet), "the lapse's posting waits for the usage")
-		grant, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", expiring[0].ID)
-		require.NoError(t, err)
-		require.Zero(t, grant.ExpiredAmount)
-		// Delivered, the expiry draws the lapsing lot for it, then the rest
-		// expires.
-		conn.refuse.Store(0)
-		require.NoError(t, deliver(t.Context(), w, args))
-		require.False(t, runPass(t, fleet))
-		grant, err = invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", expiring[0].ID)
-		require.NoError(t, err)
-		require.EqualValues(t, 3, grant.SpentAmount)
-		require.EqualValues(t, 997, grant.ExpiredAmount)
-		balance(t, w.alpha, customer, 0, 0, 0)
-	})
-
 	t.Run("OR-J24-S111/posted-positions-outlive-their-periods-read-window-by-a-margin-and-nothing-bills-it-again", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		usageMeter(t, w.alpha, 100)
@@ -413,15 +364,6 @@ func TestUsageCounting(t *testing.T) {
 		}
 		sameInstant(t, limit, nextUsageBill(t, a.alpha, customer).UTC(), "the period ends 62 days after its start, however often its anchor moved")
 	})
-}
-
-// deliveryMarks reads an envelope's marks: an attempt that may have reached
-// the store, and parked.
-func deliveryMarks(t *testing.T, w *world, args usagedelivery.Args) (ambiguous, parked bool) {
-	t.Helper()
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT ambiguous_since IS NOT NULL, parked_at IS NOT NULL FROM "+pgx.Identifier{w.schema, "usage_deliveries"}.Sanitize()+
-		" WHERE merchant_id = $1 AND id = $2", args.MerchantID, args.DeliveryID).Scan(&ambiguous, &parked))
-	return ambiguous, parked
 }
 
 // UsageGrace is how long after a period's end its posting waits.
