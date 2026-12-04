@@ -225,10 +225,9 @@ type Runtime struct {
 	// here. Armed over SolanaRPCResolver's merchant-scoped chain reader.
 	SolanaMintDecimals  *solanamodule.MintDecimals
 	SolanaPriceProvider solanamodule.TokenPriceProvider
-	FXProvider          *fx.Rates
-	// FXRates is FXProvider: rates held in memory, refreshed from the
-	// process's first cross-currency quote until Close.
-	FXRates *fx.Rates
+	// FXProvider holds live FX rates in memory, refreshed from the process's
+	// first cross-currency quote until Close.
+	FXProvider *fx.Rates
 	// SolanaCrankers are the deployment's listed crankers; nil with none.
 	SolanaCrankers *recurring.Crankers
 	// SolanaCranker drives recurring Solana pulls. Injected by the
@@ -422,8 +421,8 @@ func (r *Runtime) Close(ctx context.Context) error {
 		r.Verifier.Close()
 	}
 
-	if r.FXRates != nil {
-		r.FXRates.Close()
+	if r.FXProvider != nil {
+		r.FXProvider.Close()
 	}
 
 	// Stop Solana Pay poller
@@ -614,33 +613,6 @@ func (r *Runtime) BindRiverProducer(ctx context.Context) error {
 	r.insertProducer, r.RiverProducer = producer, producer
 	r.DB.SetRiverJobInserter(producer)
 	return nil
-}
-
-// SetSolanaCranker injects the recurring Solana cranker built once the merchant
-// secret store is available (composition root). It must be called before
-// InitRiver so the cranker worker picks it up.
-func (r *Runtime) SetSolanaCranker(cranker *recurring.CrankService) {
-	r.SolanaCranker = cranker
-}
-
-// SetSolanaPlanService injects the plan-publish service built once the
-// merchant secret store is available (composition root).
-func (r *Runtime) SetSolanaPlanService(plan *recurring.PlanService) {
-	r.SolanaPlanService = plan
-}
-
-// SetSolanaPrepareCancelService injects the on-chain cancel-tx builder,
-// built once the merchant secret store + RPC are available (composition root).
-func (r *Runtime) SetSolanaPrepareCancelService(svc *recurring.PrepareCancelService) {
-	r.SolanaPrepareCancelService = svc
-}
-
-// SetSolanaPrepareTierChangeService injects the atomic co-signed tier-change tx
-// builder, built once the merchant secret store + RPC are available
-// (composition root). It uses the SAME per-merchant signer + RPC + network as the
-// cranker so the cranker slot it co-signs is the merchant's own key.
-func (r *Runtime) SetSolanaPrepareTierChangeService(svc *recurring.PrepareTierChangeService) {
-	r.SolanaPrepareTierChangeService = svc
 }
 
 // CheckoutOrigin is safe to read from provider posture hooks started

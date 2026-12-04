@@ -29,7 +29,7 @@ func TestADisarmedEnginePaymentIsNotDispatched(t *testing.T) {
 	stripe := stripemock.NewUnstarted(stripemock.Options{})
 	merchant, psp := uuid.New(), uuid.New()
 	key := "sk_test_acct_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	service := NewAccountStripeService(&billing.Config{}, merchant, psp, "acct_engine", key)
+	service := NewAccountStripeService(merchant, psp, "acct_engine", key)
 	service.StripeClients = stripeapi.NewWiredFactory(stripe, controls.Fixed(controls.Full))
 	_, err := service.CreateEnginePayment(t.Context(), enginePayment(merchant, psp))
 	require.ErrorIs(t, err, charge.ErrNotDispatched)
@@ -45,7 +45,7 @@ func TestAnEnginePaymentWithARevokedKeyIsNotDispatched(t *testing.T) {
 	ctx := merchant.WithID(t.Context(), billing.MerchantID(mid))
 	name := strings.ReplaceAll(uuid.NewString(), "-", "")
 	key := "sk_test_acct_" + name
-	service := NewAccountStripeService(&billing.Config{}, mid, psp, "acct_"+name, key)
+	service := NewAccountStripeService(mid, psp, "acct_"+name, key)
 	service.StripeClients = stripeapi.NewWiredFactory(stripe, controls.Fixed(controls.Full))
 	service.StripeClients.RegisterPosture("engine/"+name, mid, psp, "acct_"+name, key)
 	stripe.Intercept(func(r *http.Request) bool { return r.URL.Path == "/v1/payment_intents" }, func(r *http.Request, _ func() *http.Response) (*http.Response, error) {

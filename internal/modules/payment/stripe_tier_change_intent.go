@@ -206,7 +206,7 @@ func (h *StripeTierChangeIntentHandler) Verify(ctx context.Context, in gen.Billi
 }
 
 func (h *StripeTierChangeIntentHandler) stripe() *subscriptions.StripeService {
-	return &subscriptions.StripeService{StripeClients: h.Purchases.StripeClients, Config: h.Purchases.Config, Rails: h.Purchases.Rails}
+	return &subscriptions.StripeService{StripeClients: h.Purchases.StripeClients, Rails: h.Purchases.Rails}
 }
 
 func (h *StripeTierChangeIntentHandler) replayable(step *stripeTierChangeStep) bool {

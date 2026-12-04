@@ -248,7 +248,7 @@ func (r *Runtime) verifyPSPPosture(ctx context.Context, mid billing.MerchantID, 
 	var check providerposture.Check
 	switch scope.Rail {
 	case string(models.RailNMI):
-		armer := &railresolve.NMIArmer{Config: r.Config, DB: r.DB, MerchantsFn: func() *merchants.Service { return svc }, Factory: r.NMIClients, Log: r.Log}
+		armer := &railresolve.NMIArmer{DB: r.DB, MerchantsFn: func() *merchants.Service { return svc }, Factory: r.NMIClients, Log: r.Log}
 		client, err := armer.NMIClient(ctx, mid, scope)
 		if err != nil {
 			r.noteCredentials(ctx, pspID, fields, "NMI", err)
@@ -418,7 +418,7 @@ func (r *Runtime) pspHeld(ctx context.Context, merchantID, psp uuid.UUID) (bool,
 	}
 	switch scope.Rail {
 	case string(models.RailNMI):
-		armer := &railresolve.NMIArmer{Config: r.Config, DB: r.DB, MerchantsFn: func() *merchants.Service { return r.Merchants }, Factory: r.NMIClients, Log: r.Log}
+		armer := &railresolve.NMIArmer{DB: r.DB, MerchantsFn: func() *merchants.Service { return r.Merchants }, Factory: r.NMIClients, Log: r.Log}
 		if _, err := armer.NMIClient(ctx, mid, scope); err != nil {
 			if _, held := psphold.As(err); held {
 				return true, nil

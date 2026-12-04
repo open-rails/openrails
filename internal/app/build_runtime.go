@@ -222,7 +222,7 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		}
 		return runtimeRef.Merchants
 	}
-	railConfigs := railresolve.NewMerchantsSource(cfg, merchantsFn)
+	railConfigs := railresolve.NewMerchantsSource(merchantsFn)
 	var endpoints config.ProviderEndpoints
 	if overrides != nil {
 		endpoints = overrides.ProviderEndpoints
@@ -356,7 +356,6 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 		SolanaTransactionService: serviceInstances.SolanaTransactionService,
 		SolanaPriceProvider:      solanaPriceProvider,
 		FXProvider:               serviceInstances.FXProvider,
-		FXRates:                  serviceInstances.FXRates,
 
 		CustomerSubscriptionService:  serviceInstances.CustomerSubscriptionService,
 		AdminSubscriptionService:     serviceInstances.AdminSubscriptionService,
@@ -503,11 +502,9 @@ func buildRuntimeWithOverrides(ctx context.Context, cfg *billing.Config, overrid
 			"merchant-initiated cancellation; the provider schedule must stop billing"))
 	}
 
-	// Fetch-and-converge wake-ups. Late-bound to the runtime so it works
-	// whether the producer came from config or an embedded host's external
-	// River client (shared River composition).
-	runtime.WebhookDispatcher.ConvergeEnqueuer = &runtimeConvergeEnqueuer{runtime: runtime}
-	runtime.WebhookDispatcher.ObserveEnqueuer = &runtimeObserveEnqueuer{runtime: runtime}
+	// Fetch-and-converge wake-ups on OpenRails' bound River producer.
+	runtime.WebhookDispatcher.ConvergeEnqueuer = riverjobs.NewSubscriptionConvergeEnqueuer(runtime.RiverProducer)
+	runtime.WebhookDispatcher.ObserveEnqueuer = riverjobs.ProviderObjectObserveEnqueuer{Client: runtime.RiverProducer}
 
 	// Write-through provider intents. Producers post a durable intent and
 	// execute it inline through the SAME registry/runner the scheduled
@@ -588,7 +585,6 @@ type servicesInstances struct {
 	SolanaTransactionService *solanamodule.SolanaTransactionService
 	SolanaPriceProvider      solanamodule.TokenPriceProvider
 	FXProvider               *fx.Rates
-	FXRates                  *fx.Rates
 
 	CustomerSubscriptionService *subscriptions.CustomerSubscriptionService
 	AdminSubscriptionService    *subscriptions.AdminSubscriptionService
@@ -627,14 +623,11 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	metricsService := metrics.NewService(database)
 	dashboardService := dashboard.NewService(database)
 	railCustomerService := payments.NewRailCustomerService(database)
-	// FX for Solana token quotes and policy-currency admission: live rates
-	// held in process memory. Never a flat 1.0 rate.
-	fxProvider := fxRates
 
 	// Note: solanaPayService and SolanaPayPoller need purchaseService, which is created later
 	// We'll create solanaPayService with nil purchaseService and set it after purchaseService is created
 	solanaPayService := solanamodule.NewSolanaPayService(database, clock)
-	solanaTransactionService := solanamodule.NewSolanaTransactionService(database, nil, cfg, priceService, fxProvider, clock)
+	solanaTransactionService := solanamodule.NewSolanaTransactionService(database, nil, cfg, priceService, fxRates, clock)
 	solanaTransactionService.SetMerchantRPC(solanaRPCResolver)
 
 	subscriptionLifecycleService := subscriptions.NewSubscriptionLifecycleService(
@@ -653,9 +646,9 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	// Price migrations push to Stripe and to NMI gateway schedules through
 	// the per-merchant client resolver.
 	priceMigrationService := subscriptions.NewPriceMigrationService(database, priceService, subscriptionRepo, merchantconfig.NewStore(database),
-		&subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
+		&subscriptions.StripeService{StripeClients: stripeClients, Rails: railConfigs}, subscriptions.NewNMIPlanPusher(collectionResolver), clock)
 
-	railPMService := paymentmethods.NewRailPaymentMethodService(subscriptionRepo, database, cfg, clock)
+	railPMService := paymentmethods.NewRailPaymentMethodService(database, clock)
 	idempotencyService, err := idempotency.NewStore(database.Log, database, leaseDB, payment.IdempotencyTTL, payment.IdempotencyLease)
 	if err != nil {
 		return nil, err
@@ -688,7 +681,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		postures,
 		clock,
 	)
-	adminSubscriptionService.StripeService = &subscriptions.StripeService{StripeClients: stripeClients, Config: cfg, Rails: railConfigs}
+	adminSubscriptionService.StripeService = &subscriptions.StripeService{StripeClients: stripeClients, Rails: railConfigs}
 
 	// Deliveries are claimed in Postgres; webhook_events is the applied fact.
 	deduplicationService, err := webhooks.NewDeduplicationService(database.Log, webhookClaims, database)
@@ -697,7 +690,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 	}
 	webhookDispatcher := &webhooks.WebhookDispatcher{
 		StripeClients:                stripeClients,
-		Config:                       cfg,
 		DB:                           database,
 		Clock:                        clock,
 		PriceService:                 priceService,
@@ -738,7 +730,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		purchaseService,
 		solanaPayService,
 		solanaTransactionService,
-		fxProvider,
+		fxRates,
 		solanaPriceProvider,
 		cfg,
 		railConfigs,
@@ -765,8 +757,7 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		SolanaPayPoller:              solanaPayPoller,
 		SolanaTransactionService:     solanaTransactionService,
 		SolanaPriceProvider:          solanaPriceProvider,
-		FXProvider:                   fxProvider,
-		FXRates:                      fxRates,
+		FXProvider:                   fxRates,
 		CustomerSubscriptionService:  userSubscriptionService,
 		AdminSubscriptionService:     adminSubscriptionService,
 		PriceMigrationService:        priceMigrationService,
@@ -781,32 +772,6 @@ func createServices(database, leaseDB *db.DB, cfg *billing.Config, railConfigs r
 		DashboardService:             dashboardService,
 		RailCustomerService:          railCustomerService,
 	}, nil
-}
-
-// runtimeConvergeEnqueuer adapts the runtime's enqueue-only River producer to
-// webhooks.SubscriptionConvergeEnqueuer, resolved at call time so a
-// producer injected after runtime construction (embedded hosts) still works.
-type runtimeConvergeEnqueuer struct {
-	runtime *Runtime
-}
-
-func (e *runtimeConvergeEnqueuer) EnqueueSubscriptionConverge(ctx context.Context, req webhooks.ConvergeRequest) error {
-	if e == nil || e.runtime == nil || e.runtime.RiverProducer == nil {
-		return fmt.Errorf("subscription converge enqueuer: river producer unavailable")
-	}
-	return riverjobs.NewSubscriptionConvergeEnqueuer(e.runtime.RiverProducer).EnqueueSubscriptionConverge(ctx, req)
-}
-
-// runtimeObserveEnqueuer is runtimeConvergeEnqueuer for catalog observe jobs.
-type runtimeObserveEnqueuer struct {
-	runtime *Runtime
-}
-
-func (e *runtimeObserveEnqueuer) EnqueueProviderObjectObserve(ctx context.Context, req webhooks.ObserveRequest) error {
-	if e == nil || e.runtime == nil || e.runtime.RiverProducer == nil {
-		return fmt.Errorf("provider object observe enqueuer: river producer unavailable")
-	}
-	return riverjobs.ProviderObjectObserveEnqueuer{Client: e.runtime.RiverProducer}.EnqueueProviderObjectObserve(ctx, req)
 }
 
 // disputeRatioLimit is the PSP's declared dispute_ratio_limit, in basis

@@ -78,10 +78,6 @@ func (s *SolanaTransactionService) rpcClient(ctx context.Context) *solanarpc.RPC
 	return client
 }
 
-func (s *SolanaTransactionService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
 func (s *SolanaTransactionService) Clock() clockwork.Clock {
 	return s.clock
 }

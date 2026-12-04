@@ -42,7 +42,7 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	submitter := recurring.NewSignerSubmitter(crankers, r.SolanaRPCResolver.Resolve)
 	// The mint lookup of the network each merchant's Solana PSP pays on.
 	tokens := recurring.Tokens(r.SolanaRPCResolver.RecurringTokens)
-	r.SetSolanaCranker(recurring.NewCrankService(submitter))
+	r.SolanaCranker = recurring.NewCrankService(submitter)
 
 	if r.SubscriptionLifecycleService == nil {
 		return
@@ -50,9 +50,9 @@ func (r *Runtime) ArmSolanaRecurringServices(transit solanaint.TransitClient) {
 	chainReader := r.SolanaRPCResolver.ChainReader()
 	plan := recurring.NewPlanServiceWithReader(submitter, chainReader, tokens, r.SolanaRPCResolver.Treasury)
 	enroll := recurring.NewEnrollService(chainReader, tokens)
-	r.SetSolanaPlanService(plan)
-	r.SetSolanaPrepareCancelService(recurring.NewPrepareCancelService(solanasubs.NewSolanaSubscriptionRepo(r.DB), chainReader))
-	r.SetSolanaPrepareTierChangeService(recurring.NewPrepareTierChangeService(submitter, chainReader, tokens))
+	r.SolanaPlanService = plan
+	r.SolanaPrepareCancelService = recurring.NewPrepareCancelService(solanasubs.NewSolanaSubscriptionRepo(r.DB), chainReader)
+	r.SolanaPrepareTierChangeService = recurring.NewPrepareTierChangeService(submitter, chainReader, tokens)
 
 	if r.CollectionService == nil {
 		return

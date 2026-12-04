@@ -179,7 +179,7 @@ func (s *StripeService) engineScoped(p StripeEnginePaymentParams) (*StripeServic
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
-	if s == nil || s.Config == nil || s.accountMerchantID != p.MerchantID || s.accountPSPID != p.PSPID || s.accountID == "" || s.accountSecret == "" {
+	if s == nil || s.accountMerchantID != p.MerchantID || s.accountPSPID != p.PSPID || s.accountID == "" || s.accountSecret == "" {
 		return nil, errors.New("Stripe engine account does not match accepted operation")
 	}
 	scoped := *s

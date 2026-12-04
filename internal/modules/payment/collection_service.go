@@ -155,10 +155,6 @@ func (s *CollectionService) SetSolanaMintDecimals(mints solanamodule.MintDecimal
 
 func (s *CollectionService) now() time.Time { return timeutil.FirstClock(s.clock).Now() }
 
-func (s *CollectionService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
 func (s *CollectionService) Clock() clockwork.Clock {
 	return s.clock
 }

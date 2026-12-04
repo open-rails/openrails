@@ -11,24 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const deleteCatalogMeter = `-- name: DeleteCatalogMeter :execrows
-DELETE FROM billing.catalog_meters
-WHERE merchant_id = $1::uuid AND key = $2::text
-`
-
-type DeleteCatalogMeterParams struct {
-	MerchantID uuid.UUID
-	MeterKey   string
-}
-
-func (q *Queries) DeleteCatalogMeter(ctx context.Context, arg DeleteCatalogMeterParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteCatalogMeter, arg.MerchantID, arg.MeterKey)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listCatalogMeters = `-- name: ListCatalogMeters :many
 
 SELECT key,

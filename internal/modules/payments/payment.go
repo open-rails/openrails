@@ -65,10 +65,6 @@ func NewPaymentService(db *db.DB, clocks ...clockwork.Clock) *PaymentService {
 	return &PaymentService{db: db, clock: timeutil.FirstClock(clocks...)}
 }
 
-func (s *PaymentService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
 func (s *PaymentService) Clock() clockwork.Clock {
 	return s.clock
 }

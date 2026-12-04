@@ -161,4 +161,4 @@ Checks:
   browser suite against the built console.
 - Static: `pnpm critical:static` (typecheck, lint, `check-package.mjs`), the
   admin-entry check in `pnpm build`, and `pnpm contract:check`.
-- Gaps: billing-ui has no unit tests. `web/pay` has no Playwright suite of its own, and nothing in the repository runs `server/ci/paymentpage`. No browser scenario opens the catalog beyond a price's Verify, edits a dashboard, or checks the locale bundles.
+- Gaps: billing-ui has no unit tests. `web/pay` has no Playwright suite of its own. No browser scenario opens the catalog beyond a price's Verify, edits a dashboard, or checks the locale bundles.

@@ -37,13 +37,10 @@ import (
 
 type RailPaymentMethodService struct {
 	BasisTheoryTransport http.RoundTripper
-	SubscriptionRepo     subscriptionReader
 	MerchantSecrets      merchants.MerchantSecretReader
-	// NMIClients is the runtime's single PSP-scoped NMI factory; nil builds
-	// one from Config.
+	// NMIClients is the runtime's single PSP-scoped NMI factory.
 	NMIClients      *railresolve.NMIFactory
 	ProviderSecrets *merchants.Service
-	Config          *billing.Config
 	DB              *db.DB
 	// DeleteIntents routes DeletePaymentMethod through the durable nmi_vault_delete
 	// provider intent; wired at runtime assembly.
@@ -54,10 +51,6 @@ type RailPaymentMethodService struct {
 	// nmi_card_vault provider intent; wired at runtime assembly.
 	CardVaults CardVaultExecutor
 	Log        *slog.Logger
-}
-
-type subscriptionReader interface {
-	GetPaginatedByUserID(ctx context.Context, userID string, page, pageSize int) ([]models.Subscription, int, error)
 }
 
 // now returns the current time from the service's clock, or time.Now() if no clock is set.
@@ -75,10 +68,6 @@ func (s *RailPaymentMethodService) SetPSPSecretResolver(resolver *merchants.Serv
 		return
 	}
 	s.ProviderSecrets = resolver
-}
-
-func (s *RailPaymentMethodService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
 }
 
 func (s *RailPaymentMethodService) Clock() clockwork.Clock {
@@ -155,13 +144,11 @@ func (e *PaymentMethodError) Unwrap() error {
 	return e.Err
 }
 
-func NewRailPaymentMethodService(sub subscriptionReader, dbx *db.DB, cfg *billing.Config, clocks ...clockwork.Clock) *RailPaymentMethodService {
+func NewRailPaymentMethodService(dbx *db.DB, clocks ...clockwork.Clock) *RailPaymentMethodService {
 	return &RailPaymentMethodService{
-		SubscriptionRepo: sub,
-		Config:           cfg,
-		DB:               dbx,
-		clock:            timeutil.FirstClock(clocks...),
-		Log:              dbx.Log,
+		DB:    dbx,
+		clock: timeutil.FirstClock(clocks...),
+		Log:   dbx.Log,
 	}
 }
 
@@ -697,43 +684,20 @@ func (s *RailPaymentMethodService) DeletePaymentMethod(ctx context.Context, pm *
 }
 
 func (s *RailPaymentMethodService) countLiveSubscriptionsUsingPaymentMethod(ctx context.Context, pm *models.PaymentMethod) (int, error) {
-	var subs []*models.Subscription
-	if s.DB != nil {
-		mid, err := merchant.Require(ctx)
-		if err != nil {
-			return 0, err
-		}
-		rows, err := s.DB.Gen(ctx).ListSubscriptionsPaidByMethods(ctx, gen.ListSubscriptionsPaidByMethodsParams{MerchantID: mid.UUID(), PaymentMethodIds: []uuid.UUID{pm.ID}})
-		if err != nil {
-			return 0, err
-		}
-		for _, row := range rows {
-			sub, err := models.SubscriptionFromGen(row.BillingSubscription)
-			if err != nil {
-				return 0, err
-			}
-			subs = append(subs, sub)
-		}
-	} else {
-		if s.SubscriptionRepo == nil {
-			return 0, errors.New("subscription service is not configured")
-		}
-		fallback, _, err := s.SubscriptionRepo.GetPaginatedByUserID(ctx, pm.CustomerID.String(), 1, 1000)
-		if err != nil {
-			return 0, err
-		}
-		subs = make([]*models.Subscription, 0, len(fallback))
-		for i := range fallback {
-			// Its own card, or the card it charges (PaymentMethod).
-			own := fallback[i].PaymentMethodID != nil && *fallback[i].PaymentMethodID == pm.ID
-			if own || (fallback[i].PaymentMethod != nil && fallback[i].PaymentMethod.ID == pm.ID) {
-				subs = append(subs, &fallback[i])
-			}
-		}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return 0, err
 	}
-
+	rows, err := s.DB.Gen(ctx).ListSubscriptionsPaidByMethods(ctx, gen.ListSubscriptionsPaidByMethodsParams{MerchantID: mid.UUID(), PaymentMethodIds: []uuid.UUID{pm.ID}})
+	if err != nil {
+		return 0, err
+	}
 	liveCount := 0
-	for _, sub := range subs {
+	for _, row := range rows {
+		sub, err := models.SubscriptionFromGen(row.BillingSubscription)
+		if err != nil {
+			return 0, err
+		}
 		if sub.Status.Live() || sub.Status == models.StatusPending {
 			liveCount++
 		}

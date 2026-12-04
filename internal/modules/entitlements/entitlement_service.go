@@ -39,11 +39,6 @@ func (s *EntitlementService) withTx(ctx context.Context, fn func(ctx context.Con
 	return s.db.MerchantTx(ctx, fn)
 }
 
-// SetClock sets the clock for this service. Used for testing.
-func (s *EntitlementService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
 func (s *EntitlementService) Clock() clockwork.Clock {
 	return s.clock
 }

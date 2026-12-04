@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/railresolve"
 
@@ -58,7 +57,6 @@ type StripeService struct {
 	accountPSPID      uuid.UUID
 	accountID         string
 	accountSecret     string
-	Config            *billing.Config
 	Rails             railresolve.Source
 }
 
@@ -486,8 +484,8 @@ func (s *StripeService) EndSubscription(ctx context.Context, subscriptionID stri
 // NewAccountStripeService binds a resolved account and its credentials together.
 // Receipt reads use the captured credentials, even if the general Rails view is
 // changed by a host after construction.
-func NewAccountStripeService(cfg *billing.Config, merchantID, pspID uuid.UUID, accountID, secretKey string) *StripeService {
-	return &StripeService{Config: cfg, accountMerchantID: merchantID, accountPSPID: pspID, accountID: accountID, accountSecret: secretKey, Rails: railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: accountID, Stripe: &config.StripeRailConfig{SecretKey: secretKey}}}}
+func NewAccountStripeService(merchantID, pspID uuid.UUID, accountID, secretKey string) *StripeService {
+	return &StripeService{accountMerchantID: merchantID, accountPSPID: pspID, accountID: accountID, accountSecret: secretKey, Rails: railresolve.FixedSet{"stripe": {Rail: models.RailStripe, AccountID: accountID, Stripe: &config.StripeRailConfig{SecretKey: secretKey}}}}
 }
 func (s *StripeService) AccountIdentity() (uuid.UUID, uuid.UUID) {
 	return s.accountMerchantID, s.accountPSPID

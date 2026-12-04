@@ -86,10 +86,6 @@ func (s *MoneyService) WithDatabase(database *db.DB) *MoneyService {
 	return &copy
 }
 
-func (s *MoneyService) SetClock(c clockwork.Clock) {
-	s.clock = timeutil.FirstClock(c)
-}
-
 func (s *MoneyService) Clock() clockwork.Clock {
 	return s.clock
 }
