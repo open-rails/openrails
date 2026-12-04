@@ -1486,7 +1486,6 @@ export type MeteredPrice = {
 export type MeteredPriceDocument = {
   meter: string
   filter?: Record<string, string[]>
-  included?: string
   pricing: RatePriceDocument
 }
 

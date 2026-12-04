@@ -22956,14 +22956,6 @@
               }
             }
           },
-          "included": {
-            "type": "string",
-            "description": "A quantity in its meter's unit, a decimal to six places, exactly.",
-            "examples": [
-              "1.5",
-              "1000"
-            ]
-          },
           "pricing": {
             "$ref": "#/components/schemas/RatePriceDocument"
           }

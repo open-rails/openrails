@@ -159,19 +159,24 @@ func (vp *viewPending) stopReading(merchantID uuid.UUID, currency string, custom
 // install keeps what a read started after add seq found, with the adds
 // committed since: an add the read already saw counts twice until the
 // next read, which never leaves a view more to spend. A read that missed
-// usage of a meter an allowance includes answers its view and is not kept.
+// usage of a meter an allowance includes counts it whole for its view and is
+// not kept.
 func (vp *viewPending) install(k pendingKey, u *customerUsage, seq uint64, readAt, usedAt time.Time) *customerUsage {
 	if prior := vp.accounts[k]; prior != nil && prior.readAt.After(readAt) {
 		return prior.usage
 	}
+	missed := false
 	for _, a := range vp.adds[k] {
 		if a.seq <= seq {
 			continue
 		}
-		if u.charged[a.key.meter] {
-			return u
-		}
+		// Usage of a meter an allowance includes counts whole, as if none
+		// were included, in the view that read it; the next view reads it.
+		missed = missed || u.charged[a.key.meter]
 		u.total.add(a.period, a.key, a.quantity, a.stated)
+	}
+	if missed {
+		return u
 	}
 	if prev := vp.accounts[k]; prev != nil && prev.usedAt.After(usedAt) {
 		usedAt = prev.usedAt
