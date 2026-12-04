@@ -512,7 +512,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 				return err
 			}
 		}
-	case len(line.WalletGrant) > 0 && string(line.WalletGrant) != "null":
+	case len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null":
 		// Credit delivery is shared with recurring lines below. A one-time
 		// credit purchase produces no subscription or product-access window.
 	default:
@@ -537,7 +537,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			}
 		}
 	}
-	if len(line.WalletGrant) > 0 && string(line.WalletGrant) != "null" {
+	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
 		if charge == nil {
 			return errors.New("a credit line needs its charge")
 		}

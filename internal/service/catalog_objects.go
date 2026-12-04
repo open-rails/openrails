@@ -157,9 +157,9 @@ func readCatalogState(ctx context.Context, q *gen.Queries, merchantID uuid.UUID)
 		productKeys[p.ID] = p.Key
 		entitlements := slices.Sorted(slices.Values(p.Entitlements))
 		credit := json.RawMessage("null")
-		if len(p.WalletGrant) > 0 && string(p.WalletGrant) != "null" {
+		if len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null" {
 			var spec catalogwire.CreditGrantSpec
-			if err := json.Unmarshal(p.WalletGrant, &spec); err != nil {
+			if err := json.Unmarshal(p.CreditGrant, &spec); err != nil {
 				return nil, fmt.Errorf("product %q wallet grant: %w", p.Key, err)
 			}
 			normalized, err := normalizeCreditGrant(&spec)

@@ -154,7 +154,7 @@ func plan(ctx context.Context, q *gen.Queries, invoice gen.BillingInvoice, line 
 
 // creditLine reports a line that buys credit: its money is its wallet grant's.
 func creditLine(ctx context.Context, q *gen.Queries, line gen.BillingInvoiceLine) (bool, error) {
-	if granted(line.WalletGrant) {
+	if granted(line.CreditGrant) {
 		return true, nil
 	}
 	if line.ProductID == nil {
@@ -164,7 +164,7 @@ func creditLine(ctx context.Context, q *gen.Queries, line gen.BillingInvoiceLine
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && granted(product.WalletGrant), err
+	return err == nil && granted(product.CreditGrant), err
 }
 
 func granted(raw []byte) bool { return len(raw) > 0 && string(raw) != "null" }

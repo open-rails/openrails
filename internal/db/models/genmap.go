@@ -197,7 +197,7 @@ func ProductFromGen(p gen.BillingProduct) (*Product, error) {
 		Entitlements:         p.Entitlements,
 		RequiredEntitlements: p.RequiredEntitlements,
 	}
-	if err := FromJSONB(p.WalletGrant, &m.CreditGrant, "products.wallet_grant"); err != nil {
+	if err := FromJSONB(p.CreditGrant, &m.CreditGrant, "products.credit_grant"); err != nil {
 		return nil, err
 	}
 	return m, nil

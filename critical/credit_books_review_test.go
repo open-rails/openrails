@@ -277,7 +277,7 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 		" VALUES ($1, $2, $3, 'checkout', 'paid', 'USD', $4, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider', 'charge_automatically', $5, $5, $5)",
 		mid, invoice, s.customer.UUID(), amount, w.clock.Now())
 	require.NoError(t, err)
-	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, wallet_grant, source)"+
+	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, credit_grant, source)"+
 		" VALUES ($1, $2, $3, $4, 0, 'Credit pack', 1, $5, $5, '{\"from_payment\": true}', 'provider_line')", mid, uuid.New(), invoice, s.customer.UUID(), amount)
 	require.NoError(t, err)
 	database, err := producerDB(w.pool, w.schema)

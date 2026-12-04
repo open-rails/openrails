@@ -75,7 +75,7 @@ FROM (
     SELECT b.currency AS code FROM billing.money_accounts b WHERE b.merchant_id = $1::uuid
     UNION ALL SELECT l.unit FROM billing.wallet_grants l WHERE l.merchant_id = $1::uuid
     UNION ALL SELECT p.currency FROM billing.prices p WHERE p.merchant_id = $1::uuid
-    UNION ALL SELECT pr.wallet_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = $1::uuid AND pr.wallet_grant IS NOT NULL
+    UNION ALL SELECT pr.credit_grant ->> 'currency' FROM billing.products pr WHERE pr.merchant_id = $1::uuid AND pr.credit_grant IS NOT NULL
 ) u
 WHERE u.code IS NOT NULL AND u.code <> ALL($2::text[])
 ORDER BY 1

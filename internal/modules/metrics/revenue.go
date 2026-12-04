@@ -56,7 +56,7 @@ var accountValues = func() []string {
 // recognised as it is spent or lapses), a subscription's subscription
 // revenue, any other one-time revenue.
 const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
-		OR (SELECT bool_and(cl.wallet_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
+		OR (SELECT bool_and(cl.credit_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
 		THEN 'usage_revenue'
 	WHEN p.subscription_id IS NOT NULL THEN 'subscription_revenue'
 	ELSE 'one_time_revenue' END`
@@ -83,7 +83,7 @@ const (
 	revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, l.id, l.amount, COALESCE('prod_' || l.product_id::text, ''),
        l.service_starts_at, l.service_ends_at, l.service_ended_at, COALESCE(l.billing_interval_months, 0),
        (l.billing_interval_hours IS NOT NULL OR l.billing_interval_months IS NOT NULL OR b.period_starts_at IS NOT NULL),
-       (COALESCE(jsonb_typeof(l.wallet_grant), 'null') <> 'null' OR COALESCE(jsonb_typeof(pr.wallet_grant), 'null') <> 'null'),
+       (COALESCE(jsonb_typeof(l.credit_grant), 'null') <> 'null' OR COALESCE(jsonb_typeof(pr.credit_grant), 'null') <> 'null'),
        (l.amount > 0 AND l.source IS NOT DISTINCT FROM 'provider_adjustment')
 FROM bills b
 JOIN billing.invoice_lines l ON l.merchant_id = b.merchant_id AND l.invoice_id = b.id

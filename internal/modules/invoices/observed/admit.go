@@ -227,7 +227,7 @@ func freezeLineOwnership(ctx context.Context, q *gen.Queries, merchantID uuid.UU
 		if err != nil {
 			return err
 		}
-		l.Ownership = string(catalogrules.DeriveOwnership(catalog.Ownership(models.DerefStr(p.Ownership)), len(p.WalletGrant) > 0 && string(p.WalletGrant) != "null", []catalogrules.OwnershipPrice{{Recurring: recurring || l.BillingIntervalHours != nil, AccessDuration: l.AccessDurationHours != nil}}))
+		l.Ownership = string(catalogrules.DeriveOwnership(catalog.Ownership(models.DerefStr(p.Ownership)), len(p.CreditGrant) > 0 && string(p.CreditGrant) != "null", []catalogrules.OwnershipPrice{{Recurring: recurring || l.BillingIntervalHours != nil, AccessDuration: l.AccessDurationHours != nil}}))
 		if l.Ownership == "unique" {
 			l.ClaimKey = "product:" + p.ID.String()
 			if p.TierGroup != nil && strings.TrimSpace(*p.TierGroup) != "" {

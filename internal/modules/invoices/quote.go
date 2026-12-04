@@ -37,7 +37,7 @@ type QuotedLine struct {
 	Amount     int64
 	Ownership  catalog.Ownership
 	ClaimKey   string
-	Credit     *models.WalletGrantSnapshot
+	Credit     *models.CreditGrantSnapshot
 	Refusal    *billing.LineRefusal
 }
 
@@ -316,9 +316,9 @@ func SeatBounds(price *models.Price) (low, high int, ok bool) {
 }
 
 // creditSnapshot is a credit product's frozen benefit for one unit.
-func creditSnapshot(product *models.Product, price *models.Price) (*models.WalletGrantSnapshot, error) {
+func creditSnapshot(product *models.Product, price *models.Price) (*models.CreditGrantSnapshot, error) {
 	if price.IsRecurring() && price.ProviderOwned {
 		return nil, fmt.Errorf("recurring credit benefits require an engine-owned price")
 	}
-	return models.AcceptWalletGrant(product.CreditGrant, price.Currency, price.Amount)
+	return models.AcceptCreditGrant(product.CreditGrant, price.Currency, price.Amount)
 }

@@ -221,7 +221,7 @@ func RenewalInvoiceOf(terms subscriptions.RenewalTerms) invoices.Renewal {
 	return invoices.Renewal{SubscriptionID: terms.SubscriptionID, CustomerID: terms.CustomerID, PriceID: terms.PriceID, ProductID: terms.ProductID,
 		Description: terms.ProductName, Quantity: terms.Quantity, Amount: terms.Amount, Currency: terms.Currency,
 		PeriodStart: terms.PeriodStart, PeriodEnd: terms.PeriodEnd, BillingIntervalHours: hours, BillingIntervalMonths: terms.RecurringIntervalMonths, AccessDurationHours: terms.AccessDurationHours,
-		WalletGrant: terms.WalletGrant}
+		CreditGrant: terms.CreditGrant}
 }
 
 // QuoteDueSubscriptionCollection is the collection the due pass would admit

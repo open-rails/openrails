@@ -183,7 +183,7 @@ type BillingCheckoutSessionLine struct {
 	BillingIntervalHours  *int32
 	BillingIntervalMonths *int32
 	AccessDurationHours   *int32
-	WalletGrant           []byte
+	CreditGrant           []byte
 	ProviderAccessDefault bool
 }
 
@@ -583,7 +583,7 @@ type BillingInvoiceLine struct {
 	ClaimKey             *string
 	BillingIntervalHours *int32
 	AccessDurationHours  *int32
-	WalletGrant          []byte
+	CreditGrant          []byte
 	SubscriptionID       *uuid.UUID
 	ProductAccessID      *uuid.UUID
 	CreatedAt            time.Time
@@ -1090,7 +1090,7 @@ type BillingProduct struct {
 	// Advances when the product changes, its entitlement keys included.
 	Revision int64
 	// The credit a purchase grants; accepted purchases freeze its amount and expiry.
-	WalletGrant []byte
+	CreditGrant []byte
 	// How holdings combine: unique (one live, per tier group), consumable (units stack) or extend (windows queue); NULL derives it.
 	Ownership *string
 	// Declaring the key again revives a deleted product.

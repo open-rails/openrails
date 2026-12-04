@@ -44,14 +44,14 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(custo
 INSERT INTO billing.checkout_session_lines (
     merchant_id, checkout_session_id, "position", price_id, product_id, description,
     quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours,
-    billing_interval_months, access_duration_hours, wallet_grant, provider_access_default
+    billing_interval_months, access_duration_hours, credit_grant, provider_access_default
 )
 VALUES (
     sqlc.arg(merchant_id)::uuid, sqlc.arg(checkout_session_id)::uuid, sqlc.arg(position)::integer,
     sqlc.arg(price_id)::uuid, sqlc.arg(product_id)::uuid, sqlc.arg(description)::text,
     sqlc.narg(quantity)::integer, sqlc.arg(unit_amount)::bigint, sqlc.arg(amount)::bigint,
     sqlc.arg(ownership)::text, sqlc.narg(claim_key)::text, sqlc.narg(billing_interval_hours)::integer,
-    sqlc.narg(billing_interval_months)::integer, sqlc.narg(access_duration_hours)::integer, sqlc.narg(wallet_grant)::jsonb,
+    sqlc.narg(billing_interval_months)::integer, sqlc.narg(access_duration_hours)::integer, sqlc.narg(credit_grant)::jsonb,
     sqlc.arg(provider_access_default)::boolean
 );
 
@@ -129,12 +129,12 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(checkout_sessi
 INSERT INTO billing.invoice_lines (
     merchant_id, invoice_id, customer_id, "position", price_id, product_id, description,
     quantity, unit_amount, amount, ownership, claim_key, billing_interval_hours,
-    billing_interval_months, access_duration_hours, wallet_grant, provider_access_default, created_at
+    billing_interval_months, access_duration_hours, credit_grant, provider_access_default, created_at
 )
 SELECT line.merchant_id, sqlc.arg(invoice_id)::uuid, checkout.customer_id,
     line."position", line.price_id, line.product_id, line.description, line.quantity,
     line.unit_amount, line.amount, line.ownership, line.claim_key, line.billing_interval_hours,
-    line.billing_interval_months, line.access_duration_hours, line.wallet_grant, line.provider_access_default,
+    line.billing_interval_months, line.access_duration_hours, line.credit_grant, line.provider_access_default,
     sqlc.arg(now)::timestamptz
 FROM billing.checkout_session_lines line
 JOIN billing.checkout_sessions checkout ON checkout.merchant_id = line.merchant_id AND checkout.id = line.checkout_session_id
