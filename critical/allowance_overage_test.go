@@ -13,14 +13,18 @@ import (
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
+	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 )
 
 // An allowance with overage charge includes usage: what fits every one on
 // its meter is free, and the meter's metered price rates the rest, paid as
-// priced usage is (the wallet, then owed where the customer may owe). What
-// is included is decided a quarter hour at a time, at folds and postings;
-// views, sync answers, history and pending money compute it alike.
+// priced usage is (the wallet, then owed where the customer may owe). Each
+// use is judged at its own instant, in the window the allowance places it
+// in, against the amount the customer held then: when folds and postings
+// ran never changes a bill. Views, sync answers, history, pending money and
+// postings compute it alike.
 
 // claudeCode is Pro's included tokens: 100 each five hours from a first use
 // and 250 each calendar week, at Pro's level; past either, a token costs a
@@ -103,6 +107,18 @@ func creditUsageLines(t *testing.T, client *openrails.Client, customer billing.C
 		}
 	}
 	return out
+}
+
+// incidentStoreBehind is the incident a store holding less than what posted
+// raises.
+const incidentStoreBehind = "usage.store_behind_postings"
+
+// billNow posts a customer's usage in a currency and issues it at once, as
+// an explicit close does.
+func billNow(t *testing.T, w *world, customer billing.CustomerID, currency string) {
+	t.Helper()
+	_, err := embedded.Graph(w.engine).Runtime.LedgerService.BillUsageNow(merchant.WithID(t.Context(), w.alpha.MerchantID()), customer.UUID(), currency, w.clock.Now())
+	require.NoError(t, err)
 }
 
 func TestAllowanceOverage(t *testing.T) {
@@ -232,7 +248,7 @@ func TestAllowanceOverage(t *testing.T) {
 		walletBalance(t, w.alpha, customer, 700, 0, 700)
 	})
 
-	t.Run("OR-J24-S207/a-quarter-hour-a-fold-decided-stays-decided-and-usage-reaching-it-later-is-priced", func(t *testing.T) {
+	t.Run("OR-J24-S207/late-usage-its-own-window-had-room-for-is-free-and-counts-in-it-after-the-fold-and-a-posting", func(t *testing.T) {
 		w := newWorld(t)
 		monday := overageMonday(w)
 		w.clock.advanceTo(monday)
@@ -240,30 +256,36 @@ func TestAllowanceOverage(t *testing.T) {
 		customer := proCustomer(t, w, 1000)
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "early", 60))
 
-		// The five hours close; the fold job decides the morning's quarter
-		// hours with them, once.
+		// The five hours close: the fold job folds them, and a posting bills
+		// what the customer used, before the late reports arrive.
 		w.clock.advanceTo(monday.Add(5*time.Hour + ledger.AllowanceFoldDelay + time.Minute))
 		fleet := startFleet(t, w)
-		for range 2 {
-			runRegistered(t, fleet, "openrails.allowance_folds", 1)
-		}
-		var included, marks int64
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT coalesce(sum(included), 0)::bigint FROM "+booksTable(w, "usage_totals")+
-			" WHERE merchant_id = $1 AND customer_id = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&included))
-		require.EqualValues(t, 60*u, included, "decided once")
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+booksTable(w, "included_usage_marks")+
-			" WHERE merchant_id = $1 AND customer_id = $2", w.alpha.MerchantID().UUID(), customer.UUID()).Scan(&marks))
-		require.EqualValues(t, 2, marks, "where each allowance on the meter stands")
+		runRegistered(t, fleet, "openrails.allowance_folds", 1)
+		billNow(t, w, customer, walletUnit)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
 
-		// A late report of the morning, which the five hours had room for:
-		// its quarter hour is decided, so it is priced.
+		// A late report of the morning: its five hours had room for it, so
+		// it is free, and the week counts it.
 		late := tokenUse(customer, "late", 30)
 		late.Timestamp = monday.Add(time.Minute)
 		settleUsage(t, w.alpha, newStream(), late)
-		walletBalance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 1000, 0, 1000)
+		require.EqualValues(t, 160*u, customerAllowance(t, w.alpha, customer, "weekly").Remaining)
+		// It counts in its five hours: of a second late report, ten fit and
+		// ten are past them.
+		later := tokenUse(customer, "later", 20)
+		later.Timestamp = monday.Add(2 * time.Minute)
+		settleUsage(t, w.alpha, newStream(), later)
+		walletBalance(t, w.alpha, customer, 900, 100, 1000)
 		// A use now opens a new five hours, which includes it.
 		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "now", 50))
-		walletBalance(t, w.alpha, customer, 700, 300, 1000)
+		walletBalance(t, w.alpha, customer, 900, 100, 1000)
+
+		billNow(t, w, customer, walletUnit)
+		lines := creditUsageLines(t, w.alpha, customer)
+		require.Len(t, lines, 1)
+		require.Equal(t, [2]int64{10 * u, 100}, [2]int64{lines[0].quantity, lines[0].amount})
+		walletBalance(t, w.alpha, customer, 900, 0, 900)
 	})
 
 	t.Run("OR-J24-S208/an-allowance-with-overage-charge-names-a-meter-resets-in-fixed-windows-and-carries-no-overage", func(t *testing.T) {
@@ -294,4 +316,85 @@ func TestAllowanceOverage(t *testing.T) {
 		_, err = catalog.ParseApplicationYAML([]byte("schema_version: 1\nproducts:\n  p: {display_name: P, prices: {u: {kind: metered, currency: USD, metered: {meter: tokens, included: 5, pricing: {model: dynamic}}}}}\n"))
 		require.ErrorContains(t, err, "included is gone")
 	})
+	t.Run("OR-J24-S216/usage-before-pro-is-judged-at-the-amount-then-held-and-pro-frees-none-of-it", func(t *testing.T) {
+		w := newWorld(t)
+		monday := overageMonday(w)
+		w.clock.advanceTo(monday)
+		applyAllowances(t, w.alpha, claudeCode)
+		customer := billing.CustomerID(uuid.New())
+		fund(t, w.alpha, customer, "credits", 10_000)
+		fleet := startFleet(t, w)
+
+		// Two weeks of 300 tokens without Pro: no allowance gives the
+		// customer any, so all of it is paid. The first week is billed before
+		// the second is used.
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "week-1", 300))
+		walletBalance(t, w.alpha, customer, 7000, 3000, 10_000)
+		billNow(t, w, customer, walletUnit)
+		w.clock.advanceTo(monday.AddDate(0, 0, 7))
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "week-2", 300))
+		walletBalance(t, w.alpha, customer, 4000, 3000, 7000)
+
+		// A week on, the customer takes Pro: its allowances apply from then,
+		// so neither week is freed, and what Pro includes is free.
+		w.clock.advanceTo(monday.AddDate(0, 0, 14))
+		grantAllowanceProduct(t, w.alpha, customer, "pro", 24*30)
+		walletBalance(t, w.alpha, customer, 4000, 3000, 7000)
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "with-pro", 50))
+		walletBalance(t, w.alpha, customer, 4000, 3000, 7000)
+		runRegistered(t, fleet, "openrails.allowance_folds", 1)
+		billNow(t, w, customer, walletUnit)
+		walletBalance(t, w.alpha, customer, 4000, 0, 4000)
+
+		var quantity, amount int64
+		for _, l := range creditUsageLines(t, w.alpha, customer) {
+			quantity, amount = quantity+l.quantity, amount+l.amount
+		}
+		require.Equal(t, [2]int64{600 * u, 6000}, [2]int64{quantity, amount}, "both weeks billed whole")
+		require.Empty(t, incidentsOf(t, w.alpha, incidentStoreBehind, "", billing.IncidentOpen), "the store holds all that posted")
+	})
+
+	t.Run("OR-J24-S217/five-hours-opened-at-14-20-hold-19-16-and-19-21-opens-the-next-alike-in-the-gate-the-allowance-and-billing", func(t *testing.T) {
+		w := newWorld(t)
+		monday := overageMonday(w)
+		w.clock.advanceTo(monday)
+		applyAllowances(t, w.alpha, claudeCode)
+		customer := proCustomer(t, w, 1000)
+		opened := monday.Add(5*time.Hour + 20*time.Minute)
+		w.clock.advanceTo(opened)
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "opens", 60))
+		fiveHours := func() billing.ViewAllowance {
+			t.Helper()
+			out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: newStream(), Views: []billing.ViewParams{tokensView(customer)}})
+			return lineOf(t, viewOf(t, out, customer), "five-hours")
+		}
+
+		// 19:16 falls in the five hours the 14:20 use opened, which end at
+		// 19:20: twenty of its sixty are past them.
+		w.clock.advanceTo(opened.Add(4*time.Hour + 56*time.Minute))
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "inside", 60))
+		five := fiveHours()
+		require.EqualValues(t, -20*u, five.Remaining)
+		sameInstant(t, opened, *five.WindowStartsAt)
+		sameInstant(t, opened.Add(5*time.Hour), *five.WindowEndsAt)
+		require.EqualValues(t, -20*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
+
+		// 19:21 opens the next five hours, which include its thirty.
+		w.clock.advanceTo(opened.Add(5*time.Hour + time.Minute))
+		settleUsage(t, w.alpha, newStream(), tokenUse(customer, "next", 30))
+		five = fiveHours()
+		require.EqualValues(t, 70*u, five.Remaining)
+		sameInstant(t, opened.Add(5*time.Hour), *five.WindowStartsAt)
+		require.EqualValues(t, 70*u, customerAllowance(t, w.alpha, customer, "five-hours").Remaining)
+		walletBalance(t, w.alpha, customer, 800, 200, 1000)
+
+		// The posting bills the twenty.
+		billNow(t, w, customer, walletUnit)
+		lines := creditUsageLines(t, w.alpha, customer)
+		require.Len(t, lines, 1)
+		require.Equal(t, [2]int64{20 * u, 200}, [2]int64{lines[0].quantity, lines[0].amount})
+		walletBalance(t, w.alpha, customer, 800, 0, 800)
+	})
+
 }

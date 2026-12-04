@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestPlanMeteredPrices(t *testing.T) {
 	t.Run("OR-J24-S136/a-mid-period-upgrade-splits-the-period-at-the-change", planUpgradeSplit)
 	t.Run("OR-J24-S137/a-customer-with-no-plan-price-uses-the-meters-default", planDefault)
 	t.Run("OR-J05-S35/a-declaration-a-customer-could-hold-two-prices-of-one-meter-under-is-refused", planOverlapRefused)
-	t.Run("OR-J24-S152/a-plan-change-rates-each-plans-usage-on-its-own-tiers-past-the-allowance-the-plan-includes", planChangeOwnTerms)
+	t.Run("OR-J24-S152/a-plan-change-judges-each-plans-usage-at-the-amount-held-when-used-and-rates-it-on-its-own-tiers-whenever-it-posts", planChangeOwnTerms)
 	t.Run("OR-J24-S153/a-customer-whose-plan-lapsed-or-was-revoked-is-refused-on-a-meter-only-plans-price", planOnlyRefused)
 	t.Run("OR-J05-S36/a-document-renaming-a-tier-group-and-swapping-its-ranks-applies", planGroupRenamed)
 }
@@ -226,13 +227,12 @@ products:
 	}
 }
 
-// Basic prices compute at 100 a unit; Pro at 60 a unit for 500 and 40
-// beyond. Pro's price is the older row. One allowance includes usage, its
-// level the plan's: 100 a billing period on Basic, 1000 on Pro. A customer
-// uses 150 units on Basic, moves to Pro and uses 1700: each plan rates its
-// own usage from zero, and the period's allowance is Pro's thousand from the
-// change, what the period used staying used. Basic's 150 are included, and
-// Pro bills its 850 past the thousand (500 at 60 and 350 at 40, 44,000).
+// Basic includes 100 units of compute a billing period and Pro 1000, each
+// plan pricing its own usage. 150 used on Basic are judged at Basic's 100,
+// so 50 bill at Basic's rate; from the upgrade the period includes 1000, of
+// which its 150 used leave 850, so 850 of Pro's 1700 bill on Pro's tiers.
+// One customer's usage is folded and billed before the upgrade and after it,
+// the other's only at the period's end: both bill the same.
 func planChangeOwnTerms(t *testing.T) {
 	w := newWorld(t, calendarMonthsAtMonthEnd)
 	computeMeter(t, w.alpha)
@@ -245,33 +245,67 @@ func planChangeOwnTerms(t *testing.T) {
 	proRate, err := meterTerms(t, w.alpha, pro.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelTiered,
 		Tiered: &catalog.TieredPrice{Mode: catalog.TierModeGraduated, Tiers: []catalog.RateTier{{UpTo: ptr(500 * catalog.Unit), UnitAmount: 60}, {UnitAmount: 40}}}}})
 	require.NoError(t, err)
-	_, err = meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
+	basicRate, err := meterTerms(t, w.alpha, basic.ID, catalog.MeteredTerms{Pricing: catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 100, DivideBy: 1}}})
 	require.NoError(t, err)
 	_, err = invoke[*billing.Allowance](t.Context(), w.alpha, "SetAllowance", "included-compute", billing.SetAllowanceParams{Meter: "compute", Amount: "0",
 		Overage: catalog.OverageCharge, UsagePeriod: &catalog.UsagePeriod{Interval: catalog.BillingPeriodInterval},
 		Levels: []catalog.AllowanceLevel{{Entitlement: ptr("basic"), Amount: "100"}, {Entitlement: ptr("pro"), Amount: "1000"}}})
 	require.NoError(t, err)
-	customer := billing.CustomerID(uuid.New())
-	fund(t, w.alpha, customer, "funded-"+customer.String(), 1_000_000)
-	onBasic, err := w.alpha.Access().Grant(t.Context(), "basic", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
-	require.NoError(t, err)
+	fleet := startFleet(t, w)
 	month, _ := monthOf(w.clock.Now())
+	billed, atEnd := billing.CustomerID(uuid.New()), billing.CustomerID(uuid.New())
+	customers := []billing.CustomerID{billed, atEnd}
+	onBasic := map[billing.CustomerID]billing.ProductAccessID{}
+	for _, c := range customers {
+		fund(t, w.alpha, c, "funded-"+c.String(), 1_000_000)
+		granted, err := w.alpha.Access().Grant(t.Context(), "basic-"+c.String(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: basic.ID, Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+		onBasic[c] = granted[0].ID
+	}
 	stream := newStream()
-	settleUsage(t, w.alpha, stream, usageInput(customer, "on-basic", 150))
-	require.EqualValues(t, -50*catalog.Unit, customerAllowance(t, w.alpha, customer, "included-compute").Remaining, "Basic's hundred, 50 past it")
+	settleUsage(t, w.alpha, stream, usageInput(billed, "billed-on-basic", 150), usageInput(atEnd, "at-end-on-basic", 150))
+	for _, c := range customers {
+		require.EqualValues(t, -50*catalog.Unit, customerAllowance(t, w.alpha, c, "included-compute").Remaining, "Basic's hundred, 50 past it")
+	}
+	runRegistered(t, fleet, "openrails.allowance_folds", 1)
+	billNow(t, w, billed, "USD")
 
 	w.clock.Advance(time.Hour)
-	require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[0].ID, billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
-	_, err = w.alpha.Access().Grant(t.Context(), "pro", []billing.CreateProductAccessParams{{CustomerID: customer, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
-	require.NoError(t, err)
+	for _, c := range customers {
+		require.NoError(t, w.alpha.Access().Revoke(t.Context(), onBasic[c], billing.RevokeProductAccessParams{Reason: "moves to Pro"}))
+		_, err = w.alpha.Access().Grant(t.Context(), "pro-"+c.String(), []billing.CreateProductAccessParams{{CustomerID: c, ProductID: pro.ID, Reason: billing.GrantReasonComp}})
+		require.NoError(t, err)
+	}
 	w.clock.Advance(time.Minute)
-	settleUsage(t, w.alpha, stream, usageInput(customer, "on-pro", 1700))
+	settleUsage(t, w.alpha, stream, usageInput(billed, "billed-on-pro", 1700), usageInput(atEnd, "at-end-on-pro", 1700))
+	runRegistered(t, fleet, "openrails.allowance_folds", 1)
+	billNow(t, w, billed, "USD")
 
-	fleet := startFleet(t, w)
 	nextDay(w)
 	postDays(t, fleet)
-	same(t, []meteredLine{{meter: "compute", price: proRate, period: month, quantity: 850 * catalog.Unit, amount: 44_000}}, computeLines(t, w.alpha, customer),
-		"each plan's tiers count its own usage; the allowance includes the period's first thousand at Pro's level")
+	for _, c := range customers {
+		same(t, []meteredLine{{meter: "compute", price: basicRate, period: month, quantity: 50 * catalog.Unit, amount: 5_000},
+			{meter: "compute", price: proRate, period: month, quantity: 850 * catalog.Unit, amount: 44_000}}, billedComputeLines(t, w.alpha, c),
+			"each plan's usage is judged at the amount held when it was used, and bills on its own tiers")
+	}
+}
+
+// billedComputeLines are a customer's metered lines over all its usage
+// invoices, each price's and period's summed, cheapest first.
+func billedComputeLines(t *testing.T, client *openrails.Client, customer billing.CustomerID) []meteredLine {
+	t.Helper()
+	var out []meteredLine
+	for _, invoice := range periodUsageInvoices(t, client, customer) {
+		for _, l := range meteredLines(t, invoice) {
+			i := slices.IndexFunc(out, func(o meteredLine) bool { return o.meter == l.meter && o.price == l.price && o.period.Equal(l.period) })
+			if i < 0 {
+				out = append(out, l)
+				continue
+			}
+			out[i].quantity, out[i].amount, out[i].forgiven = out[i].quantity+l.quantity, out[i].amount+l.amount, out[i].forgiven+l.forgiven
+		}
+	}
+	return sortedLines(out)
 }
 
 // Only Basic prices compute: it has no default. A customer whose Basic grant
