@@ -72,11 +72,6 @@ AND subject_id=sqlc.arg(customer_id)::uuid::text AND event_type='premium_ended' 
 AND data->>'product_id'=sqlc.arg(product_id)::text
 AND occurred_at>=sqlc.arg(since)::timestamptz)::boolean AS found;
 
--- name: ActiveCustomerSubscriptionExists :one
-SELECT EXISTS (SELECT 1 FROM billing.subscriptions
-WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND customer_id = sqlc.arg(customer_id)::uuid
-  AND id = sqlc.arg(subscription_id)::uuid AND status = 'active')::boolean AS active;
-
 -- name: ListRestoredProductSubscriptions :many
 -- The customer's subscriptions to subscription_id's product, itself
 -- included, whose access is live at at_time.
