@@ -35,9 +35,9 @@ func TestAPostingPricesThePeriodsTotalLessWhatPosted(t *testing.T) {
 
 // One posting holds both signs, and its falls are settled first: a period
 // whose price fell is credited, and the rises and running charges are spent
-// from the lots and that credit. In a merchant's unit a falling period first
+// from the grants and that credit. In a merchant's unit a falling period first
 // takes back at most what it forgave before, from its negative lines, and
-// what neither the lots nor the credit can take is forgiven across the rising
+// what neither the grants nor the credit can take is forgiven across the rising
 // periods by their amounts and each period's across its positive lines.
 func TestAPostingCreditsFallsBeforeItSpendsRises(t *testing.T) {
 	oct, nov := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -57,14 +57,14 @@ func TestAPostingCreditsFallsBeforeItSpendsRises(t *testing.T) {
 	require.Equal(t, []int64{0, 0, 0, 0}, forgiven(r))
 
 	// October forgave 12 before: its fall of 30 takes it back first and
-	// credits 18; the lots' 20 and that 18 pay 38 of November's 80, and
+	// credits 18; the grants' 20 and that 18 pay 38 of November's 80, and
 	// 42 is forgiven over its positive lines, 60:40, to the largest remainder.
 	r = both()
 	spend, credit = r.settle(true, 20, map[time.Time]int64{oct: 12})
 	require.Equal(t, [2]int64{38, 18}, [2]int64{spend, credit})
 	require.Equal(t, []int64{-12, 25, 0, 17}, forgiven(r))
 
-	// With empty lots, a fall of 20 pays a rise of 15 and nothing is forgiven.
+	// With empty grants, a fall of 20 pays a rise of 15 and nothing is forgiven.
 	small := &posting{
 		lines:   []postedLine{line(oct, "images", -20), line(nov, "words", 15)},
 		periods: []periodNet{{start: oct, first: 0, last: 1, amount: -20}, {start: nov, first: 1, last: 2, amount: 15}},

@@ -54,7 +54,7 @@ var pathKinds = map[string]string{"{customer_id}": "CustomerID", "{price_id}": "
 var collectionKinds = map[string]string{
 	"invoices": "InvoiceID", "checkout-sessions": "CheckoutSessionID", "products": "ProductID", "prices": "PriceID",
 	"subscriptions": "SubscriptionID", "price-migrations": "PriceMigrationID", "product-access": "ProductAccessID",
-	"credit-grants": "CreditGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
+	"wallet-grants": "WalletGrantID", "consumptions": "ConsumptionID", "payments": "PaymentID",
 	"payment-attempts": "PaymentAttemptID", "disputes": "DisputeID", "renewals": "RenewalID",
 	"payment-methods": "PaymentMethodID", "psps": "PSPID", "psp-imports": "PSPImportID", "incidents": "IncidentID",
 	"agreements": "MandateID", "meters": "meter", "limits": "limit", "custodians": "custodian", "running-charges": "reference",
@@ -73,7 +73,7 @@ var idTypes = func() map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for _, id := range []any{billing.CustomerID{}, billing.ProductID{}, billing.SubscriptionID{}, billing.PaymentID{}, billing.PaymentMethodID{},
 		billing.MandateID{}, billing.PaymentAttemptID{}, billing.PSPID{}, billing.InvoiceID{}, billing.CheckoutSessionID{}, billing.ConsumptionID{},
-		billing.CreditGrantID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
+		billing.WalletGrantID{}, billing.DisputeID{}, billing.IncidentID{}, billing.PriceMigrationID{},
 		billing.ProductAccessID{}, billing.ProviderIntentID{}, billing.PSPImportID{}, billing.UsageStreamID{}} {
 		t := reflect.TypeOf(id)
 		out[t.Name()] = t
@@ -490,8 +490,8 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	applyLimits(t, a.alpha, votesCatalog)
 	usageMeter(t, a.alpha, 100)
 	fund(t, a.alpha, alice, "isolation-funds", 1_000_000)
-	grants := listIDs(t, a, owner, "/v1/admin/credit-grants?customer_id="+alice.String())
-	p.add("CreditGrantID", grants...)
+	grants := listIDs(t, a, owner, "/v1/admin/wallet-grants?customer_id="+alice.String())
+	p.add("WalletGrantID", grants...)
 	p.add("grant-source", "isolation-funds")
 	stream := newStream()
 	settleUsage(t, a.alpha, stream, numbered(1, usageInput(alice, "isolation-work", 2))...)
@@ -535,7 +535,7 @@ func alphaEstate(t *testing.T) (*authorityWorld, party) {
 	p.add("RenewalID", billing.NewRenewalID(m.sub.ID, *m.sub.CurrentPeriodEndsAt).String())
 	p.add("product-key", "membership", "isolation-extra")
 	p.add("price-key", "membership-day", "isolation-extra")
-	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "CreditGrantID"} {
+	for _, kind := range []string{"InvoiceID", "CheckoutSessionID", "PaymentMethodID", "PaymentAttemptID", "PSPID", "ProductID", "PriceID", "WalletGrantID"} {
 		require.NotEmpty(t, p[kind], "alpha has a %s", kind)
 	}
 	require.Len(t, p["InvoiceID"], 2, "the membership's paid invoice and an open one")

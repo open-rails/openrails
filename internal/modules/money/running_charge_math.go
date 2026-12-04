@@ -14,8 +14,8 @@ const microsPerHour = 3_600_000_000
 // lasts longer runs out there.
 const balanceHorizon = 100 * 365 * 24 * time.Hour
 
-// creditLot is a spendable credit lot: what is left of it and when it lapses.
-type creditLot struct {
+// walletGrant is a spendable wallet grant: what is left of it and when it lapses.
+type walletGrant struct {
 	remaining int64
 	endsAt    *time.Time
 }
@@ -81,23 +81,23 @@ func timeToDraw(ratePerHour, amount int64) time.Duration {
 
 // firstInstantAtOrUnder is the first instant a balance that stands at
 // available at now is at or under floor, drawn at ratePerHour (positive) from
-// its credit lots soonest-expiring first, each lot dropping what is left of it
-// when it lapses: credits.Lots.Spend's order. lots are the spendable lots at
+// its wallet grants soonest-expiring first, each grant dropping what is left of it
+// when it lapses: credits.Grants.Spend's order. grants are the spendable grants at
 // now in that order. available counts what is already claimed against them
-// (holds, accrual), which is drawn first; money no lot holds is not counted.
-func firstInstantAtOrUnder(now time.Time, available int64, lots []creditLot, ratePerHour, floor int64) time.Time {
-	left := make([]creditLot, 0, len(lots))
+// (holds, accrual), which is drawn first; money no grant holds is not counted.
+func firstInstantAtOrUnder(now time.Time, available int64, grants []walletGrant, ratePerHour, floor int64) time.Time {
+	left := make([]walletGrant, 0, len(grants))
 	var spendable int64
-	for _, lot := range lots {
-		if lot.remaining > 0 {
-			left = append(left, lot)
-			spendable = satAdd(spendable, lot.remaining)
+	for _, grant := range grants {
+		if grant.remaining > 0 {
+			left = append(left, grant)
+			spendable = satAdd(spendable, grant.remaining)
 		}
 	}
 	if available > spendable {
 		available = spendable
 	}
-	// What is claimed comes off the front lots; past them it is a deficit.
+	// What is claimed comes off the front grants; past them it is a deficit.
 	claimed := satSub(spendable, available)
 	for i := range left {
 		take := min(left[i].remaining, claimed)
@@ -105,17 +105,17 @@ func firstInstantAtOrUnder(now time.Time, available int64, lots []creditLot, rat
 		claimed -= take
 	}
 	var drawn int64 // drawn at the rate since now
-	for _, lot := range left {
+	for _, grant := range left {
 		if available <= floor {
 			break
 		}
-		if lot.remaining == 0 {
+		if grant.remaining == 0 {
 			continue
 		}
-		room := lot.remaining
+		room := grant.remaining
 		lapses := false
-		if lot.endsAt != nil {
-			byLapse := satSub(drawnBy(ratePerHour, lot.endsAt.Sub(now)), drawn)
+		if grant.endsAt != nil {
+			byLapse := satSub(drawnBy(ratePerHour, grant.endsAt.Sub(now)), drawn)
 			if byLapse < room {
 				room, lapses = max(byLapse, 0), true
 			}
@@ -124,12 +124,12 @@ func firstInstantAtOrUnder(now time.Time, available int64, lots []creditLot, rat
 			return now.Add(timeToDraw(ratePerHour, satAdd(drawn, need)))
 		}
 		drawn = satAdd(drawn, room)
-		available = satSub(available, lot.remaining)
+		available = satSub(available, grant.remaining)
 		if lapses && available <= floor {
-			if lot.endsAt.Before(now) {
+			if grant.endsAt.Before(now) {
 				return now
 			}
-			return *lot.endsAt
+			return *grant.endsAt
 		}
 	}
 	if available <= floor {

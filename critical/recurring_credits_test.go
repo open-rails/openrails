@@ -24,7 +24,7 @@ func recurringCredits(t *testing.T) {
 	a, provider := newPaymentWorld(t)
 	product, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{
 		Key: "monthly-credit", DisplayName: "Monthly service credits", Ownership: catalog.OwnershipUnique,
-		CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)},
+		WalletGrant: &catalog.WalletGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000)), ExpiresAfterDays: ptr(365)},
 	})
 	require.NoError(t, err)
 	price, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
@@ -40,7 +40,7 @@ func recurringCredits(t *testing.T) {
 	require.NotNil(t, invoice.Lines[0].SubscriptionID)
 	customer := billing.CustomerID(uuid.MustParse(a.alice.ID))
 	balance(t, a.alpha, customer, 25_000_000, 0, 25_000_000)
-	grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+	grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, grants.Items, 1)
 	first := grants.Items[0]
@@ -53,15 +53,15 @@ func recurringCredits(t *testing.T) {
 	require.NoError(t, err)
 	// Existing accepted benefits survive a catalog edit before renewal.
 	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{
-		CreditGrant: catalog.Value(catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(99_000_000)), ExpiresAfterDays: ptr(10)}),
+		WalletGrant: catalog.Value(catalog.WalletGrantSpec{Currency: "USD", Amount: ptr(int64(99_000_000)), ExpiresAfterDays: ptr(10)}),
 	})
 	require.NoError(t, err)
 	due := *sub.CurrentPeriodEndsAt
-	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{WalletGrant: catalog.Null[catalog.WalletGrantSpec]()})
 	require.Error(t, err, "an accepted credit subscription must not become an access product")
 	_, err = invoke[*billing.Price](t.Context(), a.alpha, "UpdatePrice", price.ID, billing.UpdatePriceParams{Archived: catalog.Value(true)})
 	require.NoError(t, err)
-	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{CreditGrant: catalog.Null[catalog.CreditGrantSpec]()})
+	_, err = invoke[*billing.Product](t.Context(), a.alpha, "UpdateProduct", product.ID, billing.UpdateProductParams{WalletGrant: catalog.Null[catalog.WalletGrantSpec]()})
 	require.Error(t, err, "archiving the sale price cannot erase existing subscribers' credit promise")
 	_, err = invoke[*billing.SubscriptionChangePreview](t.Context(), a.alpha, "PreviewSubscriptionChange", sub.ID, billing.ChangeSubscriptionParams{Quantity: ptr(2)})
 	require.Error(t, err, "credit-plan changes are refused before charging")
@@ -86,9 +86,9 @@ func recurringCredits(t *testing.T) {
 	balance(t, a.alpha, customer, 50_000_000, 0, 50_000_000)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	balance(t, a.alpha, customer, 50_000_000, 0, 50_000_000)
-	grants, err = invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), a.alpha, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+	grants, err = invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), a.alpha, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 	require.NoError(t, err)
-	require.Len(t, grants.Items, 2, "each paid cycle funds exactly one credit lot")
+	require.Len(t, grants.Items, 2, "each paid cycle funds exactly one wallet grant")
 	for _, grant := range grants.Items {
 		require.EqualValues(t, 25_000_000, grant.Amount)
 		sameInstant(t, grant.StartsAt.AddDate(0, 0, 365), *grant.ExpiresAt)
@@ -99,7 +99,7 @@ func recurringCredits(t *testing.T) {
 		require.EqualValues(t, 2000, effect.Amount)
 	}
 
-	// A full cash refund returns $20 and reverses the matching 25-credit lot.
+	// A full cash refund returns $20 and reverses the matching 25-wallet grant.
 	payments, err := invoke[*billing.ListPage[billing.Payment]](t.Context(), a.alpha, "ListPayments", billing.PaymentListParams{CustomerID: customer})
 	require.NoError(t, err)
 	require.Len(t, payments.Items, 2)

@@ -17,9 +17,9 @@ import (
 // Revenue, deferred revenue and credit balances are computed on read from
 // the billing record (internal/modules/money/revenue): paid invoice lines with
 // their service periods and the payments and reversals that fund them, credit
-// lots with their balance transactions, and owed movements. The loaders read
+// grants with their wallet transactions, and owed movements. The loaders read
 // by index for the range: lines still earning after it starts, and invoices
-// with a payment or reversal in it; lots open at its first edge; transactions
+// with a payment or reversal in it; grants open at its first edge; transactions
 // dated in it.
 
 // incomeAccounts are recognized_revenue's: revenue adds, contra revenue
@@ -52,11 +52,11 @@ var accountValues = func() []string {
 }()
 
 // paymentAccount is the revenue account a payment's bill funds: a usage
-// invoice's or a bill of credit lines only is usage revenue (a lot's money is
+// invoice's or a bill of credit lines only is usage revenue (a grant's money is
 // recognised as it is spent or lapses), a subscription's subscription
 // revenue, any other one-time revenue.
 const paymentAccount = `CASE WHEN EXISTS (SELECT 1 FROM billing.invoices ui WHERE ui.merchant_id = p.merchant_id AND ui.id = p.invoice_id AND ui.origin = 'usage')
-		OR (SELECT bool_and(cl.credit_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
+		OR (SELECT bool_and(cl.wallet_grant IS NOT NULL) FROM billing.invoice_lines cl WHERE cl.merchant_id = p.merchant_id AND cl.invoice_id = p.invoice_id)
 		THEN 'usage_revenue'
 	WHEN p.subscription_id IS NOT NULL THEN 'subscription_revenue'
 	ELSE 'one_time_revenue' END`
@@ -83,7 +83,7 @@ const (
 	revenueLinesSQL = revenueScope + `SELECT b.id, b.currency, b.completed_at, l.id, l.amount, COALESCE('prod_' || l.product_id::text, ''),
        l.service_starts_at, l.service_ends_at, l.service_ended_at, COALESCE(l.billing_interval_months, 0),
        (l.billing_interval_hours IS NOT NULL OR l.billing_interval_months IS NOT NULL OR b.period_starts_at IS NOT NULL),
-       (COALESCE(jsonb_typeof(l.credit_grant), 'null') <> 'null' OR COALESCE(jsonb_typeof(pr.credit_grant), 'null') <> 'null'),
+       (COALESCE(jsonb_typeof(l.wallet_grant), 'null') <> 'null' OR COALESCE(jsonb_typeof(pr.wallet_grant), 'null') <> 'null'),
        (l.amount > 0 AND l.source IS NOT DISTINCT FROM 'provider_adjustment')
 FROM bills b
 JOIN billing.invoice_lines l ON l.merchant_id = b.merchant_id AND l.invoice_id = b.id
@@ -101,28 +101,28 @@ JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
 WHERE p.deleted_at IS NULL
 ORDER BY p.occurred_at, p.id`
 
-	// revenueCreditSQL: the credit lot each payment bought, and the money of
+	// revenueCreditSQL: the wallet grant each payment bought, and the money of
 	// the units each reversal's adjustment withdrew from it.
-	revenueCreditSQL = revenueScope + `SELECT lot.payment_id, lot.paid_amount, lot.units, x.payment_id, x.amount,
-       (SELECT COALESCE(sum(y.amount), 0) FROM billing.balance_transactions y
-        WHERE y.merchant_id = x.merchant_id AND y.lot_id = x.lot_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
+	revenueCreditSQL = revenueScope + `SELECT grant.payment_id, grant.paid_amount, grant.units, x.payment_id, x.amount,
+       (SELECT COALESCE(sum(y.amount), 0) FROM billing.wallet_transactions y
+        WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
 JOIN billing.payments p ON p.merchant_id = b.merchant_id AND p.invoice_id = b.id
-JOIN billing.credit_lots lot ON lot.merchant_id = p.merchant_id AND lot.payment_id = p.id AND lot.paid_amount IS NOT NULL
+JOIN billing.wallet_grants grant ON grant.merchant_id = p.merchant_id AND grant.payment_id = p.id AND grant.paid_amount IS NOT NULL
 LEFT JOIN LATERAL (
-    SELECT x.merchant_id, x.lot_id, x.payment_id, x.amount, x.created_at, x.id FROM billing.balance_transactions x
+    SELECT x.merchant_id, x.grant_id, x.payment_id, x.amount, x.created_at, x.id FROM billing.wallet_transactions x
     JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id
-    WHERE x.merchant_id = lot.merchant_id AND x.lot_id = lot.id AND x.type = 'refund' AND r.refunded_payment_id = lot.payment_id
+    WHERE x.merchant_id = grant.merchant_id AND x.grant_id = grant.id AND x.type = 'refund' AND r.refunded_payment_id = grant.payment_id
 ) x ON true`
 
-	// revenueUnitSQL: the lots' money each line priced in a merchant's unit
+	// revenueUnitSQL: the grants' money each line priced in a merchant's unit
 	// was paid with, by spend.
-	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source,
-       (SELECT COALESCE(sum(y.amount), 0) FROM billing.balance_transactions y
-        WHERE y.merchant_id = x.merchant_id AND y.lot_id = x.lot_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
+	revenueUnitSQL = revenueScope + `SELECT x.invoice_id, x.source_id, x.amount, x.occurred_at, grant.paid_amount, COALESCE(grant.paid_currency, grant.unit), grant.units, grant.source,
+       (SELECT COALESCE(sum(y.amount), 0) FROM billing.wallet_transactions y
+        WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id))::bigint
 FROM bills b
-JOIN billing.balance_transactions x ON x.merchant_id = b.merchant_id AND x.invoice_id = b.id AND x.type = 'spend' AND x.amount < 0 AND x.source = 'order_line'
-JOIN billing.credit_lots lot ON lot.merchant_id = x.merchant_id AND lot.id = x.lot_id
+JOIN billing.wallet_transactions x ON x.merchant_id = b.merchant_id AND x.invoice_id = b.id AND x.type = 'spend' AND x.amount < 0 AND x.source = 'order_line'
+JOIN billing.wallet_grants grant ON grant.merchant_id = x.merchant_id AND grant.id = x.grant_id
 ORDER BY x.created_at, x.id`
 
 	// revenueNonCashSQL: what each provider bill settled without money: its
@@ -135,18 +135,18 @@ LEFT JOIN LATERAL (SELECT sum(p.amount)::bigint AS captured FROM billing.payment
       AND p.deleted_at IS NULL) c ON true
 WHERE (b.source_kind IS NOT NULL OR (b.psp_id IS NOT NULL AND b.collection_owner <> 'engine')) AND b.total > COALESCE(c.captured, 0)`
 
-	// revenueMovesSQL: the balance movements that happened in [$2, $3), with the lot
+	// revenueMovesSQL: the balance movements that happened in [$2, $3), with the grant
 	// each names, whether it pays a bill (an invoice not of usage: a usage
 	// invoice's postings name it too) and, for a reversal's withdrawal, whether
-	// the lot is the reversed purchase's own (its cash returns the money).
+	// the grant is the reversed purchase's own (its cash returns the money).
 	revenueMovesSQL = `SELECT x.type, x.currency, x.amount, x.owed, x.occurred_at, COALESCE(xi.origin <> 'usage', false),
-       lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, COALESCE(lot.source, ''), COALESCE('prod_' || lot.product_id::text, ''),
-       COALESCE((SELECT sum(y.amount) FROM billing.balance_transactions y
-        WHERE y.merchant_id = x.merchant_id AND y.lot_id = x.lot_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint,
-       COALESCE(r.refunded_payment_id = lot.payment_id AND ri.origin <> 'usage', false)
-FROM billing.balance_transactions x
+       grant.paid_amount, COALESCE(grant.paid_currency, grant.unit), grant.units, COALESCE(grant.source, ''), COALESCE('prod_' || grant.product_id::text, ''),
+       COALESCE((SELECT sum(y.amount) FROM billing.wallet_transactions y
+        WHERE y.merchant_id = x.merchant_id AND y.grant_id = x.grant_id AND (y.created_at, y.id) < (x.created_at, x.id)), 0)::bigint,
+       COALESCE(r.refunded_payment_id = grant.payment_id AND ri.origin <> 'usage', false)
+FROM billing.wallet_transactions x
 LEFT JOIN billing.invoices xi ON xi.merchant_id = x.merchant_id AND xi.id = x.invoice_id
-LEFT JOIN billing.credit_lots lot ON lot.merchant_id = x.merchant_id AND lot.id = x.lot_id
+LEFT JOIN billing.wallet_grants grant ON grant.merchant_id = x.merchant_id AND grant.id = x.grant_id
 LEFT JOIN billing.payments r ON r.merchant_id = x.merchant_id AND r.id = x.payment_id AND x.type = 'refund'
 LEFT JOIN billing.invoices ri ON ri.merchant_id = r.merchant_id AND ri.id = r.invoice_id
 WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
@@ -161,21 +161,21 @@ WHERE x.merchant_id = $1 AND x.occurred_at >= $2 AND x.occurred_at < $3`
     WHERE r.merchant_id = $1 AND r.refunded_payment_id IS NOT NULL AND r.occurred_at >= $2 AND r.occurred_at < $3
 )
 SELECT r.refunded_payment_id, r.currency, r.reversal_kind, r.amount, r.occurred_at,
-       COALESCE((SELECT sum(abs(x.owed)) FROM billing.balance_transactions x
+       COALESCE((SELECT sum(abs(x.owed)) FROM billing.wallet_transactions x
         WHERE x.merchant_id = r.merchant_id AND x.customer_id = r.customer_id AND x.currency = r.currency
           AND x.source = 'usage_payment:' || r.refunded_payment_id::text AND split_part(x.source_id, ':', 1) = r.id::text), 0)::bigint
 FROM hit JOIN billing.payments r ON r.merchant_id = $1 AND r.refunded_payment_id = hit.id
 WHERE r.reversal_kind IS NOT NULL AND r.status = 'succeeded' AND r.deleted_at IS NULL AND r.amount <> 0
 ORDER BY r.refunded_payment_id, r.created_at, r.reversal_kind = 'dispute_reversal', r.id`
 
-	// revenueLotsSQL: the lots with money (bought, or usage given back in a
+	// revenueGrantsSQL: the grants with money (bought, or usage given back in a
 	// currency) open at $2, with their movements before $3.
-	revenueLotsSQL = `SELECT lot.id, lot.paid_amount, COALESCE(lot.paid_currency, lot.unit), lot.units, lot.source, COALESCE('prod_' || lot.product_id::text, ''), x.amount, x.occurred_at
-FROM billing.credit_lots lot
-JOIN billing.balance_transactions x ON x.merchant_id = lot.merchant_id AND x.lot_id = lot.id AND x.occurred_at < $3
-WHERE lot.merchant_id = $1 AND COALESCE(lot.emptied_at, 'infinity'::timestamptz) > $2
-  AND (lot.paid_amount IS NOT NULL OR lot.source = 'usage_reversal')
-ORDER BY lot.id, x.created_at, x.id`
+	revenueGrantsSQL = `SELECT grant.id, grant.paid_amount, COALESCE(grant.paid_currency, grant.unit), grant.units, grant.source, COALESCE('prod_' || grant.product_id::text, ''), x.amount, x.occurred_at
+FROM billing.wallet_grants grant
+JOIN billing.wallet_transactions x ON x.merchant_id = grant.merchant_id AND x.grant_id = grant.id AND x.occurred_at < $3
+WHERE grant.merchant_id = $1 AND COALESCE(grant.emptied_at, 'infinity'::timestamptz) > $2
+  AND (grant.paid_amount IS NOT NULL OR grant.source = 'usage_reversal')
+ORDER BY grant.id, x.created_at, x.id`
 
 	// revenueHeldSQL: credit held and usage owed in each currency as each edge
 	// passes: today's opened balances less what moved from the edge on, usage owed
@@ -185,7 +185,7 @@ FROM unnest($2::timestamptz[]) AS e(edge)
 CROSS JOIN (SELECT currency, sum(balance)::bigint AS amount, sum(owed)::bigint AS owed FROM billing.money_accounts
     WHERE merchant_id = $1 AND balance_opened_at IS NOT NULL GROUP BY currency) b
 LEFT JOIN LATERAL (SELECT sum(x.amount)::bigint AS amount, sum(x.owed)::bigint AS owed
-    FROM billing.balance_transactions x
+    FROM billing.wallet_transactions x
     WHERE x.merchant_id = $1 AND x.occurred_at >= e.edge AND x.currency = b.currency) f ON true`
 )
 
@@ -288,7 +288,7 @@ func (r *revenueRead) statements() []stmt {
 		add(FamRevenue, revenueUsageReversalsSQL, r.merchant, r.plan.From, r.plan.To)
 	}
 	if r.wants("deferred_revenue_credit") && len(r.edges) > 0 {
-		add(FamBalances, revenueLotsSQL, r.merchant, r.edges[0], r.edges[len(r.edges)-1])
+		add(FamBalances, revenueGrantsSQL, r.merchant, r.edges[0], r.edges[len(r.edges)-1])
 	}
 	if (r.wants("usage_receivable") || r.wants("customer_units")) && len(r.edges) > 0 {
 		add(FamBalances, revenueHeldSQL, r.merchant, r.edges)
@@ -361,7 +361,7 @@ func (s *Service) runRevenue(ctx context.Context, tx pgx.Tx, plan *Plan, merchan
 		}
 	}
 	if r.wants("deferred_revenue_credit") && len(r.edges) > 0 {
-		if err := r.foldLots(ctx, tx, groups); err != nil {
+		if err := r.foldGrants(ctx, tx, groups); err != nil {
 			return err
 		}
 	}
@@ -378,7 +378,7 @@ type revenueLine struct {
 	currency, product string
 	line              revenue.Line
 	// postings are the line's own; bill are its bill's outside any line
-	// (non-cash settlement, a credit lot's consumed share), read once.
+	// (non-cash settlement, a wallet grant's consumed share), read once.
 	bill []revenue.Posting
 }
 
@@ -436,10 +436,10 @@ func (r *revenueRead) foldLines(groups map[string]*group, lines []revenueLine) {
 // endOfTime is a clock past every service.
 var endOfTime = time.Date(9999, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// lotMoney is what a lot's units are worth as remaining goes from before to
+// grantMoney is what a grant's units are worth as remaining goes from before to
 // after: at its rate if bought, at face for usage given back in a currency,
 // nothing for a gift.
-func lotMoney(paid *int64, units int64, source, currency string, before, after int64) int64 {
+func grantMoney(paid *int64, units int64, source, currency string, before, after int64) int64 {
 	switch {
 	case paid != nil:
 		return revenue.Worth(*paid, units, before) - revenue.Worth(*paid, units, after)
@@ -450,10 +450,10 @@ func lotMoney(paid *int64, units int64, source, currency string, before, after i
 }
 
 // foldMoves folds the money of balance movements dated in the range: a
-// lot's spend that pays no bill is usage revenue at the lot's rate, a lapse
-// or a withdrawal from a lot other than the reversed purchase's own is
+// grant's spend that pays no bill is usage revenue at the grant's rate, a lapse
+// or a withdrawal from a grant other than the reversed purchase's own is
 // breakage, usage given back and owed written off are adjustments, and owed
-// repaid from a lot below its face is a discount; usage owed is revenue as it
+// repaid from a grant below its face is a discount; usage owed is revenue as it
 // accrued; a usage payment's refund is contra, its chargeback's loss beyond
 // the owed it reopened too, given back when its dispute is won.
 func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[string]*group) error {
@@ -467,7 +467,7 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		at              time.Time
 		paysBill        bool
 		paid            *int64
-		lotCurrency     *string
+		grantCurrency   *string
 		units           *int64
 		source, product string
 		before          int64
@@ -476,7 +476,7 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 	var moves []move
 	for rows.Next() {
 		var m move
-		if err := rows.Scan(&m.typ, &m.currency, &m.amount, &m.owed, &m.at, &m.paysBill, &m.paid, &m.lotCurrency, &m.units, &m.source, &m.product, &m.before, &m.ownRefund); err != nil {
+		if err := rows.Scan(&m.typ, &m.currency, &m.amount, &m.owed, &m.at, &m.paysBill, &m.paid, &m.grantCurrency, &m.units, &m.source, &m.product, &m.before, &m.ownRefund); err != nil {
 			rows.Close()
 			return err
 		}
@@ -493,8 +493,8 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		money := int64(0)
 		currency := m.currency
 		if m.units != nil {
-			currency = *m.lotCurrency
-			money = lotMoney(m.paid, *m.units, m.source, currency, m.before, m.before+m.amount)
+			currency = *m.grantCurrency
+			money = grantMoney(m.paid, *m.units, m.source, currency, m.before, m.before+m.amount)
 		}
 		if unit.IsUnitCode(currency) {
 			continue
@@ -503,12 +503,12 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 		case m.typ == "spend" && m.amount < 0 && !m.paysBill:
 			post(currency, m.product, m.at, revenue.UsageRevenue, money)
 		case m.typ == "spend" && m.amount > 0:
-			// Usage given back: the revenue taken back, as a lot at face.
+			// Usage given back: the revenue taken back, as a grant at face.
 			post(currency, m.product, m.at, revenue.RevenueAdjustments, -m.amount)
 		case m.typ == "expire", m.typ == "refund" && !m.ownRefund:
 			post(currency, m.product, m.at, revenue.BreakageRevenue, money)
 		case m.typ == "owed_repayment":
-			// Owed accrued at face; a lot worth less paid it at a discount,
+			// Owed accrued at face; a grant worth less paid it at a discount,
 			// one worth more brings the rest as usage.
 			if face := -m.amount; money < face {
 				post(currency, m.product, m.at, revenue.RevenueAdjustments, money-face)
@@ -557,42 +557,42 @@ func (r *revenueRead) foldMoves(ctx context.Context, tx pgx.Tx, groups map[strin
 	return revRows.Err()
 }
 
-// foldLots folds the money of the open lots at each edge: deferred revenue
-// for credit, each lot at its rate.
-func (r *revenueRead) foldLots(ctx context.Context, tx pgx.Tx, groups map[string]*group) error {
-	rows, err := tx.Query(ctx, revenueLotsSQL, r.merchant, r.edges[0], r.edges[len(r.edges)-1])
+// foldGrants folds the money of the open grants at each edge: deferred revenue
+// for credit, each grant at its rate.
+func (r *revenueRead) foldGrants(ctx context.Context, tx pgx.Tx, groups map[string]*group) error {
+	rows, err := tx.Query(ctx, revenueGrantsSQL, r.merchant, r.edges[0], r.edges[len(r.edges)-1])
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	type lot struct {
+	type grant struct {
 		paid            *int64
 		currency        string
 		units           int64
 		source, product string
 		moves           []revenue.Posting
 	}
-	var lots []*lot
+	var grants []*grant
 	var cur uuid.UUID
 	for rows.Next() {
 		var id uuid.UUID
-		var l lot
+		var l grant
 		var amount int64
 		var at time.Time
 		if err := rows.Scan(&id, &l.paid, &l.currency, &l.units, &l.source, &l.product, &amount, &at); err != nil {
 			return err
 		}
-		if len(lots) == 0 || id != cur {
+		if len(grants) == 0 || id != cur {
 			cur = id
-			lots = append(lots, &lot{paid: l.paid, currency: l.currency, units: l.units, source: l.source, product: l.product})
+			grants = append(grants, &grant{paid: l.paid, currency: l.currency, units: l.units, source: l.source, product: l.product})
 		}
-		last := lots[len(lots)-1]
+		last := grants[len(grants)-1]
 		last.moves = append(last.moves, revenue.Posting{At: at, Amount: amount})
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, l := range lots {
+	for _, l := range grants {
 		if unit.IsUnitCode(l.currency) {
 			continue
 		}
@@ -603,7 +603,7 @@ func (r *revenueRead) foldLots(ctx context.Context, tx pgx.Tx, groups map[string
 					remaining += m.Amount
 				}
 			}
-			worth := lotMoney(l.paid, l.units, l.source, l.currency, remaining, 0)
+			worth := grantMoney(l.paid, l.units, l.source, l.currency, remaining, 0)
 			r.add(groups, r.balance, r.edgeLabel(i), map[string]string{"currency": l.currency, "account": "deferred_revenue_credit", "product_id": l.product}, worth)
 		}
 	}
@@ -639,7 +639,7 @@ func (r *revenueRead) foldHeld(ctx context.Context, tx pgx.Tx, groups map[string
 
 // loadRevenueLines reads the bills in scope and applies each: a bill's lines
 // with the money its payments and reversals moved, and a bill priced in a
-// merchant's unit, the lots' money its spends paid, per currency.
+// merchant's unit, the grants' money its spends paid, per currency.
 func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenueLine, error) {
 	args := r.scopeArgs()
 	type lineRow struct {
@@ -760,7 +760,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 			rows.Close()
 			return nil, err
 		}
-		if s.money = lotMoney(paid, units, source, s.currency, before, before+amount); s.money > 0 && !unit.IsUnitCode(s.currency) {
+		if s.money = grantMoney(paid, units, source, s.currency, before, before+amount); s.money > 0 && !unit.IsUnitCode(s.currency) {
 			spends[invoice] = append(spends[invoice], s)
 		}
 	}
@@ -803,7 +803,7 @@ func loadRevenueLines(ctx context.Context, tx pgx.Tx, r *revenueRead) ([]revenue
 			return revenue.Line{Account: account, Service: svc, Ended: l.ended, Paid: paid, Moves: moves}
 		}
 		if unit.IsUnitCode(b.currency) {
-			// Each line's money is its spends', per currency the lots were
+			// Each line's money is its spends', per currency the grants were
 			// paid in, from its completion.
 			paid := b.completed
 			for _, l := range b.lines {

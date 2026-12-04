@@ -213,7 +213,7 @@ var opaque = map[string]bool{"payments.metadata": true}
 var identifiers = map[string]func(r row, v string) string{
 	"price_psp_bindings.plan_id":        func(r row, v string) string { return withoutSolanaPlan(r.text("rail"), v) },
 	"provider_intents.idempotency_key":  operationKey,
-	"balance_transactions.source_id":    collectionKey,
+	"wallet_transactions.source_id":     collectionKey,
 	"payment_methods.rail_customer_ref": withoutVaultID,
 	"payment_methods.rail_method_ref":   withoutVaultID,
 }
@@ -275,7 +275,7 @@ func operationKey(r row, v string) string {
 	return v
 }
 
-// collectionKey is a balance transaction's source without the digest or the
+// collectionKey is a wallet transaction's source without the digest or the
 // retry tail of its own invoice's collection key: the owed payment that
 // collection settled.
 func collectionKey(r row, v string) string {
@@ -307,7 +307,7 @@ func screenedColumns() []string {
 var readColumns = []string{
 	"price_psp_bindings.rail", "provider_intents.intent_type", "provider_intents.rail", "provider_intents.customer_id", "provider_intents.invoice_id",
 	"provider_intents.subscription_id", "provider_intents.psp_id", "payment_methods.rail",
-	"balance_transactions.customer_id", "balance_transactions.invoice_id", "balance_transactions.source", "balance_transactions.operation", "balance_transactions.type",
+	"wallet_transactions.customer_id", "wallet_transactions.invoice_id", "wallet_transactions.source", "wallet_transactions.operation", "wallet_transactions.type",
 	"payment_methods.customer_id", "subscriptions.status", "subscriptions.rail", "subscriptions.collection_policy", "subscriptions.rail_subscription_id",
 	"prices.public_id", "prices.key", "prices.revision",
 	"subscriptions.terms_due_at", "subscriptions.terms_anchor_at", "subscriptions.terms_cadence_hours", "subscriptions.terms_cadence_months",

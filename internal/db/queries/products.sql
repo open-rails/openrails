@@ -2,12 +2,12 @@
 
 -- name: CreateProduct :execrows
 INSERT INTO billing.products (
-    id, merchant_id, key, display_name, description, credit_grant,
+    id, merchant_id, key, display_name, description, wallet_grant,
     tier_group, tier_rank, ownership, required_entitlements, entitlements, archived, created_at, updated_at
 ) VALUES (
     $1,
     sqlc.arg(merchant_id)::uuid,
-    $2, $3, sqlc.narg(description), sqlc.narg(credit_grant),
+    $2, $3, sqlc.narg(description), sqlc.narg(wallet_grant),
     NULLIF(sqlc.narg(tier_group)::text, ''),
     COALESCE(NULLIF(sqlc.arg(tier_rank)::int, 0), 0),
     sqlc.narg(ownership)::text,
@@ -55,7 +55,7 @@ LIMIT sqlc.arg(fetch_limit)::int;
 UPDATE billing.products SET
     display_name = COALESCE(sqlc.narg(display_name)::text, display_name),
     description = CASE WHEN sqlc.arg(set_description)::boolean THEN NULLIF(sqlc.narg(description)::text, '') ELSE description END,
-    credit_grant = CASE WHEN sqlc.arg(set_credit_grant)::boolean THEN sqlc.narg(credit_grant)::jsonb ELSE credit_grant END,
+    wallet_grant = CASE WHEN sqlc.arg(set_wallet_grant)::boolean THEN sqlc.narg(wallet_grant)::jsonb ELSE wallet_grant END,
     tier_group = CASE WHEN sqlc.arg(set_tier_group)::boolean THEN NULLIF(sqlc.narg(tier_group)::text, '') ELSE tier_group END,
     tier_rank = COALESCE(sqlc.narg(tier_rank)::int, tier_rank),
     ownership = CASE WHEN sqlc.arg(set_ownership)::boolean THEN sqlc.narg(ownership)::text ELSE ownership END,
@@ -67,7 +67,7 @@ UPDATE billing.products SET
 WHERE products.merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::uuid AND deleted_at IS NULL
   AND (display_name IS DISTINCT FROM COALESCE(sqlc.narg(display_name)::text, display_name)
     OR (sqlc.arg(set_description)::boolean AND description IS DISTINCT FROM NULLIF(sqlc.narg(description)::text, ''))
-    OR (sqlc.arg(set_credit_grant)::boolean AND credit_grant IS DISTINCT FROM sqlc.narg(credit_grant)::jsonb)
+    OR (sqlc.arg(set_wallet_grant)::boolean AND wallet_grant IS DISTINCT FROM sqlc.narg(wallet_grant)::jsonb)
     OR (sqlc.arg(set_tier_group)::boolean AND tier_group IS DISTINCT FROM NULLIF(sqlc.narg(tier_group)::text, ''))
     OR tier_rank IS DISTINCT FROM COALESCE(sqlc.narg(tier_rank)::int, tier_rank)
     OR (sqlc.arg(set_ownership)::boolean AND ownership IS DISTINCT FROM sqlc.narg(ownership)::text)
@@ -82,7 +82,7 @@ RETURNING *;
 UPDATE billing.products SET
     display_name = sqlc.arg(display_name)::text,
     description = sqlc.narg(description)::text,
-    credit_grant = sqlc.narg(credit_grant)::jsonb,
+    wallet_grant = sqlc.narg(wallet_grant)::jsonb,
     tier_group = NULLIF(sqlc.narg(tier_group)::text, ''),
     tier_rank = sqlc.arg(tier_rank)::int,
     ownership = sqlc.narg(ownership)::text,
@@ -102,11 +102,11 @@ FOR UPDATE;
 
 -- name: ProductHoldsReferences :one
 -- Whether a record refers to the product itself: a subscription, a credit
--- lot, product access, a price migration or a meter's rate card. Its prices'
+-- grant, product access, a price migration or a meter's rate card. Its prices'
 -- references, purchase lines among them, are PricesHoldReferences'.
 SELECT (
     EXISTS (SELECT 1 FROM billing.subscriptions WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
-    OR EXISTS (SELECT 1 FROM billing.credit_lots WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
+    OR EXISTS (SELECT 1 FROM billing.wallet_grants WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
     OR EXISTS (SELECT 1 FROM billing.product_access WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND product_id = sqlc.arg(product_id)::uuid)
     OR EXISTS (SELECT 1 FROM billing.price_migrations WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND from_product_id = sqlc.arg(product_id)::uuid)
 )::boolean AS referenced;

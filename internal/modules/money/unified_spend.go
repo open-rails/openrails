@@ -19,7 +19,7 @@ import (
 // Prepay-only = credit limit 0; arrears = explicit credit line.
 
 // spendBalanceThenOwedTx debits amount within an existing tx: prepaid balance
-// first (credit lots in spend order, one spend transaction each), any remainder
+// first (wallet grants in spend order, one spend transaction each), any remainder
 // accrued as owed_accrual transactions, one per usage invoice line. The caller
 // has locked the balance row and handled idempotency. Returns the amounts
 // drawn from balance and accrued to owed (either may be 0).
@@ -57,19 +57,19 @@ func (s *MoneyService) spendBalanceThenOwedTx(
 		return 0, 0, false, err
 	}
 	available := max(s.spendable(bal), 0)
-	// The balance holds a lapsed lot until its expiry posts, and a
-	// spend never draws it: cap the balance leg at the live lots.
-	lots, lerr := q.ListSpendableCreditLots(ctx, gen.ListSpendableCreditLotsParams{
-		MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now, LiveAt: s.lotsLiveAt(),
+	// The balance holds a lapsed grant until its expiry posts, and a
+	// spend never draws it: cap the balance leg at the live grants.
+	grants, lerr := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
+		MerchantID: tenantID, CustomerID: customerID, Currency: cur, AsOf: now, LiveAt: s.grantsLiveAt(),
 	})
 	if lerr != nil {
 		return 0, 0, false, lerr
 	}
 	var spendable int64
-	for _, lot := range lots {
-		spendable += lot.Available
+	for _, grant := range grants {
+		spendable += grant.Available
 	}
-	// Admitted usage in a merchant's unit takes what the lots hold, whatever
+	// Admitted usage in a merchant's unit takes what the grants hold, whatever
 	// else is pending: it is never owed.
 	if available > spendable || preAuthorized && IsMerchantUnit(cur) {
 		available = spendable
@@ -81,7 +81,7 @@ func (s *MoneyService) spendBalanceThenOwedTx(
 	fromOwed := amount - fromBalance
 
 	// A merchant's units are prepaid, never owed: a caller forgives what the
-	// lots cannot take before it charges (spendableUnits).
+	// grants cannot take before it charges (spendableUnits).
 	if fromOwed > 0 && IsMerchantUnit(cur) {
 		return 0, 0, false, ErrInsufficientCredits
 	}
@@ -184,19 +184,19 @@ func (s *MoneyService) owedParts(key IdempotencyKey, owed int64) []owedPart {
 	return out
 }
 
-// spendableUnits is what a customer's lots in a merchant's unit can take now,
+// spendableUnits is what a customer's grants in a merchant's unit can take now,
 // those live just before a posting's cut: what a charge in the unit forgives
 // beyond it is never owed.
 func (s *MoneyService) spendableUnits(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, unit string) (int64, error) {
-	lots, err := q.ListSpendableCreditLots(ctx, gen.ListSpendableCreditLotsParams{
-		MerchantID: merchantID, CustomerID: customer, Currency: unit, AsOf: s.now(), LiveAt: s.lotsLiveAt(),
+	grants, err := q.ListSpendableWalletGrants(ctx, gen.ListSpendableWalletGrantsParams{
+		MerchantID: merchantID, CustomerID: customer, Currency: unit, AsOf: s.now(), LiveAt: s.grantsLiveAt(),
 	})
 	if err != nil {
 		return 0, err
 	}
 	var spendable int64
-	for _, lot := range lots {
-		spendable = addSat(spendable, lot.Available)
+	for _, grant := range grants {
+		spendable = addSat(spendable, grant.Available)
 	}
 	return spendable, nil
 }

@@ -49,7 +49,7 @@ func TestHostTransactions(t *testing.T) {
 	hostTransaction := func(t *testing.T, commit bool) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "host-funding"}})
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "host-funding"}})
 		require.NoError(t, err)
 		hostSchema := "host_" + w.schema
 		_, err = w.pool.Exec(t.Context(), "CREATE SCHEMA "+pgx.Identifier{hostSchema}.Sanitize()+"; CREATE TABLE "+pgx.Identifier{hostSchema, "work"}.Sanitize()+" (id text PRIMARY KEY)")

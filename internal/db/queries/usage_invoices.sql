@@ -356,7 +356,7 @@ SELECT sqlc.embed(i), a.id AS payment_id, a.customer_id AS payment_customer_id, 
         AND l.operation = 'invoice_payment' AND l.type = 'owed_payment', false)::boolean AS owed_matches
 FROM billing.provider_intents i
 LEFT JOIN billing.payments a ON a.merchant_id = i.merchant_id AND a.id = (i.payload->>'payment_id')::uuid
-LEFT JOIN billing.balance_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
+LEFT JOIN billing.wallet_transactions l ON l.merchant_id = a.merchant_id AND l.payment_id = a.id AND l.type = 'owed_payment'
 WHERE i.merchant_id = sqlc.arg(merchant_id)::uuid AND i.intent_type = 'invoice_collection'
   AND (sqlc.narg(after_id)::uuid IS NULL OR i.id > sqlc.narg(after_id)::uuid)
 ORDER BY i.id
@@ -390,13 +390,13 @@ SELECT COALESCE(sum(-l.owed), 0)::bigint AS amount,
     AND l.currency = p.currency AND l.currency = sqlc.arg(currency)::text
     AND l.operation IN ('invoice_payment', 'manual_invoice_payment')
     AND l.owed < 0 AND p.amount >= -l.owed), true)::boolean AS consistent
-FROM billing.payments p LEFT JOIN LATERAL (SELECT * FROM billing.balance_transactions x
+FROM billing.payments p LEFT JOIN LATERAL (SELECT * FROM billing.wallet_transactions x
     WHERE x.merchant_id = p.merchant_id AND x.payment_id = p.id AND x.type = 'owed_payment' ORDER BY x.created_at, x.id LIMIT 1) l ON true
 WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid AND p.invoice_id = sqlc.arg(invoice_id)::uuid AND p.reversal_kind IS NULL AND p.deleted_at IS NULL;
 
 -- name: GetPaymentOwedPayment :one
 -- The owed_payment transaction a usage invoice payment settled.
-SELECT * FROM billing.balance_transactions
+SELECT * FROM billing.wallet_transactions
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND payment_id = sqlc.arg(payment_id)::uuid AND type = 'owed_payment'
 ORDER BY created_at, id
 LIMIT 1;

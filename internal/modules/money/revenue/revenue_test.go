@@ -132,7 +132,7 @@ func TestReversalsReduceThePrice(t *testing.T) {
 	require.Equal(t, []Move{{At: start, Amount: 10_000_000}}, a.Lines[0]) //openrails:testequal values computed from UTC dates, no zone or monotonic reading
 	require.Empty(t, a.Postings)
 
-	// A mixed credit invoice: the credit line's 10.00 comes out of its lot's
+	// A mixed credit invoice: the credit line's 10.00 comes out of its grant's
 	// deferral, 30.00 of the delivered toolkit is contra; the other 60.00
 	// is charged back and won, each dollar once.
 	mixed := Bill{Completed: start, Lines: []BillLine{{Amount: 10_000_000, Credit: true}, {Amount: 90_000_000}}, Payments: []Payment{
@@ -143,8 +143,8 @@ func TestReversalsReduceThePrice(t *testing.T) {
 		}},
 	}}
 	a = mixed.Apply()
-	require.Nil(t, a.Lines[0], "the credit line's money is its lot's")
-	require.Empty(t, a.Postings, "the refund's credit part came out of the lot's deferral")
+	require.Nil(t, a.Lines[0], "the credit line's money is its grant's")
+	require.Empty(t, a.Postings, "the refund's credit part came out of the grant's deferral")
 	toolkit := Line{Account: OneTimeRevenue, Service: Service{Starts: a.Paid, Ends: a.Paid}, Paid: a.Paid, Moves: a.Lines[1]}
 	require.Equal(t, map[Account]int64{OneTimeRevenue: 90_000_000, Refunds: -30_000_000, Chargebacks: 0}, byAccount(toolkit.Postings(time.UTC, far, far)))
 }
@@ -178,8 +178,8 @@ func TestAWonDisputeRestoresWhatItsChargebackTook(t *testing.T) {
 	require.Equal(t, map[Account]int64{SubscriptionRevenue: 7_500_000, Chargebacks: 2_500_000}, byAccount(day.Postings(time.UTC, far, far)), "half the day earned at the restored price comes back to chargebacks")
 }
 
-func TestALotIsWorthItsRate(t *testing.T) {
-	// 55 credits for $50.00: each spend releases the lot's money at its
+func TestAGrantIsWorthItsRate(t *testing.T) {
+	// 55 credits for $50.00: each spend releases the grant's money at its
 	// rate, the last credit the remainder.
 	const paid, units = 50_000_000, 55_000_000
 	remaining := int64(units)

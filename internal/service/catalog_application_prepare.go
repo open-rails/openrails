@@ -192,11 +192,11 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 			if product == nil {
 				product = &billing.Product{ID: billing.ProductID(uuidutil.DeterministicID(uuidutil.DeterministicNamespace, mid.UUID().String(), productKey)), Key: productKey, DisplayName: declared.DisplayName.Value}
 			}
-			product.CreditGrant = nil
-			if declared.CreditGrant.Set && !declared.CreditGrant.Null {
-				product.CreditGrant = &declared.CreditGrant.Value
+			product.WalletGrant = nil
+			if declared.WalletGrant.Set && !declared.WalletGrant.Null {
+				product.WalletGrant = &declared.WalletGrant.Value
 			}
-			credit, err := normalizeCreditGrant(product.CreditGrant)
+			credit, err := normalizeWalletGrant(product.WalletGrant)
 			if isRefusal(err) {
 				out.fail(productKey, "", err)
 				for _, key := range slices.Sorted(maps.Keys(declared.Prices)) {
@@ -210,7 +210,7 @@ func (s *Service) prepareCatalogApplication(ctx context.Context, params catalogw
 			if err != nil {
 				return nil, err
 			}
-			product.CreditGrant = credit
+			product.WalletGrant = credit
 			product.Archived = declared.Archived.Value
 			prices, err := scoped.ListPricesByProduct(ctx, product.ID, false)
 			if err != nil {
@@ -310,7 +310,7 @@ func (s *Service) preparePrice(ctx context.Context, out *catalogApplicationPrepa
 	if request.Metered != nil {
 		return nil, nil
 	}
-	if err := validateCreditPrice(product.CreditGrant, request); err != nil {
+	if err := validateCreditPrice(product.WalletGrant, request); err != nil {
 		return nil, err
 	}
 	links := map[string]map[string]string{}

@@ -9,11 +9,11 @@ import (
 	"github.com/open-rails/openrails/internal/currency"
 )
 
-// CreditGrantSnapshot is the prepaid value promised by one accepted payment.
+// WalletGrantSnapshot is the prepaid value promised by one accepted payment.
 // Admission freezes the amount, currency and expiration policy. First successful
 // fulfillment fills the absolute dates, persisted on the immutable payment.
 // Nil means the agreement promised no credit; it never falls back to a product.
-type CreditGrantSnapshot struct {
+type WalletGrantSnapshot struct {
 	Amount           int64      `json:"amount,string"`
 	Currency         string     `json:"currency"`
 	ExpiresAfterDays int        `json:"expires_after_days"`
@@ -22,7 +22,7 @@ type CreditGrantSnapshot struct {
 }
 
 // Validate rejects contradictory or lossy persisted accepted credit terms.
-func (s *CreditGrantSnapshot) Validate() error {
+func (s *WalletGrantSnapshot) Validate() error {
 	if s == nil {
 		return nil
 	}
@@ -41,11 +41,11 @@ func (s *CreditGrantSnapshot) Validate() error {
 	return nil
 }
 
-// AcceptCreditGrant is what a product's credit policy promises for one unit
+// AcceptWalletGrant is what a product's credit policy promises for one unit
 // of a price in priceCurrency at priceAmount: credit in the price's currency,
 // its amount or the payment itself, or a pack of a merchant's unit, which the
 // policy counts and any currency buys.
-func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, priceAmount int64) (*CreditGrantSnapshot, error) {
+func AcceptWalletGrant(policy *catalog.WalletGrantSpec, priceCurrency string, priceAmount int64) (*WalletGrantSnapshot, error) {
 	if policy == nil {
 		return nil, nil
 	}
@@ -69,6 +69,6 @@ func AcceptCreditGrant(policy *catalog.CreditGrantSpec, priceCurrency string, pr
 	if policy.ExpiresAfterDays != nil {
 		days = *policy.ExpiresAfterDays
 	}
-	out := &CreditGrantSnapshot{Amount: amount, Currency: code, ExpiresAfterDays: days}
+	out := &WalletGrantSnapshot{Amount: amount, Currency: code, ExpiresAfterDays: days}
 	return out, out.Validate()
 }

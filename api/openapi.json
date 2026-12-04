@@ -7114,13 +7114,13 @@
         ]
       }
     },
-    "/v1/admin/credit-grants": {
+    "/v1/admin/wallet-grants": {
       "post": {
         "tags": [
           "admin"
         ],
-        "operationId": "CreateCreditGrants",
-        "description": "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
+        "operationId": "CreateWalletGrants",
+        "description": "CreateWalletGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the answer is in request order. Each item's SourceID makes it idempotent per customer: an identical retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source refuses the batch with billing.ErrIdempotencyKeyReused.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -7136,7 +7136,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateCreditGrantBatchParams"
+                "$ref": "#/components/schemas/CreateWalletGrantBatchParams"
               }
             }
           }
@@ -7147,7 +7147,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateCreditGrantBatchResult"
+                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
                 }
               }
             }
@@ -7157,7 +7157,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreateCreditGrantBatchResult"
+                  "$ref": "#/components/schemas/CreateWalletGrantBatchResult"
                 }
               }
             }
@@ -7192,8 +7192,8 @@
         "tags": [
           "admin"
         ],
-        "operationId": "ListCreditGrants",
-        "description": "ListCreditGrants lists params.CustomerID's credit grants, newest first, or the grants params.IDs names.",
+        "operationId": "ListWalletGrants",
+        "description": "ListWalletGrants lists params.CustomerID's wallet grants, newest first, or the grants params.IDs names.",
         "parameters": [
           {
             "name": "currency",
@@ -7265,7 +7265,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/CreditGrant"
+                        "$ref": "#/components/schemas/WalletGrant"
                       }
                     },
                     "next_cursor": {
@@ -7308,13 +7308,13 @@
         ]
       }
     },
-    "/v1/admin/credit-grants/{id}": {
+    "/v1/admin/wallet-grants/{id}": {
       "get": {
         "tags": [
           "admin"
         ],
-        "operationId": "GetCreditGrant",
-        "description": "GetCreditGrant reads one credit grant.",
+        "operationId": "GetWalletGrant",
+        "description": "GetWalletGrant reads one wallet grant.",
         "parameters": [
           {
             "name": "id",
@@ -7340,7 +7340,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CreditGrant"
+                  "$ref": "#/components/schemas/WalletGrant"
                 }
               }
             }
@@ -7360,8 +7360,8 @@
           "root": "root:customer:read"
         },
         "x-openrails-errors": [
-          "credit_grant_not_found",
-          "invalid_param"
+          "invalid_param",
+          "wallet_grant_not_found"
         ],
         "x-openrails-error-sets": [
           "tier:merchant"
@@ -7373,8 +7373,8 @@
         "tags": [
           "admin"
         ],
-        "operationId": "ListBalanceTransactions",
-        "description": "ListBalanceTransactions lists a customer's balance transactions in one currency, newest first, or the transactions params.IDs names.",
+        "operationId": "ListWalletTransactions",
+        "description": "ListWalletTransactions lists a customer's wallet transactions in one currency, newest first, or the transactions params.IDs names.",
         "parameters": [
           {
             "name": "customer_id",
@@ -7440,7 +7440,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/BalanceTransaction"
+                        "$ref": "#/components/schemas/WalletTransaction"
                       }
                     },
                     "next_cursor": {
@@ -7679,7 +7679,7 @@
                     "data": {
                       "type": "array",
                       "items": {
-                        "$ref": "#/components/schemas/BalanceTransaction"
+                        "$ref": "#/components/schemas/WalletTransaction"
                       }
                     },
                     "next_cursor": {
@@ -15837,10 +15837,10 @@
               "type": "string"
             }
           },
-          "credit_grant": {
+          "wallet_grant": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/CreditGrantSpec"
+                "$ref": "#/components/schemas/WalletGrantSpec"
               },
               {
                 "type": "null"
@@ -16108,102 +16108,6 @@
             }
           }
         }
-      },
-      "BalanceTransaction": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "customer_id": {
-            "type": "string"
-          },
-          "currency": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "deposit",
-              "expire",
-              "owed_accrual",
-              "owed_payment",
-              "owed_reopened",
-              "owed_repayment",
-              "owed_writeoff",
-              "refund",
-              "spend"
-            ]
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "credit_grant_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "invoker": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "resource": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "source": {
-            "type": "string"
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "invoice_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "customer_id",
-          "currency",
-          "type",
-          "amount",
-          "credit_grant_id",
-          "invoker",
-          "resource",
-          "source",
-          "source_id",
-          "invoice_id",
-          "created_at"
-        ]
       },
       "BillingAddress": {
         "type": "object",
@@ -17624,70 +17528,6 @@
           }
         }
       },
-      "CreateCreditGrantBatchParams": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CreateCreditGrantParams"
-            }
-          }
-        }
-      },
-      "CreateCreditGrantBatchResult": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/CreditGrant"
-            }
-          }
-        },
-        "required": [
-          "items"
-        ]
-      },
-      "CreateCreditGrantParams": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string"
-          },
-          "currency": {
-            "type": "string"
-          },
-          "amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "source_id": {
-            "type": "string"
-          },
-          "source": {
-            "type": "string"
-          },
-          "funding_source": {
-            "type": "string",
-            "enum": [
-              "grant",
-              "import",
-              "promotion"
-            ]
-          },
-          "invoker": {
-            "type": "string"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "description": {
-            "type": "string"
-          }
-        }
-      },
       "CreateInvoiceParams": {
         "type": "object",
         "properties": {
@@ -18028,8 +17868,8 @@
               "type": "string"
             }
           },
-          "credit_grant": {
-            "$ref": "#/components/schemas/CreditGrantSpec"
+          "wallet_grant": {
+            "$ref": "#/components/schemas/WalletGrantSpec"
           },
           "tier_group": {
             "type": "string"
@@ -18133,12 +17973,34 @@
           }
         }
       },
-      "CreditGrant": {
+      "CreateWalletGrantBatchParams": {
         "type": "object",
         "properties": {
-          "id": {
-            "type": "string"
-          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreateWalletGrantParams"
+            }
+          }
+        }
+      },
+      "CreateWalletGrantBatchResult": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WalletGrant"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "CreateWalletGrantParams": {
+        "type": "object",
+        "properties": {
           "customer_id": {
             "type": "string"
           },
@@ -18149,147 +18011,31 @@
             "type": "string",
             "description": "A number as a decimal string."
           },
-          "spent_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
+          "source_id": {
+            "type": "string"
           },
-          "remaining_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "expired_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "refunded_amount": {
-            "type": "string",
-            "description": "A number as a decimal string."
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "active",
-              "expired",
-              "refunded",
-              "scheduled",
-              "spent"
-            ]
+          "source": {
+            "type": "string"
           },
           "funding_source": {
             "type": "string",
             "enum": [
               "grant",
               "import",
-              "promotion",
-              "purchase",
-              "recurring"
+              "promotion"
             ]
           },
-          "paid_amount": {
-            "oneOf": [
-              {
-                "type": "string",
-                "description": "A number as a decimal string."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "paid_currency": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "source_id": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "description": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "starts_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "expires_at": {
-            "oneOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "replayed": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "customer_id",
-          "currency",
-          "amount",
-          "spent_amount",
-          "remaining_amount",
-          "expired_amount",
-          "refunded_amount",
-          "state",
-          "funding_source",
-          "paid_amount",
-          "paid_currency",
-          "source_id",
-          "description",
-          "starts_at",
-          "expires_at",
-          "created_at",
-          "replayed"
-        ]
-      },
-      "CreditGrantSpec": {
-        "type": "object",
-        "properties": {
-          "currency": {
+          "invoker": {
             "type": "string"
           },
-          "amount": {
+          "expires_at": {
             "type": "string",
-            "description": "A number as a decimal string."
+            "format": "date-time"
           },
-          "from_payment": {
-            "type": "boolean"
-          },
-          "expires_after_days": {
-            "type": "integer"
+          "description": {
+            "type": "string"
           }
-        },
-        "required": [
-          "currency"
-        ]
+        }
       },
       "CreditLimit": {
         "type": "object",
@@ -20041,7 +19787,6 @@
               "consumption_not_found",
               "credential_expired",
               "credential_revoked",
-              "credit_grant_not_found",
               "csrf_origin_denied",
               "currency_unsupported",
               "custodian_capture_unavailable",
@@ -20200,6 +19945,7 @@
               "usage_not_priced",
               "usage_out_of_order",
               "usage_stream_not_found",
+              "wallet_grant_not_found",
               "webhook_account_mismatch",
               "webhook_invalid"
             ]
@@ -26210,8 +25956,8 @@
               "type": "string"
             }
           },
-          "credit_grant": {
-            "$ref": "#/components/schemas/CreditGrantSpec"
+          "wallet_grant": {
+            "$ref": "#/components/schemas/WalletGrantSpec"
           },
           "tier_group": {
             "oneOf": [
@@ -29867,10 +29613,10 @@
               "type": "string"
             }
           },
-          "credit_grant": {
+          "wallet_grant": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/CreditGrantSpec"
+                "$ref": "#/components/schemas/WalletGrantSpec"
               },
               {
                 "type": "null"
@@ -30851,6 +30597,260 @@
           "remaining"
         ]
       },
+      "WalletGrant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "spent_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "remaining_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "expired_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "refunded_amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "expired",
+              "refunded",
+              "scheduled",
+              "spent"
+            ]
+          },
+          "funding_source": {
+            "type": "string",
+            "enum": [
+              "grant",
+              "import",
+              "promotion",
+              "purchase",
+              "recurring"
+            ]
+          },
+          "paid_amount": {
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "A number as a decimal string."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paid_currency": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "currency",
+          "amount",
+          "spent_amount",
+          "remaining_amount",
+          "expired_amount",
+          "refunded_amount",
+          "state",
+          "funding_source",
+          "paid_amount",
+          "paid_currency",
+          "source_id",
+          "description",
+          "starts_at",
+          "expires_at",
+          "created_at",
+          "replayed"
+        ]
+      },
+      "WalletGrantSpec": {
+        "type": "object",
+        "properties": {
+          "currency": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "from_payment": {
+            "type": "boolean"
+          },
+          "expires_after_days": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency"
+        ]
+      },
+      "WalletTransaction": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "customer_id": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "deposit",
+              "expire",
+              "owed_accrual",
+              "owed_payment",
+              "owed_reopened",
+              "owed_repayment",
+              "owed_writeoff",
+              "refund",
+              "spend"
+            ]
+          },
+          "amount": {
+            "type": "string",
+            "description": "A number as a decimal string."
+          },
+          "wallet_grant_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoker": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "invoice_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "currency",
+          "type",
+          "amount",
+          "wallet_grant_id",
+          "invoker",
+          "resource",
+          "source",
+          "source_id",
+          "invoice_id",
+          "created_at"
+        ]
+      },
       "WebhookReceipt": {
         "type": "object",
         "properties": {
@@ -31213,11 +31213,6 @@
       "status": 401,
       "type": "authentication_error",
       "meaning": "The credential or its session was revoked."
-    },
-    "credit_grant_not_found": {
-      "status": 404,
-      "type": "invalid_request_error",
-      "meaning": "The credit grant does not exist."
     },
     "csrf_origin_denied": {
       "status": 403,
@@ -32008,6 +32003,11 @@
       "status": 404,
       "type": "invalid_request_error",
       "meaning": "No usage stream of the merchant has this id, which is older than the replay horizon; start a new stream."
+    },
+    "wallet_grant_not_found": {
+      "status": 404,
+      "type": "invalid_request_error",
+      "meaning": "The wallet grant does not exist."
     },
     "webhook_account_mismatch": {
       "status": 400,

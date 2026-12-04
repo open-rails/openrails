@@ -165,7 +165,7 @@ func (s *Service) activateProduct(ctx context.Context, id billing.ProductID) (*b
 	if err != nil {
 		return nil, productLookup(err)
 	}
-	if err := s.validateProductCreditUpdate(ctx, id, current.CreditGrant); err != nil {
+	if err := s.validateProductCreditUpdate(ctx, id, current.WalletGrant); err != nil {
 		return nil, err
 	}
 	if err := products.Activate(ctx, productID); err != nil {
@@ -357,7 +357,7 @@ func (s *Service) activatePrice(ctx context.Context, id billing.PriceID) (*billi
 	}
 	view := current.View()
 	request := billing.CreatePriceParams{Currency: view.Currency, Kind: view.Kind, FixedPriceTerms: view.FixedPriceTerms, Metered: view.Metered}
-	if err := validateCreditPrice(product.CreditGrant, request); err != nil {
+	if err := validateCreditPrice(product.WalletGrant, request); err != nil {
 		return nil, err
 	}
 	wasArchived := current.Archived

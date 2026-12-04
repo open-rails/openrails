@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 )
 
-// CreditGrantSpec describes the prepaid currency balance delivered by a
+// WalletGrantSpec describes the prepaid currency balance delivered by a
 // successful payment. Exactly one of Amount and FromPayment is required.
 // The accepted terms are frozen at purchase; later catalog edits do not
-// alter a purchased lot. Expiry starts when the credits become available.
-type CreditGrantSpec struct {
+// alter a purchased grant. Expiry starts when the credits become available.
+type WalletGrantSpec struct {
 	Currency         Currency `json:"currency"`
 	Amount           *int64   `json:"amount,omitempty,string"`
 	FromPayment      bool     `json:"from_payment,omitempty"`
@@ -26,7 +26,7 @@ type CustomerAmount struct {
 
 // UnmarshalJSON accepts exact numeric YAML values as well as the decimal
 // strings used on the JSON wire. Field[int64] never passes through float64.
-func (c *CreditGrantSpec) UnmarshalJSON(raw []byte) error {
+func (c *WalletGrantSpec) UnmarshalJSON(raw []byte) error {
 	var value struct {
 		Currency         Currency     `json:"currency"`
 		Amount           Field[int64] `json:"amount"`
@@ -38,7 +38,7 @@ func (c *CreditGrantSpec) UnmarshalJSON(raw []byte) error {
 	if err := d.Decode(&value); err != nil {
 		return err
 	}
-	*c = CreditGrantSpec{Currency: value.Currency, FromPayment: value.FromPayment, ExpiresAfterDays: value.ExpiresAfterDays}
+	*c = WalletGrantSpec{Currency: value.Currency, FromPayment: value.FromPayment, ExpiresAfterDays: value.ExpiresAfterDays}
 	if value.Amount.Set && !value.Amount.Null {
 		c.Amount = &value.Amount.Value
 	}

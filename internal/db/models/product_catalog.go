@@ -25,7 +25,7 @@ type Product struct {
 	Entitlements []string `json:"entitlements"`
 	// RequiredEntitlements are the keys a customer must hold to buy it.
 	RequiredEntitlements []string                 `json:"required_entitlements"`
-	CreditGrant          *catalog.CreditGrantSpec `json:"credit_grant,omitempty"`
+	WalletGrant          *catalog.WalletGrantSpec `json:"wallet_grant,omitempty"`
 
 	// Tier configuration for upgrade/downgrade relationships
 	// Products in the same TierGroup are mutually exclusive - user must upgrade/downgrade between them
@@ -394,7 +394,7 @@ func (p *Product) View() billing.Product {
 	}
 	v := billing.Product{Revision: p.Revision,
 		ID: billing.ProductID(p.ID), Key: p.Key,
-		DisplayName: p.DisplayName, Description: p.Description, Entitlements: names, RequiredEntitlements: required, CreditGrant: p.CreditGrant,
+		DisplayName: p.DisplayName, Description: p.Description, Entitlements: names, RequiredEntitlements: required, WalletGrant: p.WalletGrant,
 		TierGroup: p.TierGroup, TierRank: p.TierRank, Archived: p.Archived,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}

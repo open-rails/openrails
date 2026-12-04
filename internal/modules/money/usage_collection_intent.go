@@ -491,7 +491,7 @@ func (h *InvoiceCollectionHandler) finalizeSettle(ctx context.Context, intent ge
 			return fmt.Errorf("collection charge does not cover the frozen invoice amount")
 		}
 		// Take the customer's money lock before invoice and balance writes. Rounding
-		// credits use the same spendable-lot path and lock order as deposits.
+		// credits use the same spendable-grant path and lock order as deposits.
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: intent.MerchantID, ID: p.CustomerID}); err != nil {
 			return err
 		}

@@ -19,7 +19,7 @@ func TestCredits(t *testing.T) {
 	t.Run("OR-J22-S01/usage-is-pending-at-once-and-posts-at-its-periods-end", func(t *testing.T) {
 		w := newWorld(t, calendarMonthsAtMonthEnd)
 		customer := billing.CustomerID(uuid.New())
-		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funding"}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "funding"}})
 		require.NoError(t, err)
 		require.Len(t, grants, 1)
 		balance(t, w.alpha, customer, 1000, 0, 1000)
@@ -57,7 +57,7 @@ func TestCredits(t *testing.T) {
 		nextDay(w)
 		postDays(t, fleet)
 		balance(t, w.alpha, customer, 550, 0, 550)
-		transactions, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.alpha, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		transactions, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.alpha, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Len(t, transactions.Items, 2)
 		amounts := []int64{transactions.Items[0].Amount, transactions.Items[1].Amount}
@@ -66,17 +66,17 @@ func TestCredits(t *testing.T) {
 		require.Len(t, deductions, 1, "the deduction names the period's usage invoice")
 		invoice := postedOn(t, w.alpha, deductions[0])
 		require.Equal(t, [2]any{int64(450), billing.InvoicePaid}, [2]any{invoice.Total, invoice.Status})
-		foreign, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), w.beta, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+		foreign, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), w.beta, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.Empty(t, foreign.Items)
 	})
 	t.Run("OR-J22-S12/a-staff-member-grants-a-full-batch-once-a-minute", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		staff := a.remote(t, a.alpha.MerchantID(), a.aliceToken)
-		batch := func(source string, n int) []billing.CreateCreditGrantParams {
-			items := make([]billing.CreateCreditGrantParams, n)
+		batch := func(source string, n int) []billing.CreateWalletGrantParams {
+			items := make([]billing.CreateWalletGrantParams, n)
 			for i := range items {
-				items[i] = billing.CreateCreditGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 1000, Source: "critical", SourceID: fmt.Sprintf("%s-%d", source, i)}
+				items[i] = billing.CreateWalletGrantParams{CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 1000, Source: "critical", SourceID: fmt.Sprintf("%s-%d", source, i)}
 			}
 			return items
 		}
@@ -95,7 +95,7 @@ func TestCredits(t *testing.T) {
 	t.Run("OR-J22-S54/a-grant-that-has-already-expired-or-overflows-is-refused", func(t *testing.T) {
 		a := newAuthorityWorld(t)
 		for i, expiresAt := range []time.Time{a.clock.Now(), a.clock.Now().Add(-time.Hour)} {
-			_, err := a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			_, err := a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 				CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 1000,
 				Source: "critical", SourceID: fmt.Sprintf("expired-%d", i), ExpiresAt: &expiresAt,
 			}})
@@ -104,7 +104,7 @@ func TestCredits(t *testing.T) {
 			require.Equal(t, "items[0].expires_at", *failure.Param)
 		}
 
-		short := []billing.CreateCreditGrantParams{{
+		short := []billing.CreateWalletGrantParams{{
 			CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 1000,
 			Source: "critical", SourceID: "short", ExpiresAt: ptr(a.clock.Now().Add(time.Second)),
 		}}
@@ -119,18 +119,18 @@ func TestCredits(t *testing.T) {
 
 		// A balance is the customer's own: a grant it cannot hold is refused.
 		full := billing.CustomerID(uuid.New())
-		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 			CustomerID: full, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "before-overflow",
 		}})
 		require.NoError(t, err)
-		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+		_, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 			CustomerID: full, Currency: "USD", Amount: math.MaxInt64 - 999,
 			Source: "critical", SourceID: "overflow",
 		}})
 		failure := requireCode(t, err, billing.CodeInvalidParam)
 		require.Equal(t, http.StatusBadRequest, failure.Status)
 		require.Equal(t, "items[0].amount", *failure.Param)
-		grants, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+		grants, err = a.alphaRemote.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 			CustomerID: billing.CustomerID(uuid.New()), Currency: "USD", Amount: 1000,
 			Source: "critical", SourceID: "after-overflow",
 		}})

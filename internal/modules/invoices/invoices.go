@@ -301,12 +301,12 @@ func LineInt32(v *int) (*int32, error) {
 }
 
 // creditOf reads a line's frozen credit benefit.
-func creditOf(l gen.BillingInvoiceLine) (*models.CreditGrantSnapshot, error) {
-	if len(l.CreditGrant) == 0 || string(l.CreditGrant) == "null" {
+func creditOf(l gen.BillingInvoiceLine) (*models.WalletGrantSnapshot, error) {
+	if len(l.WalletGrant) == 0 || string(l.WalletGrant) == "null" {
 		return nil, nil
 	}
-	var out models.CreditGrantSnapshot
-	if err := json.Unmarshal(l.CreditGrant, &out); err != nil {
+	var out models.WalletGrantSnapshot
+	if err := json.Unmarshal(l.WalletGrant, &out); err != nil {
 		return nil, err
 	}
 	return &out, out.Validate()

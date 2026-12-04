@@ -183,11 +183,11 @@ func periodless(t *testing.T, at time.Time, invoice *billing.Invoice) []meteredL
 
 // usageDeductions are the customer's USD balance movements that posted usage,
 // newest first: each names the usage invoice it billed.
-func usageDeductions(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.BalanceTransaction {
+func usageDeductions(t *testing.T, client *openrails.Client, customer billing.CustomerID) []billing.WalletTransaction {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 	require.NoError(t, err)
-	var out []billing.BalanceTransaction
+	var out []billing.WalletTransaction
 	for _, tx := range page.Items {
 		if strings.HasPrefix(tx.Source, "usage_invoice:") {
 			require.NotNil(t, tx.InvoiceID, "a posting's movement names its invoice")
@@ -199,7 +199,7 @@ func usageDeductions(t *testing.T, client *openrails.Client, customer billing.Cu
 }
 
 // postedOn is the usage invoice a posting's movement names.
-func postedOn(t *testing.T, client *openrails.Client, tx billing.BalanceTransaction) *billing.Invoice {
+func postedOn(t *testing.T, client *openrails.Client, tx billing.WalletTransaction) *billing.Invoice {
 	t.Helper()
 	require.NotNil(t, tx.InvoiceID)
 	invoice, err := client.Invoices().Get(t.Context(), *tx.InvoiceID)

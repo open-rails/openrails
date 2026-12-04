@@ -18,7 +18,7 @@ An invoice records an issued bill and its frozen line items. A merchant can issu
 
 **Settle.** The payment, numbered invoice, fulfilment, notice and `invoice.paid` event commit together. A recorded off-channel payment must equal the total and is replayed by `transaction_id`. A second payment of an already paid invoice is recorded for refund or review.
 
-**Service.** The service record on each paid line describes when the service was delivered. It can be a subscription period, an access window or delivery at payment. Purchased credit carries its value in the credit lot. [Revenue and balances](revenue.md) uses the service records and payments to compute revenue.
+**Service.** The service record on each paid line describes when the service was delivered. It can be a subscription period, an access window or delivery at payment. Purchased credit carries its value in the wallet grant. [Revenue and balances](revenue.md) uses the service records and payments to compute revenue.
 
 **Close.** A merchant can void an open bill while the attempt is idle or waiting for the customer. A pending checkout uses its own expiry operation. Waivers and write-offs for usage invoices follow the [usage collection rules](dunning.md).
 

@@ -324,7 +324,7 @@ func TestRevenueRecognition(t *testing.T) {
 					eventually(t, func() bool { return oneUsageInvoice(t, a, customer).Status == billing.InvoicePaid }, 15*time.Second, 20*time.Millisecond)
 				}
 				require.Empty(t, invoiceServices(t, a.world, invoice.ID.UUID()), "a usage invoice sells no service: its usage was revenue as it accrued")
-				require.EqualValues(t, -30_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.BalanceTransactionOwedPayment], "the payment pays what is owed")
+				require.EqualValues(t, -30_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.WalletTransactionOwedPayment], "the payment pays what is owed")
 				require.Equal(t, map[string]int64{"usage_revenue": 30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "revenue as the usage accrued, once")
 				require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(a.world)), "collected")
 			})

@@ -18,62 +18,62 @@ import (
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 )
 
-var ErrCreditGrantNotFound = errors.New("credit_grant_not_found")
+var ErrWalletGrantNotFound = errors.New("wallet_grant_not_found")
 
-// creditGrantFromRow reads a lot's state from its columns, in
-// billing.CreditGrantState's order.
-func creditGrantFromRow(row gen.GetCreditGrantRow, now time.Time) billing.CreditGrant {
-	state := billing.CreditGrantActive
+// walletGrantFromRow reads a grant's state from its columns, in
+// billing.WalletGrantState's order.
+func walletGrantFromRow(row gen.GetWalletGrantRow, now time.Time) billing.WalletGrant {
+	state := billing.WalletGrantActive
 	switch {
 	case row.Remaining <= 0 && row.Refunded > 0 && row.Spent == 0 && row.Expired == 0:
-		state = billing.CreditGrantRefunded
+		state = billing.WalletGrantRefunded
 	case row.ExpiresAt != nil && !row.ExpiresAt.After(now):
-		state = billing.CreditGrantExpired
+		state = billing.WalletGrantExpired
 	case row.Remaining <= 0:
-		state = billing.CreditGrantSpent
+		state = billing.WalletGrantSpent
 	case row.StartsAt.After(now):
-		state = billing.CreditGrantScheduled
+		state = billing.WalletGrantScheduled
 	}
 	var paidCurrency *catalog.Currency
 	if row.PaidCurrency != nil {
 		c := catalog.Currency(*row.PaidCurrency)
 		paidCurrency = &c
 	}
-	return billing.CreditGrant{ID: billing.CreditGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Unit),
+	return billing.WalletGrant{ID: billing.WalletGrantID(row.ID), CustomerID: billing.CustomerID(row.CustomerID), Currency: catalog.Currency(row.Unit),
 		Amount: row.Units, SpentAmount: row.Spent, RemainingAmount: row.Remaining,
 		ExpiredAmount: row.Expired, RefundedAmount: row.Refunded, State: state,
-		FundingSource: billing.CreditFundingSource(row.FundingSource), PaidAmount: row.PaidAmount, PaidCurrency: paidCurrency,
+		FundingSource: billing.WalletFundingSource(row.FundingSource), PaidAmount: row.PaidAmount, PaidCurrency: paidCurrency,
 		SourceID: sourceRef(balance.FundingSource(row.FundingSource), row.SourceID), Description: row.Description,
 		StartsAt: row.StartsAt, ExpiresAt: row.ExpiresAt, CreatedAt: row.CreatedAt}
 }
 
-// ListCreditGrants lists a customer's credit grants, newest first.
-func (s *MoneyService) ListCreditGrants(ctx context.Context, params billing.CreditGrantListParams) (billing.ListPage[billing.CreditGrant], error) {
+// ListWalletGrants lists a customer's wallet grants, newest first.
+func (s *MoneyService) ListWalletGrants(ctx context.Context, params billing.WalletGrantListParams) (billing.ListPage[billing.WalletGrant], error) {
 	if s == nil || s.db == nil {
-		return billing.ListPage[billing.CreditGrant]{}, fmt.Errorf("money service not initialized")
+		return billing.ListPage[billing.WalletGrant]{}, fmt.Errorf("money service not initialized")
 	}
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return billing.ListPage[billing.CreditGrant]{}, err
+		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	if params.IDs != nil {
-		rows, err := s.db.Gen(ctx).ListCreditGrantsByIDs(ctx, gen.ListCreditGrantsByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(params.IDs)})
+		rows, err := s.db.Gen(ctx).ListWalletGrantsByIDs(ctx, gen.ListWalletGrantsByIDsParams{MerchantID: mid.UUID(), Ids: uuidutil.Of(params.IDs)})
 		if err != nil {
-			return billing.ListPage[billing.CreditGrant]{}, err
+			return billing.ListPage[billing.WalletGrant]{}, err
 		}
-		var page billing.ListPage[billing.CreditGrant]
+		var page billing.ListPage[billing.WalletGrant]
 		for _, row := range rows {
-			page.Items = append(page.Items, creditGrantFromRow(gen.GetCreditGrantRow(row), s.now()))
+			page.Items = append(page.Items, walletGrantFromRow(gen.GetWalletGrantRow(row), s.now()))
 		}
 		return page, nil
 	}
 	limit, err := pagination.Limit(params.PageRequest)
 	if err != nil {
-		return billing.ListPage[billing.CreditGrant]{}, err
+		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	afterAt, afterID, err := pagination.After(params.Cursor)
 	if err != nil {
-		return billing.ListPage[billing.CreditGrant]{}, err
+		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	var currency, sourceID *string
 	if params.Currency != "" {
@@ -83,41 +83,41 @@ func (s *MoneyService) ListCreditGrants(ctx context.Context, params billing.Cred
 	if params.SourceID != "" {
 		sourceID = &params.SourceID
 	}
-	rows, err := s.db.Gen(ctx).ListCustomerCreditGrants(ctx, gen.ListCustomerCreditGrantsParams{
+	rows, err := s.db.Gen(ctx).ListCustomerWalletGrants(ctx, gen.ListCustomerWalletGrantsParams{
 		MerchantID: mid.UUID(), CustomerID: params.CustomerID.UUID(), Currency: currency, SourceID: sourceID,
 		AfterAt: afterAt, AfterID: afterID, RowLimit: pagination.Fetch(limit),
 	})
 	if err != nil {
-		return billing.ListPage[billing.CreditGrant]{}, err
+		return billing.ListPage[billing.WalletGrant]{}, err
 	}
 	now := s.now()
-	grants := make([]billing.CreditGrant, 0, len(rows))
+	grants := make([]billing.WalletGrant, 0, len(rows))
 	for _, row := range rows {
-		grants = append(grants, creditGrantFromRow(gen.GetCreditGrantRow(row), now))
+		grants = append(grants, walletGrantFromRow(gen.GetWalletGrantRow(row), now))
 	}
-	return pagination.Cut(grants, limit, func(g billing.CreditGrant) any {
+	return pagination.Cut(grants, limit, func(g billing.WalletGrant) any {
 		return pagination.TimeID{At: g.CreatedAt, ID: g.ID.UUID()}
 	}), nil
 }
 
-// GetCreditGrant reads one of a customer's credit grants.
-func (s *MoneyService) GetCreditGrant(ctx context.Context, grantID uuid.UUID) (*billing.CreditGrant, error) {
+// GetWalletGrant reads one of a customer's wallet grants.
+func (s *MoneyService) GetWalletGrant(ctx context.Context, grantID uuid.UUID) (*billing.WalletGrant, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
 		return nil, err
 	}
-	row, err := s.db.Gen(ctx).GetCreditGrant(ctx, gen.GetCreditGrantParams{MerchantID: mid.UUID(), ID: grantID})
+	row, err := s.db.Gen(ctx).GetWalletGrant(ctx, gen.GetWalletGrantParams{MerchantID: mid.UUID(), ID: grantID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrCreditGrantNotFound
+		return nil, ErrWalletGrantNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	grant := creditGrantFromRow(row, s.now())
+	grant := walletGrantFromRow(row, s.now())
 	return &grant, nil
 }
 
-// sourceRef is a lot's source id, a bought lot's prefixed as its payment's,
+// sourceRef is a grant's source id, a bought grant's prefixed as its payment's,
 // or nil when it has none.
 func sourceRef(funding balance.FundingSource, id *string) *string {
 	if id == nil {

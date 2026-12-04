@@ -19,7 +19,7 @@ type Bill struct {
 }
 
 // BillLine is one line of a bill. A line that buys credit takes no money
-// here: its lot holds it. A provider's positive adjustment (tax, shipping)
+// here: its grant holds it. A provider's positive adjustment (tax, shipping)
 // is no revenue: Skip.
 type BillLine struct {
 	Amount int64
@@ -28,7 +28,7 @@ type BillLine struct {
 }
 
 // Payment is money a bill took. Credit is what of it bought the bill's
-// credit lot.
+// wallet grant.
 type Payment struct {
 	ID        string
 	At        time.Time
@@ -59,13 +59,13 @@ type Reversal struct {
 	// oldest first.
 	Reverses string
 	// Released is the money of the credit units its adjustment withdrew from
-	// the payment's own lot: its cash returns that first, out of deferral.
+	// the payment's own grant: its cash returns that first, out of deferral.
 	Released int64
 }
 
 // Applied is a bill's money as recognition reads it: each line's moves (nil
 // for a line that takes none), when the bill was paid, and postings outside
-// any line (a credit lot's consumed share a reversal took).
+// any line (a wallet grant's consumed share a reversal took).
 type Applied struct {
 	Paid  time.Time
 	Lines [][]Move
@@ -76,7 +76,7 @@ type Applied struct {
 }
 
 // taken is what one reversal took, or a recovery brought back, per part:
-// unapplied cash, the credit lot's deferred and consumed money, and each
+// unapplied cash, the wallet grant's deferred and consumed money, and each
 // line; move names each line's reversal move (from 1).
 type taken struct {
 	returned, creditDeferred, creditContra int64
@@ -225,7 +225,7 @@ func (s *payState) recover(r Reversal, n int) []*taken {
 // negative lines, the non-cash settlement, then each payment in turn until
 // no line lacks anything; the bill is paid when the last money it took
 // arrived, or when it completed if earlier. A reversal takes the payment's
-// credit lot first, then its unapplied cash, then each line it funds pro
+// wallet grant first, then its unapplied cash, then each line it funds pro
 // rata; a recovery brings back its chargeback's parts in their proportions.
 // Reversals settled before the bill completed take credit and unapplied cash
 // only.

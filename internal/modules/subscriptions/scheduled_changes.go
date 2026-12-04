@@ -76,7 +76,7 @@ func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c N
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if len(product.CreditGrant) > 0 && string(product.CreditGrant) != "null" {
+		if len(product.WalletGrant) > 0 && string(product.WalletGrant) != "null" {
 			return uuid.Nil, apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeRefused,
 				"credit subscriptions cannot change plans or seats; cancel and purchase the new plan")
 		}

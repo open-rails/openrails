@@ -30,7 +30,7 @@ type RenewalTerms struct {
 	Rail                  models.Rail                 `json:"rail,omitempty"`
 	ProviderAccessDefault bool                        `json:"provider_access_default,omitempty"`
 	AccessDurationHours   *int                        `json:"access_duration_hours"`
-	CreditGrant           *models.CreditGrantSnapshot `json:"credit_grant,omitempty"`
+	WalletGrant           *models.WalletGrantSnapshot `json:"wallet_grant,omitempty"`
 	PSPID                 uuid.UUID                   `json:"psp_id"`
 	SubscriptionID        uuid.UUID                   `json:"subscription_id"`
 	CustomerID            uuid.UUID                   `json:"customer_id"`
@@ -70,10 +70,10 @@ type RenewalQuote struct {
 func (t RenewalTerms) UnitAmount() int64 { return t.Amount / int64(SeatCount(t.Quantity)) }
 
 func (t RenewalTerms) Validate() error {
-	if err := t.CreditGrant.Validate(); err != nil {
+	if err := t.WalletGrant.Validate(); err != nil {
 		return err
 	}
-	if credit := t.CreditGrant; credit != nil && (credit.Currency != t.Currency && !currency.IsUnitCode(credit.Currency) || !credit.StartsAt.IsZero() || credit.ExpiresAt != nil) {
+	if credit := t.WalletGrant; credit != nil && (credit.Currency != t.Currency && !currency.IsUnitCode(credit.Currency) || !credit.StartsAt.IsZero() || credit.ExpiresAt != nil) {
 		return errors.New("renewal credit promise contradicts its currency or already has delivery dates")
 	}
 	if t.RecurringIntervalMonths != nil {
@@ -205,7 +205,7 @@ func PrepareRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscription
 		return terms, fmt.Errorf("prepare renewal product: %w", err)
 	}
 	terms.ProductName = product.DisplayName
-	if terms.CreditGrant, err = models.AcceptCreditGrant(product.CreditGrant, price.Currency, price.Amount); err != nil {
+	if terms.WalletGrant, err = models.AcceptWalletGrant(product.WalletGrant, price.Currency, price.Amount); err != nil {
 		return terms, fmt.Errorf("prepare renewal credit: %w", err)
 	}
 	return terms, terms.Validate()
@@ -249,8 +249,8 @@ func acceptedRenewalLine(ctx context.Context, d *db.DB, sub *models.Subscription
 		return false, err
 	}
 	terms.ProductName = line.Description
-	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
-		if err := json.Unmarshal(line.CreditGrant, &terms.CreditGrant); err != nil {
+	if len(line.WalletGrant) > 0 && string(line.WalletGrant) != "null" {
+		if err := json.Unmarshal(line.WalletGrant, &terms.WalletGrant); err != nil {
 			return false, fmt.Errorf("engine renewal credit promise is unreadable: %w", err)
 		}
 	}

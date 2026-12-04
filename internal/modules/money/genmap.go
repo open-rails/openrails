@@ -31,23 +31,23 @@ func toJSONBC[M ~map[string]V, V any](m M) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// balanceTransactionFrom is a customer's view of one balance movement: its
+// walletTransactionFrom is a customer's view of one balance movement: its
 // type, and its amount signed as the change to the balance (to what is owed,
 // for owed_ types; both for owed_repayment).
-func balanceTransactionFrom(r gen.BillingBalanceTransaction) billing.BalanceTransaction {
+func walletTransactionFrom(r gen.BillingWalletTransaction) billing.WalletTransaction {
 	amount := r.Amount
 	switch r.Type {
 	case "owed_accrual", "owed_payment", "owed_writeoff", "owed_reopened":
 		amount = r.Owed
 	}
-	out := billing.BalanceTransaction{
-		ID: billing.BalanceTransactionID(r.ID), CustomerID: billing.CustomerID(r.CustomerID), Currency: catalog.Currency(r.Currency),
-		Type: billing.BalanceTransactionType(r.Type), Amount: amount,
+	out := billing.WalletTransaction{
+		ID: billing.WalletTransactionID(r.ID), CustomerID: billing.CustomerID(r.CustomerID), Currency: catalog.Currency(r.Currency),
+		Type: billing.WalletTransactionType(r.Type), Amount: amount,
 		Invoker: r.Invoker, Resource: r.Resource, Source: r.Source, SourceID: r.SourceID, CreatedAt: r.CreatedAt,
 	}
-	if r.LotID != nil {
-		grant := billing.CreditGrantID(*r.LotID)
-		out.CreditGrantID = &grant
+	if r.GrantID != nil {
+		grant := billing.WalletGrantID(*r.GrantID)
+		out.WalletGrantID = &grant
 	}
 	if r.InvoiceID != nil {
 		invoice := billing.InvoiceID(*r.InvoiceID)

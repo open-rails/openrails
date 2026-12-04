@@ -123,7 +123,7 @@ func preflight(ctx context.Context, tx pgx.Tx, id billing.MerchantID, now time.T
 }
 
 // registryCurrencies is OpenRails' registry as an SQL array: every other code
-// a balance or credit grant names is a merchant's unit.
+// a balance or wallet grant names is a merchant's unit.
 var registryCurrencies = func() string {
 	codes := make([]string, 0, len(moneyutil.CurrencyCodes()))
 	for _, code := range moneyutil.CurrencyCodes() {
@@ -141,9 +141,9 @@ var referenceChecks = []rowCheck{
 	// product sells in a unit.
 	{"prices", `NOT archived AND EXISTS (SELECT 1 FROM billing.products pr
    WHERE pr.merchant_id=$1 AND pr.id=prices.product_id AND NOT pr.archived AND (
-    (prices.customer_amount IS NOT NULL AND (pr.credit_grant IS NULL OR NOT COALESCE((pr.credit_grant->>'from_payment')::boolean,false)))
-    OR (pr.credit_grant IS NOT NULL AND (
-       (prices.currency IS DISTINCT FROM pr.credit_grant->>'currency' AND pr.credit_grant->>'currency' = ANY(` + registryCurrencies + `))
+    (prices.customer_amount IS NOT NULL AND (pr.wallet_grant IS NULL OR NOT COALESCE((pr.wallet_grant->>'from_payment')::boolean,false)))
+    OR (pr.wallet_grant IS NOT NULL AND (
+       (prices.currency IS DISTINCT FROM pr.wallet_grant->>'currency' AND pr.wallet_grant->>'currency' = ANY(` + registryCurrencies + `))
        OR prices.currency <> ALL(` + registryCurrencies + `)
        OR (prices.customer_amount IS NULL AND prices.amount<=0)))))`},
 
@@ -176,15 +176,15 @@ var referenceChecks = []rowCheck{
     AND p.invoice_id IS NOT DISTINCT FROM payments.invoice_id
     AND p.checkout_session_id IS NOT DISTINCT FROM payments.checkout_session_id))`},
 
-	// A paid lot keeps its invoice line's promise: the frozen benefit per
+	// A paid grant keeps its invoice line's promise: the frozen benefit per
 	// unit, and the line's amount as what was paid for it.
-	{"credit_lots", `payment_id IS NOT NULL AND NOT EXISTS (
-  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=credit_lots.payment_id
-    AND p.reversal_kind IS NULL AND p.customer_id=credit_lots.customer_id AND p.currency=credit_lots.paid_currency
+	{"wallet_grants", `payment_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM billing.payments p WHERE p.merchant_id=$1 AND p.id=wallet_grants.payment_id
+    AND p.reversal_kind IS NULL AND p.customer_id=wallet_grants.customer_id AND p.currency=wallet_grants.paid_currency
     AND EXISTS (SELECT 1 FROM billing.invoice_lines l WHERE l.merchant_id=$1 AND l.invoice_id=p.invoice_id
-        AND l.product_id=credit_lots.product_id AND l.credit_grant IS NOT NULL
-        AND (l.credit_grant->>'amount')::bigint*COALESCE(l.quantity,1)=credit_lots.units
-        AND l.amount=credit_lots.paid_amount))`},
+        AND l.product_id=wallet_grants.product_id AND l.wallet_grant IS NOT NULL
+        AND (l.wallet_grant->>'amount')::bigint*COALESCE(l.quantity,1)=wallet_grants.units
+        AND l.amount=wallet_grants.paid_amount))`},
 
 	{"provider_intents", `intent_type='method_delete' AND rail='nmi' AND status='succeeded' AND EXISTS(SELECT 1 FROM billing.payment_methods m WHERE m.merchant_id=$1 AND
           (m.id::text=(CASE WHEN provider_intents.intent_type='initial_membership' THEN provider_intents.payload->'terms'->>'payment_method_id' ELSE provider_intents.payload->>'payment_method_id' END) OR
@@ -222,12 +222,12 @@ var referenceChecks = []rowCheck{
                AND provider_intents.idempotency_key = 'payment_method_delete:' || m.id::text)))`},
 	{"usage_totals", `NOT EXISTS(SELECT 1 FROM billing.customers c WHERE c.merchant_id=$1 AND c.id=usage_totals.customer_id)
 	 OR NOT EXISTS(SELECT 1 FROM billing.prices p WHERE p.merchant_id=$1 AND p.id=usage_totals.price_id AND p.kind='metered')`},
-	{"balance_transactions", `source_id LIKE 'invoice_collection:%' AND
+	{"wallet_transactions", `source_id LIKE 'invoice_collection:%' AND
 	 (source<>'invoice_charge' OR operation<>'invoice_payment' OR type<>'owed_payment' OR
 	 NOT EXISTS(SELECT 1 FROM billing.payments a WHERE a.merchant_id=$1
-	 AND a.id=balance_transactions.payment_id
-	 AND a.customer_id=balance_transactions.customer_id AND a.invoice_id=balance_transactions.invoice_id
-	 AND a.currency=balance_transactions.currency AND a.reversal_kind IS NULL))`},
+	 AND a.id=wallet_transactions.payment_id
+	 AND a.customer_id=wallet_transactions.customer_id AND a.invoice_id=wallet_transactions.invoice_id
+	 AND a.currency=wallet_transactions.currency AND a.reversal_kind IS NULL))`},
 	// A settled Solana pull is one signed transaction: the operation that
 	// fenced its execution is the collection of the invoice its bill records.
 	{"invoices", `source_kind = 'solana_pull' AND EXISTS (

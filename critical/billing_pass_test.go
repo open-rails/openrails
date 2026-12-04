@@ -209,9 +209,9 @@ func entitled(t *testing.T, client *openrails.Client, customer billing.CustomerI
 	return access.Entitlements[entitlement]
 }
 
-func lotExpired(t *testing.T, client *openrails.Client, id billing.CreditGrantID) int64 {
+func grantExpired(t *testing.T, client *openrails.Client, id billing.WalletGrantID) int64 {
 	t.Helper()
-	g, err := invoke[*billing.CreditGrant](t.Context(), client, "GetCreditGrant", id)
+	g, err := invoke[*billing.WalletGrant](t.Context(), client, "GetWalletGrant", id)
 	require.NoError(t, err)
 	return g.ExpiredAmount
 }
@@ -319,12 +319,12 @@ func TestBillingPass(t *testing.T) {
 		nmiRenewalReadback(t, a, p, sub)
 		require.Equal(t, missed.Format(time.DateOnly), a.clock.Now().Format(time.DateOnly), "collected the day it was found")
 	})
-	t.Run("OR-J04-S44/a-credit-lot-lapses-at-00-00-utc-on-that-pass", func(t *testing.T) {
+	t.Run("OR-J04-S44/a-wallet-grant-lapses-at-00-00-utc-on-that-pass", func(t *testing.T) {
 		w := newWorld(t)
 		meterForCapture(t, w)
 		customer := billing.CustomerID(uuid.New())
 		midnight := nextHour(w.clock.Now()).Truncate(24 * time.Hour).Add(24 * time.Hour)
-		lots, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-at-midnight", ExpiresAt: &midnight}})
 		require.NoError(t, err)
 		fleet := quietFleet(t, w)
 		remaining := func() int64 {
@@ -332,14 +332,14 @@ func TestBillingPass(t *testing.T) {
 			return lineOf(t, viewOf(t, out, customer), catalog.BalanceLimit).Remaining
 		}
 		w.clock.advanceTo(midnight.Add(-time.Second))
-		require.Zero(t, lotExpired(t, w.alpha, lots[0].ID))
-		require.EqualValues(t, 1000, remaining(), "the lot is spendable before it lapses")
-		// Until its expiry posts, the lapsed lot is in the balance: the 00:00
+		require.Zero(t, grantExpired(t, w.alpha, grants[0].ID))
+		require.EqualValues(t, 1000, remaining(), "the grant is spendable before it lapses")
+		// Until its expiry posts, the lapsed grant is in the balance: the 00:00
 		// pass books it.
 		w.clock.advanceTo(midnight)
 		require.EqualValues(t, 1000, remaining())
 		require.False(t, runPass(t, fleet))
-		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID), "the 00:00 pass books the lapse")
+		require.EqualValues(t, 1000, grantExpired(t, w.alpha, grants[0].ID), "the 00:00 pass books the lapse")
 		require.Zero(t, remaining())
 	})
 	t.Run("OR-J04-S45/a-delinquency-grace-end-is-told-by-the-next-pass", func(t *testing.T) {
@@ -553,7 +553,7 @@ func TestBillingPass(t *testing.T) {
 		due := *sub.CurrentPeriodEndsAt
 		customer := billing.CustomerID(uuid.New())
 		lapse := due.Add(-30 * time.Minute)
-		lots, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
+		grants, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "lapses-before-the-renewal", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		_, price := publicSale(t, a, "expires-before-the-renewal", 9_990_000, nil)
 		require.Equal(t, billing.CustomerID(uuid.MustParse(a.alice.ID)), sub.CustomerID)
@@ -561,12 +561,12 @@ func TestBillingPass(t *testing.T) {
 		require.True(t, invoice.ExpiresAt.Before(nextHour(due)), "it expires by the pass after the renewal")
 		fleet := quietFleet(t, a.world)
 		// The pass at the hour fails partway: credit expiry cannot post.
-		restore := storageFault(t, a.world, a.schema, "balance_transactions", "NEW.type = 'expire'")
+		restore := storageFault(t, a.world, a.schema, "wallet_transactions", "NEW.type = 'expire'")
 		first := nextHour(due)
 		a.clock.advanceTo(first)
 		require.True(t, runPass(t, fleet), "a scan that fails fails the pass")
 		renewalSettled(t, a, p, sub, due)
-		require.Zero(t, lotExpired(t, a.alpha, lots[0].ID))
+		require.Zero(t, grantExpired(t, a.alpha, grants[0].ID))
 		tidied, err := invoke[*billing.EventPage](t.Context(), a.alpha, "ListEvents", billing.EventListParams{Types: []string{"checkout.session.expired"}, Limit: 10})
 		require.NoError(t, err)
 		require.Len(t, tidied.Events, 1, "the scans after the failed one still run")
@@ -575,14 +575,14 @@ func TestBillingPass(t *testing.T) {
 		// The next hour's pass never runs; the one after takes what is due.
 		a.clock.advanceTo(first.Add(2 * time.Hour))
 		require.False(t, runPass(t, fleet))
-		require.EqualValues(t, 1000, lotExpired(t, a.alpha, lots[0].ID))
+		require.EqualValues(t, 1000, grantExpired(t, a.alpha, grants[0].ID))
 		renewalSettled(t, a, p, sub, due)
 	})
 	t.Run("OR-J04-S48/job-progress-fails-a-day-overdue-and-clears-on-a-clean-pass", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		lapse := w.clock.Now().Add(time.Hour)
-		lots, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
+		grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "a-day-overdue", ExpiresAt: &lapse}})
 		require.NoError(t, err)
 		var progress func(context.Context) error
 		for _, probe := range w.engine.Probes() {
@@ -592,7 +592,7 @@ func TestBillingPass(t *testing.T) {
 		}
 		fleet := quietFleet(t, w)
 		eventually(t, func() bool { return progress(t.Context()) == nil }, 20*time.Second, 50*time.Millisecond, "a fresh leader")
-		restore := storageFault(t, w, w.schema, "balance_transactions", "NEW.type = 'expire'")
+		restore := storageFault(t, w, w.schema, "wallet_transactions", "NEW.type = 'expire'")
 		w.clock.advanceTo(nextHour(lapse))
 		require.True(t, runPass(t, fleet))
 		require.NoError(t, progress(t.Context()), "an hour late is not a day overdue")
@@ -604,7 +604,7 @@ func TestBillingPass(t *testing.T) {
 		require.Contains(t, err.Error(), "openrails.credit_expiry")
 		restore()
 		require.False(t, runPass(t, fleet))
-		require.EqualValues(t, 1000, lotExpired(t, w.alpha, lots[0].ID))
+		require.EqualValues(t, 1000, grantExpired(t, w.alpha, grants[0].ID))
 		require.NoError(t, progress(t.Context()), "a clean pass clears it")
 	})
 	t.Run("OR-J04-S60/a-live-operation-whose-wake-was-lost-is-queued-again-an-hour-past-due", func(t *testing.T) {

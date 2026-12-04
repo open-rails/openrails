@@ -326,7 +326,7 @@ func TestMerchantControls(t *testing.T) {
 	t.Run("OR-J06-S80/export-and-restore-set-writes-readonly-and-an-armed-destination-is-refused", func(t *testing.T) {
 		source := newWorld(t, fullWrites)
 		customer := billing.CustomerID(uuid.New())
-		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "controls-archive"}})
+		_, err := source.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 1000, Source: "critical", SourceID: "controls-archive"}})
 		require.NoError(t, err)
 		archive := archiveBytes(t, source.alpha)
 		require.Regexp(t, `alpha\s+readonly\s+released\s+disarmed`, hostCLI(t, source, "merchant", "controls", "--merchant", "alpha"), "export leaves its source readonly")
@@ -335,7 +335,7 @@ func TestMerchantControls(t *testing.T) {
 		operator(t, target, "destructive", "arm", ref, "armed too early")
 		_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
 		require.Error(t, err, "an armed destination is refused")
-		grants, err := invoke[*billing.ListPage[billing.CreditGrant]](t.Context(), client, "ListCreditGrants", billing.CreditGrantListParams{CustomerID: customer})
+		grants, err := invoke[*billing.ListPage[billing.WalletGrant]](t.Context(), client, "ListWalletGrants", billing.WalletGrantListParams{CustomerID: customer})
 		require.NoError(t, err)
 		require.Empty(t, grants.Items)
 		operator(t, target, "destructive", "disarm", ref, "disarmed for the restore")

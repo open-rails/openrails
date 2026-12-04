@@ -161,7 +161,7 @@ func (c *claimWorld) readAll(t *testing.T, ms ...claimed) {
 // provider write.
 func (c *claimWorld) noMoney(t *testing.T) {
 	t.Helper()
-	for _, table := range []string{"payments", "invoices", "balance_transactions", "provider_intents"} {
+	for _, table := range []string{"payments", "invoices", "wallet_transactions", "provider_intents"} {
 		require.Zero(t, c.count(t, table, "true"), "an import writes no %s", table)
 	}
 	require.Empty(t, c.p.core.Calls(), "nothing is written to NMI")

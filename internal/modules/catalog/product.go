@@ -91,7 +91,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 		required = []string{}
 	}
 	product.RequiredEntitlements = required
-	credit, err := models.PointerToJSONB(product.CreditGrant)
+	credit, err := models.PointerToJSONB(product.WalletGrant)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 		ID:                   product.ID,
 		DisplayName:          product.DisplayName,
 		Description:          desc,
-		CreditGrant:          credit,
+		WalletGrant:          credit,
 		TierGroup:            product.TierGroup,
 		TierRank:             tierRank32,
 		Ownership:            ownershipColumn(product.Ownership),
@@ -127,7 +127,7 @@ func (s *ProductService) Create(ctx context.Context, product *models.Product) er
 			Key:                  product.Key,
 			DisplayName:          product.DisplayName,
 			Description:          desc,
-			CreditGrant:          credit,
+			WalletGrant:          credit,
 			TierGroup:            product.TierGroup,
 			TierRank:             tierRank32,
 			Ownership:            ownershipColumn(product.Ownership),
@@ -241,8 +241,8 @@ func (s *ProductService) SetArchived(ctx context.Context, id uuid.UUID, archived
 }
 
 type ProductDefinitionUpdateParams struct {
-	CreditGrant     *catalogwire.CreditGrantSpec
-	SetCreditGrant  bool
+	WalletGrant     *catalogwire.WalletGrantSpec
+	SetWalletGrant  bool
 	DisplayName     *string
 	Description     *string
 	Entitlements    []string
@@ -290,7 +290,7 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 		}
 		required = keys
 	}
-	credit, err := models.PointerToJSONB(params.CreditGrant)
+	credit, err := models.PointerToJSONB(params.WalletGrant)
 	if err != nil {
 		return nil, change, err
 	}
@@ -319,7 +319,7 @@ func (s *ProductService) UpdateDefinition(ctx context.Context, id uuid.UUID, par
 		if row, err = q.PatchProduct(ctx, gen.PatchProductParams{MerchantID: queryMerchant.UUID(),
 			ID: id, DisplayName: params.DisplayName,
 			Description: params.Description, SetDescription: params.Description != nil,
-			CreditGrant: credit, SetCreditGrant: params.SetCreditGrant,
+			WalletGrant: credit, SetWalletGrant: params.SetWalletGrant,
 			TierGroup: params.TierGroup, SetTierGroup: params.SetTierGroup,
 			TierRank: rank, Ownership: ownershipColumn(params.Ownership), SetOwnership: params.SetOwnership,
 			RequiredEntitlements: required, SetRequiredEntitlements: params.SetRequiredEntitlements,

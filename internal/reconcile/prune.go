@@ -104,7 +104,7 @@ func (e *ErrPruneCountMismatch) Error() string {
 //   - Applying requires a typed expected row count that must match.
 //   - A subscription that granted access is skipped (removing it would
 //     orphan its access; convergence revokes instead), as is a payment with
-//     protected dependents (access, credit lot, refund, an operation naming it).
+//     protected dependents (access, wallet grant, refund, an operation naming it).
 //
 // Dry-run writes nothing. Must run merchant-scoped.
 func PrunePSPExcess(ctx context.Context, database *db.DB, fetcher RailFetcher, provider Provider, binding PSPBinding, params PruneParams) (PruneResult, error) {

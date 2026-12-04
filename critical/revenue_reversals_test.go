@@ -166,7 +166,7 @@ func TestRevenueReversals(t *testing.T) {
 		funds, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", customer, billing.GetBalanceParams{Currency: "USD"})
 		require.NoError(t, err)
 		require.EqualValues(t, 29_000_000, funds.OwedAmount)
-		require.EqualValues(t, 29_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.BalanceTransactionOwedReopened])
+		require.EqualValues(t, 29_000_000, balanceMoves(t, a.alpha, customer, "USD")[billing.WalletTransactionOwedReopened])
 		require.Equal(t, map[string]int64{"usage_revenue": 30_000_000, "refunds": -1_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the refund is contra; the chargeback reopens the owed, no contra")
 		require.EqualValues(t, 29_000_000, held(t, a.alpha, "usage_receivable", "USD", window(a.world)))
@@ -231,12 +231,12 @@ func TestRevenueReversals(t *testing.T) {
 		payment := m.buy(t, "mixed-books")
 
 		// The refund returns the credit line's 10.00 and 30.00 of the
-		// delivered toolkit: the lot's 25.00 of credit leave it.
+		// delivered toolkit: the grant's 25.00 of credit leave it.
 		refund, err := a.alpha.Payments().Refund(t.Context(), "mixed-books-refund", payment, billing.RefundPaymentParams{Amount: 40_000_000, Reason: "Partial refund"})
 		require.NoError(t, err)
 		require.EqualValues(t, 25_000_000, creditAdjustmentUnits(t, a.world, refund.ID.UUID()))
 
-		// The other 60.00 is charged back and won: neither the lot nor the
+		// The other 60.00 is charged back and won: neither the grant nor the
 		// toolkit gives or gets back more than it took.
 		charge, intent := m.charge(t, payment)
 		dispute := stripemock.Object{"id": "dp_mixed_books", "object": "dispute", "amount": 6_000, "currency": "usd", "charge": charge, "payment_intent": intent, "status": "needs_response", "reason": "fraudulent"}
@@ -249,7 +249,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.Equal(t, map[string]int64{"payment": 100_000_000, "refund": -40_000_000, "chargeback": -60_000_000, "dispute_won": 60_000_000},
 			keyed(t, metricTable(t, a.alpha, billing.QueryMetricsParams{Measures: []string{"cash"}, By: []string{"cash_kind"}, Range: window(a.world),
 				Filters: map[string][]string{"cash_kind": {"payment", "refund", "chargeback", "dispute_won"}}}), "cash", "cash_kind"), "each dollar once")
-		require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 25_000_000, billing.BalanceTransactionRefund: -25_000_000},
+		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 25_000_000, billing.WalletTransactionRefund: -25_000_000},
 			balanceMoves(t, a.alpha, m.customer, "USD"))
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
 			"the credit line's 10.00 was deferred, not revenue; the won chargeback nets to nothing")
@@ -295,7 +295,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.Len(t, read.Refunds, 1)
 		require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "an unsettled refund takes nothing")
 
-		// Twenty minutes later the retry learns it settled: the lot's
+		// Twenty minutes later the retry learns it settled: the grant's
 		// withdrawal and the toolkit's contra are dated then.
 		provider.mu.Lock()
 		provider.lostRefundResponse = false
@@ -347,7 +347,7 @@ func TestRevenueReversals(t *testing.T) {
 		require.Zero(t, held(t, a.alpha, "deferred_revenue", "USD", window(a.world)))
 	})
 
-	t.Run("OR-J41-S31/a-reversals-share-of-a-credit-lot-is-decided-when-it-settles", func(t *testing.T) {
+	t.Run("OR-J41-S31/a-reversals-share-of-a-wallet-grant-is-decided-when-it-settles", func(t *testing.T) {
 		// The $10 chargeback takes the credit line. The $90 refund settles
 		// with zero units. Recovery and subsequent compensation cannot change it.
 		t.Run("card-credits", func(t *testing.T) {
@@ -365,11 +365,11 @@ func TestRevenueReversals(t *testing.T) {
 			dispute["status"] = "won"
 			m.notice(t, "evt_decided_share_won", "charge.dispute.closed", dispute)
 			balance(t, a.alpha, m.customer, 0, 0, 0)
-			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{
+			_, err = a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{
 				CustomerID: m.customer, Currency: "USD", Amount: 4_000_000, Source: "critical", SourceID: "compensation",
 			}})
 			require.NoError(t, err)
-			applyLotReversal(t, a.world, payment.UUID(), r)
+			applyGrantReversal(t, a.world, payment.UUID(), r)
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
 			balance(t, a.alpha, m.customer, 4_000_000, 0, 4_000_000)
 			require.Equal(t, map[string]int64{"one_time_revenue": 90_000_000, "refunds": -90_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"),
@@ -408,7 +408,7 @@ func TestRevenueReversals(t *testing.T) {
 			require.EqualValues(t, 400, creditAdjustmentUnits(t, a.world, read.Refunds[0].ID.UUID()))
 
 			// R2, $30 refunded, finds the line returned: it takes none of the
-			// lot and is the item's contra.
+			// grant and is the item's contra.
 			refund, err := a.alpha.Payments().Refund(t.Context(), "gold-item-refund", payment, billing.RefundPaymentParams{Amount: 30_000_000, Reason: "Return the item"})
 			require.NoError(t, err)
 			r := refund.ID.UUID()
@@ -419,10 +419,10 @@ func TestRevenueReversals(t *testing.T) {
 			m.notice(t, "evt_gold_share_won", "charge.dispute.closed", dispute)
 			unitBalance(t, a.alpha, s.alice, "GOLD", 0, 0, 0)
 			s.buy(t, gold["usd"], 20_000_000, "later-gold")
-			applyLotReversal(t, a.world, payment.UUID(), r)
+			applyGrantReversal(t, a.world, payment.UUID(), r)
 			require.EqualValues(t, 0, creditAdjustmentUnits(t, a.world, r))
 			unitBalance(t, a.alpha, s.alice, "GOLD", 400, 0, 400)
-			require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 800, billing.BalanceTransactionRefund: -400},
+			require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 800, billing.WalletTransactionRefund: -400},
 				balanceMoves(t, a.alpha, s.alice, "GOLD"), "R1 withdrew the first pack; the later one stands")
 			require.Equal(t, map[string]int64{"one_time_revenue": 30_000_000, "refunds": -30_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"))
 			require.EqualValues(t, 20_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(a.world)), "the later pack's price, in dollars")
@@ -478,7 +478,7 @@ func TestRevenueReversals(t *testing.T) {
 		balance(t, a.alpha, m.customer, 0, 0, 0)
 
 		// A won dispute's recovery that names neither commits, and restores
-		// the one that occurred first: its share of the lot's cash, which no
+		// the one that occurred first: its share of the grant's cash, which no
 		// units come back with.
 		original, err := service.GetByID(ctx, payment.UUID())
 		require.NoError(t, err)
@@ -502,7 +502,7 @@ func TestRevenueReversals(t *testing.T) {
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: item.ID, Key: "item", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 90_000_000}})
 		require.NoError(t, err)
 		pack, err := invoke[*billing.Product](t.Context(), a.alpha, "CreateProduct", billing.CreateProductParams{Key: "pack", DisplayName: "Pack", Ownership: catalog.OwnershipConsumable,
-			CreditGrant: &catalog.CreditGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
+			WalletGrant: &catalog.WalletGrantSpec{Currency: "USD", Amount: ptr(int64(25_000_000))}})
 		require.NoError(t, err)
 		_, err = invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{ProductID: pack.ID, Key: "pack", Currency: "USD", Kind: "fixed", FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: 10_000_000}})
 		require.NoError(t, err)
@@ -512,7 +512,7 @@ func TestRevenueReversals(t *testing.T) {
 		now := a.clock.Now().UTC().Truncate(time.Microsecond)
 
 		// A provider bill: the item and the pack, less 10.00 of discount, paid
-		// 90.00. The pack's lot is priced at its own 10.00, so the discount is
+		// 90.00. The pack's grant is priced at its own 10.00, so the discount is
 		// the item's alone.
 		paid := recordBill(t, a.world, observed.Bill{PSPID: psp, CustomerID: customer, Owner: observed.OwnerProvider, Kind: "purchase", SourceKind: "provider_purchase", SourceKey: "discounted-mix",
 			Currency: "USD", Total: 90_000_000, Lines: []observed.Line{
@@ -523,7 +523,7 @@ func TestRevenueReversals(t *testing.T) {
 				OccurredAt: now},
 			Settled: true, SettlementSource: "cash"}, now)
 		require.True(t, paid.Completed)
-		require.Len(t, invoiceServices(t, a.world, paid.Invoice.ID), 1, "the item's: the pack's line is its lot's")
+		require.Len(t, invoiceServices(t, a.world, paid.Invoice.ID), 1, "the item's: the pack's line is its grant's")
 		require.Equal(t, map[string]int64{"one_time_revenue": 80_000_000}, revenueIn(t, a.alpha, window(a.world), "USD"), "the discount is the item's alone")
 	})
 }
@@ -539,13 +539,13 @@ func balancesAudited(t *testing.T, w *world) {
 func creditAdjustmentUnits(t *testing.T, w *world, reversal uuid.UUID) int64 {
 	t.Helper()
 	var units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(-sum(amount), 0)::bigint FROM "+booksTable(w, "balance_transactions")+
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT COALESCE(-sum(amount), 0)::bigint FROM "+booksTable(w, "wallet_transactions")+
 		" WHERE merchant_id=$1 AND payment_id=$2 AND type='refund' AND operation='credit_adjustment'",
 		w.alpha.MerchantID().UUID(), reversal).Scan(&units))
 	return units
 }
 
-func applyLotReversal(t *testing.T, w *world, payment, reversal uuid.UUID) {
+func applyGrantReversal(t *testing.T, w *world, payment, reversal uuid.UUID) {
 	t.Helper()
 	database, err := producerDB(w.pool, w.schema)
 	require.NoError(t, err)

@@ -46,7 +46,7 @@ type Renewal struct {
 	BillingIntervalHours  *int
 	BillingIntervalMonths *int
 	AccessDurationHours   *int
-	CreditGrant           *models.CreditGrantSnapshot
+	WalletGrant           *models.WalletGrantSnapshot
 	// CollectionMethod is how the renewal is collected: charge_automatically
 	// (the default) when its card can be charged, send_invoice when the
 	// customer must pay it by its case's end.
@@ -77,10 +77,10 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		return gen.BillingInvoice{}, err
 	}
 	if n == 1 {
-		if err := r.CreditGrant.Validate(); err != nil {
+		if err := r.WalletGrant.Validate(); err != nil {
 			return gen.BillingInvoice{}, err
 		}
-		credit, err := json.Marshal(r.CreditGrant)
+		credit, err := json.Marshal(r.WalletGrant)
 		if err != nil {
 			return gen.BillingInvoice{}, err
 		}
@@ -113,7 +113,7 @@ func OpenRenewal(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, r Re
 		line := uuidutil.NewV7()
 		if err := q.CreateInvoiceLine(ctx, gen.CreateInvoiceLineParams{MerchantID: merchantID, ID: line, InvoiceID: id, CustomerID: r.CustomerID, Position: 0,
 			PriceID: r.PriceID, ProductID: r.ProductID, Description: r.Description, Quantity: quantity, UnitAmount: unit, Amount: r.Amount,
-			Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim, BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, CreditGrant: credit, Now: now}); err != nil {
+			Ownership: string(catalog.OwnershipUnique), ClaimKey: &claim, BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, WalletGrant: credit, Now: now}); err != nil {
 			return gen.BillingInvoice{}, err
 		}
 		if err := q.SetInvoiceLineProduced(ctx, gen.SetInvoiceLineProducedParams{MerchantID: merchantID, ID: line, SubscriptionID: &r.SubscriptionID}); err != nil {

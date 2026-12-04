@@ -76,7 +76,7 @@ func owedInItsPeriod(t *testing.T) {
 	}
 	accruals := func() []dated {
 		t.Helper()
-		rows, err := w.pool.Query(t.Context(), "SELECT occurred_at, owed FROM "+pgx.Identifier{w.schema, "balance_transactions"}.Sanitize()+
+		rows, err := w.pool.Query(t.Context(), "SELECT occurred_at, owed FROM "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
 			" WHERE customer_id = $1 AND type = 'owed_accrual' ORDER BY occurred_at", customer.UUID())
 		require.NoError(t, err)
 		defer rows.Close()
@@ -124,7 +124,7 @@ func fallPaysRise(t *testing.T, currency catalog.Currency) {
 	// 10 a unit, 5 each once there are more than 10; storage 3 a gigabyte.
 	priceMeter(t, client, "compute", "compute", "units", currency, tiers(catalog.TierModeVolume, 10, 5, 10))
 	priceMeter(t, client, "storage", "storage", "gb", currency, catalog.RatePrice{Model: catalog.ModelPerUnit, PerUnit: &catalog.PerUnitPrice{UnitAmount: 3, DivideBy: 1}})
-	_, err := client.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
+	_, err := client.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: currency, Amount: 80, Source: "critical", SourceID: "eighty"}})
 	require.NoError(t, err)
 	use := func(id, eventType, property string, n int64, at time.Time) billing.UsageItem {
 		return billing.UsageItem{CustomerID: customer, Invoker: customer.String(), InvokerType: billing.InvokerTypeCustomer, Currency: currency, EventType: eventType,
@@ -199,7 +199,7 @@ func chargeAtPeriodEnd(t *testing.T) {
 	require.Zero(t, running.PostedAmount)
 
 	// The period's end posts its usage and the charge through it, on the
-	// period's invoice, paid from the lot.
+	// period's invoice, paid from the grant.
 	w.clock.advanceTo(end.Add(time.Hour + 3*time.Minute))
 	postDays(t, fleet)
 	invoices := periodUsageInvoices(t, w.alpha, customer)
@@ -325,7 +325,7 @@ func invoiceNetsAFall(t *testing.T) {
 		[2][4]any{{lines[0].meter, lines[0].period, lines[0].quantity, lines[0].amount}, {lines[1].meter, lines[1].period, lines[1].quantity, lines[1].amount}})
 	require.EqualValues(t, 10, second.Total)
 	require.Equal(t, billing.InvoicePaid, second.Status)
-	// The posting moves the net: the rise less the fall, spent from the lot.
+	// The posting moves the net: the rise less the fall, spent from the grant.
 	require.Equal(t, []int64{-10}, invoiceLegs(t, w.alpha, customer, "USD", second.ID))
 	balance(t, w.alpha, customer, 910, 0, 910)
 	// Each period's lines sum to the price of its quantity.
@@ -340,14 +340,14 @@ func unitPostingWithoutStore(t *testing.T) {
 	})
 	imageMeter(t, a)
 	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
 	require.NoError(t, err)
 	used := a.clock.Now()
 	useImages(t, a, alice, "five", 5)
 	unitBalance(t, a.alpha, alice, "GOLD", -10, 20, 10)
 
 	// The period's end posting reads the store's total: while it is out of
-	// reach the posting fails and is retried, then it takes the 10 the lot
+	// reach the posting fails and is retried, then it takes the 10 the grant
 	// holds and forgives the rest on the invoice's line, once.
 	conn.down.Store(true)
 	fleet := quietFleet(t, a.world)
@@ -400,7 +400,7 @@ func invoicedByMeter(t *testing.T, client *openrails.Client, customer billing.Cu
 // ledgerAmounts are the customer's USD balance movements, newest first.
 func ledgerAmounts(t *testing.T, client *openrails.Client, customer billing.CustomerID) []int64 {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: "USD"})
+	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: "USD"})
 	require.NoError(t, err)
 	out := make([]int64, 0, len(page.Items))
 	for _, item := range page.Items {

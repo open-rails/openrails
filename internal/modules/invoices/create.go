@@ -161,7 +161,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Invoice, error) 
 				Position: int32(i), PriceID: l.Price.ID, ProductID: l.Product.ID, Description: l.Product.DisplayName, Quantity: quantity,
 				UnitAmount: l.UnitAmount, Amount: l.Amount, Ownership: string(l.Ownership), ClaimKey: claim,
 				BillingIntervalHours: interval, BillingIntervalMonths: months, AccessDurationHours: access, ProviderAccessDefault: l.Price.ProviderAccessDefault,
-				CreditGrant: credit, Now: now}); err != nil {
+				WalletGrant: credit, Now: now}); err != nil {
 				return err
 			}
 		}

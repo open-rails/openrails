@@ -418,7 +418,7 @@ func (s *Service) adoptCard(ctx context.Context, d *db.DB, invoice *Invoice, cha
 }
 
 // fulfil delivers one paid line: a subscription for a recurring line, a
-// credit lot for a credit product, product access otherwise. A subscription's
+// wallet grant for a credit product, product access otherwise. A subscription's
 // first period is the service its line's revenue is recognised over; own: it
 // keeps the charge's card as its own (adoptCard).
 func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line gen.BillingInvoiceLine, charge *Charge, own bool, services map[uuid.UUID]revenue.Service, now time.Time) error {
@@ -512,7 +512,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 				return err
 			}
 		}
-	case len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null":
+	case len(line.WalletGrant) > 0 && string(line.WalletGrant) != "null":
 		// Credit delivery is shared with recurring lines below. A one-time
 		// credit purchase produces no subscription or product-access window.
 	default:
@@ -537,7 +537,7 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 			}
 		}
 	}
-	if len(line.CreditGrant) > 0 && string(line.CreditGrant) != "null" {
+	if len(line.WalletGrant) > 0 && string(line.WalletGrant) != "null" {
 		if charge == nil {
 			return errors.New("a credit line needs its charge")
 		}

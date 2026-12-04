@@ -338,11 +338,11 @@ const (
 	// Paid service not yet delivered, as the month opens and closes.
 	RevenueFigureDeferredRevenueOpening RevenueFigure = "deferred_revenue_opening"
 	RevenueFigureDeferredRevenueClosing RevenueFigure = "deferred_revenue_closing"
-	// Unspent prepaid credit, in money at each lot's rate, as the month
+	// Unspent prepaid credit, in money at each grant's rate, as the month
 	// opens and closes.
 	RevenueFigureCreditOpening RevenueFigure = "credit_opening"
 	RevenueFigureCreditClosing RevenueFigure = "credit_closing"
-	// What paid credit lots cost in the month.
+	// What paid wallet grants cost in the month.
 	RevenueFigureCreditsSold RevenueFigure = "credits_sold"
 	// Usage owed as the month opens and closes.
 	RevenueFigureUsageOwedOpening RevenueFigure = "usage_owed_opening"
@@ -352,7 +352,7 @@ const (
 // RevenueReport is an accounting month's revenue figures for an accountant's
 // books: [From, To) in Timezone, one line per currency, product and figure
 // that is not zero. A line with no product is money no product names (usage
-// owed, a credit lot's consumed share a reversal took). The figures are
+// owed, a wallet grant's consumed share a reversal took). The figures are
 // computed from append-only facts, so a past month reads the same every
 // time; closing it is the accounting system's.
 type RevenueReport struct {

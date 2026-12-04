@@ -345,7 +345,7 @@ export const billingAdminMessages = {
     "Creating this meter does not send events. The host application must report idempotent usage to",
   Credentials: "Credentials",
   "Credit and trust": "Credit and trust",
-  "Credit grants": "Credit grants",
+  "Wallet grants": "Wallet grants",
   "Credit limit": "Credit limit",
   "Credit transaction ledger": "Credit transaction ledger",
   Credits: "Credits",
@@ -536,7 +536,7 @@ export const billingAdminMessages = {
   "No contact": "No contact",
   "No allowance": "No allowance",
   "No billing activity yet.": "No billing activity yet.",
-  "No credit grants in this currency.": "No credit grants in this currency.",
+  "No wallet grants in this currency.": "No wallet grants in this currency.",
   "No declines in this range.": "No declines in this range.",
   "No default rate. Usage is recorded but is not billed by this meter.":
     "No default rate. Usage is recorded but is not billed by this meter.",

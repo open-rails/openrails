@@ -63,7 +63,7 @@ func TestDisputes(t *testing.T) {
 	t.Run("OR-J46-S27/a-failed-nmi-chargeback-match-is-retried-and-books-the-entry-once", disputeNMIMatchFails)
 	t.Run("OR-J46-S28/a-chargeback-takes-its-credit-from-credit-bought-with-another-card", disputeOtherCardCredits)
 	t.Run("OR-J46-S29/another-provider-billed-subscription-on-the-card-keeps-its-paid-period", disputeOtherKeepsPaidPeriod)
-	t.Run("OR-J46-S30/a-chargeback-draws-other-lots-soonest-expiry-first-and-stops-at-zero", disputeCreditsOneBalance)
+	t.Run("OR-J46-S30/a-chargeback-draws-other-grants-soonest-expiry-first-and-stops-at-zero", disputeCreditsOneBalance)
 	t.Run("OR-J46-S31/the-program-ratios-are-read-from-the-records", disputeRatiosFromRecords)
 	t.Run("OR-J46-S32/an-nmi-chargeback-near-several-identical-charges-matches-none-by-nearness", disputeNMINotByNearness)
 }
@@ -1329,7 +1329,7 @@ func disputeBlockedCard(t *testing.T) {
 }
 
 // Credits are one balance: a chargeback of a partly spent pack takes the
-// credit its cash bought from the pack's own lot, then from credit bought
+// credit its cash bought from the pack's own grant, then from credit bought
 // with another card. Replaying it takes nothing more.
 func disputeOtherCardCredits(t *testing.T) {
 	s := newPostingShop(t)
@@ -1338,7 +1338,7 @@ func disputeOtherCardCredits(t *testing.T) {
 	cardB := saveMethod(t, a, s.p, a.aliceToken, "1111").ID
 	require.NotEqual(t, cardA, cardB)
 
-	buy := func(key string, amount int64, card billing.PaymentMethodID) (billing.PaymentID, billing.CreditGrantID) {
+	buy := func(key string, amount int64, card billing.PaymentMethodID) (billing.PaymentID, billing.WalletGrantID) {
 		price := s.pack(t, key, amount, amount, 365)
 		input := billing.CreateMyCheckoutSessionParams{Lines: []billing.LineParams{{PriceID: price}}, ExpectedTotal: ptr(amount),
 			Payment: &billing.PaymentParams{PaymentMethodID: &card}}
@@ -1350,28 +1350,28 @@ func disputeOtherCardCredits(t *testing.T) {
 		require.Equal(t, &card, invoice.Payment.PaymentMethodID)
 		require.NotNil(t, invoice.Payment.PaymentID)
 		payment := *invoice.Payment.PaymentID
-		return payment, paymentLot(t, a.alpha, s.customer, payment)
+		return payment, paymentGrant(t, a.alpha, s.customer, payment)
 	}
 
-	paymentA, lotA := buy("credits-on-card-a", 10_000_000, cardA)
+	paymentA, grantA := buy("credits-on-card-a", 10_000_000, cardA)
 	s.usage(t, 4_000_000, "use-card-a-credits")
-	require.EqualValues(t, 6_000_000, lotUnits(t, w, lotA.UUID()))
-	paymentB, lotB := buy("credits-on-card-b", 8_000_000, cardB)
+	require.EqualValues(t, 6_000_000, grantUnits(t, w, grantA.UUID()))
+	paymentB, grantB := buy("credits-on-card-b", 8_000_000, cardB)
 	balance(t, a.alpha, s.customer, 14_000_000, 0, 14_000_000)
 
 	quietFleet(t, w) // the dispute jobs run on it
 	dispute, reversal := s.chargeback(t, paymentA, "dp_card_a_credits", 1000)
 	waitDisputeJobs(t, a)
 	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
-	require.Zero(t, lotUnits(t, w, lotA.UUID()))
-	require.EqualValues(t, 4_000_000, lotUnits(t, w, lotB.UUID()), "B's lot covers the 4 spent from A")
-	require.Equal(t, []int64{-4_000_000}, lotTransactions(t, w, lotB, "refund"), "B's lot gives them; their money is breakage")
+	require.Zero(t, grantUnits(t, w, grantA.UUID()))
+	require.EqualValues(t, 4_000_000, grantUnits(t, w, grantB.UUID()), "B's grant covers the 4 spent from A")
+	require.Equal(t, []int64{-4_000_000}, grantTransactions(t, w, grantB, "refund"), "B's grant gives them; their money is breakage")
 	balance(t, a.alpha, s.customer, 4_000_000, 0, 4_000_000)
 
 	s.usage(t, 3_000_000, "use-card-b-credits")
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_card_a_credits_replayed", "charge.dispute.created", dispute)
 	waitDisputeJobs(t, a)
-	applyLotReversal(t, w, paymentA.UUID(), reversal)
+	applyGrantReversal(t, w, paymentA.UUID(), reversal)
 	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, reversal))
 	readA, err := a.alpha.Payments().Get(t.Context(), paymentA)
 	require.NoError(t, err)
@@ -1381,35 +1381,35 @@ func disputeOtherCardCredits(t *testing.T) {
 	readB, err := a.alpha.Payments().Get(t.Context(), paymentB)
 	require.NoError(t, err)
 	require.Empty(t, readB.Refunds)
-	require.EqualValues(t, 1_000_000, lotUnits(t, w, lotB.UUID()))
+	require.EqualValues(t, 1_000_000, grantUnits(t, w, grantB.UUID()))
 	after, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", s.customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.EqualValues(t, 1_000_000, after.BalanceAmount)
 	require.EqualValues(t, 1_000_000, after.AvailableAmount)
 	require.Zero(t, after.PendingAmount)
 	require.Zero(t, after.OwedAmount)
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 18_000_000, billing.BalanceTransactionSpend: -7_000_000,
-		billing.BalanceTransactionRefund: -10_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 18_000_000, billing.WalletTransactionSpend: -7_000_000,
+		billing.WalletTransactionRefund: -10_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	require.EqualValues(t, 4_000_000, revenueIn(t, a.alpha, window(w), "USD")["breakage_revenue"], "B's money for the credits it covered")
 	require.EqualValues(t, 1_000_000, held(t, a.alpha, "deferred_revenue_credit", "USD", window(w)), "B's last credit")
 	booksAudited(t, w)
 }
 
-// A chargeback's shortfall comes out of the customer's other live lots,
+// A chargeback's shortfall comes out of the customer's other live grants,
 // soonest expiry first, paid or given, credit without expiry last. One the
 // balance cannot cover takes what is left, records it and owes nothing.
 func disputeCreditsOneBalance(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
-	pack := func(key string, units int64, days int) (billing.PaymentID, billing.CreditGrantID) {
+	pack := func(key string, units int64, days int) (billing.PaymentID, billing.WalletGrantID) {
 		return s.buy(t, s.pack(t, key, units, units, days), units, key)
 	}
-	paymentA, lotA := pack("pack-a", 10_000_000, 365)
+	paymentA, grantA := pack("pack-a", 10_000_000, 365)
 	s.usage(t, 7_000_000, "use-pack-a")
-	require.EqualValues(t, 3_000_000, lotUnits(t, w, lotA.UUID()))
-	paymentLate, lotLate := pack("pack-late", 4_000_000, 200)
-	_, lotSoon := pack("pack-soon", 4_000_000, 30)
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
+	require.EqualValues(t, 3_000_000, grantUnits(t, w, grantA.UUID()))
+	paymentLate, grantLate := pack("pack-late", 4_000_000, 200)
+	_, grantSoon := pack("pack-soon", 4_000_000, 30)
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "goodwill"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 13_000_000, 0, 13_000_000)
 
@@ -1417,23 +1417,23 @@ func disputeCreditsOneBalance(t *testing.T) {
 	_, first := s.chargeback(t, paymentA, "dp_one_balance_a", 1000)
 	waitDisputeJobs(t, a)
 	require.EqualValues(t, 10_000_000, creditAdjustmentUnits(t, w, first))
-	require.Zero(t, lotUnits(t, w, lotA.UUID()))
-	require.Zero(t, lotUnits(t, w, lotSoon.UUID()), "the lot expiring soonest is drawn next")
-	require.EqualValues(t, 1_000_000, lotUnits(t, w, lotLate.UUID()))
-	require.EqualValues(t, 2_000_000, lotUnits(t, w, gift[0].ID.UUID()), "credit without expiry is drawn last")
+	require.Zero(t, grantUnits(t, w, grantA.UUID()))
+	require.Zero(t, grantUnits(t, w, grantSoon.UUID()), "the grant expiring soonest is drawn next")
+	require.EqualValues(t, 1_000_000, grantUnits(t, w, grantLate.UUID()))
+	require.EqualValues(t, 2_000_000, grantUnits(t, w, gift[0].ID.UUID()), "credit without expiry is drawn last")
 	balance(t, a.alpha, s.customer, 3_000_000, 0, 3_000_000)
 
 	_, second := s.chargeback(t, paymentLate, "dp_one_balance_late", 400)
 	waitDisputeJobs(t, a)
 	require.EqualValues(t, 3_000_000, creditAdjustmentUnits(t, w, second), "4 owed back, 3 left to take")
-	require.Zero(t, lotUnits(t, w, lotLate.UUID()))
-	require.Zero(t, lotUnits(t, w, gift[0].ID.UUID()))
+	require.Zero(t, grantUnits(t, w, grantLate.UUID()))
+	require.Zero(t, grantUnits(t, w, gift[0].ID.UUID()))
 	after, err := invoke[*billing.Balance](t.Context(), a.alpha, "GetBalance", s.customer, billing.GetBalanceParams{Currency: "USD"})
 	require.NoError(t, err)
 	require.Zero(t, after.BalanceAmount)
 	require.Zero(t, after.OwedAmount)
-	require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 20_000_000, billing.BalanceTransactionSpend: -7_000_000,
-		billing.BalanceTransactionRefund: -13_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
+	require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 20_000_000, billing.WalletTransactionSpend: -7_000_000,
+		billing.WalletTransactionRefund: -13_000_000}, balanceMoves(t, a.alpha, s.customer, "USD"))
 	booksAudited(t, w)
 }
 

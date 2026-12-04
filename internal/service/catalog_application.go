@@ -352,9 +352,9 @@ func (s *Service) writeCatalogProduct(ctx context.Context, p *billing.Product, k
 	}
 	// An omitted list is empty: a product's update refuses a null one.
 	entitlements, required = append([]string{}, entitlements...), append([]string{}, required...)
-	var credit *catalogwire.CreditGrantSpec
-	if decl.CreditGrant.Set && !decl.CreditGrant.Null {
-		credit = &decl.CreditGrant.Value
+	var credit *catalogwire.WalletGrantSpec
+	if decl.WalletGrant.Set && !decl.WalletGrant.Null {
+		credit = &decl.WalletGrant.Value
 	}
 	var tierGroup *string
 	if decl.TierGroup.Value != "" {
@@ -362,12 +362,12 @@ func (s *Service) writeCatalogProduct(ctx context.Context, p *billing.Product, k
 	}
 	if p == nil {
 		p, err = s.CreateProduct(ctx, billing.CreateProductParams{Key: key, DisplayName: decl.DisplayName.Value, Description: decl.Description.Value, Archived: decl.Archived.Value,
-			TierGroup: tierGroup, TierRank: decl.TierRank.Value, Ownership: decl.Ownership.Value, Entitlements: entitlements, RequiredEntitlements: required, CreditGrant: credit})
+			TierGroup: tierGroup, TierRank: decl.TierRank.Value, Ownership: decl.Ownership.Value, Entitlements: entitlements, RequiredEntitlements: required, WalletGrant: credit})
 	} else {
 		req := UpdateProductRequest{SkipRailSync: true, DeferCreditPriceValidation: true,
 			DisplayName: &decl.DisplayName.Value, Description: &decl.Description.Value, TierRank: &decl.TierRank.Value, Archived: &decl.Archived.Value,
 			SetOwnership: true, Ownership: decl.Ownership.Value, SetEntitlements: true, Entitlements: entitlements,
-			SetRequiredEntitlements: true, RequiredEntitlements: required, SetCreditGrant: true, CreditGrant: credit, SetTierGroup: true, TierGroup: tierGroup}
+			SetRequiredEntitlements: true, RequiredEntitlements: required, SetWalletGrant: true, WalletGrant: credit, SetTierGroup: true, TierGroup: tierGroup}
 		if productApplicationChanges(p, req) {
 			p, err = s.patchProduct(ctx, p.ID, req)
 		}
@@ -376,7 +376,7 @@ func (s *Service) writeCatalogProduct(ctx context.Context, p *billing.Product, k
 		return nil, err
 	}
 	if !p.Archived {
-		if err := s.validateProductCreditUpdate(ctx, p.ID, p.CreditGrant); err != nil {
+		if err := s.validateProductCreditUpdate(ctx, p.ID, p.WalletGrant); err != nil {
 			return nil, err
 		}
 	}
@@ -391,7 +391,7 @@ func declaredOwnership(p *billing.Product) catalogwire.Ownership {
 }
 
 func productApplicationChanges(p *billing.Product, r UpdateProductRequest) bool {
-	return r.SetCreditGrant && !reflect.DeepEqual(r.CreditGrant, p.CreditGrant) || r.DisplayName != nil && *r.DisplayName != p.DisplayName || r.Description != nil && *r.Description != p.Description || r.TierRank != nil && *r.TierRank != p.TierRank || r.SetOwnership && r.Ownership != declaredOwnership(p) || r.Archived != nil && *r.Archived != p.Archived || r.SetTierGroup && !reflect.DeepEqual(r.TierGroup, p.TierGroup) || r.SetEntitlements && !slices.Equal(r.Entitlements, p.Entitlements) || r.SetRequiredEntitlements && !slices.Equal(r.RequiredEntitlements, p.RequiredEntitlements)
+	return r.SetWalletGrant && !reflect.DeepEqual(r.WalletGrant, p.WalletGrant) || r.DisplayName != nil && *r.DisplayName != p.DisplayName || r.Description != nil && *r.Description != p.Description || r.TierRank != nil && *r.TierRank != p.TierRank || r.SetOwnership && r.Ownership != declaredOwnership(p) || r.Archived != nil && *r.Archived != p.Archived || r.SetTierGroup && !reflect.DeepEqual(r.TierGroup, p.TierGroup) || r.SetEntitlements && !slices.Equal(r.Entitlements, p.Entitlements) || r.SetRequiredEntitlements && !slices.Equal(r.RequiredEntitlements, p.RequiredEntitlements)
 }
 
 func (s *Service) applyCatalogPrices(ctx context.Context, product *billing.Product, declarations map[string]catalogwire.ApplyPrice, receipt *billing.CatalogApplicationReceipt) error {

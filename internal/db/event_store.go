@@ -51,7 +51,7 @@ func EventStoreOf(q *gen.Queries) *eventstore.Store {
 
 // UsageLedger posts the usage the event store took and what running charges
 // accrued. The runtime binds the money service, so code holding only a
-// transaction (credit lots, a merchant purge, a usage delivery) reaches it.
+// transaction (wallet grants, a merchant purge, a usage delivery) reaches it.
 type UsageLedger interface {
 	// PostUsage posts, at now, what a customer's usage and running charges
 	// in a currency cost and the balance has not taken: the usage that

@@ -174,7 +174,7 @@ COMMENT ON COLUMN billing.merchant_config_changes.changes IS 'The changed fields
 CREATE INDEX merchant_config_changes_object_idx ON billing.merchant_config_changes (merchant_id, object_type, object_id, occurred_at);
 CREATE INDEX merchant_config_changes_occurred_at_idx ON billing.merchant_config_changes (merchant_id, occurred_at);
 
--- Append-only. A merchant purge keeps it, like balance transactions.
+-- Append-only. A merchant purge keeps it, like wallet transactions.
 -- It is not in the billing restore guard: a destination records its own
 -- configuration's history as soon as that configuration loads, and could
 -- never delete it, so an archive's entries join it.
@@ -649,12 +649,12 @@ CREATE TABLE billing.products (
     updated_at timestamptz NOT NULL DEFAULT now(),
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     revision bigint NOT NULL DEFAULT 1 CHECK (revision >= 1),
-    credit_grant jsonb CHECK (credit_grant IS NULL OR (
-        jsonb_typeof(credit_grant) = 'object'
-        AND COALESCE((credit_grant ->> 'currency') ~ '^[A-Z0-9]{3,12}$', false)
-        AND COALESCE((credit_grant ->> 'expires_after_days')::integer BETWEEN 1 AND 36500, false)
-        AND ((COALESCE((credit_grant ->> 'amount')::bigint > 0, false) AND NOT COALESCE((credit_grant ->> 'from_payment')::boolean, false))
-            OR (NOT (credit_grant ? 'amount') AND COALESCE((credit_grant ->> 'from_payment')::boolean, false)))
+    wallet_grant jsonb CHECK (wallet_grant IS NULL OR (
+        jsonb_typeof(wallet_grant) = 'object'
+        AND COALESCE((wallet_grant ->> 'currency') ~ '^[A-Z0-9]{3,12}$', false)
+        AND COALESCE((wallet_grant ->> 'expires_after_days')::integer BETWEEN 1 AND 36500, false)
+        AND ((COALESCE((wallet_grant ->> 'amount')::bigint > 0, false) AND NOT COALESCE((wallet_grant ->> 'from_payment')::boolean, false))
+            OR (NOT (wallet_grant ? 'amount') AND COALESCE((wallet_grant ->> 'from_payment')::boolean, false)))
     )),
     ownership text CHECK (ownership IN ('unique', 'consumable', 'extend')),
     deleted_at timestamptz,
@@ -668,7 +668,7 @@ COMMENT ON TABLE billing.products IS 'The things a merchant sells (catalog produ
 COMMENT ON COLUMN billing.products.tier_group IS 'Products in one group are mutually exclusive: moving between them is an upgrade or downgrade.';
 COMMENT ON COLUMN billing.products.tier_rank IS 'Higher is more premium; orders upgrades and downgrades within tier_group.';
 COMMENT ON COLUMN billing.products.revision IS 'Advances when the product changes, its entitlement keys included.';
-COMMENT ON COLUMN billing.products.credit_grant IS 'The credit a purchase grants; accepted purchases freeze its amount and expiry.';
+COMMENT ON COLUMN billing.products.wallet_grant IS 'The credit a purchase grants; accepted purchases freeze its amount and expiry.';
 COMMENT ON COLUMN billing.products.ownership IS 'How holdings combine: unique (one live, per tier group), consumable (units stack) or extend (windows queue); NULL derives it.';
 COMMENT ON COLUMN billing.products.deleted_at IS 'Declaring the key again revives a deleted product.';
 COMMENT ON COLUMN billing.products.required_entitlements IS 'Keys a customer must hold to order the product, in byte order.';
@@ -1106,7 +1106,7 @@ CREATE TABLE billing.money_accounts (
     CONSTRAINT money_accounts_balance_opened_check CHECK (balance_opened_at IS NOT NULL OR (balance = 0 AND owed = 0))
 );
 COMMENT ON TABLE billing.money_accounts IS 'A customer''s money in one currency or unit, read in one row on the admission path: its balance and what it owes, its billing settings, its trust tier and when its usage next posts and bills. Any writer opens it with the defaults.';
-COMMENT ON COLUMN billing.money_accounts.balance IS 'Its lots'' remaining units. Moved only by balance.Post with each transaction, as owed is.';
+COMMENT ON COLUMN billing.money_accounts.balance IS 'Its grants'' remaining units. Moved only by balance.Post with each transaction, as owed is.';
 COMMENT ON COLUMN billing.money_accounts.owed IS 'What the customer owes in arrears (positive), the sum of its owed transactions; nothing is owed in a merchant''s own unit.';
 COMMENT ON COLUMN billing.money_accounts.balance_opened_at IS 'When the customer first held or owed in the currency, NULL before: the anchor of its anniversary usage periods.';
 COMMENT ON COLUMN billing.money_accounts.billing_mode IS 'Prepaid or billed in arrears; NULL until a settings write chooses it, read as prepaid.';
@@ -1589,7 +1589,7 @@ CREATE TABLE billing.checkout_session_lines (
     billing_interval_hours integer CHECK (billing_interval_hours > 0),
     billing_interval_months integer CHECK (billing_interval_months BETWEEN 1 AND 1200),
     access_duration_hours integer CHECK (access_duration_hours > 0),
-    credit_grant jsonb,
+    wallet_grant jsonb,
     provider_access_default boolean NOT NULL DEFAULT false,
     PRIMARY KEY (merchant_id, checkout_session_id, "position"),
     FOREIGN KEY (merchant_id, checkout_session_id) REFERENCES billing.checkout_sessions (merchant_id, id) ON DELETE CASCADE,
@@ -1743,7 +1743,7 @@ COMMENT ON COLUMN billing.invoices.pay_url_secret_hash IS 'sha256 of a merchant 
 COMMENT ON COLUMN billing.invoices.pay_url_expires_at IS 'When the pay URL stops working; the invoice stays open after it.';
 COMMENT ON COLUMN billing.invoices.success_url IS 'Where a merchant invoice''s pay URL returns once paid.';
 COMMENT ON COLUMN billing.invoices.due_at IS 'When a renewal is owed: its period''s start; a usage invoice''s issue plus the customer''s net terms (a draft''s: its period''s end). An open invoice past it is overdue.';
-COMMENT ON COLUMN billing.invoices.amount_paid IS 'What of a usage invoice''s total is paid: the lots its postings drew, funding that repaid its owed, its payments and remittances; the total less what it still has due. Complete once it is the total.';
+COMMENT ON COLUMN billing.invoices.amount_paid IS 'What of a usage invoice''s total is paid: the grants its postings drew, funding that repaid its owed, its payments and remittances; the total less what it still has due. Complete once it is the total.';
 COMMENT ON COLUMN billing.invoices.collection_method IS 'How every bill is collected, whatever its origin: charge_automatically (OpenRails, or the provider that bills it, charges the card on file when it is due, then retries on the merchant''s current dunning policy) or send_invoice (the customer pays it by its due-by, its case''s end for a renewal; nothing is charged automatically). Set at issue: a renewal charge_automatically when its card can be charged, else send_invoice until a card is supplied; a checkout''s and a provider''s bill charge_automatically; a usage invoice by its customer''s invoice profile under the merchant''s usage terms, else send_invoice, which an open one follows when it changes; a merchant''s invoice as the merchant sends it.';
 COMMENT ON COLUMN billing.invoices.next_collection_attempt_at IS 'When OpenRails next charges the bill: a usage invoice''s due date, a merchant invoice''s creation, a renewal its PSP refused for the merchant re-sent after a backoff, a resumed case''s budget day, or the next dunning retry, which the dunning decision (collection.Decline) sets from the merchant''s current policy, network advice and the case''s cap. NULL while none is scheduled (dunning_wait says why) or for a renewal before its first charge, or after one that moved no money, which its subscription''s period end makes due.';
 COMMENT ON COLUMN billing.invoices.dunning_declines IS 'Declines charged against the dunning case''s retry budget: the merchant''s current policy allows its cycle''s retries plus the first charge. Only the dunning decision counts one: a stale completion, a refusal for the merchant, the customer''s own attempt, a fix-card or non-recoverable decline and a try-again answer on the quick ladder are recorded in payment_attempts but not charged, so this is not derived from them. Non-null exactly on bills OpenRails collects on a schedule.';
@@ -1968,7 +1968,7 @@ CREATE TABLE billing.invoice_lines (
     claim_key text,
     billing_interval_hours integer CHECK (billing_interval_hours > 0),
     access_duration_hours integer CHECK (access_duration_hours > 0),
-    credit_grant jsonb,
+    wallet_grant jsonb,
     subscription_id uuid,
     product_access_id uuid,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -2073,7 +2073,7 @@ $$;
 CREATE TRIGGER guard_invoice_line_service BEFORE UPDATE OF service_starts_at, service_ends_at, service_ended_at ON billing.invoice_lines
     FOR EACH ROW EXECUTE FUNCTION billing.guard_invoice_line_service();
 
-CREATE TABLE billing.credit_lots (
+CREATE TABLE billing.wallet_grants (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     customer_id uuid NOT NULL,
@@ -2096,75 +2096,75 @@ CREATE TABLE billing.credit_lots (
     emptied_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT credit_lots_customer_id_unit_id_key UNIQUE (merchant_id, customer_id, unit, id),
-    CONSTRAINT credit_lots_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT credit_lots_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
-    CONSTRAINT credit_lots_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
-    CONSTRAINT credit_lots_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines (merchant_id, id),
-    CONSTRAINT credit_lots_paid_check CHECK ((paid_amount IS NULL) = (paid_currency IS NULL)),
-    CONSTRAINT credit_lots_funding_check CHECK ((funding_source IN ('purchase', 'recurring')) = (paid_amount IS NOT NULL) OR funding_source = 'import'),
-    CONSTRAINT credit_lots_remaining_check CHECK (units_remaining BETWEEN 0 AND units),
-    CONSTRAINT credit_lots_emptied_check CHECK ((units_remaining = 0) = (emptied_at IS NOT NULL)),
-    CONSTRAINT credit_lots_valid_window_check CHECK (expires_at IS NULL OR starts_at < expires_at),
-    CONSTRAINT credit_lots_paid_currency_registry_check CHECK (paid_currency IS NULL
+    CONSTRAINT wallet_grants_customer_id_unit_id_key UNIQUE (merchant_id, customer_id, unit, id),
+    CONSTRAINT wallet_grants_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
+    CONSTRAINT wallet_grants_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
+    CONSTRAINT wallet_grants_product_id_fkey FOREIGN KEY (merchant_id, product_id) REFERENCES billing.products (merchant_id, id),
+    CONSTRAINT wallet_grants_invoice_line_id_fkey FOREIGN KEY (merchant_id, invoice_line_id) REFERENCES billing.invoice_lines (merchant_id, id),
+    CONSTRAINT wallet_grants_paid_check CHECK ((paid_amount IS NULL) = (paid_currency IS NULL)),
+    CONSTRAINT wallet_grants_funding_check CHECK ((funding_source IN ('purchase', 'recurring')) = (paid_amount IS NOT NULL) OR funding_source = 'import'),
+    CONSTRAINT wallet_grants_remaining_check CHECK (units_remaining BETWEEN 0 AND units),
+    CONSTRAINT wallet_grants_emptied_check CHECK ((units_remaining = 0) = (emptied_at IS NOT NULL)),
+    CONSTRAINT wallet_grants_valid_window_check CHECK (expires_at IS NULL OR starts_at < expires_at),
+    CONSTRAINT wallet_grants_paid_currency_registry_check CHECK (paid_currency IS NULL
         OR paid_currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
-COMMENT ON TABLE billing.credit_lots IS 'Credit lots: prepaid money or units added to a customer''s balance (bought, given, imported or usage given back), each with its own expiry; spending takes the soonest-expiring first. Its units move only by balance_transactions naming it. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.credit_lots.unit IS 'What the lot counts: a registry currency, or a merchant-defined unit.';
-COMMENT ON COLUMN billing.credit_lots.unit_scale IS 'The decimal scale the lot''s units were written at: the registry''s for a currency, the merchant''s declaration for its own unit when the lot was made. A configuration that later rescales a unit with lots is caught at load.';
-COMMENT ON COLUMN billing.credit_lots.units_remaining IS 'Units left: units plus the balance transactions naming the lot. Only ever falls, moved by balance.Post with each transaction.';
-COMMENT ON COLUMN billing.credit_lots.emptied_at IS 'When units_remaining reached zero; NULL while any is left.';
-COMMENT ON COLUMN billing.credit_lots.funding_source IS 'purchase and recurring were paid (a one-off invoice line, or a recurring price''s cycle); grant and promotion were given; import came from another system and may declare what was paid.';
-COMMENT ON COLUMN billing.credit_lots.paid_amount IS 'What was paid for the lot, in paid_currency (a registry currency); NULL for a gift. Its units are worth paid_amount - floor(paid_amount * consumed / units). A lot of usage given back (source usage_reversal) is worth its units at face.';
-COMMENT ON COLUMN billing.credit_lots.source IS 'The label the funding named, part of its once-only key; usage_reversal for usage given back.';
-COMMENT ON COLUMN billing.credit_lots.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the lot. Unique per customer.';
-COMMENT ON COLUMN billing.credit_lots.invoker IS 'Who funded the lot: the customer, or the staff or host that granted it.';
+COMMENT ON TABLE billing.wallet_grants IS 'Wallet grants: prepaid money or units added to a customer''s balance (bought, given, imported or usage given back), each with its own expiry; spending takes the soonest-expiring first. Its units move only by wallet_transactions naming it. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.wallet_grants.unit IS 'What the grant counts: a registry currency, or a merchant-defined unit.';
+COMMENT ON COLUMN billing.wallet_grants.unit_scale IS 'The decimal scale the grant''s units were written at: the registry''s for a currency, the merchant''s declaration for its own unit when the grant was made. A configuration that later rescales a unit with grants is caught at load.';
+COMMENT ON COLUMN billing.wallet_grants.units_remaining IS 'Units left: units plus the wallet transactions naming the grant. Only ever falls, moved by balance.Post with each transaction.';
+COMMENT ON COLUMN billing.wallet_grants.emptied_at IS 'When units_remaining reached zero; NULL while any is left.';
+COMMENT ON COLUMN billing.wallet_grants.funding_source IS 'purchase and recurring were paid (a one-off invoice line, or a recurring price''s cycle); grant and promotion were given; import came from another system and may declare what was paid.';
+COMMENT ON COLUMN billing.wallet_grants.paid_amount IS 'What was paid for the grant, in paid_currency (a registry currency); NULL for a gift. Its units are worth paid_amount - floor(paid_amount * consumed / units). A grant of usage given back (source usage_reversal) is worth its units at face.';
+COMMENT ON COLUMN billing.wallet_grants.source IS 'The label the funding named, part of its once-only key; usage_reversal for usage given back.';
+COMMENT ON COLUMN billing.wallet_grants.source_id IS 'The funding''s own id: the caller''s key, or the payment that bought the grant. Unique per customer.';
+COMMENT ON COLUMN billing.wallet_grants.invoker IS 'Who funded the grant: the customer, or the staff or host that granted it.';
 
-CREATE INDEX credit_lots_live_idx ON billing.credit_lots (merchant_id, customer_id, unit, expires_at)
+CREATE INDEX wallet_grants_live_idx ON billing.wallet_grants (merchant_id, customer_id, unit, expires_at)
     WHERE units_remaining > 0;
-COMMENT ON INDEX billing.credit_lots_live_idx IS 'Lots with units left for spending and expiry.';
-CREATE INDEX credit_lots_expiry_due_idx ON billing.credit_lots (expires_at, merchant_id, id)
+COMMENT ON INDEX billing.wallet_grants_live_idx IS 'Grants with units left for spending and expiry.';
+CREATE INDEX wallet_grants_expiry_due_idx ON billing.wallet_grants (expires_at, merchant_id, id)
     WHERE expires_at IS NOT NULL AND units_remaining > 0;
-CREATE INDEX credit_lots_open_idx ON billing.credit_lots (merchant_id, (COALESCE(emptied_at, 'infinity'::timestamptz)));
-COMMENT ON INDEX billing.credit_lots_open_idx IS 'The lots still open at an instant: unspent credit is read by it.';
-CREATE INDEX credit_lots_unit_scale_idx ON billing.credit_lots (merchant_id, unit, unit_scale);
-CREATE UNIQUE INDEX credit_lots_customer_id_source_id_key ON billing.credit_lots (merchant_id, customer_id, source_id)
+CREATE INDEX wallet_grants_open_idx ON billing.wallet_grants (merchant_id, (COALESCE(emptied_at, 'infinity'::timestamptz)));
+COMMENT ON INDEX billing.wallet_grants_open_idx IS 'The grants still open at an instant: unspent credit is read by it.';
+CREATE INDEX wallet_grants_unit_scale_idx ON billing.wallet_grants (merchant_id, unit, unit_scale);
+CREATE UNIQUE INDEX wallet_grants_customer_id_source_id_key ON billing.wallet_grants (merchant_id, customer_id, source_id)
     WHERE source_id IS NOT NULL;
-COMMENT ON INDEX billing.credit_lots_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
-CREATE UNIQUE INDEX credit_lots_payment_id_key ON billing.credit_lots (merchant_id, payment_id)
+COMMENT ON INDEX billing.wallet_grants_customer_id_source_id_key IS 'A funding happens at most once at its key (merchant, customer, source_id), whatever its source label.';
+CREATE UNIQUE INDEX wallet_grants_payment_id_key ON billing.wallet_grants (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
-CREATE INDEX credit_lots_customer_id_created_at_idx ON billing.credit_lots (merchant_id, customer_id, created_at, id);
-CREATE INDEX credit_lots_created_at_idx ON billing.credit_lots (merchant_id, created_at);
-CREATE INDEX credit_lots_product_id_idx ON billing.credit_lots (merchant_id, product_id)
+CREATE INDEX wallet_grants_customer_id_created_at_idx ON billing.wallet_grants (merchant_id, customer_id, created_at, id);
+CREATE INDEX wallet_grants_created_at_idx ON billing.wallet_grants (merchant_id, created_at);
+CREATE INDEX wallet_grants_product_id_idx ON billing.wallet_grants (merchant_id, product_id)
     WHERE product_id IS NOT NULL;
 
--- A lot's facts never change; its remaining units only fall, and it is
+-- A grant's facts never change; its remaining units only fall, and it is
 -- emptied once.
-CREATE FUNCTION billing.guard_credit_lot_facts() RETURNS trigger
+CREATE FUNCTION billing.guard_wallet_grant_facts() RETURNS trigger
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
 BEGIN
     IF TG_OP = 'DELETE'
        OR (to_jsonb(NEW) - ARRAY['units_remaining', 'emptied_at']) IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['units_remaining', 'emptied_at'])
        OR NEW.units_remaining > OLD.units_remaining
        OR OLD.emptied_at IS NOT NULL AND NEW.emptied_at IS DISTINCT FROM OLD.emptied_at THEN
-        RAISE EXCEPTION 'credit lot facts are immutable and its remaining units only fall' USING ERRCODE = '23514';
+        RAISE EXCEPTION 'wallet grant facts are immutable and its remaining units only fall' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER guard_credit_lot_facts BEFORE DELETE OR UPDATE ON billing.credit_lots
-    FOR EACH ROW EXECUTE FUNCTION billing.guard_credit_lot_facts();
-CREATE TRIGGER immutable_credit_lots_truncate BEFORE TRUNCATE ON billing.credit_lots
+CREATE TRIGGER guard_wallet_grant_facts BEFORE DELETE OR UPDATE ON billing.wallet_grants
+    FOR EACH ROW EXECUTE FUNCTION billing.guard_wallet_grant_facts();
+CREATE TRIGGER immutable_wallet_grants_truncate BEFORE TRUNCATE ON billing.wallet_grants
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
-CREATE TABLE billing.balance_transactions (
+CREATE TABLE billing.wallet_transactions (
     merchant_id uuid NOT NULL REFERENCES billing.merchants (id) ON DELETE RESTRICT,
     id uuid NOT NULL DEFAULT uuidv7(),
     customer_id uuid NOT NULL,
     currency text NOT NULL CHECK (currency ~ '^[A-Z0-9]{3,12}$'),
     type text NOT NULL,
-    lot_id uuid,
+    grant_id uuid,
     amount bigint NOT NULL,
     owed bigint NOT NULL,
     invoice_id uuid,
@@ -2177,51 +2177,51 @@ CREATE TABLE billing.balance_transactions (
     occurred_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (merchant_id, id),
-    CONSTRAINT balance_transactions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
-    CONSTRAINT balance_transactions_lot_id_fkey FOREIGN KEY (merchant_id, customer_id, currency, lot_id) REFERENCES billing.credit_lots (merchant_id, customer_id, unit, id),
-    CONSTRAINT balance_transactions_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
-    CONSTRAINT balance_transactions_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
-    CONSTRAINT balance_transactions_type_check CHECK (
-        type = 'deposit' AND lot_id IS NOT NULL AND amount > 0 AND owed = 0
-        OR type = 'spend' AND lot_id IS NOT NULL AND amount <> 0 AND owed = 0
-        OR type IN ('expire', 'refund') AND lot_id IS NOT NULL AND amount < 0 AND owed = 0
-        OR type = 'owed_accrual' AND lot_id IS NULL AND amount = 0 AND owed <> 0
-        OR type IN ('owed_payment', 'owed_writeoff') AND lot_id IS NULL AND amount = 0 AND owed < 0
-        OR type = 'owed_repayment' AND lot_id IS NOT NULL AND amount < 0 AND owed = amount
-        OR type = 'owed_reopened' AND lot_id IS NULL AND amount = 0 AND owed > 0),
-    CONSTRAINT balance_transactions_owed_currency_check CHECK (owed = 0
+    CONSTRAINT wallet_transactions_customer_id_fkey FOREIGN KEY (merchant_id, customer_id) REFERENCES billing.customers (merchant_id, id),
+    CONSTRAINT wallet_transactions_grant_id_fkey FOREIGN KEY (merchant_id, customer_id, currency, grant_id) REFERENCES billing.wallet_grants (merchant_id, customer_id, unit, id),
+    CONSTRAINT wallet_transactions_invoice_id_fkey FOREIGN KEY (merchant_id, customer_id, invoice_id) REFERENCES billing.invoices (merchant_id, customer_id, id),
+    CONSTRAINT wallet_transactions_payment_id_fkey FOREIGN KEY (merchant_id, customer_id, payment_id) REFERENCES billing.payments (merchant_id, customer_id, id),
+    CONSTRAINT wallet_transactions_type_check CHECK (
+        type = 'deposit' AND grant_id IS NOT NULL AND amount > 0 AND owed = 0
+        OR type = 'spend' AND grant_id IS NOT NULL AND amount <> 0 AND owed = 0
+        OR type IN ('expire', 'refund') AND grant_id IS NOT NULL AND amount < 0 AND owed = 0
+        OR type = 'owed_accrual' AND grant_id IS NULL AND amount = 0 AND owed <> 0
+        OR type IN ('owed_payment', 'owed_writeoff') AND grant_id IS NULL AND amount = 0 AND owed < 0
+        OR type = 'owed_repayment' AND grant_id IS NOT NULL AND amount < 0 AND owed = amount
+        OR type = 'owed_reopened' AND grant_id IS NULL AND amount = 0 AND owed > 0),
+    CONSTRAINT wallet_transactions_owed_currency_check CHECK (owed = 0
         OR currency IN ('AED', 'AUD', 'BRL', 'CAD', 'CHF', 'CNY', 'CZK', 'DKK', 'EUR', 'GBP', 'HKD', 'ILS', 'INR', 'JPY', 'KRW', 'MXN', 'MYR', 'NOK', 'NZD', 'PHP', 'PLN', 'PYUSD', 'SAR', 'SEK', 'SGD', 'SOL', 'THB', 'TRY', 'USD', 'USD1', 'USDC', 'USDG', 'USDT', 'ZAR'))
 );
-COMMENT ON TABLE billing.balance_transactions IS 'Every movement of a customer''s balance and of what it owes, single-entry and append-only: amount moves the balance (and the lot it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.';
-COMMENT ON COLUMN billing.balance_transactions.type IS 'deposit (a lot''s units added); spend (drawn from a lot; positive: usage given back as a new lot); expire (a lot''s rest lapsed); refund (live units a settled refund or chargeback withdrew); owed_accrual (usage owed; negative: taken back), owed_payment (collected), owed_writeoff (waived), owed_repayment (paid from a lot: amount and owed fall together), owed_reopened (owed again after a chargeback).';
-COMMENT ON COLUMN billing.balance_transactions.occurred_at IS 'When the movement happened on the clock of the write that made it, as payments are dated; owed a posting accrues is dated in its pricing period: revenue and balances are read at it.';
-COMMENT ON COLUMN billing.balance_transactions.created_at IS 'When it was stored, under the customer''s lock: strictly increasing per customer and currency (balance.Post).';
-COMMENT ON COLUMN billing.balance_transactions.resource IS 'What the movement charged for; on owed, the usage invoice line kind that bills it (metered:<meter>, running_charge, chargeback), else its source.';
-COMMENT ON COLUMN billing.balance_transactions.operation IS 'The engine-composed kind of money write (capture, spend, deposit, usage_posting, ...): with source and source_id the once-only key a caller''s retry lands on.';
-COMMENT ON COLUMN billing.balance_transactions.payment_id IS 'The payment the movement records: the usage invoice payment that paid owed, or the reversal whose adjustment withdrew units.';
-COMMENT ON COLUMN billing.balance_transactions.invoice_id IS 'The invoice the movement pays or bills: a usage invoice''s posting legs (lots drawn, owed accrued, a fall credited), and what pays its owed.';
+COMMENT ON TABLE billing.wallet_transactions IS 'Every movement of a customer''s balance and of what it owes, single-entry and append-only: amount moves the balance (and the grant it names), owed what the customer owes in arrears. Never updated: a reversal is a new row. Retention: permanent, never pruned.';
+COMMENT ON COLUMN billing.wallet_transactions.type IS 'deposit (a grant''s units added); spend (drawn from a grant; positive: usage given back as a new grant); expire (a grant''s rest lapsed); refund (live units a settled refund or chargeback withdrew); owed_accrual (usage owed; negative: taken back), owed_payment (collected), owed_writeoff (waived), owed_repayment (paid from a grant: amount and owed fall together), owed_reopened (owed again after a chargeback).';
+COMMENT ON COLUMN billing.wallet_transactions.occurred_at IS 'When the movement happened on the clock of the write that made it, as payments are dated; owed a posting accrues is dated in its pricing period: revenue and balances are read at it.';
+COMMENT ON COLUMN billing.wallet_transactions.created_at IS 'When it was stored, under the customer''s lock: strictly increasing per customer and currency (balance.Post).';
+COMMENT ON COLUMN billing.wallet_transactions.resource IS 'What the movement charged for; on owed, the usage invoice line kind that bills it (metered:<meter>, running_charge, chargeback), else its source.';
+COMMENT ON COLUMN billing.wallet_transactions.operation IS 'The engine-composed kind of money write (capture, spend, deposit, usage_posting, ...): with source and source_id the once-only key a caller''s retry lands on.';
+COMMENT ON COLUMN billing.wallet_transactions.payment_id IS 'The payment the movement records: the usage invoice payment that paid owed, or the reversal whose adjustment withdrew units.';
+COMMENT ON COLUMN billing.wallet_transactions.invoice_id IS 'The invoice the movement pays or bills: a usage invoice''s posting legs (grants drawn, owed accrued, a fall credited), and what pays its owed.';
 
-CREATE UNIQUE INDEX balance_transactions_once_key ON billing.balance_transactions (merchant_id, customer_id, currency, operation, source, source_id, type, lot_id) NULLS NOT DISTINCT;
-COMMENT ON INDEX billing.balance_transactions_once_key IS 'Each movement happens once at its key: balance.Post inserts ON CONFLICT DO NOTHING and moves the lot and balance only when it inserted. lot_id is part of it (one spend leg per lot drawn).';
-CREATE UNIQUE INDEX balance_transactions_lot_once_key ON billing.balance_transactions (merchant_id, lot_id, type)
+CREATE UNIQUE INDEX wallet_transactions_once_key ON billing.wallet_transactions (merchant_id, customer_id, currency, operation, source, source_id, type, grant_id) NULLS NOT DISTINCT;
+COMMENT ON INDEX billing.wallet_transactions_once_key IS 'Each movement happens once at its key: balance.Post inserts ON CONFLICT DO NOTHING and moves the grant and balance only when it inserted. grant_id is part of it (one spend leg per grant drawn).';
+CREATE UNIQUE INDEX wallet_transactions_grant_once_key ON billing.wallet_transactions (merchant_id, grant_id, type)
     WHERE type IN ('deposit', 'expire');
-COMMENT ON INDEX billing.balance_transactions_lot_once_key IS 'One deposit and one expiry per lot.';
-CREATE INDEX balance_transactions_customer_id_created_at_idx ON billing.balance_transactions (merchant_id, customer_id, currency, created_at DESC, id);
-CREATE INDEX balance_transactions_customer_id_source_idx ON billing.balance_transactions (merchant_id, customer_id, source);
-CREATE INDEX balance_transactions_lot_id_idx ON billing.balance_transactions (merchant_id, lot_id, id)
-    WHERE lot_id IS NOT NULL;
-CREATE INDEX balance_transactions_occurred_at_idx ON billing.balance_transactions (merchant_id, occurred_at);
-CREATE INDEX balance_transactions_payment_id_idx ON billing.balance_transactions (merchant_id, payment_id)
+COMMENT ON INDEX billing.wallet_transactions_grant_once_key IS 'One deposit and one expiry per grant.';
+CREATE INDEX wallet_transactions_customer_id_created_at_idx ON billing.wallet_transactions (merchant_id, customer_id, currency, created_at DESC, id);
+CREATE INDEX wallet_transactions_customer_id_source_idx ON billing.wallet_transactions (merchant_id, customer_id, source);
+CREATE INDEX wallet_transactions_grant_id_idx ON billing.wallet_transactions (merchant_id, grant_id, id)
+    WHERE grant_id IS NOT NULL;
+CREATE INDEX wallet_transactions_occurred_at_idx ON billing.wallet_transactions (merchant_id, occurred_at);
+CREATE INDEX wallet_transactions_payment_id_idx ON billing.wallet_transactions (merchant_id, payment_id)
     WHERE payment_id IS NOT NULL;
-CREATE INDEX balance_transactions_invoice_id_idx ON billing.balance_transactions (merchant_id, invoice_id)
+CREATE INDEX wallet_transactions_invoice_id_idx ON billing.wallet_transactions (merchant_id, invoice_id)
     WHERE invoice_id IS NOT NULL;
 
-CREATE TRIGGER immutable_balance_transactions BEFORE DELETE OR UPDATE ON billing.balance_transactions
+CREATE TRIGGER immutable_wallet_transactions BEFORE DELETE OR UPDATE ON billing.wallet_transactions
     FOR EACH ROW EXECUTE FUNCTION billing.reject_immutable_billing_fact();
-CREATE TRIGGER immutable_balance_transactions_truncate BEFORE TRUNCATE ON billing.balance_transactions
+CREATE TRIGGER immutable_wallet_transactions_truncate BEFORE TRUNCATE ON billing.wallet_transactions
     FOR EACH STATEMENT EXECUTE FUNCTION billing.reject_immutable_billing_fact();
 
--- A restore brings balances as they were: each lot's remaining units and each
+-- A restore brings balances as they were: each grant's remaining units and each
 -- customer's balance and owed must be what its transactions say.
 CREATE FUNCTION billing.check_billing_restore_balances(p_merchant uuid) RETURNS void
 LANGUAGE plpgsql SET search_path TO 'pg_catalog', 'billing', 'pg_temp' AS $$
@@ -2229,12 +2229,12 @@ BEGIN
     IF p_merchant IS DISTINCT FROM billing.current_merchant_id() THEN
         RAISE EXCEPTION 'billing restore merchant mismatch' USING ERRCODE = '42501';
     END IF;
-    IF EXISTS (SELECT 1 FROM billing.credit_lots l
-            LEFT JOIN (SELECT lot_id, sum(amount) AS amount FROM billing.balance_transactions
-                WHERE merchant_id = p_merchant AND lot_id IS NOT NULL GROUP BY lot_id) x ON x.lot_id = l.id
+    IF EXISTS (SELECT 1 FROM billing.wallet_grants l
+            LEFT JOIN (SELECT grant_id, sum(amount) AS amount FROM billing.wallet_transactions
+                WHERE merchant_id = p_merchant AND grant_id IS NOT NULL GROUP BY grant_id) x ON x.grant_id = l.id
             WHERE l.merchant_id = p_merchant AND l.units_remaining <> COALESCE(x.amount, 0))
        OR EXISTS (SELECT 1 FROM (SELECT * FROM billing.money_accounts WHERE merchant_id = p_merchant) b
-            FULL JOIN (SELECT customer_id, currency, sum(amount) AS amount, sum(owed) AS owed FROM billing.balance_transactions
+            FULL JOIN (SELECT customer_id, currency, sum(amount) AS amount, sum(owed) AS owed FROM billing.wallet_transactions
                 WHERE merchant_id = p_merchant GROUP BY customer_id, currency) x ON x.customer_id = b.customer_id AND x.currency = b.currency
             WHERE b.customer_id IS NULL OR COALESCE(x.amount, 0) <> b.balance OR COALESCE(x.owed, 0) <> b.owed) THEN
         RAISE EXCEPTION 'billing restore balance integrity mismatch' USING ERRCODE = '23514';

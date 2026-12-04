@@ -15,7 +15,7 @@ import {
 } from "#orck/admin/lib/format"
 import { CursorPager } from "#orck/admin/components/cursor-pager"
 import { useCursorPages } from "#orck/admin/lib/cursor-pages"
-import { creditGrantInput } from "./credit-form"
+import { walletGrantInput } from "./credit-form"
 import { Button } from "#orck/admin/components/ui/button"
 import {
   Card,
@@ -168,7 +168,7 @@ function CreditSupport({
         )}
       </CardHeader>
       <CardContent className="grid gap-6">
-        <section aria-label={adminText("Credit grants")}>
+        <section aria-label={adminText("Wallet grants")}>
           <h3 className="mb-2 text-sm font-medium">
             <AdminMessage id={"Grants · "} />
             {currency}
@@ -183,7 +183,7 @@ function CreditSupport({
             </p>
           ) : !grants.data?.data.length ? (
             <p className="text-sm text-muted-foreground">
-              <AdminMessage id={"No credit grants in this currency."} />
+              <AdminMessage id={"No wallet grants in this currency."} />
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -380,7 +380,7 @@ function GrantCreditDialog({
             e.preventDefault()
             setError("")
             try {
-              const body = creditGrantInput({
+              const body = walletGrantInput({
                 amount,
                 currency,
                 decimals,

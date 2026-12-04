@@ -37,7 +37,7 @@ type QuotedLine struct {
 	Amount     int64
 	Ownership  catalog.Ownership
 	ClaimKey   string
-	Credit     *models.CreditGrantSnapshot
+	Credit     *models.WalletGrantSnapshot
 	Refusal    *billing.LineRefusal
 }
 
@@ -179,7 +179,7 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 		}
 		seenProducts[product.ID] = i
 		line.Price, line.Product = price, product
-		line.Ownership = catalogrules.DeriveOwnership(product.Ownership, product.CreditGrant != nil, sold[product.ID])
+		line.Ownership = catalogrules.DeriveOwnership(product.Ownership, product.WalletGrant != nil, sold[product.ID])
 		if chosen, refused := chosenAmount(price, l.Amount); refused != nil {
 			line.Refusal = refused
 		} else {
@@ -216,7 +216,7 @@ func (s *Service) Quote(ctx context.Context, q *gen.Queries, merchantID, custome
 			continue
 		}
 		line.Amount = line.UnitAmount * units
-		if product.CreditGrant != nil {
+		if product.WalletGrant != nil {
 			credit, err := creditSnapshot(product, price)
 			if err != nil || price.Amount <= 0 || credits > 0 {
 				line.Refusal = refusal(RefusalUnavailable, "An invoice buys at most one credit product, at a price.")
@@ -316,9 +316,9 @@ func SeatBounds(price *models.Price) (low, high int, ok bool) {
 }
 
 // creditSnapshot is a credit product's frozen benefit for one unit.
-func creditSnapshot(product *models.Product, price *models.Price) (*models.CreditGrantSnapshot, error) {
+func creditSnapshot(product *models.Product, price *models.Price) (*models.WalletGrantSnapshot, error) {
 	if price.IsRecurring() && price.ProviderOwned {
 		return nil, fmt.Errorf("recurring credit benefits require an engine-owned price")
 	}
-	return models.AcceptCreditGrant(product.CreditGrant, price.Currency, price.Amount)
+	return models.AcceptWalletGrant(product.WalletGrant, price.Currency, price.Amount)
 }

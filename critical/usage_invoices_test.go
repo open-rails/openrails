@@ -22,7 +22,7 @@ import (
 func TestUsageInvoices(t *testing.T) {
 	t.Run("OR-J24-S100/usage-in-a-period-is-billed-once-on-one-invoice-at-its-end-paid-from-the-balance", periodBilledOnce)
 	t.Run("OR-J24-S101/a-price-version-change-mid-period-bills-two-lines-at-the-two-prices", priceVersionSplit)
-	t.Run("OR-J24-S102/a-lot-lapsing-mid-period-pays-the-usage-before-it-on-the-periods-invoice", lapseOnTheDraft)
+	t.Run("OR-J24-S102/a-grant-lapsing-mid-period-pays-the-usage-before-it-on-the-periods-invoice", lapseOnTheDraft)
 	t.Run("OR-J24-S103", func(t *testing.T) {
 		t.Run("a-running-charge-is-a-line-of-the-periods-invoice", runningChargeLine)
 		t.Run("what-a-unit-forgives-is-on-the-line-it-forgave", forgivenOnTheLine)
@@ -92,7 +92,7 @@ func invoicePaidAmount(t *testing.T, client *openrails.Client, invoice billing.I
 // invoice, by amount.
 func invoiceLegs(t *testing.T, client *openrails.Client, customer billing.CustomerID, currency catalog.Currency, invoice billing.InvoiceID) []int64 {
 	t.Helper()
-	page, err := invoke[*billing.ListPage[billing.BalanceTransaction]](t.Context(), client, "ListBalanceTransactions", customer, billing.BalanceTransactionListParams{Currency: currency})
+	page, err := invoke[*billing.ListPage[billing.WalletTransaction]](t.Context(), client, "ListWalletTransactions", customer, billing.WalletTransactionListParams{Currency: currency})
 	require.NoError(t, err)
 	var out []int64
 	for _, item := range page.Items {
@@ -149,8 +149,8 @@ func periodBilledOnce(t *testing.T) {
 	require.Equal(t, [2]int64{500, 0}, [2]int64{invoice.Usage.AmountPaid, invoice.Usage.AmountDue})
 	require.True(t, invoice.Usage.PeriodStartsAt.Equal(month) && invoice.Usage.PeriodEndsAt.Equal(end), "the calendar month: %s to %s", invoice.Usage.PeriodStartsAt, invoice.Usage.PeriodEndsAt)
 	same(t, []meteredLine{{meter: "compute", price: price, period: month, quantity: 5, amount: 500}}, meteredLines(t, invoice))
-	require.Equal(t, []int64{-500}, invoiceLegs(t, w.alpha, customer, "USD", invoice.ID), "the lot it drew names the invoice")
-	g, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", grant.ID)
+	require.Equal(t, []int64{-500}, invoiceLegs(t, w.alpha, customer, "USD", invoice.ID), "the grant it drew names the invoice")
+	g, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", grant.ID)
 	require.NoError(t, err)
 	require.EqualValues(t, 500, g.SpentAmount)
 	balance(t, w.alpha, customer, 500, 0, 500)
@@ -199,7 +199,7 @@ func lapseOnTheDraft(t *testing.T) {
 	usageMeter(t, w.alpha, 1)
 	customer, lasting := fundedCustomer(t, w)
 	lapse := w.clock.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
+	grants, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: customer, Currency: "USD", Amount: 100,
 		Source: "critical", SourceID: "lapsing", ExpiresAt: &lapse}})
 	require.NoError(t, err)
 	lapsing := grants[0]
@@ -211,13 +211,13 @@ func lapseOnTheDraft(t *testing.T) {
 	settleUsage(t, w.alpha, newStream(), numbered(1, before, after)...)
 
 	// The lapse posts what came before it into the period's draft, drawing
-	// the lapsing lot; the rest of the lot expires.
+	// the lapsing grant; the rest of the grant expires.
 	fleet := quietFleet(t, w)
 	require.False(t, runPass(t, fleet))
-	eventually(t, func() bool { return lotExpired(t, w.alpha, lapsing.ID) > 0 }, 15*time.Second, 50*time.Millisecond)
-	g, err := invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lapsing.ID)
+	eventually(t, func() bool { return grantExpired(t, w.alpha, lapsing.ID) > 0 }, 15*time.Second, 50*time.Millisecond)
+	g, err := invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lapsing.ID)
 	require.NoError(t, err)
-	require.Equal(t, [2]int64{60, 40}, [2]int64{g.SpentAmount, g.ExpiredAmount}, "the lot paid the usage before its lapse")
+	require.Equal(t, [2]int64{60, 40}, [2]int64{g.SpentAmount, g.ExpiredAmount}, "the grant paid the usage before its lapse")
 	drafts := periodUsageInvoices(t, w.alpha, customer)
 	require.Len(t, drafts, 1)
 	draft := drafts[0]
@@ -226,7 +226,7 @@ func lapseOnTheDraft(t *testing.T) {
 	require.Equal(t, [2]int64{60, 60}, [2]int64{draft.Total, draft.Usage.AmountPaid})
 	require.Equal(t, []int64{-60}, invoiceLegs(t, w.alpha, customer, "USD", draft.ID))
 
-	// The period's end bills the rest on the same invoice, from the lot left.
+	// The period's end bills the rest on the same invoice, from the grant left.
 	nextDay(w)
 	require.False(t, runPass(t, fleet))
 	invoices := periodUsageInvoices(t, w.alpha, customer)
@@ -239,9 +239,9 @@ func lapseOnTheDraft(t *testing.T) {
 	require.Len(t, lines, 1, "the line grew")
 	require.Equal(t, [2]int64{85, 85}, [2]int64{lines[0].quantity, lines[0].amount})
 	require.ElementsMatch(t, []int64{-60, -25}, invoiceLegs(t, w.alpha, customer, "USD", invoice.ID))
-	g, err = invoke[*billing.CreditGrant](t.Context(), w.alpha, "GetCreditGrant", lasting.ID)
+	g, err = invoke[*billing.WalletGrant](t.Context(), w.alpha, "GetWalletGrant", lasting.ID)
 	require.NoError(t, err)
-	require.EqualValues(t, 25, g.SpentAmount, "what came after the lapse drew the lot that lasts")
+	require.EqualValues(t, 25, g.SpentAmount, "what came after the lapse drew the grant that lasts")
 }
 
 func runningChargeLine(t *testing.T) {
@@ -284,7 +284,7 @@ func forgivenOnTheLine(t *testing.T) {
 	a := unitWorld(t, calendarMonthsAtMonthEnd)
 	imageMeter(t, a)
 	alice := billing.CustomerID(uuid.MustParse(a.alice.ID))
-	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
+	_, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: alice, Currency: "GOLD", Amount: 10, Source: "critical", SourceID: "ten"}})
 	require.NoError(t, err)
 	useImages(t, a, alice, "five", 5)
 	fleet := quietFleet(t, a.world)

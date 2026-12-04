@@ -13,29 +13,29 @@ func withCustomer(list ...billing.ErrorCode) []billing.ErrorCode {
 	return codes(append(list, customerErrors...)...)
 }
 
-// creditsRoutes is a customer's prepaid money: credit grants, its movements and
+// creditsRoutes is a customer's prepaid money: wallet grants, its movements and
 // balances.
 var creditsRoutes = []Route{
-	{Method: POST, Path: "/v1/admin/credit-grants", Group: Admin, Auth: AuthMerchant, Name: "CreateCreditGrants", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
-		Doc: "CreateCreditGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the " +
+	{Method: POST, Path: "/v1/admin/wallet-grants", Group: Admin, Auth: AuthMerchant, Name: "CreateWalletGrants", Level: LevelUpdate, Limit: middleware.AdminOperationGrant,
+		Doc: "CreateWalletGrants grants 1 to billing.MaxBatchItems credits, across any customers, all or none; the " +
 			"answer is in request order. Each item's SourceID makes it idempotent per customer: an identical " +
 			"retry answers the existing grant with Replayed set, one with a different amount, currency, expiry or funding source " +
 			"refuses the batch with billing.ErrIdempotencyKeyReused.",
-		Request: billing.CreateCreditGrantBatchParams{}, Responses: []Reply{{201, billing.CreateCreditGrantBatchResult{}}, {200, billing.CreateCreditGrantBatchResult{}}},
-		Errors: codes("currency_unsupported", "idempotency_key_reused", "invalid_param", billing.CodeServiceCredentialCustomerScopeDenied), Handler: h(handlers.CreateCreditGrants)},
-	{Method: GET, Path: "/v1/admin/credit-grants", Group: Admin, Auth: AuthMerchant, Name: "ListCreditGrants", Level: LevelRead,
-		Doc: "ListCreditGrants lists params.CustomerID's credit grants, newest first, or the grants params.IDs " +
+		Request: billing.CreateWalletGrantBatchParams{}, Responses: []Reply{{201, billing.CreateWalletGrantBatchResult{}}, {200, billing.CreateWalletGrantBatchResult{}}},
+		Errors: codes("currency_unsupported", "idempotency_key_reused", "invalid_param", billing.CodeServiceCredentialCustomerScopeDenied), Handler: h(handlers.CreateWalletGrants)},
+	{Method: GET, Path: "/v1/admin/wallet-grants", Group: Admin, Auth: AuthMerchant, Name: "ListWalletGrants", Level: LevelRead,
+		Doc: "ListWalletGrants lists params.CustomerID's wallet grants, newest first, or the grants params.IDs " +
 			"names.",
-		Query: billing.CreditGrantListParams{}, Responses: []Reply{{200, billing.ListPage[billing.CreditGrant]{}}},
-		Errors: withCustomer("invalid_cursor"), Handler: h(handlers.ListCreditGrants)},
-	{Method: GET, Path: "/v1/admin/credit-grants/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetCreditGrant", Level: LevelRead,
-		Doc:       "GetCreditGrant reads one credit grant.",
-		Responses: []Reply{{200, billing.CreditGrant{}}}, Errors: codes("credit_grant_not_found", "invalid_param"), Handler: h(handlers.GetCreditGrant)},
-	{Method: GET, Path: "/v1/admin/customers/{customer_id}/balance/transactions", Group: Admin, Auth: AuthMerchant, Name: "ListBalanceTransactions", Level: LevelRead,
-		Doc: "ListBalanceTransactions lists a customer's balance transactions in one currency, newest first, or " +
+		Query: billing.WalletGrantListParams{}, Responses: []Reply{{200, billing.ListPage[billing.WalletGrant]{}}},
+		Errors: withCustomer("invalid_cursor"), Handler: h(handlers.ListWalletGrants)},
+	{Method: GET, Path: "/v1/admin/wallet-grants/{id}", Group: Admin, Auth: AuthMerchant, Name: "GetWalletGrant", Level: LevelRead,
+		Doc:       "GetWalletGrant reads one wallet grant.",
+		Responses: []Reply{{200, billing.WalletGrant{}}}, Errors: codes("wallet_grant_not_found", "invalid_param"), Handler: h(handlers.GetWalletGrant)},
+	{Method: GET, Path: "/v1/admin/customers/{customer_id}/balance/transactions", Group: Admin, Auth: AuthMerchant, Name: "ListWalletTransactions", Level: LevelRead,
+		Doc: "ListWalletTransactions lists a customer's wallet transactions in one currency, newest first, or " +
 			"the transactions params.IDs names.",
-		Query: billing.BalanceTransactionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.BalanceTransaction]{}}},
-		Errors: withCustomer("currency_unsupported", "invalid_cursor"), Handler: h(handlers.ListBalanceTransactions)},
+		Query: billing.WalletTransactionListParams{}, Responses: []Reply{{200, billing.ListPage[billing.WalletTransaction]{}}},
+		Errors: withCustomer("currency_unsupported", "invalid_cursor"), Handler: h(handlers.ListWalletTransactions)},
 	{Method: GET, Path: "/v1/admin/customers/{customer_id}/balance", Group: Admin, Auth: AuthMerchant, Name: "GetBalance", Level: LevelRead,
 		Doc:   "GetBalance reads a customer's balance, holds and owed amount in params.Currency.",
 		Query: billing.GetBalanceParams{}, Responses: []Reply{{200, billing.Balance{}}}, Errors: withCustomer("currency_unsupported"), Handler: h(handlers.GetBalance)},
@@ -45,6 +45,6 @@ var creditsRoutes = []Route{
 		Request: billing.SetLowBalanceLineParams{}, Responses: []Reply{{200, billing.EffectiveLowBalanceLine{}}},
 		Errors: codes("currency_unsupported", "invalid_param"), Handler: h(handlers.SetMyLowBalanceLine)},
 	{Method: GET, Path: "/v1/me/balance/transactions", Group: Customer, Auth: AuthCustomer,
-		Query: handlers.MyBalanceTransactionListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.BalanceTransaction]{}}},
-		Errors: codes("currency_unsupported", "invalid_cursor"), Handler: h(handlers.ListMyBalanceTransactions)},
+		Query: handlers.MyWalletTransactionListQuery{}, Responses: []Reply{{200, billing.ListPage[billing.WalletTransaction]{}}},
+		Errors: codes("currency_unsupported", "invalid_cursor"), Handler: h(handlers.ListMyWalletTransactions)},
 }

@@ -25,30 +25,30 @@ import (
 // Credit balances' edges: restores, recoveries, refunds in pieces, and
 // merchant units.
 func TestCreditBooksEdges(t *testing.T) {
-	t.Run("OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-gift-restores-their-lots-and-revenue", restoresCreditBooks)
+	t.Run("OR-J40-S14/an-archive-with-a-partly-spent-pack-and-a-gift-restores-their-grants-and-revenue", restoresCreditBooks)
 	t.Run("OR-J40-S15/a-credit-reversal-leaves-repaid-usage-owed-closed", wonDisputeAfterOwedRepaidAgain)
 	t.Run("OR-J40-S16/partial-recoveries-return-the-original-cash-without-new-units", partialRecoveriesEndExact)
-	t.Run("OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-lot-refunds-in-its-paid-currency", piecedAndUnitRefunds)
+	t.Run("OR-J40-S18/refunds-in-pieces-strand-nothing-and-a-merchant-unit-grant-refunds-in-its-paid-currency", piecedAndUnitRefunds)
 	t.Run("OR-J22-S59/packs-sell-read-and-move-by-archive", packsMoveByArchive)
 	t.Run("OR-J40-S42/a-refund-of-spent-credit-records-zero-and-a-retry-keeps-later-purchases", func(t *testing.T) {
 		s := newCreditShop(t)
 		a, w := s.a, s.a.world
 		price := s.pack(t, "pack-55", 55_000_000, 50_000_000, 365)
-		payment, lot := s.buy(t, price, 50_000_000, "pack-55")
+		payment, grant := s.buy(t, price, 50_000_000, "pack-55")
 		s.spend(t, 55_000_000, "all-of-it")
 		refund, err := a.alphaRemote.Payments().Refund(t.Context(), "spent-pack", payment, billing.RefundPaymentParams{Amount: 25_000_000, Reason: "Refund pack"})
 		require.NoError(t, err)
 		require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
-		require.Empty(t, lotTransactions(t, w, lot, "refund"), "nothing was left to withdraw")
-		require.Zero(t, lotMatchesTransactions(t, w, lot).RefundedAmount)
+		require.Empty(t, grantTransactions(t, w, grant, "refund"), "nothing was left to withdraw")
+		require.Zero(t, grantMatchesTransactions(t, w, grant).RefundedAmount)
 		balance(t, a.alpha, s.customer, 0, 0, 0)
 
 		_, later := s.buy(t, price, 50_000_000, "later-pack")
-		applyLotReversal(t, w, payment.UUID(), refund.ID.UUID())
+		applyGrantReversal(t, w, payment.UUID(), refund.ID.UUID())
 		require.EqualValues(t, 0, creditAdjustmentUnits(t, w, refund.ID.UUID()))
-		require.Empty(t, lotTransactions(t, w, later, "refund"), "a retry withdraws nothing from a later purchase")
-		require.EqualValues(t, 55_000_000, lotMatchesTransactions(t, w, later).RemainingAmount)
+		require.Empty(t, grantTransactions(t, w, later, "refund"), "a retry withdraws nothing from a later purchase")
+		require.EqualValues(t, 55_000_000, grantMatchesTransactions(t, w, later).RemainingAmount)
 		balance(t, a.alpha, s.customer, 55_000_000, 0, 55_000_000)
 		require.Equal(t, map[string]int64{"usage_revenue": 50_000_000, "refunds": -25_000_000}, revenueIn(t, a.alpha, window(w), "USD"),
 			"the spent pack's refund is contra; the later pack is untouched")
@@ -111,23 +111,23 @@ func (s *creditShop) owes(t *testing.T, amount int64, request string) {
 	s.usage(t, amount, request)
 }
 
-// lotUnits is what a lot holds.
-func lotUnits(t *testing.T, w *world, lot uuid.UUID) int64 {
+// grantUnits is what a grant holds.
+func grantUnits(t *testing.T, w *world, grant uuid.UUID) int64 {
 	t.Helper()
 	var units int64
-	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(w, "credit_lots")+" WHERE merchant_id=$1 AND id=$2",
-		w.alpha.MerchantID().UUID(), lot).Scan(&units))
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(w, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+		w.alpha.MerchantID().UUID(), grant).Scan(&units))
 	return units
 }
 
-// A restore brings a partly spent pack and a gift as they stood: each lot's
+// A restore brings a partly spent pack and a gift as they stood: each grant's
 // remaining units, the balance, and the revenue read from them.
 func restoresCreditBooks(t *testing.T) {
 	s := newCreditShop(t)
 	a, w := s.a, s.a.world
 	_, pack := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 	s.spend(t, 11_000_000, "before-the-archive")
-	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
+	gift, err := a.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{{CustomerID: s.customer, Currency: "USD", Amount: 2_000_000, Source: "critical", SourceID: "archived-gift"}})
 	require.NoError(t, err)
 	balance(t, a.alpha, s.customer, 46_000_000, 0, 46_000_000)
 	booksAudited(t, w)
@@ -135,13 +135,13 @@ func restoresCreditBooks(t *testing.T) {
 	archive := archiveBytes(t, a.alpha)
 	target, client := archiveTarget(t, w)
 	_, err = importArchive(t.Context(), client, bytes.NewReader(archive))
-	require.NoError(t, err, "the restore's commit accepts both lots")
+	require.NoError(t, err, "the restore's commit accepts both grants")
 	balance(t, client, s.customer, 46_000_000, 0, 46_000_000)
-	for _, lot := range []billing.CreditGrantID{pack, gift[0].ID} {
+	for _, grant := range []billing.WalletGrantID{pack, gift[0].ID} {
 		var restored int64
-		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(target, "credit_lots")+" WHERE merchant_id=$1 AND id=$2",
-			w.alpha.MerchantID().UUID(), lot.UUID()).Scan(&restored))
-		require.Equal(t, lotUnits(t, w, lot.UUID()), restored, "lot %s keeps its units", lot)
+		require.NoError(t, target.pool.QueryRow(t.Context(), "SELECT units_remaining FROM "+booksTable(target, "wallet_grants")+" WHERE merchant_id=$1 AND id=$2",
+			w.alpha.MerchantID().UUID(), grant.UUID()).Scan(&restored))
+		require.Equal(t, grantUnits(t, w, grant.UUID()), restored, "grant %s keeps its units", grant)
 	}
 	require.Contains(t, hostCLI(t, target, "balance-audit", "--merchant", "id:"+w.alpha.MerchantID().String()), "Balance integrity OK")
 	destinationRead(t, target, client)
@@ -157,8 +157,8 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	s := newPostingShop(t)
 	a, w := s.a, s.a.world
 	s.owes(t, 11_000_000, "owed-before-the-pack")
-	payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
-	require.Equal(t, []int64{-11_000_000}, lotTransactions(t, w, lot, "owed_repayment"))
+	payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+	require.Equal(t, []int64{-11_000_000}, grantTransactions(t, w, grant, "owed_repayment"))
 
 	dispute, reversal := s.chargeback(t, payment, "dp_owed_again", 5_000)
 	require.EqualValues(t, 44_000_000, creditAdjustmentUnits(t, w, reversal))
@@ -168,7 +168,7 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 
 	dispute["status"] = "won"
 	(&mixedSale{a: a, p: s.p}).notice(t, "evt_dp_owed_again_won", "charge.dispute.closed", dispute)
-	require.Equal(t, []int64{-44_000_000}, lotTransactions(t, w, lot, "refund"), "the won dispute issues no units")
+	require.Equal(t, []int64{-44_000_000}, grantTransactions(t, w, grant, "refund"), "the won dispute issues no units")
 	balance(t, a.alpha, s.customer, 0, 0, 0)
 	require.EqualValues(t, 10_000_000, netRevenueIn(t, a.alpha, window(w), "USD"), "$11 accrued, repaid by 11 credits worth $10")
 	require.Zero(t, held(t, a.alpha, "usage_receivable", "USD", window(w)))
@@ -176,7 +176,7 @@ func wonDisputeAfterOwedRepaidAgain(t *testing.T) {
 	booksAudited(t, w)
 }
 
-// Each partial recovery records its cash. The credit grant and the
+// Each partial recovery records its cash. The wallet grant and the
 // customer's balance still reflect the original adjustment.
 func partialRecoveriesEndExact(t *testing.T) {
 	for _, withOwed := range []bool{false, true} {
@@ -191,7 +191,7 @@ func partialRecoveriesEndExact(t *testing.T) {
 				s.owes(t, 11_000_000, "owed-before-the-pack")
 			}
 			w := s.a.world
-			payment, lot := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
+			payment, grant := s.buy(t, s.pack(t, "pack-55", 55_000_000, 50_000_000, 365), 50_000_000, "pack-55")
 			if !withOwed {
 				s.spend(t, 11_000_000, "before-the-chargeback")
 			}
@@ -200,10 +200,10 @@ func partialRecoveriesEndExact(t *testing.T) {
 			require.EqualValues(t, -10_000_000, revenueIn(t, s.a.alpha, window(w), "USD")["chargebacks"], "the 11 consumed credits' money is contra, the 44 withdrawn left deferral")
 
 			s.recover(t, payment, chargeback, 25_000_000, "dispute_won:first-half")
-			require.Zero(t, lotUnits(t, w, lot.UUID()))
+			require.Zero(t, grantUnits(t, w, grant.UUID()))
 			require.EqualValues(t, -5_000_000, revenueIn(t, s.a.alpha, window(w), "USD")["chargebacks"], "half the contra comes back")
 			s.recover(t, payment, chargeback, 25_000_000, "dispute_won:second-half")
-			require.Zero(t, lotUnits(t, w, lot.UUID()), "a recovery issues no units")
+			require.Zero(t, grantUnits(t, w, grant.UUID()), "a recovery issues no units")
 			require.EqualValues(t, 10_000_000, netRevenueIn(t, s.a.alpha, window(w), "USD"), "11 credits' worth earned, the chargeback's contra given back")
 			require.Zero(t, revenueIn(t, s.a.alpha, window(w), "USD")["chargebacks"])
 			require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
@@ -220,20 +220,20 @@ func piecedAndUnitRefunds(t *testing.T) {
 	t.Run("pieces", func(t *testing.T) {
 		s := newCreditShop(t)
 		w := s.a.world
-		payment, lot := s.buy(t, s.pack(t, "tiny", 3, 1_000_000, 365), 1_000_000, "tiny")
+		payment, grant := s.buy(t, s.pack(t, "tiny", 3, 1_000_000, 365), 1_000_000, "tiny")
 		for i, cents := range []int64{400_000, 300_000, 300_000} {
 			refund, err := s.a.alpha.Payments().Refund(t.Context(), "piece-"+string(rune('a'+i)), payment, billing.RefundPaymentParams{Amount: cents, Reason: "Piece"})
 			require.NoError(t, err)
 			require.Equal(t, billing.PaymentSucceeded, refund.Status)
 		}
-		require.Equal(t, []int64{-1, -1, -1}, lotTransactions(t, w, lot, "refund"), "a credit a piece")
+		require.Equal(t, []int64{-1, -1, -1}, grantTransactions(t, w, grant, "refund"), "a credit a piece")
 		balance(t, s.a.alpha, s.customer, 0, 0, 0)
 		require.Empty(t, revenueIn(t, s.a.alpha, window(w), "USD"), "an unspent pack refunded in pieces earns nothing")
 		require.Zero(t, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)))
 		booksAudited(t, w)
 	})
-	// A lot of a merchant's own unit, 400 GOLD bought for $20 as a pack sells
-	// it: the pack's line is a credit line, so its payment's cash is the lot's
+	// A grant of a merchant's own unit, 400 GOLD bought for $20 as a pack sells
+	// it: the pack's line is a credit line, so its payment's cash is the grant's
 	// alone. It reverses its units in GOLD and its money in USD.
 	t.Run("merchant-unit", func(t *testing.T) {
 		s := newCreditShop(t, func(w *world) {
@@ -243,7 +243,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 		})
 		w := s.a.world
 		payment := s.cardPayment(t, 20_000_000, "gold-pack")
-		lot := s.issue(t, "GOLD", 400, 20_000_000, payment)
+		grant := s.issue(t, "GOLD", 400, 20_000_000, payment)
 		require.NoError(t, booksTx(t, w, func(ctx context.Context, q *gen.Queries) error {
 			_, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Spend(ctx, s.customer.UUID(), "GOLD", 100, s.customer.String(), "critical",
 				moneybalance.Coord{Operation: moneybalance.OpCapture, Source: "critical", SourceID: "gold-spend"})
@@ -252,8 +252,8 @@ func piecedAndUnitRefunds(t *testing.T) {
 		require.Equal(t, map[string]int64{"usage_revenue": 5_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"), "100 GOLD at $0.05")
 
 		s.reverse(t, payment, -10_000_000, payments.ReversalChargeback, "gold-chargeback")
-		require.EqualValues(t, 100, lotUnits(t, w, lot), "200 GOLD withdrawn")
-		require.Equal(t, []int64{-200}, lotTransactions(t, w, billing.CreditGrantID(lot), "refund"))
+		require.EqualValues(t, 100, grantUnits(t, w, grant), "200 GOLD withdrawn")
+		require.Equal(t, []int64{-200}, grantTransactions(t, w, billing.WalletGrantID(grant), "refund"))
 		require.Equal(t, map[string]int64{"usage_revenue": 5_000_000}, revenueIn(t, s.a.alpha, window(w), "USD"))
 		require.EqualValues(t, 5_000_000, held(t, s.a.alpha, "deferred_revenue_credit", "USD", window(w)), "100 GOLD left at $0.05")
 		require.EqualValues(t, 100, held(t, s.a.alpha, "customer_units", "GOLD", window(w)))
@@ -262,7 +262,7 @@ func piecedAndUnitRefunds(t *testing.T) {
 }
 
 // cardPayment stores a succeeded card payment for an invoice of one credit
-// line, as a checkout's credit line leaves its cash: for the lot it bought
+// line, as a checkout's credit line leaves its cash: for the grant it bought
 // alone. Every payment has its invoice.
 func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UUID {
 	t.Helper()
@@ -277,7 +277,7 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 		" VALUES ($1, $2, $3, 'checkout', 'paid', 'USD', $4, (SELECT COALESCE(max(number), 0) + 1000 FROM "+booksTable(w, "invoices")+" WHERE merchant_id = $1), 'succeeded', 'provider', 'charge_automatically', $5, $5, $5)",
 		mid, invoice, s.customer.UUID(), amount, w.clock.Now())
 	require.NoError(t, err)
-	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, credit_grant, source)"+
+	_, err = w.pool.Exec(t.Context(), "INSERT INTO "+booksTable(w, "invoice_lines")+" (merchant_id, id, invoice_id, customer_id, position, description, quantity, unit_amount, amount, wallet_grant, source)"+
 		" VALUES ($1, $2, $3, $4, 0, 'Credit pack', 1, $5, $5, '{\"from_payment\": true}', 'provider_line')", mid, uuid.New(), invoice, s.customer.UUID(), amount)
 	require.NoError(t, err)
 	database, err := producerDB(w.pool, w.schema)
@@ -291,27 +291,27 @@ func (s *creditShop) cardPayment(t *testing.T, amount int64, key string) uuid.UU
 	return id
 }
 
-// issue records the lot a payment bought, as fundPurchasedCredit does, in
+// issue records the grant a payment bought, as fundPurchasedCredit does, in
 // a transaction bound to the world's declared configuration: a unit's first
-// lot reads its scale there.
+// grant reads its scale there.
 func (s *creditShop) issue(t *testing.T, unit string, units, paid int64, payment uuid.UUID) uuid.UUID {
 	t.Helper()
 	w := s.a.world
 	database := configuredDB(t, w)
-	var lot uuid.UUID
+	var grant uuid.UUID
 	require.NoError(t, database.MerchantTx(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context, tx pgx.Tx) error {
 		q := database.NewWithPgxTx(tx).Gen(ctx)
 		issued, err := moneybalance.New(q, w.alpha.MerchantID().UUID(), w.clock.Now).Issue(ctx, moneybalance.Issue{
 			Customer: s.customer.UUID(), Unit: unit, Units: units, Funding: moneybalance.Purchase, PaidAmount: ptr(paid), PaidCurrency: ptr("USD"),
 			Source: "payment", SourceID: payment.String(), Invoker: s.customer.String(), Payment: &payment,
 		})
-		lot = issued.ID
+		grant = issued.ID
 		return err
 	}))
-	return lot
+	return grant
 }
 
-// reverse records a succeeded reversal of payment and applies it to the lot
+// reverse records a succeeded reversal of payment and applies it to the grant
 // the payment bought, as every reversal path does.
 func (s *creditShop) reverse(t *testing.T, payment uuid.UUID, amount int64, kind, key string) {
 	t.Helper()
@@ -359,6 +359,6 @@ func packsMoveByArchive(t *testing.T) {
 		require.EqualValues(t, 100_000_000, creditsSoldIn(t, c, window(w), "USD"))
 		require.EqualValues(t, 100_000_000, held(t, c, "deferred_revenue_credit", "USD", window(w)))
 		require.EqualValues(t, 110_000_000, held(t, c, "customer_units", "USD", window(w)))
-		require.Equal(t, map[billing.BalanceTransactionType]int64{billing.BalanceTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, "USD"))
+		require.Equal(t, map[billing.WalletTransactionType]int64{billing.WalletTransactionDeposit: 110_000_000}, balanceMoves(t, c, s.customer, "USD"))
 	}
 }

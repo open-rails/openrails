@@ -151,11 +151,11 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.EqualValues(t, 602, final.ChargedAmount, "a stopped charge accrues nothing more")
 		require.EqualValues(t, 602, final.PostedAmount)
 	})
-	t.Run("OR-J22-S301/a-spend-replayed-at-its-key-after-its-lot-emptied-draws-nothing-more", func(t *testing.T) {
+	t.Run("OR-J22-S301/a-spend-replayed-at-its-key-after-its-grant-emptied-draws-nothing-more", func(t *testing.T) {
 		w := newWorld(t)
 		customer := billing.CustomerID(uuid.New())
 		soon := w.clock.Now().Add(24 * time.Hour)
-		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateCreditGrantParams{
+		_, err := w.alpha.Customers().Credit(t.Context(), []billing.CreateWalletGrantParams{
 			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "sooner", ExpiresAt: &soon},
 			{CustomerID: customer, Currency: "USD", Amount: 100, Source: "critical", SourceID: "later"},
 		})
@@ -175,7 +175,7 @@ func TestConcurrentRepairs(t *testing.T) {
 			}))
 			return applied
 		}
-		// The spend empties the sooner lot; its replay finds the later lot
+		// The spend empties the sooner grant; its replay finds the later grant
 		// live, at a key of its own.
 		require.True(t, spend())
 		require.False(t, spend(), "a replay at the spend's key is that spend")
@@ -183,9 +183,9 @@ func TestConcurrentRepairs(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 100, b.BalanceAmount, "one spend of 100")
 		var legs int
-		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "balance_transactions"}.Sanitize()+
+		require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT count(*) FROM "+pgx.Identifier{w.schema, "wallet_transactions"}.Sanitize()+
 			" WHERE merchant_id = $1 AND customer_id = $2 AND type = 'spend' AND source_id = $3", w.alpha.MerchantID().UUID(), customer.UUID(), key.SourceID).Scan(&legs))
-		require.Equal(t, 1, legs, "one leg, from the lot the spend drew")
+		require.Equal(t, 1, legs, "one leg, from the grant the spend drew")
 	})
 	t.Run("OR-J15-S302/a-stripe-signup-canceled-before-its-first-converge-keeps-its-paid-charge", func(t *testing.T) {
 		tw := newTrailWorld(t, "stripe")

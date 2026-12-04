@@ -62,16 +62,16 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		return nil, apperr.Invalidf("display_name required")
 	}
 
-	credit, err := normalizeCreditGrant(req.CreditGrant)
+	credit, err := normalizeWalletGrant(req.WalletGrant)
 	if err != nil {
 		return nil, err
 	}
 	if credit != nil {
-		if err := s.ownUnit(ctx, "credit_grant.currency", string(credit.Currency)); err != nil {
+		if err := s.ownUnit(ctx, "wallet_grant.currency", string(credit.Currency)); err != nil {
 			return nil, err
 		}
 	}
-	req.CreditGrant = credit
+	req.WalletGrant = credit
 	req.Entitlements, err = syntax.NormalizeProductEntitlements(req.Entitlements)
 	if err != nil {
 		return nil, apperr.Invalidf("%v", err)
@@ -90,7 +90,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		if existing.DisplayName != req.DisplayName || existing.Description != req.Description ||
 			!slices.Equal(existing.Entitlements, req.Entitlements) ||
 			!slices.Equal(existing.RequiredEntitlements, req.RequiredEntitlements) ||
-			!reflect.DeepEqual(existing.CreditGrant, req.CreditGrant) ||
+			!reflect.DeepEqual(existing.WalletGrant, req.WalletGrant) ||
 			!reflect.DeepEqual(existing.TierGroup, req.TierGroup) ||
 			existing.TierRank != req.TierRank || existing.Ownership != req.Ownership || existing.Archived != req.Archived {
 			return nil, ErrCatalogConflict
@@ -113,7 +113,7 @@ func (s *Service) createProduct(ctx context.Context, req billing.CreateProductPa
 		Key:          req.Key,
 		DisplayName:  req.DisplayName,
 		Description:  req.Description,
-		Entitlements: req.Entitlements, CreditGrant: req.CreditGrant,
+		Entitlements: req.Entitlements, WalletGrant: req.WalletGrant,
 		RequiredEntitlements: req.RequiredEntitlements,
 		TierGroup:            req.TierGroup,
 		TierRank:             req.TierRank,
@@ -141,8 +141,8 @@ var ErrProductTierGroupInUse = catalog.ErrProductTierGroupInUse
 // empty description clears it. SkipRailSync keeps the change local; the
 // catalog application reconciles PSPs itself.
 type UpdateProductRequest struct {
-	CreditGrant    *catalogwire.CreditGrantSpec
-	SetCreditGrant bool
+	WalletGrant    *catalogwire.WalletGrantSpec
+	SetWalletGrant bool
 	// DeferCreditPriceValidation is used only by an atomic catalog batch, which
 	// validates the final product and live prices after applying every edit.
 	DeferCreditPriceValidation bool
@@ -189,10 +189,10 @@ func productPatch(p billing.UpdateProductParams) (UpdateProductRequest, error) {
 		}
 		req.SetRequiredEntitlements, req.RequiredEntitlements = true, p.RequiredEntitlements.Value
 	}
-	if p.CreditGrant.Set {
-		req.SetCreditGrant = true
-		if !p.CreditGrant.Null {
-			req.CreditGrant = &p.CreditGrant.Value
+	if p.WalletGrant.Set {
+		req.SetWalletGrant = true
+		if !p.WalletGrant.Null {
+			req.WalletGrant = &p.WalletGrant.Value
 		}
 	}
 	if p.TierGroup.Set {
@@ -254,22 +254,22 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 			return nil, err
 		}
 	}
-	if req.SetCreditGrant {
-		credit, err := normalizeCreditGrant(req.CreditGrant)
+	if req.SetWalletGrant {
+		credit, err := normalizeWalletGrant(req.WalletGrant)
 		if err != nil {
 			return nil, err
 		}
 		if credit != nil {
-			if err := s.ownUnit(ctx, "credit_grant.currency", string(credit.Currency)); err != nil {
+			if err := s.ownUnit(ctx, "wallet_grant.currency", string(credit.Currency)); err != nil {
 				return nil, err
 			}
 		}
-		req.CreditGrant = credit
+		req.WalletGrant = credit
 		current, err := products.GetByID(ctx, id.UUID())
 		if err != nil {
 			return nil, productLookup(err)
 		}
-		if (current.CreditGrant == nil) != (credit == nil) {
+		if (current.WalletGrant == nil) != (credit == nil) {
 			prices, err := s.ListPricesByProduct(ctx, id, false)
 			if err != nil {
 				return nil, err
@@ -281,14 +281,14 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 			}
 		}
 	}
-	if !req.DeferCreditPriceValidation && (req.SetCreditGrant || req.Archived != nil && !*req.Archived) {
+	if !req.DeferCreditPriceValidation && (req.SetWalletGrant || req.Archived != nil && !*req.Archived) {
 		current, err := products.GetByID(ctx, id.UUID())
 		if err != nil {
 			return nil, productLookup(err)
 		}
-		credit, archived := current.CreditGrant, current.Archived
-		if req.SetCreditGrant {
-			credit = req.CreditGrant
+		credit, archived := current.WalletGrant, current.Archived
+		if req.SetWalletGrant {
+			credit = req.WalletGrant
 		}
 		if req.Archived != nil {
 			archived = *req.Archived
@@ -304,7 +304,7 @@ func (s *Service) updateProduct(ctx context.Context, id billing.ProductID, req U
 		DisplayName:     req.DisplayName,
 		Description:     req.Description,
 		Entitlements:    req.Entitlements,
-		SetEntitlements: req.SetEntitlements, CreditGrant: req.CreditGrant, SetCreditGrant: req.SetCreditGrant,
+		SetEntitlements: req.SetEntitlements, WalletGrant: req.WalletGrant, SetWalletGrant: req.SetWalletGrant,
 		RequiredEntitlements: req.RequiredEntitlements, SetRequiredEntitlements: req.SetRequiredEntitlements,
 		TierGroup:    req.TierGroup,
 		SetTierGroup: req.SetTierGroup,
@@ -530,7 +530,7 @@ func (s *Service) createPrice(ctx context.Context, req billing.CreatePriceParams
 	}
 	req.ProductID = billing.ProductID(product.ID)
 	if req.FixedPriceTerms != nil {
-		if err := validateCreditPrice(product.CreditGrant, req); err != nil {
+		if err := validateCreditPrice(product.WalletGrant, req); err != nil {
 			return nil, err
 		}
 	}

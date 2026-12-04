@@ -210,7 +210,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		w := newWorld(t, futureNoon)
 		fleet := quietFleet(t, w)
 		lapse := w.clock.Now().Add(time.Hour)
-		customer, lot := fundForBalance(t, w, 1000, &lapse)
+		customer, grant := fundForBalance(t, w, 1000, &lapse)
 		_, err := w.alpha.Charges().Start(t.Context(), billing.StartRunningChargeParams{Reference: "credit-lapses-before-depletion", CustomerID: customer, Currency: "USD", RatePerHour: 100})
 		require.NoError(t, err)
 		job := balanceDeadline(t, fleet, customer, lapse)
@@ -221,7 +221,7 @@ func TestLowBalanceAmounts(t *testing.T) {
 		requireDepletedNotice(t, w, customer, "expired")
 		events := balanceFacts(t, w, customer, "balance.depleted")
 		require.Equal(t, "0", events[0]["available_amount"])
-		require.EqualValues(t, 900, lotExpired(t, w.alpha, lot))
+		require.EqualValues(t, 900, grantExpired(t, w.alpha, grant))
 		balance(t, w.alpha, customer, 0, 0, 0)
 	})
 }

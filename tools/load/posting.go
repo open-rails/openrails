@@ -33,7 +33,7 @@ type PostingResult struct {
 	CloneSeconds   float64               `json:"heavy_clone_seconds"`
 	TopUpLight     *Hist                 `json:"top_up_light"`
 	TopUpHeavyMS   float64               `json:"top_up_heavy_ms"`
-	LotExpiry      *PassResult           `json:"lot_expiry_pass"`
+	GrantExpiry    *PassResult           `json:"grant_expiry_pass"`
 	PeriodPosting  *PassResult           `json:"period_posting"`
 	PeriodInvoices int64                 `json:"period_invoices"`
 	Rows           *RowStats             `json:"rows"`
@@ -56,7 +56,7 @@ func (p *PostingResult) check(name string, ok bool, format string, args ...any) 
 
 // runPosting reports usage as a batch reporter would (usage syncs), makes
 // one customer heavy by copying its event in ClickHouse, times postings
-// before top-ups, lets a lot lapse, and runs the period-end posting at the
+// before top-ups, lets a grant lapse, and runs the period-end posting at the
 // month's end.
 func (e *env) runPosting(ctx context.Context) *PostingResult {
 	plan := e.plan
@@ -86,14 +86,14 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		return r
 	}
 	light, heavy, lapsing := s.customers[:plan.PostingCustomers], s.customers[plan.PostingCustomers], s.customers[plan.PostingCustomers+1]
-	if err := grantAll(ctx, c, []billing.CreateCreditGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 100_000_000_000, Source: "load", SourceID: "heavy"}}); err != nil {
+	if err := grantAll(ctx, c, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 100_000_000_000, Source: "load", SourceID: "heavy"}}); err != nil {
 		r.fail("heavy funding: %v", err)
 		return r
 	}
 	lapseAt := clock.Now().Add(time.Hour)
-	lots, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: lapsing, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "lapsing", ExpiresAt: &lapseAt}})
+	grants, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: lapsing, Currency: "USD", Amount: 5_000_000, Source: "load", SourceID: "lapsing", ExpiresAt: &lapseAt}})
 	if err != nil {
-		r.fail("lapsing lot: %v", err)
+		r.fail("lapsing grant: %v", err)
 		return r
 	}
 
@@ -152,14 +152,14 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 	clock.Advance(time.Minute)
 	for i, cu := range light[:min(5, len(light))] {
 		start := time.Now()
-		if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: cu, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}}); err != nil {
+		if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: cu, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: fmt.Sprintf("top-up-%d", i)}}); err != nil {
 			r.fail("top-up: %v", err)
 			continue
 		}
 		r.TopUpLight.Add(time.Since(start))
 	}
 	start = time.Now()
-	if _, err := c.Customers().Credit(ctx, []billing.CreateCreditGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: "top-up-heavy"}}); err != nil {
+	if _, err := c.Customers().Credit(ctx, []billing.CreateWalletGrantParams{{CustomerID: heavy, Currency: "USD", Amount: 1_000_000, Source: "load", SourceID: "top-up-heavy"}}); err != nil {
 		r.fail("heavy top-up: %v", err)
 	}
 	r.TopUpHeavyMS = float64(time.Since(start).Microseconds()) / 1000
@@ -184,20 +184,20 @@ func (e *env) runPosting(ctx context.Context) *PostingResult {
 		_ = eng.Close(sctx)
 	}()
 
-	// The lot lapses; usage after it is the lasting lot's.
+	// The grant lapses; usage after it is the lasting grant's.
 	clock.Advance(lapseAt.Sub(clock.Now()) + time.Second)
 	after := billing.UsageStreamID(uuid.Must(uuid.NewV7()))
 	if err := e.syncAll(ctx, c, after, []billing.UsageItem{{N: 1, CustomerID: lapsing, Invoker: lapsing.String(), InvokerType: billing.InvokerTypeCustomer, Currency: "USD",
 		EventType: "compute", Dimensions: map[string]int64{"units": 500}, Source: "load", SourceID: "after-lapse"}}, r.Syncs); err != nil {
 		r.fail("usage after lapse: %v", err)
 	}
-	r.LotExpiry = runPass(ctx, fleet)
-	if lot, err := creditGrant(ctx, c, lots[0].ID); err != nil {
-		r.fail("lapsed lot: %v", err)
+	r.GrantExpiry = runPass(ctx, fleet)
+	if grant, err := walletGrant(ctx, c, grants[0].ID); err != nil {
+		r.fail("lapsed grant: %v", err)
 	} else {
-		want := min(3*1000*plan.UnitPrice, lot.Amount)
-		r.check("lot-expiry-charges-usage-before-lapse", lot.SpentAmount == want && lot.ExpiredAmount == lot.Amount-want,
-			"lot of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", lot.Amount, lot.SpentAmount, want, lot.ExpiredAmount, lot.RemainingAmount)
+		want := min(3*1000*plan.UnitPrice, grant.Amount)
+		r.check("grant-expiry-charges-usage-before-lapse", grant.SpentAmount == want && grant.ExpiredAmount == grant.Amount-want,
+			"grant of %d: spent %d (usage before the lapse %d), expired %d, remaining %d", grant.Amount, grant.SpentAmount, want, grant.ExpiredAmount, grant.RemainingAmount)
 	}
 
 	// The month's last day ends: every customer's usage posts in one pass.
@@ -245,10 +245,10 @@ func usdBalance(ctx context.Context, c *openrails.Client, customer billing.Custo
 	return billing.Balance{CustomerID: customer, Currency: "USD"}, nil
 }
 
-// creditGrant reads a lot over its route: the client has no operation for it.
-func creditGrant(ctx context.Context, c *openrails.Client, id billing.CreditGrantID) (*billing.CreditGrant, error) {
-	var out billing.CreditGrant
-	if err := engine.Send(ctx, c, "GET /v1/admin/credit-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
+// walletGrant reads a grant over its route: the client has no operation for it.
+func walletGrant(ctx context.Context, c *openrails.Client, id billing.WalletGrantID) (*billing.WalletGrant, error) {
+	var out billing.WalletGrant
+	if err := engine.Send(ctx, c, "GET /v1/admin/wallet-grants/{id}", []string{id.String()}, "", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
