@@ -370,8 +370,9 @@ func TestUsageStore(t *testing.T) {
 		computeQuota(t, w.alpha)
 		stream := newStream()
 		// ClickHouse takes the sync's usage and the reply is lost: the sync
-		// answers 503 and commits nothing. Its resend finds the copies and
-		// takes none again.
+		// answers 503 and commits nothing. Its resend, marked one as a gate
+		// marks a batch it sent without an answer, finds the copies and takes
+		// none again.
 		first := unitItems(customer, 1, 3)
 		conn.loseAck.Store(1)
 		_, err := invoke[*billing.SyncUsageResult](t.Context(), w.alpha, "SyncUsage", billing.SyncUsageParams{StreamID: stream, Usage: first})
@@ -379,7 +380,7 @@ func TestUsageStore(t *testing.T) {
 		require.Zero(t, conn.loseAck.Load())
 		storeAnswers(t, w)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "the store took the attempt")
-		settleUsage(t, w.alpha, stream, first...)
+		resendUsage(t, w.alpha, stream, first...)
 		balance(t, w.alpha, customer, 997, 3, 1000)
 		require.Equal(t, [4]uint64{3, 3, 3, 3}, storeCounts(t, w), "its resend took nothing again")
 
