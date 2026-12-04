@@ -29393,6 +29393,9 @@
           },
           "close": {
             "type": "boolean"
+          },
+          "resend": {
+            "type": "boolean"
           }
         }
       },

@@ -874,7 +874,7 @@ func TestUsageStreamVersions(t *testing.T) {
 
 		// The resend settles all of it at once: the item refused alone, the
 		// gap refused, and the store takes no second copy.
-		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: sent})
+		out := syncUsage(t, w.alpha, billing.SyncUsageParams{StreamID: stream, Usage: sent, Resend: true})
 		require.EqualValues(t, len(items), out.Usage.ThroughN)
 		require.Len(t, out.Usage.Refused, 2)
 		require.Equal(t, bad, out.Usage.Refused[0].N)

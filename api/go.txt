@@ -3966,6 +3966,7 @@ pkg openrails/billing, type SyncStatus string
 pkg openrails/billing, type SyncUsageParams struct
 pkg openrails/billing, type SyncUsageParams struct, Close bool `json:"close,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, Holds []UsageHold `json:"holds"`
+pkg openrails/billing, type SyncUsageParams struct, Resend bool `json:"resend,omitempty"`
 pkg openrails/billing, type SyncUsageParams struct, StreamID UsageStreamID `json:"stream_id"`
 pkg openrails/billing, type SyncUsageParams struct, Usage []UsageItem `json:"usage"`
 pkg openrails/billing, type SyncUsageParams struct, Views []ViewParams `json:"views"`
