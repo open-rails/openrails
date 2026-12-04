@@ -26,9 +26,9 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY o.customer_id, o.currency, o.due_at, o.id;
 
 -- name: ListCustomerPolicyInputs :many
--- What binds each named customer's billing policy in its currency, settings
--- or not.
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, a.assigned_tier, a.earned_tier,
+-- What sets each named customer's billing policy in its currency, settings
+-- or not: its tiers.
+SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, a.assigned_tier, a.earned_tier,
     (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest(sqlc.arg(customer_ids)::uuid[], sqlc.arg(currencies)::text[]) AS k (customer_id, currency)
 JOIN billing.customers c ON c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = k.customer_id

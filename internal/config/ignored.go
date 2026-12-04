@@ -18,6 +18,14 @@ var RetiredMerchantKeys = map[string]string{
 	"provider_accounts":      "renamed psps",
 }
 
+// RemovedMerchantKeys are keys a merchant document no longer takes whose
+// meaning changed, with what replaced them: a document naming one is
+// refused.
+var RemovedMerchantKeys = map[string]string{
+	"billing_policies":        "one billing_policy replaces them: its terms apply to every customer and its levels match a trust tier or an entitlement",
+	"billing_policy_bindings": "a billing_policy level names the tier it applies to",
+}
+
 // GuardedTypes are the configuration types whose empty object means
 // "everything": a psp_routing rule's match. A document whose match a dropped
 // field empties is refused, as NormalizePSPRouting refuses rather than

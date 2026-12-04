@@ -252,37 +252,49 @@ accounting:
   timezone: ""
   # Basis is which view of revenue leads the overview's Revenue charts: accrual (recognised revenue, the default) or cash (cash collected).
   basis: ""
-# BillingPolicies set arrears, collection and failed-usage terms.
-billing_policies:
-    # Name is the policy's, which bindings name.
-  - name: ""
-    # OutstandingCapAmount (micros) is the credit line on unpaid arrears of a bound customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
-    outstanding_cap_amount: 0 USD
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
-    collection_threshold_amount: 0 USD
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
-    delinquency_grace_days: 0
-    # CollectionThresholdAmount / DelinquencyGraceDays / DelinquencyAmountFloor override the merchant-wide invoice policy for customers bound here; nil defers to it.
-    delinquency_amount_floor: 0 USD
-    # CollectionCycleBoundary is declarable and REFUSED: statement periods must tile a customer's lifetime, and rebinding is a live lever, so the boundary stays merchant-wide.
-    collection_cycle_boundary: ""
-    # BadSpendWindows are the per-CUSTOMER direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
-    bad_spend_windows:
-        # Key names the window.
-      - key: ""
-        # WindowSeconds is the rolling window, at most 31 days.
-        window_seconds: 0
-        # Limit is the spend allowed per window, in Currency's units.
-        limit: 0 USD
-# BillingPolicyBindings choose the merchant default policy and each trust tier's.
-billing_policy_bindings:
-    # PolicyName is the billing policy bound.
-  - policy: ""
-    # Tier is the trust tier it applies to; empty makes it the merchant default.
-    tier: ""
+# BillingPolicy sets arrears, collection and failed-usage terms, for every customer and by level; a patch replaces it whole.
+billing_policy:
+  # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
+  outstanding_cap_amount: 0 USD
+  # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
+  collection_threshold_amount: 0 USD
+  # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
+  delinquency_grace_days: 0
+  # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
+  delinquency_amount_floor: 0 USD
+  # BadSpendWindows are the per-customer direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
+  bad_spend_windows:
+      # Key names the window.
+    - key: ""
+      # WindowSeconds is the rolling window, at most 31 days.
+      window_seconds: 0
+      # Limit is the spend allowed per window, in Currency's units.
+      limit: 0 USD
+  # Levels are the terms of customers in a trust tier or holding an entitlement, applied in list order.
+  levels:
+      # Tier is the trust tier the level matches, in the request's currency.
+    - tier: ""
+      # Entitlement is the entitlement a matched customer holds.
+      entitlement: ""
+      # OutstandingCapAmount is the credit line on unpaid arrears of a customer without its own credit limit; what it owes is taken from it, and a request past it is refused with outstanding_cap_reached.
+      outstanding_cap_amount: 0 USD
+      # CollectionThresholdAmount invoices arrears once they reach it, before the credit line.
+      collection_threshold_amount: 0 USD
+      # DelinquencyGraceDays is how long an unpaid usage invoice may be overdue before the customer is delinquent: 0 to 3650 days.
+      delinquency_grace_days: 0
+      # DelinquencyAmountFloor is the smallest overdue balance in the policy's currency that makes the customer delinquent.
+      delinquency_amount_floor: 0 USD
+      # BadSpendWindows are the per-customer direct-credential wasted-spend grace windows: at most Limit of host-reported wasted spend is forgiven per window; direct-customer overage is charged.
+      bad_spend_windows:
+          # Key names the window.
+        - key: ""
+          # WindowSeconds is the rolling window, at most 31 days.
+          window_seconds: 0
+          # Limit is the spend allowed per window, in Currency's units.
+          limit: 0 USD
 # TrustTiers are the tiers customers graduate to by what they paid, lowest first.
 trust_tiers:
-    # Name is the tier, as bindings and trust levels name it.
+    # Name is the tier, as billing policy levels and trust levels name it.
   - name: ""
     # Requirements are what the tier asks, at most one per currency; a currency they do not name never reaches the tier.
     requirements:

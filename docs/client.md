@@ -214,7 +214,7 @@ Never infer access from subscription status. `subscription_canceled` means renew
 |---|---|
 | `Get` | read one: settings, balances (available, accrued, rate and when it runs out), arrears, default card, contact |
 | `Ensure` | make customers not billed yet, so they are listed and read like any other; ensuring one again changes nothing |
-| `Update` | set the customer's key, credit limits, trust levels, billing policy, invoice profile, low-balance lines and usage-billing overrides; currency settings merge by currency |
+| `Update` | set the customer's key, credit limits, trust levels, invoice profile, low-balance lines and usage-billing overrides; currency settings merge by currency |
 | `Delete` | the account's deletion: each live subscription is canceled as an account deletion, access ending now, then its personal data is erased; its billing stays |
 | `Credit` | fund balances directly ([credits](#credits)) |
 | `CreateToken` | a remote handle's customer token for billing-ui ([credentials](#credentials)) |
@@ -558,7 +558,7 @@ Usage is never refused for money: the work happened, and admission is the check 
 
 **Resource limits.** Each catalog limit names a meter, capacity and window; grants, tiers and products decide who holds it. The gate enforces each line through the same Admit, Capture and Release path. An event type a meter reads and no metered price prices costs nothing: the gate admits it past the balance, and it bills nothing; one no meter reads is refused `usage_not_priced`. Use the built-in `rated-spend` meter with a currency to cap rated usage. A USD limit counts USD and converts other billing currencies into USD before counting them in that same window. Grant changes carry prior usage in the same meter window. A reset starts a new calendar boundary and keeps active usage holds.
 
-Billing policies and trust tiers are merchant settings ([merchant configuration](merchant-configuration.md#billing-policies-and-trust-tiers)).
+The billing policy and trust tiers are merchant settings ([merchant configuration](merchant-configuration.md#billing-policies-and-trust-tiers)).
 
 ## Usage and running charges
 

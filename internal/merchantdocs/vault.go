@@ -279,7 +279,7 @@ func unavailable(err error) error {
 // merchantWalker and documentWalker find the fields a document does not
 // take; the merchant document's retired keys name what replaced them.
 var (
-	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Guarded: config.GuardedTypes}
+	merchantWalker = configdocument.Walker{Tag: "json", Retired: config.RetiredMerchantKeys, Removed: config.RemovedMerchantKeys, Guarded: config.GuardedTypes}
 	documentWalker = configdocument.Walker{Tag: "json", Flat: flatDocument}
 )
 

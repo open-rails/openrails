@@ -75,7 +75,7 @@ func (q *Queries) ListCustomerOverdueUsageInvoices(ctx context.Context, arg List
 }
 
 const listCustomerPolicyInputs = `-- name: ListCustomerPolicyInputs :many
-SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, c.billing_policy, a.assigned_tier, a.earned_tier,
+SELECT c.id AS customer_id, COALESCE(k.currency, '')::text AS currency, a.assigned_tier, a.earned_tier,
     (a.earned_tier IS NULL AND a.tier_next_at IS NOT NULL)::boolean AS tier_waiting
 FROM unnest($1::uuid[], $2::text[]) AS k (customer_id, currency)
 JOIN billing.customers c ON c.merchant_id = $3::uuid AND c.id = k.customer_id
@@ -89,16 +89,15 @@ type ListCustomerPolicyInputsParams struct {
 }
 
 type ListCustomerPolicyInputsRow struct {
-	CustomerID    uuid.UUID
-	Currency      string
-	BillingPolicy *string
-	AssignedTier  *string
-	EarnedTier    *string
-	TierWaiting   bool
+	CustomerID   uuid.UUID
+	Currency     string
+	AssignedTier *string
+	EarnedTier   *string
+	TierWaiting  bool
 }
 
-// What binds each named customer's billing policy in its currency, settings
-// or not.
+// What sets each named customer's billing policy in its currency, settings
+// or not: its tiers.
 func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomerPolicyInputsParams) ([]ListCustomerPolicyInputsRow, error) {
 	rows, err := q.db.Query(ctx, listCustomerPolicyInputs, arg.CustomerIds, arg.Currencies, arg.MerchantID)
 	if err != nil {
@@ -111,7 +110,6 @@ func (q *Queries) ListCustomerPolicyInputs(ctx context.Context, arg ListCustomer
 		if err := rows.Scan(
 			&i.CustomerID,
 			&i.Currency,
-			&i.BillingPolicy,
 			&i.AssignedTier,
 			&i.EarnedTier,
 			&i.TierWaiting,

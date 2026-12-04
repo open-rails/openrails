@@ -32,10 +32,9 @@ func TestMerchantAmounts(t *testing.T) {
 func merchantDocumentAmounts(t *testing.T) {
 	m, _, err := openrails.ParseMerchantDocument([]byte(`slug: shop
 display_name: Shop
-billing_policies:
-  - name: team
-    outstanding_cap_amount: 20 USD
-    bad_spend_windows: [{key: hourly, window_seconds: 3600, limit: 1 EUR}]
+billing_policy:
+  outstanding_cap_amount: 20 USD
+  bad_spend_windows: [{key: hourly, window_seconds: 3600, limit: 1 EUR}]
 trust_tiers:
   - name: builder
     requirements: [{net_paid_amount: 5 USD}]
@@ -43,18 +42,18 @@ balance_notices:
   low_amounts: [{amount: 2.5 USD}]
 `))
 	require.NoError(t, err)
-	policy := m.BillingPolicies[0]
-	require.EqualValues(t, 20_000_000, policy.OutstandingCapAmount)
+	policy := m.BillingPolicy
+	require.EqualValues(t, 20_000_000, *policy.OutstandingCapAmount)
 	require.EqualValues(t, "USD", policy.PolicyCurrency, "the policy names its currency through its cap")
-	require.Equal(t, []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "EUR"}}, policy.BadSpendWindows)
+	require.Equal(t, []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "EUR"}}, *policy.BadSpendWindows)
 	require.EqualValues(t, 5_000_000, m.TrustTiers[0].Requirements[0].NetPaidAmount)
 	require.EqualValues(t, "USD", m.TrustTiers[0].Requirements[0].Currency)
 	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_500_000}}, m.BalanceNotices.LowAmounts)
 
 	for document, refusal := range map[string]string{
-		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: builder, requirements: [{currency: USD, net_paid_amount: \"5000000\"}]}]\n":        `trust_tiers[0].requirements[0].net_paid_amount "5000000" needs a currency: write "5 USD"`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: team, policy_currency: USD, outstanding_cap_amount: 20 USD}]\n":               `billing_policies[0] takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: team, outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}]\n": `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
+		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: builder, requirements: [{currency: USD, net_paid_amount: \"5000000\"}]}]\n": `trust_tiers[0].requirements[0].net_paid_amount "5000000" needs a currency: write "5 USD"`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: USD, outstanding_cap_amount: 20 USD}\n":                        `billing_policy takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}\n":          `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
 	} {
 		_, _, err := openrails.ParseMerchantDocument([]byte(document))
 		require.ErrorContains(t, err, refusal, document)
@@ -69,8 +68,8 @@ balance_notices:
 func vaultMerchantAmounts(t *testing.T) {
 	a, _ := newPSPWorld(t)
 	status, raw := a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
-		"trust_tiers":      []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}},
-		"billing_policies": []any{map[string]any{"name": "team", "policy_currency": "USD", "outstanding_cap_amount": "20000000", "collection_threshold_amount": "5000000"}},
+		"trust_tiers":    []any{map[string]any{"name": "builder", "requirements": []any{map[string]any{"currency": "USD", "net_paid_amount": "5000000"}}}},
+		"billing_policy": map[string]any{"policy_currency": "USD", "outstanding_cap_amount": "20000000", "collection_threshold_amount": "5000000"},
 	})
 	require.Equal(t, http.StatusOK, status, string(raw))
 
@@ -79,14 +78,14 @@ func vaultMerchantAmounts(t *testing.T) {
 	doc := held.Data["data"].(map[string]any)
 	tier := doc["trust_tiers"].([]any)[0].(map[string]any)
 	require.Equal(t, map[string]any{"net_paid_amount": "5 USD"}, tier["requirements"].([]any)[0], "its currency is its amount's")
-	policy := doc["billing_policies"].([]any)[0].(map[string]any)
+	policy := doc["billing_policy"].(map[string]any)
 	require.Equal(t, "20 USD", policy["outstanding_cap_amount"])
 	require.NotContains(t, policy, "policy_currency")
 	state := merchantConfigState(t, a)
 	require.Equal(t, "5000000", state["trust_tiers"].([]any)[0].(map[string]any)["requirements"].([]any)[0].(map[string]any)["net_paid_amount"], "the API reads native units")
 
 	editVaultDoc(t, a, "merchant", func(doc map[string]any) {
-		doc["billing_policies"].([]any)[0].(map[string]any)["outstanding_cap_amount"] = "30000000"
+		doc["billing_policy"].(map[string]any)["outstanding_cap_amount"] = "30000000"
 	})
 	eventuallyRefused(t, a, "merchant")
 	var reason string
@@ -96,10 +95,10 @@ func vaultMerchantAmounts(t *testing.T) {
 		}
 	}
 	require.Contains(t, reason, `outstanding_cap_amount "30000000" needs a currency: write "30 USD"`)
-	require.Equal(t, "20000000", merchantConfigState(t, a)["billing_policies"].([]any)[0].(map[string]any)["outstanding_cap_amount"], "the served revision keeps serving")
+	require.Equal(t, "20000000", merchantConfigState(t, a)["billing_policy"].(map[string]any)["outstanding_cap_amount"], "the served revision keeps serving")
 
 	status, raw = a.request(t, http.MethodPatch, "/v1/merchant/configuration", a.alphaKey.Secret, map[string]any{
-		"billing_policies": []any{map[string]any{"name": "uncapped", "outstanding_cap_amount": "20000000"}},
+		"billing_policy": map[string]any{"outstanding_cap_amount": "20000000"},
 	})
 	require.Equal(t, http.StatusBadRequest, status, string(raw))
 	require.Contains(t, string(raw), "policy_currency")

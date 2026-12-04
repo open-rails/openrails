@@ -20,11 +20,13 @@ usage_billing:
   currencies: [{credit_limit: 100 USD, minimum_invoice_amount: 5 USD, collection_threshold: 20 USD, delinquency_floor: 1 USD}]
 balance_notices:
   low_amounts: [{amount: 2 USD}, {amount: 1.5 CREDITS}]
-billing_policies:
-  - name: team
-    outstanding_cap_amount: 20 USD
-    delinquency_amount_floor: 0.5 USD
-    bad_spend_windows: [{key: hourly, window_seconds: 3600, limit: 1 EUR}]
+billing_policy:
+  outstanding_cap_amount: 20 USD
+  delinquency_amount_floor: 0.5 USD
+  bad_spend_windows: [{key: hourly, window_seconds: 3600, limit: 1 EUR}]
+  levels:
+    - {tier: builder, outstanding_cap_amount: 50 USD, bad_spend_windows: []}
+    - {entitlement: enterprise, collection_threshold_amount: 100 USD, bad_spend_windows: [{key: day, window_seconds: 86400, limit: 3 USD}]}
 trust_tiers:
   - name: builder
     requirements: [{net_paid_amount: 5 USD, days_since_first_payment: 7}, {net_paid_amount: 0 EUR, days_since_first_payment: 30}]
@@ -43,11 +45,16 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.EqualValues(t, "USD", usage.Currency)
 	low := m.BalanceNotices.LowAmounts
 	require.Equal(t, []billing.BalanceNoticeAmount{{Currency: "USD", Amount: 2_000_000}, {Currency: "CREDITS", Amount: 150}}, low)
-	policy := m.BillingPolicies[0]
-	require.EqualValues(t, "USD", policy.PolicyCurrency, "a policy names its currency through its amounts")
-	require.EqualValues(t, 20_000_000, policy.OutstandingCapAmount)
+	policy := m.BillingPolicy
+	require.EqualValues(t, "USD", policy.PolicyCurrency, "a policy names its currency through its amounts, its levels' included")
+	require.EqualValues(t, 20_000_000, *policy.OutstandingCapAmount)
 	require.EqualValues(t, 500_000, *policy.DelinquencyAmountFloor)
-	require.Equal(t, []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "EUR"}}, policy.BadSpendWindows)
+	require.Equal(t, []billing.BudgetWindow{{Key: "hourly", WindowSeconds: 3600, Limit: 1_000_000, Currency: "EUR"}}, *policy.BadSpendWindows)
+	require.EqualValues(t, 50_000_000, *policy.Levels[0].OutstandingCapAmount)
+	require.NotNil(t, policy.Levels[0].BadSpendWindows, "an empty list is named")
+	require.Empty(t, *policy.Levels[0].BadSpendWindows)
+	require.EqualValues(t, 100_000_000, *policy.Levels[1].CollectionThresholdAmount)
+	require.Equal(t, []billing.BudgetWindow{{Key: "day", WindowSeconds: 86400, Limit: 3_000_000, Currency: "USD"}}, *policy.Levels[1].BadSpendWindows)
 	require.Equal(t, []billing.TrustTierRequirement{{Currency: "USD", NetPaidAmount: 5_000_000, DaysSinceFirstPayment: 7}, {Currency: "EUR", DaysSinceFirstPayment: 30}}, m.TrustTiers[0].Requirements)
 	require.Equal(t, []billing.BudgetWindow{{Key: "day", WindowSeconds: 86400, Limit: 250_000, Currency: "USD"}}, m.DelegatedInvokerWastedSpendLimits)
 
@@ -58,11 +65,12 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.NoError(t, WriteMerchantAmounts(tree))
 	written, err := json.Marshal(tree)
 	require.NoError(t, err)
-	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"0.5 USD"`, `"1 EUR"`, `"5 USD"`, `"0 EUR"`, `"0.25 USD"`} {
+	for _, text := range []string{`"100 USD"`, `"1.5 CREDITS"`, `"0.5 USD"`, `"1 EUR"`, `"5 USD"`, `"0 EUR"`, `"0.25 USD"`, `"50 USD"`, `"3 USD"`} {
 		require.Contains(t, string(written), text)
 	}
 	require.NotContains(t, string(written), `"currency"`)
 	require.NotContains(t, string(written), `"policy_currency"`)
+	require.Contains(t, string(written), `"bad_spend_windows":[]`)
 	require.NoError(t, ReadMerchantAmounts(tree))
 	var back billing.MerchantSettings
 	again, err := json.Marshal(tree)
@@ -70,7 +78,7 @@ func TestMerchantAmountsAreWritten(t *testing.T) {
 	require.NoError(t, json.Unmarshal(again, &back))
 	require.Equal(t, m.MerchantSettings.UsageBilling, back.UsageBilling)
 	require.Equal(t, m.MerchantSettings.BalanceNotices, back.BalanceNotices)
-	require.Equal(t, m.MerchantSettings.BillingPolicies, back.BillingPolicies)
+	require.Equal(t, m.MerchantSettings.BillingPolicy, back.BillingPolicy)
 	require.Equal(t, m.MerchantSettings.TrustTiers, back.TrustTiers)
 	require.Equal(t, m.MerchantSettings.DelegatedInvokerWastedSpendLimits, back.DelegatedInvokerWastedSpendLimits)
 }
@@ -82,10 +90,13 @@ func TestMerchantAmountRefusals(t *testing.T) {
 	for document, refusal := range map[string]string{
 		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: b, requirements: [{currency: USD, net_paid_amount: \"5000000\"}]}]\n":                `trust_tiers[0].requirements[0].net_paid_amount "5000000" needs a currency: write "5 USD", with no separate currency`,
 		"slug: shop\ndisplay_name: Shop\ntrust_tiers: [{name: b, requirements: [{currency: USD, days_since_first_payment: 7}]}]\n":                 `trust_tiers[0].requirements[0] takes its currency from its amounts: write net_paid_amount: "0 USD", with no separate currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p, policy_currency: USD, outstanding_cap_amount: 20000000}]\n":                  `billing_policies[0].outstanding_cap_amount "20000000" needs a currency: write "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p, policy_currency: EUR, outstanding_cap_amount: 20 USD}]\n":                    `billing_policies[0] takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p, outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}]\n":      `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
-		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p, bad_spend_windows: [{key: h, window_seconds: 60, limit: 100}]}]\n":           `bad_spend_windows[0].limit "100" needs a currency: write it in major units`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: USD, outstanding_cap_amount: 20000000}\n":                               `billing_policy.outstanding_cap_amount "20000000" needs a currency: write "20 USD", with no separate policy_currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {policy_currency: EUR, outstanding_cap_amount: 20 USD}\n":                                 `billing_policy takes its currency from its amounts: write outstanding_cap_amount: "20 USD", with no separate policy_currency`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, collection_threshold_amount: 5 EUR}\n":                   `collection_threshold_amount "5 EUR" is in EUR, but its outstanding_cap_amount is in USD`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {outstanding_cap_amount: 20 USD, levels: [{tier: t, outstanding_cap_amount: 5 EUR}]}\n":   `billing_policy.levels[0]'s amounts are in EUR, but its policy's are in USD`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy: {bad_spend_windows: [{key: h, window_seconds: 60, limit: 100}]}\n":                        `bad_spend_windows[0].limit "100" needs a currency: write it in major units`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policies: [{name: p}]\n":                                                                          `billing_policies: removed: one billing_policy replaces them`,
+		"slug: shop\ndisplay_name: Shop\nbilling_policy_bindings: [{policy: p}]\n":                                                                 `billing_policy_bindings: removed: a billing_policy level names the tier`,
 		"slug: shop\ndisplay_name: Shop\nbalance_notices: {low_amounts: [{currency: USD, amount: 2 USD}]}\n":                                       `balance_notices.low_amounts[0] takes its currency from its amounts: write amount: "2 USD", with no separate currency`,
 		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 0}]\nbalance_notices: {low_amounts: [{amount: 1.5 GOLD}]}\n": `"1.5 GOLD": GOLD counts 0 decimal places`,
 		"slug: shop\ndisplay_name: Shop\ncurrencies: [{code: GOLD, name: Gold, scale: 7}]\nbalance_notices: {low_amounts: [{amount: 1 GOLD}]}\n":   `currencies[0].scale must be a whole number from 0 to 6`,

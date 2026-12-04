@@ -164,7 +164,7 @@ export function UsageBillingTab() {
           <p className="text-sm text-muted-foreground">
             <AdminMessage
               id={
-                "Customers reach a tier by what they paid; the billing policy bound to it sets what they may spend in each window."
+                "Customers reach a tier by what they paid; the billing policy's level for it sets what they may owe and spend."
               }
             />
           </p>
@@ -173,7 +173,7 @@ export function UsageBillingTab() {
           <p className="text-sm text-muted-foreground">
             <AdminMessage
               id={
-                "No trust tiers: every customer spends under the merchant's default policy."
+                "No trust tiers: every customer spends under the billing policy's base terms."
               }
             />
           </p>

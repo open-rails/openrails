@@ -280,12 +280,7 @@ func (w *yamlWriter) line(depth int, text, doc string) {
 
 func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]bool) {
 	// An entry with amounts takes its currency from them and names none.
-	amounts := false
-	for i := 0; i < t.NumField(); i++ {
-		if _, _, quoted := key(t.Field(i)); quoted {
-			amounts = true
-		}
-	}
+	amounts := hasAmounts(t)
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		if !f.IsExported() {
@@ -310,6 +305,18 @@ func (w *yamlWriter) fields(t reflect.Type, depth int, seen map[reflect.Type]boo
 		}
 		w.value(name, doc, f.Type, depth, seen)
 	}
+}
+
+// hasAmounts reports a struct with an amount (an int64 written as a string),
+// its inline structs' included.
+func hasAmounts(t reflect.Type) bool {
+	for i := 0; i < t.NumField(); i++ {
+		_, inline, quoted := key(t.Field(i))
+		if quoted || inline && deref(t.Field(i).Type).Kind() == reflect.Struct && hasAmounts(deref(t.Field(i).Type)) {
+			return true
+		}
+	}
+	return false
 }
 
 func deref(t reflect.Type) reflect.Type {
