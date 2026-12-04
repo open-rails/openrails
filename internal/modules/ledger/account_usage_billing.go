@@ -644,7 +644,7 @@ type usageTerms struct{ creditLimit, minimum, threshold int64 }
 // resolveUsageTerms resolves the customer's credit line (creditLimit) under
 // its bound policy (its own, else its trust tier's, else the merchant's
 // default), its minimum invoice and its collection threshold once. A
-// collection threshold changes when to invoice, never how much is  cur
+// collection threshold changes when to invoice, never how much is owed. cur
 // is nil without usage terms.
 func (s *Service) resolveUsageTerms(ctx context.Context, q *gen.Queries, row gen.BillingMoneyAccount, cur *billing.UsageBillingCurrency) (usageTerms, error) {
 	terms := usageTerms{minimum: usageMinimumInvoice(row, cur)}

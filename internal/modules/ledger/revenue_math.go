@@ -1,9 +1,10 @@
-// Package revenue computes revenue on read from the billing record: paid
+// Revenue is computed on read from the billing record: paid
 // invoice lines with their service periods, the payments and reversals that
 // fund them, and credit lots with their balance transactions. Nothing here
 // writes: the figures are a function of append-only facts, so a past month
 // reads the same every time. Amounts are int64 native units; products and
 // ratios are floored in 128 bits and spread with cumulative rounding.
+
 package ledger
 
 import (
