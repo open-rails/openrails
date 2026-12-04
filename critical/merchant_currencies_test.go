@@ -127,7 +127,7 @@ func TestMerchantCurrencies(t *testing.T) {
 		for param, settings := range map[string]billing.MerchantSettings{
 			"usage_billing.currencies[0].currency":    {UsageBilling: &billing.UsageBillingSettings{Currencies: []billing.UsageBillingCurrency{{Currency: "GOLD", CreditLimit: 1000}}}},
 			"psp_routing[0].match.currency":           {PSPRouting: &[]billing.PSPRoutingRule{{Match: billing.PSPRoutingMatch{Currency: "gold"}, Prefer: []string{"stripe"}}}},
-			"balance_notices.low_amounts[0].currency": {BalanceNotices: &billing.BalanceNoticeSettings{LowAmounts: []billing.BalanceNoticeAmount{{Currency: "GOLD", Amount: 50}}}},
+			"balance_notices.due_amounts[0].currency": {BalanceNotices: &billing.BalanceNoticeSettings{DueAmounts: []billing.BalanceNoticeAmount{{Currency: "GOLD", Amount: 50}}}},
 		} {
 			_, err := a.alphaRemote.Merchant().Update(t.Context(), billing.UpdateMerchantConfigurationParams{MerchantSettings: &settings})
 			refusal := requireCode(t, err, billing.CodeMerchantUnitUnsupported)

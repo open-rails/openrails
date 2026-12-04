@@ -133,7 +133,7 @@ func KeepCountedUnits(inUse []string, counted map[string]int, previous []billing
 
 // refuseUnits refuses (merchant_unit_unsupported) settings that name one of
 // the merchant's units where they take money: usage billing and its arrears,
-// billing policies, spend limits, PSP routing and low-balance lines.
+// billing policies, spend limits, PSP routing and amount-due lines.
 func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 	var fields []string
 	var codes []catalog.Currency
@@ -160,9 +160,8 @@ func refuseUnits(in billing.MerchantSettings, r currency.Registry) error {
 		}
 	}
 	if in.BalanceNotices != nil {
-		for i, line := range in.BalanceNotices.LowAmounts {
-			add(fmt.Sprintf("balance_notices.low_amounts[%d].currency", i), line.Currency)
-		}
+		// Low-balance lines are a wallet's, so in a unit; amount-due lines
+		// take money.
 		for i, line := range in.BalanceNotices.DueAmounts {
 			add(fmt.Sprintf("balance_notices.due_amounts[%d].currency", i), line.Currency)
 		}
