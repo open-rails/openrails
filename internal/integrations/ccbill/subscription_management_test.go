@@ -54,14 +54,17 @@ func TestRefundTransactionWire(t *testing.T) {
 	}
 }
 
-// Only 1 is a refund; -7 may have executed; any other code is a refusal a
-// status read confirms.
+// Only 1 is a refund and only a documented refusal code a refusal; -7, an
+// undocumented code or an answer naming none may have refunded.
 func TestRefundTransactionAnswers(t *testing.T) {
 	for answer, want := range map[string]error{
 		"<results>-7</results>":  ccbill.ErrDataLinkIndeterminate,
 		"<results>0</results>":   ccbill.ErrRefundRejected,
 		"<results>-15</results>": ccbill.ErrRefundRejected,
 		"-2":                     ccbill.ErrRefundRejected,
+		"<results>-99</results>": ccbill.ErrDataLinkIndeterminate,
+		"<results>2</results>":   ccbill.ErrDataLinkIndeterminate,
+		"<results><refunded>1</refunded></results>": ccbill.ErrDataLinkIndeterminate,
 	} {
 		c, _ := refundDesk(t, answer)
 		if _, err := c.RefundTransaction(t.Context(), "1", 1000, "USD"); !errors.Is(err, want) {

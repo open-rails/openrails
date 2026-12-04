@@ -58,8 +58,8 @@ var ErrStatusUnanswered = errors.New("ccbill viewSubscriptionStatus: no status r
 // ErrCancelRejected requires a provider-state read before any retry or completion.
 var ErrCancelRejected = errors.New("ccbill datalink: cancelSubscription rejected")
 
-// ErrRefundRejected is a definite non-success answer to refundTransaction; a
-// status read decides whether anything was refunded.
+// ErrRefundRejected is one of the refusal codes CCBill's API guide documents
+// (refusedCodes); a status read confirms nothing was refunded.
 var ErrRefundRejected = errors.New("ccbill datalink: refundTransaction rejected")
 
 // ErrRefundUnsupported: DataLink refunds a subscription, never one of its
@@ -309,7 +309,7 @@ func (c *DataLinkClient) Writable() error {
 //	ErrProviderReadOnly         — not attempted (readonly mode)
 //	providerposture.ErrDisarmed — not attempted (sandbox posture unproven)
 //	ErrDataLinkAuth             — explicit authentication/access rejection
-//	ErrRefundRejected           — a definite non-success answer (verify)
+//	ErrRefundRejected           — a documented refusal code (verify)
 //	anything else               — the refund MAY have executed (verify, never resend)
 func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID string, amount moneyutil.Cents, currency string) (RefundResult, error) {
 	subscriptionID = strings.TrimSpace(subscriptionID)
@@ -337,14 +337,22 @@ func (c *DataLinkClient) RefundTransaction(ctx context.Context, subscriptionID s
 	if results == "" {
 		results = strings.TrimSpace(fields["results"])
 	}
-	if results == "1" {
+	switch {
+	case results == "1":
 		return RefundResult{Results: results, Amount: wire}, nil
+	case refusedCodes[results]:
+		return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrRefundRejected, results)
 	}
-	if err := classifyResultsCode(results); err != nil {
-		return RefundResult{Results: results, Amount: wire}, err
-	}
-	return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrRefundRejected, results)
+	// -7, no code, or one the guide does not document: it may have refunded.
+	return RefundResult{Results: results, Amount: wire}, fmt.Errorf("%w: results=%q", ErrDataLinkIndeterminate, results)
 }
+
+// refusedCodes are the answers CCBill's API guide documents as a refusal: the
+// action failed (0), its login, subscription, account, arguments or action
+// were refused (-1 to -6, -8 to -12) or a limit refused it (-15, -16, -23,
+// -24). -7 includes internal errors and is not among them.
+var refusedCodes = map[string]bool{"0": true, "-1": true, "-2": true, "-3": true, "-4": true, "-5": true, "-6": true,
+	"-8": true, "-9": true, "-10": true, "-11": true, "-12": true, "-15": true, "-16": true, "-23": true, "-24": true}
 
 // WireAmount is a refund amount as DataLink takes it: rail minor units of a
 // fiat currency as a decimal in major units, two places at least ("10.00",

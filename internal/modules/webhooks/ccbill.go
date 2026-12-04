@@ -1067,8 +1067,10 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 		return err
 	}
 	reversalID, identified := ccbillRefundID(&data)
+	amount := int64(moneyutil.CentsToMicros(moneyutil.Cents(refundAmountCents)))
 
-	return s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	unknown := false
+	if err := s.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		txdb := s.DB.NewWithPgxTx(tx)
 		svc := payments.NewPaymentService(txdb, s.Clock)
 		// A sale held for refund opened a subscription OpenRails never took:
@@ -1090,9 +1092,17 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 		if db.IsNotFound(err) {
 			original = nil
 		}
+		if identified && original == nil {
+			// CCBill may name the refund rather than the sale: the refund an
+			// operation sent on the subscription for this amount books it.
+			if booked, err := intents.BookCCBillRefundOfSubscription(ctx, txdb, s.Clock, pSubscriptionID, currency, reversalID, amount); err != nil || booked {
+				return err
+			}
+		}
 		held := original != nil && original.SubscriptionID == nil && ccbill.TransactionID(saleSubscription(original)) == ccbill.TransactionID(pSubscriptionID)
 		if sub == nil && !held {
-			return fmt.Errorf("load refunded CCBill subscription: no subscription %s", pSubscriptionID)
+			unknown = true
+			return nil
 		}
 		unbooked := func(original *uuid.UUID, reason error) error {
 			repair := incidents.LedgerRepair{
@@ -1118,7 +1128,6 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 		if !held && (original.SubscriptionID == nil || *original.SubscriptionID != sub.ID) || original.Currency != currency {
 			return fmt.Errorf("CCBill refund original does not match subscription and currency")
 		}
-		amount := int64(moneyutil.CentsToMicros(moneyutil.Cents(refundAmountCents)))
 		// The refund OpenRails sent through DataLink is booked here, once.
 		if booked, err := intents.BookCCBillRefund(ctx, txdb, s.Clock, original, reversalID, amount); err != nil || booked {
 			return err
@@ -1129,8 +1138,20 @@ func (s *CCBillWebhookService) handleRefund(ctx context.Context) error {
 			// overstate the refund, so a person places it.
 			return unbooked(&original.ID, err)
 		}
+		if err != nil {
+			return err
+		}
+		// A refund of the sale is booked: its repair asked for nothing more.
+		return intents.ClearCCBillRefundRepair(ctx, txdb, original)
+	}); err != nil {
 		return err
-	})
+	}
+	if unknown {
+		// Its subscription may yet land (the sale's notice racing it): the
+		// refund applies then; until then a person sees it kept.
+		return s.keepForSubscription(ctx, pSubscriptionID)
+	}
+	return nil
 }
 
 // saleSubscription is the CCBill subscription a sale's payment names.

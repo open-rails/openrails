@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -71,13 +72,22 @@ func duplicateSubscriptionFinding(ctx context.Context, q *gen.Queries, merchantI
 	if err != nil {
 		return ConvergeFinding{}, fmt.Errorf("con: duplicate subscription %s charges: %w", dup.ID, err)
 	}
+	// DataLink refunds a CCBill subscription's one charge, whole
+	// (intents.CCBillRefundTarget): its charges are counted whenever made.
+	ccbillOne := false
+	if dup.Rail == string(models.RailCCBill) && strings.TrimSpace(models.DerefStr(dup.RailSubscriptionID)) != "" {
+		n, err := q.CountSubscriptionCharges(ctx, gen.CountSubscriptionChargesParams{MerchantID: merchantID, SubscriptionID: dup.ID})
+		if err != nil {
+			return ConvergeFinding{}, fmt.Errorf("con: duplicate subscription %s charge count: %w", dup.ID, err)
+		}
+		ccbillOne = n == 1
+	}
 	listed := make([]map[string]any, 0, len(charges))
 	totals, refundable := map[string]int64{}, map[string]int64{}
 	refundableCount := 0
 	for _, c := range charges {
 		left := c.Amount - c.Returned
-		// DataLink refunds a CCBill subscription's one charge, whole.
-		canRefund := left > 0 && (models.DerefStr(c.Rail) != string(models.RailCCBill) || len(charges) == 1 && c.Returned == 0)
+		canRefund := left > 0 && (models.DerefStr(c.Rail) != string(models.RailCCBill) || ccbillOne && c.Returned == 0)
 		listed = append(listed, map[string]any{
 			"payment_id": billing.PaymentID(c.ID).String(), "amount": strconv.FormatInt(c.Amount, 10), "returned": strconv.FormatInt(c.Returned, 10),
 			"currency": c.Currency, "purchased_at": c.OccurredAt.UTC().Format(time.RFC3339), "transaction_id": c.TransactionID, "refundable": canRefund,

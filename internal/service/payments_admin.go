@@ -466,10 +466,6 @@ func (s *Service) issuePreparedRefund(ctx context.Context, prepared *adminRefund
 	}
 	switch intent.Status {
 	case intents.StatusSucceeded:
-		if intent.IntentType == intents.TypeCCBillRefund {
-			// CCBill refunded it; its Refund notice books the reservation.
-			return refund, false, nil
-		}
 		return nil, false, errors.New("successful refund intent has an incomplete reservation")
 	case intents.StatusFailedTerminal:
 		message := "refund failed"

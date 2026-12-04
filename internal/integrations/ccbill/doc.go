@@ -66,12 +66,16 @@
 // refunded in CCBill's admin. The refund is a durable intent (ccbill_refund):
 // a status read must show the one sale (no rebill, refund, void or
 // chargeback), then refundTransaction, then a status read confirms the refund
-// and cancel. A -7, a timeout or an unreadable answer is decided by a status
-// read, never resent; a refusal, or a refund the read never shows, raises the
-// sale's ledger repair. CCBill's Refund webhook, keyed by transaction id,
-// timestamp and amount, books every refund once: it completes the refund
-// OpenRails queued, and any other follows provider_refund_access. Cancels are
-// durable intents running DataLink cancelSubscription after a status read. An imported charge with no
+// and cancel. Only 1 is success and only a documented refusal code a refusal;
+// -7, any other answer or a timeout is decided by a status read, never
+// resent, and an operator may release or confirm it. A refusal, or a refund
+// the read never shows, raises the sale's ledger repair. CCBill's Refund
+// webhook, keyed by transaction id, timestamp and amount, books every refund
+// once: it completes the refund OpenRails queued (matched by subscription and
+// amount when it names no recorded charge), any other follows
+// provider_refund_access, and either clears the sale's repair; a refund CCBill
+// shows that no notice books within a day raises it. Cancels are durable
+// intents running DataLink cancelSubscription after a status read. An imported charge with no
 // amount is recorded by the pull when it reads that rebill, else raises
 // life.import.transaction_unverified.
 package ccbill

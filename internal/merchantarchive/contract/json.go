@@ -56,7 +56,7 @@ var refundEvidenceJSON = nullable(object(map[string]jsonRule{"provider_refund_id
 // refund id comes from CCBill's Refund notice, on the booked reservation.
 var ccbillRefundEvidenceJSON = nullable(object(map[string]jsonRule{"rail_subscription_id": textValue, "amount": textValue, "results": textValue, "refund_refused": textValue,
 	"raw_status": textValue, "timesRebilled": integerValue, "refundsIssued": integerValue, "voidsIssued": integerValue, "chargebacksIssued": integerValue,
-	"via_verifier": booleanValue, "booked": booleanValue, "refund_sent_at": textValue,
+	"via_verifier": booleanValue, "booked": booleanValue, "refund_sent_at": textValue, "refund_confirmed_at": textValue, "provider_reference": textValue,
 	"destructive_no_effect": booleanValue, "destructive_before_effect": booleanValue, "operator_resolution": operatorResolutionJSON}))
 
 func refundReasonValue(v any) bool { s, ok := v.(string); return ok && billing.RefundReason(s).Valid() }

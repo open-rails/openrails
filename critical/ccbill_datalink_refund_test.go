@@ -5,10 +5,12 @@ package critical_test
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/open-rails/openrails"
@@ -16,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/ccbillmock"
 	"github.com/open-rails/openrails/internal/db/gen"
 	embedded "github.com/open-rails/openrails/internal/engine"
+	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/integrations/ccbill"
 	"github.com/open-rails/openrails/internal/intents"
@@ -90,6 +93,32 @@ func ccbillRefundNotice(t *testing.T, a *authorityWorld, subscription, transacti
 	require.Equal(t, http.StatusOK, status, body)
 }
 
+// operationRow is operation id as it stands.
+func operationRow(t *testing.T, w *world, id uuid.UUID) struct{ Status, LastFailureReason string } {
+	t.Helper()
+	var row struct{ Status, LastFailureReason string }
+	var reason *string
+	require.NoError(t, w.pool.QueryRow(t.Context(), "SELECT status, last_failure_reason FROM "+pgx.Identifier{w.schema, "provider_intents"}.Sanitize()+" WHERE merchant_id = $1 AND id = $2",
+		w.alpha.MerchantID().UUID(), id).Scan(&row.Status, &reason))
+	if reason != nil {
+		row.LastFailureReason = *reason
+	}
+	return row
+}
+
+// resolveOperation applies an operator's resolution to operation id.
+func resolveOperation(t *testing.T, w *world, id uuid.UUID, resolution intents.Resolution) (gen.BillingProviderIntent, error) {
+	t.Helper()
+	rt := embedded.Graph(w.engine).Runtime
+	var row gen.BillingProviderIntent
+	err := rt.DB.RunInMerchantConn(merchant.WithID(t.Context(), w.alpha.MerchantID()), func(ctx context.Context) error {
+		var err error
+		row, err = rt.IntentRunner().Resolve(ctx, id, resolution)
+		return err
+	})
+	return row, err
+}
+
 // verifyOperation runs operation id's verifier once.
 func verifyOperation(t *testing.T, w *world, id uuid.UUID) gen.BillingProviderIntent {
 	t.Helper()
@@ -160,7 +189,8 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 		held, operation := twoPagesPaid(t, a, lines, page)
 		require.EqualValues(t, 10_000_000, held.Amount)
 
-		runToEnd(t, a.world, operation, intents.StatusSucceeded)
+		runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
+		require.Contains(t, operationRow(t, a.world, operation).LastFailureReason, "its Refund notice books it")
 		refunds := dataLink.Refunds()
 		require.Len(t, refunds, 1, "one refund reaches CCBill")
 		require.Equal(t, dupSale, refunds[0].SubscriptionID)
@@ -183,6 +213,7 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 		require.Len(t, booked.Refunds, 1, "the notice completes the queued refund")
 		require.Equal(t, pending.Refunds[0].ID, booked.Refunds[0].ID)
 		require.Equal(t, billing.PaymentSucceeded, booked.Refunds[0].Status)
+		runToEnd(t, a.world, operation, intents.StatusSucceeded)
 		require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
 		require.Zero(t, ccbillCharge(t, a, keptTransaction).AmountRefunded, "the kept sale is untouched")
 		require.True(t, entitledTo(t, a.alpha, customerOf(a.alice), "member:paid"))
@@ -219,12 +250,15 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 			_, operation := twoPagesPaid(t, a, lines, page)
 
 			runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
-			runToEnd(t, a.world, operation, intents.StatusSucceeded)
+			read := verifyOperation(t, a.world, operation)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, read.Status, "the status read shows the refund; its notice books it")
+			require.NotEmpty(t, intents.EvidenceString(read, "refund_confirmed_at"))
 			require.Len(t, dataLink.Refunds(), 1)
 			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"), "the status read decides it")
 			require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""))
 			ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
 			require.EqualValues(t, 10_000_000, ccbillCharge(t, a, dupTransaction).AmountRefunded)
+			runToEnd(t, a.world, operation, intents.StatusSucceeded)
 		})
 		t.Run("not-carried-out", func(t *testing.T) {
 			a, dataLink, lines, page := ccbillDataLinkWorld(t)
@@ -252,6 +286,173 @@ func TestCCBillDuplicateRefund(t *testing.T) {
 			require.Len(t, booked.Refunds, 1)
 			require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), intents.TypeCCBillRefund+":"+held.TransactionID)
 			runToEnd(t, a.world, operation, intents.StatusSucceeded)
+			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
+		})
+	})
+}
+
+func TestCCBillRefundRecovery(t *testing.T) {
+	t.Run("OR-J38-S150/a-ccbill-refund-whose-stalled-claim-fences-after-another-claim-sent-it-is-read-back-never-sent-twice", func(t *testing.T) {
+		a, dataLink, lines, page := ccbillDataLinkWorld(t)
+		dataLink.SetStatus(oneSale(dupSale, a.clock.Now()))
+		_, operation := twoPagesPaid(t, a, lines, page)
+		runner := embedded.Graph(a.engine).Runtime.IntentRunner()
+		ctx := merchant.WithID(t.Context(), a.alpha.MerchantID())
+
+		// A passes its claim check and stalls before its send fence commits.
+		arrived, release := make(chan struct{}), make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		var first sync.Once
+		t.Cleanup(failpoint.Set(func(_ context.Context, site failpoint.Site) error {
+			if site.Point == failpoint.BeforeLock && site.Kind == intents.TypeCCBillRefund && site.Operation == operation {
+				first.Do(func() { close(arrived); <-release })
+			}
+			return nil
+		}))
+		done := make(chan gen.BillingProviderIntent, 1)
+		go func() {
+			row, _ := runner.ExecuteNowByID(context.WithoutCancel(ctx), operation)
+			done <- row
+		}()
+		select {
+		case <-arrived:
+		case <-time.After(15 * time.Second):
+			t.Fatal("A never reached its send fence")
+		}
+
+		// Its lease lapses: B recovers it, reads CCBill (no refund), claims it
+		// and sends.
+		lapseLease(t, a.world, operation)
+		_, err := runner.Store.PrepareDispatch(ctx, operation, a.clock.Now())
+		require.NoError(t, err)
+		verified, err := runner.VerifyByID(ctx, operation)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusFailedRetryable, verified.Status, "CCBill shows no refund and none was sent")
+		sent, err := runner.ExecuteNowByID(ctx, operation)
+		require.NoError(t, err)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, sent.Status)
+		require.Len(t, dataLink.Refunds(), 1)
+
+		// A's fence commits after B's: it reads B's send back and sends nothing.
+		releaseOnce()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Fatal("A never finished")
+		}
+		require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"), "one refund request reaches CCBill")
+		ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
+		runToEnd(t, a.world, operation, intents.StatusSucceeded)
+		booked := ccbillCharge(t, a, dupTransaction)
+		require.EqualValues(t, 10_000_000, booked.AmountRefunded)
+		require.Len(t, booked.Refunds, 1)
+	})
+
+	t.Run("OR-J38-S151/a-refused-ccbill-refund-refunded-in-ccbills-admin-clears-its-repair-when-its-notice-books", func(t *testing.T) {
+		a, dataLink, lines, page := ccbillDataLinkWorld(t)
+		rebilled := oneSale(dupSale, a.clock.Now())
+		rebilled.Rebills = 1
+		dataLink.SetStatus(rebilled)
+		held, operation := twoPagesPaid(t, a, lines, page)
+		runToEnd(t, a.world, operation, intents.StatusFailedTerminal)
+		repairs := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
+		require.Len(t, repairs, 1)
+		key := intents.TypeCCBillRefund + ":" + held.TransactionID
+		require.Contains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
+
+		// The merchant refunds the sale in CCBill's admin; its notice books it,
+		// with no reservation of OpenRails' left, and the repair clears.
+		require.Equal(t, "1", dataLink.Refund(dupSale, "10.00"))
+		for range 2 {
+			ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
+		}
+		charge := ccbillCharge(t, a, dupTransaction)
+		require.EqualValues(t, 10_000_000, charge.AmountRefunded)
+		require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
+		require.Zero(t, smsCalls(dataLink, "refundTransaction"))
+	})
+
+	t.Run("OR-J38-S152/a-ccbill-refund-whose-notice-names-no-recorded-charge-books-by-its-subscription-and-a-day-unbooked-raises-its-repair", func(t *testing.T) {
+		a, dataLink, lines, page := ccbillDataLinkWorld(t)
+		dataLink.SetStatus(oneSale(dupSale, a.clock.Now()))
+		held, operation := twoPagesPaid(t, a, lines, page)
+		runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
+		require.Empty(t, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", ""))
+
+		// No notice comes for a day: a person is told to have CCBill send it.
+		a.clock.Advance(intents.CCBillNoticeWait + time.Minute)
+		require.Equal(t, intents.StatusUnknownNeedsVerify, verifyOperation(t, a.world, operation).Status)
+		repairs := incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")
+		require.Len(t, repairs, 1)
+		require.Contains(t, *repairs[0].Action, "no Refund notice has booked it")
+		key := intents.TypeCCBillRefund + ":" + held.TransactionID
+		require.Contains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
+
+		// The redelivered notice names the refund, not the sale: the refund
+		// sent on its subscription for its amount books it, once.
+		for range 2 {
+			status, body := ccbillNotice(t, a, "Refund", map[string]any{"subscriptionId": dupSale, "transactionId": "0912233445566778899", "amount": "10.00",
+				"currencyCode": "840", "reason": "duplicate sale", "timestamp": a.clock.Now().UTC().Format(time.DateTime)})
+			require.Equal(t, http.StatusOK, status, body)
+		}
+		booked := ccbillCharge(t, a, dupTransaction)
+		require.EqualValues(t, 10_000_000, booked.AmountRefunded)
+		require.Len(t, booked.Refunds, 1)
+		require.Equal(t, billing.PaymentSucceeded, booked.Refunds[0].Status)
+		require.NotContains(t, incidentItems(t, a.alpha, repairs[0].ID), key)
+		runToEnd(t, a.world, operation, intents.StatusSucceeded)
+		require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
+	})
+
+	t.Run("OR-J38-S153/an-operator-releases-or-confirms-a-ccbill-refund-its-reads-never-showed-and-the-reads-stop-after-three-days", func(t *testing.T) {
+		t.Run("released", func(t *testing.T) {
+			a, dataLink, lines, page := ccbillDataLinkWorld(t)
+			dataLink.SetStatus(oneSale(dupSale, a.clock.Now()))
+			dataLink.AnswerNext("refundTransaction", "-7", false)
+			held, operation := twoPagesPaid(t, a, lines, page)
+			runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, verifyOperation(t, a.world, operation).Status)
+
+			// Three days on, its verifier no longer reads CCBill.
+			a.clock.Advance(intents.CCBillReadWindow + time.Hour)
+			reads := smsCalls(dataLink, "viewSubscriptionStatus")
+			require.Equal(t, intents.StatusUnknownNeedsVerify, verifyOperation(t, a.world, operation).Status)
+			require.Equal(t, reads, smsCalls(dataLink, "viewSubscriptionStatus"), "past its read window it reads nothing")
+
+			// A refund CCBill does not show cannot be confirmed; one it does
+			// not show is released.
+			_, err := resolveOperation(t, a.world, operation, intents.Resolution{ProviderReference: "refunded-in-admin", Actor: "operator", Reason: "Thought it went through"})
+			require.ErrorIs(t, err, intents.ErrResolutionRejected)
+			released, err := resolveOperation(t, a.world, operation, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "CCBill shows no refund"})
+			require.NoError(t, err)
+			require.Equal(t, intents.StatusFailedTerminal, released.Status)
+			charge := ccbillCharge(t, a, dupTransaction)
+			require.Len(t, charge.Refunds, 1)
+			require.Equal(t, billing.PaymentFailed, charge.Refunds[0].Status, "its reservation is freed")
+			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"), "never resent")
+			require.Contains(t, incidentItems(t, a.alpha, incidentsOf(t, a.alpha, incidents.LedgerUnbooked, "", "")[0].ID), intents.TypeCCBillRefund+":"+held.TransactionID,
+				"the sale is still to be refunded")
+		})
+		t.Run("confirmed", func(t *testing.T) {
+			a, dataLink, lines, page := ccbillDataLinkWorld(t)
+			dataLink.SetStatus(oneSale(dupSale, a.clock.Now()))
+			dataLink.AnswerNext("refundTransaction", "-7", false)
+			_, operation := twoPagesPaid(t, a, lines, page)
+			runToEnd(t, a.world, operation, intents.StatusUnknownNeedsVerify)
+			a.clock.Advance(intents.CCBillReadWindow + time.Hour)
+
+			// The merchant refunds it in CCBill's admin: CCBill shows it, so it
+			// cannot be released; confirmed, it waits for CCBill's notice.
+			require.Equal(t, "1", dataLink.Refund(dupSale, "10.00"))
+			_, err := resolveOperation(t, a.world, operation, intents.Resolution{NotExecuted: true, Actor: "operator", Reason: "Nothing went through"})
+			require.ErrorIs(t, err, intents.ErrResolutionRejected)
+			confirmed, err := resolveOperation(t, a.world, operation, intents.Resolution{ProviderReference: "refunded-in-admin", Actor: "operator", Reason: "Refunded in CCBill's admin"})
+			require.NoError(t, err)
+			require.Equal(t, intents.StatusUnknownNeedsVerify, confirmed.Status)
+			ccbillRefundNotice(t, a, dupSale, dupTransaction, a.clock.Now())
+			runToEnd(t, a.world, operation, intents.StatusSucceeded)
+			require.EqualValues(t, 10_000_000, ccbillCharge(t, a, dupTransaction).AmountRefunded)
 			require.Equal(t, 1, smsCalls(dataLink, "refundTransaction"))
 		})
 	})
